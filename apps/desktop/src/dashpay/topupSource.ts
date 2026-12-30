@@ -88,9 +88,6 @@ export function platformHold(activity: readonly PlatformActivity[] | null | unde
  * still, and nothing else holds the addresses. */
 export const offersMove = (hold: PlatformHold) => hold?.state === "held" && hold.topUp;
 
-/** In discreet mode a Max top-up's amount is wallet-derived: masked on Confirm and the outcome. */
-export const maxMasked = (discreet: boolean, max: boolean, masked: string): string | null => (discreet && max ? masked : null);
-
 /** The live state of a top-up this sheet ran: its Activity row once Activity has it. */
 export function liveOutcome(o: TopUpFromPlatformOutcome, activity: readonly PlatformActivity[] | null | undefined): TopUpFromPlatformOutcome {
   const row = activity?.find((a) => a.id === o.id && a.kind === "toIdentity");
@@ -183,11 +180,9 @@ export const canPay = (rows: readonly SourceRow[], source: PaySource) => rows.fi
 /** What a top-up from Platform came to. "Nothing left" only when the engine says it can never
  * execute (`failed`, not `mayLand`): nothing was spent. Anything else not done or pending may
  * still go through, and offers "Move to Dash wallet". */
-export function platformOutcomeText(o: TopUpFromPlatformOutcome, balance: (credits: string) => string, amountOrMasked: ((duffs: number) => string) | string | null = (duffs) => String(duffs), masked: string | null = null): { title: string; text: string; move: boolean } {
-  const amount = typeof amountOrMasked === "function" ? amountOrMasked : (duffs: number) => String(duffs);
-  if (typeof amountOrMasked !== "function" && amountOrMasked !== undefined) masked = amountOrMasked;
+export function platformOutcomeText(o: TopUpFromPlatformOutcome, balance: (credits: string) => string, amount: (duffs: number) => string): { title: string; text: string; move: boolean } {
   if (o.state === "done") {
-    const added = masked ?? platformAmount(o.credits, amount);
+    const added = platformAmount(o.credits, amount);
     const text = o.balance === null ? t("dashpay.topUp.outcome.plus", { amount: added }) : t("dashpay.topUp.outcome.plusBalance", { amount: added, balance: balance(o.balance) });
     return { title: t("dashpay.topUp.outcome.added"), text, move: false };
   }

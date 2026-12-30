@@ -217,6 +217,20 @@ describe("exporting", () => {
     await allHistory(b, "w", {} as Omit<HistoryRequest, "cursor" | "limit">);
     expect(calls).toBe(2);
   });
+
+  it("does not read history or notes for an unmatchable search", async () => {
+    let historyCalls = 0;
+    let noteCalls = 0;
+    const b = {
+      historyPage: async () => (historyCalls++, { rows: [], nextCursor: null, total: 0 }),
+      txNotes: async () => (noteCalls++, []),
+      saveFileAs: async () => "/tmp/history.csv",
+    } as unknown as Parameters<typeof exportTax>[0];
+    const saved = await exportTax(b, "w", { sort: "newestFirst", categories: [], text: "x".repeat(257) }, "taxReport", new Date());
+    expect(saved).toBeNull();
+    expect(historyCalls).toBe(0);
+    expect(noteCalls).toBe(0);
+  });
 });
 
 describe("own moves (TxRow.ownMove)", () => {

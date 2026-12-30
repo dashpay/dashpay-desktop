@@ -44,7 +44,7 @@ function Row({ label, testId, children, total, binds, address }: { label: string
   );
 }
 
-function ConfirmRows({ q, credits, duffs, who }: { q: PlatformSendQuote; credits: (c: string) => string; duffs: (d: bigint) => string; who?: string }) {
+function ConfirmRows({ q, credits, balance, duffs, who }: { q: PlatformSendQuote; credits: (c: string) => string; balance: (c: string) => string; duffs: (d: bigint) => string; who?: string }) {
   const t = useT();
   const recipientGets = String(BigInt(q.amountCredits) - BigInt(q.feeCredits));
   // Not Max: the grant binds the amount and the fee bound (`credits`), "up to"; the Total rounds up to the
@@ -80,7 +80,7 @@ function ConfirmRows({ q, credits, duffs, who }: { q: PlatformSendQuote; credits
         </Row>
       </dl>
       <p className="field-hint" data-testid={q.feeFromAmount ? "platform-send-fee-from-amount" : "platform-send-fee-source"}>
-        {q.feeFromAmount || q.feeSourceCredits === null ? C.feeFromAmount : C.feeSource(credits(q.feeCredits), credits(q.feeSourceCredits))}
+        {q.feeFromAmount || q.feeSourceCredits === null ? C.feeFromAmount : C.feeSource(credits(q.feeCredits), balance(q.feeSourceCredits))}
       </p>
       {q.retryOf !== null && (
         <p className="field-hint" data-testid="platform-send-retry-note">
@@ -94,8 +94,7 @@ function ConfirmRows({ q, credits, duffs, who }: { q: PlatformSendQuote; credits
 function SendSheet({
   flow,
   confirmed,
-  credits,
-  duffs,
+  network,
   settled,
   activity,
   onClose,
@@ -106,8 +105,7 @@ function SendSheet({
   onLeave?: (paid?: TipRecipient) => void;
   flow: PlatformSendFlow;
   confirmed: Confirmed | null;
-  credits: (c: string) => string;
-  duffs: (d: bigint) => string;
+  network: NetworkInfo;
   settled: Settled | null;
   activity: readonly PlatformActivity[] | null | undefined;
   onClose: (sent: boolean) => void;
@@ -115,6 +113,9 @@ function SendSheet({
 }) {
   const t = useT();
   const { step, outcome } = flow;
+  // The payment's own amounts read clear in its review and outcome; a balance stays masked.
+  const { credits, duffs } = useCredits(network, true);
+  const { credits: balance } = useCredits(network);
   const q = confirmed?.quote;
   const sent = step === "done" && sendWent(outcome, settled);
   const close = () => flow.running ? flow.dismiss() : onClose(sent);
@@ -131,7 +132,7 @@ function SendSheet({
         {step === "confirm" && q && confirmed && (
           <>
             <p className="sheet-text">{C.confirmText}</p>
-            <ConfirmRows q={q} credits={credits} duffs={duffs} who={confirmed.tip && tipName(confirmed.tip)} />
+            <ConfirmRows q={q} credits={credits} balance={balance} duffs={duffs} who={confirmed.tip && tipName(confirmed.tip)} />
             <div className="sheet-actions">
               <DashButton variant="tintedGray" size="large" data-testid="platform-send-cancel" disabled={flow.running} onClick={close}>
                 {C.cancel}
@@ -188,7 +189,7 @@ function SendSheet({
         {step === "refused" && (
           <>
             <p className="form-problem" role="alert" data-testid="platform-send-refusal">
-              {sendRefusalText(flow.error, credits, activity, flow.retryOf)}
+              {sendRefusalText(flow.error, balance, activity, flow.retryOf)}
             </p>
             <div className="sheet-actions">
               {sendCanRetry(flow.error) && (
@@ -207,11 +208,11 @@ function SendSheet({
   );
 }
 
-function useCredits(network: NetworkInfo) {
+function useCredits(network: NetworkInfo, clear = false) {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   // Money leaving the wallet, exactly: every duff (trailing zeros trimmed on a phone).
-  const duffs = (d: bigint) => (discreet ? shown.masked() : `${shown.exact(Number(d))} ${shown.name}`);
+  const duffs = (d: bigint) => (discreet && !clear ? shown.masked() : `${shown.exact(Number(d))} ${shown.name}`);
   return { shown, credits: (c: string) => duffs(BigInt(creditsToDuffs(c))), duffs };
 }
 
@@ -220,7 +221,6 @@ function useCredits(network: NetworkInfo) {
 export function HeldPlatformSend({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const b = useBackend();
   const flow = useModel(sendFor(b, walletId));
-  const { credits, duffs } = useCredits(network);
   const activity = usePlatformActivity(walletId);
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const retry = async () => {
@@ -244,7 +244,7 @@ export function HeldPlatformSend({ walletId, network }: { walletId: string; netw
   }
   return (
     <>
-      <SendSheet flow={flow} confirmed={confirmed} credits={credits} duffs={duffs} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} />
+      <SendSheet flow={flow} confirmed={confirmed} network={network} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} />
       <GrantSheet grants={flow.grants} />
     </>
   );
@@ -265,7 +265,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
   const b = useBackend();
   const prefs = useUi((s) => s.prefs);
   const flow = useModel(sendFor(b, walletId));
-  const { shown, credits, duffs } = useCredits(network);
+  const { shown, credits } = useCredits(network);
   const [max, setMax] = useState(false);
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const balance = usePlatformAddresses(walletId);
@@ -373,7 +373,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
 
   const sheet = (
     <>
-      {sheetOpen && !sentInBackground && <SendSheet flow={flow} confirmed={confirmed} credits={credits} duffs={duffs} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} onLeave={onLeave} />}
+      {sheetOpen && !sentInBackground && <SendSheet flow={flow} confirmed={confirmed} network={network} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} onLeave={onLeave} />}
       <GrantSheet grants={flow.grants} />
     </>
   );

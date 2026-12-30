@@ -171,7 +171,7 @@ export function WithdrawReview({ quote: q, destination, amount, remember, balanc
   );
 }
 
-function ConfirmStep({ flow, walletId, credits, amount, balance }: { flow: WithdrawFlow; walletId: string; credits: (c: string) => string; amount: (duffs: number) => string; balance?: IdentityBalance }) {
+function ConfirmStep({ flow, walletId, balanceCredits, amount, balance }: { flow: WithdrawFlow; walletId: string; balanceCredits: (c: string) => string; amount: (duffs: number) => string; balance?: IdentityBalance }) {
   useT();
   const quote = useWithdrawQuote(walletId, flow.identity, flow.amount);
   const q = quote.data;
@@ -180,7 +180,7 @@ function ConfirmStep({ flow, walletId, credits, amount, balance }: { flow: Withd
       <p className="sheet-text">{C.confirm.message}</p>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="withdraw-quote-error">
-          {platformHoldText(quote.error, false) ?? withdrawErrorText(quote.error, credits)}
+          {platformHoldText(quote.error, false) ?? withdrawErrorText(quote.error, balanceCredits)}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -212,9 +212,10 @@ export function WithdrawSheet({ flow, walletId, network, costs, balance }: { flo
   // "About" a figure: a phone's short one, not seven decimals.
   const phone = usePhoneAmount();
   if (!flow.open) return <GrantSheet grants={flow.grants} />;
-  const amount = (duffs: number) => (discreet ? shown.masked() : `${shown.exact(duffs)} ${shown.name}`);
+  const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
   // A credit figure as Dash at the table's rate, else in credits (as the credits block).
-  const credits = (c: string) => creditBalance(c, costs, discreet, amount, shown.masked());
+  const credits = (c: string) => creditBalance(c, costs, false, amount, shown.masked());
+  const balanceCredits = (c: string) => creditBalance(c, costs, discreet, amount, shown.masked());
   const { step, outcome } = flow;
   const named = refusalDocument(flow.error);
   const confirmedLine = confirmedFees(flow, flow.amount);
@@ -223,7 +224,7 @@ export function WithdrawSheet({ flow, walletId, network, costs, balance }: { flo
       <Sheet title={C.title} width="small" testId="withdraw-sheet" grants={flow.grants} onClose={() => flow.close()}>
         <div className="move-body" data-testid="withdraw-body" data-step={step}>
           {step === "form" && flow.identity !== null && <FormStep flow={flow} walletId={walletId} identity={flow.identity} costs={costs} network={network} />}
-          {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} credits={credits} amount={amount} balance={balance} />}
+          {step === "confirm" && <ConfirmStep flow={flow} walletId={walletId} balanceCredits={balanceCredits} amount={amount} balance={balance} />}
           {step === "running" && (
             <div role="status" className="topup-running">
               <p className="topup-title">
@@ -246,7 +247,7 @@ export function WithdrawSheet({ flow, walletId, network, costs, balance }: { flo
               fees={confirmedLine && { line: confirmedLine, duffs: amount }}
               details={<>
                 <p>{C.done.timing}</p>
-                <p>{outcome.remainingCredits === null ? C.done.landed : C.done.balance(credits(outcome.remainingCredits))}</p>
+                <p>{outcome.remainingCredits === null ? C.done.landed : C.done.balance(balanceCredits(outcome.remainingCredits))}</p>
               </>}
               onDone={() => flow.close()}
             />
@@ -254,7 +255,7 @@ export function WithdrawSheet({ flow, walletId, network, costs, balance }: { flo
           {step === "refused" && (
             <>
               <p className="form-problem" role="alert" data-testid="withdraw-refusal">
-                {withdrawErrorText(flow.error, credits)}
+                {withdrawErrorText(flow.error, balanceCredits)}
               </p>
               {named !== null && (
                 <p className="sheet-text" data-testid="withdraw-document">

@@ -140,7 +140,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
   const flow = useModel(sendRouteFor(b, walletId));
   const fmt = useFormats(network);
   // What is paid, its fee and total: every duff, without a phone's padding zeros.
-  const pay = useFormats(network, "exact");
+  const pay = useFormats(network, "exact", true);
   const sourceBalance = useRouteSourceBalance(walletId, quote.source);
   const total = paymentTotal(quote, sourceBalance);
   const status = useShieldedStatus(walletId);
