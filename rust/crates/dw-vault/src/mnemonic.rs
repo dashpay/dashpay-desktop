@@ -233,8 +233,8 @@ mod tests {
     #[test]
     fn wallet_id_matches_key_wallet() {
         let s = derive_secret(ABANDON.as_bytes(), b"", false).unwrap();
-        let w = Wallet::from_seed_bytes(
-            *s.seed,
+        let w = Wallet::from_seed(
+            (*s.seed).into(),
             Network::Regtest,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::None,
         )

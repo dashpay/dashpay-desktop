@@ -165,7 +165,7 @@ impl Me {
             display_name: Some(d.into()),
             ..Default::default()
         });
-        (self.m.dashpay_contact_profiles_mut()).insert(
+        self.m.restore_dashpay_contact_profile(
             id(n),
             ContactProfileEntry {
                 profile,
@@ -1382,7 +1382,10 @@ fn a_mined_payment_moves_last_activity_on_history_changed() {
         let wallet = manager.get_wallet(&wallet_id.0).await.unwrap();
         let core = &mut wallet.state_mut().await.core_wallet;
         crate::events::process_to(core, 10);
-        let account = core.accounts.standard_bip44_accounts.get_mut(&0);
+        let account = core
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&key_wallet::ChildIndex::ZERO);
         let records = account.expect("BIP44 account 0").transactions_mut();
         records.insert(record.txid, record);
     });

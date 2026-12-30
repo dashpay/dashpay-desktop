@@ -15,7 +15,6 @@ use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::system_data_contracts::dashpay_contract;
 use dw_uri::connect::{
     AppConnectRequest, AuthBinding, Bounds, Carrier, ConnectUri, EncBinding, EncPurpose, Level,
@@ -23,6 +22,7 @@ use dw_uri::connect::{
 };
 use dw_vault::{Credential, GrantKind, GrantPurpose};
 use platform_wallet::{DpnsNameInfo, PlatformWallet};
+use secp256k1::{PublicKey, SecretKey};
 
 use super::super::app_connect_net::{ConnectNet, Response};
 use super::super::app_connect_plan::{

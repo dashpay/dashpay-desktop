@@ -254,6 +254,7 @@ fn assert_scan_only(v: &Vault, credential: Credential<'_>) {
             assert_eq!(key.master_key().unwrap().depth, 0, "{state:?}");
             drop(hold);
             assert_eq!(key.master_key().map(drop), Err(SignerError::Locked));
+            assert_eq!(key.seed().map(drop), Err(SignerError::Locked));
             None
         }
         None => Some(v.scan_key(&wallet(1), &scan[0]).unwrap()),

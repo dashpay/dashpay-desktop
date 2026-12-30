@@ -115,7 +115,7 @@ impl Fixture {
                     utxo.is_confirmed = confirmed;
                     let mut state = wallet.state_mut().await;
                     (state.core_wallet.accounts.standard_bip44_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -137,7 +137,7 @@ impl Fixture {
                     let wallet = inner.wallet(&id).await?;
                     let mut state = wallet.state_mut().await;
                     (state.core_wallet.accounts.standard_bip44_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .remove(&outpoint);

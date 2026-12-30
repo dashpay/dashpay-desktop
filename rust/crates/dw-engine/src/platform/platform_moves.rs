@@ -152,6 +152,7 @@ use crate::{NetworkSession, PlatformChange, WalletId};
 
 /// The Platform payment account the wallet's addresses live in.
 const ACCOUNT: u32 = 0;
+const PLATFORM_ACCOUNT: key_wallet::ChildIndex = key_wallet::ChildIndex::new_const(ACCOUNT);
 /// The change rows kept, the newest.
 const ROWS_KEPT: usize = 200;
 /// How long `sync_platform_addresses` waits for a pass already running.
@@ -3549,7 +3550,7 @@ pub(crate) async fn pool(
         .ok_or(PlatformError::WalletNotFound)?;
     let account = info
         .core_wallet
-        .platform_payment_managed_account_at_index(ACCOUNT)
+        .platform_payment_managed_account_at_index(PLATFORM_ACCOUNT)
         .ok_or_else(|| PlatformError::Internal {
             detail: "the wallet has no Platform payment account".into(),
         })?;
@@ -5743,8 +5744,8 @@ pub(crate) async fn next_receive(
     let _issue = session.address_issue.lock().await;
     let handed_out = retire_handed_out(session, wallet).await?;
     let key = key_wallet::account::account_collection::PlatformPaymentAccountKey {
-        account: ACCOUNT,
-        key_class: 0,
+        account: PLATFORM_ACCOUNT,
+        key_class: key_wallet::ChildIndex::ZERO,
     };
     let address = wallet
         .platform()
@@ -5957,14 +5958,14 @@ pub(super) async fn with_payment_pool<T>(
         .get_wallet_mut_and_info_mut(&wallet.wallet_id())
         .ok_or(PlatformError::WalletNotFound)?;
     let key = PlatformPaymentAccountKey {
-        account: ACCOUNT,
-        key_class: 0,
+        account: PLATFORM_ACCOUNT,
+        key_class: key_wallet::ChildIndex::ZERO,
     };
     let xpub = (core.accounts.platform_payment_accounts.get(&key))
         .map(|a| a.account_xpub)
         .ok_or_else(|| internal("the wallet has no Platform payment key"))?;
     let account = (info.core_wallet)
-        .platform_payment_managed_account_at_index_mut(ACCOUNT)
+        .platform_payment_managed_account_at_index_mut(PLATFORM_ACCOUNT)
         .ok_or_else(|| internal("the wallet has no Platform payment account"))?;
     f(&mut account.addresses, &key_wallet::KeySource::Public(xpub))
 }
@@ -6228,7 +6229,7 @@ impl NetworkSession {
                     let info = (wm.get_wallet_info(&wallet.wallet_id()))
                         .ok_or(PlatformError::WalletNotFound)?;
                     let account = (info.core_wallet)
-                        .platform_payment_managed_account_at_index(ACCOUNT)
+                        .platform_payment_managed_account_at_index(PLATFORM_ACCOUNT)
                         .ok_or(PlatformError::Unavailable)?;
                     let first = (account.addresses.addresses().values().next())
                         .ok_or(PlatformError::Unavailable)?;

@@ -72,6 +72,8 @@ const AVATAR_FINGERPRINT: &str = "avatarFingerprint";
 const AVATAR: [&str; 3] = [AVATAR_URL, AVATAR_HASH, AVATAR_FINGERPRINT];
 /// The longest avatar URL the library caches (its `MAX_AVATAR_URL_LEN`).
 const MAX_AVATAR_URL_LEN: usize = 2048;
+/// A check time no clock comes near, in the range the wallet store holds.
+const PROFILE_EXPIRED_MS: u64 = i64::MAX as u64;
 
 /// The limits if the contract lacked them (D3): DIP-15's.
 pub(super) const BUILT_IN_LIMITS: ProfileLimits = ProfileLimits {
@@ -226,7 +228,7 @@ fn library_profile(properties: &ProfileProperties) -> Option<DashPayProfile> {
     };
     let bytes = |key: &str| properties.get(key).and_then(|v| v.as_bytes_slice().ok());
     let public_message = text(PUBLIC_MESSAGE);
-    let address = |kind: ProfilePaymentAddressKind| bytes(kind.property_name()).map(<[u8]>::to_vec);
+    let address = |kind| super::tips::published(properties, kind).map(<[u8]>::to_vec);
     let profile = normalize_persisted_profile(DashPayProfile {
         display_name: text(DISPLAY_NAME),
         bio: public_message.clone(),
@@ -358,7 +360,7 @@ pub(super) async fn update(
     let needs_proof = matches!(edit, Change::Tips(_))
         || super::tips::PAYMENT_FIELDS
             .iter()
-            .any(|field| held.contains_key(field.property_name()));
+            .any(|field| super::tips::published(&held, *field).is_some());
     if needs_proof && !scope.verified() {
         return Err(PlatformError::ProofInvalid);
     }
@@ -526,8 +528,12 @@ impl NetworkSession {
             .collect();
         for owner in owners {
             if let Some(m) = state.identity_manager.managed_identity_mut(&owner) {
-                for entry in m.dashpay_contact_profiles_mut().values_mut() {
-                    entry.checked_at_ms = 0;
+                let cached = m.dashpay().contact_profiles.clone();
+                for (contact, mut entry) in cached {
+                    // The library reads a check stamped far in the future
+                    // again, and a restore keeps the later stamp.
+                    entry.checked_at_ms = PROFILE_EXPIRED_MS;
+                    m.restore_dashpay_contact_profile(contact, entry);
                 }
             }
         }
@@ -566,15 +572,17 @@ mod gone_tests {
         .to_vec();
         let props = ProfileProperties::from_iter([
             (
-                ProfilePaymentAddressKind::Core.property_name().into(),
+                ProfilePaymentAddressKind::Core.property_names()[0].into(),
                 Value::Bytes(core.clone()),
             ),
             (
-                ProfilePaymentAddressKind::Platform.property_name().into(),
+                ProfilePaymentAddressKind::Platform
+                    .property_name_of(&platform)
+                    .into(),
                 Value::Bytes(platform.clone()),
             ),
             (
-                ProfilePaymentAddressKind::Shielded.property_name().into(),
+                ProfilePaymentAddressKind::Shielded.property_names()[0].into(),
                 Value::Bytes(orchard.clone()),
             ),
         ]);

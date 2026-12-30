@@ -136,6 +136,16 @@ fn key_info(k: &IdentityPublicKey) -> IdentityKeyInfo {
             DppKeyType::ECDSA_HASH160 => KeyType::EcdsaHash160,
             DppKeyType::BIP13_SCRIPT_HASH => KeyType::Bip13ScriptHash,
             DppKeyType::EDDSA_25519_HASH160 => KeyType::EddsaHash160,
+            DppKeyType::ECDSA_P384 => KeyType::EcdsaP384,
+            DppKeyType::ML_DSA_44
+            | DppKeyType::ML_DSA_65
+            | DppKeyType::ML_DSA_65_HASH256
+            | DppKeyType::ML_DSA_65_ECDSA_P384
+            | DppKeyType::ML_DSA_65_ECDSA_P384_HASH256
+            | DppKeyType::SLH_DSA_SHA2_128S
+            | DppKeyType::ML_KEM_768
+            | DppKeyType::ML_KEM_1024
+            | DppKeyType::ML_KEM_768_ECDH_P384 => KeyType::PostQuantum,
         },
         public_key: hex::encode(k.data().as_slice()),
         read_only: k.read_only(),

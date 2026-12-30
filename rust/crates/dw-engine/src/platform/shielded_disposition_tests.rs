@@ -2217,6 +2217,7 @@ fn spend_freed_notes(
         };
         assert_eq!(selected_notes.len(), again.nullifiers.len());
         let payload = ShieldedDispatchPayload {
+            token_spend: None,
             kind: ShieldedDispatchKind::Transfer,
             wallet_id: wallet.0,
             account_index: dw_vault::SHIELDED_ACCOUNT,

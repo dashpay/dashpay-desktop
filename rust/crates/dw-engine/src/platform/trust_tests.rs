@@ -1180,6 +1180,13 @@ fn a_verified_contact_request_records_the_contacts_model_key() {
         r.provenance.is_unverified(&changed.entity()),
         "other content"
     );
+    // A payment address the record never covered is content too.
+    let addressed = Held::ContactRequest(ContactRequest {
+        encrypted_shielded_address: Some(vec![6; 60]),
+        ..request(7, 8, 1_700_000_000_123)
+    });
+    assert_eq!(addressed.entity().key, key);
+    assert!(r.provenance.is_unverified(&addressed.entity()));
 }
 
 /// H-09 (Astra round 3): one installation holds both copies of a request,

@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use dpp::secp256k1::ecdh::shared_secret_point;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use hkdf::Hkdf;
 use key_wallet::Network;
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
 use key_wallet::dip9::ApplicationKeyPurpose;
 use key_wallet::mnemonic::Mnemonic;
+use secp256k1::ecdh::shared_secret_point;
+use secp256k1::{PublicKey, SecretKey};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -193,11 +193,11 @@ fn encryption_paths_match_the_pinned_vectors() {
         hex::encode(x.private_key.public_key().to_compressed())
     };
     assert_eq!(
-        public(Some(0)),
+        public(Some(key_wallet::ChildIndex::ZERO)),
         "031a882c119e2b1f8e0349b444d877afa2599efeef49a26930fd25518cb6e9d57a"
     );
     assert_eq!(
-        public(Some(1)),
+        public(Some(key_wallet::ChildIndex::new_const(1))),
         "03d0f6f0f48d968b9554d8e7fe467d7135bacf29d5c4994ca593bd10ebeed696f6"
     );
     assert_eq!(
@@ -234,7 +234,12 @@ fn a_legacy_encryption_path_is_refused_on_mainnet() {
     };
     let legacy = key_path(Network::Mainnet, OWNER, &app_eph_pub(1), &key(None));
     assert!(crate::paths::app_encryption_key(&legacy, Network::Mainnet).is_none());
-    let current = key_path(Network::Mainnet, OWNER, &app_eph_pub(1), &key(Some(0)));
+    let current = key_path(
+        Network::Mainnet,
+        OWNER,
+        &app_eph_pub(1),
+        &key(Some(key_wallet::ChildIndex::ZERO)),
+    );
     assert_eq!(
         crate::paths::app_encryption_key(&current, Network::Mainnet),
         Some((OWNER, APP))
@@ -255,7 +260,7 @@ fn the_seal_carries_the_keys_the_app_registers() {
         AppKey::Encryption {
             contract: APP,
             purpose: ApplicationKeyPurpose::Encryption,
-            rotation: Some(0),
+            rotation: Some(key_wallet::ChildIndex::ZERO),
         },
     ];
     let sealed = signer.app_connect_seal(OWNER, &app, &keys).unwrap();
@@ -336,7 +341,7 @@ fn a_session_key_never_signs() {
     let encryption = AppKey::Encryption {
         contract: APP,
         purpose: ApplicationKeyPurpose::Encryption,
-        rotation: Some(0),
+        rotation: Some(key_wallet::ChildIndex::ZERO),
     };
     let public = signer.app_public_key(OWNER, &app, &encryption).unwrap();
     assert!(
@@ -373,7 +378,7 @@ async fn an_app_connect_signer_reaches_no_key_through_a_raw_path() {
         &AppKey::Encryption {
             contract: APP,
             purpose: ApplicationKeyPurpose::Encryption,
-            rotation: Some(0),
+            rotation: Some(key_wallet::ChildIndex::ZERO),
         },
     );
     for path in [&session, &encryption] {
@@ -394,7 +399,7 @@ async fn an_app_connect_signer_reaches_no_key_through_a_raw_path() {
             &AppKey::Encryption {
                 contract: APP,
                 purpose: ApplicationKeyPurpose::Encryption,
-                rotation: Some(0),
+                rotation: Some(key_wallet::ChildIndex::ZERO),
             },
         )
         .unwrap();

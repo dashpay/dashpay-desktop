@@ -623,7 +623,7 @@ fn a_picture_is_read_once_the_request_is_accepted() {
     f.with_me(move |m, persister| {
         m.add_incoming_contact_request(request(OSCAR, ME, 2_000_000), persister)
             .unwrap();
-        m.dashpay_contact_profiles_mut().insert(
+        m.restore_dashpay_contact_profile(
             id(OSCAR),
             ContactProfileEntry {
                 profile: Some(held),
@@ -1066,7 +1066,7 @@ fn a_contacts_profile_is_the_cached_one() {
             public_message: Some("hey".into()),
             ..Default::default()
         };
-        m.dashpay_contact_profiles_mut().insert(
+        m.restore_dashpay_contact_profile(
             id(ERIN),
             ContactProfileEntry {
                 profile: Some(profile),
@@ -1087,7 +1087,7 @@ fn a_contacts_profile_is_the_cached_one() {
 fn a_pass_that_checked_contact_profiles_expires_them() {
     let f = fixture();
     f.with_me(|m, persister| {
-        m.dashpay_contact_profiles_mut().insert(
+        m.restore_dashpay_contact_profile(
             id(ERIN),
             ContactProfileEntry {
                 profile: None,
@@ -1512,10 +1512,11 @@ fn far_addresses(f: &Fixture) -> (String, String) {
                 let wm = wm.read().await;
                 let (wallet, info) = wm.get_wallet_and_info(&wallet_id.0).unwrap();
                 let source = wallet.key_source_for_account(AccountType::Standard {
-                    index: 0,
+                    index: key_wallet::ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 });
-                let account = &info.core_wallet.accounts.standard_bip44_accounts[&0];
+                let account = &info.core_wallet.accounts.standard_bip44_accounts
+                    [&key_wallet::ChildIndex::ZERO];
                 let ManagedAccountType::Standard {
                     external_addresses, ..
                 } = account.managed_account_type()

@@ -518,7 +518,12 @@ fn a_drain_of_unknown_outcome_is_repaired_and_the_next_drain_funds() {
         .block_on(s.on_runtime(async move {
             let w = inner.wallet(&wallet).await?;
             let mut state = w.state_mut().await;
-            let account = (state.core_wallet.accounts.coinjoin_accounts.get_mut(&0)).unwrap();
+            let account = (state
+                .core_wallet
+                .accounts
+                .coinjoin_accounts
+                .get_mut(&key_wallet::ChildIndex::ZERO))
+            .unwrap();
             assert!(account.utxos.remove(&a).is_some() && account.utxos.remove(&b).is_some());
             Ok(())
         }))

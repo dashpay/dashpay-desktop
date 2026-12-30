@@ -139,6 +139,7 @@ impl Route {
         let st_bytes = signed_spend(self.n(), &self.kind(), anchor, &published);
         let note = funding(self);
         ShieldedDispatchPayload {
+            token_spend: None,
             kind: self.kind(),
             wallet_id: wallet.0,
             account_index: dw_vault::SHIELDED_ACCOUNT,
@@ -258,6 +259,7 @@ async fn scan(s: &Arc<NetworkSession>, wallet: WalletId, landed: Landed) {
         .collect();
     let derived = derive_activity_from_scan_data(
         &platform_wallet::wallet::shielded::activity::ScanDeriveInput {
+            received_memos: Default::default(),
             notes: store.get_all_notes(id).unwrap(),
             outgoing: store.get_outgoing_notes(id).unwrap(),
             own_addresses: vec![own],
@@ -288,6 +290,7 @@ async fn scan(s: &Arc<NetworkSession>, wallet: WalletId, landed: Landed) {
 /// The library's record of `route`'s spend, saved before the hook is asked.
 fn record_of(route: Route, payload: &ShieldedDispatchPayload) -> PendingRedrive {
     PendingRedrive {
+        spend_context: None,
         activity_id: payload.activity_id,
         anchor: payload.anchor,
         nullifiers: vec![route.spent()],

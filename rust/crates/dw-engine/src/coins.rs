@@ -160,13 +160,13 @@ pub(crate) fn insert_contact_account(info: &mut ManagedWalletInfo, id: [u8; 32])
     let master = ExtendedPrivKey::new_master(network, &[0x42; 32]).unwrap();
     let xpub = ExtendedPubKey::from_priv(&master);
     let child = xpub
-        .derive_pub(&[ChildNumber::Normal { index: 0 }])
+        .derive_pub(&[ChildNumber::Normal(key_wallet::ChildIndex::ZERO)])
         .unwrap();
     let contact = Address::p2pkh(&dashcore::PublicKey::new(child.public_key), network);
     let managed = ManagedCoreFundsAccount::from_account(&key_wallet::Account {
         parent_wallet_id: Some(id),
         account_type: AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [1; 32],
             friend_identity_id: [2; 32],
         },
@@ -893,7 +893,7 @@ fn lock_key(o: &OutPoint) -> (String, u32) {
 
 fn is_internal_path(path: &key_wallet::DerivationPath) -> bool {
     let p: &[ChildNumber] = path.as_ref();
-    p.len() >= 2 && p[p.len() - 2] == ChildNumber::Normal { index: 1 }
+    p.len() >= 2 && p[p.len() - 2] == ChildNumber::Normal(key_wallet::ChildIndex::new_const(1))
 }
 
 fn collect(
@@ -2191,7 +2191,7 @@ mod tests {
     async fn locked(s: &NetworkSession, w: WalletId, outpoint: OutPoint) -> Option<bool> {
         let wallet = s.wallet(&w).await.unwrap();
         let state = wallet.state().await;
-        (state.core_wallet.accounts.standard_bip44_accounts[&0].utxos)
+        (state.core_wallet.accounts.standard_bip44_accounts[&key_wallet::ChildIndex::ZERO].utxos)
             .get(&outpoint)
             .map(|u| u.is_locked)
     }
@@ -2333,7 +2333,7 @@ mod tests {
                     let wallet = inner.wallet(&w).await.unwrap();
                     let mut state = wallet.state_mut().await;
                     let account = (state.core_wallet.accounts.standard_bip44_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .unwrap();
                     account.utxos.remove(&denom).unwrap()
                 };
@@ -2347,7 +2347,7 @@ mod tests {
                     let wallet = inner.wallet(&w).await.unwrap();
                     let mut state = wallet.state_mut().await;
                     let account = (state.core_wallet.accounts.standard_bip44_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .unwrap();
                     account.utxos.insert(denom, spent);
                 }
@@ -2430,7 +2430,7 @@ mod tests {
                     let wallet = inner.wallet(&w).await.unwrap();
                     let mut state = wallet.state_mut().await;
                     let account = (state.core_wallet.accounts.standard_bip44_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .unwrap();
                     let mut back = account.utxos.remove(&denom).unwrap();
                     back.is_locked = false;
@@ -2471,7 +2471,7 @@ mod tests {
         let built = info.core_wallet.build_unsigned_transaction(
             &wallet,
             &[AccountTypePreference::BIP44],
-            0,
+            key_wallet::ChildIndex::ZERO,
             vec![(to.as_unchecked().clone(), duffs)],
             key_wallet::wallet::managed_wallet_info::fee::FeeRate::new(crate::send::MIN_FEE_PER_KB),
             strategy,

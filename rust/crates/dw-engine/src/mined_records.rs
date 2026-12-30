@@ -30,7 +30,7 @@ use crate::{EngineError, WalletId};
 
 /// How often a store that is busy is asked again to write the repairs. It waits
 /// some seconds each time.
-const FLUSHES: usize = 2;
+const RETRIES: usize = 2;
 
 /// A block by its height and hash.
 type Block = (u32, BlockHash);
@@ -174,8 +174,6 @@ pub(crate) fn put_back(
     wallet: WalletId,
 ) -> Result<usize, EngineError> {
     let unwritten = |e| storage("payments put back into their block", e);
-    // What an earlier attempt left in it.
-    persister.flush(wallet.0).map_err(unwritten)?;
     let core = match repairs(persister, appdb, data_dir, wallet) {
         Ok(core) => core,
         Err(error) => {
@@ -191,12 +189,12 @@ pub(crate) fn put_back(
         core: Some(core),
         ..Default::default()
     };
-    let mut stored = persister.store(wallet.0, changes);
-    for _ in 0..FLUSHES {
+    let mut stored = persister.store(wallet.0, changes.clone());
+    for _ in 0..RETRIES {
         if !stored.as_ref().is_err_and(|e| e.is_transient()) {
             break;
         }
-        stored = persister.flush(wallet.0);
+        stored = persister.store(wallet.0, changes.clone());
     }
     stored.map_err(unwritten)?;
     tracing::warn!(%wallet, records = back, "payments stored without their block are back in it");
@@ -373,7 +371,7 @@ mod tests {
                 special_transaction_payload: None,
             },
             AccountType::Standard {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,

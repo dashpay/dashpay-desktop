@@ -16,8 +16,8 @@ use crate::{EngineError, HardwareError, NetworkSession, WalletId};
 #[cfg(test)]
 fn one_input_payment(fee: u64) -> (Psbt, dashcore::Transaction, dashcore::ScriptBuf) {
     use dashcore::{Network, OutPoint, Transaction, TxIn, TxOut};
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes([42; 32]).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes([42; 32]).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let script = Address::p2pkh(&public, Network::Testnet).script_pubkey();
     let parent = Transaction {
         version: 2,
@@ -44,7 +44,7 @@ fn one_input_payment(fee: u64) -> (Psbt, dashcore::Transaction, dashcore::Script
 #[test]
 fn trezor_refuses_before_signing_a_fee_only_a_long_signature_keeps_in_bounds() {
     use dashcore::Network;
-    use dpp::secp256k1::{Message, PublicKey, SecretKey};
+    use secp256k1::{Message, PublicKey, SecretKey};
     let (psbt, tx, script) = one_input_payment(1_920_000);
     assert!(matches!(
         check_fee(&psbt, &dw_psbt::analyze(&psbt, Network::Testnet)),
@@ -235,7 +235,12 @@ impl NetworkSession {
         let wallets = wallets.read().await;
         let key = wallets
             .get_wallet(&id.0)
-            .and_then(|wallet| wallet.accounts.standard_bip44_accounts.get(&0))
+            .and_then(|wallet| {
+                wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get(&key_wallet::ChildIndex::ZERO)
+            })
             .ok_or(HardwareError::Unsupported)?
             .account_xpub;
         let network = self.network.core_network();
@@ -423,8 +428,9 @@ impl NetworkSession {
                             let address =
                                 Address::from_script(&output.script_pubkey, network).ok()?;
                             let path = own_funds_address_info(info, &address)?.path;
-                            matches!(path.as_ref().get(3), Some(ChildNumber::Normal { index: 1 }))
-                                .then(|| (index, account.path().on_device(path, network)))
+                            (path.as_ref().get(3)
+                                == Some(&ChildNumber::Normal(key_wallet::ChildIndex::new_const(1))))
+                            .then(|| (index, account.path().on_device(path, network)))
                         });
                 (ownership(info, &psbt, network), change)
             };

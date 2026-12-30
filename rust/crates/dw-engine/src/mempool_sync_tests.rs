@@ -215,8 +215,8 @@ fn reopen(engine: &Engine, session: Arc<NetworkSession>) -> Arc<NetworkSession> 
 }
 
 /// Runs `op` on the session's wallet manager as dash-spv does, then hands
-/// the hub the events it emitted and waits for the store to have them.
-pub(crate) fn deliver<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
+/// the hub the events it emitted.
+pub(crate) fn deliver<F>(engine: &Engine, session: &NetworkSession, _id: WalletId, op: F)
 where
     F: for<'a> FnOnce(
             &'a mut platform_wallet::key_wallet_manager::WalletManager<PlatformWalletInfo>,
@@ -225,7 +225,6 @@ where
         + 'static,
 {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     let manager = session.manager().unwrap();
     let events: Vec<WalletEvent> = engine.block_on(async move {
         let wm = manager.wallet_manager_arc();
@@ -238,7 +237,6 @@ where
         session.hub.on_wallet_event(event);
     }
     session.hub.settle_rereads();
-    session.live().unwrap().persister.flush(id.0).unwrap();
 }
 
 /// Waits up to 10 s for the wallet store to hold `txid`'s coins

@@ -112,10 +112,12 @@ pub enum KeyTypeName {
     EcdsaHash160,
     Bip13ScriptHash,
     EddsaHash160,
+    EcdsaP384,
+    PostQuantum,
 }
 
 mirror_enum!(engine::KeyType => KeyTypeName {
-    EcdsaSecp256k1, Bls12381, EcdsaHash160, Bip13ScriptHash, EddsaHash160
+    EcdsaSecp256k1, Bls12381, EcdsaHash160, Bip13ScriptHash, EddsaHash160, EcdsaP384, PostQuantum
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

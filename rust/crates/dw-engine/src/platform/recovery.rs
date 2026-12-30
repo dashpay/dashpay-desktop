@@ -68,7 +68,6 @@ use dpp::prelude::Identifier;
 use dpp::util::strings::convert_to_homograph_safe_chars;
 use dw_uri::text::{profile_message, profile_name};
 use dw_vault::{Credential, GrantKind, GrantPurpose, KeyHold, ScanKey, Vault, VaultError};
-use key_wallet::bip32::ExtendedPrivKey;
 use platform_wallet::changeset::{DpnsNameSaleStatus, DpnsNameStateEntry};
 use platform_wallet::key_wallet_manager::WalletManager;
 use platform_wallet::manager::startup::DEFAULT_STARTUP_BUDGET;
@@ -464,6 +463,9 @@ pub(super) fn summaries(
         .collect()
 }
 
+/// The library's marketplace rows, by wallet identity and domain document.
+pub(super) type NameStates = BTreeMap<(Identifier, Identifier), DpnsNameStateEntry>;
+
 /// An identity's names from the library's list and the marketplace sweep's
 /// rows (`rows`). A name whose row says it was sold or transferred is gone,
 /// though the list keeps it until the library has settled the departure.
@@ -475,7 +477,7 @@ pub(super) fn summaries(
 pub(super) fn owned_names(
     identity: Identifier,
     names: &[DpnsNameInfo],
-    rows: &BTreeMap<Identifier, DpnsNameStateEntry>,
+    rows: &NameStates,
 ) -> Vec<(String, Option<u64>)> {
     names
         .iter()
@@ -498,10 +500,7 @@ pub(super) fn owned_names(
 
 /// The labels (normalized) of `identity` that a marketplace row says it
 /// owns: Platform's evidence for a label the library listed after a write.
-pub(super) fn row_owned(
-    identity: Identifier,
-    rows: &BTreeMap<Identifier, DpnsNameStateEntry>,
-) -> Vec<String> {
+pub(super) fn row_owned(identity: Identifier, rows: &NameStates) -> Vec<String> {
     rows.values()
         .filter(|row| row.wallet_identity_id == identity && row.status == DpnsNameSaleStatus::Owned)
         .map(|row| row.normalized_label.clone())
@@ -993,7 +992,7 @@ impl NetworkSession {
             .get_wallet(&id.0)
             .await
             .ok_or(PlatformError::WalletNotFound)?;
-        let master = scan.resolve().map_err(|e| {
+        let seed = scan.seed().map_err(|e| {
             tracing::warn!(wallet_id = %id, error = %e, "no scan key for discovery");
             PlatformError::SignerUnavailable
         })?;
@@ -1010,14 +1009,14 @@ impl NetworkSession {
                 _ => 1,
             };
             let found = async {
-                let found = wallet.identity().discover_from_master(options, &master);
+                let found = wallet.identity().discover_from_seed(options, &seed);
                 found.await.map(|f| f.len()).map_err(PlatformError::from)
             };
-            let found = self.beside_open_indexes(manager, id, from, &master, found);
+            let found = self.beside_open_indexes(manager, id, from, &seed, found);
             tokio::time::timeout(DISCOVERY_BUDGET, found).await
         };
         let mut lock = self.platform.lock.subscribe();
-        // The master key, the scan key and the hold drop on every return,
+        // The seed, the scan key and the hold drop on every return,
         // in that order.
         let found = tokio::select! {
             biased;
@@ -1039,7 +1038,7 @@ impl NetworkSession {
         manager: &Manager,
         id: WalletId,
         from: u32,
-        master: &ExtendedPrivKey,
+        seed: &[u8; 64],
         scan: impl Future<Output = T>,
     ) -> T {
         let asks = async {
@@ -1057,7 +1056,7 @@ impl NetworkSession {
                     if let Some(answers) = self.platform.recovery.index_answers() {
                         return answers(options).await;
                     }
-                    if let Err(e) = (wallet.identity().discover_from_master(options, master)).await {
+                    if let Err(e) = (wallet.identity().discover_from_seed(options, seed)).await {
                         tracing::debug!(wallet_id = %id, index, error = %e, "an open identity index got no answer again");
                     }
                 });

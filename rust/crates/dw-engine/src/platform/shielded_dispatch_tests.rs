@@ -104,6 +104,7 @@ impl Hooked {
         self.sign(n, positions, kind);
         let (coordinator, id) = (Arc::clone(&self.coordinator), self.subwallet());
         let redrive = PendingRedrive {
+            spend_context: None,
             activity_id: [n; 32],
             anchor: [0xa0; 32],
             nullifiers: positions.iter().map(|p| note(*p, NOTE).nullifier).collect(),
@@ -144,6 +145,7 @@ impl Hooked {
             .collect();
         self.sign(n, positions, kind);
         ShieldedDispatchPayload {
+            token_spend: None,
             kind,
             wallet_id: self.f.wallet.0,
             account_index: self.account,
@@ -2179,6 +2181,7 @@ impl Hooked {
         self.hold_notes(positions);
         let (coordinator, id) = (Arc::clone(&self.coordinator), self.subwallet());
         let redrive = PendingRedrive {
+            spend_context: None,
             activity_id: [n; 32],
             anchor: [0xa0; 32],
             nullifiers: nullifiers(positions),

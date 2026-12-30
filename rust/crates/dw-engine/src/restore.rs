@@ -39,7 +39,7 @@ use key_wallet::managed_account::managed_account_ref::ManagedAccountRef;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::{ChildNumber, Utxo, Wallet};
+use key_wallet::{ChildIndex, ChildNumber, Utxo, Wallet};
 
 use crate::WalletId;
 use crate::error::EngineError;
@@ -235,8 +235,12 @@ fn search(
                 break;
             }
             let branch = match pool.pool_type() {
-                AddressPoolType::External => xpub.derive_pub(&[ChildNumber::Normal { index: 0 }]),
-                AddressPoolType::Internal => xpub.derive_pub(&[ChildNumber::Normal { index: 1 }]),
+                AddressPoolType::External => {
+                    xpub.derive_pub(&[ChildNumber::Normal(ChildIndex::ZERO)])
+                }
+                AddressPoolType::Internal => {
+                    xpub.derive_pub(&[ChildNumber::Normal(ChildIndex::new_const(1))])
+                }
                 AddressPoolType::Absent => Ok(xpub),
                 AddressPoolType::AbsentHardened => continue,
             };
@@ -259,7 +263,9 @@ fn search(
             let mut index = start;
             // As a gap-limit scan: each address found opens another window.
             while index < end && !wanted.is_empty() {
-                let Ok(child) = branch.derive_pub(&[ChildNumber::Normal { index }]) else {
+                let Ok(child) = ChildIndex::new(index)
+                    .and_then(|index| branch.derive_pub(&[ChildNumber::Normal(index)]))
+                else {
                     break;
                 };
                 let address =
@@ -541,12 +547,14 @@ mod tests {
     const HEIGHT: u32 = 1_583_940;
 
     fn cj() -> AccountType {
-        AccountType::CoinJoin { index: 0 }
+        AccountType::CoinJoin {
+            index: key_wallet::ChildIndex::ZERO,
+        }
     }
 
     fn bip44() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         }
     }

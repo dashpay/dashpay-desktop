@@ -255,7 +255,7 @@ impl Fixture {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .unwrap()
                 .utxos
                 .insert(outpoint, utxo);
@@ -1005,6 +1005,7 @@ impl RegistrationLib for Fake {
                 permit.note_signed([0xfe; 32]);
                 return Err(super::registration_flow::fund_error(
                     platform_wallet::PlatformWalletError::AssetLockTooManyInputs {
+                        resumed: false,
                         count: 101,
                         max: 100,
                     },
@@ -1544,6 +1545,9 @@ impl RegistrationLib for Fake {
         let nonces = (balances.keys())
             .map(|a| match a {
                 PlatformAddress::P2pkh(h) | PlatformAddress::P2sh(h) => (*a, h[0] as u32),
+                PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                    unreachable!("the wallet has no post-quantum address")
+                }
             })
             .collect();
         let keys = super::keys_policy::registration_specs().len();
@@ -2641,6 +2645,7 @@ fn fund_error_maps_the_refusals_after_a_signature_to_failed() {
     for e in [
         E::WalletRemovedBeforeSend("w".into()),
         E::AssetLockTooManyInputs {
+            resumed: false,
             count: 101,
             max: 100,
         },
@@ -4069,6 +4074,9 @@ async fn build_and_track(
     let tracked = platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: lock,
         transaction: tx,
         account_index: 0,
@@ -4234,6 +4242,9 @@ fn built_lock(lock: OutPoint, coin: OutPoint) -> platform_wallet::TrackedAssetLo
     platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: lock,
         transaction,
         account_index: 0,
@@ -5263,6 +5274,9 @@ fn another_lock_awaiting_its_resend_holds_the_funding_without_failing_the_row() 
             platform_wallet::TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: None,
                 out_point: lock,
                 transaction,
                 account_index: 0,
@@ -5317,7 +5331,7 @@ fn a_lock_needing_more_than_fifty_coins_is_refused_before_signing() {
             .unwrap();
         let mut state = wallet.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         (0..51)
             .map(|vout| {
@@ -5376,7 +5390,7 @@ fn small_coins(f: &Fixture, wallet: &platform_wallet::PlatformWallet, value: u64
             .unwrap();
         let mut state = wallet.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         (0..51)
             .map(|vout| {
@@ -5480,7 +5494,7 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     f.engine.block_on(async {
         let mut state = wallet.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         for c in &coins {
             account.utxos.remove(c);
@@ -5524,7 +5538,7 @@ async fn credit_unseen(
         utxo.is_confirmed = true;
         let mut state = wallet.state_mut().await;
         (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
             .utxos
             .insert(outpoint, utxo);

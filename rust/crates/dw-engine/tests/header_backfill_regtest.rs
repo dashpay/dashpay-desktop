@@ -291,7 +291,7 @@ fn address(phrase: &str, pool: usize) -> String {
     .unwrap();
     let info = ManagedWalletInfo::from_wallet(&wallet, 0);
     let account = AccountType::Standard {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let pool = (info.accounts.funds_account(&account).unwrap())

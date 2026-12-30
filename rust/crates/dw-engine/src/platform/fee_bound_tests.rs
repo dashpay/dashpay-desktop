@@ -72,8 +72,8 @@ fn registration_identity(seed: u8, balance: u64) -> Identity {
         .map(|spec| {
             let mut secret = [seed; 32];
             secret[0] = spec.id as u8 + 1;
-            let secret = dpp::secp256k1::SecretKey::from_secret_bytes(secret).unwrap();
-            let data = dpp::secp256k1::PublicKey::from_secret_key(&secret)
+            let secret = secp256k1::SecretKey::from_secret_bytes(secret).unwrap();
+            let data = secp256k1::PublicKey::from_secret_key(&secret)
                 .serialize()
                 .to_vec();
             let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {

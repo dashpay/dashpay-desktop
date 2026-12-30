@@ -73,6 +73,9 @@ fn asset_lock(tx: &Transaction, status: AssetLockStatus) -> AssetLockEntry {
     let lock = TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: OutPoint::new(tx.txid(), 0),
         transaction: tx.clone(),
         account_index: 0,
@@ -92,7 +95,6 @@ fn asset_lock(tx: &Transaction, status: AssetLockStatus) -> AssetLockEntry {
 fn store(session: &NetworkSession, id: WalletId, changeset: PlatformWalletChangeSet) {
     let persister = Arc::clone(&session.live().unwrap().persister);
     persister.store(id.0, changeset).unwrap();
-    persister.flush(id.0).unwrap();
 }
 
 fn store_locks(session: &NetworkSession, id: WalletId, locks: &[AssetLockEntry]) {
@@ -152,7 +154,7 @@ fn record(tx: &Transaction, context: TransactionContext) -> TransactionRecord {
     TransactionRecord::new(
         tx.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,

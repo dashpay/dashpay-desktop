@@ -40,6 +40,7 @@ fn spend(
     let st_bytes = super::super::signed_spend(n, kind, ANCHOR, &published);
     let hash = sha2::Sha256::digest(&st_bytes).into();
     let record = PendingRedrive {
+        spend_context: None,
         activity_id: [n; 32],
         anchor: ANCHOR,
         nullifiers,
@@ -205,6 +206,7 @@ fn a_kill_between_the_hold_and_the_artifact_shows_a_held_row_after_restart() {
     *o.session.platform.release_net.lock().unwrap() = Some(Arc::new(Stuck(Arc::clone(&reached))));
     let note = note(1, NOTE);
     let payload = ShieldedDispatchPayload {
+        token_spend: None,
         kind: ShieldedDispatchKind::Withdraw,
         wallet_id: main_wallet().0,
         account_index: SHIELDED_ACCOUNT,

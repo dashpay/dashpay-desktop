@@ -525,6 +525,9 @@ fn a_restored_library_row_lists_with_its_credit_script() {
     let row = TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: outpoint,
         proof: Some(AssetLockProof::Chain(ChainAssetLockProof::new(
             100,
@@ -885,6 +888,9 @@ fn restored_row(transaction: &dashcore::Transaction, vout: u32) -> TrackedAssetL
     TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: outpoint,
         proof: Some(AssetLockProof::Chain(ChainAssetLockProof::new(
             100,

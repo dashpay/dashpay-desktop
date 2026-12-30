@@ -153,7 +153,7 @@ pub(crate) enum EncPlan {
     /// registered again.
     Share {
         key_id: KeyID,
-        rotation: Option<u32>,
+        rotation: Option<key_wallet::ChildIndex>,
     },
     /// Keys exist but none is current, or another wallet's: no slot.
     Omit,

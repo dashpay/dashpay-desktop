@@ -184,7 +184,7 @@ fn record(tx: &Transaction, context: TransactionContext) -> TransactionRecord {
     TransactionRecord::new(
         tx.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,
@@ -320,7 +320,7 @@ async fn the_hub_feeds_positive_network_evidence_only() {
         },
         locked_transactions: BTreeMap::from([(
             AccountType::Standard {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             vec![t5.txid()],

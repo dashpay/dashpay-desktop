@@ -465,6 +465,7 @@ impl FundLib for FakeFund {
             Script::OverInputCap => {
                 permit.note_signed([0xfe; 32]);
                 return Err(fund_error(PlatformWalletError::AssetLockTooManyInputs {
+                    resumed: false,
                     count: 101,
                     max: 100,
                 }));

@@ -184,7 +184,7 @@ pub(super) fn tx_record(n: u32, block_time: Option<u32>) -> TransactionRecord {
     TransactionRecord::new(
         tx,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,
@@ -636,6 +636,9 @@ fn asset_locks_report_their_tracked_rows() {
     let entry = |n: u8, status: A, identity_index: u32| AssetLockEntry {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: outpoint(n, 0),
         transaction: Transaction {
             version: 3,
@@ -744,6 +747,9 @@ fn a_tracked_registration_lock_reaches_its_flow_before_the_broadcast() {
             AssetLockEntry {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: None,
                 out_point: op,
                 transaction: tx,
                 account_index,
@@ -841,12 +847,12 @@ fn row_contact_accounts_signal_contacts() {
     h.feed(PlatformWalletChangeSet {
         account_registrations: vec![
             account(AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 user_identity_id: [ME; 32],
                 friend_identity_id: [BOB; 32],
             }),
             account(AccountType::DashpayExternalAccount {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 user_identity_id: [CAROL; 32],
                 friend_identity_id: [BOB; 32],
             }),
@@ -859,7 +865,9 @@ fn row_contact_accounts_signal_contacts() {
     assert!(h.journal().is_empty());
 
     let standard = PlatformWalletChangeSet {
-        account_registrations: vec![account(AccountType::CoinJoin { index: 0 })],
+        account_registrations: vec![account(AccountType::CoinJoin {
+            index: key_wallet::ChildIndex::ZERO,
+        })],
         ..Default::default()
     };
     assert!(classify(&standard).is_none());
@@ -927,7 +935,7 @@ fn name_state(document: u8, label: &str) -> DpnsNameStateEntry {
 fn row_dpns_name_states_signal_names() {
     let h = Harness::new();
     let mut states = DpnsNameStateChangeSet::default();
-    states.names.insert(id(9), name_state(9, "Alice"));
+    states.names.insert((id(ME), id(9)), name_state(9, "Alice"));
     h.feed(PlatformWalletChangeSet {
         dpns_name_states: Some(states),
         ..Default::default()
@@ -1239,7 +1247,7 @@ fn the_session_store_taps_what_the_persister_accepts() {
     let store = s.live().unwrap().store;
     let names = || {
         let mut states = DpnsNameStateChangeSet::default();
-        states.names.insert(id(9), name_state(9, "Alice"));
+        states.names.insert((id(ME), id(9)), name_state(9, "Alice"));
         // Payments need their identity's row (a foreign key).
         PlatformWalletChangeSet {
             dpns_name_states: Some(states),

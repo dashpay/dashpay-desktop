@@ -92,7 +92,6 @@ fn imported(engine: &Engine) -> (Arc<NetworkSession>, WalletId) {
 /// dash-spv delivers it, and commits what the wallet stored of it.
 fn pay(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId) {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     use platform_wallet::key_wallet_manager::{WalletEvent, WalletInterface};
     let to = engine
         .block_on(session.current_receive_address(wallet))
@@ -139,7 +138,6 @@ fn pay(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId) {
     for event in &events {
         session.hub.on_wallet_event(event);
     }
-    session.live().unwrap().persister.flush(wallet.0).unwrap();
 }
 
 /// What an open session shows: its loaded wallets, and `wallet`'s balances

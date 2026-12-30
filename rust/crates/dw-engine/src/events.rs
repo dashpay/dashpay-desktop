@@ -4596,7 +4596,7 @@ mod tests {
         TransactionRecord::new(
             t.clone(),
             AccountType::Standard {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -4673,7 +4673,7 @@ mod tests {
             h.restore_holds.insert(p, BTreeSet::new());
         });
         let account = AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let share = WalletCoreBalance::new(COIN, 0, 0, 0);
@@ -4771,7 +4771,11 @@ mod tests {
         let (o_held_conf, u_held_conf) = make(held_tx, 0, 2 * COIN, true);
         let (o_held_unconf, u_held_unconf) = make(held_tx, 1, COIN / 4, false);
         let (o_plain_unconf, u_plain_unconf) = make(plain_tx, 0, COIN / 2, false);
-        let acct = core.accounts.standard_bip44_accounts.get_mut(&0).unwrap();
+        let acct = core
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&key_wallet::ChildIndex::ZERO)
+            .unwrap();
         acct.utxos.insert(o_held_conf, u_held_conf);
         acct.utxos.insert(o_held_unconf, u_held_unconf);
         acct.utxos.insert(o_plain_unconf, u_plain_unconf);
@@ -4804,6 +4808,7 @@ mod tests {
         let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
         *hub.pump.platform_marks.lock().unwrap() = Some(Vec::new());
         let pass = |outcomes: Vec<(WalletId, bool)>| PlatformAddressSyncSummary {
+            pass_id: 1,
             wallet_results: (outcomes.into_iter())
                 .map(|(w, ok)| {
                     let outcome = match ok {
@@ -5067,7 +5072,7 @@ mod tests {
             TransactionRecord::new(
                 t.clone(),
                 AccountType::DashpayExternalAccount {
-                    index: 0,
+                    index: key_wallet::ChildIndex::ZERO,
                     user_identity_id: [0xaa; 32],
                     friend_identity_id: [0xbb; 32],
                 },
@@ -5701,7 +5706,9 @@ mod tests {
     fn coins_spent_in_a_block_leave_the_balance_and_their_account() {
         const COIN: u64 = 100_000_000;
         let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
-        let coinjoin = AccountType::CoinJoin { index: 0 };
+        let coinjoin = AccountType::CoinJoin {
+            index: key_wallet::ChildIndex::ZERO,
+        };
         hub.update_wallet_state(W, |s| {
             s.balance = WalletCoreBalance::new(5 * COIN, 0, 0, 0);
             (s.accounts).insert(coinjoin, WalletCoreBalance::new(2 * COIN, 0, 0, 0));
@@ -5756,7 +5763,11 @@ mod tests {
             OutPoint::new(held_tx, 0),
             OutPoint::new(Txid::from_byte_array([8; 32]), 0),
         );
-        let acct = core.accounts.standard_bip44_accounts.get_mut(&0).unwrap();
+        let acct = core
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&key_wallet::ChildIndex::ZERO)
+            .unwrap();
         acct.utxos.insert(held, make(held, 2 * COIN));
         acct.utxos.insert(plain, make(plain, COIN / 2));
         core.update_balance();
@@ -5807,7 +5818,7 @@ mod tests {
             counted.fetch_add(1, SeqCst);
         }));
         let account = AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         hub.update_wallet_state(W, |s| {

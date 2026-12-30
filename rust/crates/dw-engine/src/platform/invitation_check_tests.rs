@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use dash_sdk::platform::dashpay::{InviterInfo, encode_invitation_uri};
+use dashcore::ecdsa::EcdsaSecretKey;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::transaction::special_transaction::TransactionPayload;
 use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
@@ -13,7 +14,6 @@ use dashcore::{Network, OutPoint, PrivateKey, ScriptBuf, Transaction, TxOut, Txi
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::secp256k1::SecretKey;
 
 use super::*;
 use crate::platform::payments::Counterparty;
@@ -74,23 +74,19 @@ impl InvitationNet for Net {
 
 const DUFFS: u64 = 3_000_000;
 
-fn voucher() -> SecretKey {
-    SecretKey::from_secret_bytes([0x11; 32]).unwrap()
+fn voucher() -> EcdsaSecretKey {
+    EcdsaSecretKey::from_bytes(&[0x11; 32]).unwrap()
 }
 
-fn credit_script(key: &SecretKey) -> ScriptBuf {
-    let public = PrivateKey::new(
-        dashcore::ecdsa::EcdsaSecretKey::from_bytes(&key.to_secret_bytes()).unwrap(),
-        Network::Regtest,
-    )
-    .public_key();
+fn credit_script(key: &EcdsaSecretKey) -> ScriptBuf {
+    let public = PrivateKey::new(key.clone(), Network::Regtest).public_key();
     ScriptBuf::new_p2pkh(&public.pubkey_hash())
 }
 
 /// An asset lock whose second credit output pays `key` (the first pays
 /// another key: the voucher's output is selected, not taken at index 0).
-fn funding_tx(key: &SecretKey) -> Transaction {
-    let other = SecretKey::from_secret_bytes([0x22; 32]).unwrap();
+fn funding_tx(key: &EcdsaSecretKey) -> Transaction {
+    let other = EcdsaSecretKey::from_bytes(&[0x22; 32]).unwrap();
     Transaction {
         version: 3,
         lock_time: 0,
@@ -362,7 +358,7 @@ fn malformed_links_and_transactions() {
         invalid(InvitationInvalidReason::Malformed)
     );
     // No credit output the voucher key controls.
-    let stranger = funding_tx(&SecretKey::from_secret_bytes([0x33; 32]).unwrap());
+    let stranger = funding_tx(&EcdsaSecretKey::from_bytes(&[0x33; 32]).unwrap());
     let text = link(&stranger, Network::Regtest, None, None);
     assert_eq!(
         run(&with_tx(&stranger), &text),

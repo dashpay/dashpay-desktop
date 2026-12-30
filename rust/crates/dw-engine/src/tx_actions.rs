@@ -2072,7 +2072,6 @@ pub(crate) fn finish_marked_abandons(
         };
         persister
             .store(wallet.0, changeset)
-            .and_then(|()| persister.flush(wallet.0))
             .map_err(|e| storage(&e))?;
     }
     Ok(holds)
@@ -4424,7 +4423,6 @@ impl NetworkSession {
                 ..Default::default()
             };
             persister.store(wallet.0, changeset)?;
-            persister.flush(wallet.0)?;
             #[cfg(test)]
             if sweep_stop::take(&*persister) {
                 return Err(platform_wallet::changeset::PersistenceError::LockPoisoned);
@@ -5179,7 +5177,6 @@ impl NetworkSession {
         let read_spends = {
             let persister = Arc::clone(&persister);
             tokio::task::spawn_blocking(move || {
-                persister.flush(wallet.0).map_err(|e| e.to_string())?;
                 persister
                     .block_spent_outpoints(&wallet.0)
                     .map_err(|e| e.to_string())
@@ -5216,8 +5213,7 @@ impl NetworkSession {
                 }),
                 ..Default::default()
             };
-            persister.store(wallet.0, changeset)?;
-            persister.flush(wallet.0)
+            persister.store(wallet.0, changeset)
         })
         .await;
         if stored.is_err() || stored.as_ref().is_ok_and(|r| r.is_err()) {
@@ -5798,7 +5794,6 @@ impl NetworkSession {
                 let storage = |e: &dyn std::fmt::Display| {
                     EngineError::Storage(format!("reading a swept payment's spends: {e}"))
                 };
-                persister.flush(wallet.0).map_err(|e| storage(&e))?;
                 persister
                     .block_spent_outpoints(&wallet.0)
                     .map_err(|e| storage(&e))
@@ -6110,8 +6105,7 @@ impl NetworkSession {
                 }),
                 ..Default::default()
             };
-            persister.store(wallet.0, changeset)?;
-            persister.flush(wallet.0)
+            persister.store(wallet.0, changeset)
         })
         .await?
         .map_err(|e| EngineError::Storage(format!("dropping a dead transaction: {e}")))?;
@@ -6587,7 +6581,6 @@ impl NetworkSession {
         (self.hub.final_spend_reads).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let persister = Arc::clone(&live.persister);
         let read = tokio::task::spawn_blocking(move || {
-            persister.flush(wallet.0).map_err(|e| e.to_string())?;
             (persister.block_spent_outpoints(&wallet.0)).map_err(|e| e.to_string())
         });
         let stored = match read.await.map_err(|e| e.to_string()).flatten() {
@@ -6733,8 +6726,7 @@ impl NetworkSession {
                         }),
                         ..Default::default()
                     };
-                    persister.store(id, changeset)?;
-                    persister.flush(id)
+                    persister.store(id, changeset)
                 })
                 .await;
             }
@@ -6806,8 +6798,7 @@ impl NetworkSession {
                     }),
                     ..Default::default()
                 };
-                persister.store(id, changeset)?;
-                persister.flush(id)
+                persister.store(id, changeset)
             })
             .await;
             if swept && matches!(stored, Ok(Ok(()))) {

@@ -537,12 +537,12 @@ fn live_testnet_dashpay_sign_uri_file() {
 fn live_testnet_dashpay_sign_identity_update_adds_bound_key() {
     use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::{KeyType, SecurityLevel};
-    use dpp::secp256k1::{PublicKey, SecretKey};
     use dpp::serialization::Signable;
     use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+    use secp256k1::{PublicKey, SecretKey};
 
     const CHARTERS: &str = "EG7RGfV8fDTayC2FyVr8HwdpJh3fXDbVztcfE94UmN88";
     let file = std::env::var("DW_TESTNET_SIGN_MNEMONIC_FILE")

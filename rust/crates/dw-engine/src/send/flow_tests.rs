@@ -132,7 +132,7 @@ impl Fixture {
                         .core_wallet
                         .accounts
                         .standard_bip44_accounts
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -160,7 +160,7 @@ impl Fixture {
                             .core_wallet
                             .accounts
                             .standard_bip44_accounts
-                            .get_mut(&0)
+                            .get_mut(&key_wallet::ChildIndex::ZERO)
                             .expect("BIP44 account 0")
                             .utxos
                             .remove(&outpoint);
@@ -207,6 +207,9 @@ impl Fixture {
                             platform_wallet::TrackedAssetLock {
                                 operation_id: None,
                                 shielded_recipient: None,
+                                identity_recipient: None,
+                                minimum_recipient_credits: None,
+                                platform_address_recipients: None,
                                 out_point,
                                 transaction: Transaction {
                                     version: 3,
@@ -1699,7 +1702,7 @@ impl Fixture {
                         .core_wallet
                         .accounts
                         .standard_bip44_accounts
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -2019,7 +2022,7 @@ fn only_a_funds_account_keeps_a_payment_in_the_wallet() {
                 &key_wallet::Account {
                     parent_wallet_id: None,
                     account_type: AccountType::DashpayReceivingFunds {
-                        index: 0,
+                        index: key_wallet::ChildIndex::ZERO,
                         user_identity_id: [1; 32],
                         friend_identity_id: [2; 32],
                     },
@@ -3366,7 +3369,10 @@ impl Fixture {
                 let wallet = session.wallet(&id).await?;
                 let mut state = wallet.state_mut().await;
                 let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
-                let utxos = &mut accounts.get_mut(&0).expect("BIP44 account 0").utxos;
+                let utxos = &mut accounts
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
+                    .expect("BIP44 account 0")
+                    .utxos;
                 let one = utxos[&first].clone();
                 for outpoint in all {
                     utxos.insert(
@@ -3533,7 +3539,6 @@ fn a_restart_mid_rescan_resumes_the_replay_and_holds_spends() {
                     ..Default::default()
                 };
                 persister.store(id.0, changeset).unwrap();
-                persister.flush(id.0).unwrap();
             })
             .await
             .unwrap();
@@ -3964,7 +3969,7 @@ impl Fixture {
                 let wallet = inner.wallet(&id).await?;
                 let mut state = wallet.state_mut().await;
                 (state.core_wallet.accounts.standard_bip44_accounts)
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .utxos
                     .insert(utxo.outpoint, utxo);
@@ -5221,12 +5226,11 @@ impl Fixture {
             .unwrap()
             .to_seed("");
         let path = AccountType::DashpayReceivingFunds {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [1; 32],
             friend_identity_id: [2; 32],
         }
-        .derivation_path(network)
-        .unwrap();
+        .derivation_path(network);
         let master = ExtendedPrivKey::new_master(network, &seed[..]).unwrap();
         let xpub = ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap());
         let (s, id) = (Arc::clone(&self.session), self.wallet);
@@ -5970,7 +5974,7 @@ fn a_recordless_collateral_stays_held_after(fault: crate::history_ops::RecordFau
     let record = stored_record(
         paid,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InBlock(BlockInfo::new(120, dashcore::BlockHash::all_zeros(), 9)),
@@ -6051,7 +6055,7 @@ fn a_contacts_stored_registration_locks_its_collateral_after_a_reopen() {
         let record = stored_record(
             reg.clone(),
             AccountType::DashpayExternalAccount {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 user_identity_id: [0xaa; 32],
                 friend_identity_id: [0xbb; 32],
             },
@@ -6106,7 +6110,7 @@ fn a_collateral_sized_coin_whose_stored_record_the_history_skips_is_free_after_a
     let record = stored_record(
         paid,
         AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [0xaa; 32],
             friend_identity_id: [0xbb; 32],
         },
@@ -7246,7 +7250,7 @@ mod normal_payment_beside_mixing {
                         .core_wallet
                         .accounts
                         .coinjoin_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("CoinJoin account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -7895,7 +7899,7 @@ mod normal_payment_beside_mixing {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .unwrap();
             if let ManagedAccountType::Standard {
                 external_addresses, ..
@@ -9980,7 +9984,7 @@ fn a_found_fork_drops_a_hidden_registration_key_wallet_no_longer_holds() {
     let amount = dw_protx::params::collateral_amount(false);
     let [gone, kept, stored] = [1, 2, 3].map(|n| registration(null(0), false, n, coins(&[amount])));
     let contact = AccountType::DashpayExternalAccount {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: [0xaa; 32],
         friend_identity_id: [0xbb; 32],
     };

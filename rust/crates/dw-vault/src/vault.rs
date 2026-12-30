@@ -5572,8 +5572,8 @@ mod tests {
         let v = vault_with_wallet(dir.path(), Some(b"old-pw"), 0x5a);
         let w = [1u8; 32];
         let key = DerivationPath::from_str("m/9'/1'/5'/0'/0'/0'/0'").unwrap();
-        let peer = dpp::secp256k1::PublicKey::from_secret_key(
-            &dpp::secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap(),
+        let peer = secp256k1::PublicKey::from_secret_key(
+            &secp256k1::SecretKey::from_secret_bytes([0x42; 32]).unwrap(),
         );
 
         v.lock();

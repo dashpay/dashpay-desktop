@@ -146,7 +146,7 @@ pub(crate) fn funding_scripts(
         LockFamily::Invitation,
     );
     for (index, account) in &accounts.identity_topup {
-        add(Some(account), LockFamily::TopUp(Some(*index)));
+        add(Some(account), LockFamily::TopUp(Some(index.get())));
     }
     map
 }
@@ -835,7 +835,6 @@ async fn store_lock(
             ..Default::default()
         };
         store.store(wallet.0, changeset).map_err(storage)?;
-        store.flush(wallet.0).map_err(storage)?;
         Ok(StoredLock::Saved)
     })
     .await?
@@ -2346,8 +2345,7 @@ impl NetworkSession {
                 }),
                 ..Default::default()
             };
-            persister.store(wallet.0, changeset)?;
-            persister.flush(wallet.0)
+            persister.store(wallet.0, changeset)
         })
         .await;
         drop(wm);

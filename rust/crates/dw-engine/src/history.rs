@@ -5253,7 +5253,7 @@ mod tests {
 
     fn contact() -> AccountType {
         AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [0xaa; 32],
             friend_identity_id: [0xbb; 32],
         }
@@ -5261,7 +5261,7 @@ mod tests {
 
     fn bip44() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -5409,11 +5409,11 @@ mod tests {
     #[test]
     fn a_contacts_records_stay_out_of_activity() {
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let contact = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [1; 32],
             friend_identity_id: [2; 32],
         };

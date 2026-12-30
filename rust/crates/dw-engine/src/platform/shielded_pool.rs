@@ -4775,7 +4775,6 @@ impl PwShielded {
                     ..Default::default()
                 };
                 store.store(id.0, changeset).map_err(store_error)?;
-                store.flush(id.0).map_err(store_error)?;
             }
             Ok(())
         })
@@ -5728,12 +5727,12 @@ impl EngineDispatch {
             ));
         }
         let kind = match payload.kind {
-            ShieldedDispatchKind::TokenShieldedTransfer
+            ShieldedDispatchKind::TokenTransfer { .. }
                 if payload.account_index != SHIELDED_ACCOUNT =>
             {
                 return Err(refused("only the main account can transfer tokens"));
             }
-            ShieldedDispatchKind::TokenShieldedTransfer | ShieldedDispatchKind::Transfer => {
+            ShieldedDispatchKind::TokenTransfer { .. } | ShieldedDispatchKind::Transfer => {
                 ArtifactKind::Transfer
             }
             ShieldedDispatchKind::Unshield => ArtifactKind::Unshield,
@@ -5744,6 +5743,11 @@ impl EngineDispatch {
                 return Err(refused(
                     "a private document create is no spend of the engine's",
                 ));
+            }
+            ShieldedDispatchKind::TokenPurchase { .. }
+            | ShieldedDispatchKind::TokenUnshield { .. }
+            | ShieldedDispatchKind::TokenBurn { .. } => {
+                return Err(refused("no such token spend is the engine's"));
             }
         };
         if payload.account_index != SHIELDED_ACCOUNT
@@ -6803,6 +6807,7 @@ impl ShieldedLib for PwShielded {
             self.coordinator.store(),
             self.subwallet(),
             payment.token,
+            payment.position,
             TokenPoolSpendKind::ShieldedTransfer,
             payment.amount,
         )
@@ -6859,6 +6864,7 @@ impl ShieldedLib for PwShielded {
                 &CachedOrchardProver::new(),
             )
             .await
+            .map(drop)
             .map_err(|e| SpendError::Library(Box::new(e)))
     }
 
@@ -7447,7 +7453,9 @@ impl ShieldedLib for PwShielded {
             credit_script,
             false,
         )?;
-        let account = AssetLockFundingAccount::CoinJoin { account_index: 0 };
+        let account = AssetLockFundingAccount::CoinJoin {
+            account_index: key_wallet::ChildIndex::ZERO,
+        };
         let funded = (self.pw)
             .fund_drain_with(account, SHIELD_KEY, minimum_lock_duffs, &signer)
             .await;

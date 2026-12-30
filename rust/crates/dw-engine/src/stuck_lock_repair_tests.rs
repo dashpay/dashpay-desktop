@@ -84,6 +84,9 @@ fn stuck_on(
     let row = platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: OutPoint::new(lock.txid(), 0),
         transaction: lock.clone(),
         account_index: 0,
@@ -353,7 +356,6 @@ fn reopening_during_repair_keeps_unrelated_funding_available() {
             },
         )
         .unwrap();
-    persister.flush(id.0).unwrap();
     drop(persister);
     drop(wallet);
     phase_one(&engine, &session, id, &step, lock.txid());
@@ -716,6 +718,9 @@ fn stuck_funding_repair_excludes_inputs_held_by_another_pending_lock() {
         platform_wallet::TrackedAssetLock {
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point: OutPoint::new(lock.txid(), 0),
             transaction: lock.clone(),
             account_index: key.account,
@@ -810,6 +815,9 @@ fn track(
     let row = platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: OutPoint::new(lock.txid(), 0),
         transaction: lock.clone(),
         account_index: 0,
@@ -1099,7 +1107,11 @@ fn asset_lock(
         let w = s.wallet(&id).await?;
         let mut core = w.state().await.core_wallet.clone();
         let accounts = &mut core.accounts.standard_bip44_accounts;
-        (accounts.get_mut(&0).unwrap().utxos).retain(|at, _| taken.contains(at));
+        (accounts
+            .get_mut(&key_wallet::ChildIndex::ZERO)
+            .unwrap()
+            .utxos)
+            .retain(|at, _| taken.contains(at));
         Ok(core)
     });
     let mut core = engine.block_on(core).unwrap();
@@ -1109,12 +1121,12 @@ fn asset_lock(
             script_pubkey: foreign().output[0].script_pubkey.clone(),
         },
         funding_type,
-        identity_index: 0,
+        identity_index: key_wallet::ChildIndex::ZERO,
     };
     let built = core.build_asset_lock(
         &keys,
         &[AccountTypePreference::BIP44],
-        0,
+        key_wallet::ChildIndex::ZERO,
         vec![credit],
         1000,
         false,
@@ -1464,10 +1476,8 @@ fn the_stores_block_spends_are_read_once_per_block() {
 
 /// The store writes a block's spends in its own task.
 fn wait_spend_stored(session: &NetworkSession, id: WalletId, coin: OutPoint) {
-    use platform_wallet::changeset::PlatformWalletPersistence;
     let persister = Arc::clone(&session.live().unwrap().persister);
     eventually("the store holds the spend", || {
-        persister.flush(id.0).unwrap();
         (persister.block_spent_outpoints(&id.0).unwrap()).contains_key(&coin)
     });
 }

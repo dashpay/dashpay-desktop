@@ -798,8 +798,8 @@ fn row(
     status: DpnsNameSaleStatus,
     created: Option<u64>,
     transferred: Option<u64>,
-) -> (Identifier, DpnsNameStateEntry) {
-    let entry = DpnsNameStateEntry {
+) -> DpnsNameStateEntry {
+    DpnsNameStateEntry {
         document_id: id(document),
         wallet_identity_id: IDENTITY.into(),
         label: label.into(),
@@ -811,8 +811,7 @@ fn row(
         updated_at_ms: None,
         transferred_at_ms: transferred,
         last_synced_at_ms: 0,
-    };
-    (id(document), entry)
+    }
 }
 
 /// A restore stamps every name with one fetch time, in DPNS query order;
@@ -848,8 +847,8 @@ fn acquisition_times_come_from_the_marketplace_rows() {
             None,
         ),
     ]
-    .into_iter()
-    .collect();
+    .map(|row| (row.key(), row))
+    .into();
     let owned = owned_names(IDENTITY.into(), &names, &rows);
     assert_eq!(
         owned,
@@ -1167,12 +1166,16 @@ impl Fixture {
         self.with_identity(move |m, p| record_contest(m, label, p));
     }
 
-    fn give_rows(&self, rows: Vec<(Identifier, DpnsNameStateEntry)>) {
+    fn give_rows(&self, rows: Vec<DpnsNameStateEntry>) {
         let manager = self.session.manager().unwrap();
         let id = self.wallet;
         self.engine.block_on(async move {
             let wallet = manager.get_wallet(&id.0).await.unwrap();
-            wallet.state_mut().await.dpns_name_states.extend(rows);
+            wallet
+                .state_mut()
+                .await
+                .dpns_name_states
+                .extend(rows.into_iter().map(|row| (row.key(), row)));
         });
     }
 }

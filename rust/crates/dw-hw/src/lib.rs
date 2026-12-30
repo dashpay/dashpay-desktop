@@ -77,22 +77,21 @@ pub enum Error {
 }
 
 type Result<Value> = std::result::Result<Value, Error>;
+#[cfg(test)]
 const HARD: u32 = 1 << 31;
 
 fn derive(account: &Account, path: &DerivationPath) -> Result<(Vec<u32>, PublicKey)> {
     let steps: &[ChildNumber] = path.as_ref();
     let Some(
         [
-            ChildNumber::Normal {
-                index: branch @ 0..=1,
-            },
-            ChildNumber::Normal { index },
+            ChildNumber::Normal(branch),
+            ChildNumber::Normal(index),
         ],
     ) = steps.strip_prefix(account.path().steps())
     else {
         return Err(Error::Unsupported);
     };
-    if *index >= HARD {
+    if branch.get() > 1 {
         return Err(Error::Unsupported);
     }
     let child = account
@@ -100,7 +99,7 @@ fn derive(account: &Account, path: &DerivationPath) -> Result<(Vec<u32>, PublicK
         .derive_pub(&[steps[steps.len() - 2], steps[steps.len() - 1]])
         .map_err(|_| Error::Mismatch)?;
     let mut address_n = account.path().address_n();
-    address_n.extend([*branch, *index]);
+    address_n.extend([branch.get(), index.get()]);
     Ok((address_n, PublicKey::new(child.public_key)))
 }
 

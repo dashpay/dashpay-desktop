@@ -354,27 +354,27 @@ struct Checks {
 
 fn bip44() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: key_wallet::bip32::ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
 }
 
 fn contact_account() -> AccountType {
     AccountType::DashpayExternalAccount {
-        index: 0,
+        index: key_wallet::bip32::ChildIndex::ZERO,
         user_identity_id: OWNER,
         friend_identity_id: FRIEND,
     }
 }
 
 fn contact_xpub(seed: u8) -> Result<ExtendedPubKey, String> {
-    Wallet::from_seed_bytes(
-        [seed; 64],
+    Wallet::from_seed(
+        key_wallet::Seed::new([seed; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
     .map_err(|e| format!("contact wallet: {e}"))?
-    .get_bip44_account(0)
+    .get_bip44_account(key_wallet::bip32::ChildIndex::ZERO)
     .map(|a| a.account_xpub)
     .ok_or_else(|| "contact wallet has no BIP44 account 0".to_string())
 }
@@ -713,7 +713,7 @@ fn run_behaviour(dir: &Path, obs: &mut Vec<String>) -> Result<Checks, String> {
             checks.controls_failed.push(what);
         }
     };
-    let account0 = wallet.wallet_info.accounts.standard_bip44_accounts.get(&0);
+    let account0 = wallet.wallet_info.accounts.standard_bip44_accounts.get(&key_wallet::bip32::ChildIndex::ZERO);
     let (c1_outpoint, c1_value) = seeded.control_coin;
     let c1 = account0
         .and_then(|a| a.utxos.get(&c1_outpoint))

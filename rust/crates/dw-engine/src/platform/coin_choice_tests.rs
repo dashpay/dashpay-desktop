@@ -320,7 +320,7 @@ fn the_read_takes_only_coins_an_asset_lock_may_spend() {
         let pw = s.wallet(&wallet).await.unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         account.utxos.get_mut(&pending).unwrap().is_confirmed = false;
     });

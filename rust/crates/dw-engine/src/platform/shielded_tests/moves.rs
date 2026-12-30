@@ -654,6 +654,7 @@ fn an_unconfirmed_transition_is_pending_and_never_sent_again() {
     *lib.fail_at.lock().unwrap() = Some((
         1,
         PlatformWalletError::ShieldedSpendUnconfirmed {
+            refusal: None,
             operation: "withdraw",
             reason: "timeout".into(),
         },
@@ -743,6 +744,7 @@ fn an_unconfirmed_opening_whose_record_cannot_be_written_resumes_once_it_went() 
     *lib.fail_at.lock().unwrap() = Some((
         0,
         PlatformWalletError::ShieldedSpendUnconfirmed {
+            refusal: None,
             operation: "withdraw",
             reason: "timeout".into(),
         },
@@ -996,6 +998,7 @@ fn an_unconfirmed_opening_once_noted_reads_as_without_the_flag() {
     *lib.fail_at.lock().unwrap() = Some((
         0,
         PlatformWalletError::ShieldedSpendUnconfirmed {
+            refusal: None,
             operation: "withdraw",
             reason: "timeout".into(),
         },
@@ -1658,6 +1661,7 @@ fn a_refused_or_unconfirmed_transition_is_noted_after_the_library_returns() {
         ),
         (
             PlatformWalletError::ShieldedSpendUnconfirmed {
+                refusal: None,
                 operation: "withdraw",
                 reason: "timeout".into(),
             },
@@ -1688,6 +1692,7 @@ fn an_unreadable_read_after_a_hand_off_is_pending_not_an_error() {
     *lib.fail_at.lock().unwrap() = Some((
         0,
         PlatformWalletError::ShieldedSpendUnconfirmed {
+            refusal: None,
             operation: "withdraw",
             reason: "timeout".into(),
         },
@@ -4484,6 +4489,7 @@ fn a_window_stays_charged_for_a_first_step_whose_answer_was_lost() {
     lib.loses_record.store(true, Ordering::SeqCst);
     lib.reserved.lock().unwrap().extend(reserved(0));
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "withdraw",
         reason: "proof fetch failed".into(),
     });

@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use dashcore::blockdata::script::{Builder, Instruction, PushBytes};
 use dashcore::{Address, PublicKey, ScriptBuf};
-use dpp::secp256k1::{Message, SecretKey, ecdsa};
 use dw_protx::shared::SpecialTx;
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+use secp256k1::{Message, SecretKey, ecdsa};
 
 use super::super::recovery::{SIGNER_RUNS, spend_fee};
 use super::*;
@@ -63,7 +63,9 @@ impl Fx {
         self.run(session.on_runtime(async move {
             let wallet = inner.wallet(&id).await?;
             let state = wallet.state_mut().await;
-            let utxos = &state.core_wallet.accounts.standard_bip44_accounts[&0].utxos;
+            let utxos = &state.core_wallet.accounts.standard_bip44_accounts
+                [&key_wallet::ChildIndex::ZERO]
+                .utxos;
             Ok(utxos.get(&outpoint).map(|u| (u.value(), u.address.clone())))
         }))
         .unwrap()
@@ -78,7 +80,7 @@ impl Fx {
             let wallet = inner.wallet(&id).await?;
             let mut state = wallet.state_mut().await;
             let utxo = (state.core_wallet.accounts.standard_bip44_accounts)
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .expect("BIP44 account 0")
                 .utxos
                 .get_mut(&outpoint)
@@ -587,7 +589,7 @@ fn funded_by_a_payment(f: &Fx) -> (String, Transaction, OutPoint) {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
             .utxos;
         let mut utxo = coins.remove(&template).unwrap();

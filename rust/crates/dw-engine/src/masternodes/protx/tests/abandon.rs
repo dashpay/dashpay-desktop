@@ -966,7 +966,6 @@ impl Fx {
             + 'static,
     {
         use dash_spv::EventHandler;
-        use platform_wallet::changeset::PlatformWalletPersistence;
         let manager = self.session.manager().unwrap();
         let events: Vec<platform_wallet::key_wallet_manager::WalletEvent> =
             self.engine.block_on(async move {
@@ -980,9 +979,6 @@ impl Fx {
             self.session.hub.on_wallet_event(event);
         }
         self.session.hub.settle_rereads();
-        (self.session.live().unwrap().persister)
-            .flush(self.wallet.0)
-            .unwrap();
     }
 
     /// The scan reaches `height`, whose block holds `txs`: key-wallet
@@ -1104,14 +1100,12 @@ fn mg954_a_rival_reloaded_from_a_replaced_block_after_a_restart_releases_nothing
     {
         let live = f.session.live().unwrap();
         crate::kill9::eventually("the store keeps the rival's block", || {
-            live.persister.flush(f.wallet.0).unwrap();
             let stored = (live.persister)
                 .get_core_tx_record(f.wallet.0, &rival.txid())
                 .unwrap();
             stored.and_then(|r| r.context.block_info().map(|b| b.block_hash())) == Some(stale)
         });
         crate::kill9::eventually("the store keeps the ChainLock", || {
-            live.persister.flush(f.wallet.0).unwrap();
             let stored = live.store.load().unwrap();
             let applied = (stored.wallets.get(&f.wallet.0))
                 .and_then(|w| w.wallet_info.metadata.last_applied_chain_lock.clone());
@@ -1284,7 +1278,6 @@ fn mg953_operations_on_a_swept_payments_change_stay_conflicted_after_a_restart()
     {
         let live = f.session.live().unwrap();
         crate::kill9::eventually("the store keeps the ChainLock", || {
-            live.persister.flush(f.wallet.0).unwrap();
             let stored = live.store.load().unwrap();
             let applied = (stored.wallets.get(&f.wallet.0))
                 .and_then(|w| w.wallet_info.metadata.last_applied_chain_lock.clone());

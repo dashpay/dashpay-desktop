@@ -171,9 +171,7 @@ fn recheck_wallet(
             dashpay_payments_overlay: (!payments.is_empty()).then_some(payments),
             ..Default::default()
         };
-        (persister.store(wallet.0, changeset))
-            .and_then(|()| persister.flush(wallet.0))
-            .map_err(err)?;
+        (persister.store(wallet.0, changeset)).map_err(err)?;
     }
     (persister.put(&scope, MARKER, &[1])).map_err(err)?;
     Ok(Some(outcome))

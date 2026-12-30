@@ -188,6 +188,7 @@ impl Held {
                     auto_accept_proof,
                     core_height_created_at,
                     created_at,
+                    encrypted_shielded_address,
                 } = r;
                 c.id(sender_id)
                     .id(recipient_id)
@@ -199,6 +200,11 @@ impl Held {
                     .opt(auto_accept_proof.as_deref())
                     .u64((*core_height_created_at).into())
                     .u64(*created_at);
+                // Only when present, so a request without one keeps the
+                // digest an earlier version filed for it.
+                if let Some(address) = encrypted_shielded_address {
+                    c.bytes(address);
+                }
             }
         }
         Some(c.finish())
@@ -495,6 +501,7 @@ fn request_from_document(doc: &Document) -> Option<ContactRequest> {
     );
     request.auto_accept_proof = bytes("autoAcceptProof");
     request.encrypted_account_label = bytes("encryptedAccountLabel");
+    request.encrypted_shielded_address = bytes("encryptedShieldedAddress");
     Some(request)
 }
 
@@ -881,6 +888,7 @@ mod tests {
             ("accountReference", Value::U32(3)),
             ("encryptedPublicKey", Value::Bytes(vec![4; 96])),
             ("autoAcceptProof", Value::Bytes(vec![5; 38])),
+            ("encryptedShieldedAddress", Value::Bytes(vec![6; 60])),
         ]);
         let Document::V0(v0) = &mut d;
         v0.owner_id = sender;
@@ -897,6 +905,7 @@ mod tests {
             1_700_000_000_123,
         );
         want.auto_accept_proof = Some(vec![5; 38]);
+        want.encrypted_shielded_address = Some(vec![6; 60]);
         assert_eq!(request_from_document(&d), Some(want));
 
         let Document::V0(v0) = &mut d;

@@ -171,7 +171,7 @@ pub(crate) fn parse_account_xpub(
         )));
     }
     let account = match xpub.child_number {
-        ChildNumber::Hardened { index } => index,
+        ChildNumber::Hardened(index) => index.get(),
         other => {
             return Err(EngineError::InvalidXpub(format!(
                 "child number {other} is not a hardened account index"
@@ -843,16 +843,13 @@ impl NetworkSession {
             let wallet = wm
                 .get_wallet(&id.0)
                 .ok_or_else(|| EngineError::WalletNotFound(id.to_string()))?;
-            let acct = wallet
-                .accounts
-                .standard_bip44_accounts
-                .get(&account)
+            let acct = key_wallet::ChildIndex::new(account)
+                .ok()
+                .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
                 .ok_or_else(|| {
                     EngineError::InvalidArgument(format!("BIP44 account {account} is not derived"))
                 })?;
-            let path = acct
-                .derivation_path()
-                .map_err(|e| EngineError::Internal(format!("derivation path: {e}")))?;
+            let path = acct.derivation_path();
             Ok(AccountXpub {
                 account,
                 derivation_path: device_path.map_or_else(|| path.to_string(), |p| p.to_string()),
@@ -952,7 +949,8 @@ impl NetworkSession {
                 return Err(EngineError::WalletAlreadyExists(id.to_string()));
             }
             let account_type = AccountType::Standard {
-                index: account,
+                index: key_wallet::ChildIndex::new(account)
+                    .map_err(|e| EngineError::InvalidArgument(e.to_string()))?,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let default_name = this.next_default_name();
@@ -994,7 +992,6 @@ impl NetworkSession {
                     }
                     store
                         .store(id.0, changeset)
-                        .and_then(|()| store.flush(id.0))
                         .map_err(|e| e.to_string())
                 })
                 .await?;

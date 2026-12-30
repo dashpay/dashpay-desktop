@@ -72,7 +72,7 @@ fn mine_unlocked(f: &Fx, w: usize, tx: Transaction, height: u32) {
     let record = TransactionRecord::new(
         tx,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,

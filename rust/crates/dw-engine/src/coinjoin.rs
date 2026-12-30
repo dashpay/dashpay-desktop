@@ -2449,14 +2449,14 @@ impl NetworkSession {
         let xpub = wallet
             .accounts
             .coinjoin_accounts
-            .get(&0)
+            .get(&key_wallet::ChildIndex::ZERO)
             .map(|a| a.account_xpub)
             .ok_or_else(|| EngineError::Internal("the wallet has no CoinJoin account".into()))?;
         let account = info
             .core_wallet
             .accounts
             .coinjoin_accounts
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .ok_or_else(|| EngineError::Internal("the wallet has no CoinJoin account".into()))?;
         let now = now_secs();
         let mut out = Vec::with_capacity(count);
@@ -2501,7 +2501,12 @@ impl NetworkSession {
         let Some(info) = wm.get_wallet_info_mut(&wallet_id.0) else {
             return;
         };
-        let Some(account) = info.core_wallet.accounts.coinjoin_accounts.get_mut(&0) else {
+        let Some(account) = info
+            .core_wallet
+            .accounts
+            .coinjoin_accounts
+            .get_mut(&key_wallet::ChildIndex::ZERO)
+        else {
             return;
         };
         if let ManagedAccountType::CoinJoin {
@@ -5469,7 +5474,7 @@ mod tests {
                     .core_wallet
                     .accounts
                     .coinjoin_accounts
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .unwrap();
                 let mut utxo = account.utxos.remove(&fixture_coin).unwrap();
                 let tx = Transaction {

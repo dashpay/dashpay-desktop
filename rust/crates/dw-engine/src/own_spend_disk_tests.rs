@@ -567,7 +567,6 @@ pub(super) fn wait_stored(session: &NetworkSession, id: WalletId, txids: &[Txid]
     use platform_wallet::changeset::PlatformWalletPersistence;
     let persister = Arc::clone(&session.live().unwrap().persister);
     eventually("the store holds the transactions", || {
-        persister.flush(id.0).unwrap();
         (txids.iter()).all(|t| {
             persister
                 .get_core_tx_record(id.0, t)
@@ -616,7 +615,6 @@ pub(super) fn store_raw(
         ..Default::default()
     };
     persister.store(id.0, changeset).unwrap();
-    persister.flush(id.0).unwrap();
 }
 
 pub(super) fn abandon(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, txid: Txid) {
@@ -3796,8 +3794,6 @@ fn a_coin_a_locked_child_kept_only_by_its_lock_spends_stays_out_after_a_restart(
 
 /// Stores `coin` of `id` unspent, as a sweep's release leaves it.
 fn store_unspent(session: &NetworkSession, id: WalletId, coin: OutPoint) {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     assert!(coin.vout < 251);
     let key: Vec<u8> = (std::iter::once(32))
         .chain(coin.txid.to_byte_array())
@@ -3819,8 +3815,6 @@ fn store_unspent(session: &NetworkSession, id: WalletId, coin: OutPoint) {
 
 /// Whether the wallet's store holds `txid`'s record.
 fn stored_record(session: &NetworkSession, id: WalletId, txid: Txid) -> bool {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     let conn = rusqlite::Connection::open(session.data_dir().join(crate::session::WALLET_DB_FILE))
         .unwrap();
     conn.query_row(
@@ -3836,8 +3830,6 @@ fn stored_record(session: &NetworkSession, id: WalletId, txid: Txid) -> bool {
 /// Deletes `txid`'s row from the wallet's store, as a lost record leaves
 /// it; its lock and coin rows stay.
 fn delete_stored_record(session: &NetworkSession, id: WalletId, txid: Txid) {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     let conn = rusqlite::Connection::open(session.data_dir().join(crate::session::WALLET_DB_FILE))
         .unwrap();
     conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -4588,9 +4580,7 @@ fn wait_stored_row(
 /// its outpoint in bincode varint: the txid's length, the txid, then the
 /// vout (one byte below 251).
 fn stored_row(session: &NetworkSession, id: WalletId, outpoint: OutPoint) -> Option<(bool, bool)> {
-    use platform_wallet::changeset::PlatformWalletPersistence;
     use rusqlite::OptionalExtension;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     assert!(outpoint.vout < 251);
     let key: Vec<u8> = (std::iter::once(32))
         .chain(outpoint.txid.to_byte_array())
@@ -4843,10 +4833,9 @@ fn abandon_hold_on_a_large_wallet() {
 fn credited_with_late_events(
     engine: &Engine,
     session: &NetworkSession,
-    id: WalletId,
+    _id: WalletId,
     tx: &Transaction,
 ) -> Vec<platform_wallet::key_wallet_manager::WalletEvent> {
-    use platform_wallet::changeset::PlatformWalletPersistence;
     use platform_wallet::key_wallet_manager::WalletInterface;
     // Earlier block events spawn async reconciles that publish key-wallet's
     // current balance to the hub; wait for them before crediting `tx` so a
@@ -4862,7 +4851,6 @@ fn credited_with_late_events(
         assert!(wm.process_mempool_transaction(&tx, None).await.is_relevant);
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     });
-    session.live().unwrap().persister.flush(id.0).unwrap();
     events
 }
 
@@ -4967,7 +4955,9 @@ fn contact_key() -> key_wallet::bip32::ExtendedPrivKey {
 fn contact_address(index: u32) -> Address {
     let xpub = key_wallet::bip32::ExtendedPubKey::from_priv(&contact_key());
     let child = xpub
-        .derive_pub(&[key_wallet::bip32::ChildNumber::Normal { index }])
+        .derive_pub(&[key_wallet::bip32::ChildNumber::Normal(
+            key_wallet::ChildIndex::new_const(index),
+        )])
         .unwrap();
     Address::p2pkh(
         &dashcore::PublicKey::new(child.public_key),
@@ -4982,7 +4972,7 @@ fn add_contact_account(engine: &Engine, session: &NetworkSession, id: WalletId) 
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     let xpub = key_wallet::bip32::ExtendedPubKey::from_priv(&contact_key());
     let account_type = AccountType::DashpayExternalAccount {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: [1; 32],
         friend_identity_id: [2; 32],
     };
@@ -5016,20 +5006,20 @@ fn signed_by_contact(mut tx: Transaction, input: usize, index: u32) -> Transacti
             dashcore::sighash::EcdsaSighashType::All.to_u32(),
         )
         .unwrap();
-    let key = dpp::secp256k1::SecretKey::from_secret_bytes(
-        *(contact_key().derive_priv(&[key_wallet::bip32::ChildNumber::Normal { index }]))
-            .unwrap()
-            .private_key
-            .to_bytes(),
+    let key = secp256k1::SecretKey::from_secret_bytes(
+        *(contact_key().derive_priv(&[key_wallet::bip32::ChildNumber::Normal(
+            key_wallet::ChildIndex::new_const(index),
+        )]))
+        .unwrap()
+        .private_key
+        .to_bytes(),
     )
     .unwrap();
-    let sig = key.sign_ecdsa(dpp::secp256k1::Message::from_digest(
-        *sighash.as_byte_array(),
-    ));
+    let sig = key.sign_ecdsa(secp256k1::Message::from_digest(*sighash.as_byte_array()));
     tx.input[input].script_sig = dashcore::blockdata::script::Builder::new()
         .push_slice(dashcore::ecdsa::Signature::sighash_all(sig).serialize())
         .push_key(&dashcore::PublicKey::new(
-            dpp::secp256k1::PublicKey::from_secret_key(&key),
+            secp256k1::PublicKey::from_secret_key(&key),
         ))
         .into_script();
     tx
@@ -7038,8 +7028,6 @@ fn older_build_sweep_left_no_attribution(older: OlderSweep, with_child: bool) {
         .read_wallet(&id, |h| h.defeats.get(&payment.txid()).map(|d| d.winner))
         .expect("the defeat is recorded");
     {
-        use platform_wallet::changeset::PlatformWalletPersistence;
-        session.live().unwrap().persister.flush(id.0).unwrap();
         let conn =
             rusqlite::Connection::open(session.data_dir().join(crate::session::WALLET_DB_FILE))
                 .unwrap();
@@ -7211,7 +7199,6 @@ fn lock_fans_out_after_a_resweep(
     keep: fn(&platform_wallet::key_wallet_manager::WalletEvent) -> bool,
 ) {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     let (_dir, engine, session, id, paid) = wallet_funded_unmined();
     let (a, b) = (OutPoint::new(paid.txid(), 0), OutPoint::new(paid.txid(), 1));
     let payment = send(
@@ -7278,7 +7265,6 @@ fn lock_fans_out_after_a_resweep(
         heard.join().unwrap();
     });
     session.hub.settle_rereads();
-    session.live().unwrap().persister.flush(id.0).unwrap();
     assert!(abandoned(&engine, &session, id, payment.txid()));
     change_is_gone(
         &engine,
@@ -8365,8 +8351,6 @@ fn a_stored_rival_in_a_replaced_block_does_not_free_a_locked_payments_other_coin
 
 /// Whether the wallet's store holds a verified InstantSend lock of `txid`.
 fn stored_lock(session: &NetworkSession, id: WalletId, txid: Txid) -> bool {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     let conn = rusqlite::Connection::open(session.data_dir().join(crate::session::WALLET_DB_FILE))
         .unwrap();
     conn.query_row(
@@ -8908,7 +8892,6 @@ fn mined_below_a_chainlock(
     mined(engine, session, id, TIP + 1, vec![p.clone()]);
     let persister = Arc::clone(&session.live().unwrap().persister);
     eventually("the record stored ChainLocked", || {
-        persister.flush(id.0).unwrap();
         (persister.get_core_tx_record(id.0, &p.txid()).unwrap()).is_some_and(|r| {
             matches!(
                 r.context,
@@ -9406,6 +9389,9 @@ fn track_lock(
     let row = platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: OutPoint::new(funding.txid(), 0),
         transaction: funding.clone(),
         account_index: 0,

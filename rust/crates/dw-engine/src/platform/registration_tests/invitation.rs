@@ -133,6 +133,8 @@ fn keys_in_state(key_id: u32) -> dash_sdk::Error {
 
 fn refused(cause: dpp::consensus::ConsensusError) -> dash_sdk::Error {
     dash_sdk::Error::StateTransitionBroadcastError(dash_sdk::error::StateTransitionBroadcastError {
+        receipt: None,
+        state_around_block: None,
         code: 1,
         message: "refused".into(),
         cause: Some(cause),
@@ -994,10 +996,16 @@ fn the_librarys_claim_refusals_read_as_the_flows() {
         }),
         error(ClaimError::Invalid)
     );
-    assert_eq!(
-        read(E::AssetLockNotChainLocked("stale islock".into())),
-        error(ClaimError::NotChainLocked)
-    );
+    // Refused after it was submitted, or before: the claim waits either way.
+    for after_broadcast in [true, false] {
+        assert_eq!(
+            read(E::AssetLockNotChainLocked {
+                message: "stale islock".into(),
+                after_broadcast,
+            }),
+            error(ClaimError::NotChainLocked)
+        );
+    }
     // Another lock's refusal, or a network failure, is no verdict.
     assert!(matches!(
         read(E::Sdk(consumed(elsewhere))),
@@ -1604,6 +1612,8 @@ fn duplicate_keys_are_recognised_in_every_shape() {
     .into();
     let broadcast = |cause: Option<ConsensusError>| {
         dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            receipt: None,
+            state_around_block: None,
             code: 1,
             message: "refused".into(),
             cause,
@@ -1718,6 +1728,8 @@ fn a_replayed_claim_is_recognised_for_its_own_lock_only() {
     };
     let broadcast = |cause: ConsensusError| {
         dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            receipt: None,
+            state_around_block: None,
             code: 1,
             message: "refused".into(),
             cause: Some(cause),

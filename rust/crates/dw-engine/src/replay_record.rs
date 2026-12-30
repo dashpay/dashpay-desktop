@@ -1035,7 +1035,7 @@ impl ReplayRecords {
         wallet: WalletId,
         core: &platform_wallet::changeset::CoreChangeSet,
     ) -> Result<(), EngineError> {
-        let below = (core.new_utxos.iter().chain(&core.rescan_utxos))
+        let below = (core.new_utxos.iter())
             .filter(|u| u.height > 0)
             .map(|u| u.height - 1)
             .chain(core.block_spends_truncated_above)

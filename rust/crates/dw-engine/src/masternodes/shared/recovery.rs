@@ -8,13 +8,13 @@ use std::str::FromStr;
 
 use dashcore::blockdata::script::Instruction;
 use dashcore::{OutPoint, PublicKey, ScriptBuf, Txid};
-use dpp::secp256k1::{Message, ecdsa};
 use dw_appdb::SharedSessionRow;
 use dw_protx::shared::SpecialTx;
 use dw_protx::shared::session::Session;
 use dw_protx::shared::session::funding::decode_frozen;
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
 use key_wallet::{DerivationPath, Utxo};
+use secp256k1::{Message, ecdsa};
 use serde::Deserialize;
 
 use super::super::MasternodesError;

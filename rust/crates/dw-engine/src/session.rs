@@ -301,21 +301,6 @@ pub(crate) async fn release_after_failed_open(
     .push((key, persister));
 }
 
-/// Flushes the wallets a failed open leaves loaded, as a close does for
-/// those it keeps (DEC-1046): their writes are committed, not closed.
-async fn flush_left_loaded(persister: &Arc<SqlitePersister>, wallets: &[[u8; 32]]) {
-    for &id in wallets {
-        let persister = Arc::clone(persister);
-        let flushed = tokio::task::spawn_blocking(move || {
-            platform_wallet::changeset::PlatformWalletPersistence::flush(&*persister, id)
-        })
-        .await;
-        if !matches!(flushed, Ok(Ok(()))) {
-            tracing::warn!(wallet_id = %hex::encode(id), ?flushed, "flush after a failed open failed");
-        }
-    }
-}
-
 /// What the failed opens that found a shielded store configured keep, for
 /// the life of the process ([`end_failed_open`], and the close of a
 /// session whose open failed).
@@ -351,7 +336,6 @@ async fn end_failed_open(
             wallets = loaded.len(),
             "Q86 F1: a shielded store was configured before a failed open; it and every wallet stay as they are until the app restarts"
         );
-        flush_left_loaded(&persister, &loaded).await;
         #[cfg(test)]
         failed_open_probe::record_end(data_dir, !loaded.is_empty(), false);
         (KEPT_AFTER_FAILED_OPEN
@@ -365,7 +349,6 @@ async fn end_failed_open(
         return;
     }
     let loaded = manager.list_wallet_ids_blocking();
-    flush_left_loaded(&persister, &loaded).await;
     let released = Arc::downgrade(&persister);
     drop((manager, persister, held));
     release_after_failed_open(data_dir, released, !loaded.is_empty()).await;
@@ -2228,9 +2211,7 @@ impl NetworkSession {
         // It stays in the sealed manager, which runs nothing more (SPV
         // stopped, every loop quiesced sealed and joined, the payment hooks
         // drained, above), and its persister writes are committed before
-        // the persister drops: every `store` commits inline (the persister's default
-        // `Immediate` mode, WAL), and a flush here retries any left by a
-        // transient failure (a failed flush is logged, not returned). The
+        // the persister drops: every `store` that returned is committed. The
         // library wrote the spend's record to the shielded store before its
         // first broadcast (`arm_redrive_before_broadcast`,
         // operations.rs:4445-4515: a failed write sends nothing; its
@@ -2246,7 +2227,6 @@ impl NetworkSession {
         // `wallet_loads`, E1 r2 R2-3, r3 m1).
         if closing == Closing::FailedOpen {
             let loaded = manager.list_wallet_ids_blocking();
-            flush_left_loaded(&live.persister, &loaded).await;
             if manager.shielded_coordinator().await.is_some() {
                 let key = kept_key_off_runtime(&self.data_dir).await;
                 tracing::error!(
@@ -2306,14 +2286,6 @@ impl NetworkSession {
                 wallet_id = %hex::encode(id),
                 "kept loaded at close: a shielded payment is still being confirmed"
             );
-            let persister = Arc::clone(&live.persister);
-            let flushed = tokio::task::spawn_blocking(move || {
-                platform_wallet::changeset::PlatformWalletPersistence::flush(&*persister, id)
-            })
-            .await;
-            if !matches!(flushed, Ok(Ok(()))) {
-                tracing::warn!(wallet_id = %hex::encode(id), ?flushed, "flush on close failed");
-            }
         }
         let persister = Arc::downgrade(&live.persister);
         let appdb = Arc::downgrade(&live.appdb);
@@ -2517,6 +2489,7 @@ fn build_sdk(
     #[cfg(test)]
     if let Some(timeout) = opts.dapi_request_timeout {
         builder = builder.with_settings(dash_sdk::RequestSettings {
+            outside_active_set: None,
             connect_timeout: None,
             timeout: Some(timeout),
             retries: None,

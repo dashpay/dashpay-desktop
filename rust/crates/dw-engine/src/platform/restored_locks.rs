@@ -41,7 +41,7 @@ use dashcore::{Address, OutPoint, Transaction, TxOut};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::managed_core_keys_account::ManagedCoreKeysAccount;
 use key_wallet::transaction_checking::TransactionContext;
@@ -185,17 +185,21 @@ fn add<T: Eq + std::hash::Hash>(to: &Mutex<HashSet<T>>, new: impl Iterator<Item 
     to.len() > before
 }
 
-fn top_up_account(index: u32) -> AccountType {
+fn top_up_account(index: ChildIndex) -> AccountType {
     AccountType::IdentityTopUp {
         registration_index: index,
     }
 }
 
 /// The wallet's identity indexes with no top-up account.
-fn missing_accounts(wallet: &Wallet, info: &PlatformWalletInfo, id: WalletId) -> BTreeSet<u32> {
+fn missing_accounts(
+    wallet: &Wallet,
+    info: &PlatformWalletInfo,
+    id: WalletId,
+) -> BTreeSet<ChildIndex> {
     let managed = &info.core_wallet.accounts.identity_topup;
     (info.identity_manager.wallet_managed_identities(&id.0))
-        .filter_map(|m| m.identity_index)
+        .filter_map(|m| ChildIndex::new(m.identity_index?).ok())
         .filter(|i| !managed.contains_key(i) || !wallet.accounts.identity_topup.contains_key(i))
         .collect()
 }
@@ -236,10 +240,10 @@ pub(super) async fn adopt_accounts(session: &Arc<NetworkSession>, id: WalletId) 
             live.store.store(id.0, changes).map_err(|e| e.to_string())
         }) {
             Ok(()) => {
-                tracing::info!(wallet_id = %id, index, "an identity's top-up account was added")
+                tracing::info!(wallet_id = %id, %index, "an identity's top-up account was added")
             }
             Err(e) => {
-                tracing::warn!(wallet_id = %id, index, error = %e, "an identity's top-up account could not be added; the next unlock tries again");
+                tracing::warn!(wallet_id = %id, %index, error = %e, "an identity's top-up account could not be added; the next unlock tries again");
             }
         }
     }
@@ -249,14 +253,13 @@ pub(super) async fn adopt_accounts(session: &Arc<NetworkSession>, id: WalletId) 
 fn account_keys(
     scan: &super::VaultScanKey,
     network: Network,
-    indexes: &BTreeSet<u32>,
-) -> Result<Vec<(u32, ExtendedPubKey)>, EngineError> {
+    indexes: &BTreeSet<ChildIndex>,
+) -> Result<Vec<(ChildIndex, ExtendedPubKey)>, EngineError> {
     let refused = |e: String| EngineError::InvalidArgument(e);
-    let master = scan.resolve().map_err(|e| refused(e.to_string()))?;
+    let master = scan.master().map_err(|e| refused(e.to_string()))?;
     (indexes.iter())
         .map(|&index| {
-            let path = (top_up_account(index).derivation_path(network))
-                .map_err(|e| refused(e.to_string()))?;
+            let path = top_up_account(index).derivation_path(network);
             let key = master
                 .derive_priv(&path)
                 .map_err(|e| refused(e.to_string()))?;
@@ -271,7 +274,7 @@ fn account_keys(
 fn add_account(
     wallet: &mut Wallet,
     info: &mut PlatformWalletInfo,
-    index: u32,
+    index: ChildIndex,
     xpub: ExtendedPubKey,
     store: impl FnOnce(PlatformWalletChangeSet) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -312,7 +315,10 @@ fn add_account(
     stored
 }
 
-fn pool_entries(index: u32, account: &ManagedCoreKeysAccount) -> Vec<AccountAddressPoolEntry> {
+fn pool_entries(
+    index: ChildIndex,
+    account: &ManagedCoreKeysAccount,
+) -> Vec<AccountAddressPoolEntry> {
     (account.managed_account_type().address_pools().into_iter())
         .map(|pool| AccountAddressPoolEntry {
             account_type: top_up_account(index),
@@ -451,7 +457,7 @@ fn top_ups<'a>(
     wallet: &Wallet,
     info: &PlatformWalletInfo,
     locks: &'a [FoundLock],
-) -> Vec<(OutPoint, &'a FoundLock, u32)> {
+) -> Vec<(OutPoint, &'a FoundLock, ChildIndex)> {
     let mut accounts = info.core_wallet.accounts.identity_topup.clone();
     for (index, account) in &mut accounts {
         move_window(wallet, account, *index, LOOK_AHEAD);
@@ -476,7 +482,7 @@ fn top_ups<'a>(
 fn move_window(
     wallet: &Wallet,
     account: &mut ManagedCoreKeysAccount,
-    index: u32,
+    index: ChildIndex,
     ahead: u32,
 ) -> bool {
     let source = wallet.key_source_for_account(top_up_account(index));
@@ -488,7 +494,7 @@ fn move_window(
         match new {
             Ok(_) => moved |= pool.highest_generated() != before,
             Err(e) => {
-                tracing::warn!(index, error = %e, "a top-up account's keys could not be extended");
+                tracing::warn!(%index, error = %e, "a top-up account's keys could not be extended");
             }
         }
     }
@@ -504,6 +510,10 @@ pub(super) async fn add_keys(
     id: WalletId,
     index: u32,
 ) -> Result<(), PlatformError> {
+    // The library refuses a top-up at an index that is no child index.
+    let Ok(index) = ChildIndex::new(index) else {
+        return Ok(());
+    };
     let (manager, live) = (session.manager()?, session.live()?);
     let wm = manager.wallet_manager_arc();
     let mut wm = wm.write().await;
@@ -551,11 +561,14 @@ fn track(
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: None,
                 out_point: at,
                 transaction: lock.tx.clone(),
                 account_index: 0,
                 funding_type: AssetLockFundingType::IdentityTopUp,
-                identity_index: index,
+                identity_index: index.get(),
                 amount: output.value,
                 status: AssetLockStatus::RecoveredFromChain,
                 proof: Some(AssetLockProof::Chain(ChainAssetLockProof {

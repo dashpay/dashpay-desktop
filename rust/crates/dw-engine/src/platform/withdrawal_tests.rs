@@ -1269,6 +1269,8 @@ fn only_a_consensus_refusal_says_nothing_happened() {
         IdentityInsufficientBalanceError::new(Identifier::from([9; 32]), 1, 2).into();
     let refused = |cause: Option<ConsensusError>| {
         dash_sdk::Error::StateTransitionBroadcastError(Broadcast {
+            receipt: None,
+            state_around_block: None,
             code: cause.as_ref().map_or(13, |c| c.code()),
             message: "x".into(),
             cause,

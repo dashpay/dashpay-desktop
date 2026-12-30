@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dashcore::ecdsa::EcdsaSecretKey;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::util::strings::convert_to_homograph_safe_chars;
 use platform_wallet::AutoAcceptProofSource;
 use platform_wallet::wallet::identity::DpnsNameInfo;
@@ -943,8 +943,8 @@ fn a_user_link_must_match_platform() {
     }
 }
 
-fn key() -> SecretKey {
-    SecretKey::from_secret_bytes([0x42; 32]).unwrap()
+fn key() -> EcdsaSecretKey {
+    EcdsaSecretKey::from_bytes(&[0x42; 32]).unwrap()
 }
 
 /// A DIP-15 code as platform-wallet writes one.
@@ -1052,10 +1052,10 @@ fn a_scan_gives_a_send_its_proof() {
     let AutoAcceptProofSource::SignWithKey { secret_key, expiry } = source else {
         panic!("not signed with the scanned key");
     };
-    assert_eq!((secret_key, expiry), (key(), soon));
+    assert_eq!((secret_key.clone(), expiry), (key(), soon));
     let account_reference = 7;
     let proof = sign_auto_accept_proof(&secret_key, &id(ME), &id(BOB), account_reference, expiry);
-    let owner_key = PublicKey::from_secret_key(&key());
+    let owner_key = key().public_key();
     assert!(verify_auto_accept_proof_with_pubkey(
         &owner_key,
         &proof,
@@ -1371,7 +1371,7 @@ fn the_testnet_fixture_verifies_links_and_scans() {
     };
     let (sender, recipient) = (intent.sender, intent.recipient);
     let proof = sign_auto_accept_proof(&secret_key, &sender, &recipient, 1, expiry);
-    let owner_key = PublicKey::from_secret_key(&key());
+    let owner_key = key().public_key();
     assert!(verify_auto_accept_proof_with_pubkey(
         &owner_key, &proof, &sender, &recipient, 1
     ));

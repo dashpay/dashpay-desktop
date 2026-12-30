@@ -32,7 +32,6 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
@@ -46,6 +45,7 @@ use dw_vault::{
 };
 use key_wallet::Network;
 use key_wallet::bip32::ExtendedPrivKey;
+use secp256k1::{PublicKey, SecretKey};
 
 const WALLET: [u8; 32] = [5; 32];
 const PHRASE: &str =

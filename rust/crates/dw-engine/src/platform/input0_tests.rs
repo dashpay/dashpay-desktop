@@ -30,6 +30,9 @@ fn claims(plan: &Input0Plan) -> Vec<(u8, u64)> {
         .map(|(a, c)| match a {
             PlatformAddress::P2pkh(h) => (h[0], *c),
             PlatformAddress::P2sh(h) => (h[0], *c),
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                unreachable!("the wallet has no post-quantum address")
+            }
         })
         .collect()
 }

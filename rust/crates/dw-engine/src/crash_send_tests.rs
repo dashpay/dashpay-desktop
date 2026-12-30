@@ -1115,7 +1115,7 @@ fn a_spend_the_store_dropped_as_unsigned_is_not_restored_from_its_mark() {
     let record = TransactionRecord::new(
         claim.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::Mempool,
@@ -1134,7 +1134,6 @@ fn a_spend_the_store_dropped_as_unsigned_is_not_restored_from_its_mark() {
         ..Default::default()
     };
     live.persister.store(id.0, changeset).unwrap();
-    live.persister.flush(id.0).unwrap();
     let (scope, txid) = (id.to_string(), claim.txid());
     let mark = |prefix: &str, value: String| {
         (live.appdb)

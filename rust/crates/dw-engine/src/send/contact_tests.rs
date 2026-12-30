@@ -79,7 +79,7 @@ fn bobs_rotated_request() -> ContactRequest {
 /// The key of the external account paying contact `n`.
 fn paying_account_key(n: u8) -> DashpayAccountKey {
     DashpayAccountKey {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: [ME; 32],
         friend_identity_id: [n; 32],
     }
@@ -94,7 +94,9 @@ fn contact_xpub(n: u8) -> ExtendedPubKey {
 /// The DIP-15 address at `index` of an external account built from `xpub`.
 fn address_at(xpub: ExtendedPubKey, index: u32) -> Address {
     let child = xpub
-        .derive_pub(&[key_wallet::bip32::ChildNumber::Normal { index }])
+        .derive_pub(&[key_wallet::bip32::ChildNumber::Normal(
+            key_wallet::ChildIndex::new_const(index),
+        )])
         .unwrap();
     Address::p2pkh(
         &dashcore::PublicKey::new(child.public_key),
@@ -379,7 +381,7 @@ impl Fixture {
         xpub: ExtendedPubKey,
     ) -> (AccountType, ManagedCoreFundsAccount) {
         let account_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [ME; 32],
             friend_identity_id: [n; 32],
         };
@@ -446,7 +448,7 @@ impl Fixture {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts)
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .expect("BIP44 account 0")
                 .utxos
                 .insert(outpoint, utxo);
@@ -463,7 +465,7 @@ impl Fixture {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts)
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .expect("BIP44 account 0")
                 .utxos
                 .remove(&outpoint);
@@ -1136,7 +1138,7 @@ fn a_conflict_proves_a_lock_unsent_after_a_restart() {
     let record = TransactionRecord::new(
         conflict,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(block),
@@ -1884,7 +1886,7 @@ impl Fixture {
 
     fn cache_profile(&self, n: u8, profile: DashPayProfile) {
         self.with_me(move |me| {
-            (me.dashpay_contact_profiles_mut()).insert(
+            me.restore_dashpay_contact_profile(
                 id(n),
                 ContactProfileEntry {
                     profile: Some(profile),

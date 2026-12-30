@@ -5,7 +5,7 @@ use dashcore::blockdata::constants::MAX_MONEY;
 use dashcore::consensus::deserialize_partial;
 use dashcore::ecdsa::EcdsaSecretKey;
 use dashcore::{OutPoint, Transaction};
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 
 use super::{HdRoot, MAX_LEGACY_CHAIN_KEYS, Reader, SqliteWallet};
 use crate::descriptor::strip_checksum;
@@ -217,7 +217,9 @@ fn descriptor_keys<'a>(
                 .unwrap_or(0)
                 .min(MAX_LEGACY_CHAIN_KEYS);
             for index in start..end {
-                let Ok(child) = chain.derive_pub(&[ChildNumber::Normal { index }]) else {
+                let Ok(child) = ChildIndex::new(index)
+                    .and_then(|index| chain.derive_pub(&[ChildNumber::Normal(index)]))
+                else {
                     continue;
                 };
                 matched.extend(wanted.take(child.public_key.to_compressed().as_slice()));

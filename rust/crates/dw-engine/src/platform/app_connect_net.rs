@@ -357,7 +357,7 @@ impl ConnectNet for SdkConnect {
         wallet: &PlatformWallet,
         id: Identifier,
     ) -> Result<Identity, PlatformError> {
-        Ok(wallet.identity().refresh_identity(&id).await?)
+        Ok(wallet.identity().refresh_identity(&id, None).await?)
     }
 
     async fn refresh(
@@ -365,7 +365,7 @@ impl ConnectNet for SdkConnect {
         wallet: &PlatformWallet,
         id: Identifier,
     ) -> Result<(Identity, u64), PlatformError> {
-        let _ = wallet.identity().refresh_identity(&id).await;
+        let _ = wallet.identity().refresh_identity(&id, None).await;
         let (identity, metadata) = Identity::fetch_with_metadata(&self.0, id, None).await?;
         let identity =
             identity.ok_or_else(|| PlatformError::from(super::errors::IdentityError::NotFound))?;
@@ -413,7 +413,7 @@ impl ConnectNet for SdkConnect {
         self.0.refresh_identity_nonce(&id).await;
         let _ = self.0.get_identity_nonce(id, false, None).await;
         if result.is_ok() {
-            let _ = wallet.identity().refresh_identity(&id).await;
+            let _ = wallet.identity().refresh_identity(&id, None).await;
         }
         result.map(|_| ()).map_err(PlatformError::from)
     }
@@ -478,7 +478,7 @@ impl ConnectNet for SdkConnect {
         self.0.refresh_identity_nonce(&id).await;
         let _ = self.0.get_identity_nonce(id, false, None).await;
         if result.is_ok() {
-            let _ = wallet.identity().refresh_identity(&id).await;
+            let _ = wallet.identity().refresh_identity(&id, None).await;
         }
         result.map(|_| ()).map_err(PlatformError::from)
     }

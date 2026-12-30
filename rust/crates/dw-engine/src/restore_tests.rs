@@ -43,12 +43,14 @@ impl crate::EventSink for Silent {
 }
 
 fn cj() -> AccountType {
-    AccountType::CoinJoin { index: 0 }
+    AccountType::CoinJoin {
+        index: key_wallet::ChildIndex::ZERO,
+    }
 }
 
 fn bip44() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
     }
 }
@@ -219,7 +221,6 @@ fn store_coins(session: &NetworkSession, id: WalletId, unspent: Vec<Utxo>, spent
             },
         )
         .unwrap();
-    live.persister.flush(id.0).unwrap();
 }
 
 /// Closes the network and opens it again, offline: the wallet is loaded
@@ -502,7 +503,7 @@ fn narrow_coinjoin(engine: &Engine, session: &NetworkSession, id: WalletId) {
         )
         .unwrap();
         let accounts = &mut info.core_wallet.accounts.coinjoin_accounts;
-        *accounts.get_mut(&0).unwrap() = fresh;
+        *accounts.get_mut(&key_wallet::ChildIndex::ZERO).unwrap() = fresh;
     });
     assert_eq!(gap(engine, session, id, cj()), 100);
 }
@@ -958,7 +959,7 @@ fn insert_unraisable_account(engine: &Engine, session: &NetworkSession, id: Wall
         key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&key_wallet::Account {
             parent_wallet_id: Some(id.0),
             account_type: AccountType::Standard {
-                index: 1,
+                index: key_wallet::ChildIndex::new_const(1),
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             },
             network: dashcore::Network::Regtest,
@@ -1327,8 +1328,8 @@ fn a_watch_only_lookahead_is_stored_and_raised_on_its_account_at_load() {
         .unwrap();
     let child = xpub
         .derive_pub(&[
-            ChildNumber::Normal { index: 0 },
-            ChildNumber::Normal { index: 1_100 },
+            ChildNumber::Normal(key_wallet::ChildIndex::ZERO),
+            ChildNumber::Normal(key_wallet::ChildIndex::new_const(1_100)),
         ])
         .unwrap();
     let to = Address::p2pkh(
@@ -1341,7 +1342,7 @@ fn a_watch_only_lookahead_is_stored_and_raised_on_its_account_at_load() {
     let session = reopen(&engine, session);
 
     let account = AccountType::Standard {
-        index: 3,
+        index: key_wallet::ChildIndex::new_const(3),
         standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
     };
     engine.block_on(async {
@@ -1538,7 +1539,6 @@ fn store_checkpoint(engine: &Engine, session: &NetworkSession, id: WalletId, hei
         ..Default::default()
     };
     live.store.store(id.0, changeset).unwrap();
-    live.store.flush(id.0).unwrap();
     engine.block_on(live.replay.settled());
 }
 
@@ -1559,7 +1559,6 @@ fn store_synced_only(session: &NetworkSession, id: WalletId, height: u32) {
         ..Default::default()
     };
     live.store.store(id.0, changeset).unwrap();
-    live.store.flush(id.0).unwrap();
 }
 
 /// `id` was scanned to a block at `height`.
@@ -2120,7 +2119,6 @@ fn a_wallet_opened_unloaded_and_quit_mid_load_is_replayed_at_the_next_load() {
                 ..Default::default()
             };
             store.store(wallet.0, changeset).unwrap();
-            store.flush(wallet.0).unwrap();
             true
         }));
     }
@@ -6219,7 +6217,6 @@ fn a_start_raises_the_processed_height_to_the_scans_place() {
             ..Default::default()
         };
         live.store.store(id.0, changeset).unwrap();
-        live.store.flush(id.0).unwrap();
         if let Some(reached) = replay {
             engine
                 .block_on(live.replay.note_rewind(id, reached, 7_000, 0))
@@ -6825,7 +6822,7 @@ fn chain_address(
 /// BIP32 `m/0'`, where breadwallet and old dashj kept their coins.
 fn bip32() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         standard_account_type: key_wallet::account::StandardAccountType::BIP32Account,
     }
 }
@@ -7304,7 +7301,6 @@ fn a_power_loss_in_a_replay_keeps_the_start_below_the_spends_the_store_lost() {
             ..Default::default()
         };
         live.store.store(id.0, changeset).unwrap();
-        live.store.flush(id.0).unwrap();
     };
     let credited = || CoreChangeSet {
         new_utxos: vec![coin.clone()],

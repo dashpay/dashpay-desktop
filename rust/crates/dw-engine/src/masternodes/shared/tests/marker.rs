@@ -29,7 +29,6 @@ where
         + 'static,
 {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     let manager = f.session.manager().unwrap();
     let events: Vec<WalletEvent> = f.run(async move {
         let wm = manager.wallet_manager_arc();
@@ -42,9 +41,6 @@ where
         f.session.hub.on_wallet_event(event);
     }
     f.session.hub.settle_rereads();
-    (f.session.live().unwrap().persister)
-        .flush(f.wallets[0].0)
-        .unwrap();
 }
 
 fn mempool(f: &Fx, tx: &Transaction) {

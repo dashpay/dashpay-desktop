@@ -18,6 +18,7 @@ insecure-test-kdf = []
 fault-inject = []
 
 [dependencies]
+secp256k1 = { version = "=0.33.1", features = ["rand", "serde", "recovery"] }
 # Same crypto stack (and exact versions) platform-wallet-storage's `secrets`
 # feature locks; the OS-store slot goes through its keyring backends.
 platform-wallet-storage = { workspace = true }

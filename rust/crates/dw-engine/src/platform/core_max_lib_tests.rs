@@ -42,7 +42,7 @@ fn funding_availability_matches_the_asset_lock_builder() {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
             .utxos;
         let locked = utxos.get_mut(&locked).unwrap();
@@ -210,7 +210,7 @@ fn an_unconfirmed_coin_is_arriving_and_never_signed() {
         let pw = s.wallet(&wallet).await.unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         account.utxos.get_mut(&pending).unwrap().is_confirmed = false;
     });
@@ -324,7 +324,9 @@ fn build(w: &Wallet, route: Route, plan: &MaxPlan) -> Built {
             .unwrap();
         let signer =
             drain::drain_signer(&permit, &coins, total, route.floor(), script, true).unwrap();
-        let account = AssetLockFundingAccount::Bip44 { account_index: 0 };
+        let account = AssetLockFundingAccount::Bip44 {
+            account_index: key_wallet::ChildIndex::ZERO,
+        };
         let result = pw
             .fund_drain_with(account, key, route.floor(), &signer)
             .await;
@@ -346,9 +348,13 @@ fn account_0(w: &Wallet) -> Vec<(OutPoint, u64)> {
     w.engine.block_on(async move {
         let pw = s.wallet(&wallet).await.unwrap();
         let state = crate::wallet_read::info_of(&pw).await.unwrap();
-        (state.core_wallet.accounts.standard_bip44_accounts.get(&0))
-            .map(|a| a.utxos.values().map(|u| (u.outpoint, u.value())).collect())
-            .unwrap_or_default()
+        (state
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&key_wallet::ChildIndex::ZERO))
+        .map(|a| a.utxos.values().map(|u| (u.outpoint, u.value())).collect())
+        .unwrap_or_default()
     })
 }
 
@@ -527,7 +533,7 @@ fn an_arriving_coin_is_reported_and_is_all_that_stays() {
         let pw = s.wallet(&wallet).await.unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         account.utxos.get_mut(&pending).unwrap().is_confirmed = false;
     });
@@ -603,7 +609,7 @@ fn credit_contact(w: &Wallet, seed: u8, value: u64) -> OutPoint {
     let network = dashcore::Network::Regtest;
     let (user, friend) = ([0x11; 32], [0x22; 32]);
     let account_type = AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: user,
         friend_identity_id: friend,
     };
@@ -612,7 +618,7 @@ fn credit_contact(w: &Wallet, seed: u8, value: u64) -> OutPoint {
         .unwrap()
         .to_seed("");
     let master = ExtendedPrivKey::new_master(network, &bip39_seed[..]).unwrap();
-    let path = account_type.derivation_path(network).unwrap();
+    let path = account_type.derivation_path(network);
     let xpub = ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap());
     let (id, manager) = (w.wallet, w.session.manager().unwrap());
     w.engine.block_on(async move {
@@ -645,7 +651,7 @@ fn credit_contact(w: &Wallet, seed: u8, value: u64) -> OutPoint {
             .insert_funds_bearing_account(managed)
             .unwrap();
         let key = DashpayAccountKey {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: user,
             friend_identity_id: friend,
         };

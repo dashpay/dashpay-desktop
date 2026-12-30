@@ -329,6 +329,8 @@ pub(super) mod tests {
         let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(
             dash_sdk::Error::StateTransitionBroadcastError(
                 dash_sdk::error::StateTransitionBroadcastError {
+                    receipt: None,
+                    state_around_block: None,
                     code: 40204,
                     message: "stale".into(),
                     cause: Some(nonce_err),

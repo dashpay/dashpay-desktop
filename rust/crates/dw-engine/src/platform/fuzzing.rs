@@ -6,7 +6,7 @@ use dashcore::hashes::Hash;
 use dashcore::{Network, OutPoint, Txid};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
-use dpp::secp256k1::SecretKey;
+use secp256k1::SecretKey;
 
 use super::avatar_image::{self, Crop};
 use super::profile::{AvatarSize, CropRect};

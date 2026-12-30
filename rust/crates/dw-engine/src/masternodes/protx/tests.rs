@@ -319,7 +319,7 @@ impl Fx {
                         .core_wallet
                         .accounts
                         .standard_bip44_accounts
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -344,7 +344,7 @@ impl Fx {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .utxos
                     .remove(&outpoint);
@@ -377,7 +377,7 @@ impl Fx {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .utxos
                     .insert(outpoint, utxo);
@@ -832,7 +832,11 @@ impl Fx {
             .block_on(session.on_runtime(async move {
                 let wallet = inner.wallet(&id).await?;
                 let state = wallet.state_mut().await;
-                let account = state.core_wallet.accounts.standard_bip44_accounts.get(&0);
+                let account = state
+                    .core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get(&key_wallet::ChildIndex::ZERO);
                 Ok::<_, crate::EngineError>(account.and_then(|a| a.utxos.get(&outpoint).cloned()))
             }))
             .unwrap()
@@ -846,7 +850,6 @@ impl Fx {
             ..Default::default()
         };
         persister.store(self.wallet.0, changeset).unwrap();
-        persister.flush(self.wallet.0).unwrap();
     }
 
     /// Whether the wallet store holds `outpoint` spent (`None`: no row).
@@ -1687,8 +1690,8 @@ fn mg04_external_prepare_survives_a_restart_and_refreshes_when_spent() {
     let mut f = fx(Library::Accept);
     let fee_coin = f.credit(1, COIN);
     let other = f.credit(2, COIN);
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let address = dashcore::Address::p2pkh(&public, dashcore::Network::Regtest);
     let outpoint = OutPoint::new(Txid::from_byte_array([0x77; 32]), 1);
     let req = request(CollateralChoice::External {
@@ -2146,8 +2149,8 @@ fn mg04_evonode_existing_collateral_carries_the_fields_given() {
 fn mg04_evonode_external_signs_over_its_platform_fields() {
     let f = fx(Library::Accept);
     f.credit(1, COIN);
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let address = dashcore::Address::p2pkh(&public, dashcore::Network::Regtest);
     let outpoint = OutPoint::new(Txid::from_byte_array([0x78; 32]), 0);
     let req = evonode(
@@ -2304,8 +2307,8 @@ fn address_of(key_id: [u8; 20]) -> String {
 }
 
 fn key_id_of(secret: [u8; 32]) -> [u8; 20] {
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(secret).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(secret).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     public.pubkey_hash().to_byte_array()
 }
 
@@ -3199,8 +3202,8 @@ fn mg04_an_updates_operator_key_is_refused_while_another_registration_holds_it()
 fn mg04_an_external_submit_is_refused_while_another_operation_holds_its_service() {
     let f = fx(Library::Accept);
     f.credit(1, COIN);
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let address = dashcore::Address::p2pkh(&public, dashcore::Network::Regtest);
     let outpoint = OutPoint::new(Txid::from_byte_array([0x79; 32]), 0);
     let req = request(CollateralChoice::External {
@@ -3431,8 +3434,8 @@ fn mg04_an_external_prepare_waits_for_a_registrations_keys() {
     let f = fx(Library::Accept);
     f.credit(1, MASTERNODE_COLLATERAL + COIN);
     f.credit(2, COIN);
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let address = dashcore::Address::p2pkh(&public, dashcore::Network::Regtest);
     let req = request(CollateralChoice::External {
         outpoint: format!("{}-1", Txid::from_byte_array([0x77; 32])),
@@ -3476,8 +3479,8 @@ fn mg04_an_update_waits_for_a_registrations_keys() {
 fn mg04_a_refresh_reuses_its_own_unspent_input() {
     let f = fx(Library::Accept);
     let only = f.credit(1, COIN);
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let address = dashcore::Address::p2pkh(&public, dashcore::Network::Regtest);
     let outpoint = OutPoint::new(Txid::from_byte_array([0x77; 32]), 1);
     let req = request(CollateralChoice::External {
@@ -3543,8 +3546,8 @@ fn mg04_a_replay_holds_protx_fee_inputs() {
     };
     f.fee_of(&fund_new);
     assert!(replaying(f.register(fund_new, f.grant(COIN))));
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
-    let public = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes(EXTERNAL_KEY).unwrap();
+    let public = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let external = RegistrationRequest {
         service: "1.2.3.6".into(),
         ..request(CollateralChoice::External {
@@ -3627,7 +3630,7 @@ fn tx_record(
     tx_record_on(
         tx,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,
@@ -3722,7 +3725,7 @@ impl Fx {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .transactions_mut()
                     .insert(record.txid, record);
@@ -3839,7 +3842,7 @@ fn r71_a_contacts_registration_collateral_is_locked_and_released_by_its_hash() {
         let record = tx_record_on(
             tx.clone(),
             AccountType::DashpayExternalAccount {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 user_identity_id: [0xaa; 32],
                 friend_identity_id: [0xbb; 32],
             },
@@ -3952,7 +3955,7 @@ fn r71_a_swept_registration_kept_out_of_sight_is_forgotten() {
 
 fn contact_account() -> key_wallet::account::AccountType {
     key_wallet::account::AccountType::DashpayExternalAccount {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: [0xaa; 32],
         friend_identity_id: [0xbb; 32],
     }
@@ -4522,7 +4525,10 @@ impl Fx {
             use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
             let core = &mut w.state_mut().await.core_wallet;
             crate::events::process_to(core, 8);
-            let account = core.accounts.standard_bip44_accounts.get_mut(&0);
+            let account = core
+                .accounts
+                .standard_bip44_accounts
+                .get_mut(&key_wallet::ChildIndex::ZERO);
             let records = account.expect("BIP44 account 0").transactions_mut();
             for record in &inserted {
                 records.insert(record.txid, record.clone());
@@ -5150,7 +5156,7 @@ fn ep_t6_registrar_capability_matches_the_preview_owner_guard() {
     let record = TransactionRecord::new(
         other.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InBlock(BlockInfo::new(8, dashcore::BlockHash::all_zeros(), 0)),
@@ -5293,7 +5299,7 @@ fn ep_t2_overdue_read_recomputes_after_restart_reorg_and_confirmation() {
     let record = key_wallet::managed_account::transaction_record::TransactionRecord::new(
         f.lib.sent()[0].clone(),
         key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         },
         key_wallet::transaction_checking::TransactionContext::InBlock(

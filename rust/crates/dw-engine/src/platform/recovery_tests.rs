@@ -131,7 +131,7 @@ fn names_carry_platforms_times_and_drop_once_sold() {
             // Another identity's row says nothing about ours.
             row(SECOND, "fresh", DpnsNameSaleStatus::Owned, 1),
         ]
-        .map(|r| (r.document_id, r)),
+        .map(|r| (r.key(), r)),
     );
     let owned = owned_names(ALICE.into(), &listed, &rows);
     assert_eq!(
@@ -479,7 +479,7 @@ impl MockPlatform for Platform {
                     };
                     let document_id = Identifier::from([info.dpns_name_states.len() as u8; 32]);
                     info.dpns_name_states.insert(
-                        document_id,
+                        (raw.into(), document_id),
                         DpnsNameStateEntry {
                             document_id,
                             wallet_identity_id: raw.into(),
@@ -901,7 +901,7 @@ fn persist_name_row(
     let document_id = Identifier::from([0xD0; 32]);
     let mut states = DpnsNameStateChangeSet::default();
     states.names.insert(
-        document_id,
+        (identity.into(), document_id),
         DpnsNameStateEntry {
             document_id,
             wallet_identity_id: identity.into(),
@@ -4345,9 +4345,7 @@ fn contact_profiles_and_shown_labels_are_refetched_until_verified() {
                 }),
                 checked_at_ms: 1,
             };
-            managed
-                .dashpay_contact_profiles_mut()
-                .insert(Identifier::new(BOB), entry);
+            managed.restore_dashpay_contact_profile(Identifier::new(BOB), entry);
         })
     };
     let held = || {
@@ -4580,8 +4578,7 @@ fn the_record_step_counts_what_is_left_from_the_library() {
             (info.identity_manager)
                 .managed_identity_mut(&Identifier::new(holder))
                 .unwrap()
-                .dashpay_contact_profiles_mut()
-                .insert(Identifier::new(BOB), entry);
+                .restore_dashpay_contact_profile(Identifier::new(BOB), entry);
         }
         let wm = wm.downgrade();
         let held = held_unverified(&wm, &provenance);

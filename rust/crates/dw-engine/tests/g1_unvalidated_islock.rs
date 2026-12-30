@@ -346,7 +346,6 @@ fn store(db: &Path, wallet: WalletId, core: CoreChangeSet) {
         ..Default::default()
     };
     persister.store(wallet.0, changeset).expect("store");
-    persister.flush(wallet.0).expect("flush");
 }
 
 /// The payment as the wallet-event adapter stores one that arrived with its
@@ -361,7 +360,7 @@ fn store_locked_payment(
     let record = TransactionRecord::new(
         tx.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InstantSend(lock.clone()),

@@ -5,6 +5,9 @@
 //! [`bridge`]. The renderer is `apps/desktop` (React + TypeScript); its IPC
 //! types and command wrappers are generated ([`codegen`]).
 
+// The futures of the platform calls nest deeper than the default.
+#![recursion_limit = "256"]
+
 pub mod api;
 pub mod bridge;
 pub mod codegen;

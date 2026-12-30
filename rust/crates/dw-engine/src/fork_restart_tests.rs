@@ -990,13 +990,6 @@ impl Fx {
     /// Stores a lock row for the payment in the wallet store, `verified`
     /// or not.
     fn store_lock_row(&self, verified: bool) {
-        use platform_wallet::changeset::PlatformWalletPersistence;
-        self.session
-            .live()
-            .unwrap()
-            .persister
-            .flush(self.id.0)
-            .unwrap();
         let lock = dashcore::InstantLock {
             txid: self.p.txid(),
             inputs: self.p.input.iter().map(|i| i.previous_output).collect(),

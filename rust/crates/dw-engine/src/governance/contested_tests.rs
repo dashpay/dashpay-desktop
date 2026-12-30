@@ -29,7 +29,6 @@ use dpp::identity::v0::IdentityV0;
 use dpp::platform_value::Bytes20;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::version::PlatformVersion;
@@ -41,6 +40,7 @@ use dpp::voting::votes::Vote;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dw_governance::object::display_hex;
 use dw_vault::{Credential, GrantPurpose};
+use secp256k1::{PublicKey, SecretKey};
 
 use super::super::collateral::tests::summary;
 use super::super::records::{
@@ -990,6 +990,8 @@ fn broadcast_and_proof_answers_classify() {
     ));
     let typed = || {
         dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            receipt: None,
+            state_around_block: None,
             code: present.code(),
             message: "present".into(),
             cause: Some(present.clone()),
@@ -997,6 +999,8 @@ fn broadcast_and_proof_answers_classify() {
     };
     let untyped = || {
         dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            receipt: None,
+            state_around_block: None,
             code: 1,
             message: "no cause".into(),
             cause: None,
@@ -1131,6 +1135,8 @@ fn refusals_map_from_platforms_consensus_errors() {
         let code = e.code();
         let shapes = [
             dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                receipt: None,
+                state_around_block: None,
                 code,
                 message: e.to_string(),
                 cause: Some(e.clone()),
@@ -1148,6 +1154,8 @@ fn refusals_map_from_platforms_consensus_errors() {
     assert_eq!(
         consensus(&dash_sdk::Error::StateTransitionBroadcastError(
             StateTransitionBroadcastError {
+                receipt: None,
+                state_around_block: None,
                 code: 1,
                 message: "no cause".into(),
                 cause: None,

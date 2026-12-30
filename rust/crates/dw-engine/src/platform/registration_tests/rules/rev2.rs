@@ -89,7 +89,7 @@ async fn repair_on(s: &Arc<NetworkSession>, wallet_id: WalletId, draft: i64) {
     let record = TransactionRecord::new(
         tx,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -109,7 +109,7 @@ async fn repair_on(s: &Arc<NetworkSession>, wallet_id: WalletId, draft: i64) {
     );
     (wallet.state_mut().await.core_wallet.accounts)
         .standard_bip44_accounts
-        .get_mut(&0)
+        .get_mut(&key_wallet::ChildIndex::ZERO)
         .expect("BIP44 account 0")
         .transactions_mut()
         .insert(record.txid, record);

@@ -53,6 +53,7 @@ fn nf(position: u64) -> [u8; 32] {
 fn spend() -> PendingRedrive {
     let nullifiers: Vec<[u8; 32]> = SPENT.iter().map(|p| nf(*p)).collect();
     PendingRedrive {
+        spend_context: None,
         activity_id: [0xe1; 32],
         st_bytes: transition(1, ANCHOR, &nullifiers),
         anchor: ANCHOR,
@@ -149,6 +150,7 @@ fn a_confirmed_dispatch_keeps_its_amount_after_restart() {
         }
         let hook = pool::EngineDispatch::new(&s, &coordinator);
         hook.dispatch(ShieldedDispatchPayload {
+            token_spend: None,
             kind: ShieldedDispatchKind::Transfer,
             wallet_id: wallet.0,
             account_index: dw_vault::SHIELDED_ACCOUNT,

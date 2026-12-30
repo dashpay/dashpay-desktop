@@ -215,6 +215,7 @@ fn an_unconfirmed_payout_holds_the_contact_until_the_journal_settles_it() {
     let f = fixture(false);
     let lib = f.hooked();
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "withdraw",
         reason: "timeout".into(),
     });
@@ -597,6 +598,7 @@ fn a_second_load_clears_a_payout_the_journal_settled() {
     let f = fixture(false);
     let lib = f.hooked();
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "withdraw",
         reason: "timeout".into(),
     });
@@ -831,6 +833,7 @@ fn an_execution_the_library_could_not_attribute_keeps_the_contact_locked() {
     let f = fixture(false);
     let lib = f.hooked();
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "withdraw",
         reason: "timeout".into(),
     });

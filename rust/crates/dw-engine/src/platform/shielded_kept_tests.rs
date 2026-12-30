@@ -138,6 +138,7 @@ fn a_receipt_survives_a_restart_beside_a_kept_payment_in_the_same_scan() {
     let change = note(4, 3_000, false);
     let own = vec![7; 43];
     let input = ScanDeriveInput {
+        received_memos: Default::default(),
         outgoing: vec![ShieldedOutgoingNote {
             cmx: change.cmx,
             recipient: own.clone(),

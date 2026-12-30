@@ -1077,7 +1077,7 @@ fn a_recovery_for_a_watch_only_wallet_is_refused() {
     let mut xpub =
         ExtendedPubKey::from_priv(&ExtendedPrivKey::new_master(network, &seed[..]).unwrap());
     xpub.depth = 3;
-    xpub.child_number = ChildNumber::Hardened { index: 0 };
+    xpub.child_number = ChildNumber::Hardened(key_wallet::ChildIndex::ZERO);
     let watched = engine
         .block_on(session.import_watch_only(xpub.to_string(), Default::default()))
         .unwrap();

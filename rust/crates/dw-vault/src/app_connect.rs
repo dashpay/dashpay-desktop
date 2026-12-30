@@ -12,11 +12,11 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use dashcore::signer::double_sha;
-use dpp::secp256k1::ecdh::shared_secret_point;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use hkdf::Hkdf;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::dip9::ApplicationKeyPurpose;
+use secp256k1::ecdh::shared_secret_point;
+use secp256k1::{PublicKey, SecretKey};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -42,7 +42,7 @@ pub enum AppKey {
     Encryption {
         contract: [u8; 32],
         purpose: ApplicationKeyPurpose,
-        rotation: Option<u32>,
+        rotation: Option<ChildIndex>,
     },
 }
 
@@ -90,7 +90,7 @@ pub fn key_path(
                 network, identity, contract, purpose,
             );
             match rotation {
-                Some(index) => path.extend([ChildNumber::Hardened { index }]),
+                Some(index) => path.extend([ChildNumber::Hardened(index)]),
                 None => path,
             }
         }

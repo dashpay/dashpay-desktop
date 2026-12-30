@@ -808,7 +808,6 @@ fn outputs_with_any_credit_verdict_are_not_stored() {
             },
         )
         .unwrap();
-    store.flush(id.0).unwrap();
     let credited = BTreeSet::from([utxos[0].outpoint]);
     let stored: BTreeSet<OutPoint> = (store.load().unwrap().wallets[&id.0].wallet_info.accounts)
         .all_funding_accounts()
@@ -1448,8 +1447,6 @@ fn stored_unspent(session: &NetworkSession, id: WalletId, outpoint: OutPoint) ->
 
 /// wallet.sqlite's `spent` flag of `outpoint` for `id`; `None` without a row.
 fn stored_spent(session: &NetworkSession, id: WalletId, outpoint: OutPoint) -> Option<bool> {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     stored_spent_at(
         &session.data_dir().join(crate::session::WALLET_DB_FILE),
         id,
@@ -1875,7 +1872,6 @@ fn a_failed_abandoned_mark_write_refuses_the_abandon() {
         "the fault was hit"
     );
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     assert!(
         persister.get_core_tx_record(id.0, &txid).unwrap().is_some(),
         "the record stays stored"
@@ -2241,8 +2237,6 @@ fn an_interrupted_abandon_keeps_the_pending_child_of_a_payment_mined_elsewhere()
 
 /// Stores a lock row for `tx` in the wallet store, `verified` or not.
 fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction, verified: bool) {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     let lock = dashcore::InstantLock {
         txid: tx.txid(),
         inputs: tx.input.iter().map(|i| i.previous_output).collect(),
@@ -2369,7 +2363,6 @@ fn a_load_with_an_unreadable_abandoned_mark_claims_nothing() {
         .unwrap();
     abandon(&engine, &session, id, payment.txid());
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     assert!(
         (persister.get_core_tx_record(id.0, &payment.txid()).unwrap()).is_none(),
         "the abandon swept the record"
@@ -2494,7 +2487,6 @@ fn abandoning_again_after_a_failed_sweep_stores_it() {
         BTreeSet::from([txid])
     );
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     assert!(
         persister.get_core_tx_record(id.0, &txid).unwrap().is_none(),
         "the record is swept"
@@ -2734,7 +2726,7 @@ fn half_done_beside_a_spender_of_b(
     let record = TransactionRecord::new(
         e.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,
@@ -2924,8 +2916,6 @@ fn corrupt_record(session: &NetworkSession, id: WalletId, txid: Txid) {
 }
 
 fn alter_record(session: &NetworkSession, id: WalletId, txid: Txid, sql: &str) {
-    use platform_wallet::changeset::PlatformWalletPersistence;
-    session.live().unwrap().persister.flush(id.0).unwrap();
     let conn = rusqlite::Connection::open(session.data_dir().join(crate::session::WALLET_DB_FILE))
         .unwrap();
     conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -6418,7 +6408,6 @@ pub(super) fn store_spend(
     };
     let live = session.live().unwrap();
     live.store.store(id.0, changes).unwrap();
-    live.persister.flush(id.0).unwrap();
 }
 
 /// All coins of a payment have to be spent by it in one block.
@@ -7576,7 +7565,11 @@ fn a_watch_only_wallets_beaten_payment_is_dropped_and_its_coin_held() {
             WalletAccountCreationOptions::Default,
         )
         .unwrap();
-        let account = device.accounts.standard_bip44_accounts.get(&0).unwrap();
+        let account = device
+            .accounts
+            .standard_bip44_accounts
+            .get(&key_wallet::ChildIndex::ZERO)
+            .unwrap();
         account.account_xpub.to_string()
     };
     let options = crate::WatchOnlyOptions {
@@ -8331,7 +8324,11 @@ fn removing_and_reimporting_a_watch_only_wallet_drops_its_holds() {
             WalletAccountCreationOptions::Default,
         )
         .unwrap();
-        let account = device.accounts.standard_bip44_accounts.get(&0).unwrap();
+        let account = device
+            .accounts
+            .standard_bip44_accounts
+            .get(&key_wallet::ChildIndex::ZERO)
+            .unwrap();
         account.account_xpub.to_string()
     };
     let options = crate::WatchOnlyOptions {

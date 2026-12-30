@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use dashcore::hashes::{Hash, HashEngine, HmacEngine, sha256};
-use dpp::secp256k1::{PublicKey, SecretKey};
+use secp256k1::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};

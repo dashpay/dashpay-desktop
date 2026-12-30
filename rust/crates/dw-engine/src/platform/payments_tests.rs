@@ -764,7 +764,7 @@ fn external_account(
 ) -> (ManagedCoreFundsAccount, Vec<ScriptBuf>) {
     let xpub = account_xpub(seed);
     let account_type = AccountType::DashpayExternalAccount {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: [ME; 32],
         friend_identity_id: [contact; 32],
     };
@@ -805,14 +805,14 @@ impl Fixture {
             };
             for c in contacts {
                 let key = |user: u8, friend: u8| DashpayAccountKey {
-                    index: 0,
+                    index: key_wallet::ChildIndex::ZERO,
                     user_identity_id: [user; 32],
                     friend_identity_id: [friend; 32],
                 };
                 let k = key(ME, c);
                 let receive = dashpay_account(
                     AccountType::DashpayReceivingFunds {
-                        index: 0,
+                        index: key_wallet::ChildIndex::ZERO,
                         user_identity_id: k.user_identity_id,
                         friend_identity_id: k.friend_identity_id,
                     },
@@ -821,7 +821,7 @@ impl Fixture {
                 let xpub = account_xpub(100 + c);
                 let mut pay = dashpay_account(
                     AccountType::DashpayExternalAccount {
-                        index: 0,
+                        index: key_wallet::ChildIndex::ZERO,
                         user_identity_id: k.user_identity_id,
                         friend_identity_id: k.friend_identity_id,
                     },
@@ -873,7 +873,8 @@ impl Fixture {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
             let info = wm.get_wallet_info(&wallet.0).unwrap();
-            let account = &info.core_wallet.accounts.standard_bip44_accounts[&0];
+            let account =
+                &info.core_wallet.accounts.standard_bip44_accounts[&key_wallet::ChildIndex::ZERO];
             let pool = account.managed_account_type().address_pools()[0];
             pool.addresses()[&n].address.script_pubkey()
         })
@@ -930,7 +931,7 @@ fn with_contacts() -> Fixture {
     f.with_me(|m, _| {
         m.apply_established_contact(established_contact(BOB, 1_000_000, 2_000_000));
         m.apply_established_contact(established_contact(CAROL, 1_000_000, 2_000_000));
-        (m.dashpay_contact_profiles_mut()).insert(
+        m.restore_dashpay_contact_profile(
             id(BOB),
             ContactProfileEntry {
                 profile: Some(DashPayProfile {

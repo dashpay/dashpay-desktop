@@ -136,7 +136,7 @@ fn set_coin(
         let pw = s.wallet(&wallet).await.unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.coinjoin_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         let mut utxo = match like {
             Some(from) => {
@@ -157,7 +157,7 @@ fn drop_coin(w: &Wallet, outpoint: OutPoint) {
         let pw = s.wallet(&wallet).await.unwrap();
         let mut state = pw.state_mut().await;
         (state.core_wallet.accounts.coinjoin_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
             .utxos
             .remove(&outpoint);
@@ -252,7 +252,7 @@ fn the_librarys_drain_minimum_refuses_only_after_signing() {
         let credit_script = lib.shield_credit_script().await.unwrap();
         let signer = drain::drain_signer(&permit, &coins, total, 0, credit_script, false).unwrap();
         let (_, pw) = PwLib::open(&s, wallet).await.unwrap();
-        let account = key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount::CoinJoin { account_index: 0 };
+        let account = key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount::CoinJoin { account_index: key_wallet::ChildIndex::ZERO };
         let funded = pw.fund_drain_with(account, pool::SHIELD_KEY, total, &signer);
         (funded.await, permit)
     });

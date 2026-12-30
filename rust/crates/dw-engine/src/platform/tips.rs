@@ -68,11 +68,7 @@ pub(super) fn addresses(
     network: dashcore::Network,
 ) -> TipAddresses {
     let read = |kind: Kind| {
-        let bytes = current?
-            .properties
-            .get(kind.property_name())?
-            .as_bytes_slice()
-            .ok()?;
+        let bytes = published(&current?.properties, kind)?;
         profile_payment_address_to_string(kind, bytes, network)
     };
     TipAddresses {
@@ -83,6 +79,14 @@ pub(super) fn addresses(
     }
 }
 
+/// The address of `kind` a profile publishes, from whichever of the kind's
+/// properties holds one.
+pub(super) fn published(properties: &ProfileProperties, kind: Kind) -> Option<&[u8]> {
+    (kind.property_names().iter())
+        .filter_map(|name| properties.get(*name))
+        .find_map(|value| value.as_bytes_slice().ok())
+}
+
 pub(super) const PAYMENT_FIELDS: [Kind; 3] = [Kind::Core, Kind::Platform, Kind::Shielded];
 
 pub(super) fn supported(schema: Option<&ProfileSchema>) -> Result<(), PlatformError> {
@@ -90,7 +94,7 @@ pub(super) fn supported(schema: Option<&ProfileSchema>) -> Result<(), PlatformEr
     if !schema.is_some_and(|s| {
         PAYMENT_FIELDS
             .iter()
-            .all(|k| s.contains_key(k.property_name()))
+            .all(|k| k.property_names().iter().any(|name| s.contains_key(*name)))
     }) {
         return Err(ProfileError::UnsupportedContract.into());
     }
@@ -336,9 +340,11 @@ impl TipChange {
                     });
                 }
             }
-            properties.insert(field.property_name().into(), Value::Bytes(bytes));
+            let name = field.property_name_of(&bytes);
+            properties.retain(|key, _| !field.property_names().contains(&key.as_str()));
+            properties.insert(name.into(), Value::Bytes(bytes));
         } else {
-            properties.remove(field.property_name());
+            properties.retain(|key, _| !field.property_names().contains(&key.as_str()));
         }
         Ok(properties)
     }

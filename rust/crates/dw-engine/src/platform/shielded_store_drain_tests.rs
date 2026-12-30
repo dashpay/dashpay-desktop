@@ -405,6 +405,7 @@ impl Opened {
             &[note.nullifier, [0xee; 32]],
         );
         let payload = ShieldedDispatchPayload {
+            token_spend: None,
             kind: ShieldedDispatchKind::Transfer,
             wallet_id: main_wallet().0,
             account_index: SHIELDED_ACCOUNT,
@@ -825,6 +826,7 @@ fn an_unreadable_holds_table_keeps_the_account_unbound() {
         &[note.nullifier, [0xee; 32]],
     );
     let payload = ShieldedDispatchPayload {
+        token_spend: None,
         kind: ShieldedDispatchKind::Transfer,
         wallet_id: main_wallet().0,
         account_index: SHIELDED_ACCOUNT,
@@ -1030,6 +1032,7 @@ fn a_trusted_fallback_orphan_waits_for_a_covering_tree_proof_after_restart() {
             .arm_redrive(
                 subwallet(),
                 PendingRedrive {
+                    spend_context: None,
                     activity_id: activity,
                     anchor,
                     nullifiers: vec![note.nullifier],
@@ -1047,6 +1050,7 @@ fn a_trusted_fallback_orphan_waits_for_a_covering_tree_proof_after_restart() {
     let hook = EngineDispatch::new(&o.session, &c);
     o.engine
         .block_on(hook.dispatch(ShieldedDispatchPayload {
+            token_spend: None,
             kind: ShieldedDispatchKind::Transfer,
             wallet_id: main_wallet().0,
             account_index: SHIELDED_ACCOUNT,

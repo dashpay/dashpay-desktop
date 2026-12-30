@@ -85,7 +85,6 @@ fn stored_coins(session: &NetworkSession, id: WalletId) -> BTreeSet<OutPoint> {
 fn records(session: &NetworkSession, id: WalletId, txid: Txid) -> bool {
     use platform_wallet::changeset::PlatformWalletPersistence;
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     persister
         .get_core_tx_record(id.0, &txid)
         .expect("read the core transaction record")
@@ -321,9 +320,7 @@ impl Fx {
 
     /// The spender of A in a block the wallet store keeps.
     fn block_spender(&self) -> Option<Txid> {
-        use platform_wallet::changeset::PlatformWalletPersistence;
         let persister = Arc::clone(&self.session.live().unwrap().persister);
-        persister.flush(self.id.0).unwrap();
         let spends = persister.block_spent_outpoints(&self.id.0).unwrap();
         spends.get(&self.a).map(|s| s.spender_txid)
     }

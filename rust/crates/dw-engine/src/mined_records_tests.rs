@@ -144,7 +144,6 @@ impl Fx {
     /// The block each lock is stored in: its height, hash and time.
     fn stored(&self) -> [Option<(u32, BlockHash, u32)>; 2] {
         let persister = Arc::clone(&self.session.live().unwrap().persister);
-        persister.flush(self.id.0).unwrap();
         [0, 1].map(|i| {
             let record = persister.get_core_tx_record(self.id.0, &self.locks[i].txid());
             let context = record.unwrap().expect("stored").context;
@@ -420,7 +419,6 @@ fn stored_block(
     tx: &Transaction,
 ) -> Option<(u32, BlockHash, u32)> {
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     let record = persister.get_core_tx_record(id.0, &tx.txid());
     let context = record.unwrap().expect("stored").context;
     (context.block_info()).map(|b| (b.height(), b.block_hash(), b.timestamp()))
@@ -926,7 +924,6 @@ fn records_are_put_back_where_the_spends_do_not_read() {
     use super::own_spend_balance_tests::{coins_not_mined_yet, store_spend};
     let change = |session: &NetworkSession, id: WalletId, sql: &str, damaged: bool| {
         let live = session.live().unwrap();
-        live.persister.flush(id.0).unwrap();
         let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
         let conn = rusqlite::Connection::open(db).unwrap();
         assert_eq!(conn.execute(sql, [&id.0[..]]).unwrap(), 1);

@@ -374,7 +374,6 @@ fn a_stored_key_that_is_not_the_bound_accounts_gives_no_fundraising_address() {
         ..Default::default()
     };
     store.store(wallet.0, changeset).unwrap();
-    store.flush(wallet.0).unwrap();
 
     let refused = engine.block_on(dashpay.shielded_fundraising());
     assert_eq!(refused.map(drop).unwrap_err().code(), "internal");

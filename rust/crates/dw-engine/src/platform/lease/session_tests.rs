@@ -228,7 +228,7 @@ impl Fixture {
                         .core_wallet
                         .accounts
                         .standard_bip44_accounts
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -250,7 +250,7 @@ impl Fixture {
                 let wallet = inner.wallet(&id).await?;
                 let removed = (wallet.state_mut().await.core_wallet.accounts)
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .utxos
                     .remove(&outpoint);
@@ -312,6 +312,9 @@ impl Fixture {
                     platform_wallet::TrackedAssetLock {
                         operation_id: None,
                         shielded_recipient: None,
+                        identity_recipient: None,
+                        minimum_recipient_credits: None,
+                        platform_address_recipients: None,
                         out_point,
                         transaction: tx,
                         account_index: 0,
@@ -360,7 +363,7 @@ impl Fixture {
                 let record = TransactionRecord::new(
                     tx,
                     AccountType::Standard {
-                        index: 0,
+                        index: key_wallet::ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     context,
@@ -376,7 +379,7 @@ impl Fixture {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .transactions_mut()
                     .insert(record.txid, record);
@@ -3116,8 +3119,8 @@ fn lock_changeset(
 fn signed_lock_tx(
     input: OutPoint,
     value: u64,
-    key: &dpp::secp256k1::PublicKey,
-    sign: impl FnOnce([u8; 32]) -> dpp::secp256k1::ecdsa::Signature,
+    key: &secp256k1::PublicKey,
+    sign: impl FnOnce([u8; 32]) -> secp256k1::ecdsa::Signature,
 ) -> dashcore::Transaction {
     use dashcore::blockdata::script::{Builder, PushBytesBuf};
     let mut tx = dashcore::Transaction {
@@ -3162,6 +3165,9 @@ fn lock_changeset_of(
         AssetLockEntry {
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point,
             transaction: tx,
             account_index: 0,
@@ -3387,10 +3393,10 @@ fn mode_b_a_funding_permit_holds_the_coin_fence_until_its_lock_is_built() {
     // step's: another signer's, or the call's signature copied onto other
     // outputs (it no longer verifies; read not `Built`, which would stop
     // the process: §2a.7).
-    let other_key = dpp::secp256k1::SecretKey::from_secret_bytes([7; 32]).unwrap();
-    let other = dpp::secp256k1::PublicKey::from_secret_key(&other_key);
+    let other_key = secp256k1::SecretKey::from_secret_bytes([7; 32]).unwrap();
+    let other = secp256k1::PublicKey::from_secret_key(&other_key);
     let foreign = signed_lock_tx(b, COIN, &other, |sighash| {
-        dpp::secp256k1::ecdsa::sign(dpp::secp256k1::Message::from_digest(sighash), &other_key)
+        secp256k1::ecdsa::sign(secp256k1::Message::from_digest(sighash), &other_key)
     });
     let mut copied = own.clone();
     copied.output[0].value = COIN / 2;
@@ -3503,7 +3509,7 @@ impl Fixture {
                         .core_wallet
                         .accounts
                         .standard_bip44_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("BIP44 account 0")
                         .utxos
                         .insert(outpoint, utxo);
@@ -3526,7 +3532,8 @@ impl Fixture {
                     let wallet = session.wallet(&id).await?;
                     let state = wallet.state().await;
                     let accounts = &state.core_wallet.accounts;
-                    let utxo = &accounts.standard_bip44_accounts[&0].utxos[&outpoint];
+                    let utxo = &accounts.standard_bip44_accounts[&key_wallet::ChildIndex::ZERO]
+                        .utxos[&outpoint];
                     Ok((state.core_wallet.all_managed_accounts().into_iter())
                         .find_map(|a| a.get_address_info(&utxo.address))
                         .unwrap()
@@ -3568,7 +3575,7 @@ impl Fixture {
                         .core_wallet
                         .accounts
                         .coinjoin_accounts)
-                        .get_mut(&0)
+                        .get_mut(&key_wallet::ChildIndex::ZERO)
                         .expect("CoinJoin account 0")
                         .utxos
                         .insert(outpoint, utxo);

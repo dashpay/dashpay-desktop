@@ -371,14 +371,21 @@ pub(crate) async fn read(
                 })
                 .collect::<Vec<_>>()
         };
-        let pooled = (accounts.standard_bip44_accounts.get(&0).into_iter())
-            .chain(accounts.standard_bip32_accounts.get(&0))
-            .chain(accounts.dashpay_receival_accounts.values());
+        let pooled = (accounts
+            .standard_bip44_accounts
+            .get(&key_wallet::ChildIndex::ZERO)
+            .into_iter())
+        .chain(
+            accounts
+                .standard_bip32_accounts
+                .get(&key_wallet::ChildIndex::ZERO),
+        )
+        .chain(accounts.dashpay_receival_accounts.values());
         let account: HashMap<_, _> = pooled.flat_map(&paths_of).collect();
         let mixed: HashMap<_, _> = match include_mixed {
             true => accounts
                 .coinjoin_accounts
-                .get(&0)
+                .get(&key_wallet::ChildIndex::ZERO)
                 .map(|a| paths_of(a).into_iter().collect())
                 .unwrap_or_default(),
             false => HashMap::new(),
@@ -406,7 +413,7 @@ fn is_funding_address(path: &DerivationPath, network: dashcore::Network) -> bool
 /// account spends.
 fn in_bip44_account_0(path: &DerivationPath, network: dashcore::Network) -> bool {
     paths::is_bip44_address(path, network)
-        && path.as_ref().get(2) == Some(&ChildNumber::Hardened { index: 0 })
+        && path.as_ref().get(2) == Some(&ChildNumber::Hardened(key_wallet::ChildIndex::ZERO))
 }
 
 /// The lock of a Core Max plan of `coins` worth `total_duffs` of `key`'s
@@ -435,7 +442,9 @@ pub(crate) async fn fund(
         credit_script,
         true,
     )?;
-    let account = AssetLockFundingAccount::Bip44 { account_index: 0 };
+    let account = AssetLockFundingAccount::Bip44 {
+        account_index: key_wallet::ChildIndex::ZERO,
+    };
     let funded = (pw.fund_drain_with(account, key, minimum_lock_duffs, &signer)).await;
     if funded.is_err()
         && let Some(refusal) = signer.drain_refusal()

@@ -209,7 +209,6 @@ fn total(engine: &Engine, session: &NetworkSession, id: WalletId) -> u64 {
 fn records(session: &NetworkSession, id: WalletId, txid: Txid) -> bool {
     use platform_wallet::changeset::PlatformWalletPersistence;
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     persister
         .get_core_tx_record(id.0, &txid)
         .expect("read the core transaction record")
@@ -677,9 +676,7 @@ fn spend_story(
     coin: OutPoint,
     spender: Txid,
 ) -> String {
-    use platform_wallet::changeset::PlatformWalletPersistence;
     let persister = Arc::clone(&session.live().unwrap().persister);
-    persister.flush(id.0).unwrap();
     let row = persister
         .block_spent_outpoints(&id.0)
         .unwrap()
@@ -719,7 +716,6 @@ fn spend_story(
 #[test]
 fn a_chainlocked_spend_keeps_its_coin_when_the_payment_is_abandoned_unheard() {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     for lock_first in [false, true] {
         let (_dir, engine, session, id) = engine_wallet();
         let to: Vec<Address> = (0..COINS)
@@ -784,7 +780,6 @@ fn a_chainlocked_spend_keeps_its_coin_when_the_payment_is_abandoned_unheard() {
             session.hub.on_wallet_event(event);
         }
         session.hub.settle_rereads();
-        session.live().unwrap().persister.flush(id.0).unwrap();
         let in_session = held(&engine, &session, id).contains(&a);
         let after = spend_story(&engine, &session, id, a, w);
         let session = reopen(&engine, session);
@@ -818,7 +813,6 @@ fn a_chainlocked_spend_keeps_its_coin_when_the_payment_is_abandoned_unheard() {
 #[test]
 fn a_chainlocked_spend_keeps_a_loaded_coin_when_the_payment_is_abandoned_unheard() {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     for lock_first in [false, true] {
         let (_dir, engine, session, id) = engine_wallet();
         let to: Vec<Address> = (0..COINS)
@@ -884,7 +878,6 @@ fn a_chainlocked_spend_keeps_a_loaded_coin_when_the_payment_is_abandoned_unheard
             session.hub.on_wallet_event(event);
         }
         session.hub.settle_rereads();
-        session.live().unwrap().persister.flush(id.0).unwrap();
         let in_session = held(&engine, &session, id).contains(&a);
         let session = reopen(&engine, session);
         let after_restart = held(&engine, &session, id).contains(&a);
@@ -922,12 +915,7 @@ where
         + Send
         + 'static,
 {
-    use platform_wallet::changeset::PlatformWalletPersistence;
     deliver(engine, session, wallets[0], op);
-    let persister = Arc::clone(&session.live().unwrap().persister);
-    for id in wallets {
-        persister.flush(id.0).unwrap();
-    }
 }
 
 fn block_for(
@@ -1409,7 +1397,9 @@ fn coinjoin_address(engine: &Engine, session: &NetworkSession, id: WalletId) -> 
         let wm = wm.read().await;
         let info = &wm.get_wallet_info(&id.0).unwrap().core_wallet;
         let account = (info.accounts)
-            .funds_account(&AccountType::CoinJoin { index: 0 })
+            .funds_account(&AccountType::CoinJoin {
+                index: key_wallet::ChildIndex::ZERO,
+            })
             .unwrap();
         account.managed_account_type().address_pools()[0]
             .address_at_index(0)

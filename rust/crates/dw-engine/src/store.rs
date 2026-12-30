@@ -15,7 +15,7 @@ use dw_appdb::AppDb;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use platform_wallet::changeset::changeset::DpnsNameStateEntry;
 use platform_wallet::changeset::{
-    ClientStartState, ListedCoreTxid, PersistenceCapabilities, PersistenceError,
+    ChainTruncation, ClientStartState, ListedCoreTxid, PersistenceCapabilities, PersistenceError,
     PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet_storage::SqlitePersister;
@@ -244,10 +244,8 @@ fn apply_credit_verdicts(changeset: &mut PlatformWalletChangeSet) {
         )
     };
     let mut spent: Vec<key_wallet::Utxo> = Vec::new();
-    for utxos in [&mut core.new_utxos, &mut core.rescan_utxos] {
-        spent.extend(utxos.iter().filter(|u| beaten(u)).cloned());
-        utxos.retain(|u| !verdicts.contains_key(&u.outpoint));
-    }
+    spent.extend(core.new_utxos.iter().filter(|u| beaten(u)).cloned());
+    (core.new_utxos).retain(|u| !verdicts.contains_key(&u.outpoint));
     for utxo in spent {
         if !(core.spent_utxos.iter()).any(|u| u.outpoint == utxo.outpoint) {
             core.spent_utxos.push(utxo);
@@ -256,16 +254,8 @@ fn apply_credit_verdicts(changeset: &mut PlatformWalletChangeSet) {
 }
 
 impl PlatformWalletPersistence for WalletStore {
-    fn store_commits_inline(&self) -> bool {
-        self.inner.store_commits_inline()
-    }
-
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.inner.persistence_capabilities()
-    }
-
-    fn store_transient_is_reissuable(&self) -> bool {
-        self.inner.store_transient_is_reissuable()
     }
 
     fn persists_durably(&self) -> bool {
@@ -274,6 +264,48 @@ impl PlatformWalletPersistence for WalletStore {
 
     fn stores_dashpay_backfill(&self) -> bool {
         self.replay.get().is_some()
+    }
+
+    fn refuses_writes(&self) -> bool {
+        self.inner.refuses_writes()
+    }
+
+    /// Not followed here: the persister would delete the replaced blocks'
+    /// payments. They stay stored and are marked instead
+    /// ([`crate::fork_marks`]) with the round after the fork, which carries
+    /// `block_spends_truncated_above`.
+    fn store_chain_truncation(
+        &self,
+        _wallet_id: RawWalletId,
+        _truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<dashcore::Txid>>, PersistenceError> {
+        Ok(None)
+    }
+
+    fn assign_asset_lock_identity_recipient(
+        &self,
+        wallet_id: RawWalletId,
+        out_point: dashcore::OutPoint,
+        identity: dpp::prelude::Identifier,
+    ) -> Result<(), PersistenceError> {
+        self.inner
+            .assign_asset_lock_identity_recipient(wallet_id, out_point, identity)
+    }
+
+    fn release_unsent_pool_address(
+        &self,
+        wallet_id: RawWalletId,
+        account_type: &key_wallet::account::AccountType,
+        pool_type: key_wallet::managed_account::address_pool::AddressPoolType,
+        index: u32,
+        address: &dashcore::Address,
+    ) -> Result<(), PersistenceError> {
+        self.inner
+            .release_unsent_pool_address(wallet_id, account_type, pool_type, index, address)
+    }
+
+    fn reset_platform_address_state(&self, wallet_id: RawWalletId) -> Result<(), PersistenceError> {
+        self.inner.reset_platform_address_state(wallet_id)
     }
 
     fn store(
@@ -333,22 +365,18 @@ impl PlatformWalletPersistence for WalletStore {
         #[cfg(test)]
         let registered = changeset.wallet_metadata.is_some();
         let core = changeset.core.is_some();
-        let swept = self.inner.store_commits_inline()
-            && changeset
-                .core
-                .as_ref()
-                .is_some_and(|c| c.sweeps.iter().any(|s| !s.txids.is_empty()));
+        let swept =
+            (changeset.core.as_ref()).is_some_and(|c| c.sweeps.iter().any(|s| !s.txids.is_empty()));
         let released: Vec<_> = changeset
             .core
             .iter()
             .flat_map(|c| &c.sweeps)
             .flat_map(|s| s.released_outpoints.iter().copied())
             .collect();
-        // Committed when the call returns `Ok` (SQLite's `Immediate` mode).
+        // Committed when the call returns `Ok`.
         let committed = (changeset.core.as_ref())
             .filter(|c| !c.synced_height_is_rewind)
-            .and_then(|c| c.synced_height)
-            .filter(|_| self.inner.store_commits_inline());
+            .and_then(|c| c.synced_height);
         // The nullifiers a proved scan, or a spend's proved result, found
         // spent (the library's only two sources: sync.rs:761-777,
         // operations.rs:2847-2854): they clear the shielded spend markers
@@ -457,10 +485,6 @@ impl PlatformWalletPersistence for WalletStore {
             hook(wallet_id);
         }
         Ok(())
-    }
-
-    fn flush(&self, wallet_id: RawWalletId) -> Result<(), PersistenceError> {
-        self.inner.flush(wallet_id)
     }
 
     fn persist_tracked_masternodes(
@@ -624,37 +648,6 @@ mod tests {
         );
     }
 
-    /// A re-scan's coins are judged the same way: one with a verdict is
-    /// left out, one a block beat is stored spent, and the others stay.
-    #[test]
-    fn rescan_coins_the_wallet_did_not_credit_are_not_stored() {
-        let mut changeset = PlatformWalletChangeSet {
-            core: Some(CoreChangeSet {
-                new_utxos: vec![coin(4)],
-                rescan_utxos: (0..4).map(coin).collect(),
-                utxo_credit_verdicts: [
-                    (coin(1).outpoint, UtxoCreditVerdict::Uncredited),
-                    (
-                        coin(2).outpoint,
-                        UtxoCreditVerdict::ObservedSpent { height: 9 },
-                    ),
-                    (coin(3).outpoint, UtxoCreditVerdict::Doomed),
-                ]
-                .into(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        apply_credit_verdicts(&mut changeset);
-        let core = changeset.core.unwrap();
-        assert_eq!(outpoints(&core.rescan_utxos), [coin(0).outpoint]);
-        assert_eq!(outpoints(&core.new_utxos), [coin(4).outpoint]);
-        assert_eq!(
-            outpoints(&core.spent_utxos),
-            [2, 3].map(|v| coin(v).outpoint)
-        );
-    }
-
     /// A coin the batch already spends is not added twice.
     #[test]
     fn a_beaten_coin_the_batch_spends_is_spent_once() {
@@ -679,7 +672,6 @@ mod tests {
         let mut changeset = PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
                 new_utxos: (0..2).map(coin).collect(),
-                rescan_utxos: vec![coin(3)],
                 ..Default::default()
             }),
             ..Default::default()
@@ -687,7 +679,6 @@ mod tests {
         apply_credit_verdicts(&mut changeset);
         let core = changeset.core.unwrap();
         assert_eq!(outpoints(&core.new_utxos), [0, 1].map(|v| coin(v).outpoint));
-        assert_eq!(outpoints(&core.rescan_utxos), [coin(3).outpoint]);
         assert!(core.spent_utxos.is_empty());
 
         let mut empty = PlatformWalletChangeSet::default();

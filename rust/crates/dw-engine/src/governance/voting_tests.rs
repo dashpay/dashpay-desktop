@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use dashcore::hashes::hash160;
 use dashcore::{OutPoint, Txid};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dw_governance::object::{GovernanceObject, display_hex};
 use dw_governance::store::{GovernanceStore, ResolvedMasternode};
 use dw_governance::sync::{Phase, Shared};
 use dw_governance::vote::GovernanceVote;
 use dw_vault::{Credential, GrantPurpose};
+use secp256k1::{PublicKey, SecretKey};
 
 use super::super::collateral::tests::{snapshot, summary};
 use super::super::kept_votes::KeptVotes;

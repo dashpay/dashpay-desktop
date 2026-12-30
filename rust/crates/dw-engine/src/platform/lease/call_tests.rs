@@ -839,6 +839,9 @@ fn funding_types_map_to_stable_codes() {
     let lock = platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: dashcore::OutPoint::null(),
         transaction: dashcore::Transaction {
             version: 3,

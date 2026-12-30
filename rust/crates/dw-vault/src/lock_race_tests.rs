@@ -27,9 +27,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dpp::secp256k1::{PublicKey, SecretKey};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::{Network, Signer};
+use secp256k1::{PublicKey, SecretKey};
 use zeroize::Zeroizing;
 
 use crate::os_store::OsSecretStore;
@@ -1198,6 +1198,7 @@ fn no_use_begins_after_a_key_hold_dropped_while_an_operation_holds_a_copy() {
     assert!(!cell.live(), "the hold's key outlived the hold");
     assert_eq!(sign(&identity.clone()), Err(SignerError::Locked));
     assert_eq!(scan.master_key().map(drop), Err(SignerError::Locked));
+    assert_eq!(scan.seed().map(drop), Err(SignerError::Locked));
     // Nor can a new signer come from the held tokens: only their own hold
     // issues for them, and a borrow of it cannot outlive its drop.
     let other = held_identity(&v);

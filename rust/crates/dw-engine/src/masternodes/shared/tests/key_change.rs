@@ -1,7 +1,6 @@
 //! Change keys together (MG-04b §3.3, D25, D99–D105, slice 2d).
 
 use dashcore::hashes::sha256;
-use dpp::secp256k1::{Message as Digest, ecdsa};
 use dw_protx::shared::envelope::{SigsEnvelope, SigsKind, decode_message};
 use dw_protx::shared::key_change;
 use dw_protx::shared::rules::{SharedMn, check_update_shared_registrar};
@@ -9,6 +8,7 @@ use dw_protx::shared::{
     ProRegTxV3, ProUpShareTx, ProUpSharedRegTx, SpecialTx, TRANSACTION_PROVIDER_UPDATE_SHARE,
     TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR, payload_bytes,
 };
+use secp256k1::{Message as Digest, ecdsa};
 
 use super::super::store::reserved_of;
 use super::dissolve::{assert_update_pending, delisted, dissolve_now, listed, listed_with_reward};

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey};
-use key_wallet::bip32::{ChildNumber, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, ExtendedPrivKey, ExtendedPubKey};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -725,14 +725,11 @@ impl SqliteWallet {
             let xpub = match accounts.entry((coin, child.account)) {
                 std::collections::btree_map::Entry::Occupied(e) => *e.get(),
                 std::collections::btree_map::Entry::Vacant(e) => {
-                    let path = [
-                        ChildNumber::from_hardened_idx(44),
-                        ChildNumber::from_hardened_idx(coin),
-                        ChildNumber::from_hardened_idx(child.account),
-                    ]
-                    .into_iter()
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| corrupt("hdpubkey account"))?;
+                    let path = [44, coin, child.account]
+                        .into_iter()
+                        .map(|index| ChildIndex::new(index).map(ChildNumber::Hardened))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| corrupt("hdpubkey account"))?;
                     let account = ErasedXprv(
                         master
                             .0
@@ -742,13 +739,11 @@ impl SqliteWallet {
                     *e.insert(ExtendedPubKey::from_priv(&account.0))
                 }
             };
-            let path = [
-                ChildNumber::from_normal_idx(child.change),
-                ChildNumber::from_normal_idx(child.index),
-            ]
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| corrupt("hdpubkey record"))?;
+            let path = [child.change, child.index]
+                .into_iter()
+                .map(|index| ChildIndex::new(index).map(ChildNumber::Normal))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| corrupt("hdpubkey record"))?;
             let derived = xpub
                 .derive_pub(&path)
                 .map_err(|_| corrupt("hdpubkey record"))?;
@@ -1570,23 +1565,23 @@ pub fn write_descriptor_wallet(
     ];
     let paths: &[&[ChildNumber]] = &[
         &[
-            ChildNumber::Hardened { index: 44 },
-            ChildNumber::Hardened { index: coin },
-            ChildNumber::Hardened { index: 0 },
-            ChildNumber::Normal { index: 0 },
+            ChildNumber::Hardened(ChildIndex::new_const(44)),
+            ChildNumber::Hardened(ChildIndex::new_const(coin)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Normal(ChildIndex::ZERO),
         ],
         &[
-            ChildNumber::Hardened { index: 44 },
-            ChildNumber::Hardened { index: coin },
-            ChildNumber::Hardened { index: 0 },
-            ChildNumber::Normal { index: 1 },
+            ChildNumber::Hardened(ChildIndex::new_const(44)),
+            ChildNumber::Hardened(ChildIndex::new_const(coin)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Normal(ChildIndex::new_const(1)),
         ],
         &[
-            ChildNumber::Hardened { index: 9 },
-            ChildNumber::Hardened { index: coin },
-            ChildNumber::Hardened { index: 4 },
-            ChildNumber::Hardened { index: 0 },
-            ChildNumber::Normal { index: 0 },
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(coin)),
+            ChildNumber::Hardened(ChildIndex::new_const(4)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Normal(ChildIndex::ZERO),
         ],
     ];
 
@@ -1670,7 +1665,7 @@ pub fn write_descriptor_wallet(
 
         let last_hardened_idx = path
             .iter()
-            .rposition(|c| matches!(c, ChildNumber::Hardened { .. }))
+            .rposition(|c| matches!(c, ChildNumber::Hardened(_)))
             .unwrap_or(0);
         let lh_path: Vec<ChildNumber> = path[..=last_hardened_idx].to_vec();
         let lh_derived = ErasedXprv(
@@ -1781,8 +1776,8 @@ fn encode_xpub(xpub: &ExtendedPubKey) -> [u8; 74] {
     buf[0] = xpub.depth;
     buf[1..5].copy_from_slice(&xpub.parent_fingerprint[..]);
     let child: u32 = match xpub.child_number {
-        ChildNumber::Normal { index } => index,
-        ChildNumber::Hardened { index } => index | 0x80000000,
+        ChildNumber::Normal(index) => index.get(),
+        ChildNumber::Hardened(index) => index.get() | 0x80000000,
         _ => 0,
     };
     buf[5..9].copy_from_slice(&child.to_be_bytes());

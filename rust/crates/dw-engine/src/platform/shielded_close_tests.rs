@@ -132,6 +132,7 @@ fn spends() -> Vec<PendingRedrive> {
         .map(|n| {
             let (anchor, nullifiers) = ([0xa0 + n; 32], vec![[0x10 + n; 32], [0x20 + n; 32]]);
             PendingRedrive {
+                spend_context: None,
                 activity_id: [n; 32],
                 st_bytes: transition(n, anchor, &nullifiers),
                 anchor,

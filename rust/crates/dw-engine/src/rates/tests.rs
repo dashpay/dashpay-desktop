@@ -1186,7 +1186,7 @@ pub(crate) mod stamps {
         let r = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,

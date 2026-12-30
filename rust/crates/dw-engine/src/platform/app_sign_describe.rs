@@ -30,6 +30,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_base_transition::v2::v2_methods::DocumentBaseTransitionV2Methods;
@@ -273,6 +274,16 @@ pub(crate) fn key_type_name(kt: KeyType) -> &'static str {
         KeyType::ECDSA_HASH160 => "ECDSA_HASH160",
         KeyType::BIP13_SCRIPT_HASH => "BIP13_SCRIPT_HASH",
         KeyType::EDDSA_25519_HASH160 => "EDDSA_25519_HASH160",
+        KeyType::ML_DSA_44 => "ML_DSA_44",
+        KeyType::ML_DSA_65 => "ML_DSA_65",
+        KeyType::ML_DSA_65_HASH256 => "ML_DSA_65_HASH256",
+        KeyType::ML_DSA_65_ECDSA_P384 => "ML_DSA_65_ECDSA_P384",
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256 => "ML_DSA_65_ECDSA_P384_HASH256",
+        KeyType::SLH_DSA_SHA2_128S => "SLH_DSA_SHA2_128S",
+        KeyType::ECDSA_P384 => "ECDSA_P384",
+        KeyType::ML_KEM_768 => "ML_KEM_768",
+        KeyType::ML_KEM_1024 => "ML_KEM_1024",
+        KeyType::ML_KEM_768_ECDH_P384 => "ML_KEM_768_ECDH_P384",
     }
 }
 
@@ -897,6 +908,25 @@ pub(crate) fn describe_transition(
                             heading: format!("#{}: {}", idx + 1, does.heading),
                             fields: mfields,
                             warning: does.warning,
+                        });
+                    }
+                    // The engine has no reading of these: the terms are shown
+                    // as they are, and the request as not fully described.
+                    BatchedTransitionRef::Share(share) => {
+                        warnings.push(SignWarning::MovesFunds);
+                        description_complete = false;
+                        items.push(SignItem {
+                            heading: format!("#{}: Fee shares, {}", idx + 1, share.action_name()),
+                            fields: vec![
+                                field("Contract ID", b58(&share.data_contract_id()), true),
+                                field(
+                                    "Contract nonce",
+                                    share.identity_contract_nonce().to_string(),
+                                    true,
+                                ),
+                                field("Terms", format!("{share:?}"), true),
+                            ],
+                            warning: None,
                         });
                     }
                 }

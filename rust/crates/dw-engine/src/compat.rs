@@ -1066,7 +1066,7 @@ impl NetworkSession {
             ))
         };
         let account = key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         };
         let wm = manager.wallet_manager_arc();

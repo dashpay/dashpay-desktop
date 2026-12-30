@@ -16,8 +16,6 @@ use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Identifier, Value};
-use dpp::secp256k1::Message;
-use dpp::secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
@@ -35,6 +33,8 @@ use dw_vault::{
     VotingKey, is_contested_label,
 };
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
+use secp256k1::Message;
+use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
 
 const PRO_TX: [u8; 32] = [0x5a; 32];
 const ATTACHED: [u8; 32] = [0x07; 32];

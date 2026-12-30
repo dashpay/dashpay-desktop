@@ -24,8 +24,8 @@
 //! signing with the key binding). The vault computes every product
 //! (signature, ECDH, mask, ciphertext) and returns only that; two keys reach
 //! this module: the auto-accept key DIP-15 hands out on purpose, and the
-//! master key [`VaultScanKey`] resolves for the identity scan, released only
-//! under an `IdentityScan` grant.
+//! seed or master key [`VaultScanKey`] resolves for the identity scan,
+//! released only under an `IdentityScan` grant.
 //!
 //! Lock: every product these adapters return was released by the vault
 //! under the epoch its operation started in, and none is released once
@@ -42,7 +42,7 @@ use async_trait::async_trait;
 use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
-use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSignature};
+use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
 use dashcore::{OutPoint, ScriptBuf, Transaction};
 use dpp::ProtocolError;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
@@ -51,7 +51,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::state_transition::errors::InvalidIdentityPublicKeyTypeError;
 use dpp::version::PlatformVersion;
 use dw_vault::{ScanKey, SignerError, SignerScope, VaultSigner};
@@ -62,6 +61,7 @@ use platform_wallet::{
     ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed, PlatformWalletError,
     PrivateDocumentKeyPaths,
 };
+use secp256k1::PublicKey;
 use zeroize::Zeroizing;
 
 use super::keys_policy::{self, KeySpec, key_path};
@@ -323,7 +323,9 @@ impl VaultPlatformAddressSigner {
     fn path(&self, address: &PlatformAddress) -> Option<(&[u8; 20], &DerivationPath)> {
         match address {
             PlatformAddress::P2pkh(hash) => self.paths.get_key_value(hash),
-            PlatformAddress::P2sh(_) => None,
+            PlatformAddress::P2sh(_) | PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                None
+            }
         }
     }
 }
@@ -907,13 +909,12 @@ impl ContactCryptoProvider for VaultContactCrypto {
     async fn export_auto_accept_private_key(
         &self,
         path: &DerivationPath,
-    ) -> Result<SecretKey, PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
         let scalar = self
             .signer
             .export_auto_accept_key(path)
             .map_err(provider_error)?;
-        // The trait's type: a secp256k1 `SecretKey` does not erase itself.
-        SecretKey::from_secret_bytes(*scalar)
+        EcdsaSecretKey::from_bytes(&scalar)
             .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
@@ -1079,7 +1080,7 @@ impl ContactCryptoProvider for LockedContactCrypto {
     async fn export_auto_accept_private_key(
         &self,
         _: &DerivationPath,
-    ) -> Result<SecretKey, PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
         Err(PlatformWalletError::WalletLocked)
     }
 
@@ -1182,22 +1183,32 @@ impl VaultScanKey {
     /// Resolves the master key. A locked vault or an unreadable store is
     /// `Unavailable` (the next start may succeed); a wallet without a seed
     /// or a seed that derives nothing is `Invalid` (no retry fixes it).
-    pub fn resolve(&self) -> Result<ExtendedPrivKey, ScanKeyError> {
-        self.key.master_key().map_err(|e| match e {
-            SignerError::NoSecret
-            | SignerError::Derivation(_)
-            | SignerError::Vault(dw_vault::VaultError::Corrupt(_)) => {
-                ScanKeyError::Invalid(e.to_string())
-            }
-            other => ScanKeyError::Unavailable(other.to_string()),
-        })
+    pub fn master(&self) -> Result<ExtendedPrivKey, ScanKeyError> {
+        self.key.master_key().map_err(scan_key_error)
+    }
+
+    /// Resolves the seed the scan starts from, by the rules of
+    /// [`Self::master`].
+    pub fn seed(&self) -> Result<Zeroizing<[u8; 64]>, ScanKeyError> {
+        self.key.seed().map_err(scan_key_error)
     }
 
     /// The closure `start_wallet_subsystems` takes as its `scan_key`.
     pub fn resolver(
         &self,
-    ) -> impl Fn() -> Result<ExtendedPrivKey, ScanKeyError> + Send + Sync + '_ {
-        move || self.resolve()
+    ) -> impl Fn() -> Result<Zeroizing<[u8; 64]>, ScanKeyError> + Send + Sync + '_ {
+        move || self.seed()
+    }
+}
+
+fn scan_key_error(e: SignerError) -> ScanKeyError {
+    match e {
+        SignerError::NoSecret
+        | SignerError::Derivation(_)
+        | SignerError::Vault(dw_vault::VaultError::Corrupt(_)) => {
+            ScanKeyError::Invalid(e.to_string())
+        }
+        other => ScanKeyError::Unavailable(other.to_string()),
     }
 }
 

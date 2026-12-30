@@ -2,9 +2,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use dashcore::Network;
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPubKey};
 
-use crate::{Error, HARD, Result};
+use crate::{Error, Result};
 
 /// A device takes paths of up to eight steps, and an address adds two to its
 /// account's.
@@ -32,7 +32,7 @@ impl AccountPath {
         let (_, coin) = coin(network)?;
         Ok(Self(
             [44, coin, 0]
-                .map(|index| ChildNumber::Hardened { index })
+                .map(|index| ChildNumber::Hardened(ChildIndex::new_const(index)))
                 .to_vec(),
         ))
     }
@@ -46,7 +46,7 @@ impl AccountPath {
         };
         self.0.len() == 3
             && self.0[..2] == first.0[..2]
-            && matches!(self.0[2], ChildNumber::Hardened { index } if index <= MAX_STRICT_ACCOUNT)
+            && matches!(self.0[2], ChildNumber::Hardened(index) if index.get() <= MAX_STRICT_ACCOUNT)
     }
 
     /// `path` of a wallet that keeps this account as its first one, as the
@@ -84,14 +84,12 @@ impl FromStr for AccountPath {
                 if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
                     return Err(Error::InvalidPath);
                 }
-                let index: u32 = index.parse().map_err(|_| Error::InvalidPath)?;
-                if index >= HARD {
-                    return Err(Error::InvalidPath);
-                }
+                let index = index.parse().map_err(|_| Error::InvalidPath)?;
+                let index = ChildIndex::new(index).map_err(|_| Error::InvalidPath)?;
                 Ok(if digits.is_some() {
-                    ChildNumber::Hardened { index }
+                    ChildNumber::Hardened(index)
                 } else {
-                    ChildNumber::Normal { index }
+                    ChildNumber::Normal(index)
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -107,7 +105,7 @@ impl fmt::Display for AccountPath {
         f.write_str("m")?;
         for step in &self.0 {
             match step {
-                ChildNumber::Hardened { index } => write!(f, "/{index}'")?,
+                ChildNumber::Hardened(index) => write!(f, "/{index}'")?,
                 other => write!(f, "/{}", u32::from(*other))?,
             }
         }

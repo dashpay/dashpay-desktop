@@ -285,9 +285,16 @@ pub(crate) fn issue(
                 } else if max_credits > 0 {
                     out.signers.identity =
                         Some(scoped(SignerScope::PlatformIdentity).map_err(issuing)?);
-                    if platform_address && flow == FlowKind::Registration {
-                        out.signers.platform_address =
-                            Some(scoped(SignerScope::PlatformAddress).map_err(issuing)?);
+                    if flow == FlowKind::Registration {
+                        let seed = match &key {
+                            Some(hold) => vault.registration_seed_held(&wallet.0, hold, token),
+                            None => vault.registration_seed(&wallet.0, token),
+                        };
+                        out.signers.seed = Some(seed.map_err(issuing)?);
+                        if platform_address {
+                            out.signers.platform_address =
+                                Some(scoped(SignerScope::PlatformAddress).map_err(issuing)?);
+                        }
                     }
                 }
                 out.signers.crypto = Some(scoped(SignerScope::DashPayCrypto).map_err(issuing)?);

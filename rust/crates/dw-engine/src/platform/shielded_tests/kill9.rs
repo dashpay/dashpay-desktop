@@ -93,8 +93,12 @@ impl At {
                 let mut state = wallet.state_mut().await;
                 let accounts = &mut state.core_wallet.accounts;
                 let account = match mixed {
-                    true => accounts.coinjoin_accounts.get_mut(&0),
-                    false => accounts.standard_bip44_accounts.get_mut(&0),
+                    true => accounts
+                        .coinjoin_accounts
+                        .get_mut(&key_wallet::ChildIndex::ZERO),
+                    false => accounts
+                        .standard_bip44_accounts
+                        .get_mut(&key_wallet::ChildIndex::ZERO),
                 };
                 account.expect("the account").utxos.insert(coin, utxo);
                 Ok(coin)

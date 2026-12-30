@@ -26,7 +26,7 @@ use async_trait::async_trait;
 use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::{ExtendedPubKeySigner, Network, Signer, SignerMethod};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::paths::{self, is_bip44_path, is_coinjoin_path};
 use crate::types::{KeySource, WalletId};
@@ -535,12 +535,28 @@ impl VaultSigner {
         ) {
             return Err(SignerError::PathNotAllowed("the seed".into()));
         }
+        self.gated_seed(|seed| body(&seed[..]))
+    }
+
+    /// The wallet's seed itself, for [`crate::ScanKey`] only: the scope rule
+    /// is that of the master key, which only `Full` reaches.
+    pub(crate) fn export_seed(&self) -> Result<Zeroizing<[u8; 64]>, SignerError> {
+        if self.scope != SignerScope::Full {
+            return Err(SignerError::PathNotAllowed("the seed".into()));
+        }
+        self.gated_seed(|seed| Ok(seed.clone()))
+    }
+
+    fn gated_seed<T>(
+        &self,
+        body: impl FnOnce(&Zeroizing<[u8; 64]>) -> Result<T, SignerError>,
+    ) -> Result<T, SignerError> {
         self.vault.gated(SignerError::Locked, |gate| {
             self.alive()?;
             let seed = self
                 .vault
                 .signing_seed(gate, &self.wallet_id, self.epoch, &self.key)?;
-            body(&seed[..])
+            body(&seed)
         })
     }
 

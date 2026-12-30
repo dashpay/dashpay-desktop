@@ -176,7 +176,7 @@ fn drop_coins(f: &Fixture, spent: &HashSet<OutPoint>) {
                 let wallet = session.wallet(&id).await?;
                 let mut state = wallet.state_mut().await;
                 let account = (state.core_wallet.accounts.coinjoin_accounts)
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .unwrap();
                 account.utxos.retain(|o, _| !spent.contains(o));
                 Ok(())
@@ -925,7 +925,7 @@ fn mined_again(f: &Fixture, tx: &Transaction, height: u32) {
                 let wallet = session.wallet(&id).await?;
                 let mut state = wallet.state_mut().await;
                 let account = (state.core_wallet.accounts.coinjoin_accounts)
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .unwrap();
                 let record = TransactionRecord::new(
                     tx,
@@ -999,7 +999,7 @@ fn chainlock(f: &Fixture, height: u32) {
         },
         locked_transactions: std::collections::BTreeMap::from([(
             AccountType::Standard {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             locked,
@@ -1672,7 +1672,7 @@ fn store_mined(f: &Fixture, tx: &Transaction, height: u32) {
     let record = TransactionRecord::new(
         tx.clone(),
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InBlock(BlockInfo::new(height, f.chain.hash(height), 0)),
@@ -1707,7 +1707,6 @@ fn store_core(f: &Fixture, core: platform_wallet::changeset::CoreChangeSet) {
             },
         )
         .unwrap();
-    live.persister.flush(f.wallet.0).unwrap();
 }
 
 /// Whether `app.sqlite` refuses to delete a beaten row (a storage failure
@@ -2475,7 +2474,7 @@ fn instant_lock(f: &Fixture, o: OutPoint) {
                 let wallet = session.wallet(&id).await?;
                 let mut state = wallet.state_mut().await;
                 let account = (state.core_wallet.accounts.coinjoin_accounts)
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .unwrap();
                 let utxo = account.utxos.get_mut(&o).unwrap();
                 utxo.is_instantlocked = true;
@@ -2794,7 +2793,7 @@ fn credit_claim_coin(f: &Fixture, claim: &Transaction, vout: u32) -> OutPoint {
                 let wallet = session.wallet(&id).await?;
                 let mut state = wallet.state_mut().await;
                 (state.core_wallet.accounts.coinjoin_accounts)
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .unwrap()
                     .utxos
                     .insert(outpoint, utxo);

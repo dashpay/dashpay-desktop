@@ -151,6 +151,9 @@ pub(crate) fn tracked(
     TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point,
         proof: proof
             .then(|| AssetLockProof::Chain(ChainAssetLockProof::new(100, out_point.into()))),

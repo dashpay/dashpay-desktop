@@ -301,10 +301,14 @@ impl NetworkSession {
                 return Ok(None);
             }
             let source = core.key_source_for_account(AccountType::Standard {
-                index: 0,
+                index: key_wallet::ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             });
-            let account = info.core_wallet.accounts.standard_bip44_accounts.get(&0);
+            let account = info
+                .core_wallet
+                .accounts
+                .standard_bip44_accounts
+                .get(&key_wallet::ChildIndex::ZERO);
             match account.map(|a| a.managed_account_type()) {
                 Some(ManagedAccountType::Standard {
                     external_addresses, ..
@@ -339,7 +343,7 @@ impl NetworkSession {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&key_wallet::ChildIndex::ZERO)
             .ok_or_else(|| EngineError::Wallet("wallet has no BIP44 account 0".into()))?;
         let mut addresses = Vec::new();
         if let ManagedAccountType::Standard {

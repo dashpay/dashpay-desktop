@@ -15,8 +15,6 @@ use dashcore::blockdata::transaction::special_transaction::{
 use dashcore::ecdsa::EcdsaSecretKey;
 use dashcore::hashes::hash160;
 use dashcore::{OutPoint, Txid};
-use dpp::secp256k1::Message;
-use dpp::secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
 use dw_vault::{
     Credential, DEFAULT_QUICK_UNLOCK_SPEND_LIMIT, FundingOutcome, FundingVote, GrantKind,
     GrantPurpose, GrantToken, OwnerKey, SignerError, SignerScope, UnlockScope, Vault, VaultError,
@@ -24,6 +22,8 @@ use dw_vault::{
 };
 use key_wallet::Signer;
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
+use secp256k1::Message;
+use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
 
 const BIP44: &str = "m/44'/1'/0'/0/0";
 const GOV: GrantPurpose = GrantPurpose::Governance;

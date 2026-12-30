@@ -51,7 +51,6 @@ fn store(session: &NetworkSession, id: WalletId, core: CoreChangeSet) {
         ..Default::default()
     };
     store.store(id.0, changeset).unwrap();
-    store.flush(id.0).unwrap();
 }
 
 /// A batch carrying `x` as a new coin with `verdict`, as the bridge
@@ -228,8 +227,8 @@ fn a_reorg_after_the_verdict_keeps_the_coin_spent_across_a_restart() {
 }
 
 /// `Uncredited` names no evidence: a coin stored unspent stays so, and one
-/// with no row gets none, so a later re-scan's fill-only coin still stores
-/// it unspent.
+/// with no row gets none, so a coin a later re-scan credits is still
+/// stored unspent.
 #[test]
 fn an_uncredited_verdict_alone_writes_no_spent_row() {
     let (_dir, engine, session, id, x) = wallet_and_coin();
@@ -254,7 +253,7 @@ fn an_uncredited_verdict_alone_writes_no_spent_row() {
         &session,
         id,
         CoreChangeSet {
-            rescan_utxos: vec![y.clone()],
+            new_utxos: vec![y.clone()],
             ..Default::default()
         },
     );
@@ -264,6 +263,6 @@ fn an_uncredited_verdict_alone_writes_no_spent_row() {
         &session,
         id,
         &BTreeSet::from([y.outpoint]),
-        "Uncredited, then a re-scan's fill",
+        "Uncredited, then a re-scan's credit",
     );
 }

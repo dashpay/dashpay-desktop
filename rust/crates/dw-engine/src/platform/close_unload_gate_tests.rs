@@ -89,6 +89,7 @@ pub(super) fn subwallet(wallet: WalletId) -> SubwalletId {
 /// One shielded transfer of unknown result, as the library stores it.
 pub(super) fn redrive() -> PendingRedrive {
     PendingRedrive {
+        spend_context: None,
         activity_id: ACTIVITY,
         st_bytes: transfer(),
         anchor: ANCHOR,

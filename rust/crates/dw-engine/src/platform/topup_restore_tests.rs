@@ -133,7 +133,7 @@ fn credit_address(account: AccountType, at: u32) -> Address {
 
 fn top_up_account(index: u32) -> AccountType {
     AccountType::IdentityTopUp {
-        registration_index: index,
+        registration_index: key_wallet::ChildIndex::new_const(index),
     }
 }
 
@@ -197,7 +197,8 @@ impl Fixture {
         self.engine.block_on(async {
             let wallet = self.session.wallet(&self.wallet).await.unwrap();
             let state = wallet.state().await;
-            (state.core_wallet.accounts.identity_topup).contains_key(&index)
+            (state.core_wallet.accounts.identity_topup)
+                .contains_key(&key_wallet::ChildIndex::new_const(index))
         })
     }
 
@@ -413,7 +414,8 @@ impl Fixture {
         self.engine.block_on(async {
             let wallet = self.session.wallet(&self.wallet).await.unwrap();
             let state = wallet.state().await;
-            let account = &state.core_wallet.accounts.identity_topup[&index];
+            let account = &state.core_wallet.accounts.identity_topup
+                [&key_wallet::ChildIndex::new_const(index)];
             let pools = account.managed_account_type().address_pools();
             let keys = pools[0].addresses().values();
             keys.map(|k| k.is_used()).collect()
@@ -781,7 +783,8 @@ impl Fixture {
             let wallet = self.session.wallet(&self.wallet).await.unwrap();
             let state = wallet.state().await;
             let accounts = &state.core_wallet.accounts;
-            (accounts.standard_bip44_accounts[&0].all_script_pubkeys()).contains(script)
+            (accounts.standard_bip44_accounts[&key_wallet::ChildIndex::ZERO].all_script_pubkeys())
+                .contains(script)
         })
     }
 
@@ -811,7 +814,7 @@ impl Fixture {
 fn the_replay_of_an_older_wallet_finds_its_cut_off_top_up() {
     let mut f = fixture(false);
     let bip44 = AccountType::Standard {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
     };
     let past = credit_address(bip44, 200).script_pubkey();

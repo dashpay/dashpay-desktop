@@ -1545,6 +1545,8 @@ mod mapping_tests {
         .into();
         dash_sdk::Error::StateTransitionBroadcastError(
             dash_sdk::error::StateTransitionBroadcastError {
+                receipt: None,
+                state_around_block: None,
                 code: cause.code(),
                 message: cause.to_string(),
                 cause: Some(cause),
@@ -1687,10 +1689,12 @@ mod mapping_tests {
         let cases = [
             PlatformWalletError::PublicContactRequestUnconfirmed(id),
             PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                refusal: None,
                 identity_id: id,
                 reason: reason(),
             },
             PlatformWalletError::ShieldedSpendUnconfirmed {
+                refusal: None,
                 operation: "transfer",
                 reason: reason(),
             },

@@ -37,7 +37,6 @@ use dashcore::bls_sig_utils::BLSSignature;
 use dashcore::network::message::NetworkMessage;
 use dashcore::{InstantLock, Transaction, Txid};
 use platform_wallet::PlatformWalletInfo;
-use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet::key_wallet_manager::WalletManager;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -386,10 +385,7 @@ fn deliver_unvalidated(
     let send = |msg: NetworkMessage| engine.block_on(spv.net.inject(peer, msg));
     let tx_msg = || NetworkMessage::Tx(Box::new(tx.clone()));
     let lock_msg = || NetworkMessage::ISLock(lock.clone());
-    let tx_seen = || {
-        session.live().unwrap().persister.flush(id.0).unwrap();
-        record_stored(session, &txid) && rows(engine, session, id).len() == 1
-    };
+    let tx_seen = || record_stored(session, &txid) && rows(engine, session, id).len() == 1;
     let lock_seen =
         || instantsend_pending(engine, &spv.client) >= 1 || !spv.locks.of(&txid).is_empty();
     match order {
@@ -426,7 +422,6 @@ fn settled_violations(
     let (mut store, mut shown) = (None, None);
     let start = Instant::now();
     while start.elapsed() < SETTLE && (store.is_none() || shown.is_none()) {
-        session.live().unwrap().persister.flush(id.0).unwrap();
         let locks = lock_rows(session, id, txid);
         if store.is_none() && locks.contains(&1) {
             store = Some(format!("lock rows (verified column) {locks:?}"));
@@ -528,7 +523,6 @@ fn g1_engine_control_a_lock_the_wallet_takes_is_final() {
     super::instant_lock(&engine, &session, id, &tx);
     super::wait_stored_locked(&session, id, txid);
     wait_until("a verified lock row", || {
-        session.live().unwrap().persister.flush(id.0).unwrap();
         lock_rows(&session, id, &txid) == [1]
     });
     assert_final(&view(&engine, &session, id, &txid), PAID, "live");

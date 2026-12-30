@@ -121,8 +121,8 @@ use dashcore::{OutPoint, PublicKey, ScriptBuf, Transaction, Txid};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::{Message, ecdsa};
 use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
+use secp256k1::{Message, ecdsa};
 
 use super::call::{CallPermit, CallStep, FundingKey, FundingQuote};
 use super::fence::{CallStepInfo, CallStepStatus, JournalState};
@@ -158,6 +158,8 @@ impl From<&AssetLockStatus> for TrackedStatus {
             AssetLockStatus::RecoveredFromChain => Self::RecoveredFromChain,
             // Only the library's own wallet drain writes it: the lock is out and spent.
             AssetLockStatus::DrainCompleted => Self::Consumed,
+            // Spent too: Platform credited the lock back to this wallet.
+            AssetLockStatus::Refunded => Self::Consumed,
         }
     }
 }

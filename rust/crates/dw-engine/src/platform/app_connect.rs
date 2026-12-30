@@ -1618,7 +1618,11 @@ struct KeyPlan {
     encryption_ids: Vec<KeyID>,
 }
 
-fn app_encryption(contract: &[u8; 32], purpose: EncPurpose, rotation: Option<u32>) -> AppKey {
+fn app_encryption(
+    contract: &[u8; 32],
+    purpose: EncPurpose,
+    rotation: Option<key_wallet::ChildIndex>,
+) -> AppKey {
     AppKey::Encryption {
         contract: *contract,
         purpose: plan::enc_purpose(purpose).1,
@@ -1676,7 +1680,7 @@ fn key_plan(
                     .public_keys()
                     .get(&key_id)
                     .map(|k| k.data().to_vec());
-                for rotation in [Some(0), None] {
+                for rotation in [Some(key_wallet::ChildIndex::ZERO), None] {
                     let key = app_encryption(&binding.contract, binding.purpose, rotation);
                     let Ok(public) = keys.public(owner, app, &key) else {
                         continue;
@@ -1689,7 +1693,11 @@ fn key_plan(
                 }
             }
             EncPlan::Register => {
-                let key = app_encryption(&binding.contract, binding.purpose, Some(0));
+                let key = app_encryption(
+                    &binding.contract,
+                    binding.purpose,
+                    Some(key_wallet::ChildIndex::ZERO),
+                );
                 let public = keys.public(owner, app, &key)?;
                 out.add.push(plan::encryption_key(
                     &binding.contract,

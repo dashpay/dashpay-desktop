@@ -990,8 +990,7 @@ impl NetworkSession {
                 }),
                 ..Default::default()
             };
-            persister.store(wallet_id.0, changeset)?;
-            persister.flush(wallet_id.0)
+            persister.store(wallet_id.0, changeset)
         })
         .await?
         .map_err(|e| EngineError::Storage(format!("birth height: {e}")))?;

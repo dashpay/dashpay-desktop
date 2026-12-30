@@ -982,7 +982,13 @@ impl DashPay {
             drop(signer);
             let outcome = permit.finish(result.is_ok());
             match result {
-                Ok(result) => Ok(transfer_receipt(&result, token, sender, recipient, amount)),
+                Ok(written) => Ok(transfer_receipt(
+                    &written.value,
+                    token,
+                    sender,
+                    recipient,
+                    amount,
+                )),
                 Err(_) if outcome == FlowOutcome::MaybeSent => Ok(None),
                 Err(e) => Err(e.into()),
             }

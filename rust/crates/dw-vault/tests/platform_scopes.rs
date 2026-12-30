@@ -9,14 +9,14 @@ use std::str::FromStr;
 use common::*;
 use dashcore::hashes::hash160;
 use dashcore::signer::double_sha;
-use dpp::secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
-use dpp::secp256k1::{Message, PublicKey, SecretKey};
 use dw_vault::{
     Credential, GrantKind, GrantPurpose, GrantToken, SignerError, SignerLife, SignerScope,
     UnlockScope, Vault, VaultError, VaultSigner, WalletSigner,
 };
 use key_wallet::bip32::{ChildNumber, DerivationPath};
 use key_wallet::{ExtendedPubKeySigner, Network, Signer};
+use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
+use secp256k1::{Message, PublicKey, SecretKey};
 
 const FUNDING: SignerScope = SignerScope::PlatformFunding { max_duffs: 100_000 };
 /// "Move mixed coins" to Shielded (0.2 MIX-SHIELD).
@@ -37,12 +37,12 @@ fn path(s: &str) -> DerivationPath {
 /// `extra` steps.
 fn receiving(coin: u32, extra: &[ChildNumber]) -> DerivationPath {
     let mut p = vec![
-        ChildNumber::Hardened { index: 9 },
-        ChildNumber::Hardened { index: coin },
-        ChildNumber::Hardened { index: 15 },
-        ChildNumber::Hardened { index: 0 },
-        ChildNumber::Normal256 { index: [0x11; 32] },
-        ChildNumber::Normal256 { index: [0x22; 32] },
+        ChildNumber::Hardened(key_wallet::ChildIndex::new_const(9)),
+        ChildNumber::Hardened(key_wallet::ChildIndex::new_const(coin)),
+        ChildNumber::Hardened(key_wallet::ChildIndex::new_const(15)),
+        ChildNumber::Hardened(key_wallet::ChildIndex::ZERO),
+        ChildNumber::Normal256([0x11; 32]),
+        ChildNumber::Normal256([0x22; 32]),
     ];
     p.extend_from_slice(extra);
     p.into()
@@ -190,14 +190,8 @@ fn all_paths(coin: u32, other: u32) -> Vec<(&'static str, DerivationPath)> {
                 .replace("{o}", &other.to_string()),
         )
     };
-    let big = ChildNumber::Normal256 { index: [0x33; 32] };
-    let big_hardened = ChildNumber::Hardened256 { index: [0x33; 32] };
-    // Raw 31-bit variants out of range (review DW-E0-03 M2): `Hardened` with
-    // the top bit set aliases the key of the low bits; `Normal` at 2^31 or
-    // above derives an off-shape key.
-    let normal = |index| ChildNumber::Normal { index };
-    let hardened = |index| ChildNumber::Hardened { index };
-    let top = 1u32 << 31;
+    let big = ChildNumber::Normal256([0x33; 32]);
+    let big_hardened = ChildNumber::Hardened256([0x33; 32]);
     vec![
         ("master", DerivationPath::master()),
         ("bip44 address", c("m/44'/{c}'/0'/0/3")),
@@ -210,26 +204,10 @@ fn all_paths(coin: u32, other: u32) -> Vec<(&'static str, DerivationPath)> {
             with_step(c("m/44'/{c}'/0'/0/3"), -1, big),
         ),
         (
-            "bip44 address leaf 2^31",
-            with_step(c("m/44'/{c}'/0'/0/3"), -1, normal(top)),
-        ),
-        (
             "bip44 account 256-bit, address",
             with_step(c("m/44'/{c}'/0'/0/3"), 2, big_hardened),
         ),
-        (
-            "bip44 account 2^31, address",
-            with_step(c("m/44'/{c}'/0'/0/3"), 2, hardened(top)),
-        ),
-        (
-            "bip44 account u32::MAX, address",
-            with_step(c("m/44'/{c}'/0'/0/3"), 2, hardened(u32::MAX)),
-        ),
         ("bip32 address", c("m/0'/1/3")),
-        (
-            "bip32 address leaf u32::MAX",
-            with_step(path("m/0'/1/3"), -1, normal(u32::MAX)),
-        ),
         // A BIP32 account numbered 44' is a BIP32 account, not BIP44.
         ("bip32 address of account 44'", c("m/44'/0/0")),
         ("coinjoin address", c("m/9'/{c}'/4'/0'/0/1")),
@@ -237,20 +215,8 @@ fn all_paths(coin: u32, other: u32) -> Vec<(&'static str, DerivationPath)> {
         ("coinjoin account 1 address", c("m/9'/{c}'/4'/1'/0/1")),
         ("coinjoin account", c("m/9'/{c}'/4'/0'")),
         ("coinjoin address, hardened", c("m/9'/{c}'/4'/0'/0/1'")),
-        (
-            "coinjoin address leaf 2^31",
-            with_step(c("m/9'/{c}'/4'/0'/0/1"), -1, normal(top)),
-        ),
         ("coinjoin address other network", c("m/9'/{o}'/4'/0'/0/1")),
         ("identity key", c("m/9'/{c}'/5'/0'/0'/1'/4'")),
-        (
-            "identity key id 2^31|4",
-            with_step(c("m/9'/{c}'/5'/0'/0'/1'/4'"), -1, hardened(top | 4)),
-        ),
-        (
-            "identity index u32::MAX",
-            with_step(c("m/9'/{c}'/5'/0'/0'/1'/4'"), 5, hardened(u32::MAX)),
-        ),
         ("identity root", c("m/9'/{c}'/5'/0'/0'/1'")),
         ("identity key other network", c("m/9'/{o}'/5'/0'/0'/1'/4'")),
         ("identity key bls", c("m/9'/{c}'/5'/0'/1'/1'/4'")),
@@ -259,31 +225,15 @@ fn all_paths(coin: u32, other: u32) -> Vec<(&'static str, DerivationPath)> {
             "identity key 256-bit index",
             with_step(c("m/9'/{c}'/5'/0'/0'/1'/4'"), -1, big_hardened),
         ),
-        (
-            "identity key, feature out of range",
-            with_step(
-                c("m/9'/{c}'/5'/0'/0'/1'/4'"),
-                2,
-                ChildNumber::Hardened { index: 5 | 1 << 31 },
-            ),
-        ),
         ("contactInfo key", c("m/9'/{c}'/5'/0'/0'/1'/4'/65536'/0'")),
         (
             "other identity-key child",
             c("m/9'/{c}'/5'/0'/0'/1'/4'/65538'/0'"),
         ),
         ("registration credit key", c("m/9'/{c}'/5'/1'/0")),
-        (
-            "registration credit key leaf 2^31",
-            with_step(c("m/9'/{c}'/5'/1'/0"), -1, normal(top)),
-        ),
         ("registration credit key, hardened", c("m/9'/{c}'/5'/1'/4'")),
         ("top-up credit key", c("m/9'/{c}'/5'/2'/0'/1")),
         ("top-up account", c("m/9'/{c}'/5'/2'/0'")),
-        (
-            "top-up account u32::MAX",
-            with_step(c("m/9'/{c}'/5'/2'/0'"), -1, hardened(u32::MAX)),
-        ),
         ("invitation credit key", c("m/9'/{c}'/5'/3'/2")),
         ("address top-up credit key", c("m/9'/{c}'/5'/4'/2")),
         (
@@ -303,22 +253,14 @@ fn all_paths(coin: u32, other: u32) -> Vec<(&'static str, DerivationPath)> {
         ("receiving account other network", receiving(other, &[])),
         (
             "receiving address",
-            receiving(coin, &[ChildNumber::Normal { index: 0 }]),
+            receiving(coin, &[ChildNumber::Normal(key_wallet::ChildIndex::ZERO)]),
         ),
         ("receiving address 256-bit leaf", receiving(coin, &[big])),
-        (
-            "receiving address leaf 2^31",
-            receiving(coin, &[normal(top)]),
-        ),
         (
             "receiving account, hardened friend",
             with_step(receiving(coin, &[]), 5, big_hardened),
         ),
         ("auto-accept key", c("m/9'/{c}'/16'/1900000000'")),
-        (
-            "auto-accept expiry 2^31|1",
-            with_step(c("m/9'/{c}'/16'/1'"), -1, hardened(top | 1)),
-        ),
         ("auto-accept unhardened", c("m/9'/{c}'/16'/1900000000")),
         ("auto-accept other network", c("m/9'/{o}'/16'/1900000000'")),
         ("dashpay root", c("m/9'/{c}'/15'")),
@@ -609,6 +551,12 @@ async fn the_scan_key_needs_an_identity_scan_grant_for_its_wallet() {
         master.derive_priv(&p).unwrap().private_key.public_key(),
         identity.public_key(&p).await.unwrap()
     );
+    // The seed it hands out is the one that master comes from.
+    let seed = scan.seed().unwrap();
+    assert_eq!(
+        key_wallet::bip32::ExtendedPrivKey::new_master(v.network(), &seed[..]).unwrap(),
+        master
+    );
 
     // Another wallet's grant, or another purpose, releases nothing.
     assert_eq!(
@@ -637,6 +585,7 @@ async fn the_scan_key_needs_an_identity_scan_grant_for_its_wallet() {
     let token = scan_token(&v);
     v.lock();
     assert_eq!(scan.master_key().unwrap_err(), SignerError::Locked);
+    assert_eq!(scan.seed().unwrap_err(), SignerError::Locked);
     assert_eq!(
         v.scan_key(&wallet(1), &token).unwrap_err(),
         VaultError::Locked
@@ -667,6 +616,7 @@ async fn the_scan_key_needs_an_identity_scan_grant_for_its_wallet() {
     assert_eq!(scan.master_key().unwrap().depth, 0);
     v.lock();
     assert_eq!(scan.master_key().unwrap_err(), SignerError::Locked);
+    assert_eq!(scan.seed().unwrap_err(), SignerError::Locked);
 
     // Mixing-only unlock: no grant without the passphrase.
     v.unlock(PASS, UnlockScope::MixingOnly).unwrap();
@@ -785,7 +735,7 @@ async fn platform_address_signatures_pass_the_pinned_witness_check() {
     let address = PlatformAddress::P2pkh(hash);
     for version in [&PLATFORM_V15, PlatformVersion::latest()] {
         address
-            .verify_bytes_against_witness(&witness, data, version)
+            .verify_bytes_against_witness(&witness, None, data, version)
             .unwrap();
     }
 }

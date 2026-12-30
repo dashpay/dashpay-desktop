@@ -179,7 +179,11 @@ fn sent_payment_child() {
     let f = super::fixture_at(&child.root, true);
     let utxos = f.with_wallet(|w| async move {
         let state = w.state().await;
-        let account = state.core_wallet.accounts.standard_bip44_accounts.get(&0);
+        let account = state
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&key_wallet::ChildIndex::ZERO);
         (account.unwrap().utxos.values().cloned()).collect::<Vec<_>>()
     });
     f.store(PlatformWalletChangeSet {

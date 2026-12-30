@@ -497,14 +497,14 @@ pub(crate) async fn apply_lookahead(
         let state = crate::wallet_read::info_of(wallet).await?;
         let accounts = &state.core_wallet.accounts;
         (accounts.standard_bip44_accounts.iter())
-            .map(|(i, a)| (AccountTypePreference::BIP44, *i, widest(a)))
+            .map(|(i, a)| (AccountTypePreference::BIP44, i.get(), widest(a)))
             .chain(
                 (accounts.standard_bip32_accounts.iter())
-                    .map(|(i, a)| (AccountTypePreference::BIP32, *i, widest(a))),
+                    .map(|(i, a)| (AccountTypePreference::BIP32, i.get(), widest(a))),
             )
             .chain(
                 (accounts.coinjoin_accounts.iter())
-                    .map(|(i, a)| (AccountTypePreference::CoinJoin, *i, widest(a))),
+                    .map(|(i, a)| (AccountTypePreference::CoinJoin, i.get(), widest(a))),
             )
             .collect()
     };
@@ -542,7 +542,7 @@ impl NetworkSession {
                     (account.managed_account_type().address_pools().iter())
                         .any(|pool| pool.gap_limit() < COINJOIN_SCAN_GAP)
                 })
-                .map(|(index, _)| *index)
+                .map(|(index, _)| index.get())
                 .collect()
         };
         if narrow.is_empty() {

@@ -188,7 +188,6 @@ fn upgrade_with_a_persist_cycle(f: &Fixture) {
         ..Default::default()
     };
     persister.store(WALLET_A, changeset).unwrap();
-    persister.flush(WALLET_A).unwrap();
     drop(persister);
     drop(token);
     assert!(matches!(

@@ -204,7 +204,12 @@ fn session_options(node: &Dashd) -> SessionOptions {
 /// The CoinJoin account 0 addresses of [`PHRASE`] at `indexes`, derived
 /// here from the phrase, not read from the engine.
 fn coinjoin_addresses(indexes: &[u32]) -> Vec<String> {
-    receive_addresses(AccountType::CoinJoin { index: 0 }, indexes)
+    receive_addresses(
+        AccountType::CoinJoin {
+            index: key_wallet::ChildIndex::ZERO,
+        },
+        indexes,
+    )
 }
 
 /// The external-chain addresses of [`PHRASE`]'s funds account `account` at
@@ -730,7 +735,13 @@ fn a_coin_past_a_spent_bridge_counts_once_through_the_recovery_scan_against_dash
 /// holds every coin, before and after SPV catches up.
 #[test]
 fn one_transaction_past_the_coinjoin_gap_reloads_whole_against_dashd() {
-    one_transaction_past_the_gap_reloads_whole(AccountType::CoinJoin { index: 0 }, 490, 49 * COIN);
+    one_transaction_past_the_gap_reloads_whole(
+        AccountType::CoinJoin {
+            index: key_wallet::ChildIndex::ZERO,
+        },
+        490,
+        49 * COIN,
+    );
 }
 
 /// As above on the BIP44 receive chain (gap 30): one payment to 45 of the
@@ -739,7 +750,7 @@ fn one_transaction_past_the_coinjoin_gap_reloads_whole_against_dashd() {
 fn one_transaction_past_the_bip44_gap_reloads_whole_against_dashd() {
     one_transaction_past_the_gap_reloads_whole(
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         },
         45,
@@ -762,7 +773,7 @@ fn a_restore_finds_coins_past_long_runs_of_unused_addresses_against_dashd() {
         ([BIP44Account, BIP32Account].into_iter())
             .flat_map(|standard_account_type| {
                 let account = AccountType::Standard {
-                    index: 0,
+                    index: key_wallet::ChildIndex::ZERO,
                     standard_account_type,
                 };
                 receive_addresses(account, indexes)
@@ -826,7 +837,12 @@ fn a_store_missing_coins_past_the_gap_recovers_with_one_rescan_without_chainlock
     };
     let mut f = Fixture::new(dir.path(), &node);
     let indexes: Vec<u32> = (0..490).collect();
-    let addresses = receive_addresses(AccountType::CoinJoin { index: 0 }, &indexes);
+    let addresses = receive_addresses(
+        AccountType::CoinJoin {
+            index: key_wallet::ChildIndex::ZERO,
+        },
+        &indexes,
+    );
     node.pay_each(&addresses, "0.1");
     f.start_spv();
     f.wait_scanned(node.height());
@@ -884,7 +900,7 @@ fn a_rescan_pass_credits_a_chainlocked_transactions_output_a_later_payment_deriv
     };
     let mut f = Fixture::with_lookahead(dir.path(), &node, Some(30));
     let bip44 = AccountType::Standard {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
     };
     let addresses = receive_addresses(bip44, &[0, 20, 40]);
@@ -955,7 +971,7 @@ fn a_quit_mid_rescan_resumes_the_replay_on_the_late_coin_shape_against_dashd() {
     };
     let mut f = Fixture::with_lookahead(dir.path(), &node, Some(30));
     let bip44 = AccountType::Standard {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
     };
     let to = receive_addresses(bip44, &[0, 20, 40]);

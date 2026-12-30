@@ -12,7 +12,7 @@
 //! alias of `i'`), so the predicates refuse them (review DW-E0-03 M2).
 
 use key_wallet::Network;
-use key_wallet::bip32::{ChildNumber, DerivationPath};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
     FEATURE_PURPOSE, FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
@@ -40,24 +40,21 @@ pub(crate) fn coin_type(network: Network) -> u32 {
     if network == Network::Mainnet { 5 } else { 1 }
 }
 
-/// First index past the 31-bit child range (BIP32 `2^31`).
-const INDEX_LIMIT: u32 = 1 << 31;
-
 fn is_hardened(c: &ChildNumber, index: u32) -> bool {
-    *c == ChildNumber::Hardened { index }
+    hardened_index(c) == Some(index)
 }
 
 /// The index of a valid 31-bit hardened step.
 fn hardened_index(c: &ChildNumber) -> Option<u32> {
     match c {
-        ChildNumber::Hardened { index } if *index < INDEX_LIMIT => Some(*index),
+        ChildNumber::Hardened(index) => Some(index.get()),
         _ => None,
     }
 }
 
 /// Whether `c` is a valid 31-bit non-hardened step.
 fn is_normal(c: &ChildNumber) -> bool {
-    matches!(c, ChildNumber::Normal { index } if *index < INDEX_LIMIT)
+    matches!(c, ChildNumber::Normal(_))
 }
 
 /// `m/9'/coin'/feature'`, the first three steps of every DIP9 path.
@@ -92,17 +89,12 @@ pub(crate) fn owner_key_path(network: Network, index: u32) -> DerivationPath {
 
 fn provider_key_path(network: Network, family: u32, index: u32) -> DerivationPath {
     DerivationPath::from(vec![
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE,
-        },
-        ChildNumber::Hardened {
-            index: coin_type(network),
-        },
-        ChildNumber::Hardened {
-            index: FEATURE_PURPOSE_PROVIDER_KEYS,
-        },
-        ChildNumber::Hardened { index: family },
-        ChildNumber::Normal { index },
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE)),
+        ChildNumber::Hardened(ChildIndex::new_const(coin_type(network))),
+        ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_PROVIDER_KEYS)),
+        ChildNumber::Hardened(ChildIndex::new_const(family)),
+        // Past 31 bits this is a hardened step, which the scope check refuses.
+        ChildNumber::from(index),
     ])
 }
 
@@ -181,7 +173,7 @@ const APP_DECRYPTION_PURPOSE: u32 = 2;
 
 fn hardened256(c: &ChildNumber) -> Option<[u8; 32]> {
     match c {
-        ChildNumber::Hardened256 { index } => Some(*index),
+        ChildNumber::Hardened256(index) => Some(*index),
         _ => None,
     }
 }
@@ -251,8 +243,8 @@ pub fn is_dashpay_receiving_account(path: &DerivationPath, network: Network) -> 
     p.len() == 6
         && has_dip9_feature(p, network, FEATURE_PURPOSE_DASHPAY)
         && hardened_index(&p[3]).is_some()
-        && matches!(p[4], ChildNumber::Normal256 { .. })
-        && matches!(p[5], ChildNumber::Normal256 { .. })
+        && matches!(p[4], ChildNumber::Normal256(..))
+        && matches!(p[5], ChildNumber::Normal256(..))
 }
 
 /// An address of a DIP-15 receiving account: the account path plus one
@@ -295,7 +287,7 @@ pub fn is_bip32_address(path: &DerivationPath) -> bool {
 }
 
 fn is_chain_and_index(p: &[ChildNumber]) -> bool {
-    matches!(p[0], ChildNumber::Normal { index: 0 | 1 }) && is_normal(&p[1])
+    matches!(p[0], ChildNumber::Normal(i) if i.get() <= 1) && is_normal(&p[1])
 }
 
 /// An asset-lock credit key under `m/9'/coin'/5'`: registration
@@ -408,12 +400,12 @@ mod tests {
     /// `m/9'/1'/15'/0'/<0x11…>/<0x22…>` built with 256-bit children.
     fn receiving(coin: u32, extra: Option<ChildNumber>) -> DerivationPath {
         let mut p = vec![
-            ChildNumber::Hardened { index: 9 },
-            ChildNumber::Hardened { index: coin },
-            ChildNumber::Hardened { index: 15 },
-            ChildNumber::Hardened { index: 0 },
-            ChildNumber::Normal256 { index: [0x11; 32] },
-            ChildNumber::Normal256 { index: [0x22; 32] },
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(coin)),
+            ChildNumber::Hardened(ChildIndex::new_const(15)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Normal256([0x11; 32]),
+            ChildNumber::Normal256([0x22; 32]),
         ];
         p.extend(extra);
         p.into()
@@ -555,17 +547,17 @@ mod tests {
             &receiving(5, None),
             Network::Mainnet
         ));
-        let address = receiving(1, Some(ChildNumber::Normal { index: 7 }));
+        let address = receiving(1, Some(ChildNumber::Normal(ChildIndex::new_const(7))));
         assert!(is_dashpay_receiving_address(&address, t));
         assert!(!is_dashpay_receiving_account(&address, t));
         assert!(!is_dashpay_receiving_address(&receiving(1, None), t));
-        let hardened_leaf = receiving(1, Some(ChildNumber::Hardened { index: 7 }));
+        let hardened_leaf = receiving(1, Some(ChildNumber::Hardened(ChildIndex::new_const(7))));
         assert!(!is_dashpay_receiving_address(&hardened_leaf, t));
         // 31-bit or hardened 256-bit ids are not DIP-15 receiving accounts.
         let mut p: Vec<ChildNumber> = receiving(1, None).into();
-        p[5] = ChildNumber::Hardened256 { index: [0x22; 32] };
+        p[5] = ChildNumber::Hardened256([0x22; 32]);
         assert!(!is_dashpay_receiving_account(&p.clone().into(), t));
-        p[5] = ChildNumber::Normal { index: 1 };
+        p[5] = ChildNumber::Normal(ChildIndex::new_const(1));
         assert!(!is_dashpay_receiving_account(&p.into(), t));
         assert!(!is_dashpay_receiving_account(
             &path("m/9'/1'/15'/0'/1/2"),
@@ -654,7 +646,7 @@ mod tests {
             (
                 "receiving address",
                 is_dashpay_receiving_address,
-                receiving(1, Some(ChildNumber::Normal { index: 4 })),
+                receiving(1, Some(ChildNumber::Normal(ChildIndex::new_const(4)))),
                 &[6],
                 false,
             ),
@@ -743,9 +735,9 @@ mod tests {
             let base: Vec<ChildNumber> = base.into();
             let step = |index| {
                 if hardened {
-                    ChildNumber::Hardened { index }
+                    ChildNumber::Hardened(ChildIndex::new_const(index))
                 } else {
-                    ChildNumber::Normal { index }
+                    ChildNumber::Normal(ChildIndex::new_const(index))
                 }
             };
             for &at in steps {
@@ -754,13 +746,11 @@ mod tests {
                     p[at] = c;
                     shape(&p.into(), t)
                 };
-                assert!(with(step(INDEX_LIMIT - 1)), "{name}[{at}]: 2^31-1");
+                assert!(with(step((1 << 31) - 1)), "{name}[{at}]: 2^31-1");
                 for bad in [
-                    step(INDEX_LIMIT),
-                    step(INDEX_LIMIT | 3),
-                    step(u32::MAX),
-                    ChildNumber::Hardened256 { index: [0x42; 32] },
-                    ChildNumber::Normal256 { index: [0x42; 32] },
+                    ChildNumber::from_idx(ChildIndex::new_const(3), !hardened),
+                    ChildNumber::Hardened256([0x42; 32]),
+                    ChildNumber::Normal256([0x42; 32]),
                 ] {
                     assert!(!with(bad), "{name}[{at}]: {bad:?}");
                 }
@@ -807,23 +797,6 @@ mod tests {
             "m/9'/1'/4'/1'/0",
         ] {
             assert!(!is_asset_lock_credit_key(&path(bad), t), "{bad}");
-        }
-        // A subfeature step past 31 bits aliases none of the asset-lock pools.
-        for sub in [1, 2, 3, 4, 5] {
-            let aliased: DerivationPath = vec![
-                ChildNumber::Hardened { index: 9 },
-                ChildNumber::Hardened { index: 1 },
-                ChildNumber::Hardened { index: 5 },
-                ChildNumber::Hardened {
-                    index: INDEX_LIMIT | sub,
-                },
-                ChildNumber::Normal { index: 0 },
-            ]
-            .into();
-            assert!(
-                !is_asset_lock_credit_key(&aliased, t),
-                "{sub}' past 31 bits"
-            );
         }
         assert!(is_identity_top_up_account(&path("m/9'/1'/5'/2'/0'"), t));
         for bad in [

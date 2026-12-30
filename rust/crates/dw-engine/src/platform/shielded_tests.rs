@@ -185,7 +185,7 @@ pub(super) fn signed_spend(
                 binding_signature,
             },
         )),
-        K::TokenShieldedTransfer => StateTransition::TokenShieldedTransferWithShieldedFee(
+        K::TokenTransfer { .. } => StateTransition::TokenShieldedTransferWithShieldedFee(
             TokenShieldedTransferWithShieldedFeeTransition::V0(
                 TokenShieldedTransferWithShieldedFeeTransitionV0 {
                     data_contract_id: [0x52; 32].into(),
@@ -250,6 +250,9 @@ pub(super) fn signed_spend(
             ),
         ),
         K::PrivateDocumentCreate => panic!("no spend of the engine's is a private document"),
+        K::TokenPurchase { .. } | K::TokenUnshield { .. } | K::TokenBurn { .. } => {
+            panic!("no such token spend is the engine's")
+        }
     };
     st.serialize_to_bytes().unwrap()
 }
@@ -852,6 +855,7 @@ impl FundEnd {
             Self::ProofTimeout => E::FinalityTimeout(OutPoint::null()),
             Self::RemovedBeforeSend => E::WalletRemovedBeforeSend("w".into()),
             Self::OverInputCap => E::AssetLockTooManyInputs {
+                resumed: false,
                 count: 101,
                 max: 100,
             },
@@ -2113,6 +2117,9 @@ impl ShieldedLib for FakeShielded {
             let row = TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: None,
                 out_point: outpoint,
                 proof,
                 transaction,
@@ -3573,6 +3580,7 @@ fn a_held_pool_floor_refusal_of_unshield_to_core_carries_the_pool_floor_reason()
     assert!(!lib.held.lock().unwrap().is_empty());
 
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "withdraw",
         reason: pool_text.into(),
     });
@@ -4028,6 +4036,7 @@ fn an_unconfirmed_spend_stays_pending_until_a_scan_resolves_it() {
     let wallet = fx.wallet;
     let credits = Rules::at(version(LATEST)).unwrap().min.max(NOTE / 2);
     let unconfirmed = || PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "transfer",
         reason: "proof fetch failed".into(),
     };
@@ -4352,6 +4361,7 @@ fn a_spend_the_library_kept_no_record_of_is_marked_and_gates_the_next_spends() {
     let wallet = fx.wallet;
     let credits = Rules::at(version(LATEST)).unwrap().min.max(NOTE / 4);
     let unconfirmed = || PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "transfer",
         reason: "proof fetch failed".into(),
     };
@@ -5001,6 +5011,7 @@ fn a_used_payment_is_told_from_its_batch() {
                 .flat_map(|e| e.note_cmxs.iter().map(|c| (*c, e.id)))
                 .collect();
             let input = ScanDeriveInput {
+                received_memos: Default::default(),
                 notes: notes.clone(),
                 outgoing: outgoing.clone(),
                 own_addresses: vec![me.to_vec()],
@@ -6247,8 +6258,8 @@ fn a_shield_result_is_unknown_once_its_transition_was_signed() {
 /// Signs with a fixed key when `.0`, else refuses.
 struct TestSigner(bool);
 
-fn test_key() -> dpp::secp256k1::SecretKey {
-    dpp::secp256k1::SecretKey::from_secret_bytes([7; 32]).unwrap()
+fn test_key() -> secp256k1::SecretKey {
+    secp256k1::SecretKey::from_secret_bytes([7; 32]).unwrap()
 }
 
 #[async_trait::async_trait]
@@ -6274,9 +6285,9 @@ impl key_wallet::Signer for TestSigner {
             return Err(dw_vault::SignerError::PathNotAllowed("refused".into()));
         }
         let key = test_key();
-        let message = dpp::secp256k1::Message::from_digest(sighash);
+        let message = secp256k1::Message::from_digest(sighash);
         Ok((
-            dpp::secp256k1::ecdsa::sign(message, &key).into(),
+            secp256k1::ecdsa::sign(message, &key).into(),
             key.public_key().into(),
         ))
     }
@@ -6647,6 +6658,7 @@ fn an_unreadable_rest_clock_is_not_rested() {
 #[test]
 fn a_scanned_receive_has_no_time_but_its_commitment() {
     let input = platform_wallet::wallet::shielded::activity::ScanDeriveInput {
+        received_memos: Default::default(),
         notes: vec![ShieldedNote {
             note_data: vec![0; 115],
             ..note(0, NOTE)
@@ -6693,6 +6705,7 @@ fn every_unspent_own_note_rests_whatever_row_it_has() {
     );
     let from_device = derive_activity_from_scan_data(
         &ScanDeriveInput {
+            received_memos: Default::default(),
             notes: vec![spent, shield.clone()],
             outgoing: vec![ShieldedOutgoingNote {
                 cmx: shield.cmx,
@@ -6711,6 +6724,7 @@ fn every_unspent_own_note_rests_whatever_row_it_has() {
     let (change, theirs) = (at(3, 7), at(4, 7));
     let batched = derive_activity_from_scan_data(
         &ScanDeriveInput {
+            received_memos: Default::default(),
             notes: vec![change.clone(), theirs.clone()],
             outgoing: Vec::new(),
             own_addresses: vec![own],
@@ -7138,7 +7152,6 @@ fn a_missing_tip_does_not_overwrite_a_different_account_zero_key() {
             },
         )
         .unwrap();
-    store.flush(f.wallet.0).unwrap();
     let before = store.load().unwrap().shielded.viewing_keys;
     let dp = f.session.dashpay(f.wallet);
     assert!(f.engine.block_on(dp.shielded_status()).is_err());
@@ -7269,6 +7282,7 @@ fn tip_receipts_join_wallet_history_and_balance_but_notes_stay_separate() {
 
             let refused = pool::EngineDispatch::new(&s, &coordinator)
                 .dispatch(ShieldedDispatchPayload {
+                    token_spend: None,
                     kind: ShieldedDispatchKind::Transfer,
                     wallet_id: wallet.0,
                     account_index: 1,
@@ -7614,6 +7628,7 @@ fn a_pass_leaves_hooked_spends_to_their_artifact_and_admit_refuses_unrecorded_on
     engine.block_on(async move {
         let coordinator = pool::coordinator(&s, &m, None).await.unwrap();
         let hooked = PendingRedrive {
+            spend_context: None,
             activity_id: [5; 32],
             anchor: [0; 32],
             nullifiers: vec![selected_note.nullifier],
@@ -7625,6 +7640,7 @@ fn a_pass_leaves_hooked_spends_to_their_artifact_and_admit_refuses_unrecorded_on
         };
         let subwallet = SubwalletId::new(wallet.0, dw_vault::SHIELDED_ACCOUNT);
         let payload = ShieldedDispatchPayload {
+            token_spend: None,
             kind: ShieldedDispatchKind::Transfer,
             wallet_id: wallet.0,
             account_index: dw_vault::SHIELDED_ACCOUNT,
@@ -7691,6 +7707,7 @@ fn a_pass_leaves_hooked_spends_to_their_artifact_and_admit_refuses_unrecorded_on
             .arm_redrive(
                 subwallet,
                 PendingRedrive {
+                    spend_context: None,
                     activity_id: [7; 32],
                     anchor: [1; 32],
                     nullifiers: vec![[8; 32]],
@@ -7751,6 +7768,7 @@ fn a_pass_leaves_hooked_spends_to_their_artifact_and_admit_refuses_unrecorded_on
             .arm_redrive(
                 subwallet,
                 PendingRedrive {
+                    spend_context: None,
                     activity_id: [9; 32],
                     anchor: [2; 32],
                     nullifiers: vec![[10; 32]],
@@ -8038,6 +8056,7 @@ fn a_wallet_bound_during_a_pass_waits_for_it_and_its_unrecorded_spend_is_never_s
     engine.block_on(f.session.unload_wallet(b)).unwrap();
     let st_bytes = b"B's signed transfer".to_vec();
     let redrive = PendingRedrive {
+        spend_context: None,
         activity_id: [0xb1; 32],
         anchor: [0xb2; 32],
         nullifiers: vec![[0xb3; 32]],
@@ -8551,7 +8570,7 @@ fn a_shield_lock_of_51_coins_is_refused_by_its_signer_and_leaves_nothing() {
         let address = (pw.core().next_receive_address_for_account(0).await).unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         for &outpoint in &coins {
             let mut utxo = key_wallet::Utxo::new(
@@ -8701,7 +8720,7 @@ fn a_shield_refuses_a_coin_credited_after_its_coin_check() {
             .core_wallet
             .accounts
             .standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
             .utxos
             .insert(coin, utxo);
@@ -8735,7 +8754,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let address = (pw.core().next_receive_address_for_account(0).await).unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         let mut utxo = key_wallet::Utxo::new(
             denom_op,
@@ -8794,7 +8813,9 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
     assert_eq!(only_denom_sigs, 0);
     let unlocked_after = engine.block_on(async {
         let state = pw.state().await;
-        !state.core_wallet.accounts.standard_bip44_accounts[&0].utxos[&denom_op].is_locked
+        !state.core_wallet.accounts.standard_bip44_accounts[&key_wallet::ChildIndex::ZERO].utxos
+            [&denom_op]
+            .is_locked
     });
     assert!(unlocked_after, "temporary selection lock is lifted on drop");
 
@@ -8805,7 +8826,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let address = (pw.core().next_receive_address_for_account(0).await).unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         let mut utxo = key_wallet::Utxo::new(
             ordinary_op,
@@ -8882,7 +8903,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
             .core_wallet
             .accounts
             .standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
             .utxos
             .insert(late, utxo);
@@ -11176,6 +11197,7 @@ fn a_waiting_spend_does_not_cut_a_pass_with_a_redrive_to_send() {
             .arm_redrive(
                 sub,
                 PendingRedrive {
+                    spend_context: None,
                     activity_id: [0xb1; 32],
                     anchor: [0xb2; 32],
                     nullifiers: vec![[0xb3; 32]],

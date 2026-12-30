@@ -860,7 +860,6 @@ fn a_coin_stays_with_a_payment_that_fell_out_until_it_is_abandoned() {
     let persister = Arc::clone(&session.live().unwrap().persister);
     eventually("the payment is stored in its block", || {
         use platform_wallet::changeset::PlatformWalletPersistence;
-        persister.flush(id.0).unwrap();
         let record = persister.get_core_tx_record(id.0, &paid.txid()).unwrap();
         record.is_some_and(|record| record.context.block_info().is_some())
     });
@@ -1171,7 +1170,7 @@ fn a_contacts_payment_in_a_replaced_block_holds_nothing() {
     let theirs = TransactionRecord::new(
         foreign(),
         AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [1; 32],
             friend_identity_id: [2; 32],
         },
@@ -2060,7 +2059,6 @@ fn an_open_wallet_that_followed_a_fork_has_nothing_left_to_scan() {
         let persister = Arc::clone(&session.live().unwrap().persister);
         let stored_there = |tx: &dashcore::Transaction| {
             use platform_wallet::changeset::PlatformWalletPersistence;
-            persister.flush(id.0).unwrap();
             let record = persister.get_core_tx_record(id.0, &tx.txid()).unwrap();
             record.and_then(|r| r.context.block_info().map(|b| b.block_hash()))
         };

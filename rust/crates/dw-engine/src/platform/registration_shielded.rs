@@ -650,7 +650,7 @@ pub(super) async fn unattended_index_matches(
         .key_work
         .run(session.vault.clone(), move |vault| {
             let scan = super::bringup::unattended_scan_key(vault, wallet)?;
-            let Ok(master) = scan.resolve() else {
+            let Ok(master) = scan.master() else {
                 return Ok(None);
             };
             Ok((specs.into_iter().zip(keys))

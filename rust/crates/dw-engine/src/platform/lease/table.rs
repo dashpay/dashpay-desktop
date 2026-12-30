@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use dw_vault::{KeyHold, ShieldedSpendKey, SignerLife, VaultSigner, VoteSigner};
+use dw_vault::{KeyHold, RegistrationSeed, ShieldedSpendKey, SignerLife, VaultSigner, VoteSigner};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
@@ -82,6 +82,9 @@ pub(crate) struct Signers {
     pub(crate) withdrawal: Option<VaultSigner>,
     /// `AppConnect`: one request's application keys.
     pub(crate) app_connect: Option<VaultSigner>,
+    /// A Core-funded `Registration` lease's seed, which the library checks
+    /// the new identity's keys against.
+    pub(crate) seed: Option<RegistrationSeed>,
 }
 
 /// What a redemption produced (§4.1 step 2): the caps per purpose, the one
@@ -1017,6 +1020,17 @@ impl Lease {
                 return Err(LeaseError::NeedsGrant(BudgetPurpose::Credits));
             }
             (e.signers.shielded.clone()).ok_or(LeaseError::NeedsGrant(BudgetPurpose::Credits))
+        })
+    }
+
+    /// The seed a registration's permit hands out: the permit's J step
+    /// already charged the call's quote, so the Credits budget may be at 0.
+    pub(crate) fn call_registration_seed(&self) -> Result<RegistrationSeed, LeaseError> {
+        self.with_entry(BudgetPurpose::Credits, |e| {
+            if !e.credits.granted() {
+                return Err(LeaseError::NeedsGrant(BudgetPurpose::Credits));
+            }
+            (e.signers.seed.clone()).ok_or(LeaseError::NeedsGrant(BudgetPurpose::Credits))
         })
     }
 

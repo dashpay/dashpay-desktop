@@ -27,7 +27,6 @@ use dashcore::signer::double_sha;
 use dpp::identity::{Identity, KeyID};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey};
 use key_wallet::dip9::{
@@ -35,12 +34,13 @@ use key_wallet::dip9::{
 };
 use platform_encryption::PrivateDocumentTarget;
 use platform_wallet::PrivateDocumentKeyPaths;
+use secp256k1::{PublicKey, SecretKey};
 use zeroize::Zeroizing;
 
 use crate::SignerError;
 use crate::crypto::Key32;
 use crate::signer::{KeyUse, Op, SignerScope, VaultSigner, WalletSigner, sign_compact};
-use crate::types::{GrantKind, GrantToken, KeyHold, WalletId};
+use crate::types::{GrantKind, GrantPurpose, GrantToken, KeyHold, WalletId};
 use crate::vault::Vault;
 use crate::{dip15, paths};
 
@@ -256,7 +256,9 @@ impl VaultSigner {
     ) -> Result<T, SignerError> {
         self.require_identity_key(root)?;
         let step = |i| {
-            ChildNumber::from_hardened_idx(i).map_err(|e| SignerError::Derivation(e.to_string()))
+            key_wallet::bip32::ChildIndex::new(i)
+                .map(|i| ChildNumber::from_idx(i, true))
+                .map_err(|e| SignerError::Derivation(e.to_string()))
         };
         let index = step(derivation_index)?;
         let enc_path = root.extend([step(DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD)?, index]);
@@ -426,10 +428,10 @@ impl VaultSigner {
     }
 }
 
-/// The master key of one wallet for an identity scan (platform-wallet's
-/// `ScanKeyResolver`, `manager/startup.rs:90-110`, whose discovery derives
-/// every probed identity key from it, so nothing narrower serves). Holds no
-/// secret: the key is derived when [`Self::master_key`] is called, and that
+/// The seed and master key of one wallet for an identity scan
+/// (platform-wallet's `ScanKeyResolver`, whose discovery derives every probed
+/// identity key from the seed, so nothing narrower serves). Holds no secret:
+/// each is read when [`Self::seed`] or [`Self::master_key`] is called, and that
 /// stops working once the vault locks, changes unlock scope or changes its
 /// passphrase. A key already
 /// returned is the caller's: the vault cannot revoke it, and it erases itself
@@ -463,6 +465,13 @@ impl ScanKey {
     pub fn master_key(&self) -> Result<ExtendedPrivKey, SignerError> {
         self.signer
             .with_key(&DerivationPath::master(), KeyUse::Export, |x| x.clone())
+    }
+
+    /// The wallet's 64-byte seed, for a scan that also checks the keys whose
+    /// trees start at the seed (post-quantum and P-384 identity keys), which
+    /// no BIP32 key reaches. The rules are those of [`Self::master_key`].
+    pub fn seed(&self) -> Result<Zeroizing<[u8; 64]>, SignerError> {
+        self.signer.export_seed()
     }
 }
 
@@ -510,6 +519,72 @@ impl Vault {
         }
         self.token_signer(wallet, token, SignerScope::Full, hold)
             .map(ScanKey::new)
+    }
+}
+
+/// The seed of one wallet for a registration resumed from its tracked asset
+/// lock: platform-wallet derives the new identity's keys from it once more,
+/// before anything is signed, so a funded lock never registers the keys of
+/// another slot. Holds no secret; its rules are those of [`ScanKey::seed`].
+/// Issued by [`Vault::registration_seed`] under a `PlatformOp` grant that
+/// caps credits.
+#[derive(Clone)]
+pub struct RegistrationSeed {
+    signer: VaultSigner,
+}
+
+impl std::fmt::Debug for RegistrationSeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistrationSeed")
+            .field("wallet_id", &hex::encode(self.signer.wallet_id()))
+            .finish_non_exhaustive()
+    }
+}
+
+impl RegistrationSeed {
+    pub fn seed(&self) -> Result<Zeroizing<[u8; 64]>, SignerError> {
+        self.signer.export_seed()
+    }
+}
+
+impl Vault {
+    /// The [`RegistrationSeed`] of `wallet`, authorized by a redeemed
+    /// `PlatformOp` grant for that wallet that caps credits and whose key is
+    /// the vault's. Any other grant is `GrantPurposeMismatch`; one with its
+    /// own key issues only through its hold
+    /// ([`Self::registration_seed_held`]). Engine-only, as
+    /// [`Self::scan_key`]: dw-engine asks for it in a registration's lease.
+    pub fn registration_seed(
+        &self,
+        wallet: &WalletId,
+        token: &GrantToken,
+    ) -> Result<RegistrationSeed, crate::VaultError> {
+        self.registration_seed_with(wallet, None, token)
+    }
+
+    /// [`Self::registration_seed`] for a token whose key `hold` holds: it
+    /// stops when the hold drops.
+    pub fn registration_seed_held(
+        &self,
+        wallet: &WalletId,
+        hold: &KeyHold,
+        token: &GrantToken,
+    ) -> Result<RegistrationSeed, crate::VaultError> {
+        self.registration_seed_with(wallet, Some(hold), token)
+    }
+
+    fn registration_seed_with(
+        &self,
+        wallet: &WalletId,
+        hold: Option<&KeyHold>,
+        token: &GrantToken,
+    ) -> Result<RegistrationSeed, crate::VaultError> {
+        if !matches!(token.purpose(), GrantPurpose::PlatformOp { max_credits, .. } if max_credits > 0)
+        {
+            return Err(crate::VaultError::GrantPurposeMismatch);
+        }
+        self.token_signer(wallet, token, SignerScope::Full, hold)
+            .map(|signer| RegistrationSeed { signer })
     }
 }
 

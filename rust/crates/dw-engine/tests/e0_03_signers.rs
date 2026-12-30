@@ -19,7 +19,6 @@ use std::sync::Arc;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dw_engine::platform::{VaultContactCrypto, VaultIdentitySigner, VaultScanKey};
 use dw_vault::{
     Credential, GrantPurpose, GrantToken, KdfPolicy, MemoryOsStore, SeedDerivation, SignerScope,
@@ -27,8 +26,9 @@ use dw_vault::{
 };
 use key_wallet::Network;
 use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::DerivationPath;
+use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
 use platform_wallet::ContactCryptoProvider;
+use secp256k1::{PublicKey, SecretKey};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -150,12 +150,11 @@ async fn contact_crypto_matches_the_library_vectors() {
         // DIP-15 receiving xpubs, DIP-14 256-bit children.
         for r in case["receiving_xpubs"].as_array().unwrap() {
             let p = AccountType::DashpayReceivingFunds {
-                index: num(&r["account"]),
+                index: key_wallet::ChildIndex::new(num(&r["account"])).unwrap(),
                 user_identity_id: array(&k["user_id"]),
                 friend_identity_id: array(&k["friend_id"]),
             }
-            .derivation_path(net)
-            .unwrap();
+            .derivation_path(net);
             assert_eq!(p.to_string(), r["path"].as_str().unwrap(), "{name}");
             let x = crypto.receiving_xpub(&p).await.unwrap();
             let want = &r["xpub"];
@@ -186,11 +185,10 @@ async fn contact_crypto_matches_the_library_vectors() {
 
         // Seed binding: the BIP44 account-0 xpub.
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
-        .derivation_path(net)
-        .unwrap();
+        .derivation_path(net);
         assert_eq!(bip44, path(&case["bip44_account0"]["path"]));
         let x = crypto.receiving_xpub(&bip44).await.unwrap();
         assert_eq!(
@@ -217,11 +215,7 @@ async fn contact_crypto_matches_the_library_vectors() {
             .export_auto_accept_private_key(&aa_path)
             .await
             .unwrap();
-        assert_eq!(
-            exported.to_secret_bytes().to_vec(),
-            bytes(&aa["secret"]),
-            "{name}"
-        );
+        assert_eq!(exported.to_bytes().to_vec(), bytes(&aa["secret"]), "{name}");
 
         // ECDH with identity keys.
         for e in case["ecdh"].as_array().unwrap() {
@@ -341,7 +335,7 @@ async fn identity_signatures_match_and_verify_for_keys_0_to_5() {
 }
 
 #[tokio::test]
-async fn scan_key_resolves_the_master_the_identity_keys_derive_from() {
+async fn scan_key_resolves_the_seed_the_identity_keys_derive_from() {
     let doc = vectors();
     for case in doc["cases"].as_array().unwrap() {
         let dir = tempfile::tempdir().unwrap();
@@ -351,7 +345,9 @@ async fn scan_key_resolves_the_master_the_identity_keys_derive_from() {
                 .unwrap(),
         );
         let resolve = scan.resolver();
-        let master = resolve().unwrap();
+        let seed = resolve().unwrap();
+        let master = ExtendedPrivKey::new_master(v.network(), &seed[..]).unwrap();
+        assert_eq!(scan.master().unwrap(), master);
         for key in case["identity_keys"].as_array().unwrap() {
             let derived = master.derive_priv(&path(&key["path"])).unwrap();
             let public = derived.private_key.public_key().to_compressed();
@@ -359,10 +355,9 @@ async fn scan_key_resolves_the_master_the_identity_keys_derive_from() {
         }
         // Locked: retryable, not terminal.
         v.lock();
-        assert!(matches!(
-            scan.resolve(),
-            Err(platform_wallet::manager::startup::ScanKeyError::Unavailable(_))
-        ));
+        use platform_wallet::manager::startup::ScanKeyError::Unavailable;
+        assert!(matches!(resolve(), Err(Unavailable(_))));
+        assert!(matches!(scan.master(), Err(Unavailable(_))));
     }
 }
 

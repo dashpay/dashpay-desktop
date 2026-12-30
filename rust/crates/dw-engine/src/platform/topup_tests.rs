@@ -858,6 +858,7 @@ impl TopUpLib for Fake {
             FundScript::OverInputCap => {
                 permit.note_signed([0xfe; 32]);
                 return Err(fund_error(PlatformWalletError::AssetLockTooManyInputs {
+                    resumed: false,
                     count: 101,
                     max: 100,
                 }));
@@ -903,6 +904,9 @@ impl TopUpLib for Fake {
             let lock = TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: None,
                 out_point: outpoint,
                 transaction,
                 account_index: 0,
@@ -2887,7 +2891,7 @@ fn a_top_up_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
         let address = (pw.core().next_receive_address_for_account(0).await).unwrap();
         let mut state = pw.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         for &outpoint in &coins {
             let mut utxo = key_wallet::Utxo::new(
@@ -2974,7 +2978,11 @@ fn credit(f: &Fixture, coin: OutPoint) {
             utxo.is_confirmed = true;
             let mut state = wallet.state_mut().await;
             let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
-            (accounts.get_mut(&0).expect("BIP44 account 0").utxos).insert(coin, utxo);
+            (accounts
+                .get_mut(&key_wallet::ChildIndex::ZERO)
+                .expect("BIP44 account 0")
+                .utxos)
+                .insert(coin, utxo);
             crate::events::set_checkpoint(&mut state.core_wallet, 1000);
             Ok(())
         }))

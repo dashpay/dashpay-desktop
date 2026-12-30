@@ -39,7 +39,9 @@ fn on_account<T: Send + 'static>(
             let wallet = s.wallet(&id).await?;
             let mut state = wallet.state_mut().await;
             let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
-            Ok(f(accounts.get_mut(&0).expect("BIP44 account 0")))
+            Ok(f(accounts
+                .get_mut(&key_wallet::ChildIndex::ZERO)
+                .expect("BIP44 account 0")))
         }))
         .unwrap()
 }

@@ -2371,14 +2371,14 @@ fn the_receive_address_is_the_lowest_unused_and_stable() {
         use key_wallet::KeySource;
         use key_wallet::account::account_collection::PlatformPaymentAccountKey;
         let key = PlatformPaymentAccountKey {
-            account: 0,
-            key_class: 0,
+            account: key_wallet::ChildIndex::ZERO,
+            key_class: key_wallet::ChildIndex::ZERO,
         };
         let mut wm = wallet.wallet_manager().write().await;
         let (core, info) = wm.get_wallet_mut_and_info_mut(&wallet.wallet_id()).unwrap();
         let xpub = core.accounts.platform_payment_accounts[&key].account_xpub;
         let account = (info.core_wallet)
-            .platform_payment_managed_account_at_index_mut(0)
+            .platform_payment_managed_account_at_index_mut(key_wallet::ChildIndex::ZERO)
             .unwrap();
         let PlatformAddress::P2pkh(hash) = funded else {
             unreachable!()
@@ -2485,7 +2485,7 @@ fn forget_marks(w: &World, indices: std::ops::RangeInclusive<u32>) {
         let mut wm = wallet.wallet_manager().write().await;
         let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
         let account = (info.core_wallet)
-            .platform_payment_managed_account_at_index_mut(0)
+            .platform_payment_managed_account_at_index_mut(key_wallet::ChildIndex::ZERO)
             .unwrap();
         for i in indices {
             let mut info = (account.addresses.addresses().get(&i).cloned()).unwrap();
@@ -2590,7 +2590,7 @@ fn reload_derived_to(w: &World, last: u32) {
         let mut wm = wallet.wallet_manager().write().await;
         let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
         let pool = &mut (info.core_wallet)
-            .platform_payment_managed_account_at_index_mut(0)
+            .platform_payment_managed_account_at_index_mut(key_wallet::ChildIndex::ZERO)
             .unwrap()
             .addresses;
         let mut reloaded = AddressPool::new_without_generation(
@@ -4304,8 +4304,8 @@ fn an_own_address_beyond_the_pool_is_accepted() {
     let (pool, xpub) = (w.call(|_, _, wallet, _| async move {
         use key_wallet::account::account_collection::PlatformPaymentAccountKey;
         let key = PlatformPaymentAccountKey {
-            account: 0,
-            key_class: 0,
+            account: key_wallet::ChildIndex::ZERO,
+            key_class: key_wallet::ChildIndex::ZERO,
         };
         let wm = wallet.wallet_manager().read().await;
         let core = wm.get_wallet(&wallet.wallet_id()).unwrap();
@@ -4315,7 +4315,9 @@ fn an_own_address_beyond_the_pool_is_accepted() {
     .unwrap();
     let at = |index: u32| {
         let child = xpub
-            .derive_pub(&[ChildNumber::from_normal_idx(index).unwrap()])
+            .derive_pub(&[ChildNumber::Normal(key_wallet::ChildIndex::new_const(
+                index,
+            ))])
             .unwrap();
         let hash = dpp::dashcore::PublicKey::new(child.public_key).pubkey_hash();
         PlatformAddress::P2pkh(dpp::dashcore::hashes::Hash::to_byte_array(hash))
@@ -5854,11 +5856,11 @@ fn use_addresses(w: &World, used: u32) -> Vec<PlatformAddress> {
         let mut wm = wallet.wallet_manager().write().await;
         let (core, info) = (wm.get_wallet_mut_and_info_mut(&wallet.wallet_id())).unwrap();
         let source = core.key_source_for_account(AccountType::PlatformPayment {
-            account: 0,
-            key_class: 0,
+            account: key_wallet::ChildIndex::ZERO,
+            key_class: key_wallet::ChildIndex::ZERO,
         });
         let pool = &mut (info.core_wallet)
-            .platform_payment_managed_account_at_index_mut(0)
+            .platform_payment_managed_account_at_index_mut(key_wallet::ChildIndex::ZERO)
             .unwrap()
             .addresses;
         for index in 0..used {

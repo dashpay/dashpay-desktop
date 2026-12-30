@@ -32,6 +32,7 @@ selftest = []
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
+secp256k1 = { version = "=0.33.1", features = ["rand", "serde", "recovery"] }
 # `tray-icon`: the tray companion (U-01, src/shell/tray.rs).
 tauri = { version = "2.13", features = ["tray-icon"] }
 # U-05 D2: the OS's open and save dialogs, through the Rust API only (no

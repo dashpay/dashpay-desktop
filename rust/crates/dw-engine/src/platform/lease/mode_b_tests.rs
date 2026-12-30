@@ -1426,6 +1426,9 @@ fn tracked_lock(
     platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point,
         transaction: dashcore::Transaction {
             version: 3,
@@ -2820,9 +2823,9 @@ async fn a_lock_is_the_calls_only_when_every_input_carries_its_signature() {
 #[test]
 fn a_stored_locks_signatures_are_read_from_its_p2pkh_script_sigs() {
     use dashcore::blockdata::script::{Builder, PushBytesBuf};
-    use dpp::secp256k1::{Message, SecretKey, ecdsa};
+    use secp256k1::{Message, SecretKey, ecdsa};
     let sk = SecretKey::from_secret_bytes([5; 32]).unwrap();
-    let pk = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&sk));
+    let pk = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&sk));
     let code = dashcore::ScriptBuf::new_p2pkh(&pk.pubkey_hash());
     let unsigned = dashcore::Transaction {
         version: 3,
@@ -2866,7 +2869,7 @@ fn a_stored_locks_signatures_are_read_from_its_p2pkh_script_sigs() {
     let (sig0, sig1) = (sign(sighashes[0]), sign(sighashes[1]));
     // Input 1's signature with a high S: (r, n - s).
     let mut compact = sig1.serialize_compact();
-    let order = dpp::secp256k1::constants::CURVE_ORDER;
+    let order = secp256k1::constants::CURVE_ORDER;
     let mut borrow = 0i16;
     for i in (32..64).rev() {
         let d = order[i - 32] as i16 - compact[i] as i16 - borrow;
@@ -3160,15 +3163,15 @@ async fn a_self_spend_shows_the_conflict_only_over_every_signed_lock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn review_r4_legacy_self_spend_and_complete_chain_scan_do_not_kill_a_withheld_lock() {
     use dashcore::blockdata::script::{Builder, PushBytesBuf};
-    use dpp::secp256k1::{Message, SecretKey, ecdsa};
     use dw_appdb::dispatch::{DispatchJournal, JournalOpen, SelfSpendProvenance};
+    use secp256k1::{Message, SecretKey, ecdsa};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dispatch.sqlite");
     let id = ArtifactId::of_step(&W, REG);
     // A spends `withheld`; S spends only `unrelated`.
     let (withheld, unrelated) = (OutPoint::new(txid(78), 0), OutPoint::new(txid(77), 0));
     let sk = SecretKey::from_secret_bytes([23; 32]).unwrap();
-    let pk = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&sk));
+    let pk = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&sk));
     let code = dashcore::ScriptBuf::new_p2pkh(&pk.pubkey_hash());
     let mut s = dashcore::Transaction {
         version: 3,

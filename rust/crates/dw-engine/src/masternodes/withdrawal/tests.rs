@@ -34,7 +34,6 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::serialization::Signable;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
@@ -52,6 +51,7 @@ use dw_vault::{
     Credential, GrantPurpose, KdfParams, KdfPolicy, MemoryOsStore, SeedDerivation, SignerError,
     Vault, VaultConfig, WalletSecret, WithdrawalDestination, WithdrawalKey,
 };
+use secp256k1::{PublicKey, SecretKey};
 use zeroize::Zeroizing;
 
 use super::background::{Background, Job};
@@ -1659,6 +1659,8 @@ fn every_nonce_refusal_is_a_nonce_refusal_and_in_cache_is_in_cache() {
         let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(
             dash_sdk::Error::StateTransitionBroadcastError(
                 dash_sdk::error::StateTransitionBroadcastError {
+                    receipt: None,
+                    state_around_block: None,
                     code: 40204,
                     message: "nonce".into(),
                     cause: Some(nonce(e)),
@@ -1678,6 +1680,8 @@ fn every_nonce_refusal_is_a_nonce_refusal_and_in_cache_is_in_cache() {
     assert_eq!(classify(Err(cache)), Answer::InCache);
     let lost = dash_sdk::Error::StateTransitionBroadcastError(
         dash_sdk::error::StateTransitionBroadcastError {
+            receipt: None,
+            state_around_block: None,
             code: 13,
             message: "internal".into(),
             cause: None,

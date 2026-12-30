@@ -12,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use dashcore::{OutPoint, Transaction, TxOut, Txid};
-use dpp::secp256k1::{Message as SecpMessage, PublicKey, ecdsa::Signature};
 use dw_appdb::GLOBAL_SCOPE;
 use dw_protx::shared::envelope::{encode_base64, fingerprint};
 use dw_protx::shared::json::Json;
@@ -22,6 +21,7 @@ use dw_protx::shared::session::{Contribution, Input, Session, Stage};
 use dw_vault::{Credential, GrantPurpose, KdfParams, KdfPolicy, MemoryOsStore, VaultConfig};
 use key_wallet::Utxo;
 use platform_wallet::PlatformWalletError;
+use secp256k1::{Message as SecpMessage, PublicKey, ecdsa::Signature};
 use zeroize::Zeroizing;
 
 use super::super::protx::ops::{self, CrashPoint, Seam};
@@ -319,7 +319,7 @@ impl Fx {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .expect("BIP44 account 0")
                 .utxos
                 .insert(outpoint, utxo);
@@ -341,7 +341,7 @@ impl Fx {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .expect("BIP44 account 0")
                 .utxos
                 .remove(&outpoint);
@@ -3135,8 +3135,8 @@ fn test_QT_126_a_reserved_coin_is_no_mg04_collateral() {
     assert_eq!(reserved, vec![format!("{}:{}", x.txid, x.vout)]);
     assert!(f.locked(0).contains(&x));
     f.credit(0, 2, COIN);
-    let secret = dpp::secp256k1::SecretKey::from_secret_bytes([0x5e; 32]).unwrap();
-    let key = dashcore::PublicKey::new(dpp::secp256k1::PublicKey::from_secret_key(&secret));
+    let secret = secp256k1::SecretKey::from_secret_bytes([0x5e; 32]).unwrap();
+    let key = dashcore::PublicKey::new(secp256k1::PublicKey::from_secret_key(&secret));
     let outpoint = format!("{}-{}", x.txid, x.vout);
     for collateral in [
         crate::masternodes::CollateralChoice::ExistingUtxo {
@@ -4418,8 +4418,8 @@ fn pasting_another_sessions_reply_or_standby_into_a_registration_sheet_leaves_se
 #[test]
 fn test_1232_coordinator_verifies_coparticipant_signatures_against_prevouts() {
     use dashcore::ScriptBuf;
-    use dpp::secp256k1::{Message as SecpMessage, SecretKey, ecdsa};
     use dw_protx::shared::SpecialTx;
+    use secp256k1::{Message as SecpMessage, SecretKey, ecdsa};
 
     let rewrite_b_script =
         |f: &Fx, id: &str, make_script: &dyn Fn(&SpecialTx, usize) -> ScriptBuf| {

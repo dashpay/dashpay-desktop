@@ -197,12 +197,11 @@ async fn sealed_request(
 ) -> (PrivateContactRequest, Result<Vec<u8>, PlatformWalletError>) {
     let crypto = sender.crypto();
     let receiving = AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: sender.identity.id().to_buffer(),
         friend_identity_id: recipient.identity.id().to_buffer(),
     }
-    .derivation_path(Network::Testnet)
-    .unwrap();
+    .derivation_path(Network::Testnet);
     let xpub = compact(&crypto.receiving_xpub(&receiving).await.unwrap());
     let account_reference = crypto
         .account_reference(&key_path(ENCRYPTION), &xpub, 0, 0)
@@ -342,12 +341,11 @@ async fn a_private_contact_request_round_trips_through_two_vaults() {
     let expected_xpub = {
         let master = ExtendedPrivKey::new_master(Network::Testnet, &sender.seed).unwrap();
         let path = AccountType::DashpayReceivingFunds {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: sender.identity.id().to_buffer(),
             friend_identity_id: recipient.identity.id().to_buffer(),
         }
-        .derivation_path(Network::Testnet)
-        .unwrap();
+        .derivation_path(Network::Testnet);
         let xpriv = master.derive_priv(&path).unwrap();
         compact(&key_wallet::bip32::ExtendedPubKey::from_priv(&xpriv))
     };

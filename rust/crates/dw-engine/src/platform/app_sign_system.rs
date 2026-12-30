@@ -288,8 +288,7 @@ fn profile_change(
         Some(v) => v.as_bytes_slice().ok().map(|b| Some(b.to_vec())),
     };
     let mut addresses = Vec::new();
-    for kind in PAYMENT_FIELDS {
-        let key = kind.property_name();
+    for (kind, key) in payment_properties() {
         let (before, after) = (bytes(old.get(key))?, bytes(new.get(key))?);
         if before == after {
             continue;
@@ -307,7 +306,7 @@ fn profile_change(
         matches!(
             key,
             "displayName" | "publicMessage" | "avatarUrl" | "avatarHash" | "avatarFingerprint"
-        ) || PAYMENT_FIELDS.iter().any(|k| k.property_name() == key)
+        ) || payment_properties().any(|(_, name)| name == key)
     };
     let edits = |key: &&String| old.get(*key) != new.get(*key);
     if (old.keys().chain(new.keys()))
@@ -321,7 +320,7 @@ fn profile_change(
     }
     if (old.keys().chain(new.keys()))
         .filter(edits)
-        .any(|key| !PAYMENT_FIELDS.iter().any(|k| k.property_name() == key))
+        .any(|key| !payment_properties().any(|(_, name)| name == key))
     {
         addresses.push("Edits your DashPay profile".into());
     }
@@ -329,6 +328,12 @@ fn profile_change(
         addresses.join(". "),
         "Payments to your username go to the addresses in your profile. Approve only if these are yours.",
     ))
+}
+
+/// Each profile property that holds a payment address, with its kind.
+fn payment_properties() -> impl Iterator<Item = (Kind, &'static str)> {
+    (PAYMENT_FIELDS.into_iter())
+        .flat_map(|kind| kind.property_names().iter().map(move |name| (kind, *name)))
 }
 
 pub(crate) fn address_name(kind: Kind) -> &'static str {
@@ -351,8 +356,6 @@ pub(crate) fn profile_address(
     if *contract != dashpay_contract::ID || doc_type != PROFILE {
         return None;
     }
-    let kind = PAYMENT_FIELDS
-        .into_iter()
-        .find(|k| k.property_name() == property)?;
+    let (kind, _) = payment_properties().find(|(_, name)| *name == property)?;
     profile_payment_address_to_string(kind, value.as_bytes_slice().ok()?, network)
 }

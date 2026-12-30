@@ -141,13 +141,12 @@ fn overlay(total: u32) -> PlatformWalletChangeSet {
 /// the history store keeps the payments' blocks).
 fn warm(f: &Fixture, total: u32) {
     f.with_me(move |m, _| {
-        let profiles = m.dashpay_contact_profiles_mut();
         for n in 0..total {
             let profile = DashPayProfile {
                 display_name: Some(format!("Contact {n:04}")),
                 ..Default::default()
             };
-            profiles.insert(
+            m.restore_dashpay_contact_profile(
                 contact(n),
                 ContactProfileEntry {
                     profile: Some(profile),

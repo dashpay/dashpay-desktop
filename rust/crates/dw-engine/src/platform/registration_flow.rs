@@ -629,7 +629,7 @@ pub(crate) fn claim_refusal(
             return ClaimRefusal::Consumed { seen: false };
         }
         E::InvitationNetworkMismatch { .. } => ClaimError::Invalid,
-        E::AssetLockNotChainLocked(_) => ClaimError::NotChainLocked,
+        E::AssetLockNotChainLocked { .. } => ClaimError::NotChainLocked,
         E::InvitationKeysAlreadyRegistered { .. } => ClaimError::DuplicateKeys,
         E::Sdk(e) if claim_refused_for_keys(&e, outpoint) => ClaimError::DuplicateKeys,
         // Nothing was broadcast: the trusted quorum source cannot vouch for
@@ -4077,6 +4077,8 @@ pub(crate) fn lock_status(
         S::RecoveredFromChain => LockStatus::RecoveredFromChain,
         // Only the library's own wallet drain writes it: the lock is out and spent.
         S::DrainCompleted => LockStatus::Consumed,
+        // Spent too: Platform credited the lock back to this wallet.
+        S::Refunded => LockStatus::Consumed,
     }
 }
 
@@ -4675,9 +4677,15 @@ impl RegistrationLib for PwLib {
             .derive_public_keys(identity_index, &super::keys_policy::registration_specs())
             .await
             .map_err(PlatformError::from)?;
-        let identity = self
+        let seed = permit.lease().call_registration_seed()?;
+        let key_seed = move || {
+            seed.seed().map_err(|e| match e {
+                dw_vault::SignerError::Locked => platform_wallet::PlatformWalletError::WalletLocked,
+                e => platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()),
+            })
+        };
+        let written = self
             .wallet
-            .identity()
             .register_identity_with_funding(
                 AssetLockFunding::FromExistingAssetLock {
                     out_point: outpoint,
@@ -4687,10 +4695,11 @@ impl RegistrationLib for PwLib {
                 keys,
                 &identity_signer,
                 &funding_signer,
+                Some(&key_seed),
                 None,
             )
             .await?;
-        Ok(b58(&identity.id()))
+        Ok(b58(&written.value.id()))
     }
 
     async fn register_name(

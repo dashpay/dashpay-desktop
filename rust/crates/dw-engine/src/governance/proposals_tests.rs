@@ -1268,7 +1268,7 @@ fn credited_funding(f: &Fixture, value: u64, registration: bool) -> (Transaction
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts)
-                    .get_mut(&0)
+                    .get_mut(&key_wallet::ChildIndex::ZERO)
                     .expect("BIP44 account 0")
                     .utxos
                     .insert(coin, utxo);
@@ -2183,7 +2183,8 @@ fn a_resend_refuses_a_coin_that_an_abandoned_fee_no_longer_has() {
             let forget = async {
                 let wallet = session.wallet(&id).await.unwrap();
                 let mut state = wallet.state_mut().await;
-                let account = (state.core_wallet.accounts.standard_bip44_accounts).get_mut(&0);
+                let account = (state.core_wallet.accounts.standard_bip44_accounts)
+                    .get_mut(&key_wallet::ChildIndex::ZERO);
                 account.unwrap().utxos.remove(&coin);
             };
             f.p.f.engine.block_on(forget);

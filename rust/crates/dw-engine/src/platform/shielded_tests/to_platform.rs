@@ -269,6 +269,7 @@ fn unshield_to_platform_waits_for_the_journal_and_a_confirmed_unrecorded_spend()
     let lib = Arc::new(FakeShielded::default());
     lib.loses_record.store(true, Ordering::SeqCst);
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "unshield",
         reason: "proof fetch failed".into(),
     });
@@ -310,6 +311,7 @@ fn unshield_to_platform_failures_after_signing() {
     let charged = NOTE / 4 + fee_of(NOTE / 4, ShieldedFeeKind::Unshield);
 
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "unshield",
         reason: "proof fetch failed".into(),
     });
@@ -398,6 +400,7 @@ fn a_held_pool_floor_refusal_of_unshield_to_platform_carries_the_pool_floor_reas
     assert!(!lib.held.lock().unwrap().is_empty());
 
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "unshield",
         reason: pool_text.into(),
     });

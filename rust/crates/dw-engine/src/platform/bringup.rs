@@ -1240,7 +1240,7 @@ impl NetworkSession {
             return Ended::Done(mock.bring_up(manager, id).await);
         }
         let resolve = || match keys {
-            Some(keys) => keys.scan.resolve(),
+            Some(keys) => keys.scan.seed(),
             None => Err(ScanKeyError::Unavailable("the vault is locked".into())),
         };
         let call = manager.start_wallet_subsystems(
@@ -1264,9 +1264,9 @@ impl NetworkSession {
                 before = Some(wallet_identities(manager, id).await);
             }
             // The key is built only for these reads, as the library does.
-            match keys.filter(|_| open).map(|k| k.scan.resolve()) {
-                Some(Ok(master)) => {
-                    self.beside_open_indexes(manager, id, from, &master, call)
+            match keys.filter(|_| open).map(|k| k.scan.seed()) {
+                Some(Ok(seed)) => {
+                    self.beside_open_indexes(manager, id, from, &seed, call)
                         .await
                 }
                 _ => call.await,

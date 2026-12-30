@@ -288,7 +288,7 @@ fn bundle(kind: &ShieldedDispatchKind, st_bytes: &[u8]) -> Option<([u8; 32], Vec
             Some((t.anchor(), nullifiers(t.actions())))
         }
         (
-            ShieldedDispatchKind::TokenShieldedTransfer,
+            ShieldedDispatchKind::TokenTransfer { .. },
             StateTransition::TokenShieldedTransferWithShieldedFee(t),
         ) => Some((t.fee_anchor(), nullifiers(t.fee_actions()))),
         (ShieldedDispatchKind::Unshield, StateTransition::Unshield(t)) => {

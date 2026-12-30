@@ -195,7 +195,7 @@ pub(super) fn wallet_contacts(info: &PlatformWalletInfo, id: &WalletId) -> Walle
         .map(|m| {
             let has_external = |contact: &Identifier| {
                 accounts.contains_key(&DashpayAccountKey {
-                    index: 0,
+                    index: key_wallet::ChildIndex::ZERO,
                     user_identity_id: m.identity.id().to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 })

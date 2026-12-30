@@ -527,6 +527,8 @@ mod tests {
     fn broadcast_refusal() -> dash_sdk::Error {
         let cause = balance_refusal();
         dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            receipt: None,
+            state_around_block: None,
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),

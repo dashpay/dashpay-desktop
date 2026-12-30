@@ -516,8 +516,8 @@ fn scanned(hit: UserHit, code: ScannedCode) -> ScannedContact {
 pub(crate) mod send_seam {
     use std::sync::Arc;
 
+    use dashcore::ecdsa::EcdsaSecretKey;
     use dpp::prelude::Identifier;
-    use dpp::secp256k1::SecretKey;
     use platform_wallet::AutoAcceptProofSource;
     use zeroize::Zeroizing;
 
@@ -582,10 +582,9 @@ pub(crate) mod send_seam {
     impl ScanClaim {
         /// The proof source for the send, made once, right before it, and the
         /// guard that spends the scan; the claim goes into the guard. The
-        /// bytes `SecretKey::from_secret_bytes` takes by value and the
-        /// `SecretKey` handed to platform-wallet are copies this engine
-        /// cannot erase: secp256k1 keys are `Copy`, and the library drops
-        /// its own unerased once the proof is signed. A scan forgotten
+        /// `EcdsaSecretKey` handed to platform-wallet is a copy this engine
+        /// cannot erase: the library drops it unerased once the proof is
+        /// signed. A scan forgotten
         /// meanwhile (the wallet unloaded, the session closed) or expired by
         /// `now` (the recipient would discard the proof): `contact.scan_expired`.
         /// An error drops the claim, which releases what is left.
@@ -601,7 +600,7 @@ pub(crate) mod send_seam {
                     store.scans.remove(at);
                     return Err(ContactError::ScanExpired);
                 }
-                SecretKey::from_secret_bytes(**store.scans[at].1.key)
+                EcdsaSecretKey::from_bytes(&store.scans[at].1.key)
                     .expect("a valid scalar: DashPayContactCode checked it")
             };
             self.used = true;

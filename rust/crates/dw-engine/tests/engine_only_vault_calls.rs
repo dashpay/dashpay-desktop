@@ -1,19 +1,21 @@
 //! Review DW-E0-03 M1: no host crate calls the vault's engine-only entry
 //! points: the grant-less background DashPay crypto signer, the
-//! identity-scan master key and opening a backup bundle. Only dw-engine may
+//! identity-scan and registration seeds and master key, and opening a backup bundle. Only dw-engine may
 //! call them; a view-facing call would reach key material without a grant,
-//! or hand the wallet's master key or a backup's recovery phrase to the UI
+//! or hand the wallet's seed or a backup's recovery phrase to the UI
 //! layer.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Call forms, so unrelated identifiers do not match.
-const FORBIDDEN: [&str; 8] = [
+const FORBIDDEN: [&str; 10] = [
     "dashpay_crypto_signer(",
     "scan_key(",
     "scan_key_held(",
     "master_key(",
+    "registration_seed(",
+    "registration_seed_held(",
     "VaultScanKey",
     "open_backup_bundle(",
     "seal_shielded_metadata(",

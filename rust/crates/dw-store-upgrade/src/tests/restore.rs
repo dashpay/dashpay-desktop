@@ -587,7 +587,7 @@ fn pay(conn: &Connection) -> (Vec<u8>, Vec<u8>) {
     let record = TransactionRecord::new(
         tx,
         AccountType::Standard {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::Mempool,

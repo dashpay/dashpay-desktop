@@ -404,7 +404,7 @@ fn in_paying_account(
     address: &Address,
 ) -> bool {
     let key = DashpayAccountKey {
-        index: 0,
+        index: key_wallet::ChildIndex::ZERO,
         user_identity_id: owner.to_buffer(),
         friend_identity_id: contact.to_buffer(),
     };

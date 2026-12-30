@@ -1063,7 +1063,7 @@ impl TopUpLib for PwLib {
             .top_up_identity_with_funding(&identity, funding, signer, None)
             .await
         {
-            Ok(balance) => Ok(Applied::Balance(balance)),
+            Ok(written) => Ok(Applied::Balance(written.value)),
             // The library keeps the lock "consumption unknown" with its
             // ChainLock proof (it cannot authenticate the report).
             Err(platform_wallet::PlatformWalletError::AssetLockAlreadyConsumed(_)) => {

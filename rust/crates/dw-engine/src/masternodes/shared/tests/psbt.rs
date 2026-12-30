@@ -36,7 +36,7 @@ fn psbt_coin(f: &Fx, w: usize, seed: u8, value: u64) -> Transaction {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .expect("BIP44 account 0")
             .utxos
             .insert(outpoint, utxo);

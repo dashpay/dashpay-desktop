@@ -73,7 +73,6 @@ pub async fn create_invitation(
 ) -> Result<zeroize::Zeroizing<String>, crate::platform::PlatformError> {
     use crate::platform::PlatformError;
     use dash_sdk::platform::dashpay::{InviterInfo, encode_invitation_uri};
-    use dpp::secp256k1::SecretKey;
     use key_wallet::bip32::ExtendedPrivKey;
     use platform_wallet::AssetLockFundingType;
     use platform_wallet::wallet::identity::network::{MAX_INVITATION_DUFFS, MIN_INVITATION_DUFFS};
@@ -123,11 +122,7 @@ pub async fn create_invitation(
     let mut child = child.map_err(|e| PlatformError::Internal {
         detail: e.to_string(),
     })?;
-    let mut voucher = SecretKey::from_secret_bytes(*child.private_key.to_bytes()).map_err(|e| {
-        PlatformError::Internal {
-            detail: e.to_string(),
-        }
-    })?;
+    let mut voucher = child.private_key.clone();
     child.private_key.zeroize();
     let inviter = inviter.map(|username| InviterInfo {
         username: Some(username),
@@ -135,7 +130,7 @@ pub async fn create_invitation(
         avatar_url: None,
     });
     let uri = encode_invitation_uri(&voucher, network, &proof, inviter.as_ref());
-    voucher.non_secure_erase();
+    voucher.zeroize();
     Ok(zeroize::Zeroizing::new(
         uri.map_err(platform_wallet::PlatformWalletError::from)?,
     ))
@@ -360,7 +355,6 @@ pub async fn finish_replays(session: &NetworkSession) -> Vec<FinishedReplay> {
         live.store
             .store(id, changeset)
             .expect("store the checkpoint");
-        live.store.flush(id).expect("flush the checkpoint");
         finished.push(FinishedReplay {
             wallet,
             from_birth: record.reached <= birth,
@@ -561,7 +555,7 @@ async fn credit(
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&key_wallet::ChildIndex::ZERO)
                 .expect("BIP44 account 0")
                 .utxos
                 .insert(outpoint, utxo);

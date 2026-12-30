@@ -149,6 +149,9 @@ pub enum KeyType {
     EcdsaHash160,
     Bip13ScriptHash,
     EddsaHash160,
+    EcdsaP384,
+    /// Any key with a post-quantum part.
+    PostQuantum,
 }
 
 impl DashPay {
