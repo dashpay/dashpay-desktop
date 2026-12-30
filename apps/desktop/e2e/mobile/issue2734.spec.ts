@@ -28,12 +28,11 @@ test("phone Connect retries a temporary failure", async ({ page }) => {
 });
 
 test("phone Sign retries a temporary failure", async ({ page }) => {
-  await page.goto(fixtureUrl("dashpay-registered", "light"));
-  await page.getByTestId("hero").waitFor();
+  await openWaiting(page, "sign");
+  await page.evaluate(() => window.__dwFixture!.fail("app_sign_sheet", { code: "platform.timeout", message: "temporary fixture failure", data: null }));
   await setNetworkReady(page, true);
-  await failFirstPlatformRead(page, "sign");
-  await page.evaluate((linkId) => window.__dwFixture!.deliverLinks([{ kind: "appSign", linkId, returnsTo: "yappr.example" }]), SIGN_LINKS.ok);
   await page.getByTestId("sign-retry-load").waitFor();
+  await page.evaluate(() => window.__dwFixture!.fail("app_sign_sheet", null));
   await page.getByTestId("sign-retry-load").tap();
   await makeReadyAndExpectSheet(page, "sign");
 });
