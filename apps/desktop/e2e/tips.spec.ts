@@ -560,11 +560,12 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("pay-amount").fill("0.01");
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-route-confirm-to")).toHaveText("@mallory");
-    // No event tells the form: only the status read as the payment is authorized shows it.
+    // No event tells the form: only the engine's own check, once the payment is authorized, finds it.
     await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.unresolved.push({ activityId: "earlier", transition: "a".repeat(64), attempts: 1 }); });
+    const pending = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.length);
     await authorize(page, page.getByTestId("pay-route-go"));
-    await expect(page.getByTestId("pay-route-refused")).toHaveText(/An earlier Shielded payment may still go through/);
-    expect(await page.evaluate(() => window.__dwFixture!.calls)).not.toContain("shield_payment");
+    await expect(page.getByTestId("pay-route-refused")).toHaveText(/An earlier payment may still go through. Review this payment again before sending/);
+    expect(await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.length)).toBe(pending);
   });
 
   test(`a Dash wallet payment whose result is unknown offers no contact request · ${theme}`, async ({ page }) => {

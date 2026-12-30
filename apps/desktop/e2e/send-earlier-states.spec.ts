@@ -19,9 +19,7 @@ for (const shielded of Object.keys(SHIELDED) as Shielded[])
       await expect(page.getByTestId("pay-continue")).toBeDisabled();
     });
 
-    for (const as of ["named", "lost"] as const) {
-      // Picked before the username, and known to the form: Review waits.
-      if (order === "before" && (shielded === "is read" || (shielded === "is being prepared" && as === "lost"))) continue;
+    for (const as of ["named", "lost"] as const)
       test(`Shielded ${shielded}, the Dash wallet picked ${order} the username: Review warns of an open payment from Shielded (${as})`, async ({ page }) => {
         await payMallory(page, shielded, order, () => paidFromShielded(page, as));
         await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
@@ -33,7 +31,6 @@ for (const shielded of Object.keys(SHIELDED) as Shielded[])
         await expect(page.getByTestId("pay-result-sent")).toBeVisible();
         expect(await made(page, ["draft_broadcast"])).toHaveLength(1);
       });
-    }
 
     test(`Shielded ${shielded}, the Dash wallet picked ${order} the username: with none open, it pays`, async ({ page }) => {
       await payMallory(page, shielded, order);

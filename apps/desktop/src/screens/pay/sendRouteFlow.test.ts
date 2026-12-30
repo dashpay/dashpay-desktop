@@ -225,23 +225,9 @@ describe("SendRouteFlow", () => {
     const flow = new SendRouteFlow({ ...api, dashpayTipAddresses, shieldedStatus, shieldPayment } as unknown as SendRouteApi, "wallet");
     expect(await flow.start(coreQuote, false, toUser)).toMatchObject({ txid: "cd".repeat(32) });
     expect(dashpayTipAddresses).toHaveBeenCalledWith("wallet", "alice", "alice");
-    expect(order).toEqual(["read", "status", "pay"]);
+    expect(order).toEqual(["read", "pay"]);
     // The engine keeps who the payment pays beside its lock, so a payment that does not finish at once still names them.
     expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice", dash: null }, []);
-  });
-
-  it("does not pay a username while an earlier payment may still go through, as the status reads when it is authorized", async () => {
-    const earlier = [{ ...settled, unresolvedSpends: [{ activityId: "a", transition: "b", attempts: 1 }] }, { ...settled, unrecordedSpends: [{ activityId: "a", since: 1 }] }, { ...settled, held: "7" }, null];
-    for (const status of earlier) {
-      const { api, calls } = fakeVault({ encrypted: false });
-      const dashpayTipAddresses = vi.fn().mockResolvedValue({ revision: "1", core: null, platform: null, shielded: recipient });
-      const shieldPayment = vi.fn();
-      const flow = new SendRouteFlow({ ...api, dashpayTipAddresses, shieldedStatus: vi.fn().mockResolvedValue(status), shieldPayment } as unknown as SendRouteApi, "wallet");
-      expect(await flow.start(coreQuote, false, toUser)).toBeNull();
-      expect(routeErrorText(flow.error?.error, "start", fmt)).toBe(status === null ? "Could not confirm where this username receives payments. Choose the recipient again." : "An earlier Shielded payment may still go through. Wait for it to settle before paying this username again.");
-      expect(shieldPayment).not.toHaveBeenCalled();
-      expect(calls.revoked).toHaveLength(1);
-    }
   });
 
   it("names the earlier payments the user was warned of, and says why the engine refused one", async () => {

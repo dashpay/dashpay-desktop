@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { type EarlierWorld, seedEarlier } from "./earlierPayment";
+import { FROM_SHIELDED } from "./earlierStates";
 import { authorize, createUnsignedFromDetails, fixtureUrl, openPaySection } from "./helpers";
 import { dashWalletHolds, landed, made, pick, REACHED, twoStepTo } from "./sendFunds";
 
@@ -338,21 +339,23 @@ test("the Dash wallet picked before the recipient pays their Dash address, once 
   await expect(note(page)).toContainText(PUBLIC);
 });
 
-const SETTLES = "An earlier Shielded payment may still go through. Wait for it to settle before sending again.";
-test("the Dash wallet picked before the username waits for an earlier payment from Shielded", async ({ page }) => {
-  await open(page);
-  await poolNews(page, { unresolved: true });
-  await page.getByTestId("shortcut-send").click();
-  await pick(page, "core");
-  await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
-  await amount(page, "0.5");
-  await expect(note(page)).toContainText(PUBLIC);
-  await expect(page.getByText(SETTLES)).toBeVisible();
-  await expect(review(page)).toBeDisabled();
-  await page.getByTestId("pay-from-core").click();
-  await expect(page.getByText(SETTLES)).toHaveCount(0);
-  await expect(review(page)).toBeEnabled();
-});
+const MAY_STILL = FROM_SHIELDED.lost;
+const warning = (page: Page) => page.getByTestId("earlier-warning-text");
+for (const order of ["before", "after"] as const)
+  test(`the Dash wallet picked ${order} the username: Review warns of an earlier payment from Shielded`, async ({ page }) => {
+    await open(page);
+    await poolNews(page, { unresolved: true });
+    await page.getByTestId("shortcut-send").click();
+    if (order === "before") await pick(page, "core");
+    await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+    await expect(note(page)).toBeVisible();
+    if (order === "after") await pick(page, "core");
+    await amount(page, "0.5");
+    await expect(note(page)).toContainText(PUBLIC);
+    await review(page).and(page.locator(":enabled")).click();
+    await expect(warning(page)).toContainText(MAY_STILL);
+    expect(await made(page, PAID)).toEqual([]);
+  });
 
 for (const before of [false, true])
   test(`a username with a Dash address alone is paid from the Dash wallet${before ? ", with the Dash wallet picked before them" : ""}`, async ({ page }) => {
@@ -391,11 +394,11 @@ test(`an earlier payment from Shielded that turns up behind the review stops the
   });
   if (go === "Send") await page.getByTestId("pay-confirm-send").click();
   else await createUnsignedFromDetails(page);
-  await expect(page.getByTestId("pay-result")).toContainText("The payment changed. Review it again.");
-  expect(await made(page, [...PAID, "draft_create_unsigned"])).toEqual([]);
+  await expect(page.getByTestId("pay-result")).toBeVisible();
+  await expect(page.getByTestId("pay-result-sent")).toHaveCount(0);
+  expect(await made(page, PAID)).toEqual([]);
   await page.getByTestId("pay-result").getByRole("button").last().click();
-  await expect(page.getByText(SETTLES)).toBeVisible();
-  await expect(review(page)).toBeDisabled();
+  await expect(warning(page)).toContainText(MAY_STILL);
 });
 
 for (const way of ["link", "list"] as const)
@@ -777,20 +780,20 @@ test("the Dash wallet the form took for an unsigned transaction is no pick of th
 });
 
 const TO_SHIELDED = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
-test("the Dash wallet picked before a Shielded address waits for an earlier payment from Shielded", async ({ page }) => {
-  await open(page);
-  await poolNews(page, { unresolved: true });
-  await page.getByTestId("shortcut-send").click();
-  await pick(page, "core");
-  await page.getByTestId("pay-address").fill(TO_SHIELDED);
-  await amount(page, "0.5");
-  await expect(page.getByText("An earlier Shielded payment may still go through. Wait for it to settle before sending again.")).toBeVisible();
-  await expect(page.getByTestId("pay-from-core").locator("input")).toBeChecked();
-  await expect(review(page)).toBeDisabled();
-  await pick(page, "shielded");
-  await pick(page, "core");
-  await expect(review(page)).toBeEnabled();
-});
+for (const order of ["before", "after"] as const)
+  test(`the Dash wallet picked ${order} a Shielded address: Review warns of an earlier payment from Shielded`, async ({ page }) => {
+    await open(page);
+    await poolNews(page, { unresolved: true });
+    await page.getByTestId("shortcut-send").click();
+    if (order === "before") await pick(page, "core");
+    await page.getByTestId("pay-address").fill(TO_SHIELDED);
+    await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+    if (order === "after") await pick(page, "core");
+    await amount(page, "0.5");
+    await review(page).and(page.locator(":enabled")).click();
+    await expect(warning(page)).toContainText("may still go through");
+    expect(await made(page, PAID)).toEqual([]);
+  });
 
 test("the Dash wallet picked before the username waits for a two-step payment to their Dash address", async ({ page }) => {
   await open(page);

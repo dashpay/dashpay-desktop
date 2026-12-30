@@ -54,8 +54,7 @@ const STATES = {
 };
 
 for (const [state, sets] of Object.entries(STATES))
-  for (const first of ["the balance", "the username"] as const) {
-    if (state === "is read" && first === "the balance") continue;
+  for (const first of ["the balance", "the username"] as const)
     test(`from the Dash wallet to a username, ${first} chosen first, while the Shielded status ${state}`, async ({ page }) => {
       await open(page);
       await sets(page);
@@ -75,7 +74,6 @@ for (const [state, sets] of Object.entries(STATES))
       await expect(warning(page)).toHaveCount(0);
       expect(await made(page, PAID)).toEqual([]);
     });
-  }
 
 test("Send anyway goes on past those that were listed, and past no other", async ({ page }) => {
   await open(page);
@@ -211,6 +209,26 @@ test("a contact is warned of the same way", async ({ page }) => {
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();
   expect(await made(page, PAID)).toHaveLength(1);
 });
+
+const alone = (page: Page) => page.evaluate((who) => void Object.assign(window.__dwFixture!.world.dashpay.tips![who]!, { core: null, platform: null }), IDENTITY.mallory);
+for (const first of ["the balance", "the username"] as const)
+  test(`from the Dash wallet to a username with a Shielded address alone, ${first} chosen first`, async ({ page }) => {
+    await open(page);
+    await alone(page);
+    await sent(page, ["mallory"]);
+    await page.getByTestId("shortcut-send").click();
+    if (first === "the balance") await pick(page, "core");
+    await byUsername(page);
+    await expect(page.getByTestId("pay-recipient-note")).toContainText("privately in Shielded");
+    if (first === "the username") await pick(page, "core");
+    await page.getByTestId("pay-amount").fill("0.01");
+    await reviews(page);
+    await expect(warning(page)).toHaveText(FROM_SHIELDED.named);
+    expect(await made(page, PAID)).toEqual([]);
+    await page.getByTestId("earlier-go").click();
+    await authorize(page, page.getByTestId("pay-route-go"));
+    await expect.poll(() => made(page, ["shield_payment"])).toHaveLength(1);
+  });
 
 test("of a payment whose record was lost, the review of one from the Shielded balance asks, and nothing else before it", async ({ page }) => {
   await open(page);

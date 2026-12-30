@@ -5,7 +5,7 @@
 // funds can be spent. This module is the renderer's side: the grants each step asks for, the calls,
 // and what a payment's sheet says of it in each state.
 
-import { shieldPayee, TipChanged, TipPending, verifyNoEarlier, verifyTip, type TipRecipient } from "../../dashpay/tips";
+import { shieldPayee, TipChanged, TipPending, verifyTip, type TipRecipient } from "../../dashpay/tips";
 import type { Backend } from "../../api/backend";
 import { isAppError } from "../../api/backend";
 import type { AppError, AuthGrant, OutPoint, ShieldOutcome, SendRouteQuote, SendRouteSource, SendRouteView } from "../../api/generated/types";
@@ -253,10 +253,7 @@ export class SendRouteFlow extends Model {
           this.sending = true;
           this.changed();
           if (quote.source === "core") {
-            if (tip) {
-              await verifyTip(this.api, this.walletId, tip, quote.recipient);
-              await verifyNoEarlier(this.api, this.walletId);
-            }
+            if (tip) await verifyTip(this.api, this.walletId, tip, quote.recipient);
             submitted = true;
             return this.api.shieldPayment(this.walletId, quote.recipient, quote.amountDuffs, grant.id, quote.coins, tip ? shieldPayee(tip) : null, acceptEarlier);
           }

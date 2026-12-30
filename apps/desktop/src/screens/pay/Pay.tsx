@@ -911,7 +911,6 @@ export function Pay({
   const paidTwoStep = routes?.some((r) => routeOpen(r) && (r.recipient === address?.address || more.some((m) => m.recipient?.address === r.recipient)));
   const openToThem = routeConfirm !== null || address?.route !== "core" || (!shared && pickedForThem) ? null
     : paidTwoStep ? t("pay.route.refused.open")
-    : tip && publishedShielded && mayStillPay ? t("errors.shielded.spend_pending")
     : routesRead.isError && payer !== "direct" ? t("pay.funds.unchecked") : null;
   // What decides whether the wallet's own choice may pay them is still being read.
   const choiceUnread = (!addressPicked && !!tip && tip.kind !== "shielded" && openUnread) || (!pickedForThem && address?.route === "core" && routesRead.isLoading);
@@ -934,9 +933,7 @@ export function Pay({
     else if (routeSource !== "core") setRouteCoinsShown(false);
   }, [coinsChosen, routeSource]);
   const routeRowWhy = !routed ? null
-    // A payment to a username waits while an earlier one from Shielded may still go through (`earlier` asks of the Dash wallet's).
-    : tip && shieldedRoute && earlierPayment(shieldedRoute) ? t("dashpay.tips.spendPending")
-    : routeSource === "core" && !pickedForThem && mayStillPay ? t("errors.shielded.spend_pending")
+    : routeSource === "core" && !addressPicked && mayStillPay ? t(tip ? "dashpay.tips.spendPending" : "errors.shielded.spend_pending")
     : watchOnly ? t("pay.error.watchOnly")
     : multi && more.length > 0 ? t("pay.route.oneRecipient", { source: sourceLabel(routeSource) })
     : routeSource === "core" && spendsOff ? SHIELDED_SPENDS_COPY.unavailable

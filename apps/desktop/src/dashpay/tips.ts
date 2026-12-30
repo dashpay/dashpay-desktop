@@ -34,32 +34,25 @@ export const tipName = (tip: Pick<TipRecipient, "identity" | "username">): strin
 /** Rejects unless `tip` still receives at `address`; where the wallet chose that one (`chosen`), also while an earlier
  * payment to them is open, a two-step one to that address or one to the Shielded address they publish, or while that
  * can't be read (`TipPending`). Where the user chose it before they entered whom to pay (`before`), also while a two-step
- * payment to it, or a spend from Shielded, is open. */
+ * payment to it is open. */
 export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, address: string) {
   if (!api.dashpayTipAddresses || tip.walletId !== walletId || address !== tip.address) throw new TipChanged();
   const fresh = await api.dashpayTipAddresses(walletId, tip.identity, tip.username).catch(() => null);
   if (fresh?.[tip.kind] !== address) throw new TipChanged();
   if (tip.kind === "shielded") return;
-  if (tip.chosen ? !(await noneOpen(api, walletId, tip, fresh.shielded)) : tip.before && (await underWay(api, walletId, tip, fresh.shielded))) throw new TipPending();
+  if (tip.chosen ? !(await noneOpen(api, walletId, tip, fresh.shielded)) : tip.before && (await twoStepOpen(api, walletId, tip.address))) throw new TipPending();
 }
 
-/** How long a payment waits for the Shielded status. */
-const STATUS_MS = 2_000;
-
-/** A payment to them that the form itself waits for is open: a two-step one, or a spend from Shielded where they
- * publish an address there. */
-async function underWay(api: Partial<Pick<Backend, "shieldedStatus" | "sendRoutes">>, walletId: string, tip: TipRecipient, shielded: string | null): Promise<boolean> {
-  const [routes, status] = await Promise.all([
-    Promise.resolve(api.sendRoutes?.(walletId)).catch(() => null),
-    shielded ? Promise.race([Promise.resolve(api.shieldedStatus?.(walletId)).catch(() => null), new Promise<null>((late) => setTimeout(late, STATUS_MS, null))]) : null,
-  ]);
-  return routes === null || !!routes?.some((r) => routeOpen(r) && r.recipient === tip.address) || (!!status && earlierPayment(status));
-}
+/** A two-step payment to `address` is open, or that can't be read. */
+const twoStepOpen = async (api: Partial<Pick<Backend, "sendRoutes">>, walletId: string, address: string): Promise<boolean> => {
+  const routes = await Promise.resolve(api.sendRoutes?.(walletId)).catch(() => null);
+  return routes === null || !!routes?.some((r) => routeOpen(r) && r.recipient === address);
+};
 
 /** No payment to them, from either balance, is open, by a read of its own. */
 async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, shielded: string | null): Promise<boolean> {
   try {
-    if ((await api.sendRoutes?.(walletId))?.some((r) => routeOpen(r) && r.recipient === tip.address)) return false;
+    if (await twoStepOpen(api, walletId, tip.address)) return false;
     if (!shielded) return true;
     const status = await api.shieldedStatus?.(walletId);
     if (!status) return true;
@@ -82,14 +75,6 @@ export const spendsUnread = (s: Pick<ShieldedStatus, "account">): boolean => s.a
 /** Whether an open payment of the Dash wallet may stand between them and a new one: `earlierPayments` is waited for. */
 export const mayStandInTheWay = (s: Pick<ShieldedStatus, "pendingShields">, address: string | null, tip?: Pick<TipRecipient, "identity">): boolean =>
   s.pendingShields.some((p) => !p.said && (!!p.recipientUnavailable || (address !== null && p.recipient === address) || (!!tip && p.recipientUser?.identity === tip.identity)));
-
-/** A payment to a username's Shielded address, checked as it is authorized: the Shielded status read
- * now shows nothing in its way (`earlierPayment`; the engine refuses the rest). */
-export async function verifyNoEarlier(api: Partial<Pick<Backend, "shieldedStatus">>, walletId: string) {
-  const status = await api.shieldedStatus?.(walletId).catch(() => null);
-  if (!status?.active) throw new TipChanged();
-  if (earlierPayment(status)) throw new TipPending();
-}
 
 export type Published = Pick<TipAddresses, TipKindName>;
 type Source = "core" | "mixed" | "shielded" | "platform";
