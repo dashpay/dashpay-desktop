@@ -1173,6 +1173,38 @@ mod tests {
     }
 
     #[test]
+    fn every_max_held_reason_is_preserved_for_credits_and_shielded() {
+        use dw_engine::platform::MaxHeldReason;
+
+        let reasons = [
+            (MaxHeldReason::UserLocked, "userLocked"),
+            (MaxHeldReason::Dust, "dust"),
+            (MaxHeldReason::Reserved, "reserved"),
+            (MaxHeldReason::Denomination, "denomination"),
+            (MaxHeldReason::Unavailable, "unavailable"),
+        ];
+        for (reason, encoded) in reasons {
+            let credits = AppError::from(CreditsError::MaxHeld { reason });
+            assert_eq!(credits.code_str(), "credits.coins_locked");
+            assert_eq!(
+                credits.data,
+                Some(ErrorData::Reason {
+                    reason: encoded.into()
+                })
+            );
+
+            let shielded = AppError::from(ShieldedError::MaxHeld { reason });
+            assert_eq!(shielded.code_str(), "shielded.coins_locked");
+            assert_eq!(
+                shielded.data,
+                Some(ErrorData::Reason {
+                    reason: encoded.into()
+                })
+            );
+        }
+    }
+
+    #[test]
     fn fields_ride_in_data() {
         let e = AppError::from(PlatformError::GrantExceeded {
             purpose: BudgetPurpose::Credits,

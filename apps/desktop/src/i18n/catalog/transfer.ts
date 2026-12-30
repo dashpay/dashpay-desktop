@@ -120,6 +120,7 @@ export const transfer = {
   maxArriving: "{arriving} still arriving stays in your Dash wallet. Move it once it confirms.",
   /** Why Max from the Dash wallet can't run. */
   maxLocked: "Max can't run: some coins in your Dash wallet are locked. Unlock them in Tools ▸ Coin selection, then try Max again.",
+  maxReserved: "Max can't run: some coins are reserved by a payment or mixing. Finish or cancel that activity, then try Max again.",
   maxDust: "Max can't run: some small coins are kept locked for protection. Enter an amount instead.",
   maxDenomination: "Max can't run: your Dash wallet holds mixed coins, which Max keeps apart. Enter an amount instead.",
   maxUnavailable: "Max can't run: some Dash in your wallet is unavailable to this transfer. Enter an amount instead.",

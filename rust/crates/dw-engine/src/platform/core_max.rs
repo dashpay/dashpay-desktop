@@ -314,6 +314,7 @@ pub(crate) fn coins_of(
                 fully_mixed: true,
                 confirmed: true,
                 held: false,
+                held_reason: None,
             });
             continue;
         }
@@ -361,6 +362,7 @@ pub(crate) fn coins_of(
             fully_mixed: false,
             confirmed: fin,
             held: held_reason.is_some(),
+            held_reason,
             path: path.unwrap_or_default(),
         };
         if fin {

@@ -22,6 +22,7 @@ fn coin(i: u32, value: u64, fully_mixed: bool) -> DrainCoin {
         fully_mixed,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 

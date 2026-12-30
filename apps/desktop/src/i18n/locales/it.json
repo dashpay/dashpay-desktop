@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "Max non si può usare durante il mixing. Prima ferma il mixing, oppure inserisci un importo.",
   "transfer.maxMoveRunning": "È in corso un altro spostamento delle tue monete. Riprova Max al termine.",
   "transfer.maxNothing": "Max non ha nulla da spostare: i fondi CoinJoin sono esclusi da questo trasferimento.",
+  "transfer.maxReserved": "Max non si può usare: alcune monete sono riservate da un pagamento o dal mixing. Completa o annulla quell’attività, poi prova di nuovo Max.",
   "transfer.maxTooMany": "Max funziona con al massimo 50 monete; questo portafoglio ne ha {count}. Inserisci invece un importo.",
   "transfer.maxUnavailable": "Max non si può usare: parte dei Dash nel tuo portafoglio non è disponibile per questo trasferimento. Inserisci invece un importo.",
   "transfer.mixedCore": "I tuoi fondi CoinJoin sono esclusi da questo trasferimento.",

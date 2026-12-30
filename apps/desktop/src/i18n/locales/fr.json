@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "Impossible d’utiliser Max pendant le mélange. Arrêtez d’abord le mélange, ou saisissez un montant.",
   "transfer.maxMoveRunning": "Un autre transfert de vos pièces est en cours. Réessayez Max quand il sera terminé.",
   "transfer.maxNothing": "Max n’a rien à transférer : vos fonds CoinJoin sont tenus à part de ce transfert.",
+  "transfer.maxReserved": "Impossible d’utiliser Max : certaines pièces sont réservées par un paiement ou par le mixage. Terminez ou annulez cette activité, puis réessayez avec Max.",
   "transfer.maxTooMany": "Max nécessite 50 pièces au maximum ; ce portefeuille en a {count}. Saisissez plutôt un montant.",
   "transfer.maxUnavailable": "Impossible d’utiliser Max : une partie des Dash de votre portefeuille n’est pas disponible pour ce transfert. Saisissez plutôt un montant.",
   "transfer.mixedCore": "Vos fonds CoinJoin sont tenus à part de ce transfert.",

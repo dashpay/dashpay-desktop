@@ -26,6 +26,7 @@ pub(super) fn bip44(i: u32, value: u64) -> DrainCoin {
         fully_mixed: false,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 
@@ -448,6 +449,7 @@ fn core_max_says_whether_the_arriving_coins_would_clear() {
     assert!(!clears(vec![bip44(0, 1_000)], vec![late(1, at(2) - 1_001)]));
     let locked = DrainCoin {
         held: true,
+        held_reason: None,
         ..late(0, 10 * at(1))
     };
     assert_eq!(
@@ -795,6 +797,7 @@ fn max_does_not_refuse_an_arriving_held_coin() {
         coins: vec![bip44(0, 2_000_000)],
         arriving: vec![DrainCoin {
             held: true,
+            held_reason: None,
             confirmed: false,
             ..bip44(1, 2_000_000)
         }],
@@ -813,6 +816,7 @@ fn mixed_coin(i: u32, value: u64) -> DrainCoin {
         fully_mixed: true,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 
@@ -1046,6 +1050,7 @@ fn mixed_shield_max_is_refused_as_the_drain_is() {
     let lib = maxer(&fx, account());
     let held = DrainCoin {
         held: true,
+        held_reason: None,
         ..drained(1, 3_000_000)
     };
     let unconfirmed = DrainCoin {
@@ -1072,5 +1077,27 @@ fn mixed_shield_max_is_refused_as_the_drain_is() {
     *lib.drain.lock().unwrap() = (0..60).map(|i| drained(i, 1_000_000)).collect();
     let many = mixed_quote_of(&fx, &lib).unwrap();
     assert_eq!(many.max.unwrap().mixed_duffs, 60_000_000);
+    drop(fx.s.coinjoin.claim_sweep(fx.wallet).unwrap());
+}
+
+#[test]
+fn mixed_shield_max_preserves_a_reserved_hold_reason() {
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    *lib.drain.lock().unwrap() = vec![
+        drained(0, 4_000_000),
+        DrainCoin {
+            held: true,
+            held_reason: Some(MaxHeldReason::Reserved),
+            ..drained(1, 3_000_000)
+        },
+    ];
+
+    assert_eq!(
+        mixed_quote_of(&fx, &lib).unwrap_err(),
+        ShieldedError::MaxHeld {
+            reason: MaxHeldReason::Reserved
+        }
+    );
     drop(fx.s.coinjoin.claim_sweep(fx.wallet).unwrap());
 }

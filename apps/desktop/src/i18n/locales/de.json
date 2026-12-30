@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "Max ist beim Mischen nicht möglich. Beende zuerst das Mischen oder gib einen Betrag ein.",
   "transfer.maxMoveRunning": "Eine andere Verschiebung deiner Coins läuft. Versuche Max erneut, wenn sie fertig ist.",
   "transfer.maxNothing": "Max hat nichts zu verschieben: Dein CoinJoin-Guthaben wird von dieser Übertragung getrennt gehalten.",
+  "transfer.maxReserved": "Max ist nicht möglich: Einige Coins sind durch eine Zahlung oder das Mischen reserviert. Schließe diese Aktivität ab oder brich sie ab und versuche Max erneut.",
   "transfer.maxTooMany": "Max braucht höchstens 50 Coins; diese Wallet hat {count}. Gib stattdessen einen Betrag ein.",
   "transfer.maxUnavailable": "Max ist nicht möglich: Ein Teil der Dash in deiner Wallet ist für diese Übertragung nicht verfügbar. Gib stattdessen einen Betrag ein.",
   "transfer.mixedCore": "Dein CoinJoin-Guthaben wird von dieser Übertragung getrennt gehalten.",

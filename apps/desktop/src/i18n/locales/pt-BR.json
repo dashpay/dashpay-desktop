@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "“Máx” não pode ser usado durante a mistura. Pare a mistura primeiro ou digite um valor.",
   "transfer.maxMoveRunning": "Há outra movimentação das suas moedas em andamento. Tente “Máx” novamente quando ela terminar.",
   "transfer.maxNothing": "“Máx” não tem o que mover: seus fundos CoinJoin ficam separados desta transferência.",
+  "transfer.maxReserved": "“Máx” não pode ser usado: algumas moedas estão reservadas por um pagamento ou pela mistura. Conclua ou cancele essa atividade e tente usar “Máx” novamente.",
   "transfer.maxTooMany": "“Máx” funciona com no máximo 50 moedas; esta carteira tem {count}. Digite um valor.",
   "transfer.maxUnavailable": "“Máx” não pode ser usado: parte do Dash na sua carteira não está disponível para esta transferência. Digite um valor.",
   "transfer.mixedCore": "Seus fundos CoinJoin ficam separados desta transferência.",

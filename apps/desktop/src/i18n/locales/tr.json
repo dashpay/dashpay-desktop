@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "Karıştırma sürerken Tümü kullanılamaz. Önce karıştırmayı durdurun veya bir tutar girin.",
   "transfer.maxMoveRunning": "Coinlerinizin başka bir taşıması sürüyor. Bitince Tümü seçeneğini tekrar deneyin.",
   "transfer.maxNothing": "Tümü için taşınacak bir şey yok: CoinJoin paranız bu transferden ayrı tutulur.",
+  "transfer.maxReserved": "Tümü kullanılamıyor: bazı coinler bir ödeme veya karıştırma tarafından rezerve edilmiş. Bu işlemi tamamlayın ya da iptal edin, ardından Tümü’nü tekrar deneyin.",
   "transfer.maxTooMany": "Tümü en fazla 50 coin ile çalışır; bu cüzdanda {count} coin var. Bunun yerine bir tutar girin.",
   "transfer.maxUnavailable": "Tümü kullanılamıyor: cüzdanınızdaki Dash tutarının bir kısmı bu transfer için kullanılamıyor. Bunun yerine bir tutar girin.",
   "transfer.mixedCore": "CoinJoin paranız bu transferden ayrı tutulur.",

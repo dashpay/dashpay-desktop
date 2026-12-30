@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "Nie można użyć Maks. podczas miksowania. Najpierw zatrzymaj miksowanie albo wpisz kwotę.",
   "transfer.maxMoveRunning": "Trwa inne przeniesienie Twoich monet. Użyj Maks. ponownie, gdy się zakończy.",
   "transfer.maxNothing": "Maks. nie ma czego przenieść: środki CoinJoin są trzymane poza tym przeniesieniem.",
+  "transfer.maxReserved": "Nie można użyć Maks.: niektóre monety są zarezerwowane przez płatność lub miksowanie. Zakończ albo anuluj tę czynność i ponownie użyj Maks.",
   "transfer.maxTooMany": "Maks. obsługuje co najwyżej 50 monet; liczba monet w tym portfelu: {count}. Zamiast tego wpisz kwotę.",
   "transfer.maxUnavailable": "Nie można użyć Maks.: część środków Dash w Twoim portfelu nie jest dostępna dla tego przeniesienia. Zamiast tego wpisz kwotę.",
   "transfer.mixedCore": "Środki CoinJoin są trzymane poza tym przeniesieniem.",

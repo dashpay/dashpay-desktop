@@ -8120,6 +8120,7 @@
   "transfer.maxMixing": "33eea01837",
   "transfer.maxMoveRunning": "4aaa5f5273",
   "transfer.maxNothing": "57152ea4f8",
+  "transfer.maxReserved": "5d06b5cd35",
   "transfer.maxTooMany": "ef3847c630",
   "transfer.maxUnavailable": "3d81e1125d",
   "transfer.mixedCore": "2073cd6b34",
