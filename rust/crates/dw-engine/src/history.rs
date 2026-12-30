@@ -492,6 +492,9 @@ pub struct HistoryFilter {
     pub date_from: Option<u64>,
     pub date_to: Option<u64>,
     pub text: Option<String>,
+    /// Transactions `text` matches by something their records don't hold,
+    /// such as the store of the gift card one paid for.
+    pub text_txids: Vec<String>,
     pub min_amount: Option<u64>,
     pub watch_only: WatchOnlyFilter,
 }
@@ -505,6 +508,7 @@ impl Default for HistoryFilter {
             date_from: None,
             date_to: None,
             text: None,
+            text_txids: Vec::new(),
             min_amount: None,
             watch_only: WatchOnlyFilter::All,
         }
@@ -4247,7 +4251,8 @@ fn matches(r: &TxRecord, f: &HistoryFilter, text: Option<&str>) -> bool {
                 .is_some_and(|l| l.to_lowercase().contains(text))
             || matches!(&r.purpose, Some(TxPurpose::UsernameRegistration { username })
                 if username.to_lowercase().contains(text))
-            || shown_names(r).iter().any(|name| name.contains(text));
+            || shown_names(r).iter().any(|name| name.contains(text))
+            || f.text_txids.contains(&r.txid);
         if !hit {
             return false;
         }
@@ -6365,6 +6370,28 @@ mod tests {
                 ..Default::default()
             }),
             vec!["05"]
+        );
+        // A transaction the text matches elsewhere joins those it matches here,
+        // under the other filters, and alone is no filter.
+        let elsewhere = |filter: HistoryFilter| HistoryFilter {
+            text_txids: vec![records[0].txid.clone(), "ff".repeat(32)],
+            ..filter
+        };
+        let rent = HistoryFilter {
+            text: Some("rent".into()),
+            ..Default::default()
+        };
+        assert_eq!(run(elsewhere(rent.clone())), vec!["03", "01"]);
+        assert_eq!(
+            run(elsewhere(HistoryFilter {
+                date_from: Some(300),
+                ..rent
+            })),
+            vec!["03"]
+        );
+        assert_eq!(
+            run(elsewhere(HistoryFilter::default())),
+            run(HistoryFilter::default())
         );
         assert!(
             run(HistoryFilter {

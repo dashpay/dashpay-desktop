@@ -2401,6 +2401,11 @@ dateTo?: number,
  */
 text: string | null,
 /**
+ * Transactions `text` matches by something the history doesn't hold,
+ * such as the store of the gift card one paid for.
+ */
+textTxids?: Array<string>,
+/**
  * Smallest absolute amount, duffs.
  */
 minAmount?: number, watchOnly?: WatchOnlyFilterName, };
@@ -2434,6 +2439,11 @@ dateTo?: number,
  * Matches address, label and txid; blank is no filter.
  */
 text: string | null,
+/**
+ * Transactions `text` matches by something the history doesn't hold,
+ * such as the store of the gift card one paid for.
+ */
+textTxids?: Array<string>,
 /**
  * Smallest absolute amount, duffs.
  */
