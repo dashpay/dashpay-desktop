@@ -10,8 +10,8 @@
 
 use super::app_connect::ConnectFailure;
 use super::contacts::Eligibility;
-use super::core_max::MaxHeldReason;
 use super::credits::CoreMaxShort;
+use super::credits::MaxHeldReason;
 use super::flows::{BudgetPurpose, RevokeCause};
 use super::identity::KeyPurpose;
 use super::names::UsernameRule;

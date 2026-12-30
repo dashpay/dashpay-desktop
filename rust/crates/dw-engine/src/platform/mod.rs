@@ -196,7 +196,7 @@ pub use contacts::{
     ContactSummary, ContactsPage, Eligibility, PrivateDetails, PublishState, Relation,
     RequestOutcome, ScannedCode, ScannedContact,
 };
-pub use core_max::MaxHeldReason;
+pub use credits::MaxHeldReason;
 pub use credits::{
     CoreMax, CoreMaxArrivalBlock, CoreMaxShort, CostTable, CreditLevel, FundAmount, PendingTopUp,
     StuckTopUpFunding, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, TopUpQuote,

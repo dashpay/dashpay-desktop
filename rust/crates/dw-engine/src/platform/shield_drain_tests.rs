@@ -849,7 +849,11 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
     let view = MixView {
         height: 200,
         coins: vec![
-            mixed(1, true, cj),
+            {
+                let mut denomination = mixed(1, true, cj);
+                denomination.coin.counted_denomination = true;
+                denomination
+            },
             mixed(2, false, "m/44'/1'/0'/0/1"),
             pending,
             locked_ix,

@@ -41,6 +41,7 @@ use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
 
+pub use super::credits::MaxHeldReason;
 use super::credits::{CoreMax, CoreMaxArrivalBlock, CoreMaxShort};
 use super::errors::{CreditsError, PlatformError, ShieldedError};
 use super::lease::{CallPermit, FundingKey};
@@ -63,38 +64,6 @@ pub(crate) struct CoreCoins {
     pub arriving: Vec<DrainCoin>,
     pub other_arriving_duffs: u64,
     pub held_reason: Option<MaxHeldReason>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MaxHeldReason {
-    UserLocked,
-    Dust,
-    Reserved,
-    Denomination,
-    Unavailable,
-}
-
-impl MaxHeldReason {
-    fn priority(self) -> u8 {
-        match self {
-            Self::UserLocked => 0,
-            Self::Dust => 1,
-            Self::Reserved => 2,
-            Self::Denomination => 3,
-            Self::Unavailable => 4,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::UserLocked => "userLocked",
-            Self::Dust => "dust",
-            Self::Reserved => "reserved",
-            Self::Denomination => "denomination",
-            Self::Unavailable => "unavailable",
-        }
-    }
 }
 
 /// A Core Max's plan: the coins the lock spends, their sum, its fee bound

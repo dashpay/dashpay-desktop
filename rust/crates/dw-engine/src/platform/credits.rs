@@ -15,6 +15,39 @@ use super::platform_moves;
 use super::topup;
 use super::withdrawal::{self, SdkWithdrawals};
 
+/// Why a Core Max cannot use one of the wallet's held coins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxHeldReason {
+    UserLocked,
+    Dust,
+    Reserved,
+    Denomination,
+    Unavailable,
+}
+
+impl MaxHeldReason {
+    pub(crate) fn priority(self) -> u8 {
+        match self {
+            Self::UserLocked => 0,
+            Self::Dust => 1,
+            Self::Reserved => 2,
+            Self::Denomination => 3,
+            Self::Unavailable => 4,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserLocked => "userLocked",
+            Self::Dust => "dust",
+            Self::Reserved => "reserved",
+            Self::Denomination => "denomination",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 /// Credit costs of the DashPay actions at the network's protocol version,
 /// for "≈ N contact requests" and the low-credit warnings (F8). Every
 /// price is the network's (`credit_costs.rs`); a document is priced at its
