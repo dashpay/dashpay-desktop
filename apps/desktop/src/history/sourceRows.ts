@@ -6,11 +6,12 @@
 // transaction), and CSV export stays the Core history.
 
 import { createElement } from "react";
-import type { DexOrder, TxRow, PendingDispatch, PendingPlatformFund, PendingShield, PlatformActivity, ShieldedActivity, ShieldedStatus, TxPurpose } from "../api/generated/types";
+import type { GiftCardPayment, DexOrder, TxRow, PendingDispatch, PendingPlatformFund, PendingShield, PlatformActivity, ShieldedActivity, ShieldedStatus, TxPurpose } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
 import type { RowDecor } from "../components/history";
 import { AssetIcon } from "../dex/AssetIcon";
 import { dexOrderRowTitle, normalizeDexTxid } from "../dex/link";
+import { GiftLogo } from "./GiftLogo";
 import { isolated } from "../format/amount";
 import { contactHandle, contactName, figureType, isProblem, lockArrived, shownAmount, TxTitle, UNSHIELD_LABEL } from "../format/tx";
 import { t } from "../i18n";
@@ -726,11 +727,19 @@ export function pendingFundTxids(funds: readonly PendingPlatformFund[] | null | 
   return new Set(isError ? [] : finishableFunds(funds).map((f) => f.txid));
 }
 
+const SELLER_NAMES: Record<GiftCardPayment["seller"], string> = { piggy: "PiggyCards", ctx: "CTX", bitrefill: "Bitrefill", cardsrelay: "CardsRelay" };
+
+/** The store a gift card's payment is named by, unless the user gave it a label of their own: the checkout labels
+ * each payment with its seller (`invoiceRecipient`). */
+export const giftCardTitle = (card: GiftCardPayment, label: string | null | undefined): string | null =>
+  !label || label === SELLER_NAMES[card.seller] ? card.merchantName : null;
+
 export function decorateActivityRow(
   row: ActivityRow,
   pendingShields: ReadonlyMap<string, PendingDispatch>,
   dexOrders?: ReadonlyMap<string, DexOrder>,
   pendingFunds: ReadonlySet<string> = new Set(),
+  giftCards?: ReadonlyMap<string, GiftCardPayment>,
 ): RowDecor {
   // A transfer on its way is a transfer, pending: where it goes, never "Sent".
   if (row.txType === "assetLock" && !isProblem(row.status)) {
@@ -764,6 +773,15 @@ export function decorateActivityRow(
         tag: t("dex.history.tag"),
       };
     }
+  }
+  const card = giftCards?.get(row.txid);
+  if (card) {
+    const title = giftCardTitle(card, row.label);
+    return {
+      ...(title ? { title } : {}),
+      ...(card.logo && !isProblem(row.status) ? { leading: createElement(GiftLogo, { logo: card.logo, size: 30 }) } : {}),
+      tag: t("explore.merchant.giftCard"),
+    };
   }
   return decorateSource(row);
 }

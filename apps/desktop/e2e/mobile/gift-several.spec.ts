@@ -125,3 +125,25 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");
   });
 }
+
+for (const theme of THEMES) {
+  test(`an order of two cards shows its store, total and number of cards in Activity on a phone, and opens both (${theme})`, async ({ page }) => {
+    await openCard(page, theme);
+    await page.getByTestId("gift-amount-2500").tap();
+    await page.getByTestId("gift-quantity-more").scrollIntoViewIfNeeded();
+    await page.getByTestId("gift-quantity-more").tap();
+    await page.getByTestId("gift-quote-submit").tap();
+    await page.getByRole("button", { name: "Continue to Pay" }).tap();
+    await page.getByTestId("pay-confirm").waitFor();
+    const passphrase = page.getByTestId("pay-confirm-passphrase");
+    if (await passphrase.isVisible()) await passphrase.fill("demo");
+    await page.getByTestId("pay-confirm-send").tap();
+    await expect(page.getByTestId("gift-card-1")).toContainText("Card 2 of 2");
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "activity" }));
+    await page.locator("button.tx-row", { hasText: "Hudson Market" }).tap();
+    await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$50.00 (2 × $25.00) · PiggyCards");
+    await shot(page, theme, "09-activity");
+    await page.getByTestId("tx-detail-view-gift-card").tap();
+    for (let i = 0; i < 2; i += 1) await expect(page.getByTestId(`gift-card-${i}`)).toContainText(`Card ${i + 1} of 2`);
+  });
+}

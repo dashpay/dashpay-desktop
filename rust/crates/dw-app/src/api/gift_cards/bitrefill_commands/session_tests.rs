@@ -663,6 +663,7 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
             },
             account: book.active_account().unwrap().key(),
             created_at: 1,
+            logo: None,
         };
         store.write(&[Change::Order(&order)]).await.unwrap();
         state.gift_cards.start_quote(order.key());
@@ -723,6 +724,7 @@ fn a_paid_piggycards_order_for_several_cards_takes_no_second_payment() {
                 },
                 account: account.clone(),
                 created_at: 1,
+                logo: None,
             };
             store.write(&[Change::Order(&order)]).await.unwrap();
             state.gift_cards.start_quote(order.key());

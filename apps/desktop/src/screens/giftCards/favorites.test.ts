@@ -31,6 +31,12 @@ describe("pinned gift card merchants", () => {
     expect(merchantSections(catalog, orders, new Set()).pinned).toEqual([catalog[1]]);
   });
 
+  it("finds the store of an order that adds words to a seller's own name for the brand", () => {
+    const catalog = mergeMerchants([], [{ id: "regal", name: "Regal" }, { id: "dunkin", name: "Dunkin" }], []);
+    const orders = ["Regal Cinemas eGift $25", "Dunkin' Donuts Physical Gift Card"].map((merchantName) => ({ ...order(0), merchantName }));
+    expect(merchantSections(catalog, orders, new Set()).pinned.map((m) => m.key)).toEqual(["regal", "dunkin"]);
+  });
+
   it("matches Bitrefill purchases to the exact product, even when two names normalize alike", () => {
     const orders = combineOrders([], [], [{
       id: "purchase", merchantId: appleTunes.id, merchantName: appleTunes.name, currency: "USD",

@@ -23,6 +23,7 @@ import {
   shortfall,
   formatDiscountBps,
   formatMoney,
+  orderMoney,
   formatPlainAmount,
   quotedShortfall,
   fulfillmentProgressPercent,
@@ -585,6 +586,11 @@ describe("an open gift card order", () => {
     expect(cleanMerchantName("Bank of Ireland")).toBe("Bank of Ireland");
     expect(cleanMerchantName("Toys R Us")).toBe("Toys R Us");
     expect(cleanMerchantName("Amazon.de Germany")).toBe("Amazon.de");
+  });
+
+  it("names what each card is worth beside the total only for several", () => {
+    expect(orderMoney(1, 5000)).toBe("$50.00");
+    expect(orderMoney(3, 15_000)).toBe("$150.00 (3 × $50.00)");
   });
 
   it("preserves non-Latin merchant names, colliding Bitrefill products, and unquoted paymentCents", () => {

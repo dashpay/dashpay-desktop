@@ -2215,6 +2215,28 @@ export type GiftBrandSummary = { brandId: string, discountBps: number, hasFixed:
  */
 export type GiftCardField = { label: string, value: string, };
 
+/**
+ * A payment of the wallet that bought a gift card.
+ */
+export type GiftCardPayment = {
+/**
+ * The payment's Core txid; for a card paid straight from Shielded, that
+ * send's Platform transition, which no row of Activity goes by.
+ */
+txid: string, seller: GiftCardSeller, orderId: string, merchantName: string,
+/**
+ * What the order's cards are worth together, in hundredths of `currency`.
+ */
+minor: number | null, currency: string,
+/**
+ * How many cards of the same value it paid for.
+ */
+cards: number,
+/**
+ * The merchant's logo as a PNG `data:` URL, when this computer has it.
+ */
+logo: string | null, };
+
 export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null,
 /**
  * The most cards of one value an order may ask for now.
@@ -2230,6 +2252,11 @@ barcode: GiftBarcode | null,
  * Other values the provider sent with the card, labelled.
  */
 extras: Array<GiftCardField>, };
+
+/**
+ * A company gift cards are bought from.
+ */
+export type GiftCardSeller = "piggy" | "ctx" | "bitrefill" | "cardsrelay";
 
 export type GiftInvoice = { address: string, duffs: number, };
 

@@ -827,7 +827,10 @@ impl Governance {
                 // masternode's collateral is (MG-04 D47), and not waiting
                 // for its transaction to reach the history (it may be a
                 // ProRegTx's collateral).
-                let snapshot = self.session.coin_snapshot(&fence, &handle).await?;
+                let fee = Some(&saved.fee);
+                let snapshot = (self.session)
+                    .coin_snapshot_exempt(&fence, &handle, None, fee)
+                    .await?;
                 let locked = self.session.locked_outpoints(wallet).await?;
                 // By another payment since the abandon.
                 let spent: HashSet<OutPoint> = (self.session.hub.history).read(&wallet, |txs| {
@@ -836,6 +839,7 @@ impl Governance {
                         .flat_map(|(_, e)| e.tx.input.iter().map(|i| i.previous_output))
                         .collect()
                 });
+                let others = (self.session.hub).held_for_others(&wallet, &txid);
                 for (o, of) in &mut own {
                     let coin = snapshot.coins.iter().find(|c| c.utxo.outpoint == *o);
                     let free = match coin {
@@ -849,7 +853,7 @@ impl Governance {
                         // One of an abandoned fee can still wait for a scan.
                         None => depth.is_some() && !spent.contains(o),
                     };
-                    if !free || locked.contains(o) {
+                    if !free || locked.contains(o) || others.contains(o) {
                         return Err(unavailable(*o));
                     }
                 }

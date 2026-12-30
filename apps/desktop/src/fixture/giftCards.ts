@@ -1,5 +1,5 @@
 // dw-fixture-module: never in a production build (vite.config.ts, noFixtureModules).
-import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftCardProduct, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
+import type { AppError, BitrefillAccount, BitrefillMerchant, BitrefillMerchantDetails, BitrefillOrder, CardsRelayAccount, CardsRelayCard, CardsRelayMerchant, CardsRelayOrder, CtxAccount, CtxMerchant, CtxOrder, GiftAccount, GiftCardPayment, GiftCardProduct, GiftCardSeller, GiftOrder, GiftStoredAccount, ShieldedMost, ShieldedSpendOutcome } from "../api/generated/types";
 import { CARDSRELAY_CURRENCY_CHANGED, CARDSRELAY_PRICE_CHANGED, PIGGY_FEWER_LEFT } from "../screens/giftCards/model";
 import { HUDSON_MARKET_LOGO } from "./explore";
 import type { Ctx, Handlers } from "./handlers";
@@ -224,7 +224,7 @@ function checkAffordable(ctx: Ctx, walletId: string, duffs: number): void {
 }
 const PAID_DELETE = "A payment was recorded for this gift card order. Delete it once it is complete or cancelled.";
 type Wallet = { account: GiftAccount; accounts: GiftStoredAccount[] };
-type CtxState = { account: CtxAccount; pendingEmail: string | null; orders: (CtxOrder & { walletId: string; paid: boolean; redeemHost: string | null; unacknowledged?: boolean })[]; drafts: Map<number, string>; nextOrderId: number };
+type CtxState = { account: CtxAccount; pendingEmail: string | null; orders: (CtxOrder & { walletId: string; paid: boolean; redeemHost: string | null; unacknowledged?: boolean; /** The one account it was bought with; else any's. */ email?: string })[]; drafts: Map<number, string>; nextOrderId: number };
 /** CTX's account and orders as the app's store keeps them, so a relaunch finds them again. */
 export type CtxSaved = Omit<CtxState, "drafts">;
 type BitrefillState = {
@@ -329,6 +329,11 @@ export function giftCardsHandlers(send: Handlers): Handlers {
     gift_card_products: ({ walletId, brand }, { world }) => {
       signedIn(world, walletId);
       return brand === IN_STOCK.id ? inStock(world) : [];
+    },
+    gift_card_payments: ({ walletId }, { world }) => {
+      const bought = (seller: GiftCardSeller, orders: readonly { id: string; walletId: string; txid: string | null; merchantName?: string; name?: string; cents?: number | null; faceMinor?: number; currency?: string; quantity?: number }[]) =>
+        orders.flatMap((o): GiftCardPayment[] => (o.txid && o.walletId === walletId ? [{ txid: o.txid, seller, orderId: o.id, merchantName: o.merchantName ?? o.name ?? "", minor: o.faceMinor ?? o.cents ?? null, currency: o.currency ?? "USD", cards: o.quantity ?? 1, logo: (o.merchantName ?? o.name)?.startsWith("Hudson Market") ? LOGOS.hudson : null }] : []));
+      return [...bought("piggy", states.get(world)?.orders ?? []), ...bought("ctx", (world.ctxGiftCards as CtxState | undefined)?.orders ?? []), ...bought("bitrefill", bitrefillStates.get(world)?.orders ?? []), ...bought("cardsrelay", cardsrelayStates.get(world)?.orders ?? [])];
     },
     gift_card_orders: ({ walletId }, { world }) =>
       signedIn(world, walletId).orders.filter((order) => order.walletId === walletId).map((order) => ({ ...order })).reverse(),
@@ -579,8 +584,11 @@ export function giftCardsHandlers(send: Handlers): Handlers {
       }
       return { handled: untold.length, nextAt: null, failed: false };
     },
-    ctx_gift_card_orders: ({ walletId }, { world }) =>
-      ctxSignedIn(world).orders.filter((order) => order.walletId === walletId).map((order) => ({ ...order })).reverse(),
+    ctx_gift_card_orders: ({ walletId }, { world }) => {
+      const { account, orders } = ctxSignedIn(world);
+      const email = account.kind === "signedIn" ? account.email : null;
+      return orders.filter((order) => order.walletId === walletId && (order.email ?? email) === email).map((order) => ({ ...order })).reverse();
+    },
     ctx_gift_card_draft: ({ walletId, orderId }, ctx) => {
       const s = ctxSignedIn(ctx.world);
       const order = s.orders.find((o) => o.id === orderId && o.walletId === walletId);
