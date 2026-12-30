@@ -8,7 +8,7 @@ import type { RegistrationQuote, ShieldedReadiness } from "../api/generated/type
 import { creditsToDuffs, creditsToDuffsUp } from "../api/pending";
 import type { ShieldedHold } from "../api/queries";
 import { formatLocale, messageTable, t } from "../i18n";
-import { NOT_OFFERED, READINESS_FAILED, shieldedWaits, withTable, type Funds } from "./status";
+import { JOIN_COPY, NOT_OFFERED, READINESS_FAILED, shieldedWaits, withTable, type Funds } from "./status";
 
 export type PaySource = "core" | "platform" | "shielded";
 
@@ -46,6 +46,7 @@ export interface PayWithInputs {
   identityOnly?: boolean;
   /** The Core quote: what the funding account can spend and what the registration takes. */
   core: Pick<RegistrationQuote, "availableDuffs" | "totalDuffs"> | null;
+  mixed?: boolean;
   platformDuffs: number | null;
   /** The Platform quote of a plain name: `undefined` while unread, else the quote or its refusal. */
   platform: { quote: RegistrationQuote } | { error: unknown } | undefined;
@@ -142,7 +143,8 @@ export function platformReason(platform: PayWithInputs["platform"], amount: (duf
 export function payWithRows(i: PayWithInputs): PaySourceRow[] {
   const live = i.live ?? LIVE_SOURCES;
   const shown = (duffs: number | null) => (duffs === null || i.discreet ? null : i.amount(duffs));
-  const coreShort = i.core !== null && i.core.availableDuffs < i.core.totalDuffs ? PAY_WITH_COPY.short(i.amount(i.core.totalDuffs)) : null;
+  const short = i.core && i.core.availableDuffs < i.core.totalDuffs ? i.core : null;
+  const coreShort = !short ? null : i.mixed ? JOIN_COPY.unmixed(i.identityOnly) : PAY_WITH_COPY.short(i.amount(short.totalDuffs));
   return [
     { source: "core", label: PAY_WITH_COPY.core, balance: shown(i.core?.availableDuffs ?? null), reason: coreShort },
     { source: "platform", label: PAY_WITH_COPY.platform, balance: shown(i.platformDuffs), reason: live.has("platform") ? platformReason(i.platform, i.amount) : PAY_WITH_COPY.notOffered },
