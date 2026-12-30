@@ -1289,13 +1289,13 @@ function Steps({ t, route, walletId, network, status, block }: { t: TransferMode
     case "coreToShielded":
     case "shieldedToCore":
     case "shieldedToPlatform":
-      return <ShieldedBody fromMax={t.maskText[route] === t.flows.shielded.text} flow={t.flows.shielded} walletId={walletId} network={network} status={status} />;
+      return <ShieldedBody hideNeeded={t.maskText[route] === t.flows.shielded.text} flow={t.flows.shielded} walletId={walletId} network={network} status={status} />;
     case "coreToPlatform":
-      return <FundBody flow={t.flows.fund} walletId={walletId} network={network} />;
+      return <FundBody fromMax={t.maskText[route] === t.flows.fund.text} flow={t.flows.fund} walletId={walletId} network={network} />;
     case "platformToCore":
       return <MoveBody flow={t.flows.move} walletId={walletId} network={network} block={block} />;
     case "platformToShielded":
-      return <PlatformShieldBody flow={t.flows.platformShield} walletId={walletId} network={network} />;
+      return <PlatformShieldBody fromMax={t.maskText[route] === t.flows.platformShield.text} flow={t.flows.platformShield} walletId={walletId} network={network} />;
     case "coreToMixing":
       return null;
   }

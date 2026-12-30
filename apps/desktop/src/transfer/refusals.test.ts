@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { creditsToDuffs, type RefusalMasks } from "../api/pending";
+import { coreMaxRefusal, creditsToDuffs, type RefusalMasks } from "../api/pending";
 import { connectErrorText } from "../dashpay/connect";
 import { disconnectErrorText } from "../dashpay/connectedApps";
 import { signErrorText } from "../dashpay/sign";
@@ -40,4 +40,20 @@ it("distinguishes a balance-derived ceiling from a minimum and a completed amoun
   const stopped = new ShieldedMoveStopped(short.needed, short.available, null);
   expect(shield(stopped, masks)).toBe(shield(stopped).replace("1.25 tDASH", shown.masked()));
   expect(shield(stopped, masks)).toContain("1.25175191 tDASH");
+});
+
+it.each([
+  ["Dash in your wallet", (masks: RefusalMasks) => fundErrorText(appError("credits.funding_insufficient", duffs), credits, dash, undefined, masks)],
+  ["on Platform", (masks: RefusalMasks) => platformShieldErrorText(appError("platform.insufficient_credits", short), credits, undefined, masks)],
+  ["in Shielded", (masks: RefusalMasks) => shield(appError("shielded.insufficient_funds", short), masks)],
+] as const)("keeps a typed cost but hides a Max cost %s", (where, read) => {
+  const balance = shown.masked();
+  const words = (needed: string) => `Not enough ${where}: ${needed} needed with the fee, ${balance} available.`;
+  expect(read({ balance })).toBe(words("1.25175191 tDASH"));
+  expect(read({ balance, needed: balance })).toBe(words(balance));
+});
+
+it("keeps the network minimum when Max cannot move enough", () => {
+  const error = appError("credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, otherArrivingDuffs: 0 });
+  expect(coreMaxRefusal(error, true, dash, shown.masked())).toBe(`Max can move only ${shown.masked()}, which is less than the smallest amount, 0.00056001 tDASH.`);
 });

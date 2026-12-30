@@ -143,7 +143,7 @@ export function slowText(steps: number): string {
   return secs <= 60 ? C.confirm.slow : translate("transfer.shielded.confirm.slowSteps", { count: Math.ceil(secs / 60) });
 }
 
-function ConfirmStep({ flow, walletId, status, fmt, network, fromMax }: { fromMax: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
+function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hideNeeded: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
   const quote = useShieldedQuote(walletId, flow.request);
   const q = quote.data;
@@ -164,7 +164,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, fromMax }: { fromMa
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="shielded-quote-error">
-          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { balance: masked.mask, needed: fromMax || coreMax ? masked.mask : undefined })}
+          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { balance: masked.mask, needed: hideNeeded || coreMax ? masked.mask : undefined })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -373,7 +373,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
 }
 
 /** The steps of a Shielded move: its form, confirmation, progress and outcome. */
-export function ShieldedBody({ flow, walletId, network, status, fromMax = false }: { fromMax?: boolean; flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null }) {
+export function ShieldedBody({ flow, walletId, network, status, hideNeeded = false }: { hideNeeded?: boolean; flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null }) {
   useModel(flow);
   const tr = useT();
   const fmt = useFormats(network);
@@ -383,13 +383,13 @@ export function ShieldedBody({ flow, walletId, network, status, fromMax = false 
   const reviewAgain = useContext(ShieldedReviewAgain);
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const refusal = step === "refused"
-    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { balance: fmt.mask, needed: fromMax || coreMax ? fmt.mask : undefined })
+    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { balance: fmt.mask, needed: hideNeeded || coreMax ? fmt.mask : undefined })
     : undefined;
   const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
       {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
-      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep fromMax={fromMax} flow={flow} walletId={walletId} status={status} fmt={clearFmt} network={network} />}
+      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep hideNeeded={hideNeeded} flow={flow} walletId={walletId} status={status} fmt={clearFmt} network={network} />}
       {(step === "running" || step === "confirmedRefreshing" || step === "done") && <ShieldedTransferOutcome flow={flow} fmt={clearFmt} network={network} />}
       {(step === "checkActivity" || step === "balanceUnavailable") && (
         <>
@@ -447,7 +447,7 @@ export function ShieldedSheet({ flow, walletId, network, status, onSentDone, onR
       <Sheet title={t("pay.shielded.title")} width="small" testId="shielded-sheet" stepKey={flow.displayStep === "confirmedRefreshing" ? "done" : flow.displayStep} stepHolds={flow.displayStep === "running"} grants={flow.grants} onClose={leave}>
         <ShieldedLeave.Provider value={leave}>
           <ShieldedReviewAgain.Provider value={onReviewAgain ? () => (flow.close(), onReviewAgain()) : null}>
-            <ShieldedBody flow={flow} walletId={walletId} network={network} status={status} />
+            <ShieldedBody hideNeeded flow={flow} walletId={walletId} network={network} status={status} />
           </ShieldedReviewAgain.Provider>
         </ShieldedLeave.Provider>
       </Sheet>

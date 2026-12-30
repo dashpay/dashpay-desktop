@@ -46,6 +46,62 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
   }
 
   test.describe("discreet refusals", () => {
+    for (const route of ["coreToPlatform", "platformToShielded"] as const) {
+      test(`balance changed after Max ${route}`, async ({ page }) => {
+        await open(page);
+        await openTransfer(page, route);
+        const field = page.getByTestId("transfer-amount");
+        await page.getByTestId("transfer-max").click();
+        await expect(field).toHaveValue(mask);
+        const core = route === "coreToPlatform";
+        const reads = () => page.evaluate((core) => window.__dwFixture!.calls.filter((c) => c === (core ? "utxos" : "platform_addresses")).length, core);
+        const before = await reads();
+        await page.evaluate((core) => {
+          const f = window.__dwFixture!;
+          const wallet = f.world.wallets[0];
+          const network = f.world.launch.network.dirName;
+          const { walletId, balances } = wallet.summary;
+          if (core) {
+            wallet.coins.find((c) => c.spendable && c.amount > 100_000_000)!.amount -= 600;
+            balances!.confirmed -= 600;
+            balances!.total -= 600;
+            f.emit({ kind: "balances", network, walletId, balances: balances! });
+          } else {
+            const address = f.world.pending.platform!.addresses.find((a) => BigInt(a.credits) > 0n)!;
+            address.credits = String(BigInt(address.credits) + 5_000_000n);
+            f.emit({ kind: "platform", network, walletId, change: { domain: "platformAddresses" } });
+          }
+        }, core);
+        await expect.poll(reads).toBeGreaterThan(before);
+        if (phone) await expect(page.getByTestId("transfer-max")).toHaveAttribute("aria-pressed", "false");
+        await expect(field).toHaveValue(mask);
+        if (!core) await fail(page, "platform_shield_quote", "platform.insufficient_credits", { kind: "credits", needed: "40000000000", available: "39999000000" });
+        await page.getByTestId("transfer-continue").click();
+        const words = (n: string, a: string) => `Not enough ${core ? "Dash in your wallet" : "on Platform"}: ${n} needed with the fee, ${a} available.`;
+        const need = core ? "30.19697695" : "0.40";
+        const has = core ? "30.19697687" : "0.39999";
+        await check(page.getByTestId(core ? "platform-fund-quote-error" : "platform-shield-quote-error"), words(mask, mask), words(need + " tDASH", has + " tDASH"), has);
+      });
+    }
+    test("Shielded send refusal after Max", async ({ page }) => {
+      await open(page);
+      if (phone) {
+        await page.getByTestId("tab-money").tap();
+        await page.getByTestId("money-send").click();
+      } else await page.getByTestId("sidebar-pay").click();
+      await page.getByTestId("pay-address").fill("tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2");
+      if (phone) {
+        await page.getByTestId("compact-title").tap();
+        await expect(page.getByTestId("pay-from-fold")).toContainText("Shielded");
+        await page.getByTestId("pay-amount").tap();
+      } else await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
+      await page.getByTestId("pay-max").click();
+      await page.getByTestId("pay-continue").click();
+      await fail(page, "shielded_send", "shielded.insufficient_funds", { kind: "credits", needed: "125000000000", available: "5000000000" });
+      await authorize(page, page.getByTestId("shielded-go"));
+      const words = (n: string, a: string) => `Not enough in Shielded: ${n} needed with the fee, ${a} available.`;
+      await check(page.getByTestId("shielded-refusal"), words(mask, mask), words("1.25 tDASH", "0.05 tDASH"), "0.05");
+    });
     test("paused registration", async ({ page }) => {
       await open(page, "dashpay-registering-paused");
       const cost = "Not enough Dash to pay for the username: 0.0300226 tDASH needed";
@@ -346,7 +402,13 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
           }
         }
         const at = id(action === "start" ? "setup-problems" : action === "join" ? "error" : "abandon-error");
+        const cancel = action === "abandon" && !phone ? id("abandon-cancel") : null;
+        if (cancel) {
+          await expect(at).toHaveText(sharedWords(mask));
+          await cancel.focus();
+        }
         await check(at, sharedWords(mask), sharedWords("0.00000123 tDASH"), "0.00000123");
+        if (cancel) await expect(cancel).toBeFocused();
       });
     }
     for (const identity of [false, true]) {

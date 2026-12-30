@@ -41,7 +41,7 @@ export function PlatformShieldReview({ quote: q, amount, remember, balance }: { 
   );
 }
 
-export function PlatformShieldBody({ flow, walletId, network }: { flow: PlatformShieldFlow; walletId: string; network: NetworkInfo }) {
+export function PlatformShieldBody({ flow, walletId, network, fromMax = false }: { fromMax?: boolean; flow: PlatformShieldFlow; walletId: string; network: NetworkInfo }) {
   useT();
   useModel(flow);
   const shown = useDisplay(network);
@@ -51,7 +51,7 @@ export function PlatformShieldBody({ flow, walletId, network }: { flow: Platform
   const discreet = useUi((s) => s.discreet);
   const credits = (c: string | bigint) => amount(creditsToDuffs(String(c)));
   const mask = discreet ? shown.masked() : undefined;
-  const masks = { balance: mask, needed: flow.amount?.kind === "all" ? mask : undefined };
+  const masks = { balance: mask, needed: fromMax || flow.amount?.kind === "all" ? mask : undefined };
   const { step, quote: q } = flow;
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   const pending = flow.outcome?.state === "pending" && row?.state !== "done";
