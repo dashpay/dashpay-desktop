@@ -703,6 +703,17 @@ enum Refused {
     ByRead,
 }
 
+/// A WalletConnect request ends by itself, when its time is up or the wallet
+/// locks: its app was told, so no sheet offers it again.
+fn check_still_asked(link: &ConnectLink) -> Result<(), engine::ConnectError> {
+    use crate::shell::links::ConnectReturnChannel::WalletConnect;
+    let declined = !link.started && link.answer == Some(dw_uri::connect::Status::Declined);
+    if declined && matches!(link.return_channel, WalletConnect(_)) {
+        return Err(engine::ConnectError::Stale);
+    }
+    Ok(())
+}
+
 /// Records the status a refusal answers the app with, then passes it on.
 fn answered<T>(
     links: &crate::shell::links::ConnectLinks,
@@ -791,6 +802,7 @@ commands! {
         let links = &state.shell.inbox.connect;
         wallet_scope(&links.get(&link_id).ok_or_else(unknown_link)?, &wallet_id)?;
         let link = links.show(&link_id).ok_or_else(unknown_link)?;
+        check_still_asked(&link)?;
         let dashpay = state.dashpay(&wallet_id).await?;
         let sheet = answered(
             links,

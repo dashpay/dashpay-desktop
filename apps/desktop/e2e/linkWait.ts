@@ -4,7 +4,6 @@ import { SIGN_HOST, SIGN_LINKS } from "../src/fixture/sign";
 import { CONNECT_HOST, CONNECT_LINKS } from "./connect";
 import { fixtureUrl, type Theme } from "./helpers";
 import { leaveAndReturn, openPhone } from "./mobile/phone";
-import { enterPin, FIXTURE_PIN_DIGITS } from "./mobile/pin";
 
 // A sign-in or signing link opened before the app can verify Platform's answers, in a window and on
 // phones: it waits for the network and shows the request by itself.
@@ -78,10 +77,8 @@ export function linkWaits(test: typeof Test, phone: boolean) {
       await waits(page, link);
       await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
       await page.getByTestId("lock-screen").waitFor();
-      if (phone) {
-        await leaveAndReturn(page);
-        await enterPin(page, "lock-pin", FIXTURE_PIN_DIGITS);
-      } else {
+      if (phone) await leaveAndReturn(page);
+      else {
         await page.getByTestId("lock-field").fill("demo");
         await page.getByTestId("lock-field").press("Enter");
       }

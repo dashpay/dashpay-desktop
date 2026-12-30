@@ -15,7 +15,8 @@ const unsettled = (i: SyncItem | null) => i?.state === "syncing" || i?.state ===
 export function usePlatformReady(walletId: string): boolean {
   const b = useBackend();
   const sync = useSyncStatus().raw;
-  const platform = useQuery({ queryKey: dashpayKeys.syncInfo(walletId), queryFn: () => b.dashpaySyncStatus(walletId), retry: false });
+  const coreOnly = useIsTrezor(walletId);
+  const platform = useQuery({ queryKey: dashpayKeys.syncInfo(walletId), queryFn: () => b.dashpaySyncStatus(walletId), enabled: !coreOnly, retry: false });
   return !awaitsMasternodes(sync, platform.data?.quorumSource);
 }
 

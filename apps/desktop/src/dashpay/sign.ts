@@ -6,6 +6,7 @@
 
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
+import { refusedWhileLocked } from "../api/lockGate";
 import type { ErrorCode, SignDone, SignSheet, SignWarning } from "../api/generated/types";
 import { shortId } from "../contacts/model";
 import { t } from "../i18n";
@@ -259,7 +260,10 @@ export class SignFlow extends Model {
         this.changed();
         return;
       }
-      if (temporary(e) && this.sheet === null && !(ready && this.#wait.ready)) return this.#wait.repeatLater();
+      if (this.sheet === null) {
+        if (refusedWhileLocked(e)) return this.#wait.repeat(false);
+        if (temporary(e) && !(ready && this.#wait.ready)) return this.#wait.repeat();
+      }
       this.error = e;
       this.canRetryLoad = temporary(e);
       this.phase = "refused";

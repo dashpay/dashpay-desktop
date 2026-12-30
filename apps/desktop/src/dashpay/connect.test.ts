@@ -389,7 +389,8 @@ describe("the flow over the fixture", () => {
   });
 
   it("stops the waiting retry when the sheet unmounts", async () => {
-    const { flow, backend } = await open("ok");
+    const { backend } = await open("ok");
+    const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
     vi.useFakeTimers();
     try {
       const read = vi.spyOn(backend, "appConnectSheet").mockRejectedValue(err("platform.timeout"));

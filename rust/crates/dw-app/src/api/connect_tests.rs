@@ -789,6 +789,14 @@ fn walletconnect_decline_clears_open_entries_without_touching_started_or_deep_li
     assert!(rx_started.try_recv().is_err());
     assert_eq!(inbox.connect.get(&os_id).unwrap().answer, None);
 
+    // The sheet reads a request that is over no more; the others it does.
+    let asked = |id: &str| super::check_still_asked(&inbox.connect.get(id).unwrap());
+    assert_eq!(asked(&id_a), Err(ConnectError::Stale));
+    assert_eq!(asked(&id_b), Err(ConnectError::Stale));
+    assert_eq!(asked(&id_started), Ok(()));
+    assert!(inbox.connect.decline(&os_id));
+    assert_eq!(asked(&os_id), Ok(()));
+
     // Pre-routed queue should only still contain the started sess-c route.
     let remaining = tauri::async_runtime::block_on(inbox.take(None, "testnet")).unwrap();
     assert_eq!(remaining.len(), 1);

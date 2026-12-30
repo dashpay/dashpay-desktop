@@ -181,6 +181,8 @@ pub(crate) struct FakeConnect {
     /// Simulate an SDK cache refresh failure while direct identity fetches
     /// (`refresh` / `identity`) still succeed (`r4712172979`).
     fail_cache_refresh: AtomicBool,
+    /// No answer of Platform can be verified: contract and response reads fail.
+    unread: AtomicBool,
 }
 
 impl FakeConnect {
@@ -265,6 +267,7 @@ impl FakeConnect {
             transfers_sent: Mutex::default(),
             address_credits: Mutex::default(),
             fail_cache_refresh: AtomicBool::new(false),
+            unread: AtomicBool::new(false),
         }
     }
 
@@ -333,6 +336,9 @@ impl ConnectNet for FakeConnect {
 
     async fn contract(&self, id: Identifier) -> Result<Option<ContractFacts>, PlatformError> {
         self.read("contract");
+        if self.unread.load(Ordering::SeqCst) {
+            return Err(PlatformError::ContextUnavailable);
+        }
         Ok(self.contracts.lock().unwrap().get(&id).cloned())
     }
 
@@ -397,6 +403,9 @@ impl ConnectNet for FakeConnect {
         owner: Identifier,
     ) -> Result<bool, PlatformError> {
         self.read("response");
+        if self.unread.load(Ordering::SeqCst) {
+            return Err(PlatformError::ContextUnavailable);
+        }
         Ok(self
             .responses
             .lock()
@@ -1663,15 +1672,29 @@ fn block_time_enforces_expiry_and_checks_future_skew_without_a_wallet_clock() {
     );
 }
 
+/// Without an answer from Platform the wallet clock ends an old request, but
+/// not a fresh one, nor one this wallet submitted an approval of.
 #[test]
-fn wallet_clock_rejects_expiry_before_platform_reads() {
-    let request = request();
-    let expired = request.created_at_ms + 10 * 60 * 1000 + 1;
-    assert_eq!(
-        check_wallet_age(&request, Some(expired)),
-        Err(ConnectError::Stale)
-    );
-    assert_eq!(check_wallet_age(&request, None), Ok(()));
+fn an_old_request_ends_while_platform_cannot_be_read() {
+    let f = Fixture::new();
+    let l = devnet(request());
+    let unread = Err(ConnectError::Platform(PlatformError::ContextUnavailable));
+    f.net.unread.store(true, Ordering::SeqCst);
+    assert_eq!(f.sheet(&l), unread);
+    *f.net.wallet_now.lock().unwrap() = Some(NOW + 11 * 60 * 1000);
+    assert_eq!(f.sheet(&l), Err(ConnectError::Stale));
+    *f.net.wallet_now.lock().unwrap() = None;
+    assert_eq!(f.sheet(&l), unread);
+
+    *f.net.wallet_now.lock().unwrap() = Some(NOW);
+    f.net.unread.store(false, Ordering::SeqCst);
+    let grant = f.quoted_grant(&l, &Fixture::choice());
+    f.approve(&l, &Fixture::choice(), &grant).unwrap();
+    *f.net.wallet_now.lock().unwrap() = Some(NOW + 11 * 60 * 1000);
+    f.net.unread.store(true, Ordering::SeqCst);
+    assert_eq!(f.sheet(&l), unread);
+    f.net.unread.store(false, Ordering::SeqCst);
+    assert_eq!(f.sheet(&l), Err(ConnectError::Answered));
 }
 
 /// #887: the request must also be fresh by the wallet clock, so a block

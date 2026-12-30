@@ -1219,20 +1219,36 @@ fn check_age(
     }
 }
 
-/// Reject a request that is already expired according to the wallet clock
-/// before any Platform reads. Future-skew still needs a proved block time.
-fn check_wallet_age(
-    request: &AppConnectRequest,
-    wallet_now_ms: Option<u64>,
-) -> Result<(), ConnectError> {
-    if wallet_now_ms.is_some_and(|now_ms| request.age(now_ms) == Age::Stale) {
-        Err(ConnectError::Stale)
-    } else {
-        Ok(())
+/// What the user reviews before an approval. While Platform can't be read,
+/// the wallet clock alone ends an old request, unless this wallet submitted
+/// an approval of it: only Platform knows that one's outcome.
+pub(crate) async fn sheet(
+    net: &impl ConnectNet,
+    session: &NetworkSession,
+    wallet: WalletId,
+    link: &ConnectUri,
+) -> Result<ConnectSheet, ConnectError> {
+    let read = read_sheet(net, session, wallet, link).await;
+    let unread = matches!(
+        read,
+        Err(ConnectError::Platform(
+            PlatformError::Timeout | PlatformError::Unavailable | PlatformError::ContextUnavailable
+        ))
+    );
+    let old = || {
+        net.wallet_now_ms()
+            .is_some_and(|now| link.request.age(now) == Age::Stale)
+    };
+    if unread && old() {
+        let this = hex::encode(link.request.request_hash());
+        if !(records(session, wallet).await?.iter()).any(|r| r.request == this) {
+            return Err(ConnectError::Stale);
+        }
     }
+    read
 }
 
-pub(crate) async fn sheet(
+async fn read_sheet(
     net: &impl ConnectNet,
     session: &NetworkSession,
     wallet: WalletId,
@@ -1240,7 +1256,6 @@ pub(crate) async fn sheet(
 ) -> Result<ConnectSheet, ConnectError> {
     check_link(&session.network, link)?;
     let request = &link.request;
-    check_wallet_age(request, net.wallet_now_ms())?;
     let mut identities = candidates(session, wallet).await?;
     if let Some(hint) = request.identity_hint {
         if identities.is_empty() {
@@ -1479,7 +1494,6 @@ async fn prepare(
 ) -> Result<Prepared, ConnectError> {
     check_link(&session.network, link)?;
     let request = &link.request;
-    check_wallet_age(request, net.wallet_now_ms())?;
     let id = parse_identity(&choice.identity)?;
     let candidate = (candidates(session, wallet).await?.into_iter())
         .find(|c| c.id == id)
@@ -3918,8 +3932,9 @@ impl DashPay {
     /// (`connect.protocol`), a wrong owner (`connect.owner`), a missing
     /// contract or group (`connect.invalid`), no identity with a username
     /// (`connect.no_identity`), a hint this wallet does not hold
-    /// (`connect.hint`) and an old request (`connect.stale`). Derives and
-    /// signs nothing.
+    /// (`connect.hint`) and an old request (`connect.stale`, by the wallet
+    /// clock alone while Platform can't be read and this wallet submitted no
+    /// approval of it). Derives and signs nothing.
     pub async fn app_connect_sheet(&self, link: ConnectUri) -> Result<ConnectSheet, ConnectError> {
         let wallet_id = self.wallet_id();
         self.on_wallet(move |session, manager, _| async move {

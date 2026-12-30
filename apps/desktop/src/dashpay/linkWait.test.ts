@@ -13,7 +13,7 @@ function waiting() {
 
 it("reads again after ten seconds, once", () => {
   const { read, wait } = waiting();
-  wait.repeatLater();
+  wait.repeat();
   vi.advanceTimersByTime(9_999);
   expect(read).not.toHaveBeenCalled();
   vi.advanceTimersByTime(30_000);
@@ -22,7 +22,7 @@ it("reads again after ten seconds, once", () => {
 
 it("reads again at once when the network is ready, and not a second time later", () => {
   const { read, wait } = waiting();
-  wait.repeatLater();
+  wait.repeat();
   wait.setReady(false);
   expect(read).not.toHaveBeenCalled();
   wait.setReady(true);
@@ -36,7 +36,7 @@ it("reads again at once when the network is ready, and not a second time later",
 it("reads nothing without a sheet, and again once there is one", () => {
   const { read, wait } = waiting();
   wait.pause();
-  wait.repeatLater();
+  wait.repeat();
   wait.setReady(true);
   vi.advanceTimersByTime(30_000);
   expect(read).not.toHaveBeenCalled();
@@ -46,7 +46,7 @@ it("reads nothing without a sheet, and again once there is one", () => {
 
 it("reads nothing once the request is over", () => {
   const { read, wait } = waiting();
-  wait.repeatLater();
+  wait.repeat();
   wait.clear();
   wait.setReady(true);
   wait.pause();

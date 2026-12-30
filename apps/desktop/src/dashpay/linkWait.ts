@@ -17,15 +17,15 @@ export class LinkWait {
   setReady(ready: boolean) {
     if (this.#ready === ready) return;
     this.#ready = ready;
-    if (ready && !this.#paused) this.#repeat();
+    if (ready && !this.#paused) this.#readDue();
   }
 
-  /** Reads again, now if it can be verified by now. */
-  repeatLater() {
+  /** Reads again: `now`, or after ten seconds. */
+  repeat(now = this.#ready) {
     this.#due = true;
     if (this.#paused) return;
-    if (this.#ready) this.#repeat();
-    else this.#timer = setTimeout(() => this.#repeat(), REPEAT_MS);
+    if (now) this.#readDue();
+    else this.#timer = setTimeout(() => this.#readDue(), REPEAT_MS);
   }
 
   /** No sheet shows the request (the wallet is locked): nothing is read until `resume`. */
@@ -37,7 +37,7 @@ export class LinkWait {
   resume() {
     if (!this.#paused) return;
     this.#paused = false;
-    this.#repeat();
+    this.#readDue();
   }
 
   /** A read starts, or the request is over: none is due. */
@@ -46,7 +46,7 @@ export class LinkWait {
     clearTimeout(this.#timer);
   }
 
-  #repeat() {
+  #readDue() {
     if (!this.#due) return;
     this.clear();
     this.read();

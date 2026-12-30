@@ -180,6 +180,18 @@ describe("SignFlow over fixture IPC", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])("a read the locked wallet refused starts again after the unlock (network ready: %s)", async (ready) => {
+    const flow = await waitingFlow();
+    flow.setNetworkReady(ready);
+    const read = vi.spyOn(backend, "appSignSheet").mockRejectedValueOnce({ code: "vault.locked", message: "", data: { kind: "lockGate" } });
+    flow.ensureLoaded();
+    await new Promise((done) => setTimeout(done, 0));
+    expect([read.mock.calls.length, flow.phase, flow.error]).toEqual([1, "loading", null]);
+    flow.pause();
+    flow.resume();
+    await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
+  });
+
   it("a request closed while it waits is not read again", async () => {
     const flow = await waitingFlow();
     const read = vi.spyOn(backend, "appSignSheet").mockRejectedValue(err("platform.timeout"));

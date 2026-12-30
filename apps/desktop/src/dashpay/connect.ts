@@ -472,7 +472,7 @@ export class ConnectFlow extends Model {
     } catch (e) {
       if (n !== this.#loads || this.#closed) return;
       if (!temporary(e)) return this.#fail(e);
-      if (!again && !(ready && this.#wait.ready)) return this.#wait.repeatLater();
+      if (!again && !(ready && this.#wait.ready)) return this.#wait.repeat();
       if (!again) {
         this.retryableLoad = true;
         return this.#fail(e);
