@@ -33,11 +33,11 @@ on:
         required: false
         default: ''
       mac:
-        description: Mac that signs and uploads. GitHub can be short of arm64 ones; the build always needs one
+        description: Mac that signs and uploads. GitHub is often short of arm64 ones; the build always needs one
         type: choice
         options: [arm64, intel]
         required: true
-        default: arm64
+        default: intel
 
 run-name: iOS TestFlight ${{ github.event.workflow_run.head_branch || inputs.tag || 'main' }}${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && ' (dry run)' || '' }}
 
@@ -141,8 +141,9 @@ jobs:
     concurrency:
       group: ios-testflight-${{ needs.check.outputs.tag || 'main' }}-${{ needs.check.outputs.upload }}
       cancel-in-progress: false
-    # Both have the same Xcode. The job compiles nothing, so the Mac's own architecture doesn't matter.
-    runs-on: ${{ inputs.mac == 'intel' && 'macos-26-intel' || 'macos-26' }}
+    # Both have the same Xcode. The job compiles nothing, so the Mac's own architecture doesn't matter. A tag's run has no
+    # inputs and takes the Intel one, which GitHub has free sooner.
+    runs-on: ${{ inputs.mac == 'arm64' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 90
     environment: testflight
     defaults:
