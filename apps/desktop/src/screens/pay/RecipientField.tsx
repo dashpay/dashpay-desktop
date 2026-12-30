@@ -316,7 +316,8 @@ export function RecipientField({
       shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX),
     });
   };
-  useEffect(() => {
+  // Before the browser takes the next key: a held Enter must not pick the row still highlighted.
+  useLayoutEffect(() => {
     if (remote.isFetching) return;
     const hadFocus = moreButtonHadFocus.current;
     moreButtonHadFocus.current = false;

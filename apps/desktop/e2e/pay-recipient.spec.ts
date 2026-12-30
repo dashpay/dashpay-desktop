@@ -307,6 +307,10 @@ test("a second Enter after the last usernames are shown picks nobody", async ({ 
   await field.press("Tab");
   await page.keyboard.press("Tab");
   await expect(more).toBeFocused();
+  // One Enter as early as a held key can reach the list, and one a person presses.
+  await page.evaluate(() => document.addEventListener("focusin", ({ target }) => {
+    if (target instanceof HTMLElement && target.role === "listbox") queueMicrotask(() => target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  }));
   await page.keyboard.press("Enter");
   await expect(rows).toHaveCount(5);
   await expect(more).toHaveCount(0);
