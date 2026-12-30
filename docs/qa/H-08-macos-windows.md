@@ -365,8 +365,7 @@ prints `True`), or the previous run S's secret-store entry is still listed.
 On a Mac with a checkout of the candidate's commit and the Rust toolchain:
 `cd rust && cargo test -p dw-app --lib upgrade_path_tests`. Expected:
 `test upgrade_path_tests::every_release_data_root_opens_with_the_same_answers ... ok`. CI runs it on macOS on
-`main`. It cannot run on Windows, where `dw-app`'s test binaries do not load ([`docs/ci.md`](../ci.md)); there,
-section 3 is the check.
+`main`, and the nightly runs it on Windows too; section 3 is the check of the installed app there.
 
 **Fail if:** the test fails, or `running 0 tests` (the name matched nothing).
 

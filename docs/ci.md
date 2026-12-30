@@ -18,6 +18,7 @@ in `release.yml` and in `ios-testflight-again.yml`).
 | [`linux-smoke.yml`](../.github/workflows/linux-smoke.yml), [`macos-qa.yml`](../.github/workflows/macos-qa.yml), [`rc-smoke.yml`](../.github/workflows/rc-smoke.yml) | manual, or `ci/release/ship.sh` | the app of a published release, or of a tag's build before it is signed, installed and driven on testnet on Linux, macOS and Windows (macOS on Apple silicon, or by hand with `mac=intel` on an Intel Mac, a run that no release gate counts); also the update from an older version, before the new one is Latest with a stand-in for github.com. A version becomes Latest only when all of these passed; one of the two update tests may still wait for a machine then ([`STABLE-SIGNING.md`](release/STABLE-SIGNING.md)) |
 | [`main-result.yml`](../.github/workflows/main-result.yml) | a `ci.yml` or `release.yml` run on `main` finishing | opens, updates or closes the red-main issue (see "A red main is a stop") |
 | [`release.yml`](../.github/workflows/release.yml) | release tags `v*`, 02:47 UTC daily, manual; path-gated `script-tests` on pull requests | unsigned/signed desktop and mobile release bundles, SBOMs, SHA256SUMS, and release script tests |
+| [`notes.yml`](../.github/workflows/notes.yml) | pull requests that change `docs/release/*-notes.md` or `signing-identities.json` | the size, stable wording and page layout of the release notes (`ci/github/release-notes-test.sh`), and what TestFlight's testers read of them, in seconds on the light pool. `release.yml` runs the same script with the release scripts' tests |
 | [`phone-ui.yml`](../.github/workflows/phone-ui.yml) | called by `ci.yml` (`main` and dispatches) and `nightly.yml`; manual | the phone layout's Playwright suite, in shards (see "The phone app") |
 | [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | `release.yml` starting on a release tag `vX.Y.Z` or `vX.Y.Z-rc.N`, manual (a dry run by default); always runs from `main` | builds, signs and uploads the iOS app and hands it to the TestFlight testers ([`MOBILE-CANDIDATES.md`](release/MOBILE-CANDIDATES.md#testflight)) |
 | [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml` and by a release tag's run of `release.yml` | repeats a job of that run that GitHub dropped because it had no free machine, up to five attempts. A job that ran is never repeated, nor an attempt that published |
@@ -39,7 +40,7 @@ Windows) unless it names another shell. Checkouts do not keep the job token (`pe
 
 **Triggers.** A branch is checked once, through its pull request; branch pushes start no run. A pull
 request runs at most the phone app's checks ("The phone app") and the Linux checks: `lint`, `rust-linux` (only the changed packages' tests: below),
-`desktop-renderer` in `ci.yml` and `ui-playwright` (Chromium) in `ui.yml`, picked by its changed files (`ci/github/pr-jobs.sh`, below), and `script-tests` and `decide` in `release.yml` only when it changes
+`desktop-renderer` in `ci.yml` and `ui-playwright` (Chromium) in `ui.yml`, picked by its changed files (`ci/github/pr-jobs.sh`, below), `notes` in `notes.yml` when it changes the release notes, and `script-tests` and `decide` in `release.yml` only when it changes
 `release.yml`, `ci/`, `packaging/` or `rust/crates/dw-app/tauri.conf.json` (pull requests run `release-publish-test.sh` with `DW_TEST_FAST=1`, skipping the exhaustive retired-`continuous` fault matrix; daily/tag runs still run the full matrix). These three `ci.yml` jobs,
 `changes` and `ui.yml`'s `ui-playwright` are the required CI checks on `main`, beside the statuses `Funds review gate` and `drain-batch` ("Funds review gate"). Pushes to `main` (not docs-only) run the small or the full `ci.yml` suite (see "Main"). The hosted macOS and Windows engine suites, 3-OS deep-link tests, Playwright WebKit, and Chromium visual baselines run daily in `nightly.yml` (05:17 UTC, staggered after `release.yml`'s 02:47 UTC run) and on manual dispatch, freeing the 5-concurrent macOS runner pool during the workday. The release bundles build on a release tag, on the 02:47 UTC daily schedule (builds, never publishes) and on a
 dispatch, not on each merge. A release tag's run never waits for the macOS runners behind a scheduled build:
@@ -72,7 +73,7 @@ follows and GitHub starts the schedule late.
 **Runners.** The jobs that need no Docker, compiler or more than 2 GiB of memory run on `dash-x64-light`, the
 organization's pool of single-use self-hosted containers ([`dash-ci-pool`](https://github.com/dashpay/dash-ci-pool)):
 "What this pull request changes", the "Rust tests (Linux)" and "UI tests (Playwright, axe)" result jobs, `ui.yml`'s "Does it need the UI tests?",
-the merge of the Playwright reports, `base-change.yml`, the funds review gate, `main-result.yml`, `phone-candidate.yml`, the public settings check and the nightly's report. Their `runs-on` reads the
+the merge of the Playwright reports, `base-change.yml`, the funds review gate, `main-result.yml`, `phone-candidate.yml`, `notes.yml`, the public settings check and the nightly's report. Their `runs-on` reads the
 organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
 
 - To move them all back to hosted runners, for this repository only:
@@ -381,9 +382,8 @@ succeeds, except `ci-Windows`, which is saved after a failed or timed-out clippy
 used caches, so a branch whose workflows still save their own caches can push `main`'s out. On 12-01 the main caches
 were `ci-Linux` 5.0 GB, `ci-macOS` 1.8 GB, `ci-Windows` 3.1 GB when last saved, and about 0.4 GB of node, apt and
 pinned-source caches: with `ci-mingw-Linux` (1.6 GB) as well they did not fit, and `ci-Windows` was evicted.
-Without it they come to about 10.3 GB at the old `ci-Windows` size, which the smaller Windows cache (no
-`cargo build --workspace` units) brings under the limit, though with little headroom. The Windows deep-link job builds `dw-app` from `ci-Windows`, which no longer holds `dw-app`'s dependencies,
-so it compiles more of its graph than before; it runs beside the engine job and finishes well before it.
+Without it they came to about 10.3 GB. On 12-29 they came to 11.6 GB, no `ci-Windows` was among them, and the
+nightly's Windows jobs (the deep-link job restores `ci-Windows` too) compiled everything.
 
 **Disk.** The hosted runners have less free disk than agentbox, so the workflows set
 `DWD_MIN_FREE_GB=5` for `scripts/disk-guard.sh`. The nightly and release jobs and `ci.yml`'s Tauri E2E
@@ -625,7 +625,7 @@ So, trimming only (no new runners):
 | Tauri E2E against dashd (onboarding, settings, tools) | One debug build of the app and dwcli, then `pnpm e2e:tauri:onboarding`, `:settings` and `:tools` (`apps/desktop/e2e-tauri/`): the real app under Xvfb with SPV against a dashd regtest node. Screenshots and logs are uploaded as `tauri-regtest`. The testnet flows (`scripts/e2e-tauri-dashpay-testnet.sh`) stay by hand: they need funded wallets, and most write to testnet. |
 | Deep links (linux, macos, windows) | U-01: debug `--features selftest` bundle per OS (deb, app, NSIS) tested with `ci/github/deep-links.sh` (scheme registration, OS-opened links, and cold start with a saved `network.json`). |
 | macOS (engine) | `cargo test --workspace --locked -j2` on `macos-latest` (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`), saving the `ci-macOS` Rust cache on `main`. |
-| Windows (engine) | `cargo test --workspace --exclude dw-app --locked` and MSVC `cargo clippy --workspace --all-targets`, then `-p dw-app --features selftest`, on `windows-latest` (the only Windows lint), saving the `ci-Windows` Rust cache on `main`. |
+| Windows (engine) | `cargo test --workspace --locked` (`dw-app` included, #3148) and MSVC `cargo clippy --workspace --all-targets`, then `-p dw-app --features selftest`, on `windows-latest` (the only Windows lint), saving the `ci-Windows` Rust cache on `main`. |
 
 GitHub runs `schedule` triggers only from the repository's default branch, which is `main`. To start a run by
 hand: `gh workflow run nightly.yml --ref main`. A first job, `decide` (`ci/github/nightly-decide.sh`), skips the eleven
@@ -877,12 +877,14 @@ each write. Nothing is signed by hand and no PGP key is involved before 1.0; see
    shim, an upstream fix, or the `x86_64-pc-windows-gnu` target that dash-evo-tool ships with.
 
    The shim is on the include path of every C file the Windows jobs compile, not only rs-x11-hash's.
-6. **`dw-app`'s tests are left out on Windows.** Tauri's Windows binaries need the Common Controls v6
-   manifest, and `tauri_build` embeds it into the app's bins only, so test binaries that link Tauri fail to
-   load (STATUS_ENTRYPOINT_NOT_FOUND, tauri#13419). The Windows job runs
-   `cargo test --workspace --exclude dw-app`. The fix belongs
-   in G-01's `rust/crates/dw-app/build.rs`: embed the manifest for every target of the crate, as the projects
-   in tauri#13419 do. Then drop the `--exclude`. On Windows, `clippy` checks `dw-app` and the deep-link job builds and links it.
+6. **Closed: `dw-app`'s tests were left out on Windows (#3148).** Tauri's Windows binaries need the Common Controls v6
+   manifest, and `tauri_build` embeds it into the app's bins only, so test binaries that link Tauri failed to
+   load (STATUS_ENTRYPOINT_NOT_FOUND, tauri#13419). With `DW_WINDOWS_TEST_MANIFEST` set, as in
+   the Windows job, `rust/crates/dw-app/build.rs` has the linker embed one (`windows/test.manifest`) in every target of
+   the crate. No other build sets it, so the app that ships keeps `tauri_build`'s. To run the tests on a Windows machine:
+   `DW_WINDOWS_TEST_MANIFEST=1 cargo test -p dw-app`. A test that cannot run on Windows says why
+   beside it (`cfg_attr(windows, ignore = "…")`): the saved WalletConnect sessions, the logo cache on disk and the
+   AppImage's data folders.
 7. **Closed: the nightly SwiftCrossUI AT-SPI demo.** Retired with the Swift apps; the Tauri app's Linux
    screen-reader check is `apps/desktop/scripts/atspi-walk-docker.sh`.
 8. **Closed: `tauri-selftest.yml` retired.** Superseded by `e2e-tauri-linux`, `macos-qa.yml`, and `rc-smoke.yml` (`gate.yml` was retired after G-02/G-03).

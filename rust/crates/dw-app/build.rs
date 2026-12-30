@@ -16,6 +16,12 @@ use std::path::Path;
 /// Registered but granted by no capability (`api::UNGRANTED`).
 const UNGRANTED: &[&str] = &["probe_unlisted"];
 
+/// Set to run the crate's tests on Windows. A program that links Tauri does not load there without the Common Controls v6
+/// manifest, which tauri-build embeds in the app alone (tauri#13419), and Cargo has no link argument for a library's
+/// unit tests alone. With this set, the linker embeds `windows/test.manifest` in every target instead, the app too; no
+/// build that ships sets it.
+const TEST_MANIFEST: &str = "DW_WINDOWS_TEST_MANIFEST";
+
 fn granted_commands(dir: &Path) -> Vec<String> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .expect("capabilities/")
@@ -72,8 +78,23 @@ fn main() {
         .into_iter()
         .map(|s| &*Box::leak(s.into_boxed_str()))
         .collect();
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+    let mut attributes = tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(Box::leak(commands.into_boxed_slice())),
-    ))
-    .expect("tauri build script");
+    );
+    println!("cargo:rerun-if-env-changed={TEST_MANIFEST}");
+    if std::env::var_os(TEST_MANIFEST).is_some()
+        && std::env::var("CARGO_CFG_TARGET_ENV").ok().as_deref() == Some("msvc")
+    {
+        let manifest = std::env::current_dir()
+            .expect("the crate's directory")
+            .join("windows")
+            .join("test.manifest");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+        attributes = attributes
+            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+    }
+    tauri_build::try_build(attributes).expect("tauri build script");
 }
