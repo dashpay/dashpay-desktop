@@ -169,33 +169,51 @@ pub(super) fn a_close_waits_for_the_scan(
     });
 }
 
+/// The journal's open record of a spend the library kept nothing of; the
+/// notes it spends.
+fn lost_dispatch(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+) -> Vec<[u8; 32]> {
+    let r = spends().remove(0);
+    let spend = NewShieldedArtifact {
+        source_account: 0,
+        activity: r.activity_id,
+        origin: ArtifactOrigin::Dispatched,
+        st_hash: Some(Sha256::digest(&r.st_bytes).into()),
+        kind: Some(ArtifactKind::Transfer),
+        anchor: Some(r.anchor),
+        identity_id: None,
+        selected: r.nullifiers.clone(),
+        published: r.nullifiers.clone(),
+    };
+    engine
+        .block_on(session.leases.record_shielded_artifact(wallet, spend))
+        .unwrap();
+    r.nullifiers
+}
+
 /// While the result of a spend is not known, or not settled yet, the pass
 /// may settle it. (A payment proved before the app ended:
 /// `quit_tests::a_close_waits_for_the_scan_that_settles_a_proved_payment`.)
 #[test]
 fn a_close_waits_for_the_scan_over_a_payment_of_unknown_result() {
     type Left = fn(&Engine, &Arc<NetworkSession>, WalletId);
-    let left: [(&str, Left); 3] = [
+    let left: [(&str, Left); 4] = [
         ("a stored spend", store_spends),
         ("a dispatch the library lost", |engine, session, wallet| {
-            let r = spends().remove(0);
-            engine
-                .block_on(session.leases.record_shielded_artifact(
-                    wallet,
-                    NewShieldedArtifact {
-                        source_account: 0,
-                        activity: r.activity_id,
-                        origin: ArtifactOrigin::Dispatched,
-                        st_hash: Some(Sha256::digest(&r.st_bytes).into()),
-                        kind: Some(ArtifactKind::Transfer),
-                        anchor: Some(r.anchor),
-                        identity_id: None,
-                        selected: r.nullifiers.clone(),
-                        published: r.nullifiers,
-                    },
-                ))
-                .unwrap();
+            lost_dispatch(engine, session, wallet);
         }),
+        // Neither a stored spend nor an orphaned dispatch: the journal alone
+        // says that it is open.
+        (
+            "a dispatch whose notes read spent",
+            |engine, session, wallet| {
+                let spent = lost_dispatch(engine, session, wallet);
+                engine.block_on((session.leases).note_spent_nullifiers_off_thread(wallet, spent));
+            },
+        ),
         ("a spend marked unrecorded", |_, session, wallet| {
             (session.leases).hold_fork_wallets(Some([wallet].into()));
         }),

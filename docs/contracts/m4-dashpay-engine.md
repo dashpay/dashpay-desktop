@@ -716,8 +716,11 @@ lock plus its fee bound, like a top-up.
 **Sync and events.** The library's own shielded sync loop never runs. While the session's Platform side runs, its
 supervisor starts one guarded pass (below, "Unconfirmed spends") with the other loops and one every interval after
 (the library's `ShieldedSyncManager` interval, 60 s, and its cooldown: a pass within 30 s of one that found nothing is
-skipped); `close_network` drains a pass in flight before it returns. A pass that
-changes the account, a spend, and an applied shield signal `Platform{change: shielded}` (§6); hosts re-query
+skipped). A close (a quit, or a network close once it goes ahead) ends the library's scan of a pass that can settle no
+payment and starts no other: nothing the cut scan read is published, a call that asked for the pass reads it as not
+finished, and the next session scans again, as every session does. A pass that can settle one (a payment of unknown
+result or not settled yet, or one that can't be read) is waited for. A lock and a wallet's close wait for every pass.
+A pass that changes the account, a spend, and an applied shield signal `Platform{change: shielded}` (§6); hosts re-query
 `shielded_status` and `shielded_history`.
 
 **Transfer progress.** `shield_from_core`, `shielded_send`, `unshield_to_core`, `unshield_to_platform`, `platform_fund`,
