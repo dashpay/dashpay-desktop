@@ -99,7 +99,7 @@ class Check(unittest.TestCase):
     def test_the_release_opens_each_half_on_its_own_mac(self):
         jobs = (ROOT / ".github/workflows/release.yml").read_text()
         build = jobs.split("\n  macos-build:\n")[1].split("\n  macos:\n")[0]
-        self.assertIn("    runs-on: macos-latest\n", build)
+        self.assertIn("    runs-on: macos-26\n", build)
         self.assertIn("if: ${{ matrix.arch == 'arm64' }}", build)
         self.assertIn("macos-launch-screenshot.sh launch-macos-arm64", build)
         bundle = jobs.split("\n  macos:\n")[1].split("\n  macos-sign:\n")[0]

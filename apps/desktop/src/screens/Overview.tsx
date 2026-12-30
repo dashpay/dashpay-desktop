@@ -25,7 +25,7 @@ import { VectorBadge, VectorIcon, type VectorName } from "../components/icons/ve
 import { HideSwap } from "../components/HideSwap";
 import { POOL_ICON } from "../components/poolIcon";
 import { historyEmptyCopy, listDisplay, optionalHistorySource, sourceGap, type ListArrival, type ListSource } from "../components/emptyStates";
-import { EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext } from "../components/history";
+import { type RowDecor, EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext } from "../components/history";
 import { Sheet } from "../components/sheet";
 import { useContactsOwner } from "../contacts/queries";
 import { dashpayKeys, useStatusInputs } from "../dashpay/queries";
@@ -35,7 +35,7 @@ import { FiatLine, ratesNote, useFiat, type Fiat } from "../fiat/rates";
 import { coinJoinMoney, inCoinJoinText } from "../payments/coinJoinMoney";
 import { AmountWords, ExactBalances, markAmounts } from "./ExactBalances";
 import { heldLine, heldWayOutText } from "../format/heldUnfinished";
-import { dexOrdersByTxid } from "../dex/link";
+import { dexOrdersByTxid, orderShown } from "../dex/link";
 import { decorateActivityRow, heldActivities, mergeActivity, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
@@ -44,7 +44,7 @@ import { bandLayout, type BandSlotKind, breakdownRows, coreDetails, corePending,
 import { useQuietPools } from "../format/quietPools";
 import { isSyncing, syncPercent, wholePercent } from "../format/sync";
 import { useShownPools } from "../app/lastPools";
-import { firstShownRows } from "../format/tx";
+import { firstShownRows, withoutNames } from "../format/tx";
 import { CoinJoinCard } from "./coinjoin/CoinJoinCard";
 import { mixingTileSubtitle, ResumeSheetPart, ResumeTileAction, useResumeMixing } from "./coinjoin/ResumeMixing";
 import { useCoinJoinStatus } from "../coinjoin/queries";
@@ -1241,7 +1241,6 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   const shieldedSyncing = !!shieldedSync?.active && shieldedSync.established && shieldedSync.syncing;
   const shieldedStale = !!shieldedSync?.active && shieldedSync.established && !shieldedSync.syncing && shieldedSync.lastPassFailed;
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
-  const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data), [dexOrdersQuery.data]);
   const pendingShields = useMemo(
     () => pendingShieldDispatches(shieldedStatus.data, shieldedStatus.isError),
     [shieldedStatus.data, shieldedStatus.isError],
@@ -1256,6 +1255,8 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   }, [platform.data, shielded.data, shieldedStatus.data, shieldedStatus.isError, routes.key]);
   const discreet = useUi((s) => s.discreet);
   const ctx = useRowContext(network);
+  const amountMask = discreet ? ctx.display.masked() : null;
+  const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data?.map((o) => orderShown(o, amountMask))), [dexOrdersQuery.data, amountMask]);
   const pages = recent.data?.pages;
   const payouts = usePayoutNames(walletId);
   const coreRows = useMemo(
@@ -1276,7 +1277,10 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   }, [short, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
   const fundsRead = usePendingPlatformFunds(walletId);
   const pendingFunds = useMemo(() => pendingFundTxids(fundsRead.data, fundsRead.isError), [fundsRead.data, fundsRead.isError]);
-  const decorate = (row: TxRow) => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
+  // While balances are hidden History says what kind of payment each was, not with whom (DP3-07 D8).
+  const shownRows = useMemo(() => (discreet ? rows.map(withoutNames) : rows), [discreet, rows]);
+  const withoutRecipient = (decor: RowDecor | undefined) => (discreet && decor ? { title: tr("pay.route.pendingTitle") } : decor);
+  const decorate = (row: TxRow) => withoutRecipient(routes.decorate(row)) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   const platformCount = extra.filter((r) => rowSource(r) === "platform").length;
   const shieldedCount = extra.filter((r) => rowSource(r) === "shielded").length;
@@ -1294,10 +1298,9 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
     arrival,
     extras: optional.map((x) => x.source),
   });
-  useHomeReady("history", discreet || historyList.kind !== "arriving" || historyList.why !== "pending");
+  useHomeReady("history", historyList.kind !== "arriving" || historyList.why !== "pending");
   const coreSource: ListSource = { pending: recent.isPending, failed: recent.isError, hasSnapshot: recent.data !== undefined, rowCount: coreRows.length };
   const gaps: Retryable[] = [...(sourceGap(coreSource) ? [recent] : []), ...optional.filter((x) => sourceGap(x.source)).map((x) => x.query)];
-  // The log says what the error state shows, and with the balance hidden it shows no message.
   useLogHistoryFailure(gaps[0]?.error);
   const retryGaps = () => {
     for (const q of gaps) void q.refetch();
@@ -1392,38 +1395,32 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
               </button>}
             </span>
           </div>
-          {discreet ? (
-            <EmptyState testId="history-hidden" title={compact ? tr("home.history.hiddenShort") : tr("home.history.hidden")} />
+          {gaps.length > 0 && (
+            <EmptyState
+              testId="history-error"
+              art={compact ? "error" : undefined}
+              title={tr("home.history.failed")}
+              action={
+                <DashButton variant="tintedBlue" data-testid="history-retry" onClick={retryGaps}>
+                  {tr("home.history.tryAgain")}
+                </DashButton>
+              }
+            />
+          )}
+          {historyList.kind === "failed" ? null : historyList.kind === "arriving" && historyList.why === "pending" ? (
+            <LoadingState testId="history-loading" text={tr("home.history.loading")} />
+          ) : historyList.kind === "arriving" && historyList.why !== "pending" ? (
+            <HistoryEmpty arrival={historyList.why} recheck={recheck} />
+          ) : historyList.kind === "empty" ? (
+            <HistoryEmpty arrival="settled" recheck={recheck} bip39Hint={bip39Hint} />
           ) : (
             <>
-              {gaps.length > 0 && (
-                <EmptyState
-                  testId="history-error"
-                  art={compact ? "error" : undefined}
-                  title={tr("home.history.failed")}
-                  action={
-                    <DashButton variant="tintedBlue" data-testid="history-retry" onClick={retryGaps}>
-                      {tr("home.history.tryAgain")}
-                    </DashButton>
-                  }
-                />
-              )}
-              {historyList.kind === "failed" ? null : historyList.kind === "arriving" && historyList.why === "pending" ? (
-                <LoadingState testId="history-loading" text={tr("home.history.loading")} />
-              ) : historyList.kind === "arriving" && historyList.why !== "pending" ? (
-                <HistoryEmpty arrival={historyList.why} recheck={recheck} />
-              ) : historyList.kind === "empty" ? (
-                <HistoryEmpty arrival="settled" recheck={recheck} bip39Hint={bip39Hint} />
-              ) : (
-                <>
-                  <TxGroups rows={rows} ctx={ctx} onOpen={openRow} testIdPrefix="overview" decorate={decorate} />
-                  <div className="see-all" data-testid="see-all">
-                    <DashButton variant="tintedBlue" size="medium" onClick={() => openActivity()}>
-                      {tr("home.history.seeAll")}
-                    </DashButton>
-                  </div>
-                </>
-              )}
+              <TxGroups rows={shownRows} ctx={ctx} onOpen={openRow} testIdPrefix="overview" decorate={decorate} />
+              <div className="see-all" data-testid="see-all">
+                <DashButton variant="tintedBlue" size="medium" onClick={() => openActivity()}>
+                  {tr("home.history.seeAll")}
+                </DashButton>
+              </div>
             </>
           )}
         </div>

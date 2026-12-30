@@ -537,6 +537,53 @@ def app_test_breaks(rel: pathlib.PurePath, doc) -> list[str]:
     return errors
 
 
+def playwright_image_breaks(root: pathlib.Path, docs: dict) -> list[str]:
+    """Every Playwright container image matches package.json's @playwright/test version and shares one @sha256 digest with e2e-docker.sh."""
+    pkg = root / "apps/desktop/package.json"
+    if not pkg.is_file():
+        return []
+    want = (json.loads(pkg.read_text(encoding="utf-8")).get("devDependencies") or {}).get("@playwright/test")
+    if not isinstance(want, str) or not want:
+        return []
+    expected = re.compile(rf"^mcr\.microsoft\.com/playwright:v{re.escape(want)}-noble@(sha256:[0-9a-f]{{64}})$")
+    errors = []
+    digests = {}
+    for path, doc in sorted(docs.items()):
+        if not isinstance(doc, dict) or path.parent.name != "workflows":
+            continue
+        rel = path.relative_to(root)
+        for name, job in (doc.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            container = job.get("container")
+            if container is None:
+                continue
+            image = str((container.get("image") if isinstance(container, dict) else container) or "")
+            if not image.startswith("mcr.microsoft.com/playwright"):
+                continue
+            m = expected.match(image)
+            if not m:
+                errors.append(
+                    f"{rel}: jobs.{name}.container: {image}: pin mcr.microsoft.com/playwright:v{want}-noble@sha256:<digest>"
+                )
+            else:
+                digests[f"{rel}: jobs.{name}"] = m.group(1)
+    docker_script = root / "apps/desktop/scripts/e2e-docker.sh"
+    if docker_script.is_file():
+        text = docker_script.read_text(encoding="utf-8")
+        dm = re.search(r'^playwright_digest="?(sha256:[0-9a-f]{64})"?$', text, re.M)
+        if not dm or 'image="mcr.microsoft.com/playwright:v${playwright}-noble@${playwright_digest}"' not in text:
+            errors.append(
+                "apps/desktop/scripts/e2e-docker.sh: pin mcr.microsoft.com/playwright:v${playwright}-noble@${playwright_digest} with a sha256 digest"
+            )
+        else:
+            digests["apps/desktop/scripts/e2e-docker.sh"] = dm.group(1)
+    if len(set(digests.values())) > 1:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(digests.items()))
+        errors.append(f"Playwright image @sha256 digest mismatch: {summary}")
+    return errors
+
+
 def lint(root: pathlib.Path) -> list[str]:
     errors = []
     github = root / ".github"
@@ -596,6 +643,7 @@ def lint(root: pathlib.Path) -> list[str]:
     nightly = github / "workflows" / "nightly.yml"
     if nightly in docs:
         errors += nightly_release_check_breaks(root, nightly.relative_to(root), docs[nightly])
+    errors += playwright_image_breaks(root, docs)
     return errors
 
 

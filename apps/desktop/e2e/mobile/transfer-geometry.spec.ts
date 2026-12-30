@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { LANGS } from "../languageFit";
-import { mixedBefore, openPhone, settle } from "./phone";
+import { enableCoinJoin, openPhone, settle } from "./phone";
 import { expectSameParts, partBoxes, type Box } from "./moneyGeometry";
 
 // The owner, on Transfer: "This ui needs improvements. Namely the uncentered 'to'" and "Avoid layout
@@ -50,11 +50,19 @@ const PHONES = [
 ] as const;
 const mayStopOnARow = (device: string, scale: string) => device === "360×640" || (scale === "1.3" && device === "SE");
 
-async function open(page: Page, extra = "", theme: "light" | "dark" = "light") {
+async function open(page: Page, extra = "", theme: "light" | "dark" = "light", mixing = false) {
   await openPhone(page, "funded", theme, insets(extra), os(test.info().project.name));
+  if (mixing) await enableCoinJoin(page);
   await page.getByTestId("shortcut-transfer").tap();
   await page.getByTestId("amount-keypad").waitFor();
   await settle(page);
+  if (mixing) {
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId });
+    });
+    await settle(page);
+  }
 }
 
 async function key(page: Page, text: string) {
@@ -192,8 +200,7 @@ for (const scale of ["1", "1.3"])
 /** Picks a pool for one end from its menu, as a finger does. */
 async function pick(page: Page, end: "from" | "to", pool: string) {
   if ((await page.getByTestId(`transfer-${end}`).getAttribute("data-pool")) === pool) return;
-  // A phone offers Mixing to a wallet that asked for CoinJoin (app/coinJoinAsked.ts).
-  if (pool === "mixing") await mixedBefore(page);
+  // A phone offers Mixing after the wallet asked for CoinJoin and its setting is enabled.
   await page.getByTestId(`transfer-${end}`).tap();
   await page.getByTestId(`transfer-picker-${pool}`).tap();
   await expect(page.getByTestId(`transfer-${end}`)).toHaveAttribute("data-pool", pool);
@@ -333,7 +340,7 @@ test("Platform to the Dash wallet: the fee line says the fee alone, To what arri
 
 // To = Mixing says what arrives only for an amount the Mix form takes; an amount it refuses leaves To on its balance.
 test("Mixing: To says +amount only for an amount the form takes", async ({ page }) => {
-  await open(page);
+  await open(page, "", "light", true);
   await pick(page, "to", "mixing");
   const toLine = page.getByTestId("transfer-to").locator(".transfer-end-balance");
   const balance = await toLine.innerText();
@@ -352,7 +359,7 @@ test("Mixing: To says +amount only for an amount the form takes", async ({ page 
 // step moves on the first key.)
 for (const scale of ["1", "1.3"])
   test(`Mixing: the first key leaves the action row one height (text size ${scale})`, async ({ page }) => {
-    await open(page, `&textScale=${scale}`);
+    await open(page, `&textScale=${scale}`, "light", true);
     await pick(page, "to", "mixing");
     await page.getByTestId("mix-amount-amount").tap();
     await page.getByTestId("amount-keypad").waitFor();
@@ -369,7 +376,7 @@ for (const scale of ["1", "1.3"])
 // The Mixing step has no Cancel of its own on a phone: the sheet's × and Escape close it, as Cancel did.
 for (const how of ["×", "Escape"] as const)
   test(`Mixing: no Cancel on the step; ${how} closes it`, async ({ page }) => {
-    await open(page);
+    await open(page, "", "light", true);
     await pick(page, "to", "mixing");
     await expect(page.getByTestId("mix-amount-start")).toBeVisible();
     await expect(page.getByTestId("mix-amount-cancel")).toBeHidden();
@@ -386,7 +393,7 @@ for (const [width, height, device, system, extra] of PHONES)
     test(`Mixing, ${device} at text size ${scale}: picked, the sheet stays where the amount route had it`, async ({ page }) => {
       test.skip(os(test.info().project.name) !== system);
       await page.setViewportSize({ width, height });
-      await open(page, `&textScale=${scale}${extra}`);
+      await open(page, `&textScale=${scale}${extra}`, "light", true);
       const top = () => page.getByTestId("transfer-sheet").evaluate((el) => el.getBoundingClientRect().top);
       const before = await top();
       await pick(page, "to", "mixing");
@@ -401,7 +408,7 @@ for (const [width, height, device, system, extra] of PHONES)
 test("Mixing picked with the keypad down, then the keypad up: the held room settles", async ({ page }) => {
   test.skip(os(test.info().project.name) !== "android");
   await page.setViewportSize({ width: 360, height: 640 });
-  await open(page, "&safeTop=24&safeBottom=16");
+  await open(page, "&safeTop=24&safeBottom=16", "light", true);
   await page.locator("#transfer-sheet-title").tap();
   await expect(page.getByTestId("amount-keypad")).toHaveCount(0);
   await settle(page);
@@ -441,7 +448,7 @@ for (const [width, height, device, system, extra] of PHONES)
       test(`Mixing, ${device} at text size ${scale}, ${lines ? `the line held at ${lines}` : "the line as it is"}: Start, the line, the amount, To and From in that order`, async ({ page }) => {
         test.skip(os(test.info().project.name) !== system);
         await page.setViewportSize({ width, height });
-        await open(page, `&textScale=${scale}${extra}`);
+        await open(page, `&textScale=${scale}${extra}`, "light", true);
         if (lines) await page.addStyleTag({ content: `[data-testid="mix-amount-line"] { min-height: calc(${lines} * var(--dw-type-footnote-line)); }` });
         await pick(page, "to", "mixing");
         await page.getByTestId("mix-amount-amount").tap();

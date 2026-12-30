@@ -208,7 +208,8 @@ export interface Pools {
   mixed?: { duffs: number; movable: number; held: number; mixing: boolean };
   /** The Mixing balance (not fully mixed yet): a destination only, never a source. */
   mixing?: { duffs: number };
-  /** False on a phone whose wallet never asked for CoinJoin (app/coinJoinAsked.ts): Mixing is no destination. */
+  /** True only when CoinJoin settings are enabled and the phone has asked for it. False means the setting
+   * was read as off or the phone never asked. Undefined means the setting is not known yet. */
   toMixing?: boolean;
   /** `null`: this dw-app has no Shielded commands; `undefined`: still being read. `duffs` is `null`
    * while it is no reading. `spendsOff`: this build cannot spend from it (shielded/spends.ts). */
@@ -1006,6 +1007,36 @@ export class TransferModel extends Model {
       this.flowOf(r).close();
     }
     this.begun = null;
+    this.changed();
+  }
+
+  /** Leaves a remembered Mixing destination after CoinJoin is disabled. An open sheet keeps a usable
+   * form, while a closed sheet only forgets the destination and never opens itself. */
+  leaveMixing(pools: Pools) {
+    if (this.to !== "mixing" || this.flows.mix.busy) return;
+    const fallback = defaultRoute(pools);
+    if (fallback === undefined && this.open) {
+      if (!this.awaitingDefault) {
+        this.awaitingDefault = true;
+        this.changed();
+      }
+      return;
+    }
+    if (this.open && fallback !== null && fallback !== undefined) {
+      this.select(ROUTES[fallback].from, ROUTES[fallback].to);
+      return;
+    }
+    if (this.open) this.close();
+    const route = fallback ?? "coreToShielded";
+    this.from = ROUTES[route].from;
+    this.to = ROUTES[route].to;
+    this.picking = null;
+    this.includeMixed = false;
+    this.awaitingDefault = false;
+    this.reviewed = false;
+    this.begun = null;
+    this.mixingView = null;
+    this.flows.mix.reset();
     this.changed();
   }
 
