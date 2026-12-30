@@ -98,6 +98,8 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
     to,
     asks,
     warns: asks || looking ? [] : found,
+    /** The abandoned ones that this payment can't go through beside (txids). */
+    spared: spares(abandoned.data ?? [], dash.own),
     // An arrival stays one, whatever the next look says.
     tells: noWay && !asks ? arrived : null,
     /** One arrived that they are still to read of. */
@@ -118,15 +120,19 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
   };
 }
 
+/** Those of `abandoned` that a payment of the Dash wallet's own coins can't go through beside, by its estimate (txids). */
+const spares = (abandoned: readonly AbandonedPayment[], own?: readonly AbandonedPayment[]): string[] =>
+  own ? abandoned.map((p) => p.txid).filter((txid) => !own.some((o) => o.txid === txid)) : [];
+
 /** `earlier` with the abandoned payments, each once, less those the new payment can't go through beside (`AbandonedAsk`). */
 export function withAbandoned(earlier: readonly EarlierPayment[], abandoned: readonly AbandonedPayment[], own?: readonly AbandonedPayment[]): Warned[] {
-  const spares = new Set(own ? abandoned.filter((p) => !own.some((o) => o.txid === p.txid)).map((p) => p.txid) : []);
+  const spared = new Set(spares(abandoned, own));
   const known = new Map(abandoned.map((p) => [p.txid, p]));
   const listed = new Set(earlier.map((p) => p.txid));
   return [
     ...earlier.map((p): Warned => ({ ...p, to: known.get(p.txid)?.to })),
     ...abandoned.filter((p) => !listed.has(p.txid)).map((p): Warned => ({ txid: p.txid, duffs: p.duffs, state: p.arrived ? "arrived" : "warn", to: p.to })),
-  ].filter((p) => !spares.has(p.txid));
+  ].filter((p) => !spared.has(p.txid));
 }
 
 export type Earlier = ReturnType<typeof useEarlier>;

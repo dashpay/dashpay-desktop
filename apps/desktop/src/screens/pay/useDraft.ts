@@ -33,6 +33,9 @@ export interface DraftSpec {
   payee: KnownPayee | null;
   /** The earlier payments to them that the user was warned of (txids). */
   acceptEarlier?: string[];
+  /** The abandoned payments to them that this one can't go through beside, by its estimate (txids): for the check before it.
+   * The draft looks at its own coins. */
+  spared?: string[];
   /** Address recipients after the first (Add Recipient); always empty for a contact. */
   more: Recipient[];
   source: CoinSource;
