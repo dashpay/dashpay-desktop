@@ -120,6 +120,8 @@ describe("Move mixed coins to the wallet", () => {
     expect(r.moved + r.remaining).toBe(flow.plan!.total);
     expect(r.received + r.fee).toBe(r.moved);
     expect(resultText(r, amount)).toMatchObject({ kind: "partial", text: MOVE_COPY.partial.text(amount(r.received), amount(r.fee), amount(r.remaining)) });
+    expect(resultText(r, amount, () => "#")).toMatchObject({ text: MOVE_COPY.partial.text(amount(r.received), amount(r.fee), "#") });
+    expect(returnResultText(r, amount, () => "#")).toMatchObject({ kind: "partial", text: RETURN_COPY.partial.text(amount(r.received), amount(r.fee), "#") });
 
     // Try again plans what stayed.
     flow.again();

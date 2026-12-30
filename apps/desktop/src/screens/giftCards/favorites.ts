@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { BitrefillMerchant } from "../../api/generated/types";
 import { giftFavoritesKey, readGiftFavorites, writeGiftFavorites } from "../../app/walletLocalState";
 import { useGiftCountry } from "./country";
-import { cleanOrderMerchantName, merchantMatchKey, withoutBeside, type UnifiedMerchant, type UnifiedOrder } from "./model";
+import { brandKey, cleanOrderMerchantName, merchantMatchKey, withoutBeside, type UnifiedMerchant, type UnifiedOrder } from "./model";
 
 // Bitrefill and PiggyCards split same-name products into separate rows. The first
 // one in stock gets the bare catalog key, so that key cannot identify either product.
@@ -83,9 +83,12 @@ export function storedGiftFavorites(key: string): ReadonlySet<string> {
   const raw = rawOf(key);
   const hit = read.get(key);
   if (hit && hit.raw === raw) return hit.favorites;
-  // Older split rows stored the product ID after the normalized name.
+  // Older split rows stored the product ID after the normalized name, and a brand sellers name differently was a
+  // store per name.
   const favorites = new Set([...readGiftFavorites(key)].map((id) =>
-    id.replace(/^[^#]+#(bitrefill|piggy):(.+)$/, (_, provider, product) => `${provider}:${encodeURIComponent(product)}`),
+    (id.includes(":") ? id : brandKey(id))
+      .replace(/^[^#]+#(bitrefill|piggy):(.+)$/, (_, provider, product) => `${provider}:${encodeURIComponent(product)}`)
+      .replace(/(?<=^|\|)(merchant|unresolved):([^|#]+)/g, (_, kind, name) => `${kind}:${brandKey(name)}`),
   ));
   read.set(key, { raw, favorites });
   return favorites;

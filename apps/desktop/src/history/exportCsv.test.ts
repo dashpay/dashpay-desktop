@@ -46,4 +46,22 @@ describe("Export CSV", () => {
     const path = await exportHistory({ exportHistoryCsv: async () => "x", saveFileAs: async () => null }, "w1", { sort: "newestFirst", categories: [], text: null }, "dash", new Date());
     expect(path).toBeNull();
   });
+
+  it("does not call the engine or save a file for an unmatchable search", async () => {
+    let calls = 0;
+    let saves = 0;
+    const path = await exportHistory(
+      {
+        exportHistoryCsv: async () => (calls++, "x"),
+        saveFileAs: async () => (saves++, "/tmp/history.csv"),
+      },
+      "w1",
+      { sort: "newestFirst", categories: [], text: "x".repeat(257) },
+      "dash",
+      new Date(),
+    );
+    expect(path).toBeNull();
+    expect(calls).toBe(0);
+    expect(saves).toBe(0);
+  });
 });

@@ -188,7 +188,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const [searched, setSearched] = useState(false);
   // A row's Finish transfers and Continue have no review of their own: their PIN steps say what
   // they finish or continue, and the most the PIN approves.
-  const exact = useFormats(network, "exact");
+  const exact = useFormats(network, "exact", true);
   const upTo = (cap: GrantRequest) => exact.duffs(Number(grantCapDuffs([{ kind: "platformOp", ...cap }])));
   wiz.describe = {
     finish: (cap) => ({ head: tr("components.pinStep.finishTransfers", { amount: upTo(cap) }), tail: "" }),

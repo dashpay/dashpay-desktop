@@ -24,6 +24,7 @@ import { MerchantLogo } from "./MerchantLogo";
 import { TextRow } from "./RedeemCard";
 import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow, useProviderName, WorksIn } from "./ProviderIdentity";
 import {
+  alsoAt,
   amountProblem,
   cardCountry,
   CARDSRELAY_CURRENCY_CHANGED,
@@ -525,6 +526,7 @@ export function PurchasePane({
     effectiveBitrefill !== null &&
     effectiveBitrefill.inStock &&
     !effectiveBitrefill.supportsDash;
+  const elsewhere = alsoAt(merchant);
   const noStock =
     !loading &&
     !loadError &&
@@ -576,6 +578,11 @@ export function PurchasePane({
         </button>
       </div>
 
+      {elsewhere.length > 0 && (
+        <p className="field-hint" data-testid="gift-also-at">
+          {t("giftCards.alsoAt", { stores: new Intl.ListFormat(t.language.tag, { type: "conjunction" }).format(elsewhere) })}
+        </p>
+      )}
       {loading && <LoadingState testId="gift-products-loading" text={t("giftCards.loadingProducts")} />}
       {loadError && <p className="form-problem" role="alert">{loadError}</p>}
       {dashUnavailable && <p className="field-hint">{t("giftCards.bitrefill.dashUnavailable")}</p>}
