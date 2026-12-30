@@ -163,7 +163,7 @@ function NameVoteForm({
       );
       onResult({ casts, choice });
     } catch (e) {
-      credential.setError(nameErrorText(e) ?? failureText(e, shown.chain, shown.amountUnit));
+      credential.setError(nameErrorText(e) ?? { read: () => failureText(e, shown.chain, shown.amountUnit) });
       // A closed contest or a contender gone: the list re-reads under the sheet.
       onRefused();
     } finally {

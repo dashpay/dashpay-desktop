@@ -1,5 +1,6 @@
 import { expect, type Page, type Locator, type test as Test } from "@playwright/test";
 import type { AppError, CommandName } from "../src/api/generated/commands";
+import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { SH_TEXT } from "../src/fixture/shared";
 import { SIGN_LINKS, SIGN_HOST } from "../src/fixture/sign";
@@ -46,6 +47,54 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
   }
 
   test.describe("discreet refusals", () => {
+    if (!phone) {
+      for (const sheet of ["vote", "name-vote", "create", "pay-confirm"]) {
+        test(`discreet form updates a refusal already on the ${sheet} sheet`, async ({ page }) => {
+          const id = (name: string) => page.getByTestId(name);
+          const refuse = (command: CommandName) => fail(page, command, "send.insufficient_mixed_funds", {
+            kind: "duffs", needed: null, available: 12_345_678,
+          });
+          await page.clock.setFixedTime(FIXTURE_NOW);
+          if (sheet === "pay-confirm") {
+            await open(page, "fiat");
+            await id("sidebar-pay").click();
+            await id("pay-address").fill("XXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd");
+            await id("pay-from-core").click();
+            await id("pay-amount").pressSequentially("0.25");
+            await expect(id("pay-continue")).toBeEnabled();
+            await refuse("lock_status");
+            await id("pay-continue").click();
+          } else {
+            await open(page, sheet === "name-vote" ? "names-check-fails" : "governance");
+            await id("sidebar-masternodes").click();
+            if (sheet === "create") {
+              await id("governance-create").click();
+              await id("create-name").fill("desktop-translations");
+              await id("create-url").fill("https://www.dashcentral.org/p/desktop-translations");
+              await id("create-continue").click();
+              await id("create-amount").pressSequentially("10");
+              await id("create-continue").click();
+              await refuse("governance_create_proposal");
+            } else if (sheet === "name-vote") {
+              await id("masternodes-tabs-names").click();
+              await id("name-vote").click();
+              await id("name-choice-abstain").click();
+              await refuse("governance_vote_name");
+            } else {
+              await id("proposal-row-dashcon-2027-venue").click();
+              await id("proposal-vote").click();
+              await id("vote-outcome-yes").click();
+              await refuse("governance_vote");
+            }
+            await id(sheet + "-passphrase").fill(FIXTURE_PASSPHRASE);
+            await id(sheet === "create" ? "create-pay" : sheet + "-send").click();
+          }
+          const clear = `Not enough fully mixed funds: 0.12345678 ${sheet === "pay-confirm" ? "DASH" : "tDASH"} available.`;
+          await check(id(sheet + "-error"), `Not enough fully mixed funds: ${mask} available.`, clear, "0.12345678");
+        });
+      }
+    }
+
     for (const route of ["coreToPlatform", "platformToShielded"] as const) {
       test(`balance changed after Max ${route}`, async ({ page }) => {
         await open(page);
@@ -92,10 +141,13 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await page.getByTestId("pay-address").fill("tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2");
       if (phone) {
         await page.getByTestId("compact-title").tap();
-        await expect(page.getByTestId("pay-from-fold")).toContainText("Shielded");
-        await page.getByTestId("pay-amount").tap();
+        await page.getByTestId("pay-from-fold").tap();
       } else await expect(page.getByTestId("pay-shielded-memo")).toBeVisible();
+      await page.getByTestId("pay-from-shielded").click();
+      if (phone) await page.getByTestId("pay-amount").tap();
       await page.getByTestId("pay-max").click();
+      await expect(page.getByTestId("pay-amount")).toHaveValue(mask);
+      if (!phone) await expect(page.getByTestId("pay-total")).toContainText(mask);
       await page.getByTestId("pay-continue").click();
       await fail(page, "shielded_send", "shielded.insufficient_funds", { kind: "credits", needed: "125000000000", available: "5000000000" });
       await authorize(page, page.getByTestId("shielded-go"));

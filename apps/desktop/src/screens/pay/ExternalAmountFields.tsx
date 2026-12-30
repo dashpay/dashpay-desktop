@@ -30,11 +30,12 @@ import {
   type ExternalPricing,
   type ExternalUnit,
 } from "./externalAmount";
-import { PhoneAmountRow, SETTLE_MS } from "./form";
+import { PhoneAmountRow, SETTLE_MS, useMaxOrigin } from "./form";
 import type { FundsChoice } from "./payFunds";
 import { availableLabel, DEFAULT_ADVANCED, pendingLine, type AmountLine } from "./model";
 
 interface ExternalAmountEntry {
+  mask: string | undefined;
   unit: ExternalUnit;
   activeUnitLabel: string;
   value: string;
@@ -59,6 +60,7 @@ export interface ExternalPayAmount extends ExternalAmountEntry {
   duffs: number | null;
   normalizedAssetAmount: string | null;
   max: boolean;
+  fromMax: boolean;
   /** Max filled the amount from the balance as it is now: a phone's Max shows it is on. */
   maxOn: boolean;
   error: string | null;
@@ -128,13 +130,13 @@ export function useExternalUnits({
   const availableText = available !== undefined
     ? t("pay.external.available", {
       label: availableLabel(DEFAULT_ADVANCED.coins),
-      amount: formatExternalAvailable(available, unit, caption, pricing, locale),
+      amount: discreet ? shown.masked() : formatExternalAvailable(available, unit, caption, pricing, locale),
     })
     : null;
 
   return {
     unit, activeUnitLabel, pricing, fiatReady, assetReady, fiatDisabledReason, assetDisabledReason, placeholder, availableText,
-    pendingText: pending > 0 ? t("common.pendingAmount", { amount: caption.briefWithUnit(pending) }) : null,
+    pendingText: pending > 0 ? t("common.pendingAmount", { amount: discreet ? shown.masked() : caption.briefWithUnit(pending) }) : null,
   };
 }
 
@@ -143,6 +145,7 @@ export function useExternalPayAmount({
   externalKey,
   initialExternalAmount,
   carryDashText,
+  carryMax,
   shown,
   catalog,
   catalogPending,
@@ -163,6 +166,7 @@ export function useExternalPayAmount({
   externalKey: string | null;
   initialExternalAmount: string | null;
   carryDashText: string;
+  carryMax: boolean;
   shown: Display;
   catalog: DexCatalog | undefined;
   catalogPending: boolean;
@@ -200,7 +204,8 @@ export function useExternalPayAmount({
   const [pinned, setPinned] = useState<Spend | null>(null);
   const [maxedFrom, setMaxedFrom] = useState<number | undefined>(undefined);
   const switcher = useDenominationSwitch();
-  const [maxRefusal, setMaxRefusal] = useState<{ text: string; line: AmountLine } | null>(null);
+  const { fromMax, setFromMax, mask } = useMaxOrigin(shown, !initialExternalAmount && carryMax && !!carryDashText);
+  const [refusal, setMaxRefusal] = useState<{ cause: unknown } | { waits: boolean; pending: number } | null>(null);
 
   const maxScope = useMemo(() => ({ walletId, externalKey, assetKey, isMainnet, maxBudget, choice }), [walletId, externalKey, assetKey, isMainnet, maxBudget, choice]);
   const activeMaxScope = useRef(maxScope);
@@ -210,6 +215,7 @@ export function useExternalPayAmount({
   if (prevKey !== externalKey) {
     switcher.reset();
     setPrevKey(externalKey);
+    setFromMax(externalKey !== null && !initialExternalAmount && carryMax && !!carryDashText);
     setPrevAssetKey(assetKey);
     if (externalKey === null) {
       setUnit("dash");
@@ -233,6 +239,7 @@ export function useExternalPayAmount({
     setMaxRefusal(null);
     if (pinned?.mode === "floor" || (unit === "asset" && pinned === null)) {
       setPinned(null);
+      setFromMax(false);
       setText("");
     }
   } else if (prevChoice !== choice) {
@@ -344,13 +351,18 @@ export function useExternalPayAmount({
     const spend: Spend | null = duffs === null ? (unit === "fiat" ? pinned : null) : { duffs, mode: pinned?.mode ?? "round" };
     if (next === "asset") {
       const estimate = spend ? duffsToUnitInput(spend.duffs, next, shown, pricing, spend.mode) : "";
-      setText(switcher.toAsset(spend, estimate));
+      const target = switcher.toAsset(spend, estimate);
+      if (!target) setFromMax(false);
+      setText(target);
       setPinned(null);
     } else {
       const nextSpend = unit === "asset" ? switcher.toSpend(normalizedAssetAmount ?? "") ?? spend : spend;
       const visible = nextSpend && duffsToUnitInput(nextSpend.duffs, next, shown, pricing, nextSpend.mode);
       setPinned(visible ? nextSpend : null);
-      if (!visible) setText("");
+      if (!visible) {
+        setFromMax(false);
+        setText("");
+      }
     }
     setUnit(next);
   };
@@ -360,6 +372,7 @@ export function useExternalPayAmount({
     switcher.reset();
     setMaxRefusal(null);
     setPinned(null);
+    setFromMax(false);
     setText(next);
   };
 
@@ -377,25 +390,36 @@ export function useExternalPayAmount({
         if (unit === "asset" || formatted === "") setUnit("dash");
         setPinned({ duffs: usable, mode: "floor" });
         setMaxedFrom(available);
+        setFromMax(true);
       } else {
-        const shortfall = waits ? null : pendingShortfall(1, 0, pending, shown.withUnit);
-        const none = t(waits ? "errors.stillSyncing" : "common.noSpendable");
-        setMaxRefusal({
-          text: shortfall ?? none,
-          line: waits ? { line: t("pay.amountLine.maxRefused"), hint: none } : shortfall ? pendingLine(pending, shown.withUnit) : { line: t("pay.amountLine.noDash") },
-        });
+        setMaxRefusal({ waits, pending });
       }
     } catch (e) {
       if (activeMaxScope.current !== maxScope || maxSeqRef.current !== seq) return;
-      const text = sellMaxError(e, shown.withUnit);
-      setMaxRefusal({ text, line: { line: t("pay.amountLine.maxRefused"), hint: text } });
+      setMaxRefusal({ cause: e });
     }
   };
 
+  const balance = discreet ? shown.masked : shown.withUnit;
+  let maxRefusal = null;
+  if (refusal && "cause" in refusal) {
+    const text = sellMaxError(refusal.cause, shown.withUnit);
+    maxRefusal = { text, line: { line: t("pay.amountLine.maxRefused"), hint: text } };
+  } else if (refusal) {
+    const { waits, pending } = refusal;
+    const shortfall = waits ? null : pendingShortfall(1, 0, pending, balance);
+    const none = t(waits ? "errors.stillSyncing" : "common.noSpendable");
+    maxRefusal = {
+      text: shortfall ?? none,
+      line: waits ? { line: t("pay.amountLine.maxRefused"), hint: none } : shortfall ? pendingLine(pending, balance) : { line: t("pay.amountLine.noDash") },
+    };
+  }
   const secondary = formatExternalSecondary(duffs, unit, shown, pricing, b.locale);
   const units = useExternalUnits({ unit, shown, pricing, assetReady, available, pending, discreet, catalogPending, isMainnet });
   return {
     ...units,
+    fromMax,
+    mask: value ? mask : undefined,
     value,
     duffs,
     normalizedAssetAmount,
@@ -500,7 +524,7 @@ export function ExternalAmountFields({
               inputRef={inputRef}
               data-testid={`${prefix}-amount`}
               unit={amount.unit === "dash" ? (drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name) : undefined}
-              value={amount.value}
+              value={amount.value} mask={amount.mask}
               autoComplete="off"
               placeholder={amount.placeholder}
               aria-invalid={!!amount.shownError}
@@ -521,7 +545,7 @@ export function ExternalAmountFields({
             {t("pay.form.max")}
           </DashButton>
           <span className="ph-amount-sub amount-secondary" data-testid={`${prefix}-amount-other`}>
-            {fieldError ? "" : (amount.secondary ?? "")}
+            {fieldError ? "" : (amount.mask ?? amount.secondary ?? "")}
           </span>
         </div>
       ) : (
@@ -531,7 +555,7 @@ export function ExternalAmountFields({
             id={id}
             inputRef={inputRef}
             data-testid={`${prefix}-amount`}
-            value={amount.value}
+            value={amount.value} mask={amount.mask}
             autoComplete="off"
             placeholder={amount.placeholder}
             aria-invalid={!!amount.shownError}
@@ -560,7 +584,7 @@ export function ExternalAmountFields({
         ) : (
           !row && (
             <span className="amount-secondary" data-testid={`${prefix}-amount-other`}>
-              {amount.secondary ?? ""}
+              {amount.mask ?? amount.secondary ?? ""}
             </span>
           )
         )}
@@ -625,6 +649,7 @@ export function ExternalPhoneAmount({ shown, amount, discreet, line, inputRef }:
     <PhoneAmountRow
       shown={shown}
       amount={{ fiat: entry, duffs }}
+      mask={amount.mask}
       inputRef={inputRef}
       said={line?.line ?? null}
       describedBy={line?.hint ? "pay-amount-notice" : undefined}
@@ -679,7 +704,7 @@ export function ExternalPayRows({ amount, choices, assetId, assetLabel, onAsset 
         </span>
         <span className="fold-row-value ph-item-value">
           <span className="sr-only">{t("app.fiat.toggle", { unit: pricing.assetSymbol })}</span>
-          <bdi dir="ltr">{estimate ? `${typed ? "" : "≈ "}${estimate} ${pricing.assetSymbol}` : pricing.assetSymbol}</bdi>
+          <bdi dir="ltr">{estimate ? `${typed ? "" : "≈ "}${amount.mask ?? estimate} ${pricing.assetSymbol}` : pricing.assetSymbol}</bdi>
         </span>
       </button>
       {choosing && (

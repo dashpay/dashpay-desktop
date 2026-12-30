@@ -30,12 +30,13 @@ export function shieldedPayRequest(to: ShieldedPayTo, credits: string, memo: str
 /** A send from Shielded in Pay's form: its quote while the fields are settled, what holds
  * Review back, Max, and Review. `active`: Shielded may pay, picked or left to the wallet; `blocked`: why that row cannot pay. */
 export function useShieldedPay({
-  walletId, network, tip, active, to, coreRecipient, contact, text, duffs, settled, memo, blocked, setAmount,
+  walletId, network, tip, fromMax, active, to, coreRecipient, contact, text, duffs, settled, memo, blocked, setAmount,
 }: {
   tip?: TipRecipient;
   walletId: string;
   network: NetworkInfo;
   active: boolean;
+  fromMax: boolean;
   to: ShieldedPayTo | null;
   coreRecipient: string | null;
   /** The contact Max is of, when a contact is paid. */
@@ -54,7 +55,7 @@ export function useShieldedPay({
   useModel(flow);
   const status = useShieldedStatus(walletId, active).data ?? null;
   const estimating = useShieldedEstimate(walletId) !== null;
-  const fmt = useFormats(network);
+  const fmt = useFormats(network, "exact", true);
   const spendsOff = shieldedSpendsOff(status);
   // As the old link said it: spends off, then the sync, a move running or unseen, an empty balance; the row's reason last.
   const keysFirst = useKeysFirst(walletId);
@@ -65,7 +66,7 @@ export function useShieldedPay({
   const request = credits !== null && to !== null && why === null ? shieldedPayRequest(to, credits, null) : null;
   const quote = useShieldedQuote(walletId, request);
   const q = request && quote.data?.kind === "spend" ? quote.data.quote : null;
-  const errorText = (e: unknown) => platformHoldText(e, false) ?? shieldedErrorText(e, fmt.credits, fmt.duffs, "send", shieldedWait(status), false, spendsOff);
+  const errorText = (e: unknown, max = fromMax) => platformHoldText(e, false) ?? shieldedErrorText(e, fmt.credits, fmt.duffs, "send", shieldedWait(status), false, spendsOff, false, { balance: fmt.mask, needed: max ? fmt.mask : undefined });
   const problem = !active ? null : (why ?? (longMemo ? t("pay.shielded.memoTooLong") : request && quote.isError ? errorText(quote.error) : null));
 
   const target = useRef({ to, coreRecipient, contact });
@@ -112,8 +113,8 @@ export function useShieldedPay({
     // What leaves Shielded on top of the amount, so the amount and fee add up to the total.
     fee: q ? creditsToDuffs(q.feeCredits) : null,
     total: q ? creditsToDuffs(q.totalCredits) : null,
-    held: hold ? C.held(fmt.duffs(hold.duffs), hold.count) : null,
-    maxError: line.state.kind === "refused" ? errorText(line.state.error) : null,
+    held: hold ? C.held(fmt.mask ?? fmt.duffs(hold.duffs), hold.count) : null,
+    maxError: line.state.kind === "refused" ? errorText(line.state.error, true) : null,
     max: {
       run: () => {
         if (!available) return;

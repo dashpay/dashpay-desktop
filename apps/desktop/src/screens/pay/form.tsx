@@ -380,6 +380,12 @@ export function amountLineOf(shown: Shown, amount: ReturnType<typeof usePayAmoun
   return estimate ?? (max.error ? (max.line ?? { line: max.error }) : null);
 }
 
+export function useMaxOrigin(shown: Shown, initial = false) {
+  const [fromMax, setFromMax] = useState(initial);
+  const balance = useUi((s) => s.discreet) ? shown.masked() : undefined;
+  return { fromMax, setFromMax, balance, mask: fromMax ? balance : undefined };
+}
+
 /** Pay's amount field with its fiat entry (MP-01): the form reads `fiat.error` too, so Review is
  * never open while the field shows one. */
 export function usePayAmount(shown: Shown, initial: string) {
@@ -435,6 +441,7 @@ export function useEstimate(walletId: string, draft: DraftApi, spec: DraftSpec |
   const b = useBackend();
   const sync = useShownSync(b);
   const { chain, amountUnit } = shown;
+  const balance = useUi((s) => s.discreet) ? shown.masked : shown.withUnit;
   /** How many estimates in a row ended because an order's earlier moves can't be read, and what that said. */
   const unread = useRef<{ failures: number; text: string | null }>({ failures: 0, text: null });
   // Under the wallet's coin keys: a payment or new coins refresh the estimate (events.ts).
@@ -472,8 +479,8 @@ export function useEstimate(walletId: string, draft: DraftApi, spec: DraftSpec |
   let refusal = estimate.isError ? sendErrorText(error, chain, amountUnit, hints) : null;
   if (normal && spec) {
     const requested = spec.recipient.amount + spec.more.reduce((sum, recipient) => sum + recipient.amount, 0);
-    const shortfall = pendingRefusal(error, requested, pending, hints, shown.withUnit);
-    if (shortfall) refusal = { text: shortfall, field: "amount", line: pendingLine(pending, shown.withUnit) };
+    const shortfall = pendingRefusal(error, requested, pending, hints, balance);
+    if (shortfall) refusal = { text: shortfall, field: "amount", line: pendingLine(pending, balance) };
   }
   // A fully mixed payment refused as an absurd fee: offer Subtract fee with what it would send,
   // from the engine's own estimate of it (MX-FEE); a refusal of that too leaves the reason alone.
@@ -522,8 +529,8 @@ export function useMax(
   offer: (max: number) => number = (max) => max,
 ) {
   const b = useBackend();
-  const [error, setError] = useState<string | null>(null);
-  const [line, setLine] = useState<AmountLine | null>(null);
+  const [refusal, setRefusal] = useState<{ cause: unknown } | { asked: number; pending: number; max: number } | null>(null);
+  const balance = useUi((s) => s.discreet) ? shown.masked : shown.withUnit;
   const fee = feeMode(advanced);
   const source = coinSource(advanced);
   const pending = usePaymentPending(walletId).confirming;
@@ -533,8 +540,7 @@ export function useMax(
   const seq = useRef(0);
   const clearError = () => {
     seq.current += 1;
-    setError(null);
-    setLine(null);
+    setRefusal(null);
   };
   // The added recipients' total now: an answer for another total is dropped.
   const others = useRef(othersTotal);
@@ -542,8 +548,7 @@ export function useMax(
   const accept = useRef(acceptResult);
   accept.current = acceptResult;
   const run = async () => {
-    setError(null);
-    setLine(null);
+    setRefusal(null);
     if (!fee || othersPending) return;
     const asked = others.current;
     const started = ++seq.current;
@@ -555,17 +560,25 @@ export function useMax(
       if (max > asked) {
         set(fieldAmount(shown, max - asked));
       } else {
-        const shortfall = advanced.coins === "any" ? pendingShortfall(asked + 1, max, pending, shown.withUnit) : null;
-        setError(shortfall ?? t(asked > 0 ? "pay.error.exceedsBalance" : "common.noSpendable"));
-        setLine(shortfall ? pendingLine(pending, shown.withUnit) : { line: t(asked > 0 ? "pay.amountLine.moreThanCanSend" : "pay.amountLine.noDash") });
+        setRefusal({ asked, max, pending: advanced.coins === "any" ? pending : 0 });
       }
     } catch (e) {
       if (!current()) return;
-      const said = sendErrorText(e, shown.chain, shown.amountUnit);
-      setError(said?.text ?? errorMessage(e));
-      setLine(said?.line ?? null);
+      setRefusal({ cause: e });
     }
   };
+  let error = null;
+  let line = null;
+  if (refusal && "cause" in refusal) {
+    const said = sendErrorText(refusal.cause, shown.chain, shown.amountUnit);
+    error = said?.text ?? errorMessage(refusal.cause);
+    line = said?.line ?? null;
+  } else if (refusal) {
+    const { asked, max, pending } = refusal;
+    const shortfall = pendingShortfall(asked + 1, max, pending, balance);
+    error = shortfall ?? t(asked > 0 ? "pay.error.exceedsBalance" : "common.noSpendable");
+    line = shortfall ? pendingLine(pending, balance) : { line: t(asked > 0 ? "pay.amountLine.moreThanCanSend" : "pay.amountLine.noDash") };
+  }
   return { run, error, line, clearError, disabled: !fee || othersPending };
 }
 
@@ -584,6 +597,7 @@ export function AmountFields({
   inputRef,
   dock = false,
   maxOn = false,
+  mask,
   line = null,
   noticeId,
 }: {
@@ -592,6 +606,7 @@ export function AmountFields({
   max: ReturnType<typeof useMax> & { busy?: boolean; why?: string | null };
   /** The amount is what Max filled in: a phone's Max shows it is on. */
   maxOn?: boolean;
+  mask?: string;
   error: string | null;
   /** A phone's line for a refused amount (`amountLineOf`), and the notice its hint is in. */
   line?: AmountLine | null;
@@ -609,13 +624,14 @@ export function AmountFields({
   const t = useT();
   const { fiat } = amount;
   const keepsKeypad = useKeepsKeypad();
-  const availableAmount = available === undefined ? "" : shown.phone && fiat.discreet ? shown.masked() : shown.brief(available);
+  const availableAmount = available === undefined ? "" : fiat.discreet ? shown.masked() : shown.brief(available);
   const said = fiat.error ?? amount.error ?? error ?? max.error;
   if (shown.phone)
     return (
       <PhoneAmountRow
         shown={shown}
         amount={amount}
+        mask={mask}
         inputRef={inputRef}
         dock={dock}
         said={said === null ? null : (line?.line ?? said)}
@@ -646,7 +662,7 @@ export function AmountFields({
       hint={
         (available !== undefined || fiat.toggle.shown) && (
           <>
-            <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />
+            {mask ? (fiat.toggle.shown ? mask : null) : <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />}
             {available !== undefined &&
               (shown.phone ? (
                 // One quiet line; the ⓘ only when part of the balance is still arriving.
@@ -666,7 +682,7 @@ export function AmountFields({
                   {pending > 0 && (
                     <span className="pay-available-pending">
                       <span className="pay-available-dot"> · </span>
-                      {t("common.pendingAmount", { amount: shown.briefWithUnit(pending) })}
+                      {t("common.pendingAmount", { amount: fiat.discreet ? shown.masked() : shown.briefWithUnit(pending) })}
                     </span>
                   )}
                 </>
@@ -690,6 +706,7 @@ export function AmountFields({
             unit={fiat.active ? fiat.currency : drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name}
             data-testid="pay-amount"
             value={fiat.value}
+            mask={mask}
             autoComplete="off"
             placeholder={fiat.placeholder}
             onValue={(text) => {
@@ -802,6 +819,7 @@ export function PhoneAmountRow({
   inputRef,
   dock = false,
   said,
+  mask,
   describedBy,
   max,
   onValue,
@@ -814,6 +832,7 @@ export function PhoneAmountRow({
   dock?: boolean;
   /** A refused amount, said on the row's one line: its type steps down to fit, it never wraps. */
   said: string | null;
+  mask?: string;
   /** More about it elsewhere on the form (the notice under Options). */
   describedBy?: string;
   max?: { run: () => void; disabled: boolean; busy?: boolean; why?: string | null; on?: boolean };
@@ -838,6 +857,7 @@ export function PhoneAmountRow({
           unit={fiat.active ? fiat.currency : drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name}
           data-testid="pay-amount"
           value={fiat.value}
+          mask={mask}
           autoComplete="off"
           placeholder={phonePlaceholder(shown, fiat)}
           aria-invalid={!!said}
@@ -860,7 +880,7 @@ export function PhoneAmountRow({
           </>
         ) : (
           <>
-            <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />
+            {mask ? (fiat.toggle.shown ? mask : null) : <FiatSecondary entry={fiat} duffs={amount.duffs} testId="pay-amount-other" />}
             <FiatToggle entry={fiat} shown={shown} testId="pay-amount-toggle" />
           </>
         )}
@@ -917,6 +937,7 @@ export function PayFooter({
   fee,
   total = null,
   entered = null,
+  mask,
   shown,
   ready,
   incomplete,
@@ -942,6 +963,7 @@ export function PayFooter({
   total?: number | null;
   /** The amount typed, when the fee may come out of it; otherwise the total less the fee. */
   entered?: number | null;
+  mask?: string;
   shown: Shown;
   ready: boolean;
   reviewRef: Ref<HTMLButtonElement>;
@@ -969,7 +991,7 @@ export function PayFooter({
             {offer && (
               <span className="form-problem" data-testid="pay-offer">
                 {" "}
-                {t.rich("pay.form.offer", { amount: <AmountText text={shown.exact(offer.amount)} unitName={shown.name} glyph={false} /> })}{" "}
+                {t.rich("pay.form.offer", { amount: <AmountText text={mask ?? shown.exact(offer.amount)} unitName={shown.name} glyph={false} /> })}{" "}
                 <DashButton variant="tintedBlue" size="small" data-testid="pay-subtract-offer" onClick={offer.accept}>
                   {t("pay.form.turnOnSubtractFee")}
                 </DashButton>
@@ -987,7 +1009,7 @@ export function PayFooter({
             </span>
             {!shown.phone && total !== null && (
               <span className="pay-total-line" data-testid="pay-total">
-                {t.rich("pay.form.total", { amount: <AmountText text={shown.briefTotal(total, entered ?? total - fee)} unitName={shown.name} glyph={false} title={shown.withUnit(total)} /> })}
+                {t.rich("pay.form.total", { amount: <AmountText text={mask ?? shown.briefTotal(total, entered ?? total - fee)} unitName={shown.name} glyph={false} title={mask ?? shown.withUnit(total)} /> })}
               </span>
             )}
           </span>

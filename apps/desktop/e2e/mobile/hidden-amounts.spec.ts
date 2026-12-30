@@ -1,3 +1,4 @@
+import { hiddenForms } from "../hiddenForms";
 import { hiddenRefusals } from "../hiddenRefusals";
 import { expect, test, type Page } from "./base";
 import { armed, openTransfer } from "../helpers";
@@ -55,3 +56,4 @@ test("Finish on a payment's second step with balances hidden: the PIN step names
 });
 
 hiddenRefusals(test, true);
+hiddenForms(test, true);

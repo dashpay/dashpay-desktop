@@ -115,7 +115,7 @@ function SendSheet({
   const { step, outcome } = flow;
   // The payment's own amounts read clear in its review and outcome; a balance stays masked.
   const { credits, duffs } = useCredits(network, true);
-  const { credits: balance } = useCredits(network);
+  const { credits: balance, mask } = useCredits(network);
   const q = confirmed?.quote;
   const sent = step === "done" && sendWent(outcome, settled);
   const close = () => flow.running ? flow.dismiss() : onClose(sent);
@@ -189,7 +189,7 @@ function SendSheet({
         {step === "refused" && (
           <>
             <p className="form-problem" role="alert" data-testid="platform-send-refusal">
-              {sendRefusalText(flow.error, balance, activity, flow.retryOf)}
+              {sendRefusalText(flow.error, credits, activity, flow.retryOf, { balance: mask, needed: q?.feeFromAmount ? mask : undefined })}
             </p>
             <div className="sheet-actions">
               {sendCanRetry(flow.error) && (
@@ -213,7 +213,7 @@ function useCredits(network: NetworkInfo, clear = false) {
   const discreet = useUi((s) => s.discreet);
   // Money leaving the wallet, exactly: every duff (trailing zeros trimmed on a phone).
   const duffs = (d: bigint) => (discreet && !clear ? shown.masked() : `${shown.exact(Number(d))} ${shown.name}`);
-  return { shown, credits: (c: string) => duffs(BigInt(creditsToDuffs(c))), duffs };
+  return { shown, mask: discreet ? shown.masked() : undefined, credits: (c: string) => duffs(BigInt(creditsToDuffs(c))), duffs };
 }
 
 /** The wallet's send when the form holds no Platform address to show it under (a lock took the page
@@ -260,12 +260,13 @@ export const platformSendMayLand = (walletId: string) => landingSends.has(wallet
 /** The Platform half of the address form: shown below "Pay to" once it holds a Platform address.
  * `amount` is the form's own field, so what was typed before the address was recognised stays. */
 
-export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, onLeave, recipientBusy, recipientRevision, payInstance, inputRef, amountSlot, amountLine }: { tip?: TipRecipient; walletId: string; network: NetworkInfo; to: string; amount: ReturnType<typeof usePayAmount>; onSent: () => void; onLeave?: (paid?: TipRecipient) => void; recipientBusy: boolean; recipientRevision: string; payInstance: string; inputRef?: Ref<HTMLInputElement>; amountSlot: HTMLElement | null; amountLine: AmountLine | null }) {
+export function PayFromPlatform({ mask, tip, walletId, network, to, amount, onSent, onLeave, recipientBusy, recipientRevision, payInstance, inputRef, amountSlot, amountLine }: { mask?: string; tip?: TipRecipient; walletId: string; network: NetworkInfo; to: string; amount: ReturnType<typeof usePayAmount>; onSent: () => void; onLeave?: (paid?: TipRecipient) => void; recipientBusy: boolean; recipientRevision: string; payInstance: string; inputRef?: Ref<HTMLInputElement>; amountSlot: HTMLElement | null; amountLine: AmountLine | null }) {
   const t = useT();
   const b = useBackend();
   const prefs = useUi((s) => s.prefs);
   const flow = useModel(sendFor(b, walletId));
-  const { shown, credits } = useCredits(network);
+  const { shown, credits, mask: balanceMask } = useCredits(network, true);
+  const { credits: heldAmount } = useCredits(network);
   const [max, setMax] = useState(false);
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const balance = usePlatformAddresses(walletId);
@@ -290,7 +291,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
 
   const q = quote.data;
   const keysFirst = useKeysFirst(walletId);
-  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data))) : max ? null : (amount.error ?? null));
+  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data, null, { balance: balanceMask, needed: max ? balanceMask : mask }))) : max ? null : (amount.error ?? null));
   // An operation is single use: after an attempt, Confirm waits for a quote taken since.
   const ready = keysFirst === null && !flow.running && !recipientBusy && !waiting && !!q && !quote.isFetching && !quote.isError && asked !== null && !flow.isSpent(q.operation);
   const requote = quote.refetch;
@@ -379,7 +380,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
   );
   const earlier = held?.to && (
     <div className="field-hint" data-testid="platform-send-earlier">
-      <p>{C.earlier(credits(held.credits), held.to)}</p>
+      <p>{C.earlier(heldAmount(held.credits), held.to)}</p>
       <DashButton variant="tintedBlue" size="small" data-testid="platform-send-retry-held" disabled={flow.running || keysFirst !== null} why={keysFirst} onClick={() => void retryHeld()}>
         {C.retryThat}
       </DashButton>
@@ -401,7 +402,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
   };
   const typed = { ...amount, fiat: { ...amount.fiat, onChange: (text: string) => { setTo(false); amount.fiat.onChange(text); } } };
   const amountField = amountSlot && createPortal(
-    <BalanceAmount shown={shown} amount={typed} inputRef={inputRef} line={amountLine} noticeId="pay-amount-notice" disabled={flow.running} hint={pays && max ? C.max : pays && balance.data && !amount.fiat.toggle.shown ? C.from(credits(balance.data.credits)) : null} max={pays ? { run: () => setTo(!max), disabled: flow.running, on: max, everything: max } : undefined} />,
+    <BalanceAmount mask={max ? undefined : mask} shown={shown} amount={typed} inputRef={inputRef} line={amountLine} noticeId="pay-amount-notice" disabled={flow.running} hint={pays && max ? C.max : pays && balance.data && !amount.fiat.toggle.shown ? C.from(heldAmount(balance.data.credits)) : null} max={pays ? { run: () => setTo(!max), disabled: flow.running, on: max, everything: max } : undefined} />,
     amountSlot,
   );
   if (off)
