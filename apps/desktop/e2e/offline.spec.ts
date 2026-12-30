@@ -68,6 +68,8 @@ for (const by of ["the system", "sync", "sync alone, both times", "sync, after o
       saved.orders = [card];
       saved.account = { kind: k, email: "ctx@example.invalid" };
     }, kind);
+  // The app asked at its start. The fixture's stores ask each time.
+  if (by === "sync alone, both times") await page.evaluate(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: true }));
   await ctx("canSignIn");
   // Stores has its directory from before.
   await page.getByTestId("sidebar-explore").click();
