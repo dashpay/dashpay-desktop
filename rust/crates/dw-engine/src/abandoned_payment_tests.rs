@@ -704,6 +704,16 @@ fn one_is_known_by_its_record_or_its_note() {
     wallet.goes(&to(1).past(&[&first]));
     wallet.goes(&to(2));
     wallet.goes(&new(&[OTHER], 1));
+    let address = new(&[FOREIGN], 1);
+    let asks = AbandonedPayment {
+        duffs: None,
+        ..open(&first, Some(FOREIGN))
+    };
+    assert_eq!(wallet.earlier(&address), [asks]);
+    for asks in [address.clone(), address.payee(person(2))] {
+        assert_eq!(wallet.refused(&asks, &first), OPEN);
+        wallet.goes(&asks.past(&[&first]));
+    }
 }
 
 /// A payment to a contact or username is sent only with what it says of whom it

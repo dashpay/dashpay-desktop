@@ -366,15 +366,22 @@ async fn found(
         }
     }
     for (txid, (_, recipient)) in lone.into_iter().zip(of_lone) {
-        let (Some(identity), Some(sealed)) = (&to.identity, recipient) else {
+        let Some(sealed) = recipient else {
             continue;
         };
-        if open(session, wallet, txid, &sealed).is_none_or(|kept| kept.identity == *identity) {
+        let (paid, theirs) = match open(session, wallet, txid, &sealed) {
+            Some(kept) => {
+                let paid = to.addresses.iter().find(|a| a.to_string() == kept.address);
+                (paid.cloned(), to.identity.as_ref() == Some(&kept.identity))
+            }
+            None => (None, to.identity.is_some()),
+        };
+        if paid.is_some() || theirs {
             found.push(Found {
                 txid,
                 vouts: Vec::new(),
                 duffs: None,
-                to: None,
+                to: paid,
                 arrived: false,
                 line: HashSet::new(),
                 coins: HashSet::new(),
