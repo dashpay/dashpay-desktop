@@ -410,7 +410,8 @@ export type FundingWords = (e: unknown, ofPayment?: boolean) => string;
 export const fundingWords = ({ shown, mask }: Pick<ReturnType<typeof useFormats>, "shown" | "mask">, giftOrder = false): FundingWords => (e, ofPayment) =>
   ofPayment ? (giftOrder ? orderNotSentOutcome(e, shown.chain, shown.amountUnit) : notSentOutcome(e, () => failureText(e, shown.chain, shown.amountUnit))).text : shieldedErrorText(e, (c) => shown.withUnit(creditsToDuffs(c)), shown.withUnit, "out", false, false, false, false, { balance: mask, needed: mask });
 
-function moveRefusal(read: () => string, moved = false) {
+/** A refusal whose words are read when they are shown: they follow the switch that hides balances. */
+export function moveRefusal(read: () => string, moved = false) {
   return Object.defineProperty(new PayFundingRefused(read(), moved), "text", { get: read });
 }
 
@@ -514,7 +515,7 @@ export async function runFunding(
     const now = await ask().catch((e: unknown) => {
       const words = said(e, true);
       const note = movedNote(e, moved, words);
-      throw new PayFundingRefused(`${words}${note}`, note !== "" || words.endsWith(orderNotSent()));
+      throw moveRefusal(() => `${said(e, true)}${note}`, note !== "" || words.endsWith(orderNotSent()));
     });
     if ("paid" in now) return { estimate: now.paid, cost };
     // All of it is in and the Dash wallet is still short (a fee above the room moved for it): the next payment brings the rest.

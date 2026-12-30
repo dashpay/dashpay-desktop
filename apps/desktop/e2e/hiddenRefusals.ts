@@ -290,6 +290,25 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         }
       });
     }
+    test("swap paid from Shielded alone", async ({ page }) => {
+      await open(page, "funded", "&network=mainnet");
+      await dashWalletHolds(page, 0);
+      if (phone) await fromMore(page, "swap");
+      else await page.getByTestId("sidebar-swap").click();
+      await page.getByTestId("dex-start-sell").click();
+      await page.getByTestId("dex-sell-amount").fill("0.5");
+      await page.getByTestId("dex-sell-next-dest").click();
+      await page.getByTestId("dex-sell-address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+      await page.getByTestId("dex-sell-next-review").click();
+      await page.getByTestId("dex-sell-confirm").click();
+      await expect(page.getByTestId("pay-confirm-using")).toContainText("Shielded balance");
+      await fail(page, "unshield_to_core", "shielded.insufficient_funds", { kind: "credits", needed: "50475000000", available: "10000000000" });
+      const pass = page.getByTestId("pay-confirm-passphrase");
+      if (await pass.isVisible()) await pass.fill(FIXTURE_PASSPHRASE);
+      await page.getByTestId("pay-confirm-send").click();
+      const words = (need: string, has: string) => `Not enough in Shielded: ${need} needed with the fee, ${has} available.`;
+      await check(page.getByText(/^Not enough in Shielded:/), words(mask, mask), words("0.50475 DASH", "0.10 DASH"), "0.10");
+    });
     async function mn(page: Page, scenario: string) {
       await open(page, scenario, phone && (scenario.startsWith("sh-close-out") || scenario === "sh-detail") ? "&unlock=pin-nobio" : "");
       if (phone) await fromMore(page, "masternodes");
@@ -358,6 +377,21 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await expect(page.getByTestId("sh-fee-input")).toHaveValue("25000");
       await check(page.getByTestId("sh-fee").getByRole("alert"), sharedWords(mask), sharedWords("0.00000123 tDASH"), "0.00000123");
     });
+    for (const [action, scenario] of [["sign", "sh-participant-combined"], ["send", "sh-coordinator-send"]] as const) {
+      test(`shared ${action} confirm`, async ({ page }) => {
+        await mn(page, scenario);
+        await shared(page);
+        const id = (s: string) => page.getByTestId(`sh-${s}`);
+        await id("in-progress").getByRole("button").first().click();
+        await fail(page, `mn_shared_${action}`, "send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 123 });
+        await id(action).click();
+        const pass = id(`${action}-credential-passphrase`);
+        await expect(id(`${action}-go`)).toBeVisible();
+        if (await pass.isVisible()) await pass.fill(FIXTURE_PASSPHRASE);
+        await id(`${action}-go`).click();
+        await check(id(`${action}-error`), sharedWords(mask), sharedWords("0.00000123 tDASH"), "0.00000123");
+      });
+    }
     test("registration collateral", async ({ page }) => {
       await mn(page, "reg");
       await page.getByTestId("mn-set-up").click();

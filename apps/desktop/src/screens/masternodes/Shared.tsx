@@ -1364,13 +1364,13 @@ function SendConfirm({ wallet, network, session: s, action, held, onDone }: { wa
   const t = useT();
   const b = useBackend();
   const refresh = useMasternodesRefresh();
-  const { dash, networkName } = useSharedText(network);
+  const { dash, balance, networkName } = useSharedText(network);
   const cap = grantCap(action, s) ?? 0;
   const ask = t(action === "sign" ? `${P}.row.signAsk` : `${P}.row.sendAsk`);
   // A grant of a share's whole debit always asks on an encrypted vault: the signing window never covers it.
   const credential = useCredential(wallet.walletId, ask, null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [cause, setCause] = useState<unknown>(null);
   const acting = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -1390,7 +1390,7 @@ function SendConfirm({ wallet, network, session: s, action, held, onDone }: { wa
     if (acting.current) return;
     acting.current = true;
     setBusy(true);
-    setError(null);
+    setCause(null);
     try {
       const out = await runWithSharedGrant({
         mounted,
@@ -1400,7 +1400,7 @@ function SendConfirm({ wallet, network, session: s, action, held, onDone }: { wa
       });
       if (out.kind === "done" && mounted.current) onDone(out.value.session);
     } catch (e) {
-      if (mounted.current) setError(sharedErrorText(e, { network: networkName, session: s, dash }));
+      if (mounted.current) setCause(e);
     } finally {
       acting.current = false;
       if (mounted.current) setBusy(false);
@@ -1425,7 +1425,7 @@ function SendConfirm({ wallet, network, session: s, action, held, onDone }: { wa
             </p>
           )}
           <p className="form-problem" role="alert" data-testid={`sh-${action}-error`}>
-            {error}
+            {cause ? sharedErrorText(cause, { network: networkName, session: s, dash, balance }) : null}
           </p>
           <footer className="mg-sheet-footer">
             <span className="mg-actions">

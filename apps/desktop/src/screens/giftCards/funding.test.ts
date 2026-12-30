@@ -610,6 +610,16 @@ describe("funding a payment", () => {
     expect(estimate).toHaveBeenCalledTimes(2);
   });
 
+  it("words that refusal when it is shown, so hiding balances reaches it", async () => {
+    let words = "shown";
+    const estimate = vi.fn().mockRejectedValueOnce(noCoins).mockRejectedValue(appError("send.cancelled"));
+    const e = await runFunding(api(), WALLET_A, estimate, spec(), plan, "g", Date.now() + 600_000, () => words, noWait).catch((e: unknown) => e as PayFundingRefused);
+    const text = () => (e as PayFundingRefused).text;
+    expect(text()).toMatch(/^shown /);
+    words = "hidden";
+    expect(text()).toMatch(/^hidden /);
+  });
+
   it("says to check a gift card order that refused its payment once the Dash moved, not that nothing was paid", async () => {
     const shown = { chain: "main", amountUnit: "DASH" } as unknown as Parameters<typeof fundingWords>[0]["shown"];
     const words = (giftOrder: boolean) => fundingWords({ shown, mask: undefined }, giftOrder);
