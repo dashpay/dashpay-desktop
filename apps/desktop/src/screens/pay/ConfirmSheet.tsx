@@ -779,6 +779,8 @@ export function ConfirmSheet({
      * transaction the device then signs. Only a payment another balance sends whole has none: its approval
      * is capped by its quote. */
     let pays: PaymentTarget | null = null;
+    /** What the check before the payment doesn't ask about. */
+    const notAsked = [...(spec.acceptEarlier ?? []), ...(spec.spared ?? [])];
     let unsigned: UnsignedPayment | null = null;
     // The name line may change while the review is open, the payee may not.
     if (!reviewNames(spec.recipient, contact)) {
@@ -807,7 +809,7 @@ export function ConfirmSheet({
     }
     if (contact?.acceptsToo && spec.payee) {
       // Before their request is accepted, too.
-      const stopped = await b.checkPayee(walletId, spec.payee, spec.acceptEarlier ?? []).then(() => null, (e: unknown) => e);
+      const stopped = await b.checkPayee(walletId, spec.payee, notAsked).then(() => null, (e: unknown) => e);
       if (refusedForEarlier(stopped)) return attempt.outcome(earlierOutcome(stopped));
     }
     if (contact?.acceptsToo) {
@@ -919,14 +921,14 @@ export function ConfirmSheet({
     const noneAbandoned = async (accepted: string[]) => {
       const to = [spec.recipient, ...spec.more].flatMap((r) => (isContact(r) ? [] : [r.address]));
       const one = (await b.abandonedPayments(walletId, to, null)).find((p) => p.arrived || !accepted.includes(p.txid));
-      if (one) throw { code: one.arrived ? SHIELDED_CODES.earlierArrived : SHIELDED_CODES.earlierOpen, message: "an earlier payment to them", data: { kind: "txid", txid: one.txid } } satisfies AppError;
+      if (one) throw { code: one.arrived ? SHIELDED_CODES.earlierArrived : SHIELDED_CODES.earlierOpen, message: "an abandoned payment stands in the way", data: { kind: "txid", txid: one.txid } } satisfies AppError;
     };
 
     if (spec.payee || (funding && spec.acceptEarlier)) {
       try {
         if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
         // Before anything moves for it: the payment itself is refused for the same, but later.
-        if (spec.payee) await b.checkPayee(walletId, spec.payee, spec.acceptEarlier ?? []);
+        if (spec.payee) await b.checkPayee(walletId, spec.payee, notAsked);
         else await noneAbandoned(spec.acceptEarlier ?? []);
       } catch (e) {
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
@@ -954,6 +956,7 @@ export function ConfirmSheet({
           setStage(null);
           attempt.broadcasting(sent);
         },
+        stopped: (e) => (refusedForEarlier(e) ? earlierOutcome(e) : null),
       });
       if (typeof result === "string") {
         attempt.release();

@@ -852,7 +852,8 @@ impl NetworkSession {
                     let paying = this.paying(*id).await;
                     let coins = tx.input.iter().map(|i| i.previous_output).collect();
                     let past = this.past_abandoned(*id, asks, coins).await?;
-                    this.keep_recipient(*id, tx.txid(), asks, &p.records).await;
+                    this.keep_recipient(*id, tx.txid(), asks, &p.records)
+                        .await?;
                     Some((paying, past))
                 }
                 None => None,

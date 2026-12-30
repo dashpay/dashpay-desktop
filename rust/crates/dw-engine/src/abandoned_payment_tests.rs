@@ -7,7 +7,9 @@ use tokio::sync::Notify;
 use super::super::own_spend_disk_tests::{add_contact_account, chain_lock, contact_address};
 use super::super::psbt_sent_mark_tests::install_broadcaster;
 use super::*;
-use crate::platform::abandoned_payment::{MARK_FAULT, TELL, ask_key, recipient_key};
+use crate::platform::abandoned_payment::{
+    MARK_FAULT, RECIPIENT_FAULT, TELL, ask_key, recipient_key,
+};
 use crate::platform::{AbandonedPayment, KnownPayee, PaidFrom, PaymentArrival};
 use crate::send::SendFailure;
 
@@ -733,6 +735,60 @@ fn one_is_known_by_its_record_or_its_note() {
     wallet.goes(&to(1).past(&[&first]));
     wallet.goes(&to(2));
     wallet.goes(&new(&[OTHER], 1));
+    let address = new(&[FOREIGN], 1);
+    let asks = AbandonedPayment {
+        duffs: None,
+        ..open(&first, Some(FOREIGN))
+    };
+    assert_eq!(wallet.earlier(&address), [asks]);
+    for asks in [address.clone(), address.payee(person(2))] {
+        assert_eq!(wallet.refused(&asks, &first), OPEN);
+        wallet.goes(&asks.past(&[&first]));
+    }
+}
+
+/// A payment to a contact or username is sent only with what it says of whom it
+/// is to: them, or at least that it is to one of those.
+#[test]
+fn a_payment_goes_out_with_whom_it_is_to() {
+    let wallet = Wallet::new();
+    let path = wallet.session().data_dir().join(dw_appdb::APP_DB_FILE);
+    let fails = |times: usize| {
+        for _ in 0..times {
+            dw_appdb::fault::arm(&path, RECIPIENT_FAULT, dw_appdb::fault::Stage::Before);
+        }
+    };
+    let to = |coin| new(&[FOREIGN], coin).payee(person(1));
+    fails(1);
+    let first = wallet.left(&to(0));
+    also_restarted(&wallet, |when| {
+        for n in [1, 2] {
+            let moved = new(&[OTHER], 1).payee(person(n));
+            assert_eq!(wallet.refused(&moved, &first), OPEN, "{when}: {n}");
+        }
+        wallet.goes(&new(&[OTHER], 1));
+    });
+
+    fails(2);
+    let (draft, net) = (
+        wallet.draft(&to(1).past(&[&first])),
+        wallet.net(Handed::Over),
+    );
+    *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+    let prepared = wallet
+        .engine
+        .block_on(draft.prepare(wallet.grant()))
+        .unwrap();
+    let refused = wallet
+        .engine
+        .block_on(draft.broadcast(Arc::clone(&prepared)));
+    assert!(
+        matches!(refused, Err(EngineError::Storage(_))),
+        "{refused:?}"
+    );
+    assert!(net.seen.lock().unwrap().is_empty());
+    wallet.engine.block_on(draft.broadcast(prepared)).unwrap();
+    assert_eq!(net.seen.lock().unwrap().len(), 1);
 }
 
 /// "Send anyway" to somebody else ends no question for whom it was to.
