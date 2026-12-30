@@ -36,13 +36,31 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       if (text === hidden) {
         const attrs = await at.evaluate((el) => [el, ...el.querySelectorAll("*")].flatMap((node) =>
           [...node.attributes].filter((a) => /^(title|aria-.*|data-testid)$/.test(a.name)).map((a) => a.value)));
-        expect(attrs.join(" ")).not.toContain(privateAmount);
+        const figures = clear.match(/\d+\.\d+/g) ?? [];
+        for (const value of [privateAmount, ...figures.filter((n) => !hidden.includes(n))]) {
+          expect(attrs.join(" ")).not.toContain(value);
+        }
       }
       if (index < 2) await toggle(page);
     }
   }
 
   test.describe("discreet refusals", () => {
+    test("paused registration", async ({ page }) => {
+      await open(page, "dashpay-registering-paused");
+      const cost = "Not enough Dash to pay for the username: 0.0300226 tDASH needed";
+      const at = page.getByTestId("dashpay-card-lines").getByText(/^Not enough Dash/);
+      await check(at, cost + ".", cost + ", 0.01 tDASH available.", "0.01");
+    });
+    test("Shielded last step under minimum", async ({ page }) => {
+      await open(page);
+      await fail(page, "unshield_quote", "shielded.below_minimum", { kind: "creditRange", min: "1190000", max: "10000000000" });
+      await openTransfer(page, "shieldedToCore");
+      const field = page.getByTestId("transfer-amount");
+      await field.fill("0.10000001");
+      await expect(field).toHaveValue("0.10000001");
+      await check(page.getByTestId("transfer-fee"), `Move up to ${mask}.`, "Move up to 0.10 tDASH.", "0.10");
+    });
     for (const [kind, amount, id] of [["connect", "0.0001975", "connect-quote-error"], ["sign", "0.01", "sign-broadcast-failed"], ["disconnect", "0.00011", "disconnect-error"]] as const) {
       test(kind, async ({ page }) => {
         await open(page, kind === "disconnect" ? "dashpay-connected-apps" : "dashpay-registered");
@@ -142,6 +160,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await fail(page, "unshield_quote", "shielded.below_minimum", { kind: "number", value: 1190000 });
       await openTransfer(page, "shieldedToCore");
       await page.getByTestId("transfer-amount").fill("0.00000001");
+      await expect(page.getByTestId("transfer-amount")).toHaveValue("0.00000001");
       const words = "Too small: the smallest amount is 0.0000119 tDASH.";
       await check(page.getByTestId("transfer-fee"), words, words, "1.25");
     });
@@ -233,7 +252,10 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       for (const reply of ["damaged", SH_TEXT.bobReply]) {
         await page.getByTestId("sh-reply").fill(reply);
         await page.getByTestId("sh-reply-read").click();
-        if (reply === "damaged") await expect(page.getByTestId("sh-error")).toHaveText("This isn't a shared-masternode message.");
+        if (reply === "damaged") {
+          const words = "This isn't a shared-masternode message.";
+          await check(page.getByTestId("sh-error"), words, words, "30.19");
+        }
       }
       await expect(page.getByTestId("sh-reply")).toHaveValue("");
       await expect(page.getByTestId("sh-error")).toBeEmpty();
@@ -277,6 +299,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await fail(page, "mn_shared_set_fee", "send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 123 });
       await page.getByTestId("sh-fee-input").fill("25000");
       await page.getByTestId("sh-fee-save").click();
+      await expect(page.getByTestId("sh-fee-input")).toHaveValue("25000");
       await check(page.getByTestId("sh-fee").getByRole("alert"), sharedWords(mask), sharedWords("0.00000123 tDASH"), "0.00000123");
     });
     test("registration collateral", async ({ page }) => {
