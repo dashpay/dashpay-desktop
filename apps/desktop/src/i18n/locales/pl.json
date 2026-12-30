@@ -1822,7 +1822,7 @@
   "dashpay.takeover.problem.notMaster": "Ten klucz należy do tożsamości, ale nie jest jej kluczem Master. Wklej klucz Master.",
   "dashpay.takeover.problem.tooManyKeys": "Ta tożsamość ma więcej niż 10 aktywnych kluczy. Wyłącz część z nich w aplikacji, w której teraz jest, i spróbuj ponownie.",
   "dashpay.takeover.review.confirm": "Przenieś tutaj",
-  "dashpay.takeover.review.contacts": "Twoje kontakty nie przechodzą razem z nią. Znajomi, którzy już płacą tej tożsamości, nadal płacą na Twój stary portfel, więc zachowaj frazę odzyskiwania tamtego portfela.",
+  "dashpay.takeover.review.contacts": "Z tego portfela nie możesz płacić kontaktom tej tożsamości. To, co Ci wysyłają, nadal trafia na Twój stary portfel, więc zachowaj jego frazę odzyskiwania.",
   "dashpay.takeover.review.moving": "Przenoszenie…",
   "dashpay.takeover.review.text": "Ta tożsamość przechodzi do tego portfela razem z nazwami użytkownika, saldem i profilem. Jej stare klucze przestają działać, więc druga aplikacja nie będzie mogła już jej używać.",
   "dashpay.takeover.title": "Przenieś tutaj swoją nazwę użytkownika",

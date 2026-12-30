@@ -301,7 +301,7 @@ export const dashpay = {
     },
     review: {
       text: "This identity moves to this wallet with its usernames, balance and profile. Its old keys stop working, so the other app can’t use it any more.",
-      contacts: "Your contacts don’t come along. Friends who already pay this identity still pay your old wallet, so keep that wallet’s recovery phrase.",
+      contacts: "You can’t pay this identity’s contacts from this wallet. What they send you still goes to your old wallet, so keep that wallet’s recovery phrase.",
       confirm: "Bring it here",
       moving: "Moving…",
     },

@@ -303,6 +303,19 @@ fn has_master(identity: &Identity, hash: [u8; 20]) -> bool {
     })
 }
 
+/// What `identity` is to a wallet that holds it; `None` when it is none of its.
+async fn held(
+    identity: &Identity,
+    wallet: &impl TakeoverWallet,
+) -> Result<Option<TakeoverCheck>, PlatformError> {
+    let master = wallet.master_of(identity.id()).await?;
+    let id = shown(identity.id());
+    Ok(master.map(|master| match has_master(identity, master) {
+        true => TakeoverCheck::AlreadyHere { identity: id },
+        false => TakeoverCheck::LeftWallet { identity: id },
+    }))
+}
+
 async fn check(
     net: &impl TakeoverNet,
     wallet: &impl TakeoverWallet,
@@ -316,22 +329,18 @@ async fn check(
     };
     let holders = net.holders(key.hash).await?;
     for holder in &holders {
-        if let Some(master) = wallet.master_of(holder.id()).await? {
-            let identity = shown(holder.id());
-            return Ok(match has_master(holder, master) {
-                true => TakeoverCheck::AlreadyHere { identity },
-                false => TakeoverCheck::LeftWallet { identity },
-            });
+        if let Some(held) = held(holder, wallet).await? {
+            return Ok(held);
         }
     }
     let mut ready: Option<TakeoverCheck> = None;
-    let mut unfit: Option<(Identifier, Unfit)> = None;
+    let mut unfit: Option<(&Identity, Unfit)> = None;
     for holder in &holders {
         let id = holder.id();
         if let Err(why) = plan(holder, &key) {
             // Says most: a key that was the MASTER key, or is but cannot do it.
             if unfit.is_none_or(|(_, w)| w == Unfit::NotMaster) {
-                unfit = Some((id, why));
+                unfit = Some((holder, why));
             }
             continue;
         }
@@ -358,18 +367,15 @@ async fn check(
     if let Some(ready) = ready {
         return Ok(ready);
     }
-    let Some((id, why)) = unfit else {
+    let Some((holder, why)) = unfit else {
         return Ok(TakeoverCheck::NoIdentity);
     };
-    let identity = shown(id);
+    let identity = shown(holder.id());
     Ok(match why {
         // An earlier try may have landed without the wallet hearing of it.
         Unfit::KeyOff => {
             wallet.search().await?;
-            match wallet.master_of(id).await? {
-                Some(_) => TakeoverCheck::AlreadyHere { identity },
-                None => TakeoverCheck::KeyOff { identity },
-            }
+            (held(holder, wallet).await?).unwrap_or(TakeoverCheck::KeyOff { identity })
         }
         Unfit::NotMaster => TakeoverCheck::NotMaster { identity },
         Unfit::TooManyKeys => TakeoverCheck::TooManyKeys { identity },
@@ -433,7 +439,8 @@ async fn take_over(
     }
     for tried in 1..=ADOPT_TRIES {
         let searched = wallet.search().await;
-        if wallet.master_of(from).await?.is_some() {
+        // It landed: a wallet that locked meanwhile has it all the same.
+        if matches!(wallet.master_of(from).await, Ok(Some(_))) {
             return Ok(());
         }
         if let Err(e) = searched {
@@ -507,6 +514,12 @@ impl TakeoverWallet for SessionWallet {
     ) -> Result<(Vec<IdentityPublicKey>, VaultIdentitySigner), PlatformError> {
         let (grant, quote) = self.grant.clone().ok_or(PlatformError::GrantInvalid)?;
         let index = self.next_index().await?;
+        let known = (self.lib.identities().await?.iter()).map(|(i, _)| i + 1);
+        if index - known.max().unwrap_or(0) >= registration_look::NEAR_GAP {
+            return Err(PlatformError::InvalidArgument {
+                detail: "a restore would not search as far as the next free index".into(),
+            });
+        }
         let authority = NameAuthority::Grant(grant.clone());
         check_credit_cap(&self.session, self.wallet, &authority, quote).await?;
         let lease = (self.session)
@@ -529,8 +542,10 @@ impl TakeoverWallet for SessionWallet {
         let Some((lease, permit)) = self.writing.lock().await.take() else {
             return Err(PlatformError::GrantInvalid);
         };
-        // A search that found the phrase unused is out of date from here on.
+        // A search that found the phrase unused is out of date from here on,
+        // also for the next start: the app may end before the wallet has it.
         (self.session.platform.identity_checks).forget_search(self.wallet);
+        self.session.look_again(self.wallet).await?;
         let sent = leased(&lease, call).await;
         permit.finish(sent.is_ok());
         sent

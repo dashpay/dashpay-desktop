@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_master_key_is_derived_where_a_search_looks_for_it() {
-        let net = Network::Testnet;
+        let net = key_wallet::Network::Testnet;
         let at = |slot| key_path(net, 1, slot).unwrap();
         let specs = takeover_specs(3);
         assert_eq!(spec_path(net, 1, &specs[0]).unwrap(), at(0));

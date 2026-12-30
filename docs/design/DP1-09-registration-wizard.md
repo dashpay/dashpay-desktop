@@ -77,11 +77,13 @@ identity's Master key, shows its usernames, balance and highest fee, and **Bring
   (credit_costs.rs).
 - **The other app loses it.** The sheet says so before the move. A key that Platform once saw can't be added again, so an
   identity taken from a wallet of this app never comes back to that wallet (`LeftWallet`).
-- **Contacts stay behind.** Their payment addresses come from the old wallet's phrase. An identity with contact requests
-  gets a warning to keep that phrase.
+- **Contacts can't be paid from here.** Their requests stay on Platform, so the list shows them, but they point at the
+  old, now disabled keys, and friends go on paying addresses of the old wallet's phrase. An identity with contact
+  requests gets a warning to keep that phrase. A new request from the friend makes the contact usable.
 - **Only without an identity.** A wallet that has one keeps "Use a private key" above.
-- **PIN step, one use, lost answer:** the wallet's keys sign for themselves, so it asks for the PIN or passphrase; the
-  pasted key is never stored; trying again after a lost answer first reads whether the identity is here already.
+- **PIN step, one use, lost answer:** the wallet's keys sign for themselves, so it asks for the PIN or passphrase as any
+  Platform write does; the pasted key is never stored; trying again after a lost answer first reads whether the identity
+  is here already, and the next start searches for it (`look_again`).
 
 ## The engine's states (inventory)
 

@@ -1822,7 +1822,7 @@
   "dashpay.takeover.problem.notMaster": "此密钥属于该身份，但不是它的 Master 密钥。请粘贴 Master 密钥。",
   "dashpay.takeover.problem.tooManyKeys": "此身份的有效密钥超过 10 个。请在当前持有它的应用中停用一些，然后重试。",
   "dashpay.takeover.review.confirm": "转到这里",
-  "dashpay.takeover.review.contacts": "您的联系人不会一起转移。已经向此身份付款的朋友仍会付款到您的旧钱包，因此请保留那个钱包的助记词。",
+  "dashpay.takeover.review.contacts": "您无法用此钱包向此身份的联系人付款。他们付给您的款项仍会进入您的旧钱包，因此请保留那个钱包的助记词。",
   "dashpay.takeover.review.moving": "正在转移…",
   "dashpay.takeover.review.text": "此身份将连同其用户名、余额和个人资料转移到此钱包。它的旧密钥将失效，因此另一个应用无法再使用它。",
   "dashpay.takeover.title": "将您的用户名转到这里",

@@ -114,7 +114,7 @@ impl Script {
     fn new(keys: Vec<IdentityPublicKeyV0>) -> Self {
         Self {
             on_chain: Mutex::new(vec![identity(OLD, keys)]),
-            names: vec![name("Vampyren", OLD), name("sold", OTHER)],
+            names: vec![name("Nora", OLD), name("sold", OTHER)],
             contacts: false,
             fails: None,
             unread: false,
@@ -124,6 +124,16 @@ impl Script {
             held: Mutex::default(),
             finds: Vec::new(),
             keys_made: Mutex::new(0),
+        }
+    }
+
+    fn disable_all(&self, id: Identifier) {
+        for identity in &mut *self.on_chain.lock().unwrap() {
+            if identity.id() == id {
+                for key in identity.public_keys_mut().values_mut() {
+                    key.set_disabled_at(1);
+                }
+            }
         }
     }
 
@@ -325,7 +335,7 @@ async fn a_master_key_shows_the_names_the_balance_and_the_most_it_costs() {
         net.check().await,
         TakeoverCheck::Ready {
             identity: shown_old(),
-            names: vec!["Vampyren".into()],
+            names: vec!["Nora".into()],
             balance: 9_000,
             max_fee: FEE,
             has_contacts: true,
@@ -407,6 +417,10 @@ async fn an_identity_that_left_the_wallet_does_not_come_back() {
         finds: vec![OLD],
         ..net
     };
+    // Also when only the search finds that the wallet had it.
+    stays.held.lock().unwrap().clear();
+    stays.disable_all(OLD);
+    assert_eq!(stays.check().await, left);
     assert_eq!(stays.take().await.unwrap_err().code(), "invalid_argument");
     assert!(stays.updates().is_empty());
 }

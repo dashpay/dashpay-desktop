@@ -257,12 +257,8 @@ fn wallet_key(phrase: &str, index: u32, slot: u32) -> [u8; 32] {
         .seed;
     let path = keys_policy::key_path(Network::Testnet, index, slot).unwrap();
     let master = ExtendedPrivKey::new_master(Network::Testnet, &seed[..]).unwrap();
-    master
-        .derive_priv(&path)
-        .unwrap()
-        .private_key
-        .to_bytes()
-        .into()
+    let key = master.derive_priv(&path).unwrap();
+    *key.private_key.to_bytes()
 }
 
 fn live_sdk(engine: &Engine) -> Sdk {

@@ -1822,7 +1822,7 @@
   "dashpay.takeover.problem.notMaster": "Esta chave é da identidade, mas não é a chave Master dela. Cole a chave Master.",
   "dashpay.takeover.problem.tooManyKeys": "Esta identidade tem mais de 10 chaves ativas. Desative algumas no app em que ela está agora e tente de novo.",
   "dashpay.takeover.review.confirm": "Trazer para cá",
-  "dashpay.takeover.review.contacts": "Seus contatos não vêm junto. Os amigos que já pagam esta identidade continuam pagando sua carteira antiga, então guarde a frase de recuperação dessa carteira.",
+  "dashpay.takeover.review.contacts": "Você não pode pagar os contatos desta identidade por esta carteira. O que eles enviam a você continua indo para sua carteira antiga, então guarde a frase de recuperação dela.",
   "dashpay.takeover.review.moving": "Movendo…",
   "dashpay.takeover.review.text": "Esta identidade passa para esta carteira com seus nomes de usuário, saldo e perfil. As chaves antigas dela deixam de funcionar, então o outro app não poderá mais usá-la.",
   "dashpay.takeover.title": "Traga seu nome de usuário para cá",

@@ -1822,7 +1822,7 @@
   "dashpay.takeover.problem.notMaster": "Bu anahtar kimliğe ait ama Master anahtarı değil. Master anahtarını yapıştırın.",
   "dashpay.takeover.problem.tooManyKeys": "Bu kimliğin 10’dan fazla etkin anahtarı var. Şu anda bulunduğu uygulamada bazılarını kapatıp tekrar deneyin.",
   "dashpay.takeover.review.confirm": "Buraya getir",
-  "dashpay.takeover.review.contacts": "Kişileriniz birlikte gelmez. Bu kimliğe zaten ödeme yapan arkadaşlarınız eski cüzdanınıza ödemeye devam eder; o cüzdanın kurtarma sözcük grubunu saklayın.",
+  "dashpay.takeover.review.contacts": "Bu kimliğin kişilerine bu cüzdandan ödeme yapamazsınız. Size gönderdikleri hâlâ eski cüzdanınıza gider; o cüzdanın kurtarma sözcük grubunu saklayın.",
   "dashpay.takeover.review.moving": "Taşınıyor…",
   "dashpay.takeover.review.text": "Bu kimlik; kullanıcı adları, bakiyesi ve profiliyle birlikte bu cüzdana taşınır. Eski anahtarları artık çalışmaz, bu yüzden diğer uygulama onu artık kullanamaz.",
   "dashpay.takeover.title": "Kullanıcı adınızı buraya getirin",

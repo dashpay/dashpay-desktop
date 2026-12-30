@@ -71,10 +71,10 @@ test("Settings ▸ Advanced ▸ Identities offers it where a search finds nothin
   await expect(page.getByTestId("identities-takeover")).toHaveCount(0);
 });
 
-test("contacts stay behind, and the review says so; an identity without usernames moves by its ID", async ({ page }) => {
+test("contacts of the old wallet get a warning; an identity without usernames moves by its ID", async ({ page }) => {
   await openJoin(page);
   await lookUpMaster(page, "fixture-key-friends");
-  await expect(page.getByTestId("takeover-contacts")).toContainText("Your contacts don’t come along");
+  await expect(page.getByTestId("takeover-contacts")).toContainText("You can’t pay this identity’s contacts");
   await page.getByTestId("takeover-back").click();
   await expect(page.getByTestId("takeover-key")).toHaveValue("");
   await page.getByTestId("takeover-key").fill("fixture-key-nameless");

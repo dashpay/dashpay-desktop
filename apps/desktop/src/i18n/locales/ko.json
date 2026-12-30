@@ -1822,7 +1822,7 @@
   "dashpay.takeover.problem.notMaster": "이 아이덴티티의 키이지만 Master 키가 아닙니다. Master 키를 붙여넣으세요.",
   "dashpay.takeover.problem.tooManyKeys": "이 아이덴티티에는 활성 키가 10개를 넘습니다. 지금 이 아이덴티티가 있는 앱에서 일부를 끈 후 다시 시도하세요.",
   "dashpay.takeover.review.confirm": "여기로 가져오기",
-  "dashpay.takeover.review.contacts": "연락처는 함께 옮겨지지 않습니다. 이 아이덴티티에 이미 결제하는 친구는 계속 이전 지갑으로 결제하므로, 그 지갑의 복원 문구를 보관하세요.",
+  "dashpay.takeover.review.contacts": "이 지갑에서는 이 아이덴티티의 연락처에 결제할 수 없습니다. 연락처가 보내는 돈은 계속 이전 지갑으로 들어가므로, 그 지갑의 복원 문구를 보관하세요.",
   "dashpay.takeover.review.moving": "옮기는 중…",
   "dashpay.takeover.review.text": "이 아이덴티티는 사용자 이름, 잔액, 프로필과 함께 이 지갑으로 옮겨집니다. 이전 키는 더 이상 작동하지 않으므로 다른 앱에서는 이 아이덴티티를 더 이상 사용할 수 없습니다.",
   "dashpay.takeover.title": "사용자 이름을 여기로 가져오기",

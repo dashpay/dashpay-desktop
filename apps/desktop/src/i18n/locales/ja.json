@@ -1822,7 +1822,7 @@
   "dashpay.takeover.problem.notMaster": "この鍵はアイデンティティのものですが、Masterキーではありません。Masterキーを貼り付けてください。",
   "dashpay.takeover.problem.tooManyKeys": "このアイデンティティの有効なキーが10個を超えています。現在このアイデンティティがあるアプリでいくつか無効にしてから、もう一度お試しください。",
   "dashpay.takeover.review.confirm": "ここに移す",
-  "dashpay.takeover.review.contacts": "連絡先は引き継がれません。このアイデンティティにすでに支払っている友だちは、引き続き以前のウォレットに支払います。そのウォレットの復元フレーズは保管してください。",
+  "dashpay.takeover.review.contacts": "このウォレットからは、このアイデンティティの連絡先に支払えません。連絡先からの送金は引き続き以前のウォレットに届くため、そのウォレットの復元フレーズは保管してください。",
   "dashpay.takeover.review.moving": "移動中…",
   "dashpay.takeover.review.text": "このアイデンティティは、ユーザー名、残高、プロフィールとともにこのウォレットに移ります。以前のキーは使えなくなるため、もう一方のアプリではこのアイデンティティを利用できなくなります。",
   "dashpay.takeover.title": "ユーザー名をここに移す",
