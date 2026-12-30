@@ -3119,7 +3119,7 @@
   "home.sync.unknownNotSynced": "未同期",
   "home.sync.unknownSyncing": "残高を同期中",
   "home.sync.unreadable": "同期を確認できません",
-  "home.syncStuck.text": "DashPayは接続されていますが、同期がしばらく進んでいません。チェーンデータをリセットして再同期し、最初からやり直してください。ウォレットとキーは保持されます。時間がかかる場合があります。完了するまで送金できません。",
+  "home.syncStuck.text": "DashPayは接続されていますが、同期がしばらく進んでいません。まずDashPay Desktopを再起動してください。それでも解決しない場合は、チェーンデータをリセットして再同期してください。ウォレットとキーは保持されます。再同期には時間がかかる場合があり、完了するまで送金できません。",
   "home.syncStuck.title": "同期が進んでいません",
   "home.title": "ホーム",
   "home.unfinished.copyTxid": "取引IDをコピー",

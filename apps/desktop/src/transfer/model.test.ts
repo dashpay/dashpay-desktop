@@ -266,7 +266,52 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
-  it("on a phone offers Mixing only to a wallet that asked for CoinJoin; a window always", () => {
+  it("leaves an open Mixing form on a usable Core destination when CoinJoin is disabled", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(true);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("forgets a closed Mixing destination without reopening Transfer", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.close();
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(false);
+    expect(t.shown).toBe(false);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("keeps a closed sheet closed while an unknown default settles", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    t.close();
+    t.leaveMixing({ ...POOLS, core: null, shielded: undefined, platform: undefined });
+    expect(t.open).toBe(false);
+    t.settleDefault("coreToShielded");
+    expect([t.open, t.route]).toEqual([false, "coreToShielded"]);
+  });
+
+  it("waits once for an unknown default: leaving an open Mixing form again changes nothing", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    const unread: Pools = { ...POOLS, core: null, shielded: undefined, platform: undefined };
+    t.leaveMixing(unread);
+    expect([t.open, t.awaitingDefault, t.to]).toEqual([true, true, "mixing"]);
+    const version = t.version();
+    t.leaveMixing(unread);
+    expect(t.version()).toBe(version);
+    t.leaveMixing(POOLS);
+    expect([t.open, t.awaitingDefault, t.route]).toEqual([true, false, "coreToShielded"]);
+  });
+
+  it("lists Mixing only when the destination is available", () => {
     expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
     expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");
     expect(listedPools(POOLS, "to", "core", false)).toContain("mixing");

@@ -74,7 +74,7 @@ import {
   withMixedPools,
 } from "../transfer/model";
 import { MIX_AMOUNT_COPY, mixCore } from "../coinjoin/mixAmount";
-import { useCoinJoinStatus, useMixingAction } from "../coinjoin/queries";
+import { useCoinJoinSettings, useCoinJoinStatus, useMixingAction } from "../coinjoin/queries";
 import { moveMixedFor, moveShieldWait, returnToCoreFor } from "../coinjoin/move";
 import { MixAmountForm } from "./coinjoin/MixAmountForm";
 import { MoveMixedSheet } from "./coinjoin/MoveMixedSheet";
@@ -88,9 +88,10 @@ import { platformHoldText } from "../api/platformHold";
 import { RescanHoldAction } from "./RescanHoldAction";
 
 /** The balances the sheet shows and checks, from the reads Home's cards use. */
-export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>): Pools {
+export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>, keepMixing = false): Pools {
   const spendable = usePlainSpendable(walletId);
   const coins = useUtxos(walletId, true);
+  const coinjoinSettingsRead = useCoinJoinSettings();
   const coinjoin = useCoinJoinStatus(walletId).data;
   const statusRead = useShieldedStatus(walletId);
   const status = statusRead.isError ? null : statusRead.data;
@@ -130,7 +131,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
-    toMixing: !phone || asked,
+    toMixing: transferToMixing(phone, asked, coinjoinSettingsRead, keepMixing),
     shielded: status ? { active: status.active, syncing: shieldedSyncing(status), wait: shieldedWait(status), duffs: shieldedDuffs(status), spendsOff: shieldedSpendsOff(status) } : status,
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
@@ -150,6 +151,12 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     coreSyncing: sync !== undefined && isSyncing(sync),
     rescanHold,
   };
+}
+
+export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }, keepMixing = false): boolean | undefined {
+  if (phone && !asked && !keepMixing) return false;
+  if (read.data) return read.data.enabled;
+  return undefined;
 }
 
 /** An amount in the display unit to the duff, masked in discreet mode. */
@@ -235,7 +242,7 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
   const shown = end === "to" && receive !== null ? `+${transactionFmt(receive)}` : balance === null ? T.unknownBalance : fmt(balance);
   const keypad = useKeypad();
   const keepsKeypad = useKeepsKeypad();
-  const options = listedPools(pools, end, t.from, compact, pools.toMixing !== false).map((p): DropdownOption<Pool> => {
+  const options = listedPools(pools, end, t.from, compact, pools.toMixing === true).map((p): DropdownOption<Pool> => {
     const amount = endBalance(p, pools);
     return {
       value: p,
@@ -382,7 +389,7 @@ function Picker({ t, end, pools, fmt, id }: { t: TransferModel; end: "from" | "t
   useMeasure(measure, list);
   return (
     <ul ref={list} className="transfer-picker" id={id} data-testid="transfer-picker" aria-label={T.pick[end]}>
-      {listedPools(pools, end, t.from).map((pool) => {
+      {listedPools(pools, end, t.from, false, pools.toMixing === true).map((pool) => {
         // Each balance with its amount, in both lists.
         const amount = endBalance(pool, pools);
         return (
@@ -1383,12 +1390,18 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
   useModel(platformShield);
   const mixing = useModel(t.flows.mix).busy;
   const hold = usePlatformHold(walletId, move);
-  const pools = useTransferPools(walletId, network, hold);
+  const pools = useTransferPools(walletId, network, hold, t.open && t.route === "coreToMixing");
   const status = useShieldedStatus(walletId).data ?? null;
   const { block } = hold;
   const defaultHere = defaultRoute(pools);
   const mainnet = network.kind === "mainnet";
   useEffect(() => t.setMainnet(mainnet), [t, mainnet]);
+  // A remembered or direct Mixing route can outlive the setting that made it available. Once the
+  // setting read is definite, leave that vanished destination before rendering its form.
+  useLayoutEffect(() => {
+    if (pools.toMixing !== false || t.route !== "coreToMixing" || t.flows.mix.busy) return;
+    t.leaveMixing(pools);
+  }, [pools, t, t.flows.mix.busy, t.route]);
   // Before the sheet is painted: with the balances read, it opens on the route's form, not the loading line.
   useLayoutEffect(() => t.settleDefault(defaultHere), [t, t.awaitingDefault, defaultHere]);
   // After a pick the picked item is gone: focus goes to the amount when the route can run, else back

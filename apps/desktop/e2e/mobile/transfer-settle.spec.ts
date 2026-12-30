@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { failOnResizeLoops } from "../resizeLoops";
-import { mixedBefore, openPhone, settle } from "./phone";
+import { enableCoinJoin, openPhone, settle } from "./phone";
 
 // Transfer's sheet comes to rest at every size: as the window changes 1 px at a time (the height from 800 to 600 at
 // 375 wide, the width from 420 to 320 at 690 tall), the sheet's fits (the step, the scroll, the room round the amount,
@@ -26,8 +26,6 @@ const bars = () => (os(test.info().project.name) === "ios" ? "&safeTop=47&safeBo
 
 async function pick(page: Page, end: "from" | "to", pool: string) {
   if ((await page.getByTestId(`transfer-${end}`).getAttribute("data-pool")) === pool) return;
-  // A phone offers Mixing to a wallet that asked for CoinJoin (app/coinJoinAsked.ts).
-  if (pool === "mixing") await mixedBefore(page);
   await page.getByTestId(`transfer-${end}`).tap();
   await page.getByTestId(`transfer-picker-${pool}`).tap();
   await expect(page.getByTestId(`transfer-${end}`)).toHaveAttribute("data-pool", pool);
@@ -82,6 +80,7 @@ for (const withBars of [true, false])
         const sweeps = SWEEPS.map((s) => s.sizes[0]);
         await page.setViewportSize(sweeps[0]);
         await openPhone(page, "funded", "light", `&textScale=${scale}${withBars ? bars() : ""}`, os(test.info().project.name));
+        if (to === "mixing") await enableCoinJoin(page);
         await page.getByTestId("shortcut-transfer").tap();
         await page.getByTestId("amount-keypad").waitFor();
         await settle(page);
