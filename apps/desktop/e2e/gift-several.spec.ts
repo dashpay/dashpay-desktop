@@ -125,7 +125,8 @@ for (const theme of THEMES) {
     await page.getByTestId("gift-quote-submit").click();
     await pay(page);
     await expect(page.getByTestId("gift-cards-to-come")).toContainText("Cards here: 0 of 2");
-    await expect(page.getByTestId("gift-order-pane")).toContainText("Check your order email for redemption details.");
+    await expect(page.getByTestId("gift-order-pane")).toContainText("contact support@piggy.cards with order fixture-order-1.");
+    await shot(page, theme, "13-none-yet");
     await expect(page.getByTestId("gift-order-delete")).toHaveCount(0);
     await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = 1));
     await page.getByRole("button", { name: "Refresh order" }).click();

@@ -622,7 +622,7 @@ function PiggyOrderPane({
           )}
           {details.status === "complete" && (there.length === 0 || toCome) && (
             <div className="gift-state-card">
-              <p className="field-hint">{there.length === 0 ? t("giftCards.noCodes") : t("giftCards.cardsLate", { id: details.order.id })}</p>
+              <p className="field-hint">{details.order.quantity > 1 ? t("giftCards.cardsLate", { id: details.order.id }) : t("giftCards.noCodes")}</p>
             </div>
           )}
           {claimError && <p className="form-problem" role="alert">{claimError}</p>}

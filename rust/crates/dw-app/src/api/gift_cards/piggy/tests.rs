@@ -1233,6 +1233,11 @@ fn cards_already_sent_show_before_the_order_is_complete() {
     }
     let both = json!([{ "name": "Bean", "claimLink": "https://redeem.fixture.invalid/1" }, { "name": "Bean", "claimCode": "1" }]);
     assert!(order("Complete", both).finished(2));
+    for field in ["claimPin", "barcodelink", "answer"] {
+        let alone = |value: &str| json!([{ "name": "Bean", "claimCode": "1" }, { "name": "Bean", field: value }]);
+        assert!(order("Complete", alone("1")).finished(2), "{field}");
+        assert!(!order("Complete", alone(" ")).finished(2), "{field}");
+    }
 }
 
 /// An order kept before orders could hold several cards is for one.

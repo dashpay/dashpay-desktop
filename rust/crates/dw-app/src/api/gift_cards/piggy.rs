@@ -76,7 +76,10 @@ pub(super) struct Card {
 
 impl Card {
     fn is_there(&self) -> bool {
-        [&self.claim_code, &self.claim_link].into_iter().flatten().any(|v| !v.trim().is_empty())
+        [&self.claim_code, &self.claim_link, &self.claim_pin, &self.barcode_link, &self.answer]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.trim().is_empty())
     }
 }
 
