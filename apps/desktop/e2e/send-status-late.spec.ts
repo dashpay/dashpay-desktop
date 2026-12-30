@@ -160,7 +160,7 @@ test("nor about a contact: Review waits until their details are read", async ({ 
   await pays(page, "core");
 });
 
-test("nor about earlier payments to a Shielded address: the Dash wallet picked for it waits for the answer too", async ({ page }) => {
+test("a Shielded address, the Dash wallet picked: it is waited for too", async ({ page }) => {
   await enter(page, "a Shielded address");
   await pick(page, "core");
   await pass(page, 5_000);

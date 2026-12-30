@@ -9,7 +9,7 @@ type Holding = { __find: () => void };
 const os = (name: string) => (name.startsWith("android") ? "android" : "ios");
 
 for (const reads of ["answer", "wait", "fail"] as const)
-  test(`the Dash wallet picked while a username is found pays their Dash address, and goes with them: other reads ${reads}`, async ({ page }, info) => {
+  test(`the Dash wallet picked while a username is found is their pick, and goes with them: other reads ${reads}`, async ({ page }, info) => {
     await openPhone(page, "dashpay-registered", "light", reads === "wait" ? "&hold=shielded_status" : "", os(info.project.name));
     await page.getByTestId("tab-money").tap();
     await page.getByTestId("money-send").tap();

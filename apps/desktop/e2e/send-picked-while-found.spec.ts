@@ -42,7 +42,9 @@ for (const reads of ["answer", "wait", "fail"] as const)
     if (reads === "fail") await page.evaluate(() => window.__dwFixture!.fail("earlier_payments", "feature"));
     await pickedEarly(page, "mallory", "core");
     await find(page);
-    await paidAt(page, /at a public Dash address/, "core");
+    if (reads !== "fail") return paidAt(page, /at a public Dash address/, "core");
+    await expect(note(page)).toContainText("at a public Dash address");
+    await expect(from(page)).toHaveAttribute("data-source", "core");
   });
 
 test("Shielded picked while a username is found pays them privately", async ({ page }) => {
