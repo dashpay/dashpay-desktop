@@ -99,8 +99,8 @@ organization variable `DASH_LIGHT_RUNNER`, with `ubuntu-24.04` as the default.
   contributor's workflow run needs approval.
 - The two result jobs have `if: always()`: a skipped required check counts as passed, and a cancelled run must not leave
   one. But a cancelled run that still waits for a machine keeps its replacement from starting: for a hosted runner
-  (2026-12-22), and for the light pool when that is busy (12-29: 44 superseded runs, 30 seconds at the median, almost 13
-  minutes at worst). So rule 6 refuses a hosted label on any job whose `if` lets it run in a cancelled run, except the jobs that
+  (2026-12-22), and for the light pool when that is busy (12-23 to 12-29: 397 superseded runs, 24 seconds at the median,
+  more than a minute in 144, an hour at worst). So rule 6 refuses a hosted label on any job whose `if` lets it run in a cancelled run, except the jobs that
   must be hosted, and on a pull request the two jobs end without a machine once a job they need was cancelled: their
   `timeout-minutes` is then an error on purpose. Such a job leaves no check at all, neither skipped nor green, and a
   missing required check blocks the merge. GitHub calls a job that ran out of time cancelled too, so then the result is missing
