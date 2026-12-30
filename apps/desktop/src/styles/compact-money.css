@@ -704,6 +704,12 @@
   line-height: inherit;
 }
 
+/* Beside why a currency has no price: the reason gives way (it steps down), the switch doesn't. */
+[data-layout="compact"] .amount-switch-line:has(> .field-error) > .amount-toggle.dash-button.dash-button {
+  flex: none;
+  margin-inline-start: var(--dw-space-xs);
+}
+
 [data-layout="compact"] .amount-switch-line:not(:has(> .amount-secondary)) > .amount-toggle > [aria-hidden="true"] {
   display: none;
 }

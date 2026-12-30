@@ -271,7 +271,6 @@
   "app.errorBoundary.tryAgain": "再試行",
   "app.feeWarning.most": "この大部分は手数料になります。",
   "app.feeWarning.percent": "手数料はこの金額の{percent}%です。",
-  "app.fiat.backToDash": "価格が最新ではなくなったため、金額はDASHに戻りました。",
   "app.fiat.invalid": "{currency}で金額を入力してください（例：{example}）。",
   "app.fiat.notFresh": "価格が30分以上前のものです。金額はDASHで入力してください。",
   "app.fiat.notKept": "{currency}の金額を換算できませんでした。DASHで入力してください。",
