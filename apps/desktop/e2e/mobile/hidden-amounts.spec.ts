@@ -4,7 +4,7 @@ import { expect, test, type Page } from "./base";
 import { armed, openTransfer, trackPageErrors } from "../helpers";
 import { shieldAsksForFinish } from "../dashpay";
 import { amountsInClear, FEE_IN_CLEAR, hold } from "../transfer";
-import { openPhone } from "./phone";
+import { openActivity, openPhone } from "./phone";
 
 // Discreet mode on a phone (DASHPAY DP1-10, D7): a balance stays hidden, and a PIN step names the amount it
 // approves.
@@ -61,4 +61,17 @@ test.describe("hidden payment forms", () => {
   test.afterEach(() => { expect(errors).toEqual([]); });
   hiddenRefusals(test, true);
   hiddenForms(test, true);
+});
+
+test("a refused Cancel of a Platform move hides what is available, also when it is on screen already", async ({ page }) => {
+  await openPhone(page, "platform-move-failed-may-land");
+  await openActivity(page);
+  await page.locator('button[data-txid="platform:moveToCore:pm-held:mayland"]').tap();
+  await page.evaluate(() => window.__dwFixture!.fail("platform_cancel_quote", { code: "platform.insufficient_credits", message: "x", data: { kind: "credits", needed: "50000000000", available: "40000000000" } }));
+  await page.getByTestId("source-detail-cancel").tap();
+  const says = page.getByTestId("platform-cancel-quote-error");
+  await expect(says).toContainText(/needed with the fee, 0\.40\D* available/);
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
+  await expect(says).toContainText(/0\.50\D* needed with the fee, ••••\D* available/);
+  await expect(says).not.toContainText("0.40");
 });
