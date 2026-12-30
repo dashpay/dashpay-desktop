@@ -179,7 +179,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
     () => activityList(shownCore, hasNextPage, extra, { dateFrom: range.dateFrom, dateTo: range.dateTo, minAmount }, { sources, competing: shieldLocks.locks, pairUnlinked: shieldLocks.pairUnlinked, reads: arrivals }),
     [shownCore, hasNextPage, extra, sources, shieldLocks, arrivals, range.dateFrom, range.dateTo, minAmount],
   );
-  useNewMoveReread(walletId, rows);
+  useNewMoveReread(walletId, rows, arrivals);
   const filtered = activityFiltersApplied({ categoryId: category.id, text, date, minAmount }) || localFilter;
   const routeLoading = localFilter && rows.length === 0 && hasNextPage && !history.isFetchNextPageError;
   const searchRef = useRef<HTMLInputElement>(null);

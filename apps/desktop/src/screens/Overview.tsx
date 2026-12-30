@@ -1272,7 +1272,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
     () => mergeActivity(withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list), more, extra, shieldLocks.locks, shieldLocks.pairUnlinked, arrivals),
     [coreRows, more, extra, shieldLocks, arrivals, routes.key, shielded.data],
   );
-  useNewMoveReread(walletId, merged);
+  useNewMoveReread(walletId, merged, arrivals);
   const rows = useMemo(() => firstShownRows(merged, RECENT_COUNT, ctx.now), [merged, ctx.now]);
   const { isFetchingNextPage, isFetchNextPageError, fetchNextPage } = recent;
   const short = more && rows.length === merged.length && (pages?.length ?? 0) < RECENT_PAGES;
