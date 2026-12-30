@@ -41,12 +41,16 @@ test("blocks read from the disk are no connection; the first peer is", async ({ 
   await expect(line(page)).not.toHaveText("No connection");
 });
 
-test("a network that really goes later is still said", async ({ page }) => {
+test("a network that really goes later is said after a while, and its return at once", async ({ page }) => {
   await offlineFromTheStart(page);
   await page.clock.install();
   await page.goto(fixtureUrl("funded", "light"));
   await expect(line(page)).toHaveText("");
   await syncReading(page, { connectedPeers: 0, secondsSinceProgress: 0 });
-  await page.clock.runFor(16_000);
+  await page.clock.runFor(10_000);
+  await expect(line(page)).not.toHaveText("No connection");
+  await page.clock.runFor(6_000);
   await expect(line(page)).toHaveText("No connection");
+  await syncReading(page, { connectedPeers: 1 });
+  await expect(line(page)).not.toHaveText("No connection");
 });

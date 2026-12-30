@@ -48,7 +48,9 @@ test("contacts that can't be read with no network say so, never that there are n
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
 });
 
-for (const back of ["the system says so", "sync shows it"] as const) test(`gift cards bought are never said to be none with no network, and are there once it is back: ${back}`, async ({ page }) => {
+for (const by of ["the system", "sync", "sync alone, both times"] as const) test(`gift cards bought are never said to be none with no network, and are there once it is back: ${by} says so`, async ({ page }) => {
+  // Linux, where NetworkManager doesn't manage the network: the web view is "offline" all the time.
+  if (by === "sync alone, both times") await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: false }));
   await page.goto(fixtureUrl("funded", "light", "&network=mainnet&giftCards=on"));
   await expect(page.getByTestId("hero")).toBeVisible();
   // dw-app answers "can sign in" while CTX can't renew the session, a success (gift_cards/ctx_commands.rs).
@@ -70,14 +72,17 @@ for (const back of ["the system says so", "sync shows it"] as const) test(`gift 
   await page.getByTestId("sidebar-explore").click();
   await expect(page.getByTestId("explore-my-cards")).toBeVisible();
   await page.getByTestId("sidebar-home").click();
-  await network(page, false);
+  const { connectedPeers } = await syncReading(page);
+  if (by === "sync alone, both times") await syncReading(page, { connectedPeers: 0, secondsSinceProgress: 60 });
+  else await network(page, false);
+  await expect(page.getByTestId("hero-sync-line")).toHaveText("No connection");
   await page.getByTestId("sidebar-explore").click();
   await page.getByTestId("explore-my-cards").click();
   await expect(page.getByTestId("gift-orders-loading")).toBeVisible();
   await expect(page.getByTestId("gift-orders-empty")).toHaveCount(0);
   await ctx("signedIn");
-  if (back === "the system says so") await network(page, true);
-  else await syncReading(page, { connectedPeers: (await syncReading(page)).connectedPeers + 1 });
+  if (by === "the system") await network(page, true);
+  else await syncReading(page, { connectedPeers: connectedPeers + 1, secondsSinceProgress: 0 });
   await expect(page.getByTestId("gift-order-ctx-order-1")).toBeVisible();
 });
 

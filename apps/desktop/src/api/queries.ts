@@ -1043,6 +1043,10 @@ export function useWalletCatchUp(walletId: string) {
 // on the network afterwards outweighs it.
 let deviceOnline = typeof navigator === "undefined" || navigator.onLine !== false;
 let heardOffline = false;
+/** Sync alone says that it is online, so sync alone can say that it no longer is. */
+let onlineBySync = false;
+let noPeers: number | null = null;
+let peersGone: ReturnType<typeof setTimeout> | undefined;
 const onlineListeners = new Set<() => void>();
 const setDeviceOnline = (online: boolean) => {
   deviceOnline = online;
@@ -1051,6 +1055,8 @@ const setDeviceOnline = (online: boolean) => {
 if (typeof window !== "undefined") {
   const heard = (online: boolean) => () => {
     heardOffline = !online;
+    onlineBySync = false;
+    clearTimeout(peersGone);
     setDeviceOnline(online);
   };
   window.addEventListener("online", heard(true));
@@ -1059,14 +1065,24 @@ if (typeof window !== "undefined") {
 const lastEvidence = new WeakMap<object, NetworkEvidence>();
 /** Peers counted before the system said "offline" prove nothing: they linger after the cable is pulled. Those of the
  * first reading do where it said so from the start. */
-function observeNetwork(backend: object, now: NetworkEvidence) {
+function observeNetwork(backend: object, now: SyncStatus) {
   const before = lastEvidence.get(backend);
   lastEvidence.set(backend, now);
-  if (deviceOnline || device.info.mobile) return;
-  if (!(before ? networkProofSince(before, now) : !heardOffline && now.running && now.connectedPeers > 0)) return;
-  setDeviceOnline(true);
-  // The reads that wait for a network, and the screens that ask it, go by the same.
-  onlineManager.setOnline(true);
+  if (device.info.mobile || (deviceOnline && !onlineBySync)) return;
+  if (!deviceOnline) {
+    if (!(before ? networkProofSince(before, now) : !heardOffline && now.running && now.connectedPeers > 0)) return;
+    noPeers = null;
+    sayBySync(true);
+  }
+  noPeers = noPeersSince(now, noPeers, Date.now());
+  clearTimeout(peersGone);
+  if (noPeers !== null) peersGone = setTimeout(() => sayBySync(false), Math.max(0, noPeers + NO_PEERS_MS - Date.now()));
+}
+/** The reads that wait for a network, and the screens that ask it, go by the same. */
+function sayBySync(online: boolean) {
+  onlineBySync = online;
+  setDeviceOnline(online);
+  onlineManager.setOnline(online);
 }
 const subscribeOnline = (l: () => void) => {
   onlineListeners.add(l);
