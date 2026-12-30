@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { isAppError, type Backend } from "../../api/backend";
 import { creditsToDuffs, creditsToDuffsUp, SHIELDED_CODES } from "../../api/pending";
 import { useShieldedStatus, useWalletScanned } from "../../api/queries";
+import { spendsUnread } from "../../dashpay/tips";
 import { t } from "../../i18n";
 import { isCode } from "../../shielded/flow";
 import { lacksAmount } from "../../shielded/lessFee";
@@ -40,6 +41,7 @@ export function useShieldedPays(walletId: string, wanted: boolean, patient = fal
   }, [waits, walletId]);
   if (!wanted) return false;
   if (status.data === undefined) return status.isError || (late && !patient) ? false : undefined;
+  if (patient && status.data !== null && spendsUnread(status.data)) return undefined;
   if (!spendsFrom(status.data) || creditsToDuffs(status.data.balance) === 0) return false;
   return scanned;
 }

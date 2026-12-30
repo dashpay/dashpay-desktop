@@ -6,7 +6,7 @@ import { openPhone, settle } from "./phone";
 // A phone's Send while a restored wallet's first scan holds back what the app knows of its Shielded balance
 // (send-status-late.spec.ts, for a window).
 const user = (name: "bob" | "mallory") => `dashpay://user?id=${IDENTITY[name]}&username=${name}`;
-const WHO = { "an address": PAYEE, "a contact": user("bob"), "a username": user("mallory") };
+const WHO = { "an address": PAYEE, "a contact": user("bob"), "a username": user("mallory"), "a Shielded address": "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2" };
 type Who = keyof typeof WHO;
 const AMOUNT = "0.0125";
 const os = (name: string) => (name.startsWith("android") ? "android" : "ios");
@@ -42,7 +42,7 @@ async function pays(page: Page, source: "auto" | "core") {
   await expect(page.getByTestId("pay-amount")).toHaveValue(AMOUNT);
 }
 
-for (const who of Object.keys(WHO) as Who[]) {
+for (const who of ["an address", "a contact", "a username"] as const) {
   const steps = who !== "a username";
 
   test(`${who}, an answer after one second: Shielded pays first`, async ({ page }, info) => {
@@ -66,4 +66,37 @@ for (const who of Object.keys(WHO) as Who[]) {
     await expect(page.getByText("Syncing Shielded…")).toHaveCount(0);
     await pays(page, steps ? "core" : "auto");
   });
+
+  test(`${who}, Shielded picked: it is waited for, and the form says so`, async ({ page }, info) => {
+    await enter(page, who, info.project.name);
+    await page.clock.resume();
+    await type(page);
+    await page.getByTestId("compact-title").tap();
+    await page.getByTestId("pay-from-fold").tap();
+    await page.getByTestId("pay-from-shielded").tap();
+    await pass(page, 5_000);
+    await expect(from(page)).toHaveAttribute("data-source", "shielded");
+    await expect(page.getByText("Syncing Shielded…").first()).toBeVisible();
+    await expect(review(page)).toBeDisabled();
+    await answer(page);
+    await expect(review(page)).toBeEnabled();
+    await expect(from(page)).toHaveAttribute("data-source", "shielded");
+    await expect(page.getByTestId("pay-amount")).toHaveValue(AMOUNT);
+  });
 }
+
+for (const source of ["core", "shielded"] as const)
+  test(`a Shielded address, ${source === "core" ? "the Dash wallet" : "Shielded"} picked: it is waited for, and the form says so`, async ({ page }, info) => {
+    await enter(page, "a Shielded address", info.project.name);
+    await page.clock.resume();
+    await type(page);
+    await page.getByTestId("compact-title").tap();
+    await page.getByTestId("pay-from-fold").tap();
+    await page.getByTestId(`pay-from-${source}`).tap();
+    await pass(page, 5_000);
+    await expect(page.getByText("Syncing Shielded…").first()).toBeVisible();
+    await expect(review(page)).toBeDisabled();
+    await answer(page);
+    await expect(review(page)).toBeEnabled();
+    await expect(from(page)).toHaveAttribute("data-source", source);
+  });

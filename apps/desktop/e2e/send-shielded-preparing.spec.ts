@@ -67,32 +67,6 @@ test("the Dash wallet picked for them pays their Dash address at once", async ({
   await expect(note(page)).toContainText("at a public Dash address");
 });
 
-test("the Dash wallet picked before them doesn't choose their address: picked again, it does", async ({ page }) => {
-  await open(page);
-  await pick(page, "core");
-  await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
-  await waits(page);
-  await type(page, AMOUNT);
-  await waits(page);
-  await pick(page, "core");
-  await expect(note(page)).toContainText("at a public Dash address");
-  await expect(amount(page)).toHaveValue(AMOUNT);
-  await expect(review(page)).toBeEnabled();
-});
-
-test("the Dash wallet picked before them pays them once it is known that no earlier payment is open", async ({ page }) => {
-  await open(page);
-  await pick(page, "core");
-  await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
-  await waits(page);
-  await type(page, "0.0");
-  await account(page, "bound");
-  await type(page, "125");
-  await expect(note(page)).toContainText("at a public Dash address");
-  await expect(amount(page)).toHaveValue(AMOUNT);
-  await expect(review(page)).toBeEnabled();
-});
-
 // A restored wallet's first scan can hold back the first answer about its Shielded account for long (send-status-late.spec.ts
 // has the seconds it takes).
 const LONG = 4_000;
@@ -149,24 +123,6 @@ test("no answer about Shielded: picked for a username, Shielded is waited for, n
   await expect(review(page)).toBeEnabled();
 });
 
-for (const again of [true, false])
-  test(`no answer about Shielded, the Dash wallet picked before the username: ${again ? "picked again, it pays at once" : "it pays once the answer comes"}`, async ({ page }) => {
-    await unanswered(page);
-    await pick(page, "core");
-    await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
-    await waits(page);
-    await type(page, "0.0");
-    await page.waitForTimeout(700);
-    await waits(page);
-    if (again) await pick(page, "core");
-    else await answer(page);
-    await expect(note(page)).toContainText("at a public Dash address");
-    await amount(page).focus();
-    await type(page, "125");
-    await expect(amount(page)).toHaveValue(AMOUNT);
-    await expect(review(page)).toBeEnabled();
-  });
-
 test("an answer about Shielded that comes late, before an amount is typed: Shielded pays first again", async ({ page }) => {
   await unanswered(page);
   await page.getByRole("combobox", { name: "Send to" }).fill(PAYEE);
@@ -203,6 +159,50 @@ test("no answer about Shielded: the Dash wallet tapped where it already pays is 
   await page.waitForTimeout(700);
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
 });
+
+for (const [state, start, known] of [
+  ["while Shielded is prepared", open, (page: Page) => account(page, "bound")],
+  ["with no answer about Shielded", unanswered, (page: Page) => answer(page)],
+] as const) {
+  test(`${state}, the Dash wallet picked before anybody is entered is the pick for the first username`, async ({ page }) => {
+    await start(page);
+    await pick(page, "core");
+    await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+    await expect(note(page)).toContainText("at a public Dash address");
+    await type(page, AMOUNT);
+    await expect(review(page)).toBeEnabled();
+    await known(page);
+    await page.waitForTimeout(700);
+    await expect(note(page)).toContainText("at a public Dash address");
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+    await expect(amount(page)).toHaveValue(AMOUNT);
+  });
+
+  test(`${state}, a username chosen from the list is paid from the balance picked before them too`, async ({ page }) => {
+    await start(page);
+    await pick(page, "core");
+    await page.getByRole("combobox", { name: "Send to" }).fill("mallory");
+    await page.getByRole("option", { name: /Mallory/ }).click();
+    await expect(note(page)).toContainText("at a public Dash address");
+    await type(page, AMOUNT);
+    await expect(review(page)).toBeEnabled();
+  });
+
+  for (const first of [MALLORY, PAYEE])
+    test(`${state}, that pick goes with the first recipient: ${first === PAYEE ? "an address" : "a username"}`, async ({ page }) => {
+      await start(page);
+      await pick(page, "core");
+      await page.getByRole("combobox", { name: "Send to" }).fill(first);
+      await amount(page).fill(AMOUNT);
+      await expect(review(page)).toBeEnabled();
+      await page.getByTestId("pay-recipient-clear").click();
+      await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
+      await expect(page.getByTestId("pay-scan")).toHaveText("Syncing Shielded…");
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+      await expect(note(page)).toHaveCount(0);
+      await expect(review(page)).toBeDisabled();
+    });
+}
 
 test("an amount typed before anybody is entered, and a late answer about Shielded: Shielded still pays first", async ({ page }) => {
   await unanswered(page);
