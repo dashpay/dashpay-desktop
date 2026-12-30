@@ -377,6 +377,7 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const sweep = () => w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
   const drain = () => {
     const coins = coinJoinAccount(w, world);
+    if (coins.some((u) => u.userLocked && !u.reserved)) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: "userLocked" });
     if (coins.some((u) => u.reserved)) raise(`${domain}.coins_locked`, "coins reserved", { kind: "reason", reason: "reserved" });
     const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
     if (unconfirmed > 0) raise(`${domain}.coins_unconfirmed`, `${unconfirmed} mixed coins are not confirmed yet`, { kind: "number", value: unconfirmed });
