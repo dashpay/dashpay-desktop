@@ -9,7 +9,7 @@ import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { confirmedOf, type Advanced, type Sending } from "../pay/model";
 import type { DraftApi, DraftSpec } from "../pay/useDraft";
 import { CtxAccountPanel, PiggyAccountPanel } from "./AccountForms";
-import { asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
+import { asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, offerForCards, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
 import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow } from "./ProviderIdentity";
 import { placeGiftOrder } from "./PurchasePane";
 
@@ -266,6 +266,19 @@ describe("gift card provider offers", () => {
     // Two cards of a third of a cent less each are no saving.
     const same = [{ ...PIGGY[0], values: [2500, 5000], discountBps: 333 }];
     expect(asSeveralCards(5000, chooseOffer(pickOffersForAmount(5000, [], "45", same, SIGNED_IN), null), same, "45")).toBeNull();
+  });
+
+  it("takes several cards from a product that has that many left, at its own price", () => {
+    const products = [
+      { ...PIGGY[0], id: 1, name: "Fixture 50", values: [5000], discountBps: 1100, maxQuantity: 1 },
+      { ...PIGGY[0], id: 2, name: "Fixture 50 more", values: [5000], discountBps: 1000, maxQuantity: 5 },
+    ];
+    const [one] = pickOffersForAmount(5000, [], "45", products, SIGNED_IN);
+    expect(one).toMatchObject({ productId: 1, paymentCents: 4450 });
+    expect(mostCards(one, 5000)).toBe(5);
+    expect(offerForCards(one, 1, 5000, products)).toBe(one);
+    expect(offerForCards(one, 3, 5000, products)).toMatchObject({ productId: 2, productName: "Fixture 50 more", discountBps: 1000, paymentCents: 4500 });
+    expect(asSeveralCards(15_000, null, products, "45")).toEqual({ cents: 5000, count: 3, paymentCents: 13_500 });
   });
 
   it("orders a CardsRelay card at the rate the quote showed for its amount", async () => {

@@ -142,11 +142,13 @@ export const giftCards = {
   mostCards: "Up to {max} in one order",
   /** A button at the chosen amount, when several smaller cards cost less: `{cards}` is "3 × $50.00", `{total}` what they cost together. */
   buySeveral: "Buy {cards} for about {total}",
-  /** Under the cards that are here, while others the buyer paid for in the same order are not. `{count}` is always over one. */
+  /** On the order page, under the cards that are here, while others the buyer paid for in the same order are not. `{ready}` is how
+   * many cards are here, `{count}` how many were bought (always over one). */
   cardsToCome: "Cards here: {ready} of {count}. The others appear here when PiggyCards sends them.",
   /** Under `cardsToCome`, once the seller calls the order complete. `{id}` is the seller's number of the order, as in `sentPending`. */
   cardsLate: "Your order email may have the missing cards. If it doesn't, contact support@piggy.cards with order {id}.",
-  /** Under the cards that are here, when the seller cancelled the order before it sent the others. `{count}` is always over one. */
+  /** Under the cards that are here, when the seller cancelled the order before it sent the others. `{ready}` and `{count}` as in
+   * `cardsToCome`, `{id}` the seller's number of the order. */
   cardsCutShort: "Cards here: {ready} of {count}. PiggyCards cancelled the rest of the order, so they won't come. Contact support@piggy.cards with order {id}.",
   discountRow: "Save {percent}",
   feeRow: "Provider fee (+{percent})",

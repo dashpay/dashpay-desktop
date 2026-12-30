@@ -188,6 +188,22 @@ for (const theme of THEMES) {
   });
 }
 
+test("several cards come from the product that has enough of them left, at its price", async ({ page }) => {
+  const fifty: GiftCardProduct = { id: 1, name: "Hudson Market $50", values: [5000], min: null, max: null, maxQuantity: 1, discountBps: 1100, instantDelivery: true };
+  await openCard(page, "light", [fifty, { ...fifty, id: 2, maxQuantity: 4, discountBps: 1000 }]);
+  await page.getByTestId("gift-amount-5000").click();
+  const summary = page.getByTestId("gift-summary");
+  await expect(summary).toContainText("$44.50");
+  await expect(page.getByTestId("gift-purchase-pane")).toContainText("Up to 4 in one order");
+  await page.getByTestId("gift-quantity-more").click();
+  await expect(summary).toContainText("$90.00");
+  await page.getByTestId("gift-quantity-less").click();
+  await expect(summary).toContainText("$44.50");
+  await page.getByTestId("gift-quantity-more").click();
+  await page.getByTestId("gift-quote-submit").click();
+  await expect(page.getByTestId("gift-order-pane")).toBeVisible();
+});
+
 for (const theme of THEMES) {
   test(`no more cards are offered than PiggyCards has, and fewer left than chosen says so before an order (${theme})`, async ({ page }) => {
     await openCard(page, theme);
@@ -235,14 +251,13 @@ for (const theme of THEMES) {
   });
 }
 
-test("the number of cards, the offer of several and the missing cards fit in every language", async ({ page }) => {
+test("the number of cards, the offer of several and their review fit in every language", async ({ page }) => {
   test.slow();
   const card = { name: "Hudson Market", min: null, max: null, maxQuantity: 5, instantDelivery: true };
   await openCard(page, "light", [
     { ...card, id: 31, values: [5000], discountBps: 1050 },
     { ...card, id: 32, values: [15_000], discountBps: 60 },
   ]);
-  await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = 1));
   await page.getByTestId("gift-mode-custom").click();
   await page.getByTestId("gift-custom-input").fill("150");
   await expect(page.getByTestId("gift-buy-several")).toBeVisible();
@@ -254,6 +269,17 @@ test("the number of cards, the offer of several and the missing cards fit in eve
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm-buys")).toBeVisible();
   await fits(page);
+});
+
+test("the missing cards, the cancelled ones and the delete warning fit in every language", async ({ page }) => {
+  test.slow();
+  await openCard(page, "light");
+  await page.evaluate(() => void (window.__dwFixture!.world.giftCardsSent = 1));
+  await page.getByTestId("gift-amount-2500").click();
+  for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+  await page.getByTestId("gift-quote-submit").click();
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await expect(page.getByTestId("pay-confirm-buys")).toBeVisible();
   const passphrase = page.getByTestId("pay-confirm-passphrase");
   if (await passphrase.isVisible()) await passphrase.fill(FIXTURE_PASSPHRASE);
   await page.getByTestId("pay-confirm-send").click();

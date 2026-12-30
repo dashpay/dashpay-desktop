@@ -162,7 +162,7 @@ export type ProviderOffer =
       brandId: string;
       productId: number;
       productName: string;
-      /** The most cards one order can ask for. */
+      /** The most cards one order can ask for: of the product that has the most (`offerForCards`). */
       maxQuantity: number;
       discountBps: number;
       paymentCents: number;
@@ -694,6 +694,12 @@ function listingSells(listing: CtxMerchant | CardsRelayMerchant, cents: number):
   );
 }
 
+/** PiggyCards' products that sell a card of `cents`, the best first. */
+const piggyMatches = (cents: number, products: readonly GiftCardProduct[]): GiftCardProduct[] =>
+  products
+    .filter((p) => (p.min !== null && p.max !== null ? cents >= p.min && cents <= p.max : p.values.includes(cents)))
+    .sort((a, b) => b.discountBps - a.discountBps || piggyProductPriority(b) - piggyProductPriority(a));
+
 export function pickOffersForAmount(
   cents: number,
   ctxOffers: CtxOffers,
@@ -726,22 +732,15 @@ export function pickOffersForAmount(
   }
 
   if (piggyBrandId && piggyProducts && piggyProducts.length > 0) {
-    const matching = piggyProducts.filter((p) => {
-      if (p.min !== null && p.max !== null) return cents >= p.min && cents <= p.max;
-      return p.values.includes(cents);
-    });
+    const matching = piggyMatches(cents, piggyProducts);
     if (matching.length > 0) {
-      matching.sort((a, b) => {
-        if (b.discountBps !== a.discountBps) return b.discountBps - a.discountBps;
-        return piggyProductPriority(b) - piggyProductPriority(a);
-      });
       const best = matching[0];
       offers.push({
         provider: "piggy",
         brandId: piggyBrandId,
         productId: best.id,
         productName: best.name,
-        maxQuantity: best.maxQuantity,
+        maxQuantity: Math.max(...matching.map((p) => p.maxQuantity)),
         discountBps: best.discountBps,
         paymentCents: discountedCents(cents, best.discountBps),
         instantDelivery: best.instantDelivery,
@@ -901,6 +900,15 @@ const PIGGY_ORDER_CENTS = 250_000;
 export const mostCards = (offer: ProviderOffer | null, cents: number): number =>
   offer?.provider === "piggy" ? Math.max(1, Math.min(offer.maxQuantity, Math.floor(PIGGY_ORDER_CENTS / cents))) : 1;
 
+/** `offer` for an order of `count` cards of `cents`: PiggyCards can sell one value as several products, and the best
+ * for one card may have fewer left than another. */
+export function offerForCards<T extends ProviderOffer | null>(offer: T, count: number, cents: number, products: readonly GiftCardProduct[] | null): T {
+  const product = offer?.provider === "piggy" && count > 1 ? piggyMatches(cents, products ?? []).find((p) => p.maxQuantity >= count) : undefined;
+  if (!product) return offer;
+  const { id, name, discountBps, instantDelivery } = product;
+  return { ...offer, productId: id, productName: name, discountBps, paymentCents: discountedCents(cents, discountBps), instantDelivery };
+}
+
 /** Several smaller cards that are worth `cents` together. */
 export interface SeveralCards {
   cents: number;
@@ -916,8 +924,10 @@ export function asSeveralCards(cents: number, offer: ProviderOffer | null, produ
   let best: SeveralCards | null = null;
   for (const value of values) {
     const count = cents / value;
-    const each = pickOffersForAmount(value, [], brandId, products, { ctx: false, piggy: true })[0] ?? null;
-    if (!each || each.paymentCents === null || count > mostCards(each, value)) continue;
+    const one = pickOffersForAmount(value, [], brandId, products, { ctx: false, piggy: true })[0] ?? null;
+    if (count > mostCards(one, value)) continue;
+    const each = offerForCards(one, count, value, products);
+    if (!each || each.paymentCents === null) continue;
     const paymentCents = each.paymentCents * count;
     // Each card's price is rounded: a cent a card is no saving.
     if (paymentCents < (best?.paymentCents ?? (offer?.paymentCents ?? Infinity) - count)) best = { cents: value, count, paymentCents };

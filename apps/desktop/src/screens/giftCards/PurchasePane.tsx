@@ -42,6 +42,7 @@ import {
   formatMoney,
   formatPlainAmount,
   mostCards,
+  offerForCards,
   parseCents,
   pickOffersForAmount,
   presetAmountsForRange,
@@ -363,7 +364,7 @@ export function PurchasePane({
   const activeMode = hasFixed && hasRange ? mode : hasFixed ? "fixed" : "custom";
   const cents = activeMode === "fixed" ? fixedCents : parseCents(customInput);
 
-  const offers = useMemo(() => {
+  const offersForOne = useMemo(() => {
     if (cents === null || cents <= 0) return [];
     return pickOffersForAmount(
       cents,
@@ -383,6 +384,15 @@ export function PurchasePane({
     [ctxOffers, products, effectiveBitrefill, cardsrelayOffers],
   );
 
+  // How many cards of which value: another value starts at one again.
+  const [wanted, setWanted] = useState<{ cents: number; count: number } | null>(null);
+  useEffect(() => setWanted((w) => (w?.cents === cents ? w : null)), [cents]);
+  const maxCards = cents === null ? 1 : mostCards(chooseOffer(offersForOne, preferredProvider), cents);
+  const cards = wanted !== null && wanted.cents === cents ? Math.min(wanted.count, maxCards) : 1;
+  const offers = useMemo(
+    () => (cents === null ? offersForOne : offersForOne.map((o) => offerForCards(o, cards, cents, products))),
+    [offersForOne, cards, cents, products],
+  );
   const bestOffer = offers[0] ?? null;
   const chosen = chooseOffer(offers, preferredProvider);
   const pickedProvider =
@@ -424,11 +434,6 @@ export function PurchasePane({
   }, [authNeeded, ctxSignedIn, piggySignedIn, cardsrelaySignedIn, chosen?.provider]);
 
   const needsBitrefillGuestEmail = chosen?.provider === "bitrefill" && !chosen.accountSignedIn;
-  // How many cards of which value: another value starts at one again.
-  const [wanted, setWanted] = useState<{ cents: number; count: number } | null>(null);
-  useEffect(() => setWanted((w) => (w?.cents === cents ? w : null)), [cents]);
-  const maxCards = cents === null ? 1 : mostCards(chosen, cents);
-  const cards = wanted !== null && wanted.cents === cents ? Math.min(wanted.count, maxCards) : 1;
   const worthCents = (cents ?? 0) * cards;
   const several = useMemo(
     () => (cents === null || cents <= 0 || cards > 1 || !piggySignedIn || comparingRates ? null : asSeveralCards(cents, bestOffer, products, merchant.piggy?.brand.id ?? null)),

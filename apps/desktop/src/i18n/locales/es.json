@@ -2290,7 +2290,7 @@
   "errors.giftCards.dailyLimit": "Alcanzaste el límite de gasto diario. Inténtalo de nuevo mañana.",
   "errors.giftCards.email": "Introduce una dirección de correo válida.",
   "errors.giftCards.enterCode": "Introduce el código de 6 dígitos del correo.",
-  "errors.giftCards.fewerLeft": "PiggyCards no tiene tantas tarjetas como esta. Elige menos.",
+  "errors.giftCards.fewerLeft": "PiggyCards no tiene tantas tarjetas de este tipo. Elige menos.",
   "errors.giftCards.guestLimit": "Alcanzaste el límite sin cuenta. Inicia sesión para comprar más.",
   "errors.giftCards.invoiceChanged": "Cambió la solicitud de pago del pedido. Vuelve a abrir el pedido.",
   "errors.giftCards.invoiceExpired": "La factura no está disponible o ha vencido.",
