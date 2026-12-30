@@ -2213,6 +2213,20 @@ impl WalletHistory {
         std::borrow::Cow::Owned(txs)
     }
 
+    /// Whether, as things are now, the payment `txid` of `coins` is abandoned, in a block, or
+    /// has lost one of them to a payment in a block or with an InstantSend lock that is known
+    /// to be right.
+    pub(crate) fn is_over(&self, txid: &Txid, coins: &BTreeSet<OutPoint>) -> bool {
+        let its = self.txs.get(txid);
+        its.is_some_and(|e| e.is_abandoned() || e.context.block_info().is_some())
+            || (self.txs.iter())
+                .filter(|(t, e)| *t != txid && e.network_has())
+                .filter(|(t, e)| {
+                    e.context.block_info().is_some() || !self.fork_unverified.contains(*t)
+                })
+                .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
+    }
+
     /// Whether [`Self::mined_by_spends`] put the payment `txid` in its block.
     pub(crate) fn in_a_spent_block(&self, txid: &Txid) -> bool {
         self.in_spent_blocks.contains_key(txid)

@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { BitrefillOrder, CardsRelayOrder, CtxOrder, GiftOrder, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { useBackend, useKeyless } from "../../api/queries";
 import { WAITS_FOR_NETWORK } from "../../api/queryDefaults";
-import { useUi } from "../../app/ui";
+import { ui, useUi } from "../../app/ui";
 import { GiftServicesSheet } from "../services/ServicesSheet";
 import { openGiftCardSettings, useAgreedSellers, useGiftSellers } from "./sellers";
 import { giftFavoritesKey } from "../../app/walletLocalState";
@@ -22,11 +22,12 @@ import { useT } from "../../i18n";
 import { BitrefillAccountPanel, CardsRelayAccountPanel, CtxAccountPanel, PiggyAccountPanel } from "./AccountForms";
 import { migrateGiftFavorites } from "./favorites";
 import { MerchantLogo } from "./MerchantLogo";
-import { CARDSRELAY_NETWORKS, cardsrelayIn, combineOrders, findMerchantForOrder, forgetSignedOutOrders, formatMoney, merchantInitials, mergeMerchants, QUERY_ROOT, type ProviderId, type UnifiedMerchant } from "./model";
+import { CARDSRELAY_NETWORKS, cardsrelayIn, combineOrders, findMerchantForOrder, forgetSignedOutOrders, formatMoney, merchantInitials, mergeMerchants, QUERY_ROOT, type ProviderId, type UnifiedMerchant, type UnifiedOrder } from "./model";
 import { OrderPane } from "./OrderPane";
-import { ProviderIdentity } from "./ProviderIdentity";
+import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { PurchasePane } from "./PurchasePane";
 import { kickCtxPaymentRetry } from "./useCtxPaymentRetry";
+import { askedCard, type AskedSeller } from "./askedCard";
 import "./giftCards.css";
 
 type ActiveOrder = {
@@ -161,7 +162,17 @@ export function useGiftCatalog(wallet: WalletSummary, network: NetworkInfo) {
     if (catalogReady) migrateGiftFavorites(giftFavoritesKey(walletId, network.dirName, where), merchants, bitrefillMerchants.data ?? []);
   }, [catalogReady, walletId, network.dirName, where, merchants, bitrefillMerchants.data]);
 
+  const account = (query: { isPending: boolean }, signedIn: boolean): AskedSeller["account"] => (signedIn ? "signedIn" : query.isPending ? "reading" : "signedOut");
+  const asked: Record<ProviderId, AskedSeller> = {
+    piggy: { on: piggyOn, agreed: agreed.piggy, account: account(piggyAccount, piggySignedIn), ordersRead: piggyOrders.isSuccess },
+    ctx: { on: ctxOn, agreed: agreed.ctx, account: account(ctxAccount, ctxSignedIn), ordersRead: ctxOrders.isSuccess },
+    // Its orders need no account.
+    bitrefill: { on: bitrefillOn, agreed: agreed.bitrefill, account: "signedIn", ordersRead: bitrefillOrders.isSuccess },
+    cardsrelay: { on: cardsrelayOn, agreed: agreed.cardsrelay, account: account(cardsrelayAccount, cardsrelaySignedIn), ordersRead: cardsrelayOrders.isSuccess },
+  };
+
   return {
+    asked,
     /** Some seller is on, agreed to or not. */
     on: piggyOn || ctxOn || bitrefillOn || cardsrelayOn,
     piggySupported,
@@ -204,6 +215,14 @@ export function useGiftCatalog(wallet: WalletSummary, network: NetworkInfo) {
 }
 
 export type GiftCatalog = ReturnType<typeof useGiftCatalog>;
+
+const forgetAsked = () => ui.set({ giftOrder: null });
+
+const activeOrder = (order: UnifiedOrder): ActiveOrder => ({
+  provider: order.provider,
+  id: order.id,
+  preview: { merchantName: order.merchantName, cents: order.cents, currency: order.currency },
+});
 
 /** The order open in a pane, dropped (with its cached voucher) when its provider signs out or
  * switches accounts. */
@@ -448,12 +467,25 @@ export function GiftBuyPane({
 
 // ------------------------------------------------------------------ my gift cards
 
+/** Why a card asked for by its payment is not shown, and the way on. The card stays asked for. */
+function AskedCardNotice({ text, action, onAction }: { text: string; action: string; onAction: () => void }) {
+  return (
+    <div className="gift-banner" role="status" data-testid="gift-asked-notice">
+      <p>{text}</p>
+      <DashButton variant="tintedBlue" size="small" onClick={onAction}>
+        {action}
+      </DashButton>
+    </div>
+  );
+}
+
 /** The cards bought, newest first, each opening its voucher (and "Buy again" its purchase); the
  * providers' accounts behind Accounts. With every provider off, the way to turn them on. */
 export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet: WalletSummary; network: NetworkInfo; onBack: () => void; onOtherStore?: () => void }) {
   const t = useT();
   const catalog = useGiftCatalog(wallet, network);
   const { active, setActive } = useActiveOrder(catalog, wallet.walletId);
+  const providerName = useProviderName();
   const [accounts, setAccounts] = useState(false);
   const [again, setAgain] = useState<UnifiedMerchant | null>(null);
   const accountsButton = useRef<HTMLButtonElement>(null);
@@ -462,10 +494,35 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
   const compact = useCompact();
   const { walletId } = wallet;
   const c = catalog;
+  // A payment in Activity asks for the card it bought: it opens once its order is listed, over whatever was left open
+  // here, after an agreement or a sign-in when its seller needs one.
+  const asked = useUi((s) => s.giftOrder);
+  const askedOrder = asked && c.orders.find((o) => o.provider === asked.seller && o.id === asked.id);
+  const step = asked && askedCard(!!askedOrder, c.asked[asked.seller]);
+  const unagreed = asked !== null && !c.asked[asked.seller].agreed;
+  useEffect(() => {
+    if (!asked) return;
+    // Never the code of another card in its place, at a till.
+    setActive(null);
+    setAgain(null);
+    if (unagreed) setRefused(false);
+  }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (step === "signIn") setAccounts(true);
+    if (step === "open" && askedOrder) {
+      setAccounts(false);
+      setActive(activeOrder(askedOrder));
+    }
+    if (step === "open") forgetAsked();
+  }, [step, askedOrder, setActive]);
   // Shown again (after an order, say): the CTX `Payment` retry runs once, so a report that is due
   // goes now and a sent order moves on without waiting out the retry's timer.
   useEffect(() => kickCtxPaymentRetry(walletId, network.dirName), [walletId, network.dirName]);
 
+  const off = step === "off" && (
+    <AskedCardNotice text={t("giftCards.sellerOff", { provider: providerName(asked!.seller) })} action={t("giftCards.openSettings")} onAction={openGiftCardSettings} />
+  );
+  if (off && (!c.on || none)) return off;
   if (!c.on)
     return (
       <div className="gift-banner" data-testid="gift-unavailable">
@@ -477,7 +534,17 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
     );
 
   // A card bought from a seller not agreed to can't be read: it asks rather than leave the card out.
-  const asking = missing && (none || !refused) && <GiftServicesSheet sellers={sellers} onAgreed={() => undefined} onClose={none ? onBack : () => setRefused(true)} />;
+  const asking = !off && missing && (none || !refused) && (
+    <GiftServicesSheet
+      sellers={sellers}
+      onAgreed={() => undefined}
+      onClose={() => {
+        if (unagreed) forgetAsked();
+        if (none) onBack();
+        else setRefused(true);
+      }}
+    />
+  );
   if (none) return asking;
 
   const anySignedIn = c.piggySignedIn || c.ctxSignedIn || c.bitrefillSignedIn || c.cardsrelaySignedIn;
@@ -513,7 +580,15 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
         </div>
       )}
       {asking}
-      {accounts && <GiftAccountsSheet wallet={wallet} catalog={c} onClose={() => setAccounts(false)} returnFocus={() => accountsButton.current} />}
+      {off}
+      {step === "missing" && (
+        <AskedCardNotice text={t("giftCards.notInAccount", { provider: providerName(asked!.seller) })} action={t("giftCards.accounts")} onAction={() => setAccounts(true)} />
+      )}
+      {accounts && <GiftAccountsSheet wallet={wallet} catalog={c} onClose={() => {
+            // Closed instead of signing in: the card is no longer asked for.
+            if (step === "signIn") forgetAsked();
+            setAccounts(false);
+          }} returnFocus={() => accountsButton.current} />}
       <div className={`gift-body${active ? " has-detail" : ""}`}>
         <div className="gift-list-pane">
           {c.ordersLoading && !c.ordersSealed && c.orders.length === 0 && <LoadingState testId="gift-orders-loading" text={t("giftCards.loadingOrder")} />}
@@ -528,7 +603,7 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
               </p>
             )
           )}
-          {!c.ordersLoading && !c.ordersError && !c.ordersSealed && c.orders.length === 0 && <EmptyState title={t("giftCards.noCards")} testId="gift-orders-empty" />}
+          {!off && step !== "missing" && !c.ordersLoading && !c.ordersError && !c.ordersSealed && c.orders.length === 0 && <EmptyState title={t("giftCards.noCards")} testId="gift-orders-empty" />}
           {c.orders.length > 0 && !c.ordersSealed && (
             <ul className="gift-orders-list" data-testid="gift-orders-list">
               {c.orders.map((order) => {
@@ -544,7 +619,10 @@ export function MyGiftCards({ wallet, network, onBack, onOtherStore }: { wallet:
                       className={`gift-order-row${selected ? " is-selected" : ""}`}
                       aria-pressed={selected}
                       data-testid={`gift-order-${order.id}`}
-                      onClick={() => setActive({ provider: order.provider, id: order.id, preview: { merchantName: order.merchantName, cents: order.cents, currency: order.currency } })}
+                      onClick={() => {
+                        forgetAsked();
+                        setActive(activeOrder(order));
+                      }}
                     >
                       {matched ? (
                         <MerchantLogo walletId={walletId} networkDir={network.dirName} merchant={matched} piggySignedIn={c.piggySignedIn} piggyCatalogReady={c.piggyCatalogReady} />

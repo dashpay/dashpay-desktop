@@ -49,6 +49,8 @@ type Props = {
   wallets?: readonly WalletPayee[];
   wallet?: WalletPayee | null;
   walletChecking?: boolean;
+  /** What a recipient being looked at waits for, when that is known. */
+  waitsFor?: string | null;
   disabled: boolean;
   addressError: string | null;
   shieldedHint: boolean;
@@ -71,7 +73,7 @@ type Props = {
 };
 
 export function RecipientField({
-  addressOnly, walletId, network, owner, retryOwner, inputRef, text, address, external = null, contact, found, wallets = [], wallet = null, walletChecking = false, disabled,
+  addressOnly, walletId, network, owner, retryOwner, inputRef, text, address, external = null, contact, found, wallets = [], wallet = null, walletChecking = false, waitsFor = null, disabled,
   addressError, shieldedHint, note, onText, onValidation, onAddress, onExternal, scanner, onContact, onWallet, onFound, onAddressBook, onMyself, onSaved, onClear,
 }: Props) {
   const t = useT();
@@ -638,7 +640,7 @@ export function RecipientField({
               </DashButton>
             </span>
           ) : (
-            checking ? <span className="pay-scan-hint">{t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
+            checking ? <span className="pay-scan-hint">{waitsFor ?? t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
           )
         )}
       </div>

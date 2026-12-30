@@ -31,6 +31,8 @@ The minimum for this swap is {} {symbol}.
     The minimum for this swap is 12 12.
 The maximum for this swap is {} {symbol}.
     The swap maximum is 12 12.
+NEAR Intents declined the request.
+    NEAR Intents declined the request. Check the details and try again.
 No quote for this XRP address. It may need a destination tag, which swaps can't send.
     This XRP address may need a destination tag, which swaps can't send.
 Swaps can't send to an exchange's Stellar address.
@@ -105,6 +107,10 @@ Could not open the swap explorer link.
 # dw-app/src/api/dex/providers.rs
 Could not reach NEAR Intents. Check your connection and try again.
     Could not reach NEAR Intents. Check your connection and try again.
+NEAR Intents is unavailable right now. Try again later.
+    NEAR Intents isn't available right now. Try again later.
+Maya Protocol is unavailable right now. Try again later.
+    Maya Protocol isn't available right now. Try again later.
 Connection interrupted while reading swap provider response.
     —
 Could not initialize the Dash DEX network client.
@@ -113,10 +119,6 @@ Swap provider response was unexpectedly large.
     —
 NEAR Intents is busy. Wait a moment and try again.
     NEAR Intents is busy. Wait a moment and try again.
-NEAR Intents is unavailable right now. Try again later.
-    NEAR Intents isn't available right now. Try again later.
-NEAR Intents declined the request.
-    NEAR Intents declined the request. Check the details and try again.
 NEAR Intents declined the request (HTTP {}).
     NEAR Intents declined the request. Check the details and try again.
 Unexpected response format from NEAR Intents.
