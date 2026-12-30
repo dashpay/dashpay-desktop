@@ -310,7 +310,7 @@ export const dashpay = {
       title: "You’re all set",
       names: "This wallet now has {names}.",
       identity: "Your identity now belongs to this wallet.",
-      phrase: "This wallet’s recovery phrase restores it from now on.",
+      phrase: "This wallet’s recovery phrase restores your identity from now on.",
     },
     /** Under the key's field. */
     problem: {

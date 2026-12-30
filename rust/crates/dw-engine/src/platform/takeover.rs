@@ -514,8 +514,9 @@ impl TakeoverWallet for SessionWallet {
     ) -> Result<(Vec<IdentityPublicKey>, VaultIdentitySigner), PlatformError> {
         let (grant, quote) = self.grant.clone().ok_or(PlatformError::GrantInvalid)?;
         let index = self.next_index().await?;
-        let known = (self.lib.identities().await?.iter()).map(|(i, _)| i + 1);
-        if index - known.max().unwrap_or(0) >= registration_look::NEAR_GAP {
+        let held = self.lib.identities().await?;
+        let searched = held.iter().map(|(i, _)| i.saturating_add(1)).max();
+        if index.saturating_sub(searched.unwrap_or(0)) >= registration_look::NEAR_GAP {
             return Err(PlatformError::InvalidArgument {
                 detail: "a restore would not search as far as the next free index".into(),
             });

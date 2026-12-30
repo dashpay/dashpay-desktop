@@ -7395,6 +7395,16 @@ select.verbatim,
   gap: var(--dw-space-s);
 }
 
+:where(:root:not([data-layout="compact"])) .identities-empty {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dw-space-s);
+}
+
+:where(:root:not([data-layout="compact"])) .identities-empty > p {
+  flex-basis: 100%;
+}
+
 .identities-list,
 .identity-names {
   width: 100%;
