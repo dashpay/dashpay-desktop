@@ -1715,6 +1715,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_new_start_has_ten_minutes_for_the_headers() {
+        for missing in [0, 6_000] {
+            let (mut t, mut now) = headers_hang(missing);
+            assert!(!wait(&mut t, &mut now, 500), "{missing}");
+            t.set_running(false);
+            t.set_running(true);
+            t.on_network_event(&NetworkEvent::PeerConnected(PEER.parse().unwrap()));
+            t.on_progress(&asks_for_headers(305, 0, missing));
+            assert!(!wait(&mut t, &mut now, 599), "{missing}");
+            assert!(wait(&mut t, &mut now, 1), "{missing}");
+            assert!(t.snapshot().stuck, "{missing}");
+        }
+    }
+
     /// After a sleep the connection may be gone, though still listed.
     #[test]
     fn a_long_gap_starts_the_time_for_the_headers_over() {
