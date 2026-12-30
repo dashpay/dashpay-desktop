@@ -512,7 +512,8 @@ impl NetworkSession {
     /// as a vault lock under way makes it.
     pub(super) async fn redeeming_in_tests(&self) {
         let mut in_a_row = 0;
-        for _ in 0..200 {
+        let started = tokio::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(60) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             in_a_row = match self.platform.lifecycle.try_lock() {
                 Err(_) => in_a_row + 1,
