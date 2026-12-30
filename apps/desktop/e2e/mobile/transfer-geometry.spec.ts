@@ -51,7 +51,7 @@ const PHONES = [
 const mayStopOnARow = (device: string, scale: string) => device === "360×640" || (scale === "1.3" && device === "SE");
 
 async function open(page: Page, extra = "", theme: "light" | "dark" = "light", mixing = false) {
-  await openPhone(page, "funded", theme, `${insets(extra)}${mixing ? "&coinjoin=on" : ""}`, os(test.info().project.name));
+  await openPhone(page, "funded", theme, insets(extra), os(test.info().project.name));
   if (mixing) await enableCoinJoin(page);
   await page.getByTestId("shortcut-transfer").tap();
   await page.getByTestId("amount-keypad").waitFor();

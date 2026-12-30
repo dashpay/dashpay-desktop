@@ -288,6 +288,26 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
+  it("keeps a closed sheet closed while an unknown default settles", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    t.close();
+    t.leaveMixing({ ...POOLS, core: null, shielded: undefined, platform: undefined });
+    expect(t.open).toBe(false);
+    t.settleDefault(undefined);
+    expect(t.open).toBe(false);
+  });
+
+  it("does nothing when leaving Mixing is repeated after the first fallback", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    t.close();
+    t.leaveMixing(POOLS);
+    const state = { open: t.open, from: t.from, to: t.to, route: t.route, version: t.version() };
+    t.leaveMixing(POOLS);
+    expect({ open: t.open, from: t.from, to: t.to, route: t.route, version: t.version() }).toEqual(state);
+  });
+
   it("resets a failed Mixing start before a named route opens", () => {
     const { t, mix } = model();
     t.start("coreToMixing");

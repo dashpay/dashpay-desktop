@@ -545,7 +545,7 @@ const missed = (page: Page, sel: string) =>
 async function openTransfer(page: Page, info: { project: { name: string } }, mixing = false) {
   const ios = !info.project.name.startsWith("android");
   await page.setViewportSize({ width: 360, height: 640 });
-  await openPhone(page, "funded", "light", `&textScale=1.3${ios ? "&safeTop=47&safeBottom=34" : "&safeTop=24&safeBottom=16"}${mixing ? "&coinjoin=on" : ""}`, ios ? "ios" : "android");
+  await openPhone(page, "funded", "light", `&textScale=1.3${ios ? "&safeTop=47&safeBottom=34" : "&safeTop=24&safeBottom=16"}`, ios ? "ios" : "android");
   // Mixing is in the To list after the wallet asked for CoinJoin and its setting is enabled.
   if (mixing) await enableCoinJoin(page);
   await page.getByTestId("shortcut-transfer").tap();
@@ -662,7 +662,7 @@ for (const [what, trigger, option] of [
   test(`a pick removes the list in the frame it applies, as main does: Transfer ${what}`, async ({ page }) => {
     // A loaded WebKit draws frames slowly: the frames watched take their time.
     test.setTimeout(60_000);
-    await openPhone(page, "funded", "light", option === "transfer-picker-mixing" ? "&coinjoin=on" : "");
+    await openPhone(page, "funded");
     if (option === "transfer-picker-mixing") await enableCoinJoin(page);
     await page.getByTestId("shortcut-transfer").tap();
     await page.getByTestId("amount-keypad").waitFor();
@@ -857,7 +857,7 @@ test("a sheet that fits itself comes to rest where it would with a dismissed lis
 });
 
 test("a sheet closed as its dropdown's list closes takes the list with it; a sliding copy shows none", async ({ page }) => {
-  await openPhone(page, "funded", "light", "&coinjoin=on");
+  await openPhone(page, "funded");
   await enableCoinJoin(page);
   await page.getByTestId("shortcut-transfer").tap();
   await page.getByTestId("transfer-to").waitFor();

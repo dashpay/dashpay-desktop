@@ -1016,12 +1016,14 @@ export class TransferModel extends Model {
   leaveMixing(pools: Pools) {
     if (this.to !== "mixing" || this.flows.mix.busy) return;
     const fallback = defaultRoute(pools);
-    if (fallback === undefined) {
-      this.awaitingDefault = true;
-      this.changed();
+    if (fallback === undefined && this.open) {
+      if (!this.awaitingDefault) {
+        this.awaitingDefault = true;
+        this.changed();
+      }
       return;
     }
-    if (this.open && fallback !== null) {
+    if (this.open && fallback !== null && fallback !== undefined) {
       this.select(ROUTES[fallback].from, ROUTES[fallback].to);
       return;
     }

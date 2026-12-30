@@ -79,7 +79,7 @@ for (const withBars of [true, false])
         test.setTimeout(600_000);
         const sweeps = SWEEPS.map((s) => s.sizes[0]);
         await page.setViewportSize(sweeps[0]);
-        await openPhone(page, "funded", "light", `&textScale=${scale}${withBars ? bars() : ""}${to === "mixing" ? "&coinjoin=on" : ""}`, os(test.info().project.name));
+        await openPhone(page, "funded", "light", `&textScale=${scale}${withBars ? bars() : ""}`, os(test.info().project.name));
         if (to === "mixing") await enableCoinJoin(page);
         await page.getByTestId("shortcut-transfer").tap();
         await page.getByTestId("amount-keypad").waitFor();

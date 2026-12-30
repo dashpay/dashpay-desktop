@@ -69,16 +69,15 @@ export async function mixedBefore(page: Page) {
  * tests that intentionally exercise the Mixing form while the setting is on. */
 export async function enableCoinJoin(page: Page) {
   await mixedBefore(page);
+  const settingsReads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "coinjoin_settings").length);
+  const before = await settingsReads();
   await page.evaluate(() => {
     const f = window.__dwFixture!;
     const walletId = f.world.wallets[0].summary.walletId;
-    // Keep the mixer running while the phone guard refreshes. This prevents it from turning
-    // the setting off before the Transfer sheet can read it, while zero progress leaves the
-    // funded fixture's Core balance available to the form.
+    // Keep the mixer running while the phone guard refreshes so it cannot turn the setting off.
+    // Zero progress leaves the funded fixture's Core balance available to the form.
     f.world.coinjoin.settings = { ...f.world.coinjoin.settings, enabled: true, targetAmountDash: 2 };
     f.world.coinjoin.mixers[walletId] = {
-      // Keep the phone guard from immediately turning the setting back off. Zero progress
-      // leaves the funded fixture's Core balance available to the form.
       state: "mixing",
       stopReason: null,
       status: { kind: "idle" },
@@ -88,6 +87,7 @@ export async function enableCoinJoin(page: Page) {
     } as never;
     f.emit({ kind: "eventsOverflowed" });
   });
+  await expect.poll(settingsReads).toBeGreaterThan(before);
   await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.coinjoin.settings.enabled)).toBe(true);
   await settle(page);
 }

@@ -1368,7 +1368,7 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
   useModel(platformShield);
   const mixing = useModel(t.flows.mix).busy;
   const hold = usePlatformHold(walletId, move);
-  const pools = useTransferPools(walletId, network, hold, t.route === "coreToMixing");
+  const pools = useTransferPools(walletId, network, hold, t.open && t.route === "coreToMixing");
   const status = useShieldedStatus(walletId).data ?? null;
   const { block } = hold;
   const defaultHere = defaultRoute(pools);
