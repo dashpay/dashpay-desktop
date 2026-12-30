@@ -63,6 +63,7 @@ required_jobs='[
   "UI tests (Playwright WebKit, visual), shard 1 of 3",
   "UI tests (Playwright WebKit, visual), shard 2 of 3",
   "UI tests (Playwright WebKit, visual), shard 3 of 3",
+  "Tauri E2E against dashd (onboarding, settings, tools)",
   "Deep links (linux)",
   "Deep links (macos)",
   "Deep links (windows)",

@@ -5,7 +5,7 @@ import { groupedRows, expectGroupedRows } from "./listGeometry";
 import { boxes, boxOf, expectOneBaseline, expectOneEdge, expectSameBox, expectTapRoom } from "./layoutChecks";
 import { amountRowBoxes, expectAmountInTrack, expectSameAmountFrame } from "./moneyGeometry";
 import { onePlainCoin } from "./fixtureCoins";
-import { fromMore, giftSignInOnPhone, mixedBefore, openGiftOnPhone, openPhone, settle, tab } from "./phone";
+import { enableCoinJoin, fromMore, giftSignInOnPhone, openGiftOnPhone, openPhone, settle, tab } from "./phone";
 import { EXPLORE_ROW, expectRowsCentred, rowCentres } from "./rowGeometry";
 
 // The design audit's measurements for Spend & buy, gift cards, Swap and CoinJoin on a phone, each
@@ -765,7 +765,7 @@ async function openMix(page: Page, place: "page" | "transfer") {
     return page.getByTestId("coinjoin-mix-amount");
   }
   await tab(page, "home");
-  await mixedBefore(page);
+  await enableCoinJoin(page);
   await page.getByTestId("shortcut-transfer").tap();
   await page.getByTestId("transfer-from").waitFor();
   await page.getByTestId("transfer-to").tap();

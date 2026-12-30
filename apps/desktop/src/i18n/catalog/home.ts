@@ -102,6 +102,8 @@ export const home = {
     /** Under a balance offered for spending that is lower than Home's Dash: what of Home's figure it leaves out. */
     gap: {
       coinjoin: "{amount} in CoinJoin",
+      /** CoinJoin denominations on ordinary addresses, including coins still being mixed. */
+      denominated: "{amount} mixed",
       reserved: "{amount} reserved",
       /** Coins locked in coin control (dash-qt "Lock unspent"). */
       locked: "{amount} locked",
@@ -284,7 +286,7 @@ export const home = {
    * progress sheet says `text` too. */
   syncStuck: {
     title: "Sync is stuck",
-    text: "DashPay is connected, but syncing hasn't moved for a while. Reset chain data and resync to start over. Your wallets and keys are kept. This can take a while, and you can't send until it finishes.",
+    text: "DashPay is connected, but syncing hasn't moved for a while. Restart DashPay Desktop first. If that doesn't help, reset chain data and resync. Your wallets and keys are kept. A resync can take a while, and you can't send until it finishes.",
   },
   /** Open wallets whose history starts before the block data this install keeps: their earlier
    * payments are missing until chain data is reset. `wallet` is a wallet's name. */

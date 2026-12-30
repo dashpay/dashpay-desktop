@@ -219,10 +219,6 @@ async function main() {
   const texts = (css: string) => wd.script<string[]>(`return [...document.querySelectorAll(arguments[0])].map((e) => e.textContent.trim())`, [css]);
   const ids = (css: string) =>
     wd.script<string[]>(`return [...document.querySelectorAll(arguments[0])].filter((e) => e.offsetParent !== null).map((e) => e.dataset.testid)`, [css]);
-  const clickText = async (css: string, text: string) => {
-    for (const el of await wd.findAll(css)) if ((await wd.text(el)).trim() === text) return void (await wd.click(el));
-    throw new Error(`no ${css} reads the expected text`);
-  };
   const waitText = (css: string, want: RegExp, what: string) =>
     poll(TIMEOUT_MS, what, async () => {
       const el = await wd.find(css);
@@ -328,7 +324,7 @@ async function main() {
     await wd.press(tid("onboarding-phrase-continue"));
     await step("onboarding: verify phrase", "onboarding-verifyPhrase", true);
     const positions = (await texts(`${tid("verify-slot")} .verify-slot-label`)).map((l) => Number(l.replace(/\D+/g, "")) - 1);
-    for (const p of positions) await clickText(tid("verify-chip"), created[p]!);
+    for (const p of positions) await wd.pressFree(tid("verify-chip"), created[p]!, "an asked word");
     await step("onboarding: done", "onboarding-done");
     await wd.press(tid("onboarding-open"));
     await wd.waitFor(tid("hero"), "the Overview of the created wallet");

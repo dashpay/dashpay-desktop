@@ -183,7 +183,6 @@ for (const theme of THEMES) {
       await details.getByTestId("tx-abandon-confirm").tap();
       const note = details.getByTestId("tx-action-note");
       await expect(note).toHaveText("Restart DashPay, run Rescan from the wallet's birth, then try Abandon again.");
-      await note.scrollIntoViewIfNeeded();
       await expect(note).toBeInViewport({ ratio: 1 });
       expect(await horizontalOverflow(page)).toEqual([]);
       await expect(details.getByTestId("tx-abandon-confirm")).toBeEnabled();
