@@ -8,7 +8,7 @@ import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
 async function open(page: Page, scenario = "empty-activity", extra = "") {
   const errors = trackPageErrors(page);
-  await openPhone(page, scenario, "light", extra);
+  await openPhone(page, scenario, "light", extra, test.info().project.name.startsWith("android") ? "android" : "ios");
   await tab(page, "contacts");
   await page.getByTestId("join-intro").waitFor();
   await settle(page);
@@ -469,4 +469,20 @@ test("the identity-only source sheet describes an identity without a username", 
   await expect(sheet).not.toContainText("username");
   await expect(sheet.getByTestId("pay-with-platform-note")).toHaveText("This payment will be public");
   expect(errors).toEqual([]);
+});
+
+test("Advanced scrolls clear of the two-line Move button at larger text", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await open(page, "empty-activity", "&textScale=1.3");
+  await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await page.getByTestId("join-move").waitFor();
+  await fontsReady(page);
+  const advanced = page.getByTestId("join-advanced");
+  await advanced.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await settle(page);
+  const row = await advanced.boundingBox();
+  const bar = await page.locator(".join-actions").boundingBox();
+  expect(row!.y + row!.height).toBeLessThanOrEqual(bar!.y);
 });
