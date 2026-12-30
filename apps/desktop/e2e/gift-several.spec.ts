@@ -189,21 +189,25 @@ for (const theme of THEMES) {
   });
 }
 
-test("several cards come from the product that has enough of them left, at its price", async ({ page }) => {
-  const fifty: GiftCardProduct = { id: 1, name: "Hudson Market $50", values: [5000], min: null, max: null, maxQuantity: 1, discountBps: 1100, instantDelivery: true };
-  await openCard(page, "light", [fifty, { ...fifty, id: 2, maxQuantity: 4, discountBps: 1000 }]);
-  await page.getByTestId("gift-amount-5000").click();
-  const summary = page.getByTestId("gift-summary");
-  await expect(summary).toContainText("$44.50");
-  await expect(page.getByTestId("gift-purchase-pane")).toContainText("Up to 4 in one order");
-  await page.getByTestId("gift-quantity-more").click();
-  await expect(summary).toContainText("$90.00");
-  await page.getByTestId("gift-quantity-less").click();
-  await expect(summary).toContainText("$44.50");
-  await page.getByTestId("gift-quantity-more").click();
-  await page.getByTestId("gift-quote-submit").click();
-  await expect(page.getByTestId("gift-order-pane")).toBeVisible();
-});
+for (const theme of THEMES) {
+  test(`several cards come from the product that has enough of them left, at its price (${theme})`, async ({ page }) => {
+    const fifty: GiftCardProduct = { id: 1, name: "Hudson Market $50", values: [5000], min: null, max: null, maxQuantity: 1, discountBps: 1100, instantDelivery: true };
+    await openCard(page, theme, [fifty, { ...fifty, id: 2, maxQuantity: 4, discountBps: 1000 }]);
+    await page.getByTestId("gift-amount-5000").click();
+    const summary = page.getByTestId("gift-summary");
+    await expect(summary).toContainText("$44.50");
+    await shot(page, theme, "14-one-at-its-price");
+    await expect(page.getByTestId("gift-purchase-pane")).toContainText("Up to 4 in one order");
+    await page.getByTestId("gift-quantity-more").click();
+    await expect(summary).toContainText("$90.00");
+    await shot(page, theme, "15-two-at-theirs");
+    await page.getByTestId("gift-quantity-less").click();
+    await expect(summary).toContainText("$44.50");
+    await page.getByTestId("gift-quantity-more").click();
+    await page.getByTestId("gift-quote-submit").click();
+    await expect(page.getByTestId("gift-order-pane")).toBeVisible();
+  });
+}
 
 for (const theme of THEMES) {
   test(`no more cards are offered than PiggyCards has, and fewer left than chosen says so before an order (${theme})`, async ({ page }) => {
