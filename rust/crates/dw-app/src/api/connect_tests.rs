@@ -795,6 +795,61 @@ fn walletconnect_decline_clears_open_entries_without_touching_started_or_deep_li
     assert_eq!(link_id(&remaining[0]), id_started);
 }
 
+/// A sheet or quote is not offered for a WalletConnect request that ended
+/// before its read or while it ran, though the read succeeds. A started
+/// approval and a deep link are read as before.
+#[test]
+fn a_walletconnect_request_that_ended_gets_no_sheet_or_quote() {
+    type End = fn(&Inbox, &str);
+    let ends: [End; 3] = [
+        |inbox, id| assert!(inbox.connect.expire(id)),
+        |inbox, _| assert_eq!(inbox.decline_walletconnect(None), 1),
+        |inbox, id| inbox.connect.refuse(id, Status::Invalid),
+    ];
+    let inbox = Inbox::default();
+    let mut waiting = Vec::new();
+    let mut request = |n: u64| {
+        let (id, rx) = inbox
+            .deliver_walletconnect_app_connect(
+                &connect_uri(false),
+                "https://a.example",
+                "A",
+                format!("sess-{n}"),
+                n,
+                TEST_WC_WALLET.into(),
+            )
+            .unwrap();
+        waiting.push(rx);
+        id
+    };
+    let read = |id: &str, during: &dyn Fn()| {
+        let mut ran = false;
+        let answer = tauri::async_runtime::block_on(super::while_asked(&inbox.connect, id, async {
+            ran = true;
+            during();
+            Ok(7)
+        }));
+        (ran, answer)
+    };
+    let stale = || Err(AppError::from(ConnectError::Stale));
+    for (n, end) in (1..).zip(ends) {
+        let id = request(n);
+        assert_eq!(read(&id, &|| ()), (true, Ok(7)));
+        assert_eq!(read(&id, &|| end(&inbox, &id)), (true, stale()));
+        assert_eq!(read(&id, &|| ()), (false, stale()));
+    }
+
+    let started = request(9);
+    assert!(inbox.connect.start(&started).is_some());
+    assert_eq!(read(&started, &|| ()), (true, Ok(7)));
+    assert!(inbox.connect.expire(&started));
+    assert_eq!(read(&started, &|| ()), (true, Ok(7)));
+
+    let os = link_id(&take(&inbox, &connect_uri(true), LinkOrigin::Os));
+    assert!(inbox.connect.decline(&os));
+    assert_eq!(read(&os, &|| ()), (true, Ok(7)));
+}
+
 #[test]
 fn walletconnect_sign_in_is_scoped_to_the_session_wallet() {
     let inbox = Inbox::default();
