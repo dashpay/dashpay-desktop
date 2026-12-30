@@ -738,6 +738,7 @@ fn one_is_known_by_its_record_or_its_note() {
     let address = new(&[FOREIGN], 1);
     let asks = AbandonedPayment {
         duffs: None,
+        unsure: true,
         ..open(&first, Some(FOREIGN))
     };
     assert_eq!(wallet.earlier(&address), [asks]);
