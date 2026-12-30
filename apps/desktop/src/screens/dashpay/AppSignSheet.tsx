@@ -418,6 +418,7 @@ export function AppSignSheet({
   const networkReady = sync !== undefined && !awaitsMasternodes(sync, dashpaySync.data?.quorumSource);
   useModel(flow);
   useEffect(() => {
+    flow.attach();
     flow.rebind(backend, walletId, onClose);
     flow.setNetworkReady(networkReady);
     flow.ensureLoaded(networkReady);

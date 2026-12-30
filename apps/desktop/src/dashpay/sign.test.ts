@@ -120,6 +120,42 @@ describe("SignFlow over fixture IPC", () => {
     expect(fixture.world.sign?.[SIGN_LINKS.ok]?.answer).toBeNull();
   });
 
+  it("restarts a temporary read that began before the network became ready", async () => {
+    fixture.deliverLinks([{ kind: "appSign", linkId: SIGN_LINKS.ok, returnsTo: SIGN_HOST }]);
+    await backend.takeLinks("testnet");
+    const real = backend.appSignSheet.bind(backend);
+    let rejectFirst!: (e: unknown) => void;
+    let releaseSecond!: () => void;
+    const read = vi.spyOn(backend, "appSignSheet")
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseSecond = () => void real(FIXTURE_WALLET_ID, SIGN_LINKS.ok).then(resolve); }));
+    const flow = new SignFlow(backend, FIXTURE_WALLET_ID, SIGN_LINKS.ok, SIGN_HOST, vi.fn());
+    flow.setNetworkReady(false);
+    void flow.load(false);
+    flow.setNetworkReady(true);
+    rejectFirst(err("platform.timeout"));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    releaseSecond();
+    await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
+    expect(flow.canRetryLoad).toBe(false);
+  });
+
+  it("finishes an in-flight read after lock and unlock remount", async () => {
+    fixture.deliverLinks([{ kind: "appSign", linkId: SIGN_LINKS.ok, returnsTo: SIGN_HOST }]);
+    await backend.takeLinks("testnet");
+    const real = backend.appSignSheet.bind(backend);
+    let release!: () => void;
+    vi.spyOn(backend, "appSignSheet").mockImplementation(() => new Promise((resolve) => { release = () => void real(FIXTURE_WALLET_ID, SIGN_LINKS.ok).then(resolve); }));
+    const flow = new SignFlow(backend, FIXTURE_WALLET_ID, SIGN_LINKS.ok, SIGN_HOST, vi.fn());
+    flow.setNetworkReady(true);
+    void flow.load(true);
+    flow.stop();
+    flow.attach();
+    flow.ensureLoaded(true);
+    release();
+    await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
+  });
+
   it("loads the sheet, requires passphrase, approves, and returns to the app", async () => {
     const { flow, isClosed } = await open("ok");
     expect(flow.phase).toBe("sheet");

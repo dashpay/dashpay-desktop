@@ -446,6 +446,7 @@ export class ConnectFlow extends Model {
   /** Reads the sheet; a sheet read again keeps what the user picked where it still applies. */
   async load(networkReady = this.#networkReady): Promise<void> {
     this.#networkReady = networkReady;
+    const startedNetworkReady = this.#networkReady;
     const n = ++this.#loads;
     clearTimeout(this.#waitingRetry);
     this.#waitingRetry = undefined;
@@ -482,7 +483,7 @@ export class ConnectFlow extends Model {
       if (n !== this.#loads || this.#closed) return;
       if (!temporary(e)) return this.#fail(e);
       if (!again) {
-        if (this.#networkReady) {
+        if (startedNetworkReady) {
           this.retryableLoad = true;
           return this.#fail(e);
         }
@@ -490,10 +491,13 @@ export class ConnectFlow extends Model {
         this.#waitingRetryActive = true;
         this.phase = "loading";
         this.changed();
-        this.#waitingRetry = setTimeout(() => {
-          this.#waitingRetry = undefined;
-          if (this.waitingForNetwork && !this.#closed) void this.load();
-        }, 10_000);
+        if (this.#networkReady) void this.load();
+        else {
+          this.#waitingRetry = setTimeout(() => {
+            this.#waitingRetry = undefined;
+            if (this.waitingForNetwork && !this.#closed) void this.load();
+          }, 10_000);
+        }
         return;
       }
       clearTimeout(this.#typing);

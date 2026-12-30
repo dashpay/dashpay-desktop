@@ -168,6 +168,8 @@ export class SignFlow extends Model {
   #networkKnown = false;
   #waitingRetry: ReturnType<typeof setTimeout> | undefined;
   #waitingRetryActive = false;
+  #loadInFlight = false;
+  #mounted = true;
 
   constructor(
     private api: SignApi,
@@ -199,10 +201,15 @@ export class SignFlow extends Model {
 
   stop() {
     if (this.#closed) return;
-    this.#loads++;
+    this.#mounted = false;
     clearTimeout(this.#waitingRetry);
     this.#waitingRetry = undefined;
-    this.#waitingRetryActive = false;
+  }
+
+  attach() {
+    this.#mounted = true;
+    if (this.phase === "loading" && !this.#loadInFlight && !this.#closed) void this.load();
+    else if (this.phase === "loading" && this.#waitingRetryActive && !this.#waitingRetry && !this.#closed) this.#scheduleWaitingRetry();
   }
 
   get closable(): boolean {
@@ -225,6 +232,8 @@ export class SignFlow extends Model {
   ensureLoaded(networkReady?: boolean) {
     if (!this.#startedLoad) {
       void this.load(networkReady);
+    } else if (this.phase === "loading" && !this.#loadInFlight && !this.#closed) {
+      void this.load(networkReady);
     }
   }
 
@@ -240,6 +249,8 @@ export class SignFlow extends Model {
       this.#networkKnown = true;
     }
     this.#startedLoad = true;
+    const startedNetworkReady = this.#networkReady;
+    this.#loadInFlight = true;
     const n = ++this.#loads;
     clearTimeout(this.#waitingRetry);
     this.#waitingRetry = undefined;
@@ -268,22 +279,30 @@ export class SignFlow extends Model {
         this.changed();
         return;
       }
-      if (temporary(e) && this.#networkKnown && !this.#networkReady && !this.sheet) {
+      if (temporary(e) && this.#networkKnown && !startedNetworkReady && !this.sheet) {
         this.waitingForNetwork = true;
         this.#waitingRetryActive = true;
         this.phase = "loading";
         this.changed();
-        this.#waitingRetry = setTimeout(() => {
-          this.#waitingRetry = undefined;
-          if (this.waitingForNetwork && !this.#closed) void this.load();
-        }, 10_000);
+        if (this.#networkReady) void this.load();
+        else this.#scheduleWaitingRetry();
         return;
       }
       this.error = e;
       this.canRetryLoad = temporary(e);
       this.phase = "refused";
       this.changed();
+    } finally {
+      if (n === this.#loads) this.#loadInFlight = false;
     }
+  }
+
+  #scheduleWaitingRetry() {
+    if (this.#waitingRetry || !this.#mounted || this.#closed) return;
+    this.#waitingRetry = setTimeout(() => {
+      this.#waitingRetry = undefined;
+      if (this.waitingForNetwork && !this.#closed) void this.load();
+    }, 10_000);
   }
 
   async approve(): Promise<void> {

@@ -345,6 +345,24 @@ describe("the flow over the fixture", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("restarts a temporary read that began before the network became ready", async () => {
+    const { backend } = await open("ok");
+    const real = backend.appConnectSheet.bind(backend);
+    let rejectFirst!: (e: unknown) => void;
+    let releaseSecond!: () => void;
+    const read = vi.spyOn(backend, "appConnectSheet")
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseSecond = () => void real(FIXTURE_WALLET_ID, CONNECT_LINKS.ok).then(resolve); }));
+    const flow = new ConnectFlow(backend, FIXTURE_WALLET_ID, CONNECT_LINKS.ok, "yappr.example", vi.fn());
+    void flow.load(false);
+    flow.setNetworkReady(true);
+    rejectFirst(err("platform.timeout"));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    releaseSecond();
+    await vi.waitFor(() => expect(flow.phase).toBe("sheet"));
+    expect(flow.retryableLoad).toBe(false);
+  });
+
   it("does not reload a flow when readiness changes after the first read", async () => {
     const { flow, backend } = await open("ok");
     const read = vi.spyOn(backend, "appConnectSheet");
