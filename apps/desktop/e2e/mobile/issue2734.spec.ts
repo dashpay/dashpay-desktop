@@ -19,6 +19,7 @@ test("phone Sign waits for Platform, then shows the request", async ({ page }) =
 test("phone Connect retries a temporary failure", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("hero").waitFor();
+  await setNetworkReady(page, true);
   await failFirstPlatformRead(page, "connect");
   await page.evaluate((linkId) => window.__dwFixture!.deliverLinks([{ kind: "appConnect", linkId, returnsTo: "yappr.example" }]), CONNECT_LINKS.ok);
   await page.getByTestId("connect-load-retry").waitFor();
@@ -29,6 +30,7 @@ test("phone Connect retries a temporary failure", async ({ page }) => {
 test("phone Sign retries a temporary failure", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("hero").waitFor();
+  await setNetworkReady(page, true);
   await failFirstPlatformRead(page, "sign");
   await page.evaluate((linkId) => window.__dwFixture!.deliverLinks([{ kind: "appSign", linkId, returnsTo: "yappr.example" }]), SIGN_LINKS.ok);
   await page.getByTestId("sign-retry-load").waitFor();
@@ -51,7 +53,7 @@ test("phone Connect request waiting through lock and unlock still appears", asyn
   await page.getByTestId("lock-field").fill("demo");
   await page.getByTestId("lock-field").press("Enter");
   await page.getByTestId("lock-screen").waitFor({ state: "detached" });
-  await page.getByTestId("connect-binding").waitFor();
+  await expect(page.getByTestId("connect-binding")).toHaveCount(3);
 });
 
 test("phone Sign request waiting through lock and unlock still appears", async ({ page }) => {

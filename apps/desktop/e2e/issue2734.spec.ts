@@ -19,6 +19,7 @@ test("Sign waits for Platform, then shows the request without a press", async ({
 test("Connect offers Try again after a temporary failure when Platform is ready", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("hero").waitFor();
+  await setNetworkReady(page, true);
   await failFirstPlatformRead(page, "connect");
   await page.evaluate((linkId) => window.__dwFixture!.deliverLinks([{ kind: "appConnect", linkId, returnsTo: "yappr.example" }]), CONNECT_LINKS.ok);
   await page.getByTestId("connect-load-retry").waitFor();
@@ -29,6 +30,7 @@ test("Connect offers Try again after a temporary failure when Platform is ready"
 test("Sign offers Try again after a temporary failure when Platform is ready", async ({ page }) => {
   await page.goto(fixtureUrl("dashpay-registered", "light"));
   await page.getByTestId("hero").waitFor();
+  await setNetworkReady(page, true);
   await failFirstPlatformRead(page, "sign");
   await page.evaluate((linkId) => window.__dwFixture!.deliverLinks([{ kind: "appSign", linkId, returnsTo: "yappr.example" }]), SIGN_LINKS.ok);
   await page.getByTestId("sign-retry-load").waitFor();
@@ -38,7 +40,7 @@ test("Sign offers Try again after a temporary failure when Platform is ready", a
 
 test("An expired Connect request has no retry after waiting", async ({ page }) => {
   await openWaiting(page, "connect", "stale");
-  await makeReadyAndExpectSheet(page, "connect").catch(() => undefined);
+  await setNetworkReady(page, true);
   await page.getByTestId("connect-refusal").waitFor();
   await expect(page.getByTestId("connect-load-retry")).toHaveCount(0);
 });
@@ -51,7 +53,7 @@ test("A Connect request waiting through lock and unlock still appears", async ({
   await page.getByTestId("lock-field").fill("demo");
   await page.getByTestId("lock-field").press("Enter");
   await page.getByTestId("lock-screen").waitFor({ state: "detached" });
-  await page.getByTestId("connect-binding").waitFor();
+  await expect(page.getByTestId("connect-binding")).toHaveCount(3);
 });
 
 test("A Sign request waiting through lock and unlock still appears", async ({ page }) => {
