@@ -2106,11 +2106,8 @@
   /* From the row's end to the swap's edge: the content box (cqi) is the row less 24 px at the end;
      the swap is 36 px on the row's centre, with 4 px clear. */
   max-inline-size: calc(50cqi - 34px);
-  overflow: hidden;
   color: var(--dw-role-text-secondary);
   line-height: var(--dw-type-footnote-line);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* An empty caption line is no line: the row's held height is its home. */
@@ -2209,13 +2206,15 @@
 
 /* There a long name ("Abgeschirmt", "Schermato", "Экранированный") passes the row's centre: a smaller circle keeps off it, its
    press as wide as before. */
-[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap {
+[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap,
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight="4"] .transfer-swap {
   width: 26px;
   height: 26px;
   margin: -13px 0;
 }
 
-[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap::before {
+[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap::before,
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight="4"] .transfer-swap::before {
   inset: -9px;
 }
 
@@ -2253,7 +2252,8 @@
 }
 
 /* The last steps (TransferSheet's `lastStep`), each taken only where it makes everything fit. 4: the amount gives up its
-   value in money under the digits (the fee line and the review still say money). 5 (a 360×740 at text size 1.3): From
+   value in money under the digits (the fee line and the review still say money), and From's caption keeps to one line,
+   beside a smaller swap, rather than go. 5 (a 360×740 at text size 1.3): From
    also gives up its caption, what of Home's Dash it leaves out (an amount it refuses still says so), and takes To's two
    lines' height. From's figure stays. */
 [data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row {
@@ -2262,6 +2262,14 @@
 
 [data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row > .ph-amount-sub {
   display: none;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-tight="4"] .transfer-end > .transfer-from-gap {
+  max-inline-size: calc(50cqi - 29px);
+  overflow: hidden;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-layout="compact"] [data-testid="transfer-sheet"][data-tight="5"] .transfer-end > .transfer-from-gap {

@@ -290,7 +290,7 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
         )}
       </span>
       {gap !== null ? (
-        <span className="field-hint transfer-from-gap" id={pendingId} data-testid="transfer-from-gap" title={gap}>
+        <span className="field-hint transfer-from-gap" id={pendingId} data-testid="transfer-from-gap">
           {gap}
         </span>
       ) : (
@@ -298,8 +298,8 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
       )}
       {/* From keeps the line the Dash wallet's difference takes, so nothing moves as it comes or goes or as From changes. */}
       {gap === null && end === "from" && !(fromMixed && pools.mixed?.mixing) && (
-        <span className="field-hint transfer-from-gap is-empty" aria-hidden="true">
-          {"\u00a0"}
+        <span className={`field-hint transfer-from-gap ${pools.coreGapText ? "is-held" : "is-empty"}`} aria-hidden="true">
+          {pools.coreGapText ?? "\u00a0"}
         </span>
       )}
       {fromMixed && pools.mixed?.mixing && (
