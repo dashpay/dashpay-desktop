@@ -8,7 +8,7 @@ const balance = (unconfirmed = 0, locked = 0) => ({ confirmed: 0, unconfirmed, r
 const cj = (duffs: number, inHomeDash = true): CoinJoinMoney => ({ duffs, free: 0, held: duffs, inHomeDash });
 const coin = (amount: number, reserved: boolean, denominated = false) => ({ amount, reserved, userLocked: false, coinjoinDenominated: denominated, confirmations: 6, instantLocked: false, isCoinbase: false, excluded: null }) as unknown as Utxo;
 const lockedCoin = (amount: number, confirmations = 6, more: Partial<Utxo> = {}) => ({ amount, reserved: false, userLocked: true, coinjoinDenominated: false, confirmations, instantLocked: false, isCoinbase: false, excluded: null, ...more }) as unknown as Utxo;
-const gap = (g: Partial<CoreGap>): CoreGap => ({ confirming: 0, coinjoin: 0, reserved: 0, locked: 0, unavailable: 0, ...g });
+const gap = (g: Partial<CoreGap>): CoreGap => ({ confirming: 0, coinjoin: 0, denominated: 0, reserved: 0, locked: 0, unavailable: 0, ...g });
 const fmt = (d: number) => (d / COIN).toFixed(d < COIN / 100 ? 4 : 2);
 
 describe("coreGap", () => {
@@ -65,9 +65,13 @@ describe("coreGap", () => {
     expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [lockedCoin(2 * COIN, 40, { isCoinbase: true })], coinjoin: null })).toEqual(gap({ unavailable: 2 * COIN }));
     expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [lockedCoin(2 * COIN, 6, { excluded: {} as Utxo["excluded"] })], coinjoin: null })).toEqual(gap({ unavailable: 2 * COIN }));
     // A locked CoinJoin coin is in the CoinJoin figure, not said again as locked.
-    expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [{ ...lockedCoin(2 * COIN), coinjoinDenominated: true } as Utxo], coinjoin: cj(2 * COIN) })).toEqual(gap({ coinjoin: 2 * COIN }));
+    expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [{ ...lockedCoin(2 * COIN), coinjoinDenominated: true, coinjoinAccount: true } as Utxo], coinjoin: cj(2 * COIN) })).toEqual(gap({ coinjoin: 2 * COIN }));
     // An unconfirmed locked coin is in what is confirming already.
     expect(coreGap(5 * COIN, 4 * COIN, { balance: balance(COIN), coins: [lockedCoin(COIN, 0)], coinjoin: null })).toEqual(gap({ confirming: COIN }));
+  });
+  it("names ordinary-address mixed denominations separately from CoinJoin", () => {
+    const mixed = { ...lockedCoin(2 * COIN), coinjoinDenominated: true, coinjoinAccount: false } as Utxo;
+    expect(coreGap(5 * COIN, 3 * COIN, { balance: balance(0), coins: [mixed], coinjoin: null, excludesDenominationsInHome: true })).toEqual(gap({ denominated: 2 * COIN }));
   });
   it("says a remainder only when it would show in the figure's last digit", () => {
     expect(coreGap(3_019_500_000, 3_019_000_000, { balance: balance(0), coins: [], coinjoin: null })).toBeNull();
@@ -82,12 +86,13 @@ describe("coreGap", () => {
 
 describe("coreGapParts and coreGapText", () => {
   it("name each part, in Home's amounts, never \"not usable here\"", () => {
-    const parts = gap({ confirming: 20_000_000, coinjoin: 222_000_000 });
+    const parts = gap({ confirming: 20_000_000, coinjoin: 222_000_000, denominated: 100_000_000 });
     expect(coreGapParts(parts, fmt)).toEqual([
       { kind: "confirming", text: "0.20 pending" },
       { kind: "coinjoin", text: "2.22 in CoinJoin" },
+      { kind: "denominated", text: "1.00 mixed" },
     ]);
-    expect(coreGapText(parts, fmt)).toBe("0.20 pending · 2.22 in CoinJoin");
+    expect(coreGapText(parts, fmt)).toBe("0.20 pending · 2.22 in CoinJoin · 1.00 mixed");
   });
   it("name a lock and a remainder in plain words, after the other parts", () => {
     expect(coreGapText(gap({ confirming: 20_000_000, coinjoin: 222_000_000, locked: COIN, unavailable: 50_000_000 }), fmt)).toBe("0.20 pending · 2.22 in CoinJoin · 1.00 locked · 0.50 not available now");
