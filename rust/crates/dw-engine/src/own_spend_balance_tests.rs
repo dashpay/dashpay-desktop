@@ -6204,6 +6204,63 @@ fn a_stored_payment_without_change_is_known_whenever_its_coin_is_claimed() {
     }
 }
 
+/// A payment that is in a block the wallet counted as scanned without it stays pending, also at
+/// the next start. Abandoning it has the blocks read again from its coin's on, and shows it as
+/// confirmed.
+#[test]
+fn abandoning_a_pending_payment_that_a_scanned_block_has_shows_it_as_confirmed() {
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    for whole in [true, false] {
+        let case = format!("without change {whole}");
+        let (_dir, engine, session, id, paid, p) = payment_not_mined_yet(whole, true);
+        let a = OutPoint::new(paid.txid(), 0);
+        let txs = vec![foreign(), p.clone()];
+        let block = (TIP + 1, super::block_with(txs.clone()).block_hash());
+        header_chain(&session, &[block]);
+        let synced = |session: &NetworkSession| {
+            let manager = session.manager().unwrap();
+            let wm = manager.wallet_manager_arc();
+            let read = engine.block_on(async { wm.read().await });
+            let info = read.get_wallet_info(&id.0).unwrap();
+            info.core_wallet.synced_height()
+        };
+        super::deliver(&engine, &session, id, move |wm| {
+            Box::pin(async move { wm.update_wallet_synced_height(&id.0, TIP + 1) })
+        });
+        let status = |session: &Arc<NetworkSession>| shown(&engine, session, id, p.txid());
+        assert_eq!(status(&session), UNCONFIRMED, "{case}");
+        let session = next_start(&engine, session, id, &[block]);
+        session.hub.settle_rereads();
+        assert_eq!(synced(&session), TIP + 1, "{case}");
+        assert_eq!(status(&session), UNCONFIRMED, "{case}: a start");
+
+        abandon(&engine, &session, id, p.txid());
+        assert!(
+            synced(&session) < FUNDED_AT,
+            "{case}: from its coin's block on"
+        );
+        assert!(
+            !spendable(&engine, &session, id, a),
+            "{case}: held meanwhile"
+        );
+        for height in synced(&session) + 1..=TIP + 1 {
+            let txs = match height {
+                FUNDED_AT => vec![paid.clone()],
+                h if h == TIP + 1 => txs.clone(),
+                _ => vec![foreign()],
+            };
+            mined(&engine, &session, id, height, txs);
+            assert!(!spendable(&engine, &session, id, a), "{case}: at {height}");
+        }
+        session.hub.settle_rereads();
+        becomes(&engine, &session, id, p.txid(), (IN_A_BLOCK, &case));
+        assert!(!spendable(&engine, &session, id, a), "{case}");
+        let session = next_start(&engine, session, id, &[block]);
+        becomes(&engine, &session, id, p.txid(), (IN_A_BLOCK, &case));
+        assert!(!spendable(&engine, &session, id, a), "{case}: a start");
+    }
+}
+
 /// [`super::deliver`] that does not wait for what the events started.
 fn unsettled<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
 where
