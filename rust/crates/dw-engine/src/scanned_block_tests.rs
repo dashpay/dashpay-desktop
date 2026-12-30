@@ -1989,6 +1989,7 @@ fn put_back(leaves_again: bool, already_back: bool) {
     if already_back {
         header_chain(&session, &[(height, stored)]);
         engine.block_on(session.reread_balances(id));
+        session.hub.settle_rereads();
         assert_eq!(block(&session), Some(height), "it is back");
         assert!(!marked(&session));
         leave(&session);
