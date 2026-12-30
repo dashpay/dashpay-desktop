@@ -28,6 +28,7 @@ import { WithdrawSheet } from "./dashpay/WithdrawSheet";
 import { FundBody } from "./PlatformFundSheet";
 import { MoveBody } from "./PlatformMoveSheet";
 import { ShieldedBody } from "./ShieldedSheet";
+import { ui } from "../app/ui";
 import { CancelPanel } from "./SourceDetailSheet";
 import { button, description, inSheet, marked, renderWith, startsOn } from "./testMarkup";
 import { TransferSheet } from "./TransferSheet";
@@ -356,6 +357,19 @@ describe("Activity source detail, cancel", () => {
       f.step = "confirm";
       f.quote = quote;
     }), "platform-cancel-go");
+  });
+
+  it.each([[false, "0.40 tDASH available"], [true, "#.## available"]] as const)("a refusal names what is available only while balances are shown (hidden: %s)", (discreet, available) => {
+    ui.set({ discreet });
+    try {
+      const refused = { code: "platform.insufficient_credits", message: "x", data: { kind: "credits", needed: "50000000000", available: "40000000000" } };
+      for (const html of [cancel((f) => { f.step = "confirm"; f.quoteError = refused; }), cancel((f) => { f.step = "refused"; f.error = refused; })]) {
+        expect(html).toContain("0.50 tDASH needed");
+        expect(html).toContain(available);
+      }
+    } finally {
+      ui.set({ discreet: false });
+    }
   });
 
   it("closes the finished result: Close is marked, takes focus and reads the outcome", () => {
