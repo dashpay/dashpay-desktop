@@ -23,6 +23,33 @@ async function relaunchToMyCards(page: Page) {
   await page.getByTestId("explore-my-cards").tap();
 }
 
+// A phone opens Stores on Nearby, where a merchant only a seller lists is left out for want of a place.
+test("a phone's Nearby finds the brand whose card pays at the store searched for", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dw.giftCards.decided.mainnet", "1"));
+  await openPhone(page, "funded", "light", "&network=mainnet&giftCards=on");
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxMerchantNames = { "ctx-2": "Albertsons" }));
+  await fromMore(page, "explore-spend");
+  await page.getByTestId("explore-scope-nearby").tap();
+  await page.getByTestId("explore-location").tap();
+  await page.getByTestId("explore-place-input").fill("Hobo");
+  await page.getByTestId("explore-place-results").getByRole("button", { name: "Hoboken, New Jersey" }).tap();
+  await expect(page.getByTestId("explore-merchant-row").first()).toBeVisible();
+  await page.getByTestId("explore-search").fill("shaw");
+  await expect(page.getByTestId("explore-merchant-row")).toHaveCount(1);
+  await expect(page.getByTestId("explore-merchant-row")).toContainText("Card works at Shaw's");
+  // Its places are not known: none is counted.
+  await expect(page.getByTestId("explore-location")).not.toContainText("location");
+});
+
+test("Stores names My gift cards on a phone, a row of a tap's size", async ({ page }) => {
+  await ctxStores(page);
+  const row = page.getByTestId("explore-my-cards");
+  await expect(row).toHaveText("My gift cards");
+  expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await row.tap();
+  await expect(page.getByTestId("gift-cards")).toBeVisible();
+});
+
 /** A purchase asked for while signed out of CTX: signs in on the way and asks again. */
 async function signInToCtx(page: Page) {
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");

@@ -56,6 +56,12 @@ const RETRY_AFTER: &[u64] = &[30, 120, 600, 1_800, 7_200];
 /// Posts in all: the one right after the broadcast and the retries.
 pub(super) const MAX_POSTS: u32 = RETRY_AFTER.len() as u32 + 1;
 
+/// Seconds until an abandoned payment is looked at again: the network can have it all the same.
+pub(super) const LOOK_AGAIN: u64 = 300;
+/// Seconds after its order was made for which that goes on, as long as a node keeps a payment that
+/// does not confirm. Later only a start or an unlock looks.
+pub(super) const LOOK_FOR: u64 = 14 * 24 * 60 * 60;
+
 /// How CTX payment requests are reached and whether they are paid, on one
 /// network.
 pub(super) struct Requests {
@@ -428,11 +434,13 @@ pub(in super::super) async fn ctx_request_broadcast(
 /// order lock; an abandon waits for the answer. The post
 /// is claimed and counted, and the next one scheduled, before it is sent, so
 /// a post still running is not due to another caller and one cut short
-/// still counts. An acknowledged one is then forgotten. The answer and the
-/// posts made so far; none when nothing was due.
+/// still counts. Nothing waits between the hand-over and the post: a payment
+/// abandoned while the claim was saved is not posted, and the claim is taken
+/// back, as it is while another post of it runs. An acknowledged one is then
+/// forgotten. The answer and the posts made so far; none when nothing was due.
 pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &str) -> Option<(Bip70Ack, u32)> {
     let wait = |posts: u32| RETRY_AFTER[(posts as usize).min(RETRY_AFTER.len() - 1)];
-    let (pending, post) = {
+    let (pending, url, body, post) = {
         let context = CtxContext::open(state, wallet_id).await.ok()?;
         let orders = context.read_ctx_orders().await.ok()?;
         let mut stored = orders.into_iter().find(|o| o.view.id == order_id)?;
@@ -444,18 +452,29 @@ pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &s
         if recorded != pending.txid {
             return None;
         }
-        let post = context.session.hand_to_seller(parse_wallet_id(wallet_id).ok()?, &recorded).await.ok()??;
+        let wallet = parse_wallet_id(wallet_id).ok()?;
+        let abandoned = context.session.abandoned_payments(wallet).await.ok()?;
+        if !left(&pending, &abandoned) {
+            return None;
+        }
         let claimed = PendingPayment {
             posts: pending.posts + 1,
             next_at: super::super::now() + wait(pending.posts),
-            ..pending
+            ..pending.clone()
         };
         stored.pending_payment = Some(claimed.clone());
         context.save_ctx_order(&stored).await.ok()?;
-        (claimed, post)
-    };
-    let (Ok(url), Ok(body)) = (Url::parse(&pending.url), hex::decode(&pending.body)) else {
-        return None;
+        let (Ok(url), Ok(body)) = (Url::parse(&claimed.url), hex::decode(&claimed.body)) else {
+            return None;
+        };
+        let Some(post) = bip70::handed_to_seller(&context.session, wallet, &recorded).await else {
+            stored.pending_payment = Some(pending);
+            if let Err(e) = context.save_ctx_order(&stored).await {
+                tracing::warn!(code = e.code_str(), "a CTX Payment that was not posted stays counted");
+            }
+            return None;
+        };
+        (claimed, url, body, post)
     };
     let ack = bip70::post_payment(transport(state), &url, body).await;
     let confirmed = matches!(ack, Bip70Ack::Acknowledged { .. });
@@ -478,9 +497,18 @@ fn transport(state: &AppState) -> Transport {
     state.bip70.guarded_transport(CTX_REQUEST_DOMAINS)
 }
 
-/// Whether a kept `Payment` is due for a post now.
+/// Whether the time of a kept `Payment`'s next post has come.
 pub(super) fn due(pending: &PendingPayment) -> bool {
-    pending.posts < MAX_POSTS && super::super::now() >= pending.next_at
+    super::super::now() >= pending.next_at
+}
+
+/// Whether a kept `Payment` has posts left. None while its payment is among the `abandoned`; one
+/// more than the others where the network has that all the same.
+pub(super) fn left(pending: &PendingPayment, abandoned: &HashMap<String, bool>) -> bool {
+    match abandoned.get(&pending.txid) {
+        None => pending.posts < MAX_POSTS,
+        Some(network_has) => *network_has && pending.posts <= MAX_POSTS,
+    }
 }
 
 /// Whether an order with a broadcast payment still waits on CTX being told

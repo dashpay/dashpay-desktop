@@ -23,11 +23,26 @@ if [[ "${1:-}" == bundle ]]; then
   command=bundle
   shift
 fi
+metainfo_dir=
+cleanup() { [[ -z "$metainfo_dir" ]] || rm -rf "$metainfo_dir"; }
+trap cleanup EXIT
 if [[ -n "${DW_BUILD_VERSION:-}" ]]; then
   case $(uname -s) in
     Linux)
       rpm_config=$("$here/linux-package-version.sh" rpm-config "$DW_BUILD_VERSION")
       [[ -z "$rpm_config" ]] || set -- "$@" --config "$rpm_config"
+      metainfo_src="$here/../../rust/crates/dw-app/linux/deb/org.dash.wallet.desktop.metainfo.xml"
+      metainfo_dir=$(mktemp -d)
+      metainfo_out="$metainfo_dir/org.dash.wallet.desktop.metainfo.xml"
+      "$here/flatpak-metainfo.sh" "$metainfo_src" "$DW_BUILD_VERSION" \
+        "$(git -C "$here" log -1 --format=%cs)" > "$metainfo_out"
+      metainfo_config=$(python3 -I -c '
+import json, sys
+key = "/usr/share/metainfo/org.dash.wallet.desktop.metainfo.xml"
+path = sys.argv[1]
+print(json.dumps({"bundle": {"linux": {"deb": {"files": {key: path}}, "rpm": {"files": {key: path}}}}}))
+' "$metainfo_out")
+      set -- "$@" --config "$metainfo_config"
       ;;
     MINGW* | MSYS* | CYGWIN*)
       # The NSIS installer writes the bundle version to Apps & features and semver-compares it with the
@@ -51,12 +66,10 @@ if [[ "${DW_RC_UPDATER:-}" == 1 ]]; then
   python3 "$here/verify-minisign.py" --check-key-only \
     --pubkey "$(cat "$(dirname "$tauri_conf")/dashpay-desktop-rc-updater.pub")" --distinct-from-tauri "$tauri_conf"
   echo "tauri-build: DW_RC_UPDATER=1: embedding the candidate feed (unsigned; CI signs it) and the stable update manifest URL"
-  exec pnpm tauri "$command" "$@" \
+  pnpm tauri "$command" "$@" \
     --config ../../rust/crates/dw-app/tauri.candidate.conf.json \
     --config '{"bundle":{"createUpdaterArtifacts":false}}'
-fi
-
-if [[ "${DW_ENABLE_UPDATER:-}" == 1 ]]; then
+elif [[ "${DW_ENABLE_UPDATER:-}" == 1 ]]; then
   tauri_conf=${TAURI_CONF:-../../rust/crates/dw-app/tauri.conf.json}
   python3 -I - "$tauri_conf" "$@" <<'PY'
 import json, os, sys
@@ -85,10 +98,10 @@ for label, src in sources:
                  "the pinned OpenPGP key, and the app reads no feed while a minisign key is set (docs/release/STABLE-UPDATES.md)")
 PY
   echo "tauri-build: DW_ENABLE_UPDATER=1: embedding the stable update manifest URL (signed offline by the owner)"
-  exec pnpm tauri "$command" "$@" \
+  pnpm tauri "$command" "$@" \
     --config ../../rust/crates/dw-app/tauri.updater.conf.json \
     --config '{"bundle":{"createUpdaterArtifacts":false}}'
+else
+  echo "tauri-build: plain build without updater endpoint"
+  pnpm tauri "$command" "$@"
 fi
-
-echo "tauri-build: plain build without updater endpoint"
-exec pnpm tauri "$command" "$@"

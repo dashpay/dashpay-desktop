@@ -3302,7 +3302,7 @@ impl Facts {
             Some(TxActionRefusal::Confirmed)
         } else if self.instant_locked && !self.chainlock_beaten {
             Some(TxActionRefusal::InstantLocked)
-        } else if self.uncertain_fork || self.claims_over {
+        } else if self.uncertain_fork {
             Some(TxActionRefusal::RescanFirst)
         } else if self.settled_descendant {
             Some(TxActionRefusal::SettledDescendant)
@@ -3312,6 +3312,9 @@ impl Facts {
             Some(TxActionRefusal::PlatformFunding)
         } else if self.unlock_minable {
             Some(TxActionRefusal::InMempool)
+        } else if self.claims_over {
+            // Last: a restart lifts none of the others.
+            Some(TxActionRefusal::RescanFirst)
         } else {
             None
         }
@@ -3437,7 +3440,9 @@ impl NetworkSession {
         });
         f.in_a_stored_block = self.in_a_stored_block(wallet).await.contains(&txid);
         f.awaits_its_scan = self.awaiting_their_scan(wallet).await?.contains(&txid);
-        if offer {
+        // A restart would not lift these: the abandon names them first too.
+        let named = offer || f.claims_over;
+        if named {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
             let locks = loaded_locks(&wm);
@@ -3452,7 +3457,7 @@ impl NetworkSession {
         }
         // The exception's evidence on the inputs, as the abandon checks it:
         // not offered when it would refuse as locked.
-        if offer && !f.instant_locked && f.abandon_refusal().is_none() {
+        if named && !f.instant_locked && offers_abandon(&f) {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
             let infos = wm.get_all_wallet_infos().iter();
@@ -3461,7 +3466,7 @@ impl NetworkSession {
                 settled_descendant(txs, &settled, &txid, &proof)
             });
         }
-        if offer && f.chainlock_beaten && f.abandon_refusal().is_none() {
+        if offer && f.chainlock_beaten && offers_abandon(&f) {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
             let infos = wm.get_all_wallet_infos().iter();
@@ -3480,6 +3485,7 @@ impl NetworkSession {
                             &proof,
                             core,
                             &settled,
+                            |_| false,
                         ))
                         .await,
                     )
@@ -4002,6 +4008,8 @@ impl NetworkSession {
             }) {
                 return Err(EngineError::TxActionRefused(refusal));
             }
+            // A drop's are dead: the network refuses a resume's send of one.
+            let to_choose = dead_drop.is_none();
             let (planned, overridden) = self
                 .plan_abandon(
                     wallet,
@@ -4010,6 +4018,7 @@ impl NetworkSession {
                     &proof,
                     &info.core_wallet,
                     &settled,
+                    |planned| to_choose && funds_a_pending_lock(&locks, |t| planned.contains(t)),
                 )
                 .await?;
             let taken_along = |t: &Txid| *t == root || planned.contains(t);
@@ -4031,8 +4040,7 @@ impl NetworkSession {
                     TxActionRefusal::PlatformFunding,
                 ));
             }
-            // A drop's are dead: the network refuses a resume's send of one.
-            if dead_drop.is_none() && funds_a_pending_lock(&locks, |t| planned.contains(t)) {
+            if to_choose && funds_a_pending_lock(&locks, |t| planned.contains(t)) {
                 return Err(EngineError::TxActionRefused(
                     TxActionRefusal::PlatformFunding,
                 ));
@@ -6165,6 +6173,7 @@ impl NetworkSession {
     /// txids key-wallet would abandon, and the coins the ChainLock
     /// exception releases (`None` without it). Refuses as the abandon
     /// would.
+    #[expect(clippy::too_many_arguments, reason = "one plan's evidence")]
     async fn plan_abandon(
         &self,
         wallet: WalletId,
@@ -6173,16 +6182,17 @@ impl NetworkSession {
         proof: &ChainProof,
         core: &ManagedWalletInfo,
         settled: &Settled,
+        funds_a_lock: impl Fn(&BTreeSet<Txid>) -> bool,
     ) -> Result<(BTreeSet<Txid>, Option<Vec<OutPoint>>), EngineError> {
         let mut trial = core.clone();
         let planned = abandon_with(&mut trial, root, descendants);
         if matches!(settled.direct.get(&root), Some(TxActionRefusal::Confirmed)) {
             return Err(EngineError::TxActionRefused(TxActionRefusal::Confirmed));
         }
-        let uncertain = self.hub.history.read_wallet(&wallet, |h| {
-            std::iter::once(&root)
-                .chain(&planned)
-                .any(|t| h.uncertain_fork_spends.contains_key(t) || h.claims_are_over(t))
+        let (uncertain, over) = self.hub.history.read_wallet(&wallet, |h| {
+            let mut all = std::iter::once(&root).chain(&planned);
+            let uncertain = (all.clone()).any(|t| h.uncertain_fork_spends.contains_key(t));
+            (uncertain, all.any(|t| h.claims_are_over(t)))
         });
         if uncertain {
             return Err(EngineError::TxActionRefused(TxActionRefusal::RescanFirst));
@@ -6251,6 +6261,13 @@ impl NetworkSession {
                     TxActionRefusal::SettledDescendant,
                 ));
             }
+        }
+        // Last: a restart lifts none of the others, nor a Platform funding.
+        if over {
+            return Err(EngineError::TxActionRefused(match funds_a_lock(&planned) {
+                true => TxActionRefusal::PlatformFunding,
+                false => TxActionRefusal::RescanFirst,
+            }));
         }
         Ok((planned, overridden))
     }
@@ -8161,6 +8178,40 @@ mod tests {
             abandon_marked: false,
             platform_funding: false,
             unlock_minable: false,
+        }
+    }
+
+    /// Abandon asks for a restart only where nothing else refuses it: a restart would not
+    /// help there.
+    #[test]
+    fn abandon_asks_for_a_restart_only_where_that_helps() {
+        let over = || Facts {
+            claims_over: true,
+            ..f()
+        };
+        assert_eq!(over().abandon_refusal(), Some(TxActionRefusal::RescanFirst));
+        assert!(offers_abandon(&over()));
+        let others = [
+            Facts {
+                platform_funding: true,
+                ..over()
+            },
+            Facts {
+                settled_descendant: true,
+                ..over()
+            },
+            Facts {
+                coinbase: true,
+                ..over()
+            },
+            Facts {
+                unlock_minable: true,
+                ..over()
+            },
+        ];
+        for facts in others {
+            assert_ne!(facts.abandon_refusal(), Some(TxActionRefusal::RescanFirst));
+            assert!(!offers_abandon(&facts));
         }
     }
 

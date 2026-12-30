@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import { notifyWhenRegistered, progressOffer } from "../../dashpay/alerts";
 import type { GrantRequest, IdentitySummary, NetworkInfo, ShieldedCheckName, ShieldedReadiness } from "../../api/generated/types";
-import { useBackend, usePoolBalances, useWallets } from "../../api/queries";
+import { useBackend, useWallets } from "../../api/queries";
 import { navigate, ui, useUi } from "../../app/ui";
 import { isExperimentalEnabled } from "../../settings/experimental";
 import { useCoinJoinStatus, useMixingAction } from "../../coinjoin/queries";
@@ -31,9 +31,9 @@ import { profileAvatarKey } from "../../dashpay/profileQueries";
 import { findFriends, openEditProfile } from "../../dashpay/welcome";
 import { identitiesFor } from "../../dashpay/identities";
 import { wizardFor } from "../../dashpay/wizard";
-import { known } from "../../format/homeBalance";
 import { useDashElsewhere } from "../../payments/coreGap";
-import { useShieldArriving } from "../../transfer/shieldArriving";
+import { useShieldedWait, type ShieldedWait } from "../../dashpay/shieldedWait";
+import { SHIELDED_COPY } from "../../shielded/flow";
 import { platformFunds } from "../../dashpay/payWith";
 import { t, useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
@@ -188,7 +188,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const [searched, setSearched] = useState(false);
   // A row's Finish transfers and Continue have no review of their own: their PIN steps say what
   // they finish or continue, and the most the PIN approves.
-  const exact = useFormats(network, "exact");
+  const exact = useFormats(network, "exact", true);
   const upTo = (cap: GrantRequest) => exact.duffs(Number(grantCapDuffs([{ kind: "platformOp", ...cap }])));
   wiz.describe = {
     finish: (cap) => ({ head: tr("components.pinStep.finishTransfers", { amount: upTo(cap) }), tail: "" }),
@@ -208,12 +208,12 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const platformRegOn = isExperimentalEnabled(prefs, network, "platformRegistration");
   const readiness = useShieldedReadiness(walletId, joining && shieldedRegOn);
   const platform = usePlatformSource(walletId, joining && platformRegOn);
-  const pools = usePoolBalances(walletId);
-  const fundsOf = (r: ShieldedReadiness | null, p: typeof platform, arriving: number | null) => ({
-    shielded: shieldedRegOn ? shieldedFunds(r, pools.shieldedHold, known(pools.shielded) ? pools.shielded : null, arriving) : "no",
+  const shieldedWait = useShieldedWait(walletId);
+  const fundsOf = (r: ShieldedReadiness | null, p: typeof platform, w: ShieldedWait) => ({
+    shielded: shieldedRegOn ? shieldedFunds(r, w.hold, w.balance, w.arriving, w.toFinish) : "no",
     platform: platformRegOn ? platformFunds(p) : "no",
   } as const);
-  const funds = fundsOf(readiness, platform, useShieldArriving(walletId));
+  const funds = fundsOf(readiness, platform, shieldedWait);
   const elsewhere = useDashElsewhere(walletId, network, quote && quote.availableDuffs < quote.totalDuffs ? quote.availableDuffs : null);
   const model = joinModel(inputs, quote?.totalDuffs ?? null, quote?.availableDuffs ?? null, funds, elsewhere, quoteRead.isFetched);
   const join = model.kind === "join" ? model : null;
@@ -222,20 +222,21 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const identityQuote = useUsernameQuoteRead(walletId, shortfall !== null, true);
   const identityReadiness = useShieldedReadiness(walletId, shortfall !== null && shieldedRegOn, true);
   const identityPlatform = usePlatformSource(walletId, shortfall !== null && platformRegOn, true);
-  const identityArriving = useShieldArriving(walletId, true);
+  const identityWait = useShieldedWait(walletId, true);
   const identityCore: Funds = identityQuote.data ? (identityQuote.data.availableDuffs < identityQuote.data.totalDuffs ? "no" : "yes") : identityQuote.isFetched ? "unknown" : "unread";
-  const identityFunds: Funds[] = [identityCore, ...Object.values(fundsOf(identityReadiness, identityPlatform, identityArriving))];
+  const identityFunds: Funds[] = [identityCore, ...Object.values(fundsOf(identityReadiness, identityPlatform, identityWait))];
   const reading = join?.open === "reading";
-  const identityOff = join?.waiting || reading || (shortfall !== null && !identityFunds.some((f) => f === "yes" || f === "unknown"));
+  const identityOff = join?.waiting || reading || (shortfall !== null && !identityFunds.some((f) => f === "yes" || f === "unknown" || f === "finish"));
   // The line keeps its room once it was shown or may come, so what is read later moves nothing.
   const [roomKept, setRoomKept] = useState(false);
   if (!roomKept && (shortfall !== null || join?.open === "unknown")) setRoomKept(true);
   // Shielded funds that will pay, or may: resting, on their way, held by an earlier payment, or not scanned yet.
-  const showReadiness = join !== null && readiness !== READINESS_FAILED && (funds.shielded === "yes" || funds.shielded === "unknown" || pools.shieldedHold !== null);
+  const showReadiness = join !== null && readiness !== READINESS_FAILED && (funds.shielded === "yes" || funds.shielded === "unknown" || funds.shielded === "finish" || shieldedWait.hold !== null);
   const receiveDash = tr("dashpay.topUp.shortfall.receive");
   const receives = shortfall?.kind === "add";
+  const finishes = shortfall?.kind === "finish";
   // Enough is there or on its way: Create username waits for it, and keeps the focus meanwhile.
-  const waitsForDash = shortfall !== null && !receives;
+  const waitsForDash = shortfall !== null && !receives && !finishes;
   const [sheet, setSheet] = useState<"faq" | "invitation" | null>(null);
   const [mixPrompt, setMixPrompt] = useState(false);
   const continueFromCore = () => {
@@ -391,7 +392,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
         )}
       </Page>
     );
-  // The start looked for an identity of this phrase first, and found one: nothing was paid.
+  // The start looked for an identity of this phrase first, and found one.
   if (wiz.found)
     return (
       <Page route="joinDashPay" title={PROFILE_COPY.settings.title}>
@@ -464,12 +465,12 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
             <ActionBar className="join-actions">
               <DashButton
                 variant="filledBlue"
-                data-testid={receives ? "join-receive" : "join-create"}
+                data-testid={finishes ? "join-finish" : receives ? "join-receive" : "join-create"}
                 disabled={(model.waiting && !waitingForSync) || reading}
                 aria-disabled={waitsForDash || undefined}
-                onClick={() => waitsForDash ? undefined : (receives ? navigate("receive") : wiz.begin({ kind: "core" }, waitingForSync ? "name" : "source", waitingForSync))}
+                onClick={() => waitsForDash ? undefined : finishes ? shieldedWait.finish() : (receives ? navigate("receive") : wiz.begin({ kind: "core" }, waitingForSync ? "name" : "source", waitingForSync))}
               >
-                <SlotLabel label={receives ? receiveDash : JOIN_COPY.create} other={receives ? JOIN_COPY.create : receiveDash} />
+                <SlotLabel label={finishes ? SHIELDED_COPY.card.finish : receives ? receiveDash : JOIN_COPY.create} other={receives || finishes ? JOIN_COPY.create : receiveDash} />
               </DashButton>
               {waitingForSync && (
                 <button

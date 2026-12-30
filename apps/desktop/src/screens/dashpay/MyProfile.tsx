@@ -26,7 +26,7 @@ import { profileAvatarKey, useAvatarUploadAvailable, useContactPictures, useCont
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { useStatusInputs } from "../../dashpay/queries";
 import { useMyUserLink } from "../../contacts/queries";
-import type { CardActionKind, CardModel, ContestRef, StatusInputs } from "../../dashpay/status";
+import { leftOpen, type CardActionKind, type CardModel, type ContestRef, type StatusInputs } from "../../dashpay/status";
 import { outcomeText, topUpErrorText, topUpFor, type TopUpFlow } from "../../dashpay/topup";
 import { withdrawFor } from "../../dashpay/withdraw";
 import { wizardFor } from "../../dashpay/wizard";
@@ -486,7 +486,7 @@ function RequestCard({ walletId, main, contest, inputs }: { walletId: string; ma
             <DashButton variant="tintedBlue" size="small" data-testid="profile-instant" disabled={keysFirst !== null} why={keysFirst} whyId={`${id}-keys`} onClick={() => chooseName(b, walletId, main.identity, true)}>
               {PROFILE_COPY.request.instant}
             </DashButton>
-            <span className="field-hint">{PROFILE_COPY.request.instantLine}</span>
+            {!leftOpen(read.data?.endsAt ?? contest.endsAt) && <span className="field-hint">{PROFILE_COPY.request.instantLine}</span>}
           </>
         )}
         {m.short && (

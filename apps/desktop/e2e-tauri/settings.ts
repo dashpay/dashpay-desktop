@@ -26,7 +26,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { LockStatus, UiSettings, WalletLoadStatus, WalletSummary } from "../src/api/generated/types";
-import { APP, CHAIN, driverGone, DWCLI, env, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
+import { APP, CHAIN, driverGone, DWCLI, env, keepAppLog, poll, startDriver, stopDriver, tid, TIMEOUT_MS, WebDriver } from "./driver.ts";
 import { vaultKeptStorage, wrongPassphrase } from "./copy.ts";
 
 const REGTEST = resolve(env("DW_REGTEST_SH"));
@@ -176,7 +176,7 @@ async function main() {
     await wd.press(tid("sidebar-home"));
     await waitText(tid("hero-amount"), /^1500\.00\s?mtDASH$/, "1500.00 mtDASH on Home");
     await wd.press(tid("sidebar-pay"));
-    if (!(await checked("pay-subtract-fee"))) throw new Error("Pay does not start with Subtract fee");
+    await poll(TIMEOUT_MS, "Pay to start with Subtract fee", async () => ((await checked("pay-subtract-fee")) ? true : undefined));
     await waitText(`${tid("pay-address-form")}`, /Amount \(mtDASH\)/, "the amount field in mtDASH");
     step("General: Dark, mDASH with 3 digits (Home 1500.00 mtDASH), Pay starts with Subtract fee; ui_settings agrees");
 
@@ -193,7 +193,7 @@ async function main() {
     await enter("settings-change-repeat", NEW_PASSPHRASE);
     await wd.press(tid("settings-change-submit"));
     await wd.waitFor(tid("settings-security-notice"), "the passphrase-changed notice");
-    if (await checked("settings-payment-auth")) throw new Error("a new vault asks for every payment; it starts on the signing window");
+    if (!(await checked("settings-payment-auth"))) throw new Error("dwcli's vault has no stored choice, so it asks for every payment, and a new passphrase does not change that");
     await wd.press(tid("settings-payment-auth"));
     await enter("settings-payment-auth-passphrase-field", PASSPHRASE);
     await wd.press(tid("settings-payment-auth-passphrase-submit"));
@@ -201,15 +201,15 @@ async function main() {
     await enter("settings-payment-auth-passphrase-field", NEW_PASSPHRASE);
     await wd.press(tid("settings-payment-auth-passphrase-submit"));
     await wd.waitGone(tid("settings-payment-auth-sheet"), "the payment authentication sheet");
-    if ((await invoke<boolean>("payment_authentication")) !== true) throw new Error("payment_authentication did not turn on");
+    if ((await invoke<boolean>("payment_authentication")) !== false) throw new Error("payment_authentication did not turn off");
     await wd.press(tid("settings-payment-auth"));
     await enter("settings-payment-auth-passphrase-field", NEW_PASSPHRASE);
     await wd.press(tid("settings-payment-auth-passphrase-submit"));
     await wd.waitGone(tid("settings-payment-auth-sheet"), "the payment authentication sheet");
-    if ((await invoke<boolean>("payment_authentication")) !== false) throw new Error("payment_authentication did not turn off");
+    if ((await invoke<boolean>("payment_authentication")) !== true) throw new Error("payment_authentication did not turn on");
     await wd.press(tid("settings-autohide"));
     await wd.screenshot("03-security");
-    step("Security: a wrong current passphrase counted, then changed (the old one refused after); a new vault starts on the window, then strict, then the window again; autohide on");
+    step("Security: a wrong current passphrase counted, then changed (the old one refused after); dwcli's vault asks for every payment, then not, then again; autohide on");
 
     // ---- Wallets: rename, xpub, watch-only, close (IOS-110, IOS-111, QT-114, QT-101)
     await tab("wallets");
@@ -281,6 +281,7 @@ async function main() {
     await enter("settings-remove-passphrase-field", NEW_PASSPHRASE);
     await wd.press(tid("settings-remove-passphrase-submit"));
     await wd.waitGone(tid(watcherRow), "Watcher's row");
+    await wd.waitGone(tid("settings-remove-sheet"), "the remove sheet");
     if ((await loadStates()).some((w) => w.walletId === watcher.walletId)) throw new Error("wallet_load_states still lists Watcher");
     step("Wallets: Watcher opened again, then removed with the passphrase");
 
@@ -341,6 +342,7 @@ async function main() {
   driver = undefined;
   await driverGone(started.driver);
   const secrets = [phrase, PASSPHRASE, NEW_PASSPHRASE];
+  keepAppLog(appRoot, OUT);
   const found = [...leaks(appRoot, secrets), ...leaks(OUT, secrets)];
   if (found.length > 0) {
     for (const f of found) if (f.startsWith(OUT)) rmSync(f.replace(/ \(\d+\)$/, ""), { force: true });

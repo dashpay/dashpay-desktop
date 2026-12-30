@@ -236,8 +236,16 @@ describe("Make your username private (F19, mobile parity)", () => {
   it("offers only the Dash wallet with both others turned off, even with an available private quote", () => {
     const s = sources({ live: new Set(["core"]) });
     expect(s.rows.map((r) => r.source)).toEqual(["core"]);
-    expect(s.preselect).toBeNull();
+    expect(s.preselect).toBe("core");
     expect(s.platform).toBeNull();
+  });
+
+  it("opens on the Dash wallet where it is the only one listed, once its price is read; never one that cannot pay", () => {
+    const alone = { live: new Set<PaySource>(["core"]) };
+    expect(sources({ ...alone, core: null }).preselect).toBeNull();
+    expect(step({ ...alone, core: { availableDuffs: 0, totalDuffs: 3_002_260 } }).kind).toBe("short");
+    // A network that takes no private payment lists no Shielded either.
+    expect(sources({ readiness: SHIELDED_NOT_OFFERED })).toMatchObject({ rows: [{ source: "core" }], preselect: "core" });
   });
 
   it("a failed readiness quote lists Shielded with why beside the Dash wallet, never a step stuck loading", () => {

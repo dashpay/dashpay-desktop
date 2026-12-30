@@ -2,6 +2,7 @@ import CoreLocation
 import Network
 import Tauri
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// Whether the user is in the app (src/lib.rs `Presence`):
@@ -55,6 +56,12 @@ struct PasteButtonArgs: Decodable {
   var clear: Bool?
   /// The renderer button's corner radius in points; a capsule from half the height.
   var radius: Double?
+}
+
+struct CopySecretArgs: Decodable {
+  let text: String
+  /// When iOS takes it off the clipboard by itself (dw-app sends 60 000).
+  let clearAfterMs: Double
 }
 
 extension DevicePlugin {
@@ -236,7 +243,23 @@ extension DevicePlugin {
     }
   }
 
-  // MARK: Paste
+  // MARK: Copy and paste
+
+  /// `device_copy_secret` (a masternode operator or Platform node key, a gift card's number, PIN or
+  /// code): on this device only (never to Universal Clipboard on the user's other Apple devices) and
+  /// gone when due, whatever the app is doing then. The web clipboard API can do neither.
+  /// Not in a file of its own: the linker drops an extension whose file nothing else refers to, and
+  /// the command with it (ci/github/ios-plugin-commands.py).
+  @objc public func copySecret(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(CopySecretArgs.self)
+    let secs = max(1, args.clearAfterMs / 1000)
+    DispatchQueue.main.async {
+      UIPasteboard.general.setItems(
+        [[UTType.plainText.identifier: args.text]],
+        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(secs)])
+      invoke.resolve()
+    }
+  }
 
   /// Whether the pasteboard holds text, without reading it: no prompt, no banner.
   @objc public func pasteHint(_ invoke: Invoke) {

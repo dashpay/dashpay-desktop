@@ -208,7 +208,8 @@ export interface Pools {
   mixed?: { duffs: number; movable: number; held: number; mixing: boolean };
   /** The Mixing balance (not fully mixed yet): a destination only, never a source. */
   mixing?: { duffs: number };
-  /** False on a phone whose wallet never asked for CoinJoin (app/coinJoinAsked.ts): Mixing is no destination. */
+  /** True only when CoinJoin settings are enabled and the phone has asked for it. False means the setting
+   * was read as off or the phone never asked. Undefined means the setting is not known yet. */
   toMixing?: boolean;
   /** `null`: this dw-app has no Shielded commands; `undefined`: still being read. `duffs` is `null`
    * while it is no reading. `spendsOff`: this build cannot spend from it (shielded/spends.ts). */
@@ -719,14 +720,14 @@ export type AmountRouteId = Exclude<RouteId, "platformToCore" | "coreToMixing">;
  * fee, and what arrives, so what leaves less the fees is what arrives (`reviewFigures`). `phone` says
  * the fee as a phone does (`phoneFee`, which says how close it is) and what arrives with `fmt`; a
  * window says both with `fmt`. */
-export function feeText(route: AmountRouteId, state: LineState<unknown>, fmt: (d: number) => string, phone?: (d: number) => string): string | null {
+export function feeText(route: AmountRouteId, state: LineState<unknown>, fmt: (d: number) => string, phone?: (d: number) => string, receiveFmt: (d: number) => string = fmt): string | null {
   if (state.kind === "idle" || state.kind === "refused") return null;
   if (state.kind === "quoting") return TRANSFER_COPY.quoting;
   const duffs = (c: bigint) => Number(c / CREDITS_PER_DUFF);
   const f = reviewFigures({ route, quote: state.quote } as ReviewQuote);
   return route === "platformToShielded"
-    ? phone ? TRANSFER_COPY.feePhoneAtMost(phone(duffs(f.fees))) : TRANSFER_COPY.feeAtMost(fmt(duffs(f.fees)), fmt(duffs(f.received)))
-    : phone ? TRANSFER_COPY.feePhone(phone(duffs(f.fees))) : TRANSFER_COPY.fee(fmt(duffs(f.fees)), fmt(duffs(f.received)));
+    ? phone ? TRANSFER_COPY.feePhoneAtMost(phone(duffs(f.fees))) : TRANSFER_COPY.feeAtMost(fmt(duffs(f.fees)), receiveFmt(duffs(f.received)))
+    : phone ? TRANSFER_COPY.feePhone(phone(duffs(f.fees))) : TRANSFER_COPY.fee(fmt(duffs(f.fees)), receiveFmt(duffs(f.received)));
 }
 
 export type TransferApi = ShieldedApi & PlatformFundApi & PlatformMoveApi & PlatformShieldApi & MixAmountApi & MoveMixedApi & ReturnToCoreApi & Pick<Backend, "shieldQuote" | "shieldedMoveQuote" | "platformFundQuote">;
@@ -767,8 +768,8 @@ export class TransferModel extends Model {
   private mixingView: object | null = null;
   /** The text Max last filled on each route, while Max holds there. */
   readonly maxText: Partial<Record<AmountRouteId, string>> = {};
-  /** The text Max last filled on each route until the user edits the amount: discreet mode masks it while the field
-   * still holds it, even once Max no longer holds (the balance it read changed). */
+  /** The text Max last filled on each route until the user edits the amount. Discreet mode keeps this
+   * balance-derived figure masked even if a later balance read turns Max off. */
   readonly maskText: Partial<Record<AmountRouteId, string>> = {};
   readonly lines: Lines;
 
@@ -840,14 +841,13 @@ export class TransferModel extends Model {
     return this.isMax("platformToShielded") ? { kind: "all" } : { kind: "credits", credits: String(BigInt(duffs) * CREDITS_PER_DUFF) };
   }
 
-  /** The user edited the amount on `route`: it is no longer Max's, and discreet mode shows what they type. */
+  /** The user edited the amount on `route`: it is no longer Max's. */
   edited(route: AmountRouteId) {
     this.forgetMax(route);
     delete this.maskText[route];
   }
 
-  /** What Max would fill on `route` changed: the field's figure is an amount of its own (still masked in discreet
-   * mode until the user edits it). */
+  /** What Max would fill on `route` changed: keep the selected balance masked until the user edits it. */
   private forgetMax(route: AmountRouteId) {
     delete this.maxText[route];
     delete this.maxAt[route];
@@ -1010,6 +1010,36 @@ export class TransferModel extends Model {
     this.changed();
   }
 
+  /** Leaves a remembered Mixing destination after CoinJoin is disabled. An open sheet keeps a usable
+   * form, while a closed sheet only forgets the destination and never opens itself. */
+  leaveMixing(pools: Pools) {
+    if (this.to !== "mixing" || this.flows.mix.busy) return;
+    const fallback = defaultRoute(pools);
+    if (fallback === undefined && this.open) {
+      if (!this.awaitingDefault) {
+        this.awaitingDefault = true;
+        this.changed();
+      }
+      return;
+    }
+    if (this.open && fallback !== null && fallback !== undefined) {
+      this.select(ROUTES[fallback].from, ROUTES[fallback].to);
+      return;
+    }
+    if (this.open) this.close();
+    const route = fallback ?? "coreToShielded";
+    this.from = ROUTES[route].from;
+    this.to = ROUTES[route].to;
+    this.picking = null;
+    this.includeMixed = false;
+    this.awaitingDefault = false;
+    this.reviewed = false;
+    this.begun = null;
+    this.mixingView = null;
+    this.flows.mix.reset();
+    this.changed();
+  }
+
   /** Hides the sheet from an error fallback without cancelling, resetting, or duplicating any route flow. */
   hideAfterError() {
     this.open = false;
@@ -1155,7 +1185,10 @@ export class TransferModel extends Model {
       ? await line.maxWhole(probe, this.wholeQuote[route], (q) => (route === "platformToShielded" ? Number(BigInt((q as PlatformShieldQuote).credits) / CREDITS_PER_DUFF) : (q as ShieldQuote | PlatformFundQuote).duffs))
       : await line.max(probe, MAX_DERIVE[route] as (answer: Settled<unknown>, amount: number) => number | null, SHIELDED_MAX_QUOTES);
     if (got === null) return;
-    if (text) this.maxText[route] = this.maskText[route] = text(got);
+    if (text) {
+      this.maxText[route] = this.maskText[route] = text(got);
+      this.changed();
+    }
     this.maxAt[route] = { duffs: got, basis: probe, bound };
     fill(got);
   }

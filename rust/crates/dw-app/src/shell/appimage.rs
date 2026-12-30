@@ -569,7 +569,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("Dash.AppImage");
         std::fs::write(&file, "").unwrap();
-        let mount = PathBuf::from("/tmp/.mount_DashAB12");
+        let mount = std::env::temp_dir().join(".mount_DashAB12");
         let inside = Some(mount.join("usr/bin/dashpay-desktop"));
         let c = |appimage: Option<&Path>, appdir: Option<&Path>, exe: Option<PathBuf>| {
             current(appimage.map(Into::into), appdir.map(Into::into), exe)
@@ -602,14 +602,14 @@ mod tests {
 
     #[test]
     fn an_executable_outside_an_absolute_appdir_is_not_from_apprun() {
-        let mount = Path::new("/tmp/.mount_DashAB12");
+        let mount = std::env::temp_dir().join(".mount_DashAB12");
         let inside = mount.join("usr/bin/dashpay-desktop");
-        assert!(in_appdir(mount, Some(&inside)));
+        assert!(in_appdir(&mount, Some(&inside)));
         assert!(!in_appdir(
-            mount,
+            &mount,
             Some(Path::new("/usr/bin/dashpay-desktop"))
         ));
-        assert!(!in_appdir(mount, None));
+        assert!(!in_appdir(&mount, None));
         assert!(!in_appdir(Path::new("squashfs-root"), Some(&inside)));
     }
 
@@ -695,6 +695,7 @@ mod tests {
 
     /// The bundle's GTK hook puts `$APPDIR/usr/share` first; the desktop
     /// tools must not see it, and keep the specification's defaults.
+    #[cfg_attr(windows, ignore = "XDG_DATA_DIRS is a `:` list of Unix paths")]
     #[test]
     fn the_appimages_own_data_dirs_are_dropped() {
         let appdir = Path::new("/tmp/.mount_DashAB12");

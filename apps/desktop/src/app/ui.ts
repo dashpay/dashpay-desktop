@@ -117,6 +117,8 @@ export interface UiState {
   settingsFocus: string | null;
   /** The Spend & buy tab a link to one product asks for (the money sheet, a shortcut); the page takes it once. */
   exploreTab: ExploreTabId | null;
+  /** The balance whose sheet Home opens at, as another page asks; Home takes it once. */
+  poolSheet: "shielded" | null;
   /** The Spend & buy screen showing: on a phone each is a screen of its own, titled by its name. */
   exploreShown: ExploreTabId;
   focusUpdates: boolean;
@@ -147,6 +149,8 @@ export interface UiState {
   /** Onboarding covers the shell: the first wallet, or Wallet ▸ Add Wallet… (U-02 D1). Only
    * whether it is open; its state stays in its view model. */
   onboarding: boolean;
+  /** Receive's fundraiser sheet: open, or Add Wallet is making the wallet it opens on (`adding`). */
+  fundraiser: "open" | "adding" | null;
   /** Forgot passphrase is open (U-02 D11). Not a dialog: it starts on the lock screen and
    * stays open after the recovery unlocks the vault, to say what happened. */
   forgotPassphrase: boolean;
@@ -244,6 +248,7 @@ let state: UiState = {
   backupsAsked: 0,
   settingsFocus: null,
   exploreTab: null,
+  poolSheet: null,
   exploreShown: "spend",
   focusUpdates: false,
   invitation: null,
@@ -258,6 +263,7 @@ let state: UiState = {
   recoveryBackup: false,
   mnKeysRole: null,
   onboarding: false,
+  fundraiser: null,
   forgotPassphrase: false,
   startOver: false,
   wiping: false,
@@ -305,12 +311,12 @@ export function setLeaveGuard(guard: LeaveGuard): () => void {
 
 /** The toolbar's wallet switch: a route filter (a node's payouts), the coins Coin Selection put in
  * Pay and the contact picked on it belong to the wallet they came from; a payment link stays (PAY-6). */
-export const switchWallet = (walletId: string) => ui.set({ walletId, detail: null, activityFilter: null, dexOrderId: null, payCoins: null, payContact: null, payWallet: null });
+export const switchWallet = (walletId: string) => ui.set({ walletId, detail: null, activityFilter: null, dexOrderId: null, payCoins: null, payContact: null, payWallet: null, fundraiser: null });
 
 /** Opens `route`, closing the detail sheet. Pages keep what they held (App.tsx): Pay keeps its
  * payee and form unless the caller names a contact or fills the form (openPayForm). */
 export function navigate(route: Route, patch: Partial<UiState> = {}) {
-  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, ...patch });
+  const go = () => ui.set({ route, more: false, scanner: false, payReview: false, detail: null, dexOrderId: null, exploreTab: null, poolSheet: null, fundraiser: null, ...patch });
   if (!leaveGuard?.(route, go)) go();
 }
 

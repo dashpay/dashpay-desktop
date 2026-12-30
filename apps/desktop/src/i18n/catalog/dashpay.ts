@@ -68,6 +68,8 @@ export const dashpay = {
       deciding: "Masternode owners are deciding whether you get this username.",
       endsOn: "Results on {date}.",
       notify: "We will notify you when voting ends.",
+      /** In place of `deciding` and the date: voting ended and Platform could not settle who won. */
+      noResult: "Voting has ended without a result.",
       temporary: "Until then you are {username}.",
       action: "What is username voting?",
     },
@@ -176,7 +178,7 @@ export const dashpay = {
     registeredElsewhereMissing:
       "Another device with your recovery phrase used the same Shielded funds to create your DashPay identity first. You paid only once. DashPay Desktop can't find that identity yet. Look for it again later, or use DashPay on the other device for now.",
     /** A Shielded-funded run whose readiness no longer held when it was about to pay. */
-    shieldedNotReady: "Your Shielded balance can't pay right now. Nothing was spent. Try again in a moment.",
+    shieldedNotReady: "Your Shielded balance can't pay right now. Try again in a moment.",
     /** A Shielded payment that was refused before it was sent. */
     shieldedRefused: "The payment from your Shielded balance didn't go through, so nothing was spent. You can try again.",
     /** A run that stopped when its Platform plan changed (`registration.quote_changed` on the
@@ -211,7 +213,7 @@ export const dashpay = {
     existing: "This wallet already has a DashPay identity. Use its ID in My profile to receive your username.",
     resting: "Your shielded funds will be ready around {time}. Paying from your Dash wallet instead links the payment to your identity.",
     shieldFirst: "Paying privately takes at least {need} in your Shielded balance. Allow a few hours for newly shielded funds to rest.",
-    shieldedNotReady: "Your Shielded balance can’t pay for this identity right now. Nothing was spent. Try again later.",
+    shieldedNotReady: "Your Shielded balance can’t pay for this identity right now. Try again later.",
     refunded: "Dash Platform couldn’t create the identity. It kept part of the payment as a penalty and sent the rest to your Platform balance.",
     consumed: "The identity wasn’t created. The selected Shielded funds were spent, either by this payment or by another device using this recovery phrase. If this payment spent them, Dash Platform kept a penalty and returned the rest to your Platform balance. Check that balance before starting again.",
     sync: "Wait for sync to finish before creating your identity.",
@@ -434,6 +436,8 @@ export const dashpay = {
       held: "Part of your Shielded balance is held by an earlier payment that may still go through. You can pay from Shielded once it settles.",
       /** Dash the user moved into Shielded has not arrived there yet; it then rests (`resting`). */
       arriving: "Your Dash is on its way to Shielded. You can pay with it a few hours after it arrives.",
+      /** The user's move into Shielded waits for their Finish; also Join DashPay's line, beside a Finish button. */
+      finish: "Finish your move to Shielded. You can pay with it a few hours later.",
       syncing: "Your shielded balance is still syncing.",
     },
     /** "Make your username private", the step before the name (C-funding F19; the iOS and Android
@@ -606,9 +610,10 @@ export const dashpay = {
     found: {
       title: "You already have a DashPay identity",
       name: "Your username is @{name}.",
-      text: "It was created in another app or before this wallet was restored. Nothing was paid.",
+      text: "It was created in another app or before this wallet was restored.",
     },
-    /** Why a start, a resume or a name was refused. `wait` is a time ("5 minutes"). */
+    /** Why a start, a resume or a name was refused. `wait` is a time ("5 minutes"). None but `contestOpen` says
+     * that nothing was paid: an earlier press may have. */
     startError: {
       coinsLocked: "The coins to pay with are held by another payment. Try again once it ends.",
       notSynced: "Wait until the wallet has finished syncing, then try again.",
@@ -617,12 +622,12 @@ export const dashpay = {
       fundingUnknownWaitLong: "The earlier registration's payment may still go through. Try again in {wait}.",
       hasUsername: "This wallet already has a username.",
       /** The same, for a registration that had already started. */
-      identityFound: "This wallet already has a DashPay identity, created in another app or before it was restored. Nothing was paid.",
+      identityFound: "This wallet already has a DashPay identity, created in another app or before it was restored.",
       /** Shown once; the same button then goes on and pays. */
-      identityOutOfReach: "This recovery phrase already paid for a DashPay identity that can't be opened here. Nothing was paid yet. You can still create a new one, but you'll pay again.",
+      identityOutOfReach: "This recovery phrase already paid for a DashPay identity that can't be opened here. You can still create a new one, but you'll pay again.",
       /** The same for an invitation, which pays for the new identity itself. */
       identityOutOfReachClaim: "This recovery phrase already has a DashPay identity that can't be opened here. You can still use the invitation to create a new one.",
-      identityUnchecked: "DashPay Desktop couldn't check whether this wallet already has a DashPay identity. Nothing was paid. Try again.",
+      identityUnchecked: "Couldn't check whether this wallet already has a DashPay identity. Try again.",
       inProgress: "This registration's payment must be finished first. Open Repair to finish it.",
       grantExceeded: "The fee went above what you approved. Try again.",
       insufficientCredits: "The DashPay balance does not cover this username.",
@@ -633,7 +638,7 @@ export const dashpay = {
       contestOpen: "The vote on this username is closed. Nothing was paid. Choose another one.",
       unreachable: "Could not reach the Dash network. Try again.",
       unlock: "Unlock the wallet and try again.",
-      quoteChanged: "The fee changed. Review it and confirm again. Nothing was paid.",
+      quoteChanged: "The fee changed. Review it and confirm again.",
     },
   },
   /** Finish transfers' report. Each value but `kind` and `kinds` is a count. */

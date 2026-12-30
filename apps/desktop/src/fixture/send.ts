@@ -372,14 +372,14 @@ function checkRate(fee: FeeMode) {
 
 /** The coins `source` may spend, largest first. */
 /** The engine's coin reads and spends while every coin is held until a rescan. */
-function rescanHeld(world: World): undefined {
+export function rescanHeld(world: World): undefined {
   if (world.send.rescanHold)
     throw fail("tx_action_refused", "[fixture engine] Run Rescan from block 100 or earlier before spending.", { kind: "txAction", refusal: "rescanFirst", walletId: null });
   return undefined;
 }
 
 /** `replay_guard`: the wallet signs no payment while it is scanned again, or has to be. */
-function refuseRescan({ paymentSync }: World): void {
+export function refuseRescan({ paymentSync }: World): void {
   if (paymentSync === "rescanning") throw fail("rescan_in_progress", "a rescan is in progress");
   if (paymentSync === "rescanInterrupted") throw fail("rescan_interrupted", "a rescan was interrupted");
   if (paymentSync === "rescanFirst") throw fail("tx_action_refused", "a rescan has to run first", { kind: "txAction", refusal: "rescanFirst", walletId: null });
