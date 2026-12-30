@@ -428,11 +428,13 @@ pub(in super::super) async fn ctx_request_broadcast(
 /// order lock; an abandon waits for the answer. The post
 /// is claimed and counted, and the next one scheduled, before it is sent, so
 /// a post still running is not due to another caller and one cut short
-/// still counts. An acknowledged one is then forgotten. The answer and the
+/// still counts. Nothing waits between the hand-over and the post: a payment
+/// abandoned while the claim was saved is not posted, and the claim is taken
+/// back. An acknowledged one is then forgotten. The answer and the
 /// posts made so far; none when nothing was due.
 pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &str) -> Option<(Bip70Ack, u32)> {
     let wait = |posts: u32| RETRY_AFTER[(posts as usize).min(RETRY_AFTER.len() - 1)];
-    let (pending, post) = {
+    let (pending, url, body, post) = {
         let context = CtxContext::open(state, wallet_id).await.ok()?;
         let orders = context.read_ctx_orders().await.ok()?;
         let mut stored = orders.into_iter().find(|o| o.view.id == order_id)?;
@@ -444,18 +446,28 @@ pub(super) async fn post_pending(state: &AppState, wallet_id: &str, order_id: &s
         if recorded != pending.txid {
             return None;
         }
-        let post = bip70::handed_to_seller(&context.session, parse_wallet_id(wallet_id).ok()?, &recorded).await?;
+        let wallet = parse_wallet_id(wallet_id).ok()?;
+        if context.session.abandoned_payments(wallet).await.ok()?.contains(&recorded) {
+            return None;
+        }
         let claimed = PendingPayment {
             posts: pending.posts + 1,
             next_at: super::super::now() + wait(pending.posts),
-            ..pending
+            ..pending.clone()
         };
         stored.pending_payment = Some(claimed.clone());
         context.save_ctx_order(&stored).await.ok()?;
-        (claimed, post)
-    };
-    let (Ok(url), Ok(body)) = (Url::parse(&pending.url), hex::decode(&pending.body)) else {
-        return None;
+        let (Ok(url), Ok(body)) = (Url::parse(&claimed.url), hex::decode(&claimed.body)) else {
+            return None;
+        };
+        let Some(post) = bip70::handed_to_seller(&context.session, wallet, &recorded).await else {
+            stored.pending_payment = Some(pending);
+            if let Err(e) = context.save_ctx_order(&stored).await {
+                tracing::warn!(code = e.code_str(), "a CTX Payment that was not posted stays counted");
+            }
+            return None;
+        };
+        (claimed, url, body, post)
     };
     let ack = bip70::post_payment(transport(state), &url, body).await;
     let confirmed = matches!(ack, Bip70Ack::Acknowledged { .. });

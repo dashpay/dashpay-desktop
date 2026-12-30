@@ -268,7 +268,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Masternodes::withdrawal_quote` | dw-engine/src/masternodes/withdrawals.rs | `mn_withdrawal_quote` |
 | `Masternodes::withdrawals` | dw-engine/src/masternodes/withdrawals.rs | `mn_withdrawals` |
 | `NetworkSession::abandon_transaction` | dw-engine/src/tx_actions.rs | `abandon_transaction` |
-| `NetworkSession::abandoned_payments` | dw-engine/src/seller_posts.rs | `ctx_gift_card_post_due` |
+| `NetworkSession::abandoned_payments` | dw-engine/src/seller_posts.rs | `ctx_gift_card_details`, `ctx_gift_card_post_due`, `ctx_gift_card_request_broadcast` |
 | `NetworkSession::account_xpub` | dw-engine/src/multiwallet.rs | `account_xpub` |
 | `NetworkSession::address_book` | dw-engine/src/labels.rs | `address_book` |
 | `NetworkSession::address_terms` | dw-engine/src/send/approval.rs | `authorize` |

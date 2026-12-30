@@ -69,6 +69,9 @@ pub(crate) struct GiftCards {
     /// Tests: saving a CTX order fails, as on a full or read-only disk.
     #[cfg(test)]
     pub(super) ctx_saves_fail: AtomicBool,
+    /// Tests: the next save of a CTX order waits here, twice: once it began, and to go on.
+    #[cfg(test)]
+    pub(super) ctx_save_waits: Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>>,
     pub(super) ctx_logos: logo::Logos,
     pub(super) ctx_staging_logos: logo::Logos,
     pub(super) ctx_serial: tokio::sync::Mutex<()>,
@@ -145,6 +148,8 @@ impl Default for GiftCards {
             ctx_test: OnceLock::new(),
             #[cfg(test)]
             ctx_saves_fail: AtomicBool::new(false),
+            #[cfg(test)]
+            ctx_save_waits: Mutex::default(),
             ctx_logos: logo::Logos::new(logo::CTX),
             ctx_staging_logos: logo::Logos::new(logo::CTX),
             ctx_serial: tokio::sync::Mutex::new(()),
@@ -2308,7 +2313,7 @@ commands! {
     }
 
     /// Checks the status and fulfillment of a CTX order.
-    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment", "Engine::rates", "Rates::currencies", "NetworkSession::hand_to_seller")]
+    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "NetworkSession::invoice_payment", "Engine::rates", "Rates::currencies", "NetworkSession::hand_to_seller", "NetworkSession::abandoned_payments")]
     fn ctx_gift_card_details(state, wallet_id: String, order_id: String) -> CtxOrderDetails {
         ctx_commands::ctx_order_details(&state, &wallet_id, order_id).await
     }
@@ -2351,7 +2356,7 @@ commands! {
     /// unpaid, same price), at most one transaction per order and inside the
     /// order's quote window, then posts the `Payment`; one CTX did not
     /// acknowledge is kept with the order and posted again on later reads.
-    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "PreparedTx::summary", "NetworkSession::invoice_payment", "TxDraft::broadcast_invoice", "TxDraft::broadcast_invoice_before", "NetworkSession::next_receive_address", "NetworkSession::hand_to_seller")]
+    #[facade("NetworkSession::vault", "Vault::status", "NetworkSession::gift_card_rows", "Vault::open_wallet_data", "NetworkSession::write_gift_card_rows", "Vault::seal_wallet_data", "PreparedTx::summary", "NetworkSession::invoice_payment", "TxDraft::broadcast_invoice", "TxDraft::broadcast_invoice_before", "NetworkSession::next_receive_address", "NetworkSession::hand_to_seller", "NetworkSession::abandoned_payments")]
     fn ctx_gift_card_request_broadcast(state, order_id: String, request_id: String, draft: u64, prepared: u64) -> crate::api::bip70::Bip70Payment {
         ctx_commands::ctx_request_broadcast(&state, order_id, request_id, draft, prepared).await
     }

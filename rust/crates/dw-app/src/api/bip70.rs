@@ -618,9 +618,11 @@ pub(crate) async fn payment_body(
     Some((url, body))
 }
 
-/// Posts a `Payment` once and reads the ACK.
+/// Posts a `Payment` once and reads the ACK, all within [`transport::TIMEOUT`]:
+/// an abandon waits a little longer than that for it.
 pub(crate) async fn post_payment(transport: Transport, url: &Url, body: Vec<u8>) -> Bip70Ack {
-    match transport.post_payment(url, body).await {
+    let answer = tokio::time::timeout(transport::TIMEOUT, transport.post_payment(url, body)).await;
+    match answer.unwrap_or(Err(transport::FetchFailure::Unreachable)) {
         Ok(ack) => match dw_bip70::parse_ack(&ack) {
             Ok(memo) => Bip70Ack::Acknowledged { memo },
             Err(_) => Bip70Ack::NotAcknowledged,

@@ -336,6 +336,14 @@ impl<'a> CtxContext<'a> {
         if self.state.gift_cards.ctx_saves_fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(fail("Could not save the CTX order."));
         }
+        #[cfg(test)]
+        {
+            let waits = self.state.gift_cards.ctx_save_waits.lock().unwrap().take();
+            if let Some(waits) = waits {
+                waits.wait().await;
+                waits.wait().await;
+            }
+        }
         let key = format!("{CTX_ORDER}{}", order.view.id);
         let sealed = self.store.seal_ctx(CTX_ORDER_PURPOSE, order)?;
         let writes = vec![(self.store.wallet(), key, Some(sealed))];
@@ -3192,11 +3200,45 @@ mod tests {
                 opened_again(&demo);
             }
             due_now(&demo, wallet);
+            let kept = stored_order(&demo, wallet).pending_payment;
             assert_eq!(post_due(&demo, wallet), CtxPaymentRetry::default(), "again {again}");
             let details = details_json(&demo, wallet).unwrap();
             assert_eq!(details["order"]["txid"], json!(txid), "{details}");
             assert_eq!(posted.lock().unwrap().len(), 1, "again {again}");
+            assert_eq!(stored_order(&demo, wallet).pending_payment, kept, "no post is counted, again {again}");
             assert!(is_abandoned(&demo, wallet, &txid), "again {again}");
+        }
+    }
+
+    /// A payment abandoned while its order is being saved for the next post, however long that
+    /// takes, is not posted; its order stays as it was, or has one post less where that can't
+    /// be saved.
+    #[test]
+    fn a_payment_abandoned_while_its_order_is_saved_is_not_posted() {
+        for taken_back in [true, false] {
+            let (demo, wallet, posted, txid) = unacknowledged(Answer::ok(dw_bip70::ACK_MEDIA_TYPE, ack()));
+            let demo: &'static Demo = Box::leak(Box::new(demo));
+            due_now(demo, wallet);
+            let kept = stored_order(demo, wallet).pending_payment.unwrap();
+            let shared: &'static crate::state::AppState = demo.state().inner();
+            let saves = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            *shared.gift_cards.ctx_save_waits.lock().unwrap() = Some(std::sync::Arc::clone(&saves));
+            let post = thread::spawn(move || tauri::async_runtime::block_on(request::post_pending(shared, &wallet.to_string(), ORDER)));
+            let save_waits = || {
+                let waited = async { tokio::time::timeout(std::time::Duration::from_secs(30), saves.wait()).await };
+                tauri::async_runtime::block_on(waited).expect("the order is saved");
+            };
+            save_waits();
+            abandon(demo, wallet, &txid).unwrap();
+            shared.gift_cards.ctx_saves_fail.store(!taken_back, std::sync::atomic::Ordering::SeqCst);
+            save_waits();
+            assert!(post.join().unwrap().is_none(), "taken back {taken_back}");
+            shared.gift_cards.ctx_saves_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(posted.lock().unwrap().len(), 1, "taken back {taken_back}");
+            assert!(is_abandoned(demo, wallet, &txid));
+            let now_kept = stored_order(demo, wallet).pending_payment.unwrap();
+            assert_eq!(now_kept == kept, taken_back, "{now_kept:?}");
+            assert_eq!(now_kept.posts, kept.posts + u32::from(!taken_back));
         }
     }
 
@@ -3211,7 +3253,9 @@ mod tests {
             due_now(demo, wallet);
             let shared: &'static crate::state::AppState = demo.state().inner();
             let post = thread::spawn(move || tauri::async_runtime::block_on(ctx_post_due(shared, &wallet.to_string())).unwrap());
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while posted.lock().unwrap().len() < 2 {
+                assert!(std::time::Instant::now() < until, "CTX is not posted to");
                 thread::sleep(std::time::Duration::from_millis(10));
             }
             let done = abandon(demo, wallet, &txid);
