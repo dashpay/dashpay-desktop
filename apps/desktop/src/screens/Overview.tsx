@@ -35,7 +35,7 @@ import { FiatLine, ratesNote, useFiat, type Fiat } from "../fiat/rates";
 import { coinJoinMoney, inCoinJoinText } from "../payments/coinJoinMoney";
 import { AmountWords, ExactBalances, markAmounts } from "./ExactBalances";
 import { heldLine, heldWayOutText } from "../format/heldUnfinished";
-import { dexOrdersByTxid } from "../dex/link";
+import { dexOrdersByTxid, orderShown } from "../dex/link";
 import { decorateActivityRow, heldActivities, mergeActivity, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
@@ -1244,7 +1244,6 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   const shieldedSyncing = !!shieldedSync?.active && shieldedSync.established && shieldedSync.syncing;
   const shieldedStale = !!shieldedSync?.active && shieldedSync.established && !shieldedSync.syncing && shieldedSync.lastPassFailed;
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
-  const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data), [dexOrdersQuery.data]);
   const pendingShields = useMemo(
     () => pendingShieldDispatches(shieldedStatus.data, shieldedStatus.isError),
     [shieldedStatus.data, shieldedStatus.isError],
@@ -1259,6 +1258,8 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   }, [platform.data, shielded.data, shieldedStatus.data, shieldedStatus.isError, routes.key]);
   const discreet = useUi((s) => s.discreet);
   const ctx = useRowContext(network);
+  const amountMask = discreet ? ctx.display.masked() : null;
+  const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data?.map((o) => orderShown(o, amountMask))), [dexOrdersQuery.data, amountMask]);
   const pages = recent.data?.pages;
   const payouts = usePayoutNames(walletId);
   const coreRows = useMemo(
