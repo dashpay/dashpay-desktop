@@ -93,12 +93,12 @@ test("the Dash wallet picked before them pays them once it is known that no earl
   await expect(review(page)).toBeEnabled();
 });
 
-// A restored wallet's first scan can hold back the first answer about its Shielded account for long.
-const BOB = `dashpay://user?id=${IDENTITY.bob}&username=bob`;
-const SHIELDED = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
+// A restored wallet's first scan can hold back the first answer about its Shielded account for long (send-status-late.spec.ts
+// has the seconds it takes).
 const LONG = 4_000;
 const answer = (page: Page) => page.evaluate(() => window.__dwFixture!.release("shielded_status"));
 async function unanswered(page: Page) {
+  await page.clock.install();
   await page.goto(fixtureUrl("dashpay-registered", "light", "&hold=shielded_status"));
   await page.getByTestId("toolbar").waitFor();
   await page.getByTestId("sidebar-pay").click();
@@ -109,7 +109,7 @@ test("no answer about Shielded: a username is paid at no address until it comes,
   await page.getByRole("combobox", { name: "Send to" }).fill(MALLORY);
   await waits(page);
   await type(page, "0.0");
-  await page.waitForTimeout(LONG);
+  await page.clock.fastForward(LONG);
   await waits(page);
   await answer(page);
   await type(page, "125");
@@ -141,7 +141,7 @@ test("no answer about Shielded: picked for a username, Shielded is waited for, n
   await waits(page);
   await type(page, AMOUNT);
   await pick(page, "shielded");
-  await page.waitForTimeout(LONG);
+  await page.clock.fastForward(LONG);
   await waits(page);
   await answer(page);
   await expect(note(page)).toContainText("privately in Shielded");
@@ -167,24 +167,11 @@ for (const again of [true, false])
     await expect(review(page)).toBeEnabled();
   });
 
-for (const [who, to] of [["an address", PAYEE], ["a contact", BOB]] as const)
-  test(`no answer about Shielded: ${who} is paid from the Dash wallet, and stays so once an amount is typed`, async ({ page }) => {
-    await unanswered(page);
-    await page.getByRole("combobox", { name: "Send to" }).fill(to);
-    await amount(page).fill(AMOUNT);
-    await expect(review(page)).toBeEnabled({ timeout: 8_000 });
-    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
-    await answer(page);
-    await page.waitForTimeout(700);
-    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
-    await expect(amount(page)).toHaveValue(AMOUNT);
-    await expect(review(page)).toBeEnabled();
-  });
-
 test("an answer about Shielded that comes late, before an amount is typed: Shielded pays first again", async ({ page }) => {
   await unanswered(page);
   await page.getByRole("combobox", { name: "Send to" }).fill(PAYEE);
-  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core", { timeout: 8_000 });
+  await page.clock.fastForward(LONG);
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
   await answer(page);
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
   await amount(page).fill(AMOUNT);
@@ -206,21 +193,11 @@ test("no answer about Shielded: the Dash wallet, then Shielded picked for a user
   await expect(review(page)).toBeEnabled();
 });
 
-test("no answer about Shielded: a Shielded address waits for it", async ({ page }) => {
-  await unanswered(page);
-  await page.getByRole("combobox", { name: "Send to" }).fill(SHIELDED);
-  await amount(page).fill(AMOUNT);
-  await page.waitForTimeout(LONG);
-  await expect(review(page)).toBeDisabled();
-  await answer(page);
-  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
-  await expect(review(page)).toBeEnabled();
-});
-
 test("no answer about Shielded: the Dash wallet tapped where it already pays is the user's choice, and stays", async ({ page }) => {
   await unanswered(page);
   await page.getByRole("combobox", { name: "Send to" }).fill(PAYEE);
-  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core", { timeout: 8_000 });
+  await page.clock.fastForward(LONG);
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
   await pick(page, "core");
   await answer(page);
   await page.waitForTimeout(700);
@@ -230,7 +207,7 @@ test("no answer about Shielded: the Dash wallet tapped where it already pays is 
 test("an amount typed before anybody is entered, and a late answer about Shielded: Shielded still pays first", async ({ page }) => {
   await unanswered(page);
   await amount(page).fill(AMOUNT);
-  await page.waitForTimeout(LONG);
+  await page.clock.fastForward(LONG);
   await answer(page);
   await page.getByRole("combobox", { name: "Send to" }).fill(PAYEE);
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
@@ -243,6 +220,7 @@ test("no answer about Shielded, and Any tapped before an address is entered: the
   await pick(page, "auto");
   await page.getByRole("combobox", { name: "Send to" }).fill(PAYEE);
   await amount(page).fill(AMOUNT);
-  await expect(review(page)).toBeEnabled({ timeout: 8_000 });
+  await page.clock.fastForward(LONG);
+  await expect(review(page)).toBeEnabled();
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
 });

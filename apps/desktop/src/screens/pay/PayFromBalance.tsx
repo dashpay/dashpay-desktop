@@ -45,11 +45,13 @@ const FREES: ReadonlySet<string> = new Set(["core", "auto"]);
  * on it (`chosenForYou`), so the choice is never a silent one. A tile that is not picked keeps its
  * reason for a screen reader and as its tooltip. `disabled`: a payment from the form is still under way,
  * so its source stays. */
-export function FromStep<S extends string = PaySource>({ rows, source, onChange, chosenForYou = false, onNext, onAny, held = null, disabled = false, again = false, onFreeCoinJoin }: {
+export function FromStep<S extends string = PaySource>({ rows, source, onChange, chosenForYou = false, syncs = null, onNext, onAny, held = null, disabled = false, again = false, onFreeCoinJoin }: {
   rows: readonly FromRow<S>[];
   source: S;
   onChange: (s: S) => void;
   chosenForYou?: boolean;
+  /** Said under From while a balance's answer is still to come. */
+  syncs?: string | null;
   onNext?: (move: NonNullable<FromRow["next"]>) => void;
   /** Goes back to the wallet's own choice: offered while the picked balance is too small. */
   onAny?: () => void;
@@ -113,8 +115,8 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
                 </span>
               ) : (
                 // The balance's line stays while it is unread (coins still to choose): the card keeps its height.
-                <span className="pay-from-balance" aria-hidden="true">
-                  {"\u00a0"}
+                <span className="pay-from-balance" aria-hidden={r.waits ? undefined : true}>
+                  {r.waits ?? "\u00a0"}
                 </span>
               )}
               {!picked && r.reason !== null && (
@@ -150,6 +152,7 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
             {chosen.detail}
           </span>
         )}
+        {syncs && <span className="pay-from-note" data-testid="pay-from-syncs">{syncs}</span>}
         {chosenForYou && chosen && (
           <span className="pay-from-note pay-from-chosen" id={`${id}-chosen`} data-testid="pay-from-chosen">
             {t("pay.contact.from.chosenForYou", { source: chosen.label })}
