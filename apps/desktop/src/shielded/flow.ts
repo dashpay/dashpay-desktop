@@ -627,6 +627,7 @@ export class ShieldedFlow extends Model {
   /** The sheet is shown. */
   open = false;
   kind: ShieldedKind = "add";
+  fromMax = false;
   step: ShieldedStep = "form";
   /** Transfer's amount as typed, in the display unit. */
   text = "";
@@ -782,9 +783,10 @@ export class ShieldedFlow extends Model {
 
   /** Pay's Review of a send from Shielded: the sheet opens at the confirm step of `request`. A running
    * or unseen call shows instead. */
-  pay(request: Extract<ShieldedRequest, { kind: "send" | "out" }>) {
+  pay(request: Extract<ShieldedRequest, { kind: "send" | "out" }>, fromMax = false) {
     this.begin("send");
     if (this.running || this.step !== "form") return;
+    this.fromMax = fromMax;
     this.next(request);
   }
 

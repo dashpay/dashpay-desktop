@@ -864,16 +864,16 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
             unit={drawsGlyph(shown.name) ? <Glyph factor={0.78} /> : shown.name}
             data-autofocus
             placeholder={shown.placeholder}
-            value={hidden ? mask : text}
+            value={text}
+            mask={hidden ? mask : undefined}
             disabled={!own || flow.running || (why !== null && !typable.current)}
             aria-invalid={amountProblem !== null}
             aria-describedby={why ? `${id}-why ${id}-fee` : `${id}-fee`}
-            onFocus={(e) => hidden && e.target.select()}
             onValue={(next) => {
               if (line.maxing || hidden) line.set(null);
               line.clearWholeRefusal();
               t.edited(route);
-              flow.setText(hidden ? next.split(mask).join("") : next);
+              flow.setText(next);
             }}
           />
         </label>

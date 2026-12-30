@@ -43,6 +43,7 @@ export interface DexPrefill {
   /** DASH amount in duffs entered on Pay. */
   dashDuffs: number;
   max?: boolean;
+  fromMax?: boolean;
   maxBudget?: number | null;
   /** The balance picked on Send to pay it. */
   funds?: "auto" | "shielded" | "core";

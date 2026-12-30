@@ -45,7 +45,7 @@ import { Page } from "../Routes";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { ExternalAmountFields, useDenominationSwitch, useExternalUnits, useShownPricing } from "../pay/ExternalAmountFields";
 import { buildExternalPricing, duffsToUnitInput, fiatAmountToDuffs, formatExternalSecondary, type ExternalUnit } from "../pay/externalAmount";
-import { draftSpec, FormField, useEstimate, usePaySheets } from "../pay/form";
+import { draftSpec, FormField, useEstimate, useMaxOrigin, usePaySheets } from "../pay/form";
 import { FromStep } from "../pay/PayFromBalance";
 import { sourceLabel } from "../pay/fromBalance";
 import { fundsRefusal, fundsRows, tileSays, useChosenFunds, usePayFunds, type FundsChoice } from "../pay/payFunds";
@@ -1153,6 +1153,7 @@ export function SellFlow({
   const [unit, setUnit] = useState<ExternalUnit>(prefillBanner?.externalAmount ? "asset" : "dash");
   const exactOutput = unit === "asset";
   const switcher = useDenominationSwitch();
+  const { setFromMax, mask } = useMaxOrigin(dash, prefillBanner?.fromMax ?? prefillBanner?.max);
   const [maxInput, setMaxInput] = useState(prefillBanner?.max ? { text: amountText, budget: prefillBanner.maxBudget ?? null } : null);
 
   const asset = useMemo(() => resolveCatalogAsset(assets, assetId), [assets, assetId]);
@@ -1363,6 +1364,7 @@ export function SellFlow({
       setMaxInput(null);
       if (exactOutput) {
         setUnit("dash");
+        setFromMax(false);
         setAmountText("");
       }
     }
@@ -1373,6 +1375,7 @@ export function SellFlow({
     resetMax();
     switcher.reset();
     setMaxInput(null);
+    setFromMax(false);
     if (unit === "fiat") setFiatInput({ text, currency: pricing.fiatCurrency });
     else setAmountText(text);
   };
@@ -1383,13 +1386,16 @@ export function SellFlow({
     setUnit(next);
     if (next === "asset") {
       const target = receiveInput(dryEstimate?.expectedToAmount ?? "", pricing.assetDecimals);
-      setAmountText(switcher.toAsset(duffs === null ? null : { duffs, mode: isMaxInput ? "floor" : "round" }, target));
+      const receive = switcher.toAsset(duffs === null ? null : { duffs, mode: isMaxInput ? "floor" : "round" }, target);
+      if (!receive) setFromMax(false);
+      setAmountText(receive);
       return;
     }
     const spend = exactOutput ? switcher.toSpend(normalizedSellAmount ?? "") : null;
     const nextDuffs = spend?.duffs ?? estimatedDuffs;
     const deposit = nextDuffs === null ? "" : duffsToDashString(nextDuffs);
     if (next === "fiat") setFiatInput({ text: null, currency: pricing.fiatCurrency });
+    if (!deposit) setFromMax(false);
     setAmountText(deposit);
   };
 
@@ -1405,6 +1411,7 @@ export function SellFlow({
         switcher.reset();
         setUnit("dash");
         setMaxInput({ text: amount, budget: null });
+        setFromMax(true);
         setAmountText(amount);
       },
     });
@@ -1426,8 +1433,8 @@ export function SellFlow({
 
       {prefillBanner && (
         <div className="dex-banner dex-banner-info" data-testid="dex-prefill-banner">
-          {prefillBanner.externalAmount ? t("dex.sell.requestedAmount", { amount: prefillBanner.externalAmount, symbol: prefillBanner.symbol }) : t("dex.sell.prefilledBanner", {
-            amount: duffsToDashString(prefillBanner.dashDuffs),
+          {prefillBanner.externalAmount ? t("dex.sell.requestedAmount", { amount: discreet && prefillBanner.fromMax ? dash.masked() : prefillBanner.externalAmount, symbol: prefillBanner.symbol }) : t("dex.sell.prefilledBanner", {
+            amount: discreet && prefillBanner.fromMax ? dash.masked() : duffsToDashString(prefillBanner.dashDuffs),
             asset: asset?.name ?? prefillBanner.symbol,
           })}
         </div>
@@ -1467,7 +1474,8 @@ export function SellFlow({
                 maxPending={max.isPending}
                 amount={{
                   ...units,
-                  value: unit === "fiat" ? fiatText : amountText,
+                  mask: entered ? mask : undefined,
+                  value: entered,
                   shownError: tileSays(funds, amountProblem) ? null : amountProblem,
                   maxError: maxProblem,
                   secondary: formatExternalSecondary(estimatedDuffs, unit, caption, { ...pricing, assetPriceUsd: null }, b.locale),
@@ -1506,7 +1514,7 @@ export function SellFlow({
                 </div>
               ) : dryEstimate && asset ? (
                 <>
-                  <span className="dex-quote-big">≈ {exactOutput ? dryEstimate.fromAmount : dryEstimate.expectedToAmount} {exactOutput ? "DASH" : asset.symbol}</span>
+                  <span className="dex-quote-big">≈ {mask ?? (exactOutput ? dryEstimate.fromAmount : dryEstimate.expectedToAmount)} {exactOutput ? "DASH" : asset.symbol}</span>
                   <span className="field-hint">
                     {dryEstimate.provider === "near" ? t("dex.route.near") : t("dex.route.maya")} · {fmtDuration(dryEstimate.estimatedSeconds)}
                   </span>

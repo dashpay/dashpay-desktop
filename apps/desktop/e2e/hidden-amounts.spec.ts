@@ -1,3 +1,4 @@
+import { hiddenForms } from "./hiddenForms";
 import { hiddenRefusals } from "./hiddenRefusals";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
@@ -70,6 +71,9 @@ test("hiding balances over an open Transfer hides Max's amount and what arrives,
     await expect(amount).toHaveValue(/^[#.,]+$/);
     await expect(page.getByTestId("transfer-to")).toContainText(`+${MASK}`);
     expect(await amountsInClear(page, FEE_IN_CLEAR), route).toEqual([]);
+    await amount.press("End");
+    await amount.press("Backspace");
+    await expect(amount).toHaveValue("");
     await toggle(page);
     await page.getByTestId("transfer-sheet").getByRole("button", { name: "Close", exact: true }).click();
     await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
@@ -219,3 +223,4 @@ test("hiding balances closes an open balance that only says its figure", async (
 });
 
 hiddenRefusals(test, false);
+hiddenForms(test, false);

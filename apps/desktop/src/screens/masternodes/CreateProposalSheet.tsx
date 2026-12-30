@@ -6,6 +6,7 @@
 // Pay waits for a re-read of Mine and, if the proposal is there, sends the user to it (D34). Once
 // paid, the proposal is the engine's (Mine shows it and resumes it after a restart, D27).
 
+import { useLiveError } from "../../app/useLiveError";
 import { summaryMark } from "../../components/stepSummary";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
@@ -102,7 +103,7 @@ export function CreateProposalSheet({
   /** The new receive address, taken once per sheet (labelled with the proposal's name). */
   const [fresh, setFresh] = useState<string | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
-  const [general, setGeneral] = useState<string | null>(null);
+  const [general, setGeneral] = useLiveError();
   const [busy, setBusy] = useState(false);
   // Pay's re-read of the figures, before the grant is asked for: the sheet may be left (or Back
   // pressed) meanwhile, which ends the press. `phase` and `presses` are read in the same tick as a press.
@@ -177,7 +178,7 @@ export function CreateProposalSheet({
   useEffect(() => {
     // Read once per failed preview, [Pay]'s re-read included.
     if (step !== 3 || !preview.isError) return;
-    if (!refuseFields(preview.error)) setGeneral(isAppError(preview.error) && preview.error.code === "platform.timeout" ? t("common.tookTooLong") : governanceErrorText(preview.error) ?? failureText(preview.error, shown.chain, shown.amountUnit));
+    if (!refuseFields(preview.error)) setGeneral(isAppError(preview.error) && preview.error.code === "platform.timeout" ? t("common.tookTooLong") : governanceErrorText(preview.error) ?? { read: () => failureText(preview.error, shown.chain, shown.amountUnit) });
   }, [preview.isError, preview.error]);
 
   // The first read of the figures ended at the engine's bound: Pay reads them again in place.
@@ -206,7 +207,7 @@ export function CreateProposalSheet({
         try {
           setFresh((await b.nextReceiveAddress(wallet.walletId, t("masternodes.governance.createSheet.addressLabel", { name }))).address);
         } catch (e) {
-          setGeneral(failureText(e, shown.chain, shown.amountUnit));
+          setGeneral({ read: () => failureText(e, shown.chain, shown.amountUnit) });
           return;
         }
       }
@@ -301,7 +302,7 @@ export function CreateProposalSheet({
           await showExisting(existing);
           return;
         }
-        credential.setError(governanceErrorText(e) ?? failureText(e, shown.chain, shown.amountUnit));
+        credential.setError(governanceErrorText(e) ?? { read: () => failureText(e, shown.chain, shown.amountUnit) });
         // `after` keeps Pay and Back off; the sheet may close while Mine is read.
         // (A refusal, above, keeps Pay off and leaves Back on.)
         phase.current = "idle";
@@ -312,7 +313,7 @@ export function CreateProposalSheet({
       void refresh();
       onCreated(created);
     } catch (e) {
-      if (mounted.current) credential.setError(governanceErrorText(e) ?? failureText(e, shown.chain, shown.amountUnit));
+      if (mounted.current) credential.setError(governanceErrorText(e) ?? { read: () => failureText(e, shown.chain, shown.amountUnit) });
     } finally {
       if (presses.current === press) {
         phase.current = "idle";
