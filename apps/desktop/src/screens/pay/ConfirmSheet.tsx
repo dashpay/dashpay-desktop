@@ -956,6 +956,7 @@ export function ConfirmSheet({
           setStage(null);
           attempt.broadcasting(sent);
         },
+        stopped: (e) => (refusedForEarlier(e) ? earlierOutcome(e) : null),
       });
       if (typeof result === "string") {
         attempt.release();

@@ -22,6 +22,7 @@ pub(crate) mod uri;
 
 use std::sync::Arc;
 
+use dw_engine::platform::{ContactError, ShieldedError};
 use dw_engine::{EngineError, PreparedTx, PsbtFailure, SendFailure, TxDraft};
 
 use self::coins::{CoinSelectionSummary, FeePolicy, OutPoint, SummaryRecipient, Utxo, UtxoFilter};
@@ -68,7 +69,6 @@ pub(super) fn prepared_of(
 /// `settle`): it can never be sent, so its handle is dropped. So is one that
 /// an earlier payment stopped at the last moment.
 fn released(e: &EngineError) -> bool {
-    use dw_engine::platform::{ContactError, ShieldedError};
     let earlier = matches!(
         e,
         EngineError::Contact(ContactError::Shielded(
@@ -142,6 +142,10 @@ fn draft_psbt_error(error: EngineError) -> AppError {
         | EngineError::WalletNotFound(_)
         | EngineError::Restored
         | EngineError::NetworkNotOpen(_) => AppError::from(error).with(ErrorData::NotDispatched),
+        // It looks for an earlier payment before it hands this one over.
+        EngineError::Contact(ContactError::Shielded(
+            ShieldedError::EarlierOpen { .. } | ShieldedError::EarlierArrived { .. },
+        )) => AppError::from(error).with(ErrorData::NotDispatched),
         _ => error.into(),
     }
 }
@@ -541,10 +545,13 @@ fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
 /// One that an earlier payment stopped at the last moment can never be sent.
 #[test]
 fn a_payment_stopped_for_an_earlier_one_is_let_go() {
-    use dw_engine::platform::{ContactError, ShieldedError};
     let stopped = |e: ShieldedError| released(&EngineError::Contact(ContactError::Shielded(e)));
     let txid = || "ab".repeat(32);
     assert!(stopped(ShieldedError::EarlierOpen { txid: txid() }));
     assert!(stopped(ShieldedError::EarlierArrived { txid: txid() }));
     assert!(!stopped(ShieldedError::EarlierUnchecked { txid: txid() }));
+    for e in [ShieldedError::EarlierOpen { txid: txid() }, ShieldedError::EarlierArrived { txid: txid() }] {
+        let signed_elsewhere = draft_psbt_error(EngineError::Contact(ContactError::Shielded(e)));
+        assert_eq!(signed_elsewhere.data, Some(ErrorData::NotDispatched));
+    }
 }

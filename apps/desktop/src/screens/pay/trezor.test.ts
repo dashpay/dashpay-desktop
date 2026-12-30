@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { PsbtAnalysis } from "../../api/generated/types";
 import { RESCAN_HOLD_TEXT } from "../../app/rescanHold";
+import { refusedForEarlier } from "../../shielded/flow";
 import { SESSION_BROADCASTS } from "../../tools/psbt";
 import { confirmedOf, recipientOf } from "./model";
 import { sendOnTrezor } from "./trezor";
@@ -33,6 +34,7 @@ function payment() {
   const send = () => sendOnTrezor({
     api, walletId: "wallet", grantId: "grant", confirmed, create: async () => ({ psbt: "draft", broadcast: api.broadcastPsbt }),
     signal: controller.signal, stage: vi.fn(), broadcasting,
+    stopped: (e) => (refusedForEarlier(e) ? { kind: "failed", text: "earlier", review: true } : null),
   });
   return { api, send, controller, broadcasting };
 }
@@ -129,6 +131,14 @@ it.each(["storage", "psbt.invalid", "send.outpoint_unavailable"])("a local refus
   expect(SESSION_BROADCASTS.get(before.unsignedTxid)).toBeNull();
   expect(await send()).toMatchObject({ kind: "sent" });
   expect(api.trezorSignPsbt).toHaveBeenCalledTimes(2);
+});
+
+it.each(["shielded.earlier_open", "shielded.earlier_arrived"])("one stopped for an earlier payment is reviewed again (%s)", async (code) => {
+  const { api, send } = payment();
+  api.broadcastPsbt.mockRejectedValueOnce({ code, message: "", data: { kind: "notDispatched" } });
+  expect(await send()).toEqual({ kind: "failed", text: "earlier", review: true });
+  expect(SESSION_BROADCASTS.get(before.unsignedTxid)).toBeNull();
+  expect(await send()).toMatchObject({ kind: "sent" });
 });
 
 it.each(["storage", "psbt.broadcast_unknown"])("an ambiguous error keeps the duplicate guard (%s)", async (code) => {
