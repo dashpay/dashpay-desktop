@@ -3119,7 +3119,7 @@
   "home.sync.unknownNotSynced": "Henüz senkronize edilmedi",
   "home.sync.unknownSyncing": "Bakiye senkronize ediliyor",
   "home.sync.unreadable": "Senkronizasyon denetlenemiyor",
-  "home.syncStuck.text": "DashPay bağlı, ancak senkronizasyon bir süredir ilerlemiyor. Baştan başlamak için zincir verilerini sıfırlayıp yeniden senkronize edin. Cüzdanlarınız ve anahtarlarınız korunur. Bu biraz zaman alabilir ve bitene kadar gönderim yapamazsınız.",
+  "home.syncStuck.text": "DashPay bağlı, ancak senkronizasyon bir süredir ilerlemiyor. Önce DashPay Desktop uygulamasını yeniden başlatın. Bu işe yaramazsa zincir verilerini sıfırlayıp yeniden senkronize edin. Cüzdanlarınız ve anahtarlarınız korunur. Yeniden senkronizasyon biraz zaman alabilir ve bitene kadar gönderim yapamazsınız.",
   "home.syncStuck.title": "Senkronizasyon takıldı",
   "home.title": "Ana sayfa",
   "home.unfinished.copyTxid": "İşlem kimliğini kopyala",

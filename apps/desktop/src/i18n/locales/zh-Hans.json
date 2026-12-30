@@ -3119,7 +3119,7 @@
   "home.sync.unknownNotSynced": "尚未同步",
   "home.sync.unknownSyncing": "正在同步余额",
   "home.sync.unreadable": "无法检查同步状态",
-  "home.syncStuck.text": "DashPay 已连接，但同步已有一段时间没有进展。请重置链数据并重新同步，从头开始。您的钱包和密钥会保留。这可能需要一些时间，完成前无法发送。",
+  "home.syncStuck.text": "DashPay 已连接，但同步已有一段时间没有进展。请先重启 DashPay Desktop。如果仍然无效，再重置链数据并重新同步。您的钱包和密钥会保留。重新同步可能需要一些时间，完成前无法发送。",
   "home.syncStuck.title": "同步卡住了",
   "home.title": "主页",
   "home.unfinished.copyTxid": "复制交易 ID",

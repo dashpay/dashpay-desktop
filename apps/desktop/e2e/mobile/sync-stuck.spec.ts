@@ -7,7 +7,7 @@ import { openPhone, settle } from "./phone";
 // rest and offers the reset; × is Not now. The sync progress sheet says and offers the same.
 
 const shots = process.env.DW_ROUTE_SHOTS;
-const TEXT = "DashPay is connected, but syncing hasn't moved for a while. Reset chain data and resync to start over. Your wallets and keys are kept. This can take a while, and you can't send until it finishes.";
+const TEXT = "DashPay is connected, but syncing hasn't moved for a while. Restart DashPay first. If that doesn't help, reset chain data and resync. Your wallets and keys are kept. A resync can take a while, and you can't send until it finishes.";
 
 async function shoot(page: Page, name: string) {
   if (!shots) return;
