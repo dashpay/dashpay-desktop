@@ -485,9 +485,9 @@ export function usePlatformFundQuote(walletId: string, amount: FundAmount | null
 }
 
 /** The locks "Add from Dash wallet" made that are not applied yet; `null` while dw-app has no such command. */
-export function usePendingPlatformFunds(walletId: string) {
+export function usePendingPlatformFunds(walletId: string, enabled = true) {
   const b = useBackend();
-  return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId)), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
+  return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId), enabled), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
 }
 
 /** A two-step payment's quote for `duffs` to `recipient` from `source`; `null` arguments: none yet.

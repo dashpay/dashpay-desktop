@@ -3184,6 +3184,16 @@ select.verbatim,
   color: var(--dw-role-text-primary);
 }
 
+/* A move between the wallet's own balances whose amount is still being read: a figure's width, on its line. */
+.tx-amount-placeholder {
+  display: inline-block;
+  position: relative;
+  inline-size: 72px;
+  block-size: 1lh;
+  border-radius: var(--dw-radius-small);
+  background: var(--dw-role-separator);
+}
+
 :where(:root:not([data-layout="compact"])) .tx-row-amount {
   font-size: var(--dw-type-subhead-medium-size);
   font-weight: var(--dw-type-callout-medium-weight);
@@ -3751,6 +3761,12 @@ select.verbatim,
   font-size: var(--dw-type-title3-size);
   font-weight: var(--dw-type-title3-weight);
   line-height: var(--dw-type-title3-line);
+}
+
+/* Says that the amount isn't known, on the amount's own line. */
+.tx-detail-no-amount {
+  color: var(--dw-role-text-secondary);
+  line-height: var(--dw-type-title1-line);
 }
 
 .tx-detail-amount {

@@ -36,8 +36,8 @@ for (const theme of THEMES)
       await expect(row.locator(".tx-row-amount")).toHaveText(sign);
       // An own move carries no pool chip: its name says where the money went.
       if (["Shield", "Unshield", "Top Up", "Withdraw"].includes(name)) await expect(row.locator(".chip", { hasText: /Shielded|Platform/ })).toHaveCount(0);
-      // A lock's figure is what it moved, its fee (226 duffs) apart, under Details.
-      const moved = { "11": "5.00", "13": "1.00", "14": "0.20" }[n];
+      // A lock's figure is what arrived where it went; an identity's top-up shows what was locked for it.
+      const moved = { "11": "4.998", "13": "0.9994", "14": "0.20" }[n];
       if (moved) await expect(row.locator(".tx-row-amount")).toHaveText(new RegExp(`^\u2066?${moved.replace(".", "\\.")}`));
     }
     await expect(page.getByTestId("tx-list")).not.toContainText(/internal transfer/i);

@@ -34,6 +34,7 @@ import { activityList, decorateActivityRow, giftCardTitle, heldActivities, pendi
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
 import { useShieldLocks } from "../history/shieldLocks";
+import { useArrivalReads } from "../history/arrivals";
 import { DATE_CHOICES, dateRange, type DateChoice } from "../format/tx";
 import { Page } from "./Routes";
 import { ownShieldedRows, typesSeen, useOfferedTypes } from "../history/activityTypes";
@@ -170,12 +171,13 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const seen = useMemo(() => typesSeen(loaded?.flatMap((p) => p.rows) ?? [], ownShielded, coinjoin.data), [loaded, ownShielded, coinjoin.data]);
   const offered = useOfferedTypes(seen);
   const shieldLocks = useShieldLocks(walletId);
+  const arrivals = useArrivalReads(walletId, shieldLocks);
   // A move's payouts and a route's legs are part of their one row: not rows of their own, nor counted.
   const shownCore = useMemo(() => (showAll ? withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list) : coreRows), [showAll, coreRows, shielded.data, routes.key]);
   const hasNextPage = !shieldedOnly && !!history.hasNextPage;
   const { rows, extraShown } = useMemo(
-    () => activityList(shownCore, hasNextPage, extra, { dateFrom: range.dateFrom, dateTo: range.dateTo, minAmount }, { sources, competing: shieldLocks.locks, pairUnlinked: shieldLocks.pairUnlinked }),
-    [shownCore, hasNextPage, extra, sources, shieldLocks, range.dateFrom, range.dateTo, minAmount],
+    () => activityList(shownCore, hasNextPage, extra, { dateFrom: range.dateFrom, dateTo: range.dateTo, minAmount }, { sources, competing: shieldLocks.locks, pairUnlinked: shieldLocks.pairUnlinked, reads: arrivals }),
+    [shownCore, hasNextPage, extra, sources, shieldLocks, arrivals, range.dateFrom, range.dateTo, minAmount],
   );
   const filtered = activityFiltersApplied({ categoryId: category.id, text, date, minAmount }) || localFilter;
   const routeLoading = localFilter && rows.length === 0 && hasNextPage && !history.isFetchNextPageError;
