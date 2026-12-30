@@ -409,3 +409,85 @@ async fn a_logo_is_found_on_disk_by_the_address_an_order_kept_without_the_networ
     assert_eq!(after_restart.on_disk("https://elsewhere.example/image/45.png", &cache_dir).await, None);
     assert_eq!(server.hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_logo_downloaded_after_it_was_missing_on_disk_is_found() {
+    let root = dw_testutil::private_tempdir();
+    let cache_dir = root.path().join("gift-card-logos");
+    let body = picture(48, 48, ImageFormat::Png);
+    let server = serve(png_head(body.len()), body);
+    let url = Url::parse(&format!("{}/image/45.png", server.base)).unwrap();
+    let logos = Logos::new(server.host);
+    logos.remember(HashMap::from([("45".to_owned(), url.clone())]));
+    assert_eq!(logos.on_disk(url.as_str(), &cache_dir).await, None);
+    let shown = logos.logo_cached(&client(), "45", Some(&cache_dir), || true).await;
+    assert!(shown.is_some());
+    assert_eq!(logos.on_disk(url.as_str(), &cache_dir).await, shown, "in the same run");
+}
+
+#[tokio::test]
+async fn a_merchants_logo_address_is_found_by_the_name_an_order_kept() {
+    let root = dw_testutil::private_tempdir();
+    let dir = root.path().join("gift-card-logos");
+    let url = |name: &str| Url::parse(&format!("https://piggy.cards/image/{name}.png")).unwrap();
+    let logos = Logos::with_names(PIGGY, "names-test.json");
+    assert_eq!(logos.address_named("Regal", &dir).await, None);
+    logos.remember_names(vec![
+        ("Regal".into(), url("regal")),
+        ("Forever 21".into(), url("forever")),
+        ("Dick's Sporting Goods".into(), url("dicks")),
+        ("Twins".into(), url("one")),
+        ("TWINS".into(), url("two")),
+        ("Acme Gift Card".into(), url("one")),
+        ("Acme gift card".into(), url("two")),
+        ("Acme".into(), url("acme")),
+        ("Target eGift Card $50".into(), url("target")),
+        ("Bath & Body Works".into(), url("bath")),
+        ("Xbox Live $25".into(), url("xbox")),
+        ("Elsewhere".into(), Url::parse("https://elsewhere.example/image/1.png").unwrap()),
+        ("!".into(), url("nameless")),
+    ], &dir).await;
+    let found = async |logos: &Logos, name: &str| logos.address_named(name, &dir).await;
+    for (name, address) in [
+        ("Regal", Some("regal")),
+        ("REGAL eGift Card $25", Some("regal")),
+        ("Regal 25 USD", Some("regal")),
+        ("Forever 21", Some("forever")),
+        ("Forever 21 $50", Some("forever")),
+        ("Dick’s Sporting Goods", Some("dicks")),
+        ("Regal Princess", None),
+        ("Forever", None),
+        ("Twins", None),
+        ("Acme $5", Some("acme")),
+        ("Acme Gift Card", None),
+        ("Xbox Live $50", Some("xbox")),
+        ("Target eGift Card $25", Some("target")),
+        ("Regal digital gift card 5 USD (Instant Delivery)", Some("regal")),
+        ("Bath &amp; Body Works", Some("bath")),
+        ("Elsewhere", None),
+        ("25", None),
+        ("", None),
+        ("?", None),
+    ] {
+        assert_eq!(found(&logos, name).await, address.map(|a| url(a).to_string()), "{name}");
+    }
+
+    // A name the next catalog no longer has stays; one it has moves with it.
+    logos.remember_names(vec![("Regal".into(), url("moved"))], &dir).await;
+    assert_eq!(found(&logos, "Regal").await, Some(url("moved").to_string()));
+    assert_eq!(found(&logos, "Forever 21").await, Some(url("forever").to_string()));
+    logos.remember_names(vec![("Regal".into(), url("a")), ("Regal".into(), url("b"))], &dir).await;
+    assert_eq!(found(&logos, "Regal").await, None);
+
+    if cfg!(unix) {
+        let after_restart = Logos::with_names(PIGGY, "names-test.json");
+        assert_eq!(found(&after_restart, "Forever 21").await, Some(url("forever").to_string()));
+        assert_eq!(found(&after_restart, "Regal").await, None);
+        std::fs::write(dir.join("names-test.json"), "damaged").unwrap();
+        let damaged = Logos::with_names(PIGGY, "names-test.json");
+        assert_eq!(found(&damaged, "Forever 21").await, None);
+        damaged.remember_names(vec![("Regal".into(), url("regal"))], &dir).await;
+        let repaired = Logos::with_names(PIGGY, "names-test.json");
+        assert_eq!(found(&repaired, "Regal").await, Some(url("regal").to_string()));
+    }
+}

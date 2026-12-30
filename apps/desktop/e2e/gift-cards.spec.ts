@@ -1336,13 +1336,14 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
-/** A window whose sample history holds a payment that bought a CTX card, with its details open. `out`: signed out of CTX. */
-async function boughtFromCtx(page: Page, theme: Theme, { out = false, extra = "" }: { out?: boolean; extra?: string } = {}) {
+/** A window whose sample history holds a payment that bought a CTX card, with its details open. `out`: signed out of CTX. `logo`: this computer has the merchant's logo. */
+async function boughtFromCtx(page: Page, theme: Theme, { out = false, extra = "", logo = true }: { out?: boolean; extra?: string; logo?: boolean } = {}) {
   await page.goto(fixtureUrl("funded", theme, `&network=mainnet&giftCards=on${extra}`));
   await expect(page.getByTestId("sidebar-activity")).toBeVisible();
   // A payment of the sample history stands for the one that bought the card.
-  await page.evaluate((out) => {
+  await page.evaluate(({ out, logo }) => {
     const { world } = window.__dwFixture!;
+    if (!logo) world.giftCardLogosHere = [];
     const [{ rows, summary }] = world.wallets;
     const paid = rows.find((r) => r.label === "Alice")!;
     paid.label = null;
@@ -1350,17 +1351,17 @@ async function boughtFromCtx(page: Page, theme: Theme, { out = false, extra = ""
     const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
     saved.account = out ? { kind: "signedOut" } : { kind: "signedIn", email: "ctx@example.invalid" };
     saved.orders.push(order, { ...order, id: "ctx-order-2", merchantName: "Corner Roast Coffee", txid: "cd".repeat(32) });
-  }, out);
-  await openPayment(page);
+  }, { out, logo });
+  await openPayment(page, logo);
 }
 
 /** The bought card's payment, from Activity. */
-async function openPayment(page: Page) {
+async function openPayment(page: Page, logo = true) {
   await page.getByTestId("sidebar-activity").click();
   const row = page.locator("button.tx-row", { hasText: "Hudson Market" });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("Gift card");
-  await expect(row.locator("img.tx-gift-logo")).toBeVisible();
+  await expect(row.locator("img.tx-gift-logo")).toHaveCount(logo ? 1 : 0);
   await row.click();
 }
 
@@ -1398,6 +1399,23 @@ test("Home names a gift card's store, but not while balances are hidden", async 
   await expect(row.locator(".tx-row-title")).toHaveText("Sent");
   await expect(row.locator("img.tx-gift-logo")).toHaveCount(0);
   expect(await row.evaluate((r) => r.outerHTML)).not.toContain("Hudson Market");
+});
+
+// An order an earlier version kept has the store's name only: the seller's page brings its logo, never the history.
+test("an older gift card's payment gets its store's logo once My gift cards has shown it", async ({ page }) => {
+  await boughtFromCtx(page, "light", { logo: false });
+  await expect(page.getByTestId("tx-detail-gift-card")).toContainText("Hudson Market");
+  await expect(page.locator("img.tx-gift-logo")).toHaveCount(0);
+  const asked = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => /gift_card_(logo|merchants|catalog|brands)/.test(c)));
+  expect(await asked()).toEqual([]);
+  await showCard(page);
+  await cardShown(page);
+  await expect(page.getByTestId("gift-order-ctx-order-1").locator(".gift-logo-tile img")).toBeVisible();
+  await openPayment(page);
+  await expect(page.getByTestId("tx-detail-summary").locator("img.tx-gift-logo")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-home").click();
+  await expect(page.locator(".page-overview button.tx-row", { hasText: "Hudson Market" }).locator("img.tx-gift-logo")).toBeVisible();
 });
 
 test("a gift card asked for from its payment while signed out of its seller opens after the sign-in", async ({ page }) => {

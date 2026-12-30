@@ -328,6 +328,8 @@ export interface World {
   giftCardProducts?: GiftCardProduct[];
   /** How many cards of a paid order PiggyCards has sent (all of them). */
   giftCardsSent?: number;
+  /** The merchant logos this computer has, for the payments of orders that kept only a name (giftCards.ts): each one its page shows joins them. Unset: all. */
+  giftCardLogosHere?: string[];
   /** PiggyCards cancels a paid order, after the cards of `giftCardsSent`. */
   giftCardCancelled?: boolean;
   /** A paid PiggyCards card's own extra fields (giftCards.ts), as a provider names them. */

@@ -41,12 +41,13 @@ test("a phone's Nearby finds the brand whose card pays at the store searched for
   await expect(page.getByTestId("explore-location")).not.toContainText("location");
 });
 
-/** A phone's Activity with the payment that bought a CTX card, its details open. */
-async function boughtOnPhone(page: Page) {
+/** A phone's Activity with the payment that bought a CTX card, its details open. `logo`: the phone has the merchant's logo. */
+async function boughtOnPhone(page: Page, { logo = true } = {}) {
   await page.addInitScript(() => localStorage.setItem("dw.giftCards.decided.mainnet", "1"));
   await openPhone(page, "funded", "light", "&network=mainnet&giftCards=on");
-  await page.evaluate(() => {
+  await page.evaluate((logo) => {
     const { world } = window.__dwFixture!;
+    if (!logo) world.giftCardLogosHere = [];
     const [{ rows, summary }] = world.wallets;
     const paid = rows.find((r) => r.label === "Alice")!;
     paid.label = null;
@@ -54,9 +55,10 @@ async function boughtOnPhone(page: Page) {
     saved.account = { kind: "signedIn", email: "ctx@example.invalid" };
     saved.orders.push({ id: "ctx-order-1", walletId: summary.walletId, merchantName: "Hudson Market", cents: 2500, status: "fulfilled", invoice: null, request: null, txid: paid.txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null });
     window.__dwFixture!.shellCommand({ kind: "navigate", route: "activity" });
-  });
+  }, logo);
   const row = page.locator("button.tx-row", { hasText: "Hudson Market" });
   await expect(row).toContainText("Gift card");
+  await expect(row.locator("img.tx-gift-logo")).toHaveCount(logo ? 1 : 0);
   await row.tap();
   await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$25.00 · CTX");
 }
@@ -66,6 +68,20 @@ test("a gift card's payment on a phone names the store and opens the card with i
   await page.getByTestId("tx-detail-view-gift-card").tap();
   await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
   await expect(page.getByTestId("tx-detail-gift-card")).toHaveCount(0);
+});
+
+test("an older gift card's payment on a phone gets its store's logo once My gift cards has shown it", async ({ page }) => {
+  await boughtOnPhone(page, { logo: false });
+  await expect(page.locator("img.tx-gift-logo")).toHaveCount(0);
+  await page.getByTestId("tx-detail-view-gift-card").tap();
+  await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
+  await expect(page.locator(".gift-voucher-hero .gift-logo-tile img")).toBeVisible();
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "activity" }));
+  const row = page.locator("button.tx-row", { hasText: "Hudson Market" });
+  await expect(row.locator("img.tx-gift-logo")).toBeVisible();
+  await row.tap();
+  await expect(page.getByTestId("tx-detail-gift-card")).toBeVisible();
+  await expect(page.getByTestId("tx-detail-summary").locator("img.tx-gift-logo")).toBeVisible();
 });
 
 test("a gift card whose seller is off says so on a phone, and is there on the way back once the seller is on", async ({ page }) => {

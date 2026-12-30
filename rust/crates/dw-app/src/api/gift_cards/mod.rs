@@ -142,7 +142,7 @@ impl Default for GiftCards {
             quoted: Mutex::new(HashSet::new()),
             tokens: Mutex::new(HashMap::new()),
             migrated: AtomicBool::new(false),
-            logos: logo::Logos::new(logo::PIGGY),
+            logos: logo::Logos::with_names(logo::PIGGY, "names-piggy.json"),
             ctx: OnceLock::new(),
             ctx_staging: OnceLock::new(),
             #[cfg(test)]
@@ -151,8 +151,8 @@ impl Default for GiftCards {
             ctx_saves_fail: AtomicBool::new(false),
             #[cfg(test)]
             ctx_save_waits: Mutex::default(),
-            ctx_logos: logo::Logos::new(logo::CTX),
-            ctx_staging_logos: logo::Logos::new(logo::CTX),
+            ctx_logos: logo::Logos::with_names(logo::CTX, "names-ctx.json"),
+            ctx_staging_logos: logo::Logos::with_names(logo::CTX, "names-ctx-staging.json"),
             ctx_serial: tokio::sync::Mutex::new(()),
             ctx_detail_slots: tokio::sync::Semaphore::new(4),
             ctx_keys: Mutex::new(HashSet::new()),
@@ -2144,8 +2144,9 @@ commands! {
     fn gift_card_catalog(state, wallet_id: String) -> Vec<GiftBrandSummary> {
         let ctx = Context::open(&state, &wallet_id).await?;
         let piggy = ctx.piggy;
-        let (summaries, sources) = ctx.read_with_access(|access| async move { piggy.catalog(&access).await }).await?;
+        let (summaries, sources, names) = ctx.read_with_access(|access| async move { piggy.catalog(&access).await }).await?;
         ctx.cards.logos.set_sources(sources).await;
+        ctx.cards.logos.remember_names(names, &logo_cache_dir(&state.data_root)).await;
         Ok(summaries)
     }
 
