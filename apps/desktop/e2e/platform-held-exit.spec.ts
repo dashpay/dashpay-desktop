@@ -155,6 +155,16 @@ test.describe("A held move or contact payment from Platform: Cancel", () => {
     });
   }
 
+  test("a refused Cancel says what is needed, and what is available only while balances are shown", async ({ page }) => {
+    await details(page, "platform-move-failed-may-land", "platform:moveToCore:pm-held:mayland");
+    await page.evaluate(() => window.__dwFixture!.fail("platform_cancel_quote", { code: "platform.insufficient_credits", message: "x", data: { kind: "credits", needed: "50000000000", available: "40000000000" } }));
+    await page.getByTestId("source-detail-cancel").click();
+    const says = page.getByTestId("platform-cancel-quote-error");
+    await expect(says).toHaveText("Not enough on Platform: 0.50 tDASH needed with the fee, 0.40 tDASH available.");
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
+    await expect(says).toHaveText("Not enough on Platform: 0.50 tDASH needed with the fee, #.## available.");
+  });
+
   test("a cancel that goes through keeps the amount on Platform, and Activity names it", async ({ page }) => {
     await details(page, "platform-move-failed-may-land", "platform:moveToCore:pm-held:mayland");
     await page.getByTestId("source-detail-cancel").click();
