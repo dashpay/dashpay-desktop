@@ -880,6 +880,63 @@ async function expectDestinationPrompt(page: Page, unit = "USDC") {
   await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
 }
 
+test("every sellable catalog asset reaches its destination step with and without an example address", async ({ page }) => {
+  test.setTimeout(600_000);
+  page.setDefaultTimeout(8_000);
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+  await page.getByTestId("sidebar-swap").click();
+  await page.getByTestId("dex-start-sell").click();
+  const ids = await page.evaluate(() => window.__dwFixture!.world.dexAssets!.filter((asset) => asset.supportsSell && !asset.halted).map((asset) => asset.id));
+  const all = ids;
+  const base = await page.evaluate(() => window.__dwFixture!.world.dexAssets!.map((asset) => ({ ...asset })));
+  const chooseAllCoin = async (id: string) => {
+    await page.getByTestId("dex-asset-fold").click();
+    const showAll = page.getByTestId("dex-picker-show-all");
+    if (await showAll.count()) await showAll.click();
+    await page.getByTestId("dex-asset-popover").getByTestId(`dex-asset-${id}`).click();
+  };
+  const failures: string[] = [];
+  for (const withExample of [true, false]) {
+    await page.evaluate(({ base, withExample }) => {
+      window.__dwFixture!.world.dexAssets = base.map((asset) => ({
+        ...asset,
+        exampleAddress: withExample ? asset.exampleAddress : null,
+      }));
+    }, { base, withExample });
+    if (!withExample) {
+      await page.goto(fixtureUrl("funded", "light", "&network=mainnet"));
+      await expect(page.getByTestId("sidebar-swap")).toBeVisible();
+      await page.evaluate((base) => {
+        window.__dwFixture!.world.dexAssets = base.map((asset) => ({ ...asset, exampleAddress: null }));
+      }, base);
+      await page.getByTestId("sidebar-swap").click();
+      await page.getByTestId("dex-start-sell").click();
+    }
+    for (const id of all) {
+      try {
+        await chooseAllCoin(id);
+        await page.getByTestId("dex-sell-amount").fill("0.1");
+        const slot = page.getByTestId("dex-sell-quote-slot");
+        const estimate = page.getByTestId("dex-sell-dry-quote");
+        if (withExample && base.find((asset) => asset.id === id)?.exampleAddress) await expect(estimate).toContainText("≈", { timeout: 5_000 });
+        else {
+          await expect(slot.getByRole("status")).toHaveText("Enter a destination address.", { timeout: 5_000 });
+          await expect(slot.locator(".dex-quote-big")).toHaveText(/— \S+/, { timeout: 5_000 });
+        }
+        await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled({ timeout: 5_000 });
+        await page.getByTestId("dex-sell-next-dest").click();
+        await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click();
+      } catch (error) {
+        failures.push(`${id} (${withExample ? "example" : "no example"}): ${error instanceof Error ? error.message : String(error)}`);
+        if (await page.getByTestId("dex-sell-flow").count()) {
+          await page.getByTestId("dex-sell-flow").getByRole("button", { name: "Back", exact: true }).click().catch(() => undefined);
+        }
+      }
+    }
+  }
+  expect(failures, failures.join(", ")).toEqual([]);
+});
+
 test("Stellar USDC waits for a destination, then quotes the amount and address on Review", async ({ page }) => {
   await openStellarSell(page);
   const amount = page.getByTestId("dex-sell-amount");

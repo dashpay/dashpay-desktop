@@ -249,6 +249,21 @@ const FIXTURE_ASSETS: DexAsset[] = [
     halted: false,
     exampleAddress: "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
   },
+  {
+    id: "UNKNOWN.UNKNOWN",
+    symbol: "UNK",
+    name: "Unknown chain coin",
+    chain: "UNKNOWN",
+    chainName: "Unknown",
+    decimals: 8,
+    priceUsd: 1,
+    nearAssetId: "nep141:unknown.fixture",
+    mayaAssetId: null,
+    supportsBuy: false,
+    supportsSell: true,
+    halted: false,
+    exampleAddress: null,
+  },
 ];
 
 type DexState = {
@@ -506,8 +521,9 @@ export function dexHandlers(send: Handlers): Handlers {
   const handlers: Handlers = {
     dex_assets: (_, { world }): DexCatalog => {
       dexState(world);
+      if (!world.dexAssets) world.dexAssets = FIXTURE_ASSETS;
       return {
-        assets: world.dexAssets ?? FIXTURE_ASSETS,
+        assets: world.dexAssets,
         dashPriceUsd: DASH_PRICE_USD,
         mayaGlobalHalt: false,
         nearError: null,
