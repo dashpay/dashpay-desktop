@@ -37,7 +37,7 @@ test("hidden balances hide a swap's amount on Home, in Activity and in its trans
   await open(page);
   await expect(page.locator("button.tx-row", { hasText: TO[0] })).toBeVisible();
   await page.getByTestId("compact-discreet").tap();
-  await expect(page.getByTestId("overview-group-0")).toBeVisible();
+  await expect(page.locator(".page-overview button.tx-row", { hasText: `Swap DASH → ${MASK} BTC` })).toBeVisible();
   await expect.poll(() => amountsOn(page)).toEqual([]);
   await page.getByTestId("tab-activity").tap();
   const row = page.locator("button.tx-row", { hasText: `Swap DASH → ${MASK} BTC` });
