@@ -8,7 +8,7 @@ import { platformActivityRefetchMs, PENDING_MOVE_REFETCH_MS } from "../api/queri
 import { isMayLandRow, platformRow, sourceRowTitle, SourceRowText } from "../history/sourceRows";
 import { appError } from "../onboarding/testWorld";
 import { hasPendingMove, hasUnansweredOp } from "../platform/move";
-import { canPay, FROM_PLATFORM_COPY, FROM_SHIELDED_COPY, fromPlatformErrorText, liveOutcome, maxMasked, offersMove, platformHold, platformOutcomeText, SOURCE_COPY, topUpSources, type SourceInputs } from "./topupSource";
+import { canPay, FROM_PLATFORM_COPY, FROM_SHIELDED_COPY, fromPlatformErrorText, liveOutcome, offersMove, platformHold, platformOutcomeText, SOURCE_COPY, topUpSources, type SourceInputs } from "./topupSource";
 
 const amount = (duffs: number) => `${duffs / 1e8} tDASH`;
 
@@ -116,34 +116,26 @@ describe("Pay with (C3-8)", () => {
 
 describe("a top-up from Platform's outcome", () => {
   const balance = (credits: string) => `${credits} credits`;
+  const inDuffs = (duffs: number) => `${duffs} duffs`;
   const outcome = (o: Partial<TopUpFromPlatformOutcome>): TopUpFromPlatformOutcome => ({ id: "ti-1", credits: "5000000000", feeCredits: "1000000", state: "done", mayLand: false, balance: "9000000000", ...o });
 
   it("done: the credits added and the balance", () => {
-    const o = platformOutcomeText(outcome({}), balance);
+    const o = platformOutcomeText(outcome({}), balance, inDuffs);
     expect(o.move).toBe(false);
     expect(o.text).toContain("9000000000 credits");
-  });
-
-  it("discreet mode masks a Max top-up's credits on the outcome", () => {
-    const masked = maxMasked(true, true, "***");
-    expect(masked).toBe("***");
-    expect(maxMasked(true, false, "***")).toBeNull();
-    expect(maxMasked(false, true, "***")).toBeNull();
-    const o = platformOutcomeText(outcome({ balance: null }), balance, masked);
-    expect(o.text).toContain("***");
-    expect(o.text.replace(/\D/g, "")).toBe("");
+    expect(o.text).toContain("5000000 duffs");
   });
 
   it("pending: may still go through, no action", () => {
-    expect(platformOutcomeText(outcome({ state: "pending", mayLand: true, balance: null }), balance)).toEqual({ ...FROM_PLATFORM_COPY.pending, move: false });
+    expect(platformOutcomeText(outcome({ state: "pending", mayLand: true, balance: null }), balance, inDuffs)).toEqual({ ...FROM_PLATFORM_COPY.pending, move: false });
   });
 
   it("'Nothing left' only when it can never execute; anything else not done is held, with Move to Dash wallet", () => {
-    const never = platformOutcomeText(outcome({ state: "failed", mayLand: false, balance: null }), balance);
+    const never = platformOutcomeText(outcome({ state: "failed", mayLand: false, balance: null }), balance, inDuffs);
     expect(never).toEqual({ title: FROM_PLATFORM_COPY.failed.title, text: FROM_PLATFORM_COPY.failed.text, move: false });
-    const held = platformOutcomeText(outcome({ state: "failed", mayLand: true, balance: null }), balance);
+    const held = platformOutcomeText(outcome({ state: "failed", mayLand: true, balance: null }), balance, inDuffs);
     expect(held).toEqual({ title: FROM_PLATFORM_COPY.held.title, text: FROM_PLATFORM_COPY.held.text, move: true });
-    expect(platformOutcomeText(outcome({ state: "replaced", mayLand: false, balance: null }), balance).move).toBe(true);
+    expect(platformOutcomeText(outcome({ state: "replaced", mayLand: false, balance: null }), balance, inDuffs).move).toBe(true);
   });
 
   it("follows its Activity row: a pending top-up later held offers the move; one that can never land says nothing left", () => {
@@ -151,9 +143,9 @@ describe("a top-up from Platform's outcome", () => {
     expect(liveOutcome(sent, undefined)).toBe(sent);
     expect(liveOutcome(sent, [row({ id: "other", state: "failed", mayLand: true })])).toEqual(sent);
     const held = liveOutcome(sent, [row({ state: "failed", mayLand: true })]);
-    expect(platformOutcomeText(held, balance).move).toBe(true);
+    expect(platformOutcomeText(held, balance, inDuffs).move).toBe(true);
     const never = liveOutcome(sent, [row({ state: "failed", mayLand: false })]);
-    expect(platformOutcomeText(never, balance)).toEqual({ ...FROM_PLATFORM_COPY.failed, move: false });
+    expect(platformOutcomeText(never, balance, inDuffs)).toEqual({ ...FROM_PLATFORM_COPY.failed, move: false });
   });
 
   it("refusals: a hold, the range, the balance and address funds off", () => {
