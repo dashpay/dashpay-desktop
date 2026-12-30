@@ -254,6 +254,23 @@ fn assert_withheld(
     withheld: &BTreeSet<OutPoint>,
     when: &str,
 ) {
+    assert_nothing_takes(engine, session, id, coin, withheld, when);
+    assert_eq!(
+        listed_reason(engine, session, id, coin),
+        Some(ExclusionReason::PendingUnproven),
+        "{when}: the coin list's reason"
+    );
+}
+
+/// [`assert_withheld`] of a coin that the coin list need not show.
+pub(super) fn assert_nothing_takes(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    coin: OutPoint,
+    withheld: &BTreeSet<OutPoint>,
+    when: &str,
+) {
     let value = value_of(engine, session, id, coin);
     let pending: u64 = (coins(engine, session, id).into_iter())
         .filter(|(o, _)| withheld.contains(o))
@@ -300,11 +317,6 @@ fn assert_withheld(
         pending_amount(session, id),
         pending,
         "{when}: shown as pending"
-    );
-    assert_eq!(
-        listed_reason(engine, session, id, coin),
-        Some(ExclusionReason::PendingUnproven),
-        "{when}: the coin list's reason"
     );
 }
 

@@ -99,7 +99,7 @@ fn signed_psbt_spending(
     signed_psbt_with_fee(engine, session, id, paid, vout, 1_000)
 }
 
-fn signed_psbt_with_fee(
+pub(super) fn signed_psbt_with_fee(
     engine: &Engine,
     session: &Arc<NetworkSession>,
     id: WalletId,
@@ -140,7 +140,7 @@ fn signed_psbt_with_fee(
     (signed, outpoint)
 }
 
-fn install_broadcaster(
+pub(super) fn install_broadcaster(
     session: &Arc<NetworkSession>,
     id: WalletId,
     outcome: Result<(), BroadcastError>,

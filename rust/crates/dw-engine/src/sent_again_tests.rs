@@ -118,9 +118,9 @@ pub(super) struct Wallet {
     session: RefCell<Option<Arc<NetworkSession>>>,
     pub(super) id: WalletId,
     pub(super) coins: [OutPoint; 3],
-    funded: Transaction,
-    tip: Cell<u32>,
-    mined: RefCell<Vec<(u32, Transaction)>>,
+    pub(super) funded: Transaction,
+    pub(super) tip: Cell<u32>,
+    pub(super) mined: RefCell<Vec<(u32, Transaction)>>,
 }
 
 impl Wallet {
@@ -148,7 +148,7 @@ impl Wallet {
         Arc::clone(self.session.borrow().as_ref().unwrap())
     }
 
-    fn block(&self, height: u32) -> Vec<Transaction> {
+    pub(super) fn block(&self, height: u32) -> Vec<Transaction> {
         let mut first = foreign();
         first.lock_time = height;
         let mut txs = vec![first];
@@ -263,7 +263,7 @@ impl Wallet {
     }
 
     /// Sends a payment that the wallet hears of from the network, and abandons it.
-    fn abandoned(
+    pub(super) fn abandoned(
         &self,
         source: CoinSource,
         amount: u64,
@@ -399,7 +399,7 @@ impl Wallet {
 }
 
 /// The payments the tests send: of two coins, or with change, picked by the app.
-fn payments(wallet: &Wallet) -> [(CoinSource, u64, bool); 2] {
+pub(super) fn payments(wallet: &Wallet) -> [(CoinSource, u64, bool); 2] {
     let two = CoinSource::Outpoints(wallet.coins[..2].to_vec());
     [(two, 2 * COIN, true), (CoinSource::Any, COIN / 2, false)]
 }

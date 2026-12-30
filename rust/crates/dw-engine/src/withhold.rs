@@ -115,8 +115,9 @@ impl SentAgain<'_> {
 pub(crate) struct Excluded {
     pub balance: WalletCoreBalance,
     pub accounts: BTreeMap<AccountType, WalletCoreBalance>,
-    /// The value of those shown as pending ([`ExclusionReason::listed`]):
-    /// a coin waiting for its rescan is kept out without being shown.
+    /// The value of those shown as held ([`ExclusionReason::listed`], and the coins of a
+    /// payment on its way that no row shows): a coin waiting for its rescan is kept out
+    /// without being shown.
     pub pending: u64,
     pub fork_restores_unknown: bool,
     /// Each coin's share, with its account and why it is excluded: a coin
@@ -526,6 +527,13 @@ impl SessionHub {
         if read.unknown.is_some() {
             excluded.pending = excluded.total();
             excluded.fork_restores_unknown = true;
+        } else {
+            // No row shows what these are held for.
+            let held = self.held_unlisted(&wallet);
+            excluded.pending += (held.iter().filter_map(|o| excluded.coins.get(o)))
+                .filter(|(_, _, reason)| !reason.listed())
+                .map(|(_, share, _)| share.total())
+                .sum::<u64>();
         }
         for o in self.signed_round_inputs(wallet, core, &read.lock_only) {
             if let Some((_, share, _)) = excluded.coins.get(&o) {
