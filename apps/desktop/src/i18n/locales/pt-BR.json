@@ -3119,7 +3119,7 @@
   "home.sync.unknownNotSynced": "Ainda não sincronizado",
   "home.sync.unknownSyncing": "Sincronizando saldo",
   "home.sync.unreadable": "Sincronização não verificada",
-  "home.syncStuck.text": "O DashPay está conectado, mas a sincronização não avança há algum tempo. Redefina os dados da blockchain e ressincronize para começar de novo. Suas carteiras e chaves são mantidas. Isso pode demorar, e não é possível enviar até terminar.",
+  "home.syncStuck.text": "O DashPay está conectado, mas a sincronização não avança há algum tempo. Primeiro, reinicie o DashPay Desktop. Se isso não ajudar, redefina os dados da blockchain e ressincronize. Suas carteiras e chaves são mantidas. A ressincronização pode demorar, e não é possível enviar até ela terminar.",
   "home.syncStuck.title": "A sincronização travou",
   "home.title": "Início",
   "home.unfinished.copyTxid": "Copiar ID da transação",
