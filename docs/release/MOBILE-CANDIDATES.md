@@ -253,8 +253,9 @@ uploaded.
 **What to Test** is the "Highlights" section of `docs/release/X.Y.Z-notes.md` on `main`, as plain text and without the entries that
 name a desktop system, or a general sentence when there is none. The manual input `what_to_test` replaces it.
 
-**When GitHub is short of arm64 Macs,** a manual run can sign on an Intel one, which has the same Xcode: `-f mac=intel`. That
-run builds the archive again first, and the build still needs an arm64 Mac. Cancel the tag's waiting run before: two runs of
+**The Mac that signs** is an Intel one, because GitHub is often short of arm64 ones. It has the same Xcode. If signing or the
+upload fails there, a manual run can use an arm64 one: `-f mac=arm64`. That run builds the archive again first, and the build
+always needs an arm64 Mac. Cancel the tag's waiting run before: two runs of
 one tag sign one after the other. A cancelled run isn't repeated, but it opens the issue; close that by hand once the
 upload went through.
 
