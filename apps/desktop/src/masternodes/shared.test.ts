@@ -360,6 +360,7 @@ describe("sign and send copy", () => {
     // Issue 1663: never the raw code.
     // The engine names only what is available (dw-app error/nested.rs).
     expect(sharedErrorText(err("send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 999_999_416 }), ctx)).toBe("This wallet doesn't have enough coins for this: 999999416 available.");
+    expect(sharedErrorText(err("send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 999_999_416 }), { ...ctx, balance: () => "#.## tDASH" })).toContain("#.## tDASH available");
     expect(sharedErrorText(err("send.amount_exceeds_balance"), ctx)).toBe("This wallet doesn't have enough coins for this.");
     expect(sharedErrorText(err("send.amount_with_fee_exceeds_balance", { kind: "fee", fee: 1000, available: 500 }), ctx)).toBe("This wallet doesn't have enough coins for this: 500 available.");
     expect(sharedErrorText(err("send.amount_with_fee_exceeds_balance", { kind: "fee", fee: 1000, available: null }), ctx)).toBe("This wallet doesn't have enough coins for this.");

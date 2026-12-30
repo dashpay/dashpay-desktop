@@ -1,3 +1,4 @@
+import { hiddenRefusals } from "../hiddenRefusals";
 import { expect, test, type Page } from "./base";
 import { armed, openTransfer } from "../helpers";
 import { shieldAsksForFinish } from "../dashpay";
@@ -52,3 +53,5 @@ test("Finish on a payment's second step with balances hidden: the PIN step names
   await expect(page.getByTestId("grant-sheet-pin-keys")).toBeVisible({ timeout: 20_000 });
   await expect(summary(page)).toContainText(/^Send \d[\d.]* tDASH/);
 });
+
+hiddenRefusals(test, true);

@@ -21,7 +21,7 @@ import { platformHoldText } from "../api/platformHold";
 import { syncRefusalText } from "../screens/pay/paymentSync";
 import { MoveProgress, PLATFORM_TO_CORE_STAGES, type MoveProgressEvent } from "../transfer/progress";
 import { reviewFigures } from "../transfer/review";
-import { CREDITS_PER_DUFF } from "../api/pending";
+import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 
 export type PlatformMoveApi = Pick<Backend, "platformMoveToCore" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
 
@@ -306,13 +306,13 @@ export const stillHeld = (activity: readonly PlatformActivity[] | null | undefin
 
 /** A move's refusal, by code. `credits` shows a credit figure as Dash. `exitOf`: the held top-up or payment
  * the move was the exit of; while it still holds, a pre-check refusal says it may still land. */
-export function moveErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, exitOf?: string | null): string {
+export function moveErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, exitOf?: string | null, masks: RefusalMasks = {}): string {
   const held = platformHoldText(e);
   if (held) return held;
   if (!isAppError(e)) return failureText(e);
   switch (e.code) {
     case "platform.insufficient_credits":
-      return e.data?.kind === "credits" ? t("transfer.move.error.insufficient", { needed: credits(e.data.needed), available: credits(e.data.available) }) : t("transfer.move.error.insufficientFee");
+      return e.data?.kind === "credits" ? t("transfer.move.error.insufficient", { needed: masks.needed ?? credits(e.data.needed), available: masks.balance ?? credits(e.data.available) }) : t("transfer.move.error.insufficientFee");
     case "credits.withdrawal_out_of_range":
       return e.data?.kind === "creditRange" ? t("transfer.move.error.outOfRange", { min: credits(e.data.min), max: credits(e.data.max) }) : t("transfer.move.error.outOfRangeAmount");
     case "credits.move_pending": {

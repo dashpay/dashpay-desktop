@@ -451,7 +451,7 @@ const settle = <Q>(p: Promise<Q>): Promise<Settled<Q>> =>
   );
 
 /** `whole`: the refusal of a quote of the whole source (a Core Max). */
-export type LineState<Q> = { kind: "idle" } | { kind: "quoting" } | { kind: "quoted"; amount: number; quote: Q } | { kind: "refused"; amount: number; error: unknown; whole?: boolean };
+export type LineState<Q> = { kind: "idle" } | { kind: "quoting" } | { kind: "quoted"; amount: number; quote: Q } | { kind: "refused"; amount: number; error: unknown; whole?: boolean; max?: boolean };
 
 export interface Timers {
   set(f: () => void, ms: number): unknown;
@@ -554,7 +554,7 @@ export class QuoteLine<Q> extends Model {
       if (!live()) return null;
       const derived = derive(first, probe);
       if (derived === null) {
-        this.state = first.ok ? { kind: "quoted", amount: probe, quote: first.quote } : { kind: "refused", amount: probe, error: first.error };
+        this.state = first.ok ? { kind: "quoted", amount: probe, quote: first.quote } : { kind: "refused", amount: probe, error: first.error, max: true };
         return null;
       }
       // A probe that took the whole balance is already a quote of that amount (Confirm quotes again).
@@ -564,7 +564,7 @@ export class QuoteLine<Q> extends Model {
         if (!live()) return null;
         const next = n < quotes ? derive(last, amount) : null;
         if (next === null || next >= amount) {
-          this.state = { kind: "refused", amount, error: last.error };
+          this.state = { kind: "refused", amount, error: last.error, max: true };
           return null;
         }
         amount = next;

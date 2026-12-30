@@ -922,6 +922,7 @@ export function asSeveralCards(cents: number, offer: ProviderOffer | null, produ
   if (offer && offer.paymentCents === null) return null;
   const values = [...new Set((products ?? []).flatMap((p) => p.values))].filter((v) => v < cents && cents % v === 0).sort((a, b) => b - a);
   let best: SeveralCards | null = null;
+  const alone = offer?.paymentCents ?? Infinity;
   for (const value of values) {
     const count = cents / value;
     const one = pickOffersForAmount(value, [], brandId, products, { ctx: false, piggy: true })[0] ?? null;
@@ -930,7 +931,7 @@ export function asSeveralCards(cents: number, offer: ProviderOffer | null, produ
     if (!each || each.paymentCents === null) continue;
     const paymentCents = each.paymentCents * count;
     // Each card's price is rounded: a cent a card is no saving.
-    if (paymentCents < (best?.paymentCents ?? (offer?.paymentCents ?? Infinity) - count)) best = { cents: value, count, paymentCents };
+    if (paymentCents < alone - count && paymentCents < (best?.paymentCents ?? Infinity)) best = { cents: value, count, paymentCents };
   }
   return best;
 }

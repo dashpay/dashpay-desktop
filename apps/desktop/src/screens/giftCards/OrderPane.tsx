@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { orderMessage } from "../../api/errorText";
 import { useBackHandler } from "../../app/navigation";
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { BitrefillOrder, CardsRelayCard, CardsRelayOrder, CardsRelayOrderDetails, CtxOrder, GiftCardSecret, GiftOrder, GiftOrderDetails, NetworkInfo } from "../../api/generated/types";
 import { keys, useBackend } from "../../api/queries";
 import { DashButton } from "../../components/basics";
@@ -367,8 +367,8 @@ const isThere = (c: GiftCardSecret) => Boolean(c.code?.trim() || c.pin?.trim() |
 const cardsToCome = ({ status, order, cards }: GiftOrderDetails) =>
   order.quantity > 1 && status !== "cancelled" && (status === "complete" || cards.some(isThere)) && cards.filter(isThere).length < order.quantity;
 
-/** How often the pane has looked for cards still to come before it looks less often: about five minutes. */
-const LOOKS_AT_FIRST = 30;
+/** How long the pane looks often for cards still to come. */
+const LOOKS_OFTEN_MS = 5 * 60_000;
 
 function PiggyOrderPane({
   walletId,
@@ -387,6 +387,7 @@ function PiggyOrderPane({
   const b = useBackend();
   const client = useQueryClient();
   const sendKey = `piggy:${orderId}`;
+  const toComeSince = useRef<number | null>(null);
   const info = useQuery({
     queryKey: ["giftCards", walletId, "detail", orderId],
     queryFn: () => b.giftCardDetails(walletId, orderId),
@@ -398,7 +399,10 @@ function PiggyOrderPane({
       const data = state.data;
       const sentAt = recentSends.get(sendKey);
       const inGrace = sentAt !== undefined && Date.now() - sentAt < FULFILLMENT_GRACE_MS;
-      if (data && cardsToCome(data)) return state.dataUpdateCount < LOOKS_AT_FIRST ? 10_000 : 60_000;
+      if (data && cardsToCome(data)) {
+        toComeSince.current ??= Date.now();
+        return Date.now() - toComeSince.current < LOOKS_OFTEN_MS ? 10_000 : 60_000;
+      }
       if (data && (data.status === "complete" || data.status === "cancelled")) return false;
       const nonTerminalPaid =
         sentAt !== undefined ||

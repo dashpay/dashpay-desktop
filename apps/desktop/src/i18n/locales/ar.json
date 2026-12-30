@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "لا يوجد تجار يطابقون بحثك.",
   "giftCards.noProducts": "لا يتوفر لدى هذا التاجر بطاقات هدايا حاليًا.",
   "giftCards.numberOfCards": "عدد البطاقات",
+  "giftCards.offerEach": "نحو {total} لكل بطاقة",
   "giftCards.offerNotThisAmount": "لا يُباع بهذا المبلغ",
   "giftCards.offerTotal": "ستدفع نحو {total}",
   "giftCards.openSettings": "فتح الإعدادات",

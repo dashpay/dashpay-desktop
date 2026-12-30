@@ -391,6 +391,11 @@ pub enum ErrorData {
     Hardware { reason: HardwareReason },
     /// The provider's input-amount bound for a DASH sell quote.
     DexSellLimit { duffs: u64, minimum: bool },
+    /// Only a local validation error requires editing the address before retrying.
+    DexAddressRefused {
+        role: DexAddressRole,
+        permanent: bool,
+    },
     /// `vault.throttled`: when to allow the next try.
     RetryAfter { secs: u64 },
     /// `app.network_busy`: what runs on the network the window would leave.
@@ -723,6 +728,14 @@ pub enum ErrorData {
     /// `io` from the open's store-upgrade step: the machine failed (disk
     /// full, a read error), not the data; trying again may succeed.
     Io { retryable: bool },
+}
+
+/// Which swap address failed validation or a quote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DexAddressRole {
+    Destination,
+    Refund,
 }
 
 /// Payload for `sign.wrong_wallet` (boxed inside [`ErrorData`] to keep [`AppError`] compact).

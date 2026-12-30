@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "没有匹配的商户。",
   "giftCards.noProducts": "此商户目前没有可售的礼品卡。",
   "giftCards.numberOfCards": "卡片张数",
+  "giftCards.offerEach": "每张卡片约 {total}",
   "giftCards.offerNotThisAmount": "不销售此金额",
   "giftCards.offerTotal": "您约需支付 {total}",
   "giftCards.openSettings": "打开设置",

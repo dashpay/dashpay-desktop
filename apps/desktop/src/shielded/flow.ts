@@ -9,7 +9,7 @@
 import { lostRecipient, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import { isAppError, type Backend } from "../api/backend";
 import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
-import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES } from "../api/pending";
+import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES, type RefusalMasks } from "../api/pending";
 import { RESCAN_TEXT } from "../app/rescan";
 import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
@@ -460,10 +460,10 @@ function willBeSentText(data: Record<string, unknown> | null): string {
 /** A shielded refusal, by code. `credits` shows a credit figure as Dash, `duffs` a duff figure. `max`:
  * the refusal of a Core Max. `brief`: a phone's held two lines, where a spend's shortfall and the most
  * one move takes say only what to do. */
-export function shieldedErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, kind?: ShieldedKind, wait: boolean | ShieldedWait | null = false, max = false, spendsOff = false, brief = false): string {
+export function shieldedErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, kind?: ShieldedKind, wait: boolean | ShieldedWait | null = false, max = false, spendsOff = false, brief = false, masks: RefusalMasks = {}): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (e instanceof TipPending) return t("dashpay.tips.spendPending");
-  if (e instanceof ShieldedMoveStopped) return BigInt(e.left) > 0n ? t("transfer.shielded.error.movedPart", { moved: credits(e.moved), left: credits(e.left) }) : t("transfer.shielded.error.movedOnly", { moved: credits(e.moved) });
+  if (e instanceof ShieldedMoveStopped) return BigInt(e.left) > 0n ? t("transfer.shielded.error.movedPart", { moved: credits(e.moved), left: masks.balance ?? credits(e.left) }) : t("transfer.shielded.error.movedOnly", { moved: credits(e.moved) });
   const held = platformHoldText(e);
   if (held) return held;
   if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
@@ -472,7 +472,7 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
   const d = err.data;
   if (spendsOffRefusal(err.code, kind, spendsOff)) return spendsOffText(kind);
   if (syncingRefusal(err.code, wait !== false && wait !== null)) return SHIELDED_SYNC_COPY.wait(typeof wait === "string" ? wait : "syncing");
-  const maxText = coreMaxRefusal(err, max, duffs);
+  const maxText = coreMaxRefusal(err, max, duffs, masks.balance);
   if (maxText) return maxText;
   switch (err.code) {
     case SHIELDED_CODES.notActive:
@@ -483,12 +483,12 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return t("transfer.shielded.error.invalidAddress");
     case SHIELDED_CODES.insufficientFunds:
       if (brief) return t("transfer.shielded.error.insufficientShort");
-      return d?.kind === "credits" ? t("transfer.shielded.error.insufficient", { needed: credits(String(d.needed)), available: credits(String(d.available)) }) : t("transfer.shielded.error.insufficientShort");
+      return d?.kind === "credits" ? t("transfer.shielded.error.insufficient", { needed: masks.needed ?? credits(String(d.needed)), available: masks.balance ?? credits(String(d.available)) }) : t("transfer.shielded.error.insufficientShort");
     case SHIELDED_CODES.fundingInsufficient:
-      return d?.kind === "duffs" ? t("transfer.shielded.error.fundingInsufficient", { needed: duffs(Number(d.needed)), available: duffs(Number(d.available)) }) : t("transfer.shielded.error.fundingInsufficientShort");
+      return d?.kind === "duffs" ? t("transfer.shielded.error.fundingInsufficient", { needed: masks.needed ?? duffs(Number(d.needed)), available: masks.balance ?? duffs(Number(d.available)) }) : t("transfer.shielded.error.fundingInsufficientShort");
     case SHIELDED_CODES.belowMinimum:
       // A move whose last transition would fall under the minimum: the most under it that moves.
-      if (d?.kind === "creditRange") return t("transfer.shielded.error.moveUpTo", { amount: credits(String(d.max)) });
+      if (d?.kind === "creditRange") return t("transfer.shielded.error.moveUpTo", { amount: masks.balance ?? credits(String(d.max)) });
       // The engine's minimum is in duffs for a shield, in credits for a spend.
       if (d?.kind !== "number") return t("transfer.shielded.error.largerAmount");
       return kind === "add" ? t("transfer.shielded.error.belowMinimumAdd", { amount: duffs(Number(d.value)) }) : t("transfer.shielded.error.belowMinimum", { amount: credits(String(d.value)) });
@@ -517,8 +517,8 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
     case SHIELDED_CODES.tooManyInputs:
       return t("transfer.shielded.error.tooManyInputs");
     case SHIELDED_CODES.tooManyNotes:
-      if (brief && d?.kind === "spendNotes" && BigInt(d.most as string) > 0n) return t("transfer.shielded.error.moveUpTo", { amount: credits(String(d.most)) });
-      return tooManyNotesText(e, credits);
+      if (brief && d?.kind === "spendNotes" && BigInt(d.most as string) > 0n) return t("transfer.shielded.error.moveUpTo", { amount: masks.balance ?? credits(String(d.most)) });
+      return tooManyNotesText(e, (c) => masks.balance ?? credits(c));
     case SHIELDED_CODES.shieldPending:
       return t("transfer.shielded.error.pending");
     case "platform.sync_not_ready":
@@ -533,11 +533,11 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return t("transfer.shielded.error.featureOff");
     case "platform.broadcast_unknown":
       if (kind === "add") return SHIELDED_COPY.fundingUnknown;
-      return kind === "toPlatform" ? t("transfer.shielded.error.toPlatformUnknown") : moveErrorText(e, credits);
+      return kind === "toPlatform" ? t("transfer.shielded.error.toPlatformUnknown") : moveErrorText(e, credits, undefined, undefined, masks);
     case "platform.will_be_sent":
-      return kind === "add" ? willBeSentText(d) : moveErrorText(e, credits);
+      return kind === "add" ? willBeSentText(d) : moveErrorText(e, credits, undefined, undefined, masks);
     default:
-      return moveErrorText(e, credits);
+      return moveErrorText(e, credits, undefined, undefined, masks);
   }
 }
 

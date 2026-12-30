@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "Nessun commerciante corrisponde alla ricerca.",
   "giftCards.noProducts": "Al momento questo commerciante non ha carte regalo disponibili.",
   "giftCards.numberOfCards": "Numero di carte",
+  "giftCards.offerEach": "Circa {total} per carta",
   "giftCards.offerNotThisAmount": "Non venduta per questo importo",
   "giftCards.offerTotal": "Paghi circa {total}",
   "giftCards.openSettings": "Apri Impostazioni",

@@ -2884,6 +2884,7 @@
   "giftCards.noMatches": "Keine Händler passen zu deiner Suche.",
   "giftCards.noProducts": "Dieser Händler hat gerade keine Geschenkkarten vorrätig.",
   "giftCards.numberOfCards": "Anzahl der Karten",
+  "giftCards.offerEach": "Etwa {total} pro Karte",
   "giftCards.offerNotThisAmount": "Nicht zu diesem Betrag erhältlich",
   "giftCards.offerTotal": "Du zahlst etwa {total}",
   "giftCards.openSettings": "Einstellungen öffnen",
