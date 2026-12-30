@@ -14,7 +14,7 @@ in `release.yml` and in `ios-testflight-again.yml`).
 | [`ci.yml`](../.github/workflows/ci.yml) | pull requests: opened, pushed, reopened, marked ready for review (fast Linux checks only, and none on a draft: see "Pull request checks" and "Drafts"); push to `main` (a small suite, or the full one: see "Main"), a schedule, and manual | Linux T0 (`lint`, `rust-linux`, `desktop-renderer`), Chromium UI tests (Playwright, axe; not on pull requests), `e2e-tauri-linux` |
 | [`ui.yml`](../.github/workflows/ui.yml) | pull requests: opened, pushed, reopened, marked ready for review | the Chromium UI tests when the changed files need them, never on a draft (see "Drafts") |
 | [`base-change.yml`](../.github/workflows/base-change.yml) | a pull request's base branch changes | blocks the merge until a push tests the new base (see "Changing the base branch") |
-| [`nightly.yml`](../.github/workflows/nightly.yml) | 05:17 UTC daily (default branch only), manual | T1 regtest suites; MG-04b/mix-shield/invite-create release checks; the Platform fee bounds (#2687); fuzzing (H-02); kill -9 matrix (H-03) and the shielded prover warm-up; Playwright WebKit + visual baselines + fixture guard negative control; 3-OS deep links; macOS and Windows engine suites |
+| [`nightly.yml`](../.github/workflows/nightly.yml) | 05:17 UTC daily (default branch only), manual | T1 regtest suites; MG-04b/mix-shield/invite-create release checks; the Platform fee bounds (#2687); fuzzing (H-02); kill -9 matrix (H-03) and the shielded prover warm-up; Playwright WebKit + visual baselines + fixture guard negative control; the real app against dashd (onboarding, Settings, Tools); 3-OS deep links; macOS and Windows engine suites |
 | [`linux-smoke.yml`](../.github/workflows/linux-smoke.yml), [`macos-qa.yml`](../.github/workflows/macos-qa.yml), [`rc-smoke.yml`](../.github/workflows/rc-smoke.yml) | manual, or `ci/release/ship.sh` | the app of a published release, or of a tag's build before it is signed, installed and driven on testnet on Linux, macOS and Windows (macOS on Apple silicon, or by hand with `mac=intel` on an Intel Mac, a run that no release gate counts); also the update from an older version, before the new one is Latest with a stand-in for github.com. A version becomes Latest only when all of these passed; one of the two update tests may still wait for a machine then ([`STABLE-SIGNING.md`](release/STABLE-SIGNING.md)) |
 | [`main-result.yml`](../.github/workflows/main-result.yml) | a `ci.yml` or `release.yml` run on `main` finishing | opens, updates or closes the red-main issue (see "A red main is a stop") |
 | [`release.yml`](../.github/workflows/release.yml) | release tags `v*`, 02:47 UTC daily, manual; path-gated `script-tests` on pull requests | unsigned/signed desktop and mobile release bundles, SBOMs, SHA256SUMS, and release script tests |
@@ -273,7 +273,7 @@ also ends as cancelled.
 | UI tests (Playwright, axe) | `ubuntu-24.04` in `mcr.microsoft.com/playwright:v1.65.2-noble` | no Rust and no engine: `pnpm build:fixture`, then `playwright test --project=chromium` on the fixture backend in four shards; a light runner merges the HTML report, without the image (both in `playwright.yml`, which `ci.yml` calls on `main` and `ui.yml` on pull requests). WebKit and visual baselines run in `nightly.yml` |
 | Tauri E2E (tauri-driver, Linux) | `ubuntu-24.04` | `linux-host-deps.sh tauri` (WebKitGTK, `webkit2gtk-driver`, Xvfb), `cargo install tauri-driver --version 2.1.0 --locked`, then `xvfb-run -a pnpm e2e:tauri`: the debug app with the production renderer and the real engine, driven through one smoke flow; screenshots and logs uploaded as `e2e-tauri-linux` |
 | Android compile (phone app) | the build pool or `ubuntu-24.04` | `ci/github/android-compile-check.sh`: clippy for `aarch64-linux-android`, then Gradle compiles the Kotlin and runs the device plugin's unit tests |
-| iOS compile (phone app) | `macos-26` | pull requests that change iOS code, and dispatches: `ci/github/ios-compile-check.sh`: `cargo check -p dw-app` for a device and the simulator, which compiles the Swift packages too |
+| iOS compile (phone app) | `macos-26-intel` | pull requests that change iOS code, and dispatches: `ci/github/ios-compile-check.sh`: `cargo check -p dw-app` for a device and the simulator, which compiles the Swift packages too |
 | Phone UI tests | `ubuntu-24.04` in the Playwright image | `main`, dispatches and pull requests that change how the suite runs: `phone-ui.yml` with the project `android-chromium`, less two long files, in four shards |
 
 The Linux Rust jobs install the WebKitGTK development packages first (the `rust` set of
@@ -505,6 +505,7 @@ every app binary passes the check. dw-app has no fixture mode (`--fixture` is an
 | `e2e/security.spec.ts` | Chromium, WebKit | hostile strings render as text |
 | `e2e/visual.spec.ts` | Chromium, `DW_VISUAL=1` only | `toHaveScreenshot` baselines (below) |
 | `e2e-tauri/smoke.ts` | WebKitGTK via tauri-driver | the real app on the real engine: lock screen, wrong passphrase refused, unlock, Overview and Transactions of a new regtest wallet, lock again |
+| `e2e-tauri/onboarding.ts`, `settings.ts`, `tools.ts` | WebKitGTK via tauri-driver | nightly: the real app with SPV against a dashd regtest node: create, restore, lock and Forgot passphrase; Settings (General, Security, Wallets, Backups, Advanced) and Wipe; Coin Selection, PSBT, Sign/Verify and Repair |
 | `e2e-tauri/atspi-walk.ts` | WebKitGTK via tauri-driver, read over AT-SPI | local only, not in CI yet: every screen reachable without funds or a network, onboarding included; fails if any interactive node Orca sees has no accessible name ([`qa/screen-reader-linux.md`](qa/screen-reader-linux.md)) |
 
 Run them locally with the CI commands:
@@ -558,6 +559,10 @@ None is a required check.
 
 **Which merges run them.** Over the 262 merges of 12-14 to 12-21, the filter picks `android-check` for 102 and `ios-check`
 for 28. #2642, which broke both phone builds of v1.0.0-rc.59, is among both.
+
+**Why an Intel Mac.** On 2026-12-29 and 30 this job waited 88 to 181 minutes for `macos-26` and then ran for 20 to 26; v1.0.3-rc.1's was
+dropped after three hours. On `macos-26-intel`, with the same Xcode, it waited 4 minutes and ran for 48. Two other
+jobs waited 29 and 38 minutes for one. It has no Rust cache there: only the Apple silicon jobs of `nightly.yml` save one.
 
 **iOS stays off `main`.** GitHub gives the whole organization five macOS runners, and Release's daily run already takes one
 for 62 to 82 minutes to archive the iOS app (12-20 to 12-21), which compiles everything `ios-check` does for a device. On
@@ -621,24 +626,25 @@ So, trimming only (no new runners):
 | Kill -9 matrix (H-03), shielded prover warm-up (E0-12) | `cargo test -p dw-engine --lib --locked kill9 -- --ignored --skip kill9_finding`: each row runs a wallet operation in a child process (the test binary again), kills it with SIGKILL at a named point, opens the same data folder again and checks what it finds (`rust/crates/dw-engine/src/kill9/mod.rs`). A `kill9_finding_<issue>` row reproduces an open issue and is skipped until its fix; run one by hand with `cargo test -p dw-engine --lib kill9_finding_<issue> -- --ignored`. Then, from the same build of dw-engine: the `shielded_warmup` example (`cargo run -p dw-engine --example shielded_warmup --locked`), a cold process: it builds the Halo 2 proving key (no network). The shielded pool (`platform-wallet/shielded`, `platform-wallet-storage/shielded`: halo2, orchard) is on in every build since 0.1, so PR CI builds, lints and tests it. Cost: [`docs/research/shielded-cost.md`](research/shielded-cost.md). |
 | UI tests (Playwright WebKit, visual) | Three shards of `--project=webkit` inside the pinned Playwright image, plus Chromium visual baselines (`DW_VISUAL=1 e2e/visual.spec.ts`, blocking) and `scripts/guard-negative-control.sh` on shard 1. |
 | Phone UI tests | `phone-ui.yml` with all three projects of `playwright.mobile.config.ts`, in 18 shards, six at a time. |
+| Tauri E2E against dashd (onboarding, settings, tools) | One debug build of the app and dwcli, then `pnpm e2e:tauri:onboarding`, `:settings` and `:tools` (`apps/desktop/e2e-tauri/`): the real app under Xvfb with SPV against a dashd regtest node. Screenshots and logs are uploaded as `tauri-regtest`. The testnet flows (`scripts/e2e-tauri-dashpay-testnet.sh`) stay by hand: they need funded wallets, and most write to testnet. |
 | Deep links (linux, macos, windows) | U-01: debug `--features selftest` bundle per OS (deb, app, NSIS) tested with `ci/github/deep-links.sh` (scheme registration, OS-opened links, and cold start with a saved `network.json`). |
 | macOS (engine) | `cargo test --workspace --locked -j2` on `macos-latest` (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`), saving the `ci-macOS` Rust cache on `main`. |
 | Windows (engine) | `cargo test --workspace --locked` (`dw-app` included, #3148) and MSVC `cargo clippy --workspace --all-targets`, then `-p dw-app --features selftest`, on `windows-latest` (the only Windows lint), saving the `ci-Windows` Rust cache on `main`. |
 
 GitHub runs `schedule` triggers only from the repository's default branch, which is `main`. To start a run by
-hand: `gh workflow run nightly.yml --ref main`. A first job, `decide` (`ci/github/nightly-decide.sh`), skips the ten
+hand: `gh workflow run nightly.yml --ref main`. A first job, `decide` (`ci/github/nightly-decide.sh`), skips the eleven
 jobs below when this very commit already passed all of them and no newer run of it failed, was cancelled or is unfinished;
 if it cannot read the earlier runs, they run. A re-run, or a dispatch with `-f force=true`, always runs them. The stable
-gate passes over a run that skipped them and judges the one behind it. The nightly's overall status is all ten jobs' (regtest,
-release-check, fee bounds, fuzz, kill -9, WebKit/visual Playwright, phone UI, deep-links, macOS and Windows).
+gate passes over a run that skipped them and judges the one behind it. The nightly's overall status is all eleven jobs' (regtest,
+release-check, fee bounds, fuzz, kill -9, WebKit/visual Playwright, phone UI, Tauri E2E against dashd, deep-links, macOS and Windows).
 
 A scheduled run ends with the job "Report the nightly's result" (not in the table: it tests nothing). If one of
-those ten jobs failed or ran out of time, it opens the issue "Nightly failure: GitHub Actions", labelled
-`nightly-failure`, or adds a comment to the open one; if all ten passed, or were skipped because the commit
+those eleven jobs failed or ran out of time, it opens the issue "Nightly failure: GitHub Actions", labelled
+`nightly-failure`, or adds a comment to the open one; if all eleven passed, or were skipped because the commit
 had passed, it closes it (`ci/github/nightly-result.sh`). A night cancelled by hand before anything failed reports nothing. A run started by hand reports nothing, and neither does a night
 that is no longer the latest scheduled run. If a night cannot read which scheduled run is the latest, it
 fails and leaves the issue as it is. The job can fail on its own (the checkout, or the issue API), which also
-turns the run red: then the ten jobs' results say whether the night passed.
+turns the run red: then the eleven jobs' results say whether the night passed.
 
 ### Fuzzing (H-02)
 

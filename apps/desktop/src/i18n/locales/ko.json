@@ -2999,8 +2999,6 @@
   "home.history.bip39Restored": "BIP39 암호 문구로 복원한 지갑입니다. 비어 있으면 안 되는데 비어 있다면 지갑을 제거하고 정확한 암호 문구로 다시 복원하세요.",
   "home.history.failed": "거래를 불러올 수 없습니다",
   "home.history.filter": "필터",
-  "home.history.hidden": "숨김 모드에서는 최근 거래가 숨겨집니다",
-  "home.history.hiddenShort": "내역 숨김",
   "home.history.loading": "거래를 불러오는 중",
   "home.history.none": "아직 결제 내역이 없습니다",
   "home.history.seeAll": "모든 거래 보기",

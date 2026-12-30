@@ -2999,8 +2999,6 @@
   "home.history.bip39Restored": "このウォレットはBIP39パスフレーズを使って復元されました。残高があるはずなのに空の場合は、ウォレットを取り除いて、正確なパスフレーズで復元し直してください。",
   "home.history.failed": "取引を読み込めませんでした",
   "home.history.filter": "絞り込み",
-  "home.history.hidden": "ディスクリートモードでは最近の取引は非表示です",
-  "home.history.hiddenShort": "履歴は非表示です",
   "home.history.loading": "取引を読み込み中",
   "home.history.none": "支払いはまだありません",
   "home.history.seeAll": "すべての取引を表示",

@@ -2999,8 +2999,6 @@
   "home.history.bip39Restored": "Ce portefeuille a été restauré avec une phrase de passe BIP39. S’il est vide alors qu’il ne devrait pas l’être, supprimez-le et restaurez-le à nouveau avec la phrase de passe exacte.",
   "home.history.failed": "Impossible de charger les transactions",
   "home.history.filter": "Filtrer",
-  "home.history.hidden": "Les transactions récentes sont masquées en mode discret",
-  "home.history.hiddenShort": "Historique masqué",
   "home.history.loading": "Chargement des transactions",
   "home.history.none": "Aucun paiement pour l’instant",
   "home.history.seeAll": "Voir toutes les transactions",

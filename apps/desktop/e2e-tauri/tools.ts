@@ -196,10 +196,12 @@ async function main() {
 
     await wd.press(tid("coins-pay"));
     await wd.waitFor(tid("pay-address-form"), "Pay");
-    if (!(await wd.script<boolean>(`return document.querySelector('${tid("coin-choice-selected")}').checked`))) throw new Error("Pay did not open on the selected coins");
+    await poll(TIMEOUT_MS, "Pay to open on the selected coins", async () =>
+      (await wd.script<boolean>(`return !!document.querySelector('${tid("coin-choice-selected")}')?.checked`)) ? true : undefined,
+    );
     await wd.press(tid("pay-address-book"));
     await wd.press(tid(`address-book-choose-${payee}`));
-    if ((await valueOf(tid("pay-address"))) !== payee) throw new Error("the picker did not fill the address");
+    await poll(TIMEOUT_MS, "the picker to fill the address", async () => ((await valueOf(tid("pay-address"))) === payee ? true : undefined));
     await wd.fill(tid("pay-amount"), PAYMENT);
     await poll(TIMEOUT_MS, "the engine's estimate", async () => ((await disabled(tid("pay-continue"))) ? undefined : true));
     await wd.press(tid("pay-continue"));
@@ -207,7 +209,7 @@ async function main() {
     await wd.press(tid("pay-confirm-unsigned"));
     await wd.waitFor(tid("psbt-lines"), "the unsigned PSBT in Tools ▸ PSBT");
     evidence.unsigned = await textOf(tid("psbt-lines"));
-    if (!new RegExp(`Sends ${PAYMENT.replace(".", "\\.")}0+ \\S+ to ${payee}`).test(String(evidence.unsigned))) throw new Error(`the PSBT reads ${evidence.unsigned}`);
+    if (!new RegExp(`Sends ${PAYMENT.replace(".", "\\.")} \\S+ to ${payee}`).test(String(evidence.unsigned))) throw new Error(`the PSBT reads ${evidence.unsigned}`);
     await wd.screenshot("7-psbt-unsigned");
     step(`Pay with these coins → the book's address, ${PAYMENT} DASH → Create Unsigned → PSBT: ${evidence.unsigned}`);
 

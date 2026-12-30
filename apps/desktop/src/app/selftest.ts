@@ -206,7 +206,7 @@ export async function collectReport(backend: Backend, client: QueryClient, unloc
     };
     await record(theme, "transactions");
     // A locked window has no rows to open (the lock screen replaces the pages).
-    const first = document.querySelector("[data-testid='lock-screen']") ? null : document.querySelector<HTMLElement>("[data-txid]");
+    const first = document.querySelector("[data-testid='lock-screen']") ? null : document.querySelector<HTMLElement>("[data-txid]:not([data-txid*=':'])");
     if (first) {
       ui.set({ detail: first.dataset.txid! });
       await settle(client);

@@ -259,9 +259,6 @@ export const home = {
     /** `percent` has one decimal. */
     syncing: "Syncing {percent}%",
     filter: "Filter",
-    hidden: "Recent transactions are hidden in discreet mode",
-    /** A phone's one quiet line where History's rows are while balances are hidden. */
-    hiddenShort: "History is hidden",
     failed: "Could not load transactions",
     tryAgain: "Try again",
     loading: "Loading transactions",
