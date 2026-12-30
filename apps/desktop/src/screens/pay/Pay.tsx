@@ -290,6 +290,7 @@ export function Pay({
   const resetRecipient = (text: string) => {
     updateEntry(editRecipient(entryNow.current, text));
     setUserKind(null);
+    setPastShielded(null);
     focusAmountFirst.current = false;
     setLinkUsername(null);
     if (amountOrigin.current === "link") setAmountFrom("none", "");
@@ -664,7 +665,10 @@ export function Pay({
     // Left to the wallet: their Shielded address, from Shielded, or for an amount that can't pay their Dash one.
     if (choice === "auto") {
       if (autoStart === undefined || sheets.held) return;
-      const kind = payable.shielded && !(payable.core && pastNow) ? "shielded" : payable.core ? "core" : null;
+      // A look at earlier payments that failed, or runs again after that, has not said that there is none: only one that
+      // ended moves the payment to their Dash address.
+      const past = pastNow && (!openUnread || tip?.kind === "core");
+      const kind = payable.shielded && !(payable.core && past) ? "shielded" : payable.core ? "core" : null;
       if (autoStart && kind !== null) {
         if (userKind?.identity === found.identity && userKind.kind === kind) return;
         setUserKind({ identity: found.identity, kind });
@@ -788,7 +792,8 @@ export function Pay({
   // The form is about to choose the username's address again.
   const choosesAnew = goesPast || (choice !== "auto" && !!found && !someOpen && keptFor.current === found.identity);
   useEffect(() => {
-    if (goesPast && routeConfirm === null) setPastShielded({ identity: found.identity, duffs: entered, holds: shieldedHolds });
+    if (someOpen) setPastShielded(null);
+    else if (goesPast && routeConfirm === null) setPastShielded({ identity: found.identity, duffs: entered, holds: shieldedHolds });
   });
   /** The balance pays the contact without a payment signed here. */
   const balancePays = balance.active && (!shared || payer === "direct");
