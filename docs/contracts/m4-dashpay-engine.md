@@ -1710,6 +1710,15 @@ pub struct WithdrawQuote {
     pub expected_duffs: u64,
     pub grant: GrantRequest,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxHeldReason {
+    UserLocked,
+    Dust,
+    Reserved,
+    Denomination,
+    Unavailable,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WithdrawOutcome {
     pub credits: u64,
@@ -3978,7 +3987,9 @@ available}` and so on); a binding forwards them as parameters, as m1's review ru
   confirmation, stay held, exceed the input cap, remain below the floor, or are in another account. With nothing
   arriving it says it has nothing to move (`left_duffs` > 0), else that the wallet has nothing to move
   (§7 items 108 and 110).
-  `credits.coins_locked` is `registration.coins_locked` for a top-up (a held-back coin
+  `credits.coins_locked` with `data.reason` (`userLocked`, `dust`, `reserved`, `denomination` or `unavailable`) is a
+  Core Max refused because the named kind of held coin would be selected. The same `MaxHeld` reason is carried by
+  `shielded.coins_locked`; other funding calls keep the plain code. `credits.coins_locked` is `registration.coins_locked` for a top-up (a held-back coin
   the pinned asset-lock builder would select). `credits.top_up_pending{txid}` is an earlier top-up of the identity not
   applied yet: the host offers `resume_top_up(txid)`, never a second funding; when its `PendingTopUp` is
   `consumption_unknown`, or a resume answered `ConsumptionUnknown`, also "My credits arrived" (`resolve_top_up(txid)`).

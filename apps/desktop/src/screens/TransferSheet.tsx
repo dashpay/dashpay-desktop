@@ -357,16 +357,16 @@ function captionText(parts: CoreGapPart[] | null, phone: boolean): string | null
   return said.length ? said.map((p) => p.text).join(t("home.core.separator")) : null;
 }
 
-/** The Mixed source shows Home's Mixed figure. Explain the amount that stays behind when held or
- * still-mixing coins make the move smaller than that figure. */
-export const mixedMovesShown = (pools: Pools) => !!pools.mixed && pools.mixed.movable > 0 && pools.mixed.movable < pools.mixed.duffs;
+/** The Mixed source shows Home's Mixed figure; its move takes the whole CoinJoin account, coins
+ * still mixing too, so that figure is said when it differs. */
+const mixedMovesShown = (pools: Pools) => !!pools.mixed && pools.mixed.movable > 0 && pools.mixed.movable !== pools.mixed.duffs;
 
 function MixedMoves({ pools, fmt, testId, id }: { pools: Pools; fmt: (d: number) => string; testId: string; id?: string }) {
   const tr = useT();
   if (!pools.mixed || !mixedMovesShown(pools)) return null;
   return (
     <span className="field-hint" data-testid={testId} id={id}>
-      {tr("transfer.mixedMoves", { amount: fmt(pools.mixed.movable), left: fmt(pools.mixed.duffs - pools.mixed.movable) })}
+      {tr("transfer.mixedMoves", { amount: fmt(pools.mixed.movable) })}
     </span>
   );
 }

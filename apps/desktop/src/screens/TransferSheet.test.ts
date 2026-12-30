@@ -16,7 +16,7 @@ import { PlatformMoveFlow, resetPlatformMoves, type PlatformMoveApi } from "../p
 import { PlatformShieldFlow, resetPlatformShields, type PlatformShieldApi } from "../platform/shield";
 import { resetShielded, ShieldedFlow, type ShieldedApi } from "../shielded/flow";
 import { resetTransfers, TransferModel, type Pools, type TransferApi } from "../transfer/model";
-import { mixedMovesShown, sourceBound, TransferEndpoints } from "./TransferSheet";
+import { sourceBound, TransferEndpoints } from "./TransferSheet";
 
 const initialUi = ui.get();
 
@@ -104,13 +104,6 @@ describe("Transfer endpoints", () => {
     transfer.start("coreToShielded");
     return transfer;
   }
-
-  it("explains mixed coins only when the move leaves some behind", () => {
-    const mixed = { duffs: 300, movable: 200, held: 100, mixing: false };
-    expect(mixedMovesShown({ ...pools, mixed })).toBe(true);
-    expect(mixedMovesShown({ ...pools, mixed: { ...mixed, movable: 300 } })).toBe(false);
-    expect(mixedMovesShown({ ...pools, mixed: { ...mixed, movable: 400 } })).toBe(false);
-  });
 
   it("lists each end's balances in a menu, the chosen one checked", () => {
     const transfer = model();

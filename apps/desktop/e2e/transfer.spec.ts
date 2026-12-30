@@ -808,7 +808,7 @@ test("Transfer lists CoinJoin as a separate source and reviews its move to Core"
   await page.getByTestId("transfer-from").click();
   await expect(page.getByTestId("transfer-picker-core")).toContainText("30.19 tDASH");
   await expect(page.getByTestId("transfer-picker-mixed")).toContainText("0.20 tDASH");
-  await expect(page.getByTestId("transfer-picker-mixed-moves")).toHaveCount(0);
+  await expect(page.getByTestId("transfer-picker-mixed-moves")).toHaveText("Takes all 0.30 tDASH in CoinJoin, coins still mixing included. The fee comes out of it.");
   await page.getByTestId("transfer-picker-mixed").click();
   await expect(page.getByTestId("transfer-from")).toHaveAttribute("data-pool", "mixed");
   await page.getByTestId("transfer-continue").click();

@@ -361,12 +361,15 @@ const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_
  * coins together, every arriving coin taken as final, would clear `floor` (`arrivingClears`). */
 export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shielded" | "credits", floor: number, includeMixed = false) {
   if (mixerBusy(world, walletId)) raise(`${domain}.mixing_active`, "stop mixing first");
-  if (world.maxHeldReason) {
-    raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason: world.maxHeldReason });
-  }
   const w = wallet(world, walletId);
+  const held = w.coins.find((u) => u.userLocked || u.reserved || u.coinjoinDenominated || u.assetLockSpendable === false);
+  if (held) {
+    const reason = held.reserved ? "reserved" : held.userLocked ? "userLocked" : held.coinjoinDenominated ? "denomination" : "unavailable";
+    raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason });
+  }
   const main = w.coins.filter((u) => u.coinjoinRounds === null && !u.coinjoinDenominated);
   const coreFinal = main.filter((u) => u.confirmations > 0 || u.instantLocked);
+  if (world.maxHeldReason) raise(`${domain}.coins_locked`, "held coins", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
   // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
   // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move,
@@ -374,7 +377,7 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const sweep = () => w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
   const drain = () => {
     const coins = coinJoinAccount(w, world);
-    if (coins.some((u) => u.reserved)) raise(`${domain}.coins_locked`, "coins locked");
+    if (coins.some((u) => u.reserved)) raise(`${domain}.coins_locked`, "coins reserved", { kind: "reason", reason: "reserved" });
     const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
     if (unconfirmed > 0) raise(`${domain}.coins_unconfirmed`, `${unconfirmed} mixed coins are not confirmed yet`, { kind: "number", value: unconfirmed });
     if (coins.length > 0 && coins.length <= SHIELD_LOCK_INPUTS && coins.reduce((n, u) => n + u.amount, 0) - drainFee(coins.length) < floor) raise(`${domain}.below_minimum`, "below the minimum", { kind: "number", value: floor });
@@ -384,7 +387,6 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const final = [...coreFinal, ...mixedFinal];
   const coinSet = final.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`).sort().join(",");
   const mixedDuffs = mixedFinal.reduce((n, u) => n + u.amount, 0);
-  if (final.some((u) => u.userLocked || u.reserved)) raise(`${domain}.coins_locked`, "coins locked");
   const capped = coreFinal.length + (domain === "credits" ? Math.ceil(mixedFinal.length / SWEEP_MAX_INPUTS) : 0);
   if (capped > SHIELD_LOCK_INPUTS) raise(`${domain}.too_many_inputs`, "too many inputs", { kind: "number", value: capped });
   const totalDuffs = final.reduce((n, u) => n + u.amount, 0);

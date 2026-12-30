@@ -359,7 +359,7 @@ pub(super) fn drain_coins_of(
                 value: utxo.value(),
                 fully_mixed: c.fully_mixed,
                 confirmed: utxo.is_confirmed && utxo.is_mature(height),
-                held: c.coin.user_locked || c.coin.reserved || path.is_none(),
+                held: held_reason.is_some(),
                 held_reason,
                 path: path.unwrap_or_default(),
             }

@@ -39,7 +39,7 @@ describe("Core Max held-coin reasons", () => {
   });
 
   it("uses the reserved-coins message for reservations", () => {
-    expect(coreMaxRefusal(error("reserved"), true, String)).toContain("payment or mixing");
+    expect(coreMaxRefusal(error("reserved"), true, String)).toContain("unfinished transfer");
     expect(coreMaxRefusal(error("reserved"), false, String)).toBeNull();
   });
 

@@ -43,8 +43,9 @@ function maxCoins(w: World, coins: Array<Partial<Utxo> & { amount: number }>): W
 }
 
 function heldReason(w: World, reason: FixtureMaxHeldReason): World {
-  w.maxHeldReason = reason;
-  return maxCoins(w, [{ amount: 200_000 }, { amount: 10_000_100 }]);
+  if (reason === "dust") w.maxHeldReason = reason;
+  const held = reason === "userLocked" ? { userLocked: true } : reason === "reserved" ? { reserved: true } : reason === "denomination" ? { coinjoinDenominated: true } : reason === "unavailable" ? { assetLockSpendable: false } : {};
+  return maxCoins(w, [{ amount: 200_000 }, { amount: 10_000_100, ...held }]);
 }
 
 /** A main balance of one coin of 0.00005 DASH, too little for either route's smallest amount once the
