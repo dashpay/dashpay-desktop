@@ -3,6 +3,7 @@ import { expect, test, type Page } from "./base";
 import { checkAccepted, checkHeld, checkOneDot, checkShake, holdTimers, pressInto, refuse, shootStrip, startFrames, stopFrames, WRONG } from "../pinShake";
 import { fromMore, leaveAndReturn, openPhone, settle, tab } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
+import { sendFromDash } from "../helpers";
 
 // A wrong PIN's dots shake filled, then go. The entry itself is empty from the refusal on
 // (`data-count` 0, Delete off); only the drawing keeps its six dots for the shake. A key pressed
@@ -118,6 +119,7 @@ async function toReview(page: Page) {
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-amount").waitFor();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

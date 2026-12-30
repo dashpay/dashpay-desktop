@@ -7,7 +7,7 @@ import { FIXTURE_WALLET_ID } from "../src/fixture/scenarios";
 import { HOME } from "../src/fixture/masternodes";
 import { seedExplainerDismissed } from "./coinjoin";
 import { payFromDashWallet } from "./dashpay";
-import { fixtureUrl, fontsReady, THEMES } from "./helpers";
+import { fixtureUrl, fontsReady, THEMES, sendFromDash } from "./helpers";
 import { spacingIssues } from "./spacing";
 import { PAYEE } from "./wallet";
 
@@ -193,6 +193,7 @@ const STATES: Record<string, State> = {
     go: async (page) => {
       await navigate(page, "pay");
       await page.getByTestId("pay-address").fill(PAYEE);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.5");
       await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
       await page.getByTestId("pay-confirm-passphrase").waitFor();

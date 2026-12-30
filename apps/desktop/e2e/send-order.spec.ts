@@ -157,7 +157,7 @@ test("a Platform address: everything sent with Max leaves nothing of a refused a
 test("a Shielded address: Max fills in the figure it sends", async ({ page }) => {
   const errors = await openPriced(page);
   await page.getByTestId("pay-address").fill(RECIPIENTS[1][2]);
-  await expect(page.getByTestId("pay-from-shielded").getByRole("radio")).toBeChecked();
+  await page.getByTestId("pay-from-shielded").getByRole("radio").check();
   await page.getByTestId("pay-max").click();
   await expect(page.getByTestId("pay-amount")).toHaveValue(/^1\.2\d+$/);
   await expect(page.getByTestId("pay-amount-other")).toBeVisible();

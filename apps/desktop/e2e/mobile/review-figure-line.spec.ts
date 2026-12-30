@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { failOnResizeLoops } from "../resizeLoops";
 import { openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Each takes 20 to 30 s on a loaded runner: the slow budget, not the 30 s default.
 test.slow();
@@ -66,6 +67,7 @@ for (const [width, height, scale] of SIZES) {
     await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
     await page.getByTestId("compact-title").tap();
     await settle(page);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").tap().catch(() => undefined);
     await keys(page, "0.25");
     await page.getByTestId("pay-fee-line").waitFor();
@@ -164,6 +166,7 @@ test("opening Send's review on a 360 × 740 phone at text size 1.3: no painted f
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await settle(page);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   await keys(page, "0.25");
   await page.getByTestId("pay-fee-line").waitFor();
@@ -185,6 +188,7 @@ test("Send's review narrowed from 412 to 360 at text size 1.3: the figures step 
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await settle(page);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   await keys(page, "0.25");
   await page.getByTestId("pay-fee-line").waitFor();
@@ -212,6 +216,7 @@ test("the amount row's refusal with its fee, in Italian, narrowed from 412 to 36
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await settle(page);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   await keys(page, "1");
   await expect(page.locator(".pay-amount-row .field-error")).toHaveText(/[0-9][.,][0-9]{5,8}/, { timeout: 15_000 });
@@ -237,6 +242,7 @@ test("the amount row's refusal with its fee, in Russian at 360 wide, as the text
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await settle(page);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   await keys(page, "1");
   await expect(page.locator(".pay-amount-row .field-error")).toHaveText(/[0-9][.,][0-9]{5,8}/, { timeout: 15_000 });

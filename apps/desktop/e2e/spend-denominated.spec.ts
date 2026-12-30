@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureUrl, openPaySection, trackPageErrors } from "./helpers";
+import { fixtureUrl, openPaySection, trackPageErrors, sendFromDash } from "./helpers";
 
 // No mixing session running, a normal payment may spend the CoinJoin denominations after the ordinary coins
 // (not fully mixed, then fully mixed): Send's Dash wallet holds what Max sends, the engine's maxSpendable.
@@ -25,6 +25,7 @@ test("stopped mixing: From, Available and Max agree, and a payment above the pla
   await stopMixing(page);
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   const from = page.getByTestId("pay-from-core-balance");
   await expect(from).toHaveText(/\d/);
   await page.getByTestId("pay-max").click();
@@ -61,6 +62,7 @@ test("stopped mixing: a payment over everything is refused with no mixing advice
   await stopMixing(page);
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("100000");
   await expect(page.locator(".field-error")).toHaveText("The amount exceeds your balance.");
   await expect(page.getByTestId("pay-problem")).not.toContainText(/Fully mixed|Selected coins|mixing/);
@@ -78,6 +80,7 @@ test("stopping with a session still winding down: the CoinJoin coins stay apart 
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
   await page.getByTestId("pay-address").fill(PAYEE);
   const ordinary = await page.evaluate(() => window.__dwFixture!.world.wallets[0].coins.filter((c) => !c.coinjoinDenominated && c.coinjoinRounds === null).reduce((sum, c) => sum + c.amount, 0));
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill(((ordinary + 1_000_000) / 1e8).toFixed(8));
   await expect(page.locator(".field-error")).toContainText("Fully mixed funds only");
   expect(digits(await page.getByTestId("pay-from-core-balance").innerText())).toBeLessThanOrEqual(ordinary);
@@ -89,6 +92,7 @@ test("stopped mixing: a review that spends fully mixed coins says so; one that s
   await stopMixing(page);
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm")).toBeVisible();

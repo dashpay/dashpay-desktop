@@ -33,7 +33,7 @@ describe("the From step for a payment to a username", () => {
       expect(reasons({ ...address, dest, payUser: published })).toEqual({ core: [null, null], mixed: [null, null], shielded: [null, null], platform: [null, null] });
   });
 
-  it("a balance that cannot pay them in one payment names the balance that does, and the move into it", () => {
+  it("a balance that cannot pay them names the balance that does, and the move into it; Shielded pays their Dash address too", () => {
     const shieldedOnly = { core: null, platform: null, shielded: "tdash1zshielded" };
     const why = "This username is paid from your Shielded balance. Move funds there first.";
     expect(reasons({ ...address, dest: "shielded", payUser: shieldedOnly })).toEqual({
@@ -42,7 +42,7 @@ describe("the From step for a payment to a username", () => {
     const coreOnly = { core: "yCore", platform: null, shielded: null };
     const toCore = "This username is paid from your Dash wallet. Move funds there first.";
     expect(reasons({ ...address, dest: "core", payUser: coreOnly })).toEqual({
-      core: [null, null], mixed: [null, null], shielded: [toCore, "shieldedToCore"], platform: [toCore, "platformToCore"],
+      core: [null, null], mixed: [null, null], shielded: [null, null], platform: [toCore, "platformToCore"],
     });
   });
 

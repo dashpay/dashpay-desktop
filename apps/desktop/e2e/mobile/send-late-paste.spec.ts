@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { trackPageErrors } from "../helpers";
+import { trackPageErrors, sendFromDash } from "../helpers";
 import { openPhone } from "./phone";
 
 // Each takes 20 to 30 s on a loaded runner: the slow budget, not the 30 s default.
@@ -55,6 +55,7 @@ for (const [width, height, scale] of SIZES) {
     const errors = await openSend(page, info.project.name, width, height, scale);
     await page.getByTestId("pay-address").fill(A);
     await page.getByTestId("compact-title").tap();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").tap().catch(() => undefined);
     await keys(page, "0.1");
     await page.getByTestId("pay-fee-line").waitFor();

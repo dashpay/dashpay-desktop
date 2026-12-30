@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { confirmSend, openPhone } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Send to a username while DashPay starts (the masternode list is still syncing): the recipient list says so
 // once, quietly; the amount can be entered meanwhile; once DashPay is up the name resolves in place, and the
@@ -38,6 +39,7 @@ for (const theme of ["light", "dark"] as const)
     // The amount goes in meanwhile: a tap outside the list closes it.
     await page.getByTestId("compact-title").tap();
     await expect(starting).toHaveCount(0);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").tap();
     for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.1");

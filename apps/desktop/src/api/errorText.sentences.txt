@@ -549,12 +549,16 @@ PiggyCards purchases are available on mainnet only.
     PiggyCards is available on mainnet only.
 The PiggyCards account of this order is unavailable.
     This order isn't available.
-This gift card value is unavailable.
-    The shop doesn't sell that amount. Choose another amount.
-PiggyCards returned an order that already exists. Check My gift cards.
-    This order already exists. Look for it in My gift cards.
 PiggyCards returned an order that differs from the one asked for.
     PiggyCards gave an answer DashPay Desktop can't read. Try again later.
+This gift card value is unavailable.
+    The shop doesn't sell that amount. Choose another amount.
+PiggyCards does not have that many of this card. Choose fewer.
+    PiggyCards doesn't have that many of this card. Choose fewer.
+PiggyCards sells up to $2,500 in one order. Choose fewer cards.
+    PiggyCards sells up to $2,500 in one order. Choose fewer cards.
+PiggyCards returned an order that already exists. Check My gift cards.
+    This order already exists. Look for it in My gift cards.
 PiggyCards changed this order's price.
     The order's price changed.
 A payment was recorded for this gift card order. Delete it once it is complete or cancelled.

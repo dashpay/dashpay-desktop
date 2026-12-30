@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 import { exact } from "../src/format/amount";
 
@@ -54,6 +54,7 @@ for (const theme of FUNCTIONAL_THEMES)
   test(`pays two recipients in one transaction ${theme}: each row, the confirm list, the signed outputs`, async ({ page }) => {
     const errors = await open(page, "funded", theme);
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.3");
     await openPaySection(page, "pay-add-note");
     await page.getByTestId("pay-label").fill("Alice");
@@ -140,6 +141,7 @@ test("a duplicate address asks for confirmation, a removed row leaves the paymen
 test("confirming a duplicate address proceeds to the confirm sheet and sends both outputs", async ({ page }) => {
   await open(page);
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.1");
   await page.getByTestId("pay-add-recipient").click();
   await page.getByTestId("pay-more-2-address").fill(PAYEE);

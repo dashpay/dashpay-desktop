@@ -88,7 +88,8 @@ for (const scenario of ["funded", "shielded-held"] as const) {
     for (const source of ["shielded", "platform"] as const) {
       await pick(source);
       await expect(warning).toHaveCount(0);
-      await expect(page.getByTestId("pay-subtract-fee")).toHaveCount(0);
+      // The fee can come out of the amount from the Dash wallet and from Shielded.
+      await expect(page.getByTestId("pay-subtract-fee")).toHaveCount(source === "shielded" ? 1 : 0);
       expect(await boxes(page, tiles), `${source} picked`).toEqual(before);
       expect(await amountTop(), `the amount with ${source} picked`).toBe(top);
 
@@ -157,16 +158,16 @@ test("every way to name the recipient keeps its name, takes the keyboard in read
   expect(errors).toEqual([]);
 });
 
-test("the balances are one row of tiles, each name and amount on a line of its own, and two to a row in a narrow window", async ({ page }) => {
+test("any balance is a row of its own over the four balances in one row, each name and amount on a line of its own, and two to a row in a narrow window", async ({ page }) => {
   const errors = await openSend(page, { scenario: "coinjoin-mixing" });
   const from = page.getByTestId("pay-from");
-  await expect(from.getByRole("radio")).toHaveCount(4);
-  expect((await rowTops(page)).size, "one row at the default width").toBe(1);
+  await expect(from.getByRole("radio")).toHaveCount(5);
+  expect((await rowTops(page)).size, "any balance, then one row at the default width").toBe(2);
   const oneLine = () => from.locator(".pay-from-name, .pay-from-balance").evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight) * 1.5).map((el) => el.textContent));
   expect(await oneLine(), "no name or amount wraps").toEqual([]);
 
   await page.setViewportSize(SHELL_WIDTHS.narrow);
-  await expect.poll(async () => (await rowTops(page)).size, { message: "two rows in the narrow window" }).toBe(2);
+  await expect.poll(async () => (await rowTops(page)).size, { message: "any balance, then two rows in the narrow window" }).toBe(3);
   expect(await oneLine(), "no name or amount wraps when narrow").toEqual([]);
   const overflow = await page.getByTestId("pay-address-form").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(overflow, "nothing runs past the card").toBeLessThanOrEqual(0);
@@ -179,7 +180,7 @@ test("the balances are one row of tiles, each name and amount on a line of its o
   expect(errors).toEqual([]);
 });
 
-// A Shielded or a Platform address starts on its own balance. The amount stands above the tiles whichever
+// A Platform address starts on its own balance, a Shielded one on any balance. The amount stands above the tiles whichever
 // balance is picked: they and what is above them stay where they are.
 const OWN_BALANCE = [
   ["Shielded", "shielded", "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2", "funded"],
@@ -196,9 +197,10 @@ for (const [kind, own, address, scenario] of OWN_BALANCE) {
     await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
     const sources = ["core", "mixed", "shielded", "platform"] as const;
     const kept = ["pay-contacts", "pay-scan-image", "pay-recipient", ...sources.map((s) => `pay-from-${s}`)];
+    const start = own === "shielded" ? "auto" : own;
     const radio = (source: string) => page.getByTestId(`pay-from-${source}`).getByRole("radio");
     const amount = page.getByTestId("pay-amount");
-    await expect(radio(own)).toBeChecked();
+    await expect(radio(start)).toBeChecked();
     expect((await boxes(page, places)).map((b) => b!.y), "the address read").toEqual(blank.map((b) => b!.y));
     const before = await boxes(page, kept);
     for (const box of before) expect(box).not.toBeNull();
@@ -206,15 +208,15 @@ for (const [kind, own, address, scenario] of OWN_BALANCE) {
     const top = await amountTop();
 
     for (const source of sources) {
-      if (source === own) continue;
+      if (source === start) continue;
       await radio(source).check();
-      const paysHere = source === "core" && own === "shielded";
+      const paysHere = own === "shielded" && (source === "core" || source === "shielded");
       await expect(page.getByTestId(`pay-from-${source}-next`)).toHaveCount(paysHere ? 0 : 1);
       expect(await boxes(page, kept), `${source} picked`).toEqual(before);
       expect(await amountTop(), `the amount with ${source} picked`).toBe(top);
-      await radio(own).check();
+      await radio(start).check();
       await expect(amount).toBeVisible();
-      expect(await boxes(page, kept), `${own} after ${source}`).toEqual(before);
+      expect(await boxes(page, kept), `${start} after ${source}`).toEqual(before);
     }
 
     await amount.fill("abc");

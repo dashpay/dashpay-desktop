@@ -408,7 +408,15 @@ const FINDS: [Finds; 3] = [Finds::Payment, Finds::Look, Finds::Check];
 fn found(fx: &Fixture, lib: &Arc<FakeShielded>, by: Finds, at: OutPoint) {
     match by {
         Finds::Payment => return,
-        Finds::Look => assert_eq!(standing(fx, lib, false), []),
+        Finds::Look => {
+            let said: Vec<serde_json::Value> = kept(fx, at)
+                .map(|said| serde_json::from_str(&said).unwrap())
+                .unwrap_or_default();
+            let no = said.last().is_some_and(|said| said["arrived"] == false);
+            let told = [(at.txid, EarlierState::Arrived)];
+            let listed = usize::from(no || tells(fx).contains(&at.txid));
+            assert_eq!(standing(fx, lib, false), told[..listed]);
+        }
         Finds::Check => checked_open(fx, lib, &Arc::default()),
     }
     assert!(lib.settles.lock().unwrap().contains(&at.txid), "{by:?}");
@@ -745,7 +753,8 @@ fn an_arrival_is_told_before_the_next_payment() {
             if closes {
                 super::unfinished::reopen(&mut fx, &lib);
             }
-            assert_eq!(standing(&fx, &lib, named), [], "{case}");
+            let arrived = [(at.txid, EarlierState::Arrived)];
+            assert_eq!(standing(&fx, &lib, named), arrived, "{case}");
             assert_eq!(admitted(&fx, &lib, payee(), false), Ok(()), "{case}");
             assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED, "{case}");
         }
@@ -785,7 +794,8 @@ fn an_arrival_after_the_question_is_told_before_the_next_payment() {
             if closes {
                 super::unfinished::reopen(&mut fx, &lib);
             }
-            assert_eq!(standing(&fx, &lib, named), [], "{case}");
+            let arrived = [(at.txid, EarlierState::Arrived)];
+            assert_eq!(standing(&fx, &lib, named), arrived, "{case}");
             assert_eq!(admitted(&fx, &lib, payee(), false), Ok(()), "{case}");
             assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED, "{case}");
         }
@@ -2736,7 +2746,8 @@ fn a_settlement_cut_off_between_its_writes_is_finished_later() {
         assert_eq!(linked(&lib), [(first.txid, vec![[1; 32]])]);
 
         // The link says that it arrived; recording that is still to do.
-        assert_eq!(standing(&fx, &lib, false), [], "hangs: {hangs}");
+        let arrived = [(first.txid, EarlierState::Arrived)];
+        assert_eq!(standing(&fx, &lib, false), arrived, "hangs: {hangs}");
         assert_eq!(pending_of(&fx, &lib).len(), 1, "hangs: {hangs}");
         stops.store(false, Ordering::SeqCst);
         let wallet = fx.wallet;
@@ -2978,7 +2989,8 @@ fn after_a_start_an_arrived_payment_asks_nothing_once_scanned() {
         let (finds, note) = (Arc::clone(&lib), delivered(&lib, at, 1));
         *lib.on_sync.lock().unwrap() =
             Some(Box::new(move || finds.sent.lock().unwrap().push(note)));
-        assert_eq!(standing(&fx, &lib, named), [], "{named} {by:?}");
+        let arrived = [(at.txid, EarlierState::Arrived)];
+        assert_eq!(standing(&fx, &lib, named), arrived, "{named} {by:?}");
         assert_eq!(*lib.settles.lock().unwrap(), [at.txid]);
         assert_eq!(pay(&fx, &lib, by, named, &[]), ARRIVED);
         assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
@@ -3116,8 +3128,83 @@ fn a_look_that_misses_an_answer_about_another_payment_is_no_answer() {
         assert_eq!(pay(&fx, &lib, by, false, &[]), refused, "{by:?}");
     }
     lib.spent_hangs.store(false, Ordering::SeqCst);
-    assert_eq!(standing(&fx, &lib, false), [], "it arrived");
+    let arrived = [(at.txid, EarlierState::Arrived)];
+    assert_eq!(standing(&fx, &lib, false), arrived);
     assert_eq!(*lib.settles.lock().unwrap(), [at.txid]);
+}
+
+/// An arrival the user is to be told of is listed, whoever found it, until
+/// they saw it, with nothing asked of the network. One they never doubted, or
+/// said themselves, is not.
+#[test]
+fn an_arrival_to_be_told_is_listed_until_it_is_seen() {
+    for (named, finds) in [false, true]
+        .into_iter()
+        .flat_map(|n| [(n, Finds::Look), (n, Finds::Check)])
+    {
+        for said in [Some(false), Some(true), None] {
+            let fx = Fixture::new(0);
+            let lib = real_rows(&fx);
+            let at = unanswered(&fx, &lib, named, SpentRead::Consumed);
+            if let Some(arrived) = said {
+                assert_eq!(answer(&fx, &lib, at, arrived), Ok(PaymentArrival::Said));
+            }
+            let note = delivered(&lib, at, 1);
+            lib.sent.lock().unwrap().push(note);
+            found(&fx, &lib, finds, at);
+            silent(&lib);
+            let asked = lib.spent_asked.lock().unwrap().len();
+            let synced = lib.syncs.load(Ordering::SeqCst);
+            let told = [(at.txid, EarlierState::Arrived)];
+            let listed = &told[..usize::from(said == Some(false))];
+            for _ in 0..2 {
+                assert_eq!(standing(&fx, &lib, named), listed, "{said:?} {finds:?}");
+            }
+            assert_eq!(lib.spent_asked.lock().unwrap().len(), asked);
+            assert_eq!(lib.syncs.load(Ordering::SeqCst), synced);
+            if said == Some(false) {
+                assert_eq!(pay(&fx, &lib, By::Dash, named, &[]), ARRIVED);
+                assert_eq!(standing(&fx, &lib, named), told, "nobody saw it yet");
+                assert_eq!(answer(&fx, &lib, at, true), Ok(PaymentArrival::Shown));
+            }
+            assert_eq!(standing(&fx, &lib, named), []);
+            pay(&fx, &lib, By::Dash, named, &[]).unwrap();
+        }
+    }
+}
+
+/// Beside an arrival that is listed, a payment that asks is still noted as
+/// doubted: it is the one Send says something of.
+#[test]
+fn an_arrival_listed_first_hides_no_doubt() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let two = [0; 2].map(|_| unanswered(&fx, &lib, false, SpentRead::Unspent));
+    let reads = |at, read| {
+        lib.spent_reads.lock().unwrap().insert(at, read);
+    };
+    let [first, next] = two;
+    reads(first, SpentRead::Consumed);
+    assert_eq!(answer(&fx, &lib, first, false), Ok(PaymentArrival::Said));
+    // Its note is linked to it.
+    let (scope, key) = (
+        format!("shield-dispatch:{}", fx.wallet),
+        format!("activity:{}", first.txid),
+    );
+    fx.engine
+        .block_on(fx.s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some("1"))))
+        .unwrap();
+    let arrived = (first.txid, EarlierState::Arrived);
+    let warns = [arrived, (next.txid, EarlierState::Warn)];
+    assert_eq!(standing(&fx, &lib, false), warns);
+    reads(next, SpentRead::Unread);
+    for at in two {
+        untell(&fx, at);
+    }
+    assert_eq!(tells(&fx), []);
+    let asks = [arrived, (next.txid, EarlierState::Unchecked)];
+    assert_eq!(standing(&fx, &lib, false), asks);
+    assert_eq!(tells(&fx), [next.txid]);
 }
 
 /// The user was warned that it may still go through, and it arrived before

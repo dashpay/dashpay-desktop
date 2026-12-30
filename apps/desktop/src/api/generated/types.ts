@@ -1916,7 +1916,7 @@ duffs: number | null, state: EarlierState, };
 /**
  * What an earlier payment asks before a new one.
  */
-export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked";
+export type EarlierState = "finish" | "syncing" | "warn" | "unconfirmed" | "unchecked" | "arrived";
 
 /**
  * Whether an identity may send a contact request to another.
@@ -2210,7 +2210,11 @@ export type GiftBrandSummary = { brandId: string, discountBps: number, hasFixed:
  */
 export type GiftCardField = { label: string, value: string, };
 
-export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null, discountBps: number, instantDelivery: boolean, };
+export type GiftCardProduct = { id: number, name: string, values: Array<number>, min: number | null, max: number | null,
+/**
+ * The most cards of one value an order may ask for now.
+ */
+maxQuantity: number, discountBps: number, instantDelivery: boolean, };
 
 export type GiftCardSecret = { name: string, code: string | null, pin: string | null, claimHost: string | null,
 /**
@@ -2224,7 +2228,15 @@ extras: Array<GiftCardField>, };
 
 export type GiftInvoice = { address: string, duffs: number, };
 
-export type GiftOrder = { id: string, name: string, cents: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
+export type GiftOrder = { id: string, name: string,
+/**
+ * What the order's cards are worth together.
+ */
+cents: number,
+/**
+ * How many cards of the same value it asks for.
+ */
+quantity: number, expiresAt: number, invoice: GiftInvoice | null, txid: string | null, paymentUnknown: boolean, };
 
 export type GiftOrderDetails = { order: GiftOrder, invoiceVerifiable: boolean, status: GiftOrderStatus, cards: Array<GiftCardSecret>, };
 

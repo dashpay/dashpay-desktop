@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
-import { authorize, fixtureUrl, trackPageErrors } from "./helpers";
+import { authorize, fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 
 // A contact added from search shows by the username the search matched, not by another name its
 // identity holds, everywhere it shows: the request, the contact, Send and History, after a
@@ -66,6 +66,7 @@ test("an identity with three names, added by a search that matched one that is n
     .filter({ has: page.locator(".contact-row-name", { hasText: SEARCHED }) })
     .click();
   await expect(page.getByTestId("pay-payee-name")).toHaveText(`@${SEARCHED}`);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();

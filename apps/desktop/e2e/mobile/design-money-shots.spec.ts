@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "./base";
-import { fixtureUrl } from "../helpers";
+import { fixtureUrl, sendFromDash } from "../helpers";
 import { confirmSend, openPhone as openIos, settle } from "./phone";
 
 // The money screens' design shots: DW_DM_SHOTS=<dir> writes <dir>/{light,dark}/NN-name.png from
@@ -69,6 +69,7 @@ async function openSend(page: Page, theme: "light" | "dark", frame: Frame, clip 
 /** A recipient set and the keypad up. */
 async function toAmount(page: Page) {
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   if (!(await page.getByTestId("amount-keypad").isVisible())) await page.getByTestId("pay-amount").tap();
   await expect(page.getByTestId("amount-keypad")).toBeVisible();
 }
