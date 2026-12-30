@@ -36,8 +36,8 @@ const credit: PlatformActivity = {
 };
 
 const none = () => false;
-const READING = { platform: true, shielded: true, onTheWay: none, unnamed: none };
-const READ = { platform: false, shielded: false, onTheWay: none, unnamed: none };
+const READING = { platform: true, shielded: true, onTheWay: none, waits: none };
+const READ = { platform: false, shielded: false, onTheWay: none, waits: none };
 
 /** What the list draws at the end of `txid`'s row, and what the Table does. */
 function shown(rows: TxRow[], extra: TxRow[], reads: typeof READ) {
@@ -75,7 +75,7 @@ describe("a move between the wallet's own balances", () => {
     const status = { kind: "unconfirmed", confirmations: 0, instantLocked: true, chainLocked: false, maturesIn: null } as const;
     const moves = [{ ...toShielded, status }, { ...toPlatform, status }];
     const waits = { amount: null, reads: true, note: null };
-    expect(shown(moves, [], READ)).toEqual([waits, waits]);
+    expect(shown(moves, [], { ...READ, waits: () => true })).toEqual([waits, waits]);
     // Known to be on its way: what was sent, beside "Pending" (the list's own decor), is right.
     const onTheWay = mergeActivity(moves, false, [], NO_LOCKS, true, { ...READ, onTheWay: () => true });
     expect(onTheWay.map((row) => [row.arrivalGap, rowFigure(row, (duffs) => String(duffs)).duffs])).toEqual([[undefined, SENT], [undefined, SENT]]);
@@ -86,10 +86,10 @@ describe("a move between the wallet's own balances", () => {
     const status = { kind: "confirming", confirmations: 1, instantLocked: true, chainLocked: false, maturesIn: null } as const;
     const moves = [{ ...toShielded, status }, { ...toPlatform, status }];
     const unknown = { amount: null, reads: false, note: SourceRowText.amountUnknown };
-    expect(shown(moves, [], { ...READ, unnamed: () => true })).toEqual([unknown, unknown]);
+    expect(shown(moves, [], READ)).toEqual([unknown, unknown]);
     // Named after all: on its way, then what arrived.
-    expect(shown(moves, [], { ...READ, onTheWay: () => true, unnamed: () => true }).map((row) => row.amount)).toEqual([SENT, SENT]);
-    expect(shown(moves, [shieldedRow(add), platformRow(credit)], { ...READ, unnamed: () => true }).map((row) => row.amount)).toEqual([19_835_860, 19_940_000]);
+    expect(shown(moves, [], { ...READ, onTheWay: () => true }).map((row) => row.amount)).toEqual([SENT, SENT]);
+    expect(shown(moves, [shieldedRow(add), platformRow(credit)], READ).map((row) => row.amount)).toEqual([19_835_860, 19_940_000]);
   });
 
   it("keeps the amount of a move that failed: nothing arrived", () => {

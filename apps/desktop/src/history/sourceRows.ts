@@ -44,15 +44,15 @@ export type ActivityRow = TxRow & {
 export type ArrivalGap = "reading" | "unknown";
 
 /** Which reads of the records that say what arrived have not answered yet, the locks still on their way, and the new
- * ones that a read begun after they were listed did not name. */
+ * ones for which the reads are being made once more. */
 export interface ArrivalReads {
   platform: boolean;
   shielded: boolean;
   onTheWay: (txid: string) => boolean;
-  unnamed: (txid: string) => boolean;
+  waits: (txid: string) => boolean;
 }
 
-const ARRIVALS_READ: ArrivalReads = { platform: false, shielded: false, onTheWay: () => false, unnamed: () => false };
+const ARRIVALS_READ: ArrivalReads = { platform: false, shielded: false, onTheWay: () => false, waits: () => false };
 
 /** Not settled on the network yet: a lock this new may be made after the reads that would name it on its way. */
 export const isNewLock = (row: TxRow): boolean => row.txType === "assetLock" && (row.status.kind === "unconfirmed" || row.status.kind === "confirming");
@@ -64,7 +64,7 @@ export const isNewLock = (row: TxRow): boolean => row.txType === "assetLock" && 
 export function arrivalGap(row: ActivityRow, reads: ArrivalReads): ArrivalGap | undefined {
   if (row.txType !== "assetLock" || row.amount >= 0 || row.arrived !== undefined) return undefined;
   if (isProblem(row.status) || row.status.dropped || row.platformFund?.state === "pending" || reads.onTheWay(row.txid)) return undefined;
-  const waits = isNewLock(row) && !reads.unnamed(row.txid);
+  const waits = isNewLock(row) && reads.waits(row.txid);
   if (row.purpose?.kind === "shield") return reads.shielded || waits ? "reading" : "unknown";
   if (row.purpose?.kind === "platformTopUp" && row.ownMove) return reads.platform || waits ? "reading" : "unknown";
   // Nothing names it yet: a read still out may name it an own move.

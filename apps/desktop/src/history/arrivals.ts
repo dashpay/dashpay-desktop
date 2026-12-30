@@ -1,84 +1,84 @@
 // What every view of Activity knows about the reads that say what a move between the wallet's own balances brought
 // (`arrivalGap`).
 
-import { useEffect, useMemo } from "react";
-import { skipToken, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useQueries, useQueryClient, type QueryClient, type QueryFilters, type QueryKey } from "@tanstack/react-query";
+import type { TxRow } from "../api/generated/types";
 import { keys, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus } from "../api/queries";
 import type { ShieldLocks } from "./shieldLocks";
-import { pendingFundTxids, pendingShieldDispatches, isNewLock, type ActivityRow, type ArrivalReads } from "./sourceRows";
+import { isNewLock, pendingFundTxids, pendingShieldDispatches, type ArrivalReads } from "./sourceRows";
 
-export function useArrivalReads(walletId: string, locks: ShieldLocks, enabled = true): ArrivalReads {
+/** `rows`: the Core rows on show, by the names History gives them. */
+export function useArrivalReads(walletId: string, locks: ShieldLocks, rows: readonly TxRow[], enabled = true): ArrivalReads {
   const activity = usePlatformActivity(walletId, enabled);
   const funds = usePendingPlatformFunds(walletId, enabled);
   const history = useShieldedHistory(walletId, enabled);
   const status = useShieldedStatus(walletId, false, enabled);
-  const { data: marks } = useQuery<MoveMarks>({ queryKey: keys.newMoves(walletId), queryFn: skipToken });
+  const news = useNewMoves(walletId, rows, enabled);
   const platform = activity.isPending || funds.isPending;
   const shielded = history.isPending || status.isPending || locks.pending;
+  const shieldAgain = news.named && (history.isFetching || status.isFetching);
+  const platformAgain = news.named && (activity.isFetching || funds.isFetching);
   return useMemo(() => {
     const shields = pendingShieldDispatches(status.data, status.isError);
     const adds = pendingFundTxids(funds.data, funds.isError);
-    return { platform, shielded, onTheWay: (txid) => shields.has(txid) || adds.has(txid), unnamed: (txid) => marks?.[txid] === "unnamed" };
-  }, [platform, shielded, status.data, status.isError, funds.data, funds.isError, marks]);
+    return {
+      platform,
+      shielded,
+      onTheWay: (txid) => shields.has(txid) || adds.has(txid),
+      waits: (txid) => {
+        const move = news.moves.get(txid);
+        return move?.said === "asked" || (move?.said === "onTheWay" && (move.shield ? shieldAgain : platformAgain));
+      },
+    };
+  }, [platform, shielded, shieldAgain, platformAgain, status.data, status.isError, funds.data, funds.isError, news]);
 }
 
-/** What the reads said of a new move: named it, now or before, or did not in a read begun after it was listed. */
-type MoveMark = "onTheWay" | "unnamed";
-type MoveMarks = Readonly<Record<string, MoveMark>>;
+/** What the one more read of a new move said: `asked` until it answers. */
+type MoveSaid = "asked" | "onTheWay" | "unnamed";
 
-/** Once named, a move stays so: between leaving the reads and its amount's record it is still on its way. */
-function markMoves(client: QueryClient, walletId: string, txids: readonly string[], mark: MoveMark) {
-  client.setQueryData<MoveMarks>(keys.newMoves(walletId), (marks) => {
-    const added = txids.filter((txid) => marks?.[txid] !== mark && marks?.[txid] !== "onTheWay");
-    return added.length === 0 ? marks : { ...marks, ...Object.fromEntries(added.map((txid) => [txid, mark])) };
-  });
-}
-
-/** Reads `queryKeys` once more for the new moves `txids`, and marks each by whether the answers name it (`onTheWay`).
- * A first read still out lands first: it began before the moves were listed, and an invalidation would take its
- * answer for theirs. A move it names is not asked about again. Nothing is marked `unnamed` when a read did not
- * answer: a screen that closed meanwhile leaves it undone. */
-export async function rereadNewMoves(client: QueryClient, walletId: string, txids: readonly string[], queryKeys: readonly QueryKey[], onTheWay: () => { has: (txid: string) => boolean }) {
-  const answers = (queryKey: QueryKey) => {
-    const state = client.getQueryState(queryKey);
-    return state ? state.dataUpdateCount + state.errorUpdateCount : 0;
-  };
-  const read = (queryKey: QueryKey) => client.invalidateQueries({ queryKey });
-  const unnamed = (asked: readonly string[]) => {
-    const now = onTheWay();
-    markMoves(client, walletId, asked.filter((txid) => now.has(txid)), "onTheWay");
-    return asked.filter((txid) => !now.has(txid));
-  };
-  await Promise.all(queryKeys.filter((queryKey) => answers(queryKey) === 0).map(read));
-  const asked = unnamed(txids);
-  if (asked.length === 0) return;
-  const before = queryKeys.map(answers);
-  await Promise.all(queryKeys.map(read));
-  const left = unnamed(asked);
-  if (queryKeys.every((queryKey, idx) => answers(queryKey) > before[idx])) markMoves(client, walletId, left, "unnamed");
-}
-
-/** Asks again which moves are on their way when a new one is listed that no read names: the engine says that a lock
- * is in history, not that these reads are out of date. Asked once for the moves waiting, and again when another joins
- * them or the screen is opened anew. */
-export function useNewMoveReread(walletId: string, rows: readonly ActivityRow[], reads: ArrivalReads) {
+/** Asks about each move of `rows` not settled yet, with one more read unless the reads name it: the engine says that a
+ * lock is in history, not that the reads naming it are out of date. Each move is one query, so every view asks once
+ * and keeps the answer, also when every query is read again. `named`: one was on its way as it was asked about. */
+function useNewMoves(walletId: string, rows: readonly TxRow[], enabled: boolean) {
   const client = useQueryClient();
-  const news = rows.filter(isNewLock);
-  const named = news.filter((row) => reads.onTheWay(row.txid)).map((row) => row.txid).join();
-  const waiting = news.filter((row) => row.arrivalGap === "reading");
-  const shields = waiting.filter((row) => row.purpose?.kind === "shield").map((row) => row.txid).join();
-  const adds = waiting.filter((row) => row.purpose?.kind === "platformTopUp").map((row) => row.txid).join();
-  useEffect(() => {
-    if (named) markMoves(client, walletId, named.split(","), "onTheWay");
-  }, [client, walletId, named]);
-  useEffect(() => {
-    if (!shields) return;
-    const key = keys.shieldedStatus(walletId);
-    void rereadNewMoves(client, walletId, shields.split(","), [key], () => pendingShieldDispatches(client.getQueryData(key), false));
-  }, [client, walletId, shields]);
-  useEffect(() => {
-    if (!adds) return;
-    const key = keys.pendingPlatformFunds(walletId);
-    void rereadNewMoves(client, walletId, adds.split(","), [key, keys.platformActivity(walletId)], () => pendingFundTxids(client.getQueryData(key), false));
-  }, [client, walletId, adds]);
+  const own = rows.filter((row) => isNewLock(row) && (row.purpose?.kind === "shield" || (row.purpose?.kind === "platformTopUp" && row.ownMove)));
+  const moves = [...new Map(own.map((row) => [row.txid, row])).values()];
+  const said = useQueries({
+    queries: moves.map(({ txid, purpose }) => ({
+      queryKey: keys.newMove(walletId, txid),
+      queryFn: () => client.getQueryData<MoveSaid>(keys.newMove(walletId, txid)) ?? askAgain(client, walletId, txid, purpose!.kind === "shield"),
+      enabled,
+    })),
+    combine: (answers) => answers.map((answer): MoveSaid => answer.data ?? (answer.isPending && enabled ? "asked" : "unnamed")),
+  });
+  const asked = moves.map((row) => `${row.txid}:${row.purpose!.kind === "shield"}`).join();
+  const saidKey = said.join();
+  return useMemo(() => {
+    const answers = saidKey.split(",") as MoveSaid[];
+    const entries = asked.split(",").map((move, idx) => {
+      const [txid, shield] = move.split(":");
+      return [txid, { said: answers[idx], shield: shield === "true" }] as const;
+    });
+    return { moves: new Map(entries), named: answers.includes("onTheWay") };
+  }, [asked, saidKey]);
+}
+
+/** Whether the reads name the move `txid` as on its way, read once more unless they do. A first read still out began
+ * before the move was listed and can't be restarted: it lands first. A read that fails names nothing. */
+async function askAgain(client: QueryClient, walletId: string, txid: string, shield: boolean): Promise<MoveSaid> {
+  const naming = shield ? keys.shieldedStatus(walletId) : keys.pendingPlatformFunds(walletId);
+  const reads: QueryKey[] = shield ? [naming] : [naming, keys.platformActivity(walletId)];
+  const named = () => {
+    const failed = client.getQueryState(naming)?.status === "error";
+    return shield ? pendingShieldDispatches(client.getQueryData(naming), failed).has(txid) : pendingFundTxids(client.getQueryData(naming), failed).has(txid);
+  };
+  const read = (out: Pick<QueryFilters, "fetchStatus" | "predicate">, cancelRefetch = false) =>
+    Promise.all(reads.map((queryKey) => client.refetchQueries({ queryKey, exact: true, ...out }, { cancelRefetch })));
+  await read({ fetchStatus: "fetching", predicate: ({ state }) => state.data === undefined });
+  if (named()) return "onTheWay";
+  await read({}, true);
+  // A Shielded call that settled meanwhile cancelled the read and made it again.
+  await read({ fetchStatus: "fetching" });
+  return named() ? "onTheWay" : "unnamed";
 }

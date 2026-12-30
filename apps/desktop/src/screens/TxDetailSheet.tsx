@@ -794,7 +794,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   // row's does: the amount sent is never shown for the amount that arrived.
   const held = useHeldFor(settling, HOLD_NAME_MS);
   const fund = fundId ? platform.data?.find((record) => record.id === fundId && isPlatformFund(record)) : undefined;
-  const reads = useArrivalReads(walletId, locks, row?.txType === "assetLock");
+  const reads = useArrivalReads(walletId, locks, named ? [{ ...named, status: d.status }] : [], row?.txType === "assetLock");
   const arrived = detailArrived(named, fund, shieldedLegs.data, locks.locks, locks.pairUnlinked);
   const gap = named && arrivalGap({ ...named, status: d.status, platformFund: fund, arrived }, reads);
   const figureHeld = gap === "reading";

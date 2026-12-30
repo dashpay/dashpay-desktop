@@ -1340,7 +1340,7 @@ describe("two Shields an add may come from pair alike in every view, and only on
   const l1 = lock("l1", -200_000_263);
   const legs = [leg("a1", "199835860000"), leg("a2", "199935860000")];
   const figure = (row: ActivityRow | undefined) => (row ? (row.arrivalGap ?? rowFigure(row, fmt).duffs) : undefined);
-  const READ = { platform: false, shielded: false, onTheWay: () => false, unnamed: () => false };
+  const READ = { platform: false, shielded: false, onTheWay: () => false, waits: () => false };
   const views = (locks: TxRow[], shown: ShieldedActivity[], competing: readonly TxRow[], pairUnlinked: boolean) => {
     const adds = shown.map((a) => shieldedRow(a));
     const arrived = detailArrived(l2, undefined, shown, competing, pairUnlinked);

@@ -13,18 +13,24 @@ const MOVES = [
 const row = (page: Page, txid: string) => page.locator(`button.tx-row[data-txid="${txid}"]`);
 const cells = (page: Page, txid: string) => page.locator("tr", { has: page.locator(`[data-txid="${txid}"]`) }).locator("td.num");
 
-/** Lists a Shield of 3 made just now. The engine says that a transaction is in history, and nothing about Shielded. */
-async function newShield(page: Page, status: "unconfirmed" | "confirming", onTheWay: boolean): Promise<string> {
+/** Lists a move of 3 made just now, a Shield or a Top Up. The engine says that a transaction is in history, and
+ * nothing about the balance it goes to. */
+async function newMove(page: Page, name: "Shield" | "Top Up", status: "unconfirmed" | "confirming", onTheWay: boolean): Promise<string> {
   const txid = "2c".repeat(32);
-  await page.evaluate(({ txid, kind, onTheWay }) => {
+  await page.evaluate(({ like, txid, name, kind, onTheWay }) => {
     const fixture = window.__dwFixture!;
     const wallet = fixture.world.wallets[0];
-    const [shield] = wallet.rows;
+    const move = wallet.rows.find((r) => r.txid === like)!;
     const mined = kind === "confirming";
-    wallet.rows.unshift({ ...shield, txid, amount: -300_000_226, status: { kind, confirmations: mined ? 1 : 0, instantLocked: true, chainLocked: false, maturesIn: null }, blockHeight: mined ? shield.blockHeight! + 1 : null, timestamp: shield.timestamp! + 60 });
-    if (onTheWay) fixture.world.pending.shielded!.pendingShields.push({ txid, duffs: 300_000_000, proved: true, consumptionUnknown: false, used: false } as never);
+    const first = wallet.rows[0];
+    wallet.rows.unshift({ ...move, txid, amount: -300_000_226, status: { kind, confirmations: mined ? 1 : 0, instantLocked: true, chainLocked: false, maturesIn: null }, blockHeight: mined ? first.blockHeight! + 1 : null, timestamp: first.timestamp! + 60 });
+    const { shielded, platform } = fixture.world.pending;
+    const lock = { txid, duffs: 300_000_000, proved: true, consumptionUnknown: false };
+    // New lists: a read held since before answers with the old one.
+    if (onTheWay && name === "Shield") shielded!.pendingShields = [...shielded!.pendingShields, { ...lock, used: false } as never];
+    if (onTheWay && name === "Top Up") platform!.funds = [...platform!.funds, { ...lock, state: "ready" } as never];
     fixture.emit({ kind: "historyChanged", network: fixture.world.launch.network.dirName, walletId: wallet.summary.walletId, txids: [txid] });
-  }, { txid, kind: status, onTheWay });
+  }, { like: MOVES.find((m) => m.name === name)!.txid, txid, name, kind: status, onTheWay });
   return txid;
 }
 
@@ -95,7 +101,7 @@ test("a move made just now is asked about again, and reads Pending with what was
   await page.getByTestId("toolbar").waitFor();
   await page.getByTestId("sidebar-activity").click();
   await row(page, MOVES[0].txid).waitFor();
-  const txid = await newShield(page, "unconfirmed", true);
+  const txid = await newMove(page, "Shield", "unconfirmed", true);
   await expect(row(page, txid)).toContainText("Pending");
   await expect(row(page, txid).locator(".tx-row-amount")).toContainText("3.00");
   await page.evaluate((txid) => {
@@ -110,30 +116,33 @@ test("a move made just now is asked about again, and reads Pending with what was
   expect(errors).toEqual([]);
 });
 
-test("a move listed while the first read is still out is asked about again once it answers", async ({ page }) => {
-  await page.goto(fixtureUrl("move-names", "light", "&hold=shielded_status"));
-  await page.getByTestId("toolbar").waitFor();
-  await page.getByTestId("sidebar-activity").click();
-  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("shielded_status"))).toBe(true);
-  const txid = await newShield(page, "unconfirmed", true);
-  await expect(row(page, txid).getByTestId("tx-amount-placeholder")).toBeVisible();
-  await page.evaluate(() => window.__dwFixture!.release("shielded_status"));
-  await expect(row(page, txid)).toContainText("Pending");
-  await expect(row(page, txid).locator(".tx-row-amount")).toContainText("3.00");
-});
+for (const { name } of MOVES) {
+  test(`a move listed while the first read is still out is asked about again once it answers (${name})`, async ({ page }) => {
+    const read = name === "Shield" ? "shielded_status" : "pending_platform_funds";
+    await page.goto(fixtureUrl("move-names", "light", `&hold=${read}`));
+    await page.getByTestId("toolbar").waitFor();
+    await page.getByTestId("sidebar-activity").click();
+    await expect.poll(() => page.evaluate((read) => window.__dwFixture!.calls.includes(read), read)).toBe(true);
+    const txid = await newMove(page, name, "unconfirmed", true);
+    await expect(row(page, txid).getByTestId("tx-amount-placeholder")).toBeVisible();
+    await page.evaluate((read) => window.__dwFixture!.release(read as "shielded_status"), read);
+    await expect(row(page, txid).locator(".tx-row-amount")).toContainText("3.00");
+    await expect(row(page, txid)).toContainText("Pending");
+  });
 
-test("a move still confirming that no record names says its amount isn't known", async ({ page }) => {
-  await page.goto(fixtureUrl("move-names-not-known", "light"));
-  await page.getByTestId("toolbar").waitFor();
-  await page.getByTestId("sidebar-activity").click();
-  await row(page, MOVES[0].txid).waitFor();
-  const txid = await newShield(page, "confirming", false);
-  await expect(row(page, txid)).toContainText("Amount not known");
-  await expect(page.getByTestId("tx-amount-placeholder")).toHaveCount(0);
-  await row(page, txid).click();
-  await expect(page.getByTestId("tx-detail-no-amount")).toHaveText("Amount not known");
-  await page.keyboard.press("Escape");
-  // Home keeps what Activity learned of it.
-  await page.getByTestId("sidebar-home").click();
-  await expect(row(page, txid)).toContainText("Amount not known");
-});
+  test(`a move still confirming that no record names says its amount isn't known (${name})`, async ({ page }) => {
+    await page.goto(fixtureUrl("move-names-not-known", "light"));
+    await page.getByTestId("toolbar").waitFor();
+    await page.getByTestId("sidebar-activity").click();
+    await row(page, MOVES[0].txid).waitFor();
+    const txid = await newMove(page, name, "confirming", false);
+    await expect(row(page, txid)).toContainText("Amount not known");
+    await expect(page.getByTestId("tx-amount-placeholder")).toHaveCount(0);
+    await row(page, txid).click();
+    await expect(page.getByTestId("tx-detail-no-amount")).toHaveText("Amount not known");
+    await page.keyboard.press("Escape");
+    // Home keeps what Activity learned of it.
+    await page.getByTestId("sidebar-home").click();
+    await expect(row(page, txid)).toContainText("Amount not known");
+  });
+}
