@@ -11,6 +11,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use key_wallet::bip32::DerivationPath;
 
 use super::*;
+use crate::platform::MaxHeldReason;
 use crate::platform::shielded::{MixedShieldQuote, ShieldOutcome};
 
 /// The `i`th coin of CoinJoin account 0 (regtest), worth `value`.
@@ -841,6 +842,10 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
     user.coin.user_locked = true;
     let mut reserved = mixed(6, true, cj);
     reserved.coin.reserved = true;
+    // The coin read marks an excluded coin reserved as well.
+    let mut excluded = mixed(10, true, cj);
+    excluded.coin.reserved = true;
+    excluded.coin.excluded = Some(crate::ExclusionReason::PendingUnproven);
     let mut coinbase = mixed(8, true, cj);
     coinbase.coin.utxo.is_coinbase = true;
     coinbase.coin.utxo.height = 150;
@@ -863,12 +868,27 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
             mixed(7, true, "m/9'/1'/5'/5'/0"),
             coinbase,
             mature,
+            excluded,
         ],
         balances: CoinJoinBalances::default(),
         total: 0,
         average_rounds: 0.0,
     };
-    let got: Vec<(u8, bool, bool, bool)> = drain::drain_coins_of(view, dashcore::Network::Testnet)
+    let coins = drain::drain_coins_of(view, dashcore::Network::Testnet);
+    let reasons: Vec<(u8, MaxHeldReason)> = coins
+        .iter()
+        .filter_map(|c| Some((c.outpoint.txid.to_byte_array()[0], c.held_reason?)))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            (5, MaxHeldReason::UserLocked),
+            (6, MaxHeldReason::Reserved),
+            (7, MaxHeldReason::Unavailable),
+            (10, MaxHeldReason::Unavailable),
+        ]
+    );
+    let got: Vec<(u8, bool, bool, bool)> = coins
         .iter()
         .map(|c| {
             let n = c.outpoint.txid.to_byte_array()[0];
@@ -886,6 +906,7 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
             (7, false, true, true),
             (8, true, false, false),
             (9, false, true, false),
+            (10, true, true, true),
         ]
     );
 }

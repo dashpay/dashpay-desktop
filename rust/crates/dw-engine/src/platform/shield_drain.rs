@@ -345,7 +345,9 @@ pub(super) fn drain_coins_of(
                 .path
                 .filter(|p| dw_vault::paths::is_coinjoin_address(p, network));
             let utxo = &c.coin.utxo;
-            let held_reason = if c.coin.reserved || c.coin.unresolved_lock {
+            let held_reason = if c.coin.excluded.is_some() {
+                Some(MaxHeldReason::Unavailable)
+            } else if c.coin.reserved || c.coin.unresolved_lock {
                 Some(MaxHeldReason::Reserved)
             } else if c.coin.dust_locked {
                 Some(MaxHeldReason::Dust)
