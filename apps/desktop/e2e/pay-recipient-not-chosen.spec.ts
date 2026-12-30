@@ -123,3 +123,44 @@ test("an address this wallet can't pay is no recipient yet", async ({ page }) =>
   await amount(page).fill("1");
   await expect(page.getByTestId("pay-footer")).toContainText("Choose a recipient first.");
 });
+
+test("a name nobody has says so, and an exact match is still picked by hand", async ({ page }) => {
+  await send(page);
+  await amount(page).fill("1");
+  await field(page).fill("qqqnobody");
+  await expect(list(page)).toContainText("No one found");
+  await field(page).press("Escape");
+  await expect(under(page)).toHaveText("The recipient address is not valid. Please recheck.");
+  await field(page).fill("asdfred");
+  await expect(page.getByTestId("network-row")).toHaveCount(1);
+  await field(page).press("Escape");
+  await expect(under(page)).toHaveText("Choose a recipient from the list.");
+  await expect(page.getByTestId("pay-payee-name")).toHaveCount(0);
+  await expect(page.getByTestId("pay-continue")).toBeDisabled();
+});
+
+test("typing a name key by key changes neither the footer nor the line under the field", async ({ page }) => {
+  await send(page);
+  await amount(page).fill("1");
+  await expect(footer(page)).toHaveText("Choose a recipient first.");
+  await field(page).click();
+  await page.keyboard.type("as");
+  await expect(page.getByTestId("network-row")).toHaveCount(2);
+  await page.evaluate(() => {
+    const seen = ((window as unknown as { __seen: string[] }).__seen = [] as string[]);
+    const read = () => {
+      const under = document.querySelector('[data-testid="pay-scan"]')!;
+      const line = [...under.children].filter((e) => getComputedStyle(e).opacity !== "0").map((e) => e.textContent).join(" ");
+      const now = `${line}|${document.querySelector('[data-testid="pay-incomplete"]')?.textContent}`;
+      if (seen.at(-1) !== now) seen.push(now);
+    };
+    read();
+    new MutationObserver(read).observe(document.querySelector('[data-testid="page-pay"]') ?? document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+  for (const key of ["d", "w", "i", "l"]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(450);
+  }
+  await expect(page.getByTestId("network-row")).toHaveCount(1);
+  expect(await page.evaluate(() => (window as unknown as { __seen: string[] }).__seen)).toEqual(["|Choose a recipient first."]);
+});
