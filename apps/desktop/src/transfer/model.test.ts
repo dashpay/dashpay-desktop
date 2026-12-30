@@ -288,23 +288,28 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
-  it("keeps a failed Mixing start available after leaving a closed form", () => {
+  it("resets a failed Mixing start before a named route opens", () => {
     const { t, mix } = model();
     t.start("coreToMixing");
     t.close();
     mix.problem = "Mixing could not start";
     t.leaveMixing(POOLS);
-    expect(mix.problem).toBe("Mixing could not start");
+    t.start("platformToCore");
+    expect(t.route).toBe("platformToCore");
+    expect(mix.problem).toBeNull();
   });
 
-  it("does not leave a closed sheet on an unavailable fallback", () => {
+  it("falls back to the model's Shielded route when no default is available", () => {
     const { t, mix } = model();
     t.start("coreToMixing");
     mix.setText("2.5");
     t.close();
     t.leaveMixing({ ...POOLS, shielded: null, platform: null });
     expect(t.shown).toBe(false);
-    expect([t.from, t.to, t.route]).toEqual(["core", "core", null]);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    t.start(null);
+    expect(t.shown).toBe(true);
+    expect(noRouteText({ ...POOLS, shielded: null, platform: null })).toBe(TRANSFER_COPY.none.absent);
   });
 
   it("lists Mixing only when the destination is available", () => {

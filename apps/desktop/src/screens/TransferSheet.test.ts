@@ -183,14 +183,15 @@ describe("Transfer CoinJoin destination availability", () => {
   const settings = { enabled: true, targetAmountDash: 10, rounds: 4, multisession: false, denomsGoal: 50, denomsHardCap: 300 };
 
   it.each([
-    ["phone never asked", true, false, undefined, false, false],
-    ["enabled", false, true, settings, false, true],
-    ["disabled", false, true, { ...settings, enabled: false }, false, false],
-    ["pending", false, true, undefined, false, undefined],
-    ["failed without cached data", false, true, undefined, true, undefined],
-    ["failed with cached enabled data", false, true, settings, true, true],
-  ] as const)("handles %s settings", (_name, phone, asked, data, isError, expected) => {
-    expect(transferToMixing(phone, asked, { data, isError })).toBe(expected);
+    ["phone never asked", true, false, undefined, false, false, false],
+    ["phone never asked while its Mixing form stays open", true, false, settings, false, true, true],
+    ["enabled", false, true, settings, false, true, false],
+    ["disabled", false, true, { ...settings, enabled: false }, false, false, false],
+    ["pending", false, true, undefined, false, undefined, false],
+    ["failed without cached data", false, true, undefined, true, undefined, false],
+    ["failed with cached enabled data", false, true, settings, true, true, false],
+  ] as const)("handles %s settings", (_name, phone, asked, data, isError, expected, keepMixing) => {
+    expect(transferToMixing(phone, asked, { data, isError }, keepMixing)).toBe(expected);
   });
 });
 

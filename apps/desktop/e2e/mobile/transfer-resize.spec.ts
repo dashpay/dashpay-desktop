@@ -21,8 +21,6 @@ const SHORT = { width: 412, height: 690 };
 
 async function pick(page: Page, end: "from" | "to", pool: string) {
   if ((await page.getByTestId(`transfer-${end}`).getAttribute("data-pool")) === pool) return;
-  // A phone offers Mixing after the wallet asked for CoinJoin and its setting is enabled.
-  if (pool === "mixing") await enableCoinJoin(page);
   await page.getByTestId(`transfer-${end}`).tap();
   await page.getByTestId(`transfer-picker-${pool}`).tap();
   await expect(page.getByTestId(`transfer-${end}`)).toHaveAttribute("data-pool", pool);
@@ -165,7 +163,8 @@ for (const unit of ["dash", "microDash"] as const)
       test(`${name} in ${unit} at text size ${scale}: narrowed 412 → 360 and shortened 800 → 690, and back, in each state, no ResizeObserver loop, each painted frame one layout`, async ({ page }) => {
         test.slow();
         await page.setViewportSize(WIDE);
-        await openPhone(page, "funded", "light", `${unit === "dash" ? "" : `&unit=${unit}`}&textScale=${scale}${insets()}`, os(test.info().project.name));
+        await openPhone(page, "funded", "light", `${unit === "dash" ? "" : `&unit=${unit}`}&textScale=${scale}${insets()}${to === "mixing" ? "&coinjoin=on" : ""}`, os(test.info().project.name));
+        if (to === "mixing") await enableCoinJoin(page);
         await page.getByTestId("shortcut-transfer").tap();
         await page.getByTestId("amount-keypad").waitFor();
         await settle(page);
@@ -216,7 +215,8 @@ for (const unit of ["dash", "microDash"] as const)
 for (const [width, height, scale] of [[375, 667, "1"], [375, 667, "1.3"], [360, 740, "1"], [360, 740, "1.3"]] as const)
   test(`Mixing, ${width}×${height} at text size ${scale}: the line under the amount grows by several lines, no ResizeObserver loop, no frame unfitted`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    await openPhone(page, "funded", "light", `&textScale=${scale}${insets()}`, os(test.info().project.name));
+    await openPhone(page, "funded", "light", `&textScale=${scale}${insets()}&coinjoin=on`, os(test.info().project.name));
+    await enableCoinJoin(page);
     await page.getByTestId("shortcut-transfer").tap();
     await page.getByTestId("amount-keypad").waitFor();
     await settle(page);
@@ -256,6 +256,7 @@ for (const unit of ["dash", "microDash"] as const)
   test(`Mixing in ${unit} at text size 1.3, narrowed 412 → 360 with the keypad up: the sheet at its full height, not a fraction short`, async ({ page }) => {
     await page.setViewportSize(WIDE);
     await openPhone(page, "funded", "light", `${unit === "dash" ? "" : `&unit=${unit}`}&textScale=1.3&coinjoin=on`, os(test.info().project.name));
+    await enableCoinJoin(page);
     await page.getByTestId("shortcut-transfer").tap();
     await page.getByTestId("amount-keypad").waitFor();
     await settle(page);
@@ -278,7 +279,8 @@ for (const unit of ["dash", "microDash"] as const)
 for (const scale of ["1.3"] as const)
   test(`Mixing, 360×640 at text size ${scale}: the swap's covered mark follows the header as the step scrolls`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
-    await openPhone(page, "funded", "light", `&textScale=${scale}${insets()}`, os(test.info().project.name));
+    await openPhone(page, "funded", "light", `&textScale=${scale}${insets()}&coinjoin=on`, os(test.info().project.name));
+    await enableCoinJoin(page);
     await page.getByTestId("shortcut-transfer").tap();
     await page.getByTestId("amount-keypad").waitFor();
     await settle(page);

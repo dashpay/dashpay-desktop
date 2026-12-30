@@ -810,11 +810,15 @@ test("turning CoinJoin off while Transfer is on Mixing moves to Shielded", async
   await open(page, "coinjoin-enabled");
   await openTransfer(page, "coreToMixing");
   await expect(page.getByTestId("mix-amount-amount")).toBeVisible();
-  await page.evaluate(() => {
+  const disabled = await page.evaluate(async () => {
     const f = window.__dwFixture!;
-    f.world.coinjoin.settings.enabled = false;
-    f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId });
+    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> } };
+    await w.__TAURI_INTERNALS__.invoke("set_coinjoin_settings", { settings: { ...f.world.coinjoin.settings, enabled: false } });
+    const read = await w.__TAURI_INTERNALS__.invoke("coinjoin_settings", {});
+    f.emit({ kind: "sessionOpened", network: f.world.launch.network.dirName });
+    return read as { enabled: boolean };
   });
+  expect(disabled.enabled).toBe(false);
   await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
   await expect(page.getByTestId("transfer-sheet")).toBeVisible();
 });

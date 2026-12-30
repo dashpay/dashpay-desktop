@@ -88,7 +88,7 @@ import { platformHoldText } from "../api/platformHold";
 import { RescanHoldAction } from "./RescanHoldAction";
 
 /** The balances the sheet shows and checks, from the reads Home's cards use. */
-export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>): Pools {
+export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>, keepMixing = false): Pools {
   const spendable = usePlainSpendable(walletId);
   const coins = useUtxos(walletId, true);
   const coinjoinSettingsRead = useCoinJoinSettings();
@@ -131,7 +131,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
       mixing: !!coinjoin && coinjoin.state !== "idle",
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
-    toMixing: transferToMixing(phone, asked, coinjoinSettingsRead),
+    toMixing: transferToMixing(phone, asked, coinjoinSettingsRead, keepMixing),
     shielded: status ? { active: status.active, syncing: shieldedSyncing(status), wait: shieldedWait(status), duffs: shieldedDuffs(status), spendsOff: shieldedSpendsOff(status) } : status,
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
@@ -153,8 +153,8 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   };
 }
 
-export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }): boolean | undefined {
-  if (phone && !asked) return false;
+export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }, keepMixing = false): boolean | undefined {
+  if (phone && !asked && !keepMixing) return false;
   if (read.data) return read.data.enabled;
   return undefined;
 }
@@ -1368,7 +1368,7 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
   useModel(platformShield);
   const mixing = useModel(t.flows.mix).busy;
   const hold = usePlatformHold(walletId, move);
-  const pools = useTransferPools(walletId, network, hold);
+  const pools = useTransferPools(walletId, network, hold, t.route === "coreToMixing");
   const status = useShieldedStatus(walletId).data ?? null;
   const { block } = hold;
   const defaultHere = defaultRoute(pools);

@@ -1016,25 +1016,26 @@ export class TransferModel extends Model {
   leaveMixing(pools: Pools) {
     if (this.to !== "mixing" || this.flows.mix.busy) return;
     const fallback = defaultRoute(pools);
-    if (this.open && fallback !== undefined && fallback !== null) {
+    if (fallback === undefined) {
+      this.awaitingDefault = true;
+      this.changed();
+      return;
+    }
+    if (this.open && fallback !== null) {
       this.select(ROUTES[fallback].from, ROUTES[fallback].to);
       return;
     }
     if (this.open) this.close();
-    if (fallback !== undefined && fallback !== null) {
-      this.from = ROUTES[fallback].from;
-      this.to = ROUTES[fallback].to;
-    } else {
-      this.from = "core";
-      this.to = "core";
-    }
+    const route = fallback ?? "coreToShielded";
+    this.from = ROUTES[route].from;
+    this.to = ROUTES[route].to;
     this.picking = null;
     this.includeMixed = false;
     this.awaitingDefault = false;
     this.reviewed = false;
     this.begun = null;
     this.mixingView = null;
-    if (this.flows.mix.problem === null) this.flows.mix.reset();
+    this.flows.mix.reset();
     this.changed();
   }
 
