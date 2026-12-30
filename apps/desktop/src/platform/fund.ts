@@ -8,7 +8,7 @@
 import type { Backend } from "../api/backend";
 import { isAppError } from "../api/backend";
 import type { AuthGrant, GrantRequest, PendingPlatformFund, PlatformFundOutcome } from "../api/generated/types";
-import { coreMaxRefusal, fundAmount } from "../api/pending";
+import { coreMaxRefusal, fundAmount, type RefusalMasks } from "../api/pending";
 import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
@@ -217,13 +217,13 @@ export function endedBeforeApply(error: string, amount: string | null): string |
 
 /** A refusal of the quote or the call, by code. `credits` shows a credit figure as Dash, `duffs` a duff
  * figure; `ctx` is the request it answers. */
-export function fundErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, ctx: FundContext = { request: null }): string {
+export function fundErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, ctx: FundContext = { request: null }, masks: RefusalMasks = {}): string {
   const held = platformHoldText(e);
   if (held) return held;
   if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
   if (!isAppError(e)) return failureText(e);
   const d = e.data;
-  const maxText = coreMaxRefusal(e, ctx.request?.kind === "add" && !!ctx.request.all, duffs);
+  const maxText = coreMaxRefusal(e, ctx.request?.kind === "add" && !!ctx.request.all, duffs, masks.balance);
   if (maxText) return maxText;
   if (APPROVAL_ENDED.includes(e.code)) {
     const retry = finishAfter(e, ctx);
@@ -237,7 +237,7 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
       return d?.kind === "limit" ? t("transfer.fund.error.belowMinimum", { amount: duffs(d.duffs) }) : t("transfer.fund.error.tooSmall");
     case "credits.funding_insufficient":
       return d?.kind === "duffs" && d.needed !== null
-        ? t("transfer.fund.error.insufficient", { needed: duffs(d.needed), available: duffs(d.available) })
+        ? t("transfer.fund.error.insufficient", { needed: masks.needed ?? duffs(d.needed), available: masks.balance ?? duffs(d.available) })
         : t("transfer.fund.error.insufficientShort");
     case "credits.coins_locked":
       return t("transfer.fund.error.coinsLocked");
@@ -256,7 +256,7 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
     case "platform.context_unavailable":
       return t("transfer.fund.error.contextUnavailable");
     default:
-      return moveErrorText(e, credits);
+      return moveErrorText(e, credits, undefined, undefined, masks);
   }
 }
 

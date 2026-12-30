@@ -726,6 +726,14 @@ describe("Max", () => {
     expect(shieldedRest({ shieldedMost: { core: null, platform: null }, shieldedRest: { core: 357_000_000, platform: null } }, "core", true)).toBeNull();
   });
 
+  it("marks a refused Shielded Max so its balance-derived shortfall stays masked", async () => {
+    const { timers } = manualTimers();
+    const refusal = appError("shielded.funding_insufficient", { kind: "duffs", needed: 4_000, available: 1_000 });
+    const line = new QuoteLine(async () => { throw refusal; }, timers);
+    expect(await line.max(5_000, () => null)).toBeNull();
+    expect(line.state).toMatchObject({ kind: "refused", max: true, error: refusal });
+  });
+
   it("re-quotes once and fills only from the quote that took it", async () => {
     const { timers } = manualTimers();
     const fetch = vi.fn(async (d: number) => {

@@ -85,6 +85,7 @@ const SAMPLES: Samples = {
   notDispatched: { code: "storage", data: { kind: "notDispatched" } },
   hardware: { code: "hardware", data: { kind: "hardware", reason: "mismatch" } },
   dexSellLimit: { code: "invalid_argument", data: { kind: "dexSellLimit", duffs: 200_000, minimum: true } },
+  dexAddressRefused: { code: "invalid_argument", data: { kind: "dexAddressRefused", role: "destination", permanent: false } },
   sharedMessage: { code: "masternodes.shared_message", data: { kind: "sharedMessage", reason: "bad_signature", share: 2 } },
   sharedStage: { code: "masternodes.shared_stage", data: { kind: "sharedStage", stage: "replied" } },
   sharedFunding: { code: "masternodes.shared_funding_mismatch", data: { kind: "sharedFunding", reason: "fee_low", needed: 120_000 } },

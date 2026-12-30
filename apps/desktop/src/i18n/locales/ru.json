@@ -2885,6 +2885,7 @@
   "giftCards.noMatches": "По вашему запросу продавцов нет.",
   "giftCards.noProducts": "Сейчас у этого продавца нет подарочных карт в наличии.",
   "giftCards.numberOfCards": "Количество карт",
+  "giftCards.offerEach": "Около {total} за карту",
   "giftCards.offerNotThisAmount": "Такая сумма не продаётся",
   "giftCards.offerTotal": "Вы заплатите около {total}",
   "giftCards.openSettings": "Открыть настройки",

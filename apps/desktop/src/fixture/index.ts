@@ -184,7 +184,7 @@ export interface FixtureHandle {
   /** The app's language as Settings ▸ General sets it, with no navigation: what is open stays open. */
   setLanguage(tag: string | null): Promise<void>;
   /** Makes `command` reject with a sample of `cls` from now on (`null` clears it). */
-  fail(command: CommandName, cls: ErrorClass | null): void;
+  fail(command: CommandName, cls: ErrorClass | AppError | null): void;
   /** Holds the next call of `command`: it answers from the world as it is when called, a result
    * or an error, but only once the returned function is called (a reply that arrives late).
    * `untilReleased`: every call until then, not the next alone. */
@@ -394,7 +394,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
   if (!carried && (opts.trezorPin || opts.trezorPassphrase)) {
     world.settings.trezor = { pin: opts.trezorPin, passphrase: opts.trezorPassphrase !== undefined, account: opts.trezorPassphrase };
   }
-  const failures = new Map(Object.entries(opts.failures ?? {}) as [CommandName, ErrorClass][]);
+  const failures = new Map(Object.entries(opts.failures ?? {}) as [CommandName, ErrorClass | AppError][]);
   const calls: string[] = [];
   let heldSettlement: Promise<void> | null = null;
   const held = new Map<string, { promise: Promise<void>; atMoveStage?: MoveStage; untilReleased?: boolean }>();
@@ -468,7 +468,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         })
         : null;
       // A held call that is set to fail fails late, as it answers.
-      if (cls && !held.has(key) && !progress) throw sampleError(cls);
+      if (cls && !held.has(key) && !progress) throw typeof cls === "string" ? sampleError(cls) : cls;
       const handler = (HANDLERS[cmd as CommandName] ?? pendingHandlers()[cmd]) as ((args: unknown, ctx: Ctx) => unknown) | undefined;
       if (!handler) throw notImplemented(cmd);
       // The phone's system prompt comes first, as dw-app shows it before it reads the device secret.
@@ -485,7 +485,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
           else if (cmd === "platform_move_to_core") stages.push("buildPlatformWithdrawal", "platformSubmission");
           else stages.push("shieldedProof", "platformSubmission");
         }
-        if (cls) throw sampleError(cls);
+        if (cls) throw typeof cls === "string" ? sampleError(cls) : cls;
         const prompts = trezorPromptsFor(world, cmd, payload);
         if (prompts) await prompts;
         answer = { result: handler(payload ?? {}, callContext) };

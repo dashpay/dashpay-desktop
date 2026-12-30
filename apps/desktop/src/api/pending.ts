@@ -36,11 +36,16 @@ export function fundAmount(r: { duffs: number; all?: boolean }, coinSet?: string
   return coinSet ? { kind: "quotedAll", coinSet } : { kind: "all" };
 }
 
+export interface RefusalMasks {
+  balance?: string;
+  needed?: string;
+}
+
 /** The refusals only a Core Max meets (`shielded.*` or `credits.*`): mixing, another move of the coins,
  * coins changed since the quote. With `max` (the request was a Core Max) also its own words for a
  * locked coin, for more than 50 coins and for a lock below the smallest amount (`duffs` formats its
  * figures). `null`: another refusal. */
-export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => string): string | null {
+export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => string, mask?: string): string | null {
   if (typeof e !== "object" || e === null || !("code" in e) || typeof e.code !== "string") return null;
   // A Max's grant is exactly its quote's total: coins that grew since then exceed it.
   if (max && e.code === "platform.grant_exceeded") return t("transfer.maxChanged");
@@ -60,13 +65,13 @@ export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => s
       return max && data?.kind === "number" ? t("transfer.maxTooMany", { count: String(data.value) }) : null;
     case "below_minimum":
       if (!max || data?.kind !== "maxMinimum") return null;
-      if (data.duffs > 0) return t("transfer.maxBelowMinimum", { amount: duffs(data.duffs), min: duffs(data.min) });
+      if (data.duffs > 0) return t("transfer.maxBelowMinimum", { amount: mask ?? duffs(data.duffs), min: duffs(data.min) });
       if (data.arrivingBlock === "held") return t("transfer.maxLocked");
       if (data.arrivingDuffs > 0) {
         const key = data.arrivingClears ? "transfer.maxAllArriving" : data.arrivingBlock === "inputCap" ? "transfer.maxArrivingCantMove" : "transfer.maxArrivingTooSmall";
-        return t(key, { arriving: duffs(data.arrivingDuffs) });
+        return t(key, { arriving: mask ?? duffs(data.arrivingDuffs) });
       }
-      if (data.otherArrivingDuffs > 0) return t("transfer.maxArrivingCantMove", { arriving: duffs(data.otherArrivingDuffs) });
+      if (data.otherArrivingDuffs > 0) return t("transfer.maxArrivingCantMove", { arriving: mask ?? duffs(data.otherArrivingDuffs) });
       return t(data.leftDuffs > 0 ? "transfer.maxNothing" : "transfer.maxEmpty");
     default:
       return null;

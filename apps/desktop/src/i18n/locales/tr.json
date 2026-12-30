@@ -2885,6 +2885,7 @@
   "giftCards.noMatches": "Aramanızla eşleşen satıcı yok.",
   "giftCards.noProducts": "Bu satıcının şu anda stokta hediye kartı yok.",
   "giftCards.numberOfCards": "Kart sayısı",
+  "giftCards.offerEach": "Kart başı yaklaşık {total}",
   "giftCards.offerNotThisAmount": "Bu tutarda satılmıyor",
   "giftCards.offerTotal": "Yaklaşık {total} ödersiniz",
   "giftCards.openSettings": "Ayarları aç",
