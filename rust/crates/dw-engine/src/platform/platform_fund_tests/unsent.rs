@@ -575,6 +575,15 @@ fn an_add_short_of_coins_an_earlier_one_holds_names_that_one() {
         let alone = code(quote_of(&fx, &Arc::new(lib), 1_000_000));
         assert_ne!(alone, "platform.broadcast_unknown");
     }
+
+    let (fx, ..) = left_unknown(crate::events::unix_now());
+    let refused = CreditsError::MaxHeld {
+        reason: crate::platform::MaxHeldReason::Reserved,
+    };
+    let named = fx
+        .engine
+        .block_on(fund::or_stuck(&fx.s, fx.wallet, refused));
+    assert_eq!(named.code(), "platform.broadcast_unknown");
 }
 
 /// An add killed between its first signature and its lock's record stops

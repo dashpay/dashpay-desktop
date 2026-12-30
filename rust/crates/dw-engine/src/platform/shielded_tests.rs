@@ -9949,6 +9949,9 @@ fn a_shield_short_of_coins_an_earlier_one_holds_names_that_one() {
             available: 1,
         },
         ShieldedError::CoinsLocked,
+        ShieldedError::MaxHeld {
+            reason: crate::platform::MaxHeldReason::Reserved,
+        },
         ShieldedError::BelowMinimum { min: 1, max: None },
     ];
     let named = |fx: &Fixture, refused: ShieldedError| {
@@ -9966,7 +9969,7 @@ fn a_shield_short_of_coins_an_earlier_one_holds_names_that_one() {
     assert_eq!(code(shield_with(&fx, &lib)), "platform.broadcast_unknown");
     let codes = refusals.map(|refused| named(&fx, refused));
     let stuck = "platform.broadcast_unknown";
-    assert_eq!(codes, [stuck, stuck, "shielded.below_minimum"]);
+    assert_eq!(codes, [stuck, stuck, stuck, "shielded.below_minimum"]);
 }
 
 /// A shield whose signed lock the library refused to send, and dropped,
