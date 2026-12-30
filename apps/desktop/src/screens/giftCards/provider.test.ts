@@ -9,7 +9,7 @@ import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { confirmedOf, type Advanced, type Sending } from "../pay/model";
 import type { DraftApi, DraftSpec } from "../pay/useDraft";
 import { CtxAccountPanel, PiggyAccountPanel } from "./AccountForms";
-import { cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
+import { asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
 import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow } from "./ProviderIdentity";
 import { placeGiftOrder } from "./PurchasePane";
 
@@ -17,7 +17,7 @@ const CTX: CtxMerchant[] = [
   { id: "ctx-1", name: "Fixture Groceries", values: [], min: 500, max: 25_000, wholeDollarsOnly: false, discountBps: 500, hasLogo: true },
 ];
 const PIGGY: GiftCardProduct[] = [
-  { id: 21, name: "Fixture Groceries", values: [1000, 2500, 5000], min: null, max: null, discountBps: 350, instantDelivery: true },
+  { id: 21, name: "Fixture Groceries", values: [1000, 2500, 5000], min: null, max: null, maxQuantity: 5, discountBps: 350, instantDelivery: true },
 ];
 const SIGNED_IN = { ctx: true, piggy: true };
 const INVOICE = { address: "yS9g2k4M6n8P1q3R5t7V9w2X4y6Z8a1B3c", duffs: 2_345_678 };
@@ -226,11 +226,46 @@ describe("gift card provider offers", () => {
         expect(backend.ctxGiftCardPurchase).toHaveBeenCalledExactlyOnceWith("w1", "ctx-1", 2500);
         expect(backend.giftCardCreateOrder).not.toHaveBeenCalled();
       } else {
-        expect(backend.giftCardCreateOrder).toHaveBeenCalledExactlyOnceWith("w1", "45", 21, 2500);
+        expect(backend.giftCardCreateOrder).toHaveBeenCalledExactlyOnceWith("w1", "45", 21, 2500, 1);
         expect(backend.ctxGiftCardPurchase).not.toHaveBeenCalled();
       }
       expect(backend.bitrefillGiftCardPurchase).not.toHaveBeenCalled();
     }
+  });
+
+  it("orders several PiggyCards cards as one order worth all of them", async () => {
+    const backend = { giftCardCreateOrder: vi.fn().mockResolvedValue({ id: "piggy-order" }) };
+    const chosen = chooseOffer(pickOffersForAmount(5000, CTX, "45", PIGGY, SIGNED_IN), "piggy") as ProviderOffer;
+    const placed = await placeGiftOrder(backend as unknown as Backend, "w1", chosen, 5000, "Fixture Groceries", "", "core", 3);
+    expect(backend.giftCardCreateOrder).toHaveBeenCalledExactlyOnceWith("w1", "45", 21, 5000, 3);
+    expect(placed.preview.cents).toBe(15_000);
+  });
+
+  it("offers several cards only of a seller that takes them, up to its stock and its order limit", () => {
+    const [ctx, piggy] = ["ctx", "piggy"].map((p) => chooseOffer(pickOffersForAmount(5000, CTX, "45", PIGGY, SIGNED_IN), p as "ctx" | "piggy"));
+    expect(mostCards(null, 5000)).toBe(1);
+    expect(mostCards(ctx, 5000)).toBe(1);
+    expect(mostCards(piggy, 5000)).toBe(5);
+    expect(mostCards(piggy, 100_000)).toBe(2);
+    expect(mostCards(piggy, 200_000)).toBe(1);
+  });
+
+  it("offers an amount as several smaller cards when that costs less, or no one sells it as one", () => {
+    const products: GiftCardProduct[] = [
+      { ...PIGGY[0], id: 1, values: [2500], discountBps: 350, maxQuantity: 5 },
+      { ...PIGGY[0], id: 2, values: [5000], discountBps: 1050 },
+      { ...PIGGY[0], id: 3, values: [15_000], discountBps: 60 },
+    ];
+    const at = (cents: number) => chooseOffer(pickOffersForAmount(cents, [], "45", products, SIGNED_IN), null);
+    expect(asSeveralCards(15_000, at(15_000), products, "45")).toEqual({ cents: 5000, count: 3, paymentCents: 13_425 });
+    expect(asSeveralCards(10_000, null, products, "45")).toMatchObject({ cents: 5000, count: 2 });
+    expect(asSeveralCards(5000, at(5000), products, "45")).toBeNull();
+    expect(asSeveralCards(12_000, null, products, "45")).toBeNull();
+    expect(asSeveralCards(100_000, null, products, "45")).toBeNull();
+    expect(asSeveralCards(15_000, null, null, "45")).toBeNull();
+    // Two cards of a third of a cent less each are no saving.
+    const same = [{ ...PIGGY[0], values: [2500, 5000], discountBps: 333 }];
+    expect(asSeveralCards(5000, chooseOffer(pickOffersForAmount(5000, [], "45", same, SIGNED_IN), null), same, "45")).toBeNull();
   });
 
   it("orders a CardsRelay card at the rate the quote showed for its amount", async () => {

@@ -657,7 +657,7 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
         let book = store.read().await.unwrap();
         let order = Order {
             view: GiftOrder {
-                id: order_id.into(), name: "Fixture Market".into(), cents: 2500,
+                id: order_id.into(), name: "Fixture Market".into(), cents: 2500, quantity: 1,
                 invoice: Some(GiftInvoice::parse(&format!("dash:{address}?amount=0.1"), DashNetwork::Mainnet.core_network()).unwrap()),
                 expires_at: u64::MAX, txid: None, payment_unknown: false,
             },

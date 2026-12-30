@@ -312,6 +312,8 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/The amount is below this card's minimum/, "errors.giftCards.minimum"],
   [/The amount is above this card's maximum/, "errors.giftCards.maximum"],
   [/This merchant doesn't sell that amount|Choose an available gift card amount|This gift card value is unavailable/, "errors.giftCards.otherAmount"],
+  [/PiggyCards does not have that many of this card/, "errors.giftCards.fewerLeft"],
+  [/PiggyCards sells up to (?<amount>\$[\d,]+) in one order/, "errors.giftCards.orderLimit"],
   [/This card is sold out|This Bitrefill gift card is currently out of stock/, "errors.giftCards.soldOut"],
   [/The daily CardsRelay spending limit/, "errors.giftCards.dailyLimit"],
   [/Bitrefill guest purchase limit reached/, "errors.giftCards.guestLimit"],

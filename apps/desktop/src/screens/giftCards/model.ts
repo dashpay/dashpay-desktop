@@ -17,6 +17,9 @@ export const CARDSRELAY_PRICE_CHANGED = "CardsRelay changed this card's price. C
 /** dw-app's refusal (cardsrelay.rs) when a card isn't in the currency the user was shown: no order is made. */
 export const CARDSRELAY_CURRENCY_CHANGED = "CardsRelay changed this card's currency. Close the card and open it again.";
 
+/** dw-app's refusal (gift_cards/mod.rs) when PiggyCards has fewer of a card left than were asked for: no order is made. */
+export const PIGGY_FEWER_LEFT = "PiggyCards does not have that many of this card. Choose fewer.";
+
 export interface CountryOption {
   code: string;
   name: string;
@@ -159,6 +162,8 @@ export type ProviderOffer =
       brandId: string;
       productId: number;
       productName: string;
+      /** The most cards one order can ask for. */
+      maxQuantity: number;
       discountBps: number;
       paymentCents: number;
       instantDelivery: boolean;
@@ -736,6 +741,7 @@ export function pickOffersForAmount(
         brandId: piggyBrandId,
         productId: best.id,
         productName: best.name,
+        maxQuantity: best.maxQuantity,
         discountBps: best.discountBps,
         paymentCents: discountedCents(cents, best.discountBps),
         instantDelivery: best.instantDelivery,
@@ -890,6 +896,37 @@ export function providerCatalogs(
 
 /** The offer the purchase uses: the user's pick when that provider sells this amount, else the
  * best offer. `offers` comes sorted best first from `pickOffersForAmount`. */
+/** The most PiggyCards sells in one order (piggy.rs `MAX_ORDER_CENTS`). */
+const PIGGY_ORDER_CENTS = 250_000;
+
+/** How many cards of `cents` one order from this offer can ask for: only PiggyCards takes more than one. */
+export const mostCards = (offer: ProviderOffer | null, cents: number): number =>
+  offer?.provider === "piggy" ? Math.max(1, Math.min(offer.maxQuantity, Math.floor(PIGGY_ORDER_CENTS / cents))) : 1;
+
+/** Several smaller cards that are worth `cents` together. */
+export interface SeveralCards {
+  cents: number;
+  count: number;
+  paymentCents: number;
+}
+
+/** The cheapest way to buy `cents` as several cards of one smaller value, when that costs less than `offer`, or
+ * nobody sells the amount as one card (`null`). Of two that cost the same, the one with fewer cards. */
+export function asSeveralCards(cents: number, offer: ProviderOffer | null, products: readonly GiftCardProduct[] | null, brandId: string | null): SeveralCards | null {
+  if (offer && offer.paymentCents === null) return null;
+  const values = [...new Set((products ?? []).flatMap((p) => p.values))].filter((v) => v < cents && cents % v === 0).sort((a, b) => b - a);
+  let best: SeveralCards | null = null;
+  for (const value of values) {
+    const count = cents / value;
+    const each = pickOffersForAmount(value, [], brandId, products, { ctx: false, piggy: true })[0] ?? null;
+    if (!each || each.paymentCents === null || count > mostCards(each, value)) continue;
+    const paymentCents = each.paymentCents * count;
+    // Each card's price is rounded: a cent a card is no saving.
+    if (paymentCents < (best?.paymentCents ?? (offer?.paymentCents ?? Infinity) - count)) best = { cents: value, count, paymentCents };
+  }
+  return best;
+}
+
 export function chooseOffer(offers: readonly ProviderOffer[], preferred: ProviderId | null): ProviderOffer | null {
   return (preferred ? offers.find((o) => o.provider === preferred) : undefined) ?? offers[0] ?? null;
 }
@@ -920,6 +957,11 @@ export function centsToIsoMinor(cents: number, currency = "USD"): bigint {
 export function formatMoney(cents: number, currency = "USD"): string {
   const code = currency.trim().toUpperCase() || "USD";
   return formatMinor(centsToIsoMinor(cents, code), code);
+}
+
+/** What cards of one value are worth, their number named when there are several: "3 × $50.00". */
+export function cardsMoney(count: number, cents: number, currency = "USD"): string {
+  return count > 1 ? `${count} × ${formatMoney(cents, currency)}` : formatMoney(cents, currency);
 }
 
 export function formatPlainAmount(cents: number, currency = "USD"): string {

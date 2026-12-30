@@ -11,7 +11,7 @@ import { draftSpec, useEstimate, usePaySheets } from "../pay/form";
 import { confirmedOf, DEFAULT_ADVANCED, failureText, sendErrorText } from "../pay/model";
 import { ResultSheet, SendingSheet } from "../pay/ResultSheet";
 import { useDraft } from "../pay/useDraft";
-import { confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice } from "./model";
+import { cardsMoney, confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice } from "./model";
 import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
@@ -139,6 +139,7 @@ export function Checkout({
       {confirmSheetVisible(phase.kind, payable, inFlight) && phase.kind === "confirm" && (
         <ConfirmSheet confirmed={phase.confirmed} spec={phase.spec} coins={DEFAULT_ADVANCED} walletId={walletId}
           network={network} draft={draft} returnFocus={backToReview} onCancel={sheets.cancel}
+          buys={order.quantity > 1 ? { label: t("giftCards.cardValue"), value: cardsMoney(order.quantity, order.cents / order.quantity) } : undefined}
           onOutcome={sheets.outcome} onSend={sheets.begin} />
       )}
       {phase.kind === "sending" && !phase.dismissed && <SendingSheet sending={phase.sending} network={network} onClose={sheets.cancel} />}

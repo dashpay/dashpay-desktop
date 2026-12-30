@@ -144,12 +144,15 @@ export function ConfirmSheet({
   wallet,
   tip,
   linkLabel = "",
+  buys,
   unsigned = false,
   trezor = false,
 }: {
   tip?: TipRecipient;
   /** The name a payment link or a scanned code gave the first recipient; "" where the user or the address book gave it. */
   linkLabel?: string;
+  /** What the payment buys, when its amount alone does not say it: a row of its own. */
+  buys?: { label: string; value: string };
   contact?: ConfirmContact;
   /** Another open wallet in this app that the payment pays directly. */
   wallet?: WalletPayee;
@@ -1160,6 +1163,7 @@ export function ConfirmSheet({
           {isContact(recipient) && recipient.note && <DetailRow label={t("pay.confirm.note")}>{recipient.note}</DetailRow>}
           {!isContact(recipient) && wallet && recipient.message && <DetailRow label={t("pay.confirm.note")}>{recipient.message}</DetailRow>}
           {/* Money leaving the wallet: the exact fee and total in DASH, fiat beside them (a phone too). */}
+          {buys && <DetailRow label={buys.label} testId="pay-confirm-buys">{buys.value}</DetailRow>}
           <DetailRow label={t("pay.confirm.networkFee")} testId="pay-confirm-fee">
             <AmountText text={shown.exact(estimate.fee)} unitName={unit} glyph={false} />
             {value(estimate.fee, "pay-confirm-fee-fiat")}

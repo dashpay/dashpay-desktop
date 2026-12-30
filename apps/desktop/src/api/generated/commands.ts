@@ -5103,8 +5103,8 @@ export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
  * `send.amount_exceeds_balance` (`needed`, fee included, and `available`)
  * and is not recorded.
  */
-export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number): Promise<GiftOrder> {
-  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents });
+export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number, quantity: number): Promise<GiftOrder> {
+  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents, quantity });
 }
 
 /**
@@ -6467,7 +6467,7 @@ export type CommandArgs = {
   gift_card_logo: { walletId: string; brand: string };
   gift_card_products: { walletId: string; brand: string };
   gift_card_orders: { walletId: string };
-  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number };
+  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number; quantity: number };
   gift_card_delete_order: { walletId: string; orderId: string };
   gift_card_details: { walletId: string; orderId: string };
   gift_card_resend: { walletId: string; orderId: string };

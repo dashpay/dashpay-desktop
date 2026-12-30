@@ -134,6 +134,14 @@ export const giftCards = {
   customAmount: "Custom amount",
   wholeDollarsOnly: "Whole amounts from {min} to {max}",
   cardValue: "Card value",
+  /** The name of a "− 3 +" control: how many gift cards of the chosen value to buy at once. */
+  numberOfCards: "Number of cards",
+  /** Under `numberOfCards`: the most the seller has for one order. */
+  mostCards: "Up to {max} in one order",
+  /** A button at the chosen amount, when several smaller cards cost less: `{cards}` is "3 × $50.00", `{total}` what they cost together. */
+  buySeveral: "Buy {cards} for about {total}",
+  /** Under the cards that are here, while others the buyer paid for in the same order are not. `{count}` is always over one. */
+  cardsToCome: "Cards here: {ready} of {count}. The others appear here when PiggyCards sends them.",
   discountRow: "Save {percent}",
   feeRow: "Provider fee (+{percent})",
   youPayApprox: "Estimated total",

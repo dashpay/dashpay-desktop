@@ -339,6 +339,9 @@ export const errors = {
     maximumOf: "The amount is above this card's maximum of {amount}.",
     otherAmount: "The shop doesn't sell that amount. Choose another amount.",
     soldOut: "This card is sold out.",
+    /** Fewer cards are left than the buyer chose to buy at once. */
+    fewerLeft: "PiggyCards doesn't have that many of this card. Choose fewer.",
+    orderLimit: "PiggyCards sells up to {amount} in one order. Choose fewer cards.",
     dailyLimit: "The daily spending limit is reached. Try again tomorrow.",
     guestLimit: "The limit without an account is reached. Sign in to buy more.",
     merchantOff: "This shop isn't available right now.",
