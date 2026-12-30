@@ -674,7 +674,11 @@ mod tests {
         let q = r.into_query();
         assert_eq!(q.filter.categories, [TxCategory::Sent]);
         assert_eq!(q.filter.text, None, "blank text is no filter");
-        assert!(q.filter.types.is_empty() && q.filter.statuses.is_empty() && q.filter.text_txids.is_empty());
+        assert!(
+            q.filter.types.is_empty()
+                && q.filter.statuses.is_empty()
+                && q.filter.text_txids.is_empty()
+        );
         assert_eq!(q.filter.watch_only, WatchOnlyFilter::All);
         assert_eq!((q.sort, q.limit), (HistorySort::NewestFirst, 50));
     }
