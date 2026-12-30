@@ -8,9 +8,12 @@
 // then signed here (payFunds.ts): cut short, it is not sent, and says so and where its Dash is. A contact and a
 // Shielded address are paid from Shielded directly.
 
+import { useEffect, useState } from "react";
+
 import { isAppError, type Backend } from "../../api/backend";
 import { creditsToDuffs, creditsToDuffsUp, SHIELDED_CODES } from "../../api/pending";
 import { useShieldedStatus, useWalletScanned } from "../../api/queries";
+import { spendsUnread } from "../../dashpay/tips";
 import { t } from "../../i18n";
 import { isCode } from "../../shielded/flow";
 import { lacksAmount } from "../../shielded/lessFee";
@@ -20,14 +23,25 @@ import type { PaySource } from "./fromBalance";
 /** `auto`: left to the wallet. */
 export type SendChoice = PaySource | "auto";
 
+/** A first status that takes longer is behind the first scan of a restored wallet, which can run for long. */
+const STATUS_WAIT_MS = 3_000;
+
 /** Whether Shielded can pay now, so that a payment nobody chose a balance for is left to the wallet; `undefined` while
  * that is being read: nothing is shown or reviewed as another balance's meanwhile. Not where it is off, empty or still
- * scanned, or before the wallet's own first scan is done. */
-export function useShieldedPays(walletId: string, wanted: boolean): boolean | undefined {
+ * scanned, or before the wallet's own first scan is done, or when no answer comes, unless `patient`. */
+export function useShieldedPays(walletId: string, wanted: boolean, patient = false): boolean | undefined {
   const status = useShieldedStatus(walletId, false, wanted);
   const scanned = useWalletScanned(walletId, wanted);
+  const waits = wanted && status.data === undefined && !status.isError;
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!waits) return setLate(false);
+    const timer = setTimeout(() => setLate(true), STATUS_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [waits, walletId]);
   if (!wanted) return false;
-  if (status.data === undefined) return status.isError ? false : undefined;
+  if (status.data === undefined) return status.isError || (late && !patient) ? false : undefined;
+  if (patient && status.data !== null && spendsUnread(status.data)) return undefined;
   if (!spendsFrom(status.data) || creditsToDuffs(status.data.balance) === 0) return false;
   return scanned;
 }
