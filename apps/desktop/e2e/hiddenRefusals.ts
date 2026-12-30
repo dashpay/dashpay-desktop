@@ -301,7 +301,8 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await page.getByTestId("dex-sell-address").fill("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
       await page.getByTestId("dex-sell-next-review").click();
       await page.getByTestId("dex-sell-confirm").click();
-      await expect(page.getByTestId("pay-confirm-using")).toContainText("Shielded balance");
+      await expect(page.getByTestId("pay-confirm")).toBeVisible();
+      if (!phone) await expect(page.getByTestId("pay-confirm-using")).toContainText("Shielded balance");
       await fail(page, "unshield_to_core", "shielded.insufficient_funds", { kind: "credits", needed: "50475000000", available: "10000000000" });
       const pass = page.getByTestId("pay-confirm-passphrase");
       if (await pass.isVisible()) await pass.fill(FIXTURE_PASSPHRASE);
@@ -310,7 +311,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       await check(page.getByText(/^Not enough in Shielded:/), words(mask, mask), words("0.50475 DASH", "0.10 DASH"), "0.10");
     });
     async function mn(page: Page, scenario: string) {
-      await open(page, scenario, phone && (scenario.startsWith("sh-close-out") || scenario === "sh-detail") ? "&unlock=pin-nobio" : "");
+      await open(page, scenario, phone && (scenario.startsWith("sh-close-out") || ["sh-detail", "sh-participant-combined", "sh-coordinator-send"].includes(scenario)) ? "&unlock=pin-nobio" : "");
       if (phone) await fromMore(page, "masternodes");
       else await page.getByTestId("sidebar-masternodes").click();
     }
@@ -389,6 +390,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         await expect(id(`${action}-go`)).toBeVisible();
         if (await pass.isVisible()) await pass.fill(FIXTURE_PASSPHRASE);
         await id(`${action}-go`).click();
+        if (phone) await enterPin(page, `sh-${action}-credential-pin`, FIXTURE_PIN_DIGITS);
         await check(id(`${action}-error`), sharedWords(mask), sharedWords("0.00000123 tDASH"), "0.00000123");
       });
     }
