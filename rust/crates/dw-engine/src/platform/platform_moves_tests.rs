@@ -3971,6 +3971,27 @@ fn a_version_rise_inside_the_call_builds_at_the_planned_version() {
     }
 }
 
+/// Protocol version 16 becomes active after the review: a move to the Dash
+/// wallet is not sent at the higher fee.
+#[test]
+fn a_move_reviewed_before_version_16_is_reviewed_again() {
+    let one = WithdrawAmount::Credits { credits: DASH };
+    let at = |n| PlatformVersion::get(n).unwrap();
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.net.version.lock().unwrap() = at(15);
+    let shown = w.quote(one).unwrap();
+    let grant = w.f.grant(shown.grant.max_credits);
+    *w.net.version.lock().unwrap() = at(16);
+    let refused = w.move_to(one, &w.to.clone(), &grant).unwrap_err();
+    assert_eq!(refused.code(), "platform.grant_exceeded");
+    assert!(w.f.unused(&grant) && w.net.sent().is_empty());
+    let again = w.quote(one).unwrap();
+    assert!(again.grant.max_credits > shown.grant.max_credits);
+    let grant = w.f.grant(again.grant.max_credits);
+    w.move_to(one, &w.to.clone(), &grant).unwrap();
+}
+
 /// #467: at every version with address withdrawals and every input count
 /// one takes, the fee source of a move to Core or a contact payout keeps
 /// at least dpp's estimate (the band of it) and the bound on the fee

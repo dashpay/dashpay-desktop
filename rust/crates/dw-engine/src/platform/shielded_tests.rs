@@ -67,6 +67,7 @@ mod earlier;
 #[cfg(unix)]
 mod kill9;
 mod known_payee;
+mod archive_fee;
 mod moves;
 mod paid_again;
 mod to_platform;

@@ -28,16 +28,16 @@ fn the_library_note_limit_has_the_same_refusal_as_the_quote() {
 }
 
 /// One note's value: the fee of seven actions is under a third of it.
-const VALUE: u64 = 10 * NOTE;
+pub(super) const VALUE: u64 = 10 * NOTE;
 
 #[derive(Debug, Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Send,
     ToCore,
     ToPlatform,
 }
 
-const KINDS: [Kind; 3] = [Kind::Send, Kind::ToCore, Kind::ToPlatform];
+pub(super) const KINDS: [Kind; 3] = [Kind::Send, Kind::ToCore, Kind::ToPlatform];
 
 impl Kind {
     fn fee_kind(self) -> ShieldedFeeKind {
@@ -73,7 +73,7 @@ fn wallet() -> Arc<FakeShielded> {
     lib
 }
 
-async fn quote(
+pub(super) async fn quote(
     lib: &FakeShielded,
     kind: Kind,
     credits: u64,
@@ -85,7 +85,7 @@ async fn quote(
     }
 }
 
-async fn spend(
+pub(super) async fn spend(
     s: &Arc<NetworkSession>,
     wallet: crate::WalletId,
     lib: &FakeShielded,
