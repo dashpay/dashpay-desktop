@@ -393,6 +393,12 @@ send_shielded() {
         "$ax" set "$pid" secure:0 "$pass" || return 1
         "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
       fi
+    elif ((!asked)) && grep -qxF 'Enter your passphrase to send this payment.' <<<"$window"; then
+      # Shielded can refuse to pay the address directly, for example with too many notes; this is the window it then pays through.
+      back=0
+      asked=1
+      "$ax" set "$pid" secure:0 "$pass" || return 1
+      "$ax" press "$pid" '^Send$' 30 AXButton@last || return 1
     elif grep -qxF 'Confirm payment' <<<"$all" && (($("$ax" buttons "$pid" '^Send$' enabled | wc -l) >= sends)); then
       back=$((back + 1))
     else
