@@ -3611,6 +3611,65 @@ fn the_open_network_carries_the_store_upgrade_notice() {
     assert_eq!(demo.ok("open_network", json!({}))["notice"], notice);
 }
 
+/// #3242: a wallet made in the app comes in through `import_wallet`, as onboarding adds it. The first
+/// one added from a phrase of this run is marked as made here, and only for the read of its Platform
+/// addresses: nothing says that it has no identity or never mixed. A typed phrase, one with a birth
+/// date and one of an earlier run are restores.
+#[test]
+fn onboarding_marks_a_wallet_of_a_phrase_made_in_this_run() {
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": "pw" }));
+    let generate = || {
+        demo.ok(
+            "generate_mnemonic",
+            json!({ "wordCount": 12, "language": "english" }),
+        )
+    };
+    let add = |phrase: &Value, birth: Value| {
+        let args = json!({
+            "mnemonic": phrase,
+            "bip39Passphrase": null,
+            "options": { "name": null, "birthHeight": birth, "coreCompat": false, "lookahead": null },
+        });
+        let id = demo.ok("import_wallet", args);
+        id.as_str().unwrap().to_owned()
+    };
+    let phrase = generate();
+    let made = add(&phrase, Value::Null);
+    let typed = add(
+        &json!("legal winner thank year wave sausage worth useful legal winner thank yellow"),
+        Value::Null,
+    );
+    let dated = add(&generate(), json!(0));
+    let later = generate();
+    let engine_made = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
+
+    let quit = |demo: Demo| {
+        let path = demo.data_root().join("regtest").join("app.sqlite");
+        let dir = demo.quit();
+        let db = dw_appdb::AppDb::open(&path).unwrap();
+        let mark = move |wallet: &str, key: &str| {
+            db.setting(&dw_appdb::local_scope(wallet), key)
+                .unwrap()
+                .is_some()
+        };
+        (dir, mark)
+    };
+    // The next run knows no phrase of this one.
+    crate::phrase_backup::forget_generated(later.as_str().unwrap());
+    let earlier = add(&later, Value::Null);
+    let (_dir, mark) = quit(demo);
+    assert!(mark(&made, "wallet.generated_here"));
+    for wallet in [&typed, &dated, &earlier] {
+        assert!(!mark(wallet, "wallet.generated_here"), "{wallet}");
+    }
+    for key in ["dashpay.created_here", "coinjoin.handoff_tracked"] {
+        assert!(!mark(&made, key), "{key}");
+        assert!(mark(engine_made.as_str().unwrap(), key), "{key}");
+    }
+}
+
 /// Q107 C1: while the network's RESTORED mark is set a wallet is added only
 /// from its recovery phrase. `create_wallet`, the desktop's new-wallet phrase
 /// (`generate_mnemonic`), a backup-file restore, key material and a

@@ -360,6 +360,51 @@ fn a_backup_of_a_non_utf8_key_restores_byte_identical() {
     assert_eq!(damaged_rows(&session_b, id), expected_damaged_row());
 }
 
+/// The mark of a phrase generated here (#3242) goes with the wallet: added
+/// again from a backup or from its phrase, it is a restored wallet.
+#[test]
+fn a_generated_wallet_added_again_is_a_restored_one() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session) = open(dir.path().join("a"), Arc::new(Notices::default()));
+    let id = engine
+        .block_on(session.import_generated_wallet(
+            Zeroizing::new(PHRASE.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let marked = || {
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        let key = "wallet.generated_here";
+        appdb.setting(&scope, key).unwrap().is_some()
+    };
+    let remove = || {
+        let wipe = session
+            .vault()
+            .authorize(
+                dw_vault::GrantPurpose::Wipe,
+                Some(&id.0),
+                dw_vault::Credential::None,
+            )
+            .unwrap()
+            .id;
+        engine.block_on(session.remove_wallet(id, wipe)).unwrap();
+    };
+    assert!(marked());
+    let file = dir.path().join("w.dwbackup");
+    backup(&engine, &session, id, &file);
+    remove();
+    assert!(!marked(), "removed");
+    let passphrase = Some(Zeroizing::new(b"bk".to_vec()));
+    let restored = engine.block_on(session.restore_backup(file, passphrase));
+    assert_eq!(restored.unwrap(), [id]);
+    assert!(!marked(), "from the backup");
+    remove();
+    assert_eq!(import(&engine, &session, PHRASE), id);
+    assert!(!marked(), "from the phrase");
+}
+
 /// What is stored of the blocks a wallet was scanned to belongs to this
 /// installation. No backup has it, a restore does not change it, and it goes with
 /// the wallet.

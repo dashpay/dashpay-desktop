@@ -20,11 +20,12 @@
 //! compares the proved balances with the baseline the last read stored, at
 //! its proof height (a read older than the baseline decides nothing), and
 //! records a row for each address whose balance rose (`incoming`) or fell
-//! (`outgoing`). On a restored/imported wallet (not marked `created_here`),
+//! (`outgoing`). On a restored/imported wallet (neither `created_here` nor
+//! `generated_here`),
 //! the first read without a baseline seeds the current balances silently
 //! without emitting `incoming` rows, so pre-existing balances are never
 //! stamped with the sync time (deferring while a funded address is held).
-//! A wallet created on this device (`created_here`) records balances found
+//! A wallet whose phrase was made on this device records balances found
 //! on its first read as incoming.
 //! The rows, the moves the read settled and the new baseline are written in
 //! one durable transaction. A move's own spend is no `outgoing` row: while
@@ -3402,11 +3403,16 @@ impl Store {
         )
     }
 
-    /// Whether this wallet was created on this device (`Origin::CreatedHere`).
+    /// Whether this wallet's phrase was made on this device
+    /// (`Origin::CreatedHere`, `Origin::Generated`).
     async fn created_here(&self) -> Result<bool, PlatformError> {
-        self.blocking(|db, scope| db.setting(scope, super::bringup::CREATED_HERE_KEY))
-            .await
-            .map(|v| v.is_some())
+        self.blocking(|db, scope| {
+            Ok(db
+                .setting(scope, super::bringup::CREATED_HERE_KEY)?
+                .is_some()
+                || (db.setting(scope, super::bringup::GENERATED_HERE_KEY)?).is_some())
+        })
+        .await
     }
 
     /// Whether the next read is a restored wallet's first: what the

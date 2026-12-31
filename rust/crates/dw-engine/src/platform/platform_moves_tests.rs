@@ -1394,6 +1394,42 @@ fn created_wallet_records_incoming_received_before_first_read() {
     );
 }
 
+/// As above for a phrase the host generated and then imported, the way the
+/// app makes its wallets (#3242): what was at an address before the first
+/// read is one incoming row, in the next start too, and what comes later
+/// another.
+#[test]
+fn an_imported_new_phrase_records_incoming_received_before_first_read() {
+    let mut w = World::new();
+    let phrase = dw_vault::mnemonic::generate(12, dw_vault::mnemonic::Language::English).unwrap();
+    let s = Arc::clone(&w.f.s);
+    w.f.wallet = (w.f.engine)
+        .block_on(async move {
+            let none = zeroize::Zeroizing::new(Vec::new());
+            let phrase = zeroize::Zeroizing::new(phrase.to_vec());
+            s.import_generated_wallet(phrase, none, crate::ImportOptions::default())
+                .await
+        })
+        .unwrap();
+    let addr = w
+        .call(|_, _, wallet, _| async move { Ok(*pool(&wallet).await?.keys().next().unwrap()) })
+        .unwrap();
+    let row = |credits| {
+        (
+            PlatformActivityKind::Incoming,
+            bech32m(&addr, Network::Regtest),
+            credits,
+        )
+    };
+    w.net.fund(addr, 2 * DASH);
+    assert_eq!(kinds(&w.activity()), [row(2 * DASH)]);
+    w.reopen();
+    w.net.tick();
+    assert_eq!(kinds(&w.activity()), [row(2 * DASH)], "listed once");
+    w.net.fund(addr, DASH);
+    assert_eq!(kinds(&w.activity()), [row(DASH), row(2 * DASH)]);
+}
+
 /// A restored wallet whose first read runs while a funded address is held
 /// defers seeding the baseline until the hold clears, so the pre-existing
 /// balance is never omitted from the baseline and reported as incoming on
