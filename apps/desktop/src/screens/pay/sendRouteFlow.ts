@@ -15,7 +15,7 @@ import { failureText, Model } from "../../onboarding/model";
 import { moveErrorText } from "../../platform/move";
 import { withRestart, type SyncOff } from "./paymentSync";
 import { routeOpen, SHIELDED_CODES, type RefusalMasks } from "../../api/pending";
-import { isCode, refusedForEarlier, shieldedErrorText } from "../../shielded/flow";
+import { refusedForEarlier, shieldedErrorText } from "../../shielded/flow";
 import { GrantModel, namedElsewhere, PAYMENT_PROMPT, type NamedRequest } from "../../tools/grant";
 import type { StepSummary } from "../../components/stepSummary";
 import { takenDuffs } from "../../components/ReviewSummary";
@@ -108,7 +108,6 @@ export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, sour
     return (e.code.startsWith("send.") ? sendErrorText(e, f.chain, f.unit)?.text : null) ?? moveErrorText(e, f.credits, undefined, undefined, f);
   }
   if (isAppError(e) && SHORT.includes(e.code)) return t("pay.route.refused.short");
-  if (isCode(e, SHIELDED_CODES.earlierOpen)) return t("pay.earlier.warnAddressNoAmount");
   if (refusedForEarlier(e)) return shieldedErrorText(e, f.credits, f.duffs);
   if (isAppError(e) && e.code === "vault.credential_required") return t("pay.route.refused.passphrase");
   return sendErrorText(e, f.chain, f.unit)?.text ?? t("pay.route.refused.failed");

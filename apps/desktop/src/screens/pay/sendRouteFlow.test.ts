@@ -163,6 +163,10 @@ describe("two-step payment words", () => {
     );
     expect(autoRefusalText(refusedAuto({ kind: "ready" }, "send.no_peers"), fmt)).toBe("Couldn't send automatically. No connection to the Dash network. The payment was not sent.");
     expect(autoRefusalText(refusedAuto({ kind: "ready" }, "vault.credential_required"), fmt)).toBe("Couldn't send automatically. Enter your passphrase to resume this payment.");
+    // Not said to be to this address: the wallet may not know whom it was to.
+    const said = "An earlier payment may still go through. Review this payment again before sending.";
+    expect(routeErrorText(appError("shielded.earlier_open"), "finish", fmt)).toBe(said);
+    expect(autoRefusalText(refusedAuto({ kind: "ready" }, "shielded.earlier_open"), fmt)).toBe(`Couldn't send automatically. ${said}`);
     expect(autoRefusalText(refusedAuto({ kind: "sent", txid: "a" }, "send.no_peers"), fmt)).toBeNull();
     expect(autoRefusalText({ ...view({ kind: "ready" }), auto: { kind: "armed" } }, fmt)).toBeNull();
   });
