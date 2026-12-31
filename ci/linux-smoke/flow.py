@@ -189,6 +189,8 @@ class App:
             raise Failed("coredumpctl is required for the AppImage quit check")
         result = self.run(["coredumpctl", "--no-pager", "--no-legend", "--json=short", "list"])
         if result.returncode != 0:
+            if "no coredumps found" in result.stderr.lower():
+                return set()
             raise Failed(f"coredumpctl failed: {result.stderr.strip()[-300:]}")
         try:
             payload = json.loads(result.stdout or "[]")
