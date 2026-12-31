@@ -283,7 +283,35 @@ const SNAPSHOT_SHA256: &[(&str, &str)] = &[
         "v0.3.0",
         "42c4ad4fd72815d379b538ae3aad637965e5253987f63503c455cd2cee440b59",
     ),
+    (
+        "v1.0.0",
+        "599fea9f52bd081675f7182d81a0c597938601f7cc165d0e349a8ef0d5b3a882",
+    ),
+    (
+        "v1.0.1",
+        "ee9948d583b18be205c01fe567418c61462b6c08e6d260e4f909032417ef5f5f",
+    ),
+    (
+        "v1.0.2-rc.4",
+        "b1a6831402c773cc028301f2329de3afc67d91849fed22d2b9f5b65a22b1a1cf",
+    ),
+    (
+        "v1.0.3-rc.1",
+        "955d2d3815a5d3124b7f5fc9d6cb57faa52bff4111a1ecb20e836bba2373d6bd",
+    ),
 ];
+
+/// The recorded calls: the wallets', then, from v1.0.0, those of the wallet
+/// whose two payments no block has (`pending`). Its balance is not one
+/// dashd's deposits account for, so it is not among the wallets.
+fn every_call(expected: &Value) -> Vec<Value> {
+    [&expected["calls"], &expected["pending"]["calls"]]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .cloned()
+        .collect()
+}
 
 /// Why `text` is not the snapshot committed for `tag`, if so.
 fn snapshot_digest_problem(tag: &str, text: &str) -> Option<String> {
@@ -394,7 +422,9 @@ fn snapshot_problems(tag: &str, expected: &Value) -> Vec<String> {
     }
     let watch_only = expected["watchOnly"].get("walletId");
     let every_wallet: Vec<&Value> = wallets.iter().copied().chain(watch_only).collect();
-    for id in &every_wallet {
+    let pending = expected["pending"].get("walletId");
+    let declared: Vec<&Value> = every_wallet.iter().copied().chain(pending).collect();
+    for id in &declared {
         if !listed.is_some_and(|l| l.iter().any(|w| &&w["walletId"] == id)) {
             problems.push(format!("wallet {id} is not in list_wallets"));
         }
@@ -402,7 +432,7 @@ fn snapshot_problems(tag: &str, expected: &Value) -> Vec<String> {
     if !BEFORE_FUNDED_SIGNATURES.contains(&tag) {
         let undeclared = listed.map_or(0, |l| {
             l.iter()
-                .filter(|w| !every_wallet.contains(&&w["walletId"]))
+                .filter(|w| !declared.contains(&&w["walletId"]))
                 .count()
         });
         if undeclared != 0 {
@@ -417,7 +447,7 @@ fn snapshot_problems(tag: &str, expected: &Value) -> Vec<String> {
         }
         let stray = named
             .into_iter()
-            .filter(|id| !every_wallet.contains(id))
+            .filter(|id| !declared.contains(id))
             .count();
         if stray != 0 {
             problems.push(format!(
@@ -1036,7 +1066,7 @@ fn run_with_deadline(
 }
 
 fn compare_with_release(expected: &Value, answers: &Value, found: &mut Vec<(String, String)>) {
-    let want = expected["calls"].as_array().unwrap();
+    let want = every_call(expected);
     let got = answers["calls"].as_array().unwrap();
     assert_eq!(want.len(), got.len());
     for (i, (w, g)) in want.iter().zip(got).enumerate() {
@@ -1297,8 +1327,13 @@ fn child(dir: &Path) {
     ok("unlock", json!({ "passphrase": passphrase }));
     // An older build's wallets are replayed once from their birth at the
     // first open, which a data root opened offline cannot run: ended as SPV
-    // ends one that finds nothing new, so the answers compare.
-    let finished = {
+    // ends one that finds nothing new, so the answers compare. A later
+    // release's own unfinished replay stays: it holds the coin of the
+    // payment abandoned in `pending`, as the release answered.
+    let narrow = NARROW_SCAN_RELEASES.contains(&expected["version"].as_str().unwrap());
+    let finished = if !narrow {
+        Vec::new()
+    } else {
         let session = tauri::async_runtime::block_on(state.session()).expect("the session");
         tauri::async_runtime::block_on(dw_engine::test_support::finish_replays(&session))
     };
@@ -1313,9 +1348,7 @@ fn child(dir: &Path) {
 
     let root_text = serde_json::to_string(&root.to_string_lossy()).unwrap();
     let root_text = &root_text[1..root_text.len() - 1];
-    let calls: Vec<Value> = expected["calls"]
-        .as_array()
-        .unwrap()
+    let calls: Vec<Value> = every_call(&expected)
         .iter()
         .map(|c| {
             let cmd = c["cmd"].as_str().unwrap();

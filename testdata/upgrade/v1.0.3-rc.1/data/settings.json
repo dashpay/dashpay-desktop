@@ -1,0 +1,24 @@
+{
+  "theme": "dark",
+  "unit": "milliDash",
+  "decimalDigits": 4,
+  "autohideBalance": true,
+  "autoLockSecs": 900,
+  "subtractFeeByDefault": true,
+  "retainBlockFilters": false,
+  "masternodesItem": "on",
+  "masternodesTab": "myMasternodes",
+  "preReleaseNoticeDismissed": true,
+  "language": null,
+  "checkUpdatesAutomatically": false,
+  "updateChannel": "stable",
+  "giftCardsNetworks": [],
+  "ctxGiftCardsNetworks": [],
+  "bitrefillGiftCardsNetworks": [],
+  "cardsrelayGiftCardsNetworks": [
+    "testnet"
+  ],
+  "walletConnectNetworks": [],
+  "experimentalOverrides": {},
+  "homeShortcuts": {}
+}

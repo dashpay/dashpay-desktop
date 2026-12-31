@@ -509,7 +509,7 @@ fn an_output_of_the_claim_spent_by_an_unknown_transaction_keeps_it() {
         ],
     );
     let outcome = repair_closed(&dir);
-    assert_eq!(outcome.schema, Some(27));
+    assert_eq!(outcome.schema, Some(PINNED));
     assert!(outcome.dropped.is_empty(), "{outcome:?}");
     assert!(stored(&dir, id, claim.txid()));
 }
@@ -534,6 +534,7 @@ fn a_claim_a_sweep_named_the_winner_or_with_an_unverified_lock_is_kept() {
         "UPDATE core_utxos SET spent_in_txid = NULL WHERE wallet_id = ?1 AND outpoint = ?2",
         rusqlite::params![id.0.as_slice(), a],
     );
+    on_store(&dir, ADD_VERIFIED, []);
     on_store(
         &dir,
         "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob, verified) VALUES (?1, ?2, x'00', 0)",
@@ -592,7 +593,7 @@ fn a_sweep_winner_built_on_the_claim_or_a_stray_lock_row_keeps_it() {
     let blob = bincode::serde::encode_to_vec(&stray, bincode::config::standard()).unwrap();
     on_store(
         &dir,
-        "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob, verified) VALUES (?1, ?2, ?3, 1)",
+        "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob) VALUES (?1, ?2, ?3)",
         rusqlite::params![
             id.0.as_slice(),
             claim.txid().as_byte_array().as_slice(),
@@ -660,7 +661,7 @@ fn a_walk_that_cant_complete_keeps_the_claim() {
     }
     on_store(
         &dir,
-        "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob, verified) VALUES (?1, ?2, x'ff00', 1)",
+        "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob) VALUES (?1, ?2, x'ff00')",
         rusqlite::params![id.0.as_slice(), [8u8; 32].as_slice()],
     );
     assert!(
@@ -736,10 +737,10 @@ fn a_store_of_an_unknown_schema_is_not_repaired() {
     let dir = close(&engine, session);
     for (later, sql) in [
         (
-            28,
+            37,
             "INSERT INTO refinery_schema_history (version, name, applied_on, checksum) \
-             SELECT 28, 'later', applied_on, checksum FROM refinery_schema_history \
-             WHERE version = 27",
+             SELECT 37, 'later', applied_on, checksum FROM refinery_schema_history \
+             WHERE version = 36",
         ),
         (25, "DELETE FROM refinery_schema_history WHERE version > 25"),
     ] {
@@ -936,7 +937,7 @@ fn a_claim_whose_output_a_block_spent_is_kept() {
     block_spend(&dir, id, &change, [9u8; 32]);
     assert_eq!(mark(), (1, true), "the block's mark finds it spent");
     let outcome = repair_closed(&dir);
-    assert_eq!(outcome.schema, Some(27));
+    assert_eq!(outcome.schema, Some(PINNED));
     assert!(outcome.dropped.is_empty(), "{outcome:?}");
     assert!(stored(&dir, id, claim.txid()));
 }
@@ -974,24 +975,17 @@ fn a_block_spend_that_doesnt_read_keeps_the_claim() {
         rusqlite::params![id.0.as_slice(), BIRTH - 10, [7u8; 32], [9u8; 32]],
     );
     let outcome = repair_closed(&dir);
-    assert_eq!(outcome.schema, Some(27));
+    assert_eq!(outcome.schema, Some(PINNED));
     assert!(outcome.dropped.is_empty(), "{outcome:?}");
     assert!(stored(&dir, id, claim.txid()));
 }
 
-/// The store as a build at V024 left it: the tables of the later
-/// migrations aren't there, and its history ends at 24.
-pub(super) fn as_v24(dir: &std::path::Path) {
-    let conn = rusqlite::Connection::open(dir.join(WALLET_DB_FILE)).unwrap();
-    conn.execute_batch(
-        "DROP TABLE core_block_spends; DROP TABLE core_block_spends_migrated; \
-         DROP TABLE core_dismissed_txids; \
-         ALTER TABLE identities DROP COLUMN entry_format; \
-         ALTER TABLE dashpay_profiles DROP COLUMN profile_format; \
-         DELETE FROM refinery_schema_history WHERE version > 24;",
-    )
-    .unwrap();
-}
+/// The store's schema version at the platform pin.
+const PINNED: i64 = 36;
+
+/// The column of a released build's store that upstream's has not.
+pub(super) const ADD_VERIFIED: &str = "ALTER TABLE core_instant_locks \
+     ADD COLUMN verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))";
 
 /// The store's schema version.
 fn schema(dir: &std::path::Path) -> i64 {
@@ -1004,26 +998,47 @@ fn schema(dir: &std::path::Path) -> i64 {
     .unwrap()
 }
 
-/// W2 on the store a build at V024 left: the first open of this build
-/// repairs it before the persister upgrades it, and the next at V027 finds
-/// nothing more.
+/// W2 on the store of a 1.0 release as dw-store-upgrade converts it: the
+/// first open of this build repairs it at V023, before the persister
+/// upgrades it, and the next at the pin finds nothing more. The tables of
+/// the later migrations, which the repair doesn't read, are left in place.
 #[test]
-fn a_claim_in_a_store_a_v24_build_left_is_dropped_at_the_first_open() {
+fn a_claim_in_a_converted_release_store_is_dropped_at_the_first_open() {
     let (_dir, engine, session, id) = engine_wallet();
     let (session, funding, claim) = claim_on_a_held_coin(&engine, session, id, &[]);
     let dir = close(&engine, session);
-    as_v24(&dir);
+    on_store(
+        &dir,
+        "CREATE TABLE later AS SELECT * FROM refinery_schema_history WHERE version > 23",
+        [],
+    );
+    on_store(
+        &dir,
+        "DELETE FROM refinery_schema_history WHERE version > 23",
+        [],
+    );
+    on_store(&dir, ADD_VERIFIED, []);
     let outcome = repair_closed(&dir);
-    assert_eq!(outcome.schema, Some(24));
+    assert_eq!(outcome.schema, Some(23));
     assert_eq!(outcome.dropped.get(&id), Some(&vec![claim.txid()]));
+    on_store(
+        &dir,
+        "INSERT INTO refinery_schema_history SELECT * FROM later",
+        [],
+    );
+    on_store(&dir, "DROP TABLE later", []);
+    on_store(
+        &dir,
+        "ALTER TABLE core_instant_locks DROP COLUMN verified",
+        [],
+    );
     let session = open(&engine);
-    assert_eq!(schema(session.data_dir()), 27, "upgraded after the repair");
     let a = OutPoint::new(funding.txid(), 0);
     assert!(spendable(&engine, &session, id, a), "A is offered");
     assert_eq!(balances(&session, id).total, PAID, "A counts once");
     let dir = close(&engine, session);
     let outcome = repair_closed(&dir);
-    assert_eq!(outcome.schema, Some(27));
+    assert_eq!(outcome.schema, Some(PINNED));
     assert!(outcome.dropped.is_empty() && outcome.restored.is_empty());
 }
 

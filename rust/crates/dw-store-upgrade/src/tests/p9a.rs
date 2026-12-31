@@ -89,10 +89,8 @@ fn rotated_contact_fork_file_counts_correctly_with_p9a() {
     );
     let f = fixture("v0.1.0");
     add_retired_row(&f.wallet());
-    assert!(matches!(
-        precheck_with(&f.net, build()).unwrap(),
-        Precheck::Fork { .. }
-    ));
+    let found = precheck_with(&f.net, build()).unwrap();
+    assert!(matches!(found, Precheck::Fork { .. }), "{found:?}");
     let snapshot = take_snapshot(&f.net, now()).unwrap();
     assert!(matches!(
         reconcile_fork_store(&config(&f.net), &snapshot, build()).unwrap(),

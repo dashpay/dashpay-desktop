@@ -913,7 +913,7 @@ fn migrated_is_unproved_without_a_readable_history_or_with_a_hidden_log() {
 /// the file, so no refusal may send the user back to one.
 #[test]
 fn a_part_upgraded_file_never_offers_the_earlier_version() {
-    use crate::adopters::{P4_NAME, P9aStatus};
+    use crate::adopters::P9aStatus;
     let part_upgraded = || {
         let f = fixture("v0.3.0");
         let snapshot = crate::prepare_with(&f.net, build(), now())
@@ -950,10 +950,12 @@ fn a_part_upgraded_file_never_offers_the_earlier_version() {
     );
 
     let f = part_upgraded();
-    let mut without_p4 = build().clone();
-    without_p4.embedded.retain(|m| m.name != P4_NAME);
+    exec(
+        &f.wallet(),
+        "INSERT INTO dw_fork_schema_history VALUES (6, 'later', '2026-11-24T00:00:00Z', '1')",
+    );
     let s = shows_unchanged(&f, RefusedCause::ForkUnsupported, |f| {
-        precheck_refusal(f, &without_p4)
+        precheck_refusal(f, build())
     });
     assert_eq!(s.way_out, WayOut::SupportMigrated);
 }

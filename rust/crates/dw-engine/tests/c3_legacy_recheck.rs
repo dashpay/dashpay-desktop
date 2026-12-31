@@ -172,19 +172,20 @@ fn coin(f: &Fixture, c: &Claim) -> (i64, Option<String>) {
         .unwrap()
 }
 
-/// The lock rows stored for `c`: `verified` of each.
-fn lock_rows(f: &Fixture, c: &Claim) -> Vec<i64> {
+/// How many lock rows are stored for `c`.
+fn lock_rows(f: &Fixture, c: &Claim) -> usize {
     let conn = conn(f);
     let mut stmt = conn
-        .prepare("SELECT verified FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2")
+        .prepare("SELECT txid FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2")
         .unwrap();
     stmt.query_map(
         rusqlite::params![hex::decode(c.wallet).unwrap(), key(c.txid)],
-        |r| r.get(0),
+        |r| r.get::<_, Vec<u8>>(0),
     )
     .unwrap()
-    .collect::<Result<_, _>>()
+    .collect::<Result<Vec<_>, _>>()
     .unwrap()
+    .len()
 }
 
 /// The re-check's record of `c`, from the closed network's app database.
@@ -406,22 +407,23 @@ fn a_fork_row_whose_record_doesnt_read_has_its_released_coin_held_again() {
 /// (g) A fork row with a lock (`islock_blob` set, verified 0, not
 /// quorum-signed), the claim neither mined nor locked anywhere the store
 /// holds: the lock it had keeps it (L1a) unverified and unread, so it
-/// comes back pending at the first open with its coin held and its lock
-/// row back, unverified.
+/// comes back pending at the first open with its coin held, and stays so at
+/// the next by the record of its lock alone.
 #[test]
 fn a_fork_row_with_a_lock_is_put_back_pending_with_its_coin_held() {
     for pin in PINS {
         let ((f, after), (_base, before)) = first_open(pin, "wallet-islock.sqlite", &[&G], |f| {
-            assert!(
-                lock_rows(f, &G).is_empty(),
-                "{pin}: no lock row the store holds"
-            );
+            assert_eq!(lock_rows(f, &G), 0, "{pin}: no lock row the store holds");
             assert_eq!(transaction_row(f, G.wallet, G.txid), None);
             assert_eq!(coin(f, &G), (0, None), "{pin}: the fork gave its coin back");
         });
         let raw = assert_put_back(&f, pin, &G, "it had a lock row");
         assert!(raw.contains("\"restored_lock\":true"), "{raw}");
-        assert_eq!(lock_rows(&f, &G), vec![0], "{pin}: its lock row is back");
+        assert_eq!(
+            lock_rows(&f, &G),
+            0,
+            "{pin}: the persister's V032 keeps no lock nobody verified"
+        );
         assert_eq!(before[0] - after[0], COIN, "{pin}");
         assert_eq!(before[1], after[1], "{pin}");
     }

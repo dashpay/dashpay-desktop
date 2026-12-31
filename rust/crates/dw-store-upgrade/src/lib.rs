@@ -1,6 +1,16 @@
 //! M3 store upgrade: moves wallet files written by released fork-pinned
 //! desktop builds onto upstream platform-wallet-storage.
 //!
+//! Releases before 1.0 kept the fork's migrations in a history of their own
+//! beside refinery's V001 to V018. The 1.0 releases recorded theirs in
+//! refinery's history as V021 to V027, numbers upstream gave to other
+//! migrations. Both go straight to upstream's numbering: one transaction
+//! converts the file (`reconcile::convert`), upstream's own migrations run
+//! at the open that follows, and the start after that takes away what only
+//! the conversion needed. Until upstream has migrated, a row in the fork's
+//! history keeps released builds from opening the file; from then on its
+//! version is past any they know.
+//!
 //! Startup order for one network directory `{folder}`, all under the data
 //! root's instance lock and before any store opens, in `spawn_blocking`:
 //! 0. [`sweep_stale_scratch`], once per start, before any check: removes the

@@ -697,3 +697,137 @@ fn a_second_engine_on_a_swept_root_does_not_sweep() {
     drop(second);
     first.block_on(first.shutdown()).unwrap();
 }
+
+/// A payment that was InstantSend-locked and in no block when its 1.0 folder
+/// was upgraded offline: its lock is not carried over, so it is unconfirmed
+/// again, still sent, its coin neither offered nor given back, on every
+/// offline start. Once connected it can be abandoned like any unconfirmed
+/// payment until its lock comes again.
+#[test]
+fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() {
+    use dashcore::hashes::Hash;
+    use dashcore::{InstantLock, OutPoint, Txid};
+    use key_wallet::managed_account::transaction_record::TransactionRecord;
+    use key_wallet::transaction_checking::TransactionContext;
+    use platform_wallet::key_wallet_manager::WalletEvent;
+
+    use crate::history::TxStatusKind;
+    use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
+
+    const WALLET: &str = "7b36ef1982f8d7489d60511ddb05fdf29f8b7813e5f98c1c6c5026f74b602dbb";
+    const SENT: &str = "8b5aa901484c37e60c3448b6dc1bfdc27ec0fd5912462ddbd93f0fec2a71b6e6";
+    let wallet: crate::WalletId = WALLET.parse().unwrap();
+    let txid: Txid = SENT.parse().unwrap();
+    let (_tmp, root) = fixture_root("v1.0.1");
+
+    let store = root.join("regtest").join("wallet.sqlite");
+    let conn = rusqlite::Connection::open(&store).unwrap();
+    let key = rusqlite::params![wallet.0.as_slice(), txid.as_byte_array().as_slice()];
+    let config = bincode::config::standard();
+    let blob: Vec<u8> = conn
+        .query_row(
+            "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+            key,
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (mut record, _): (TransactionRecord, usize) =
+        bincode::serde::decode_from_slice(&blob, config).unwrap();
+    let spent: Vec<OutPoint> = (record.transaction.input.iter())
+        .map(|i| i.previous_output)
+        .collect();
+    let lock = InstantLock {
+        txid,
+        inputs: spent.clone(),
+        ..InstantLock::default()
+    };
+    record.context = TransactionContext::InstantSend(lock.clone());
+    conn.execute(
+        "UPDATE core_transactions SET record_blob = ?3 WHERE wallet_id = ?1 AND txid = ?2",
+        rusqlite::params![
+            wallet.0.as_slice(),
+            txid.as_byte_array().as_slice(),
+            bincode::serde::encode_to_vec(&record, config).unwrap()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO core_instant_locks (wallet_id, txid, islock_blob, verified) \
+         VALUES (?1, ?2, ?3, 1)",
+        rusqlite::params![
+            wallet.0.as_slice(),
+            txid.as_byte_array().as_slice(),
+            bincode::serde::encode_to_vec(&lock, config).unwrap()
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let engine = engine(&root);
+    let mut session = open(&engine).expect("the 1.0 folder upgrades and opens");
+    for start in 1..=2 {
+        if start == 2 {
+            drop(session);
+            assert!(
+                engine
+                    .block_on(engine.close_network(DashNetwork::Regtest))
+                    .unwrap()
+            );
+            session = open(&engine).expect("the second start");
+        }
+        let filter = crate::CoinFilter {
+            include_locked: true,
+            fully_mixed_only: false,
+            min_confirmations: None,
+        };
+        let coins = engine.block_on(session.utxos(wallet, filter)).unwrap();
+        assert!(
+            coins.iter().all(|c| !spent.contains(&c.outpoint)),
+            "start {start}: a coin it spent is offered: {coins:?}"
+        );
+        let own_change = coins.iter().find(|c| c.outpoint.txid == txid);
+        assert!(
+            own_change.is_some_and(|c| !c.spendable),
+            "start {start}: its change waits: {own_change:?}"
+        );
+        let detail = (engine.block_on(session.tx_detail(wallet, SENT.into()))).unwrap();
+        assert_eq!(detail.status.kind, TxStatusKind::Unconfirmed);
+        assert!(!detail.status.instant_locked, "start {start}");
+
+        let refused = engine.block_on(session.abandon_transaction(wallet, txid));
+        assert!(
+            matches!(refused, Err(EngineError::SpvNotRunning)),
+            "start {start}: offline: {refused:?}"
+        );
+    }
+
+    let abandon = || {
+        (engine.block_on(session.activity_exits(wallet, txid, true, 1)))
+            .unwrap()
+            .unwrap()
+            .abandon
+    };
+    assert_eq!(abandon(), None, "connected, before its lock comes again");
+    let manager = session.manager().unwrap();
+    let (balance, account_balances) = engine.block_on(async move {
+        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+        let wm = manager.wallet_manager_arc();
+        let wm = wm.read().await;
+        let info = &wm.get_wallet_info(&wallet.0).unwrap().core_wallet;
+        (info.balance(), info.account_balances())
+    });
+    (session.hub).apply_wallet_event(&WalletEvent::TransactionInstantLocked {
+        wallet_id: wallet.0,
+        txid,
+        instant_lock: lock,
+        balance,
+        account_balances,
+    });
+    assert_eq!(
+        abandon(),
+        Some(ActivityRefusal::Tx(TxActionRefusal::InstantLocked)),
+        "its lock came again"
+    );
+    drop(session);
+    engine.block_on(engine.shutdown()).unwrap();
+}

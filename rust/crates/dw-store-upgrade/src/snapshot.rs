@@ -41,7 +41,7 @@ pub(crate) const MARKER: &str = "SNAPSHOT-COMPLETE";
 /// retired snapshot is never read as a backup again or deleted.
 pub const NOT_THIS_WALLET: &str = "NOT-THIS-WALLET";
 const REMOVED_WALLET_MARK: &[u8] = b"dw-store-upgrade retired for wallet removal\nformat 1\n";
-/// Written in `upgrade-backups/` by R1 under its lock, before the drop: the
+/// Written in `upgrade-backups/` by the conversion under its lock, first: the
 /// before-upgrade snapshot the file is upgraded from (its directory name and
 /// manifest sha256) and the file's `wallets.wallet_id` set, or `none`. Once
 /// the file is upgraded, a before-upgrade snapshot is its backup only if
@@ -113,9 +113,9 @@ impl SnapshotInfo {
     pub fn missing(&self) -> Option<MissingSnapshot> {
         self.missing
     }
-    /// Taken or kept in the between state (R1's drop committed, upstream
-    /// not yet migrated): the only state that judges the before-upgrade
-    /// snapshot, so the only one whose [`Self::missing`] gets a notice.
+    /// Taken or kept in the between state ([`FileState::between`]): the only
+    /// state that judges the before-upgrade snapshot, so the only one whose
+    /// [`Self::missing`] gets a notice.
     pub(crate) fn between(&self) -> bool {
         self.between
     }
@@ -558,7 +558,7 @@ fn write_lineage_text(network_dir: &Path, text: &str) -> Result<()> {
         .map_err(StoreUpgradeError::io("record the upgrade snapshot", true))
 }
 
-/// R1, under its lock (`wallet` holds it) and before the drop: record
+/// The conversion's first step, under its lock (`wallet` holds it): record
 /// `snapshot` and the file's wallet ids as what it is upgraded from, or
 /// `none` for a `part-upgraded` copy. A new before-upgrade snapshot starts a
 /// new upgrade, so an earlier one's [`PART_UPGRADED_BY`] goes.
@@ -602,8 +602,7 @@ enum LiveWallet {
     /// beside it unreadable for its permissions), so whether it is upgraded
     /// is not known. A file SQLite can't open at all is retried.
     Unreadable,
-    /// Upgraded (R1's drop committed, or refinery past V018), with its
-    /// wallet ids.
+    /// Converted, or migrated by upstream, with its wallet ids.
     Upgraded(BTreeSet<String>),
     NotUpgraded,
 }
@@ -625,8 +624,8 @@ fn live_wallet(network_dir: &Path) -> io::Result<LiveWallet> {
     }
     let read = open_copy(&path).and_then(|copy| {
         let conn: &Connection = copy.borrow();
-        let (refinery_max, _, between) = upgrade_state(conn)?;
-        if between || refinery_max > fork::FORK_REFINERY_MAX {
+        let state = upgrade_state(conn)?;
+        if state.between || state.migrated {
             wallet_ids(conn).map(LiveWallet::Upgraded)
         } else {
             Ok(LiveWallet::NotUpgraded)
@@ -1016,13 +1015,12 @@ pub(crate) struct LiveState {
     fingerprint: String,
     /// `wallet.sqlite`'s own part of `fingerprint`.
     wallet_fingerprint: String,
-    /// R1's drop committed and upstream has not migrated yet: fork history
-    /// present, the column gone, refinery not past the fork's last version.
     between: bool,
+    migrated: bool,
 }
 
-/// Table digests minus what the upgrade itself changes: the dropped column
-/// and the history tables.
+/// Table digests minus what the conversion changes: the dropped column and
+/// the history tables.
 fn fingerprint(conn: &Connection) -> rusqlite::Result<String> {
     let digests = sql::table_digests(
         conn,
@@ -1048,7 +1046,13 @@ pub(crate) fn live_state<C: Borrow<Connection>>(
     dir: &Path,
     open: impl Fn(&Path) -> rusqlite::Result<C>,
 ) -> rusqlite::Result<LiveState> {
-    let (refinery_max, fork_versions, between) = upgrade_state(wallet)?;
+    let FileState {
+        refinery_max,
+        fork_versions,
+        between,
+        migrated,
+        ..
+    } = upgrade_state(wallet)?;
     let wallet_fingerprint = fingerprint(wallet)?;
     let mut h = Sha256::new();
     h.update(format!("{}={wallet_fingerprint}\n", STORE_FILES[0]).as_bytes());
@@ -1072,21 +1076,36 @@ pub(crate) fn live_state<C: Borrow<Connection>>(
         fingerprint: hex(&h.finalize()),
         wallet_fingerprint,
         between,
+        migrated,
     })
 }
 
-/// A `wallet.sqlite`'s refinery `MAX(version)`, its fork versions (from the
-/// retired history once retired) and whether it is between R1's drop and
-/// upstream's migration.
-fn upgrade_state(wallet: &Connection) -> rusqlite::Result<(i64, BTreeSet<u32>, bool)> {
-    let refinery_max = if has_table(wallet, "refinery_schema_history")? {
+/// How far a `wallet.sqlite` is on its way through the upgrade.
+pub(crate) struct FileState {
+    pub refinery_max: i64,
+    /// From the retired history once retired, without [`fork::GUARD`].
+    pub fork_versions: BTreeSet<u32>,
+    /// Converted and not yet migrated by upstream: [`fork::GUARD`] is there,
+    /// or a 1.0 release stopped after R1's drop.
+    pub between: bool,
+    /// Past every version a released build opens.
+    pub migrated: bool,
+    /// A file a released build opens: from before 1.0 with
+    /// `contacts.external_account_reference`, or in the 1.0 numbering.
+    pub released: bool,
+}
+
+pub(crate) fn upgrade_state(wallet: &Connection) -> rusqlite::Result<FileState> {
+    let last_1_0 = fork::RELEASE_1_0.last().expect("not empty");
+    let (refinery_max, release_1_0) = if has_table(wallet, "refinery_schema_history")? {
         wallet.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM refinery_schema_history",
-            [],
-            |r| r.get(0),
+            "SELECT COALESCE(MAX(version), 0), COALESCE(MAX(version = ?1 AND name = ?2), 0) \
+             FROM refinery_schema_history",
+            rusqlite::params![last_1_0.version, last_1_0.name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?
     } else {
-        0
+        (0, false)
     };
     let history = if has_table(wallet, fork::FORK_HISTORY)? {
         Some(fork::FORK_HISTORY)
@@ -1095,18 +1114,26 @@ fn upgrade_state(wallet: &Connection) -> rusqlite::Result<(i64, BTreeSet<u32>, b
     } else {
         None
     };
-    let fork_versions = match history {
+    let mut fork_versions: BTreeSet<u32> = match history {
         Some(table) => wallet
             .prepare(&format!("SELECT version FROM {table}"))?
             .query_map([], |r| r.get::<_, u32>(0))?
             .collect::<rusqlite::Result<_>>()?,
         None => BTreeSet::new(),
     };
-    let between = !fork_versions.is_empty()
+    let guarded = fork_versions.remove(&fork::GUARD.version);
+    let before_1_0 = !fork_versions.is_empty()
         && refinery_max <= fork::FORK_REFINERY_MAX
-        && has_table(wallet, fork::CONTACTS)?
-        && !sql::has_column(wallet, fork::CONTACTS, fork::EXTERNAL_REF)?;
-    Ok((refinery_max, fork_versions, between))
+        && has_table(wallet, fork::CONTACTS)?;
+    let column = before_1_0 && sql::has_column(wallet, fork::CONTACTS, fork::EXTERNAL_REF)?;
+    let converted = guarded && refinery_max <= fork::RENUMBERED_MAX;
+    Ok(FileState {
+        refinery_max,
+        fork_versions,
+        between: converted || (before_1_0 && !column),
+        migrated: !release_1_0 && !converted && refinery_max > fork::FORK_REFINERY_MAX,
+        released: !guarded && (release_1_0 || column),
+    })
 }
 
 /// A connection that reads a live store without changing it: with no log,
@@ -1171,16 +1198,17 @@ pub(crate) fn reusable(info: &SnapshotInfo, live: &LiveState) -> rusqlite::Resul
     if live.between {
         return reusable_between(info, live);
     }
+    let same_data = live.refinery_max == info.refinery_max && live.fingerprint == info.fingerprint;
     Ok(info.fork_versions == live.fork_versions
-        && (live.refinery_max > info.refinery_max || live.fingerprint == info.fingerprint)
+        && (same_data || (live.migrated && live.refinery_max > info.refinery_max))
         && (!restorable(info) || released(info)?))
 }
 
-/// Between R1's drop and upstream's migration the other stores may have
+/// Between the conversion and upstream's migration the other stores may have
 /// changed (a start that stopped before the persister opened), but a snapshot
-/// taken now would hold the file without the column, which no released build
-/// opens. Only the true pre-upgrade snapshot will do: verified, the same fork
-/// versions, its `wallet.sqlite` the live one apart from the column, and
+/// taken now would hold the converted file, which no released build opens.
+/// Only the true pre-upgrade snapshot will do: verified, the same fork
+/// versions, its `wallet.sqlite` the live one apart from the conversion, and
 /// itself [`released`]. A `part-upgraded` copy is matched on the wallet alone.
 fn reusable_between(info: &SnapshotInfo, live: &LiveState) -> rusqlite::Result<bool> {
     Ok(info.fork_versions == live.fork_versions
@@ -1205,18 +1233,12 @@ fn restorable(info: &SnapshotInfo) -> bool {
     })
 }
 
-/// A copy a released build opens: refinery at most V018 and
-/// `contacts.external_account_reference` present.
+/// A copy a released build opens ([`FileState::released`]).
 fn released(info: &SnapshotInfo) -> rusqlite::Result<bool> {
-    Ok(info.refinery_max <= fork::FORK_REFINERY_MAX
-        && sql::has_column(
-            &sql::open_immutable(&info.dir.join(STORE_FILES[0]))?,
-            fork::CONTACTS,
-            fork::EXTERNAL_REF,
-        )?)
+    Ok(upgrade_state(&sql::open_immutable(&info.dir.join(STORE_FILES[0]))?)?.released)
 }
 
-/// Why an upgraded store (R1's drop committed, or upstream migrated) has no
+/// Why an upgraded store (converted, or migrated by upstream) has no
 /// before-upgrade snapshot to keep: the one [`UPGRADED_FROM`] names is the
 /// only candidate. The start goes on all the same, with a `part-upgraded`
 /// copy (Q107 107-1).
@@ -1283,7 +1305,7 @@ fn failed(detail: impl std::fmt::Display) -> StoreUpgradeError {
 /// completed one. The wallet files are not changed: the sources are read
 /// through read-only connections that never checkpoint.
 ///
-/// Once the store is upgraded (R1's drop committed, or refinery past V018)
+/// Once the store is upgraded (converted, or migrated by upstream)
 /// no `before-upgrade` snapshot is taken and no snapshot reason refuses the
 /// start (Q107 107-1). Only the snapshot [`UPGRADED_FROM`] names is looked
 /// at; every other `before-upgrade` directory is left as it is. In the
@@ -1335,7 +1357,7 @@ pub fn take_snapshot(network_dir: &Path, now: SystemTime) -> Result<SnapshotInfo
     };
     let mut prefix = BEFORE_PREFIX;
     if let Some(live) = &live {
-        if live.between || live.refinery_max > fork::FORK_REFINERY_MAX {
+        if live.between || live.migrated {
             let state = match upgraded_from(network_dir, live, now)? {
                 Ok(info) => return Ok(*info),
                 Err(state) => state,
@@ -1428,6 +1450,7 @@ pub fn take_snapshot(network_dir: &Path, now: SystemTime) -> Result<SnapshotInfo
         fingerprint: "-".into(),
         wallet_fingerprint: "-".into(),
         between: false,
+        migrated: false,
     });
     let mut info = SnapshotInfo {
         dir: dir.clone(),

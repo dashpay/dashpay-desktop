@@ -4,6 +4,8 @@
 //! are built by hand on the v0.3.0 fixture; the fixture made by the fork's
 //! own drop path is in [`super::v3_dropped`] (T3 a).
 
+use key_wallet::managed_account::transaction_record::TransactionRecord;
+
 use super::*;
 use crate::reconcile::{Outcome, reconcile_fork_store};
 use crate::sql::open_immutable;
@@ -183,6 +185,28 @@ fn an_owner_signed_spend_survives_the_upgrade_beside_v3_rows() {
     add_dropped_rows(&f);
     let before = owner_signed_spend(&f);
     assert_eq!(before.len(), 3, "the spend, the coin it spends, its change");
+    let record = |f: &Fixture| -> TransactionRecord {
+        let blob: Vec<u8> = open_immutable(&f.wallet())
+            .unwrap()
+            .query_row(
+                "SELECT record_blob FROM core_transactions WHERE txid = ?1",
+                [OWNER_SIGNED_TXID],
+                |r| r.get(0),
+            )
+            .unwrap();
+        bincode::serde::decode_from_slice(&blob, bincode::config::standard())
+            .unwrap()
+            .0
+    };
+    let mut stored = record(&f);
+    assert_eq!(stored.fee, None);
     upgrade_fully(&f);
-    assert_eq!(owner_signed_spend(&f), before);
+    let after = owner_signed_spend(&f);
+    assert_eq!(after[1..], before[1..], "the coins");
+    stored.fee = Some(226);
+    assert_eq!(
+        format!("{:?}", record(&f)),
+        format!("{stored:?}"),
+        "V022 adds the fee the release left out, and nothing else"
+    );
 }

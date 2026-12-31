@@ -150,7 +150,8 @@ pub(super) fn fork_drop(dir: &std::path::Path, id: WalletId, claim: &Transaction
             "INSERT INTO core_dropped_unsigned_spends \
                 (wallet_id, txid, record_blob, islock_blob, islock_verified, \
                  deleted_outputs, released_coins) \
-             SELECT t.wallet_id, t.txid, t.record_blob, l.islock_blob, l.verified, ?3, ?4 \
+             SELECT t.wallet_id, t.txid, t.record_blob, l.islock_blob, \
+                    CASE WHEN l.txid IS NOT NULL THEN 1 END, ?3, ?4 \
              FROM core_transactions t LEFT JOIN core_instant_locks l \
                 ON l.wallet_id = t.wallet_id AND l.txid = t.txid \
              WHERE t.wallet_id = ?1 AND t.txid = ?2",
@@ -1002,7 +1003,7 @@ fn a_fork_dropped_claim_the_store_holds_again_has_its_coin_held() {
 
 /// A push-only unsigned claim kept only by the lock its fork row had,
 /// which the store holds again with its record (relayed again, its lock
-/// not): its lock row goes back with its coin held, so the drop of
+/// not): its coin is held and the record of its lock stays, so the drop of
 /// unsigned claims, at this open and the next, keeps it (L1a).
 #[test]
 fn a_lock_from_a_fork_row_goes_back_when_the_store_holds_its_claim_again() {
@@ -1033,13 +1034,12 @@ fn a_lock_from_a_fork_row_goes_back_when_the_store_holds_its_claim_again() {
             assert_eq!(
                 row_json(
                     &dir,
-                    "SELECT json_object('verified', verified) FROM core_instant_locks \
+                    "SELECT json_object('txid', hex(txid)) FROM core_instant_locks \
                      WHERE wallet_id = ?1 AND txid = ?2",
                     rusqlite::params![id.0.as_slice(), claim.txid().as_byte_array().as_slice()],
-                )
-                .as_deref(),
-                Some("{\"verified\":0}"),
-                "{pin:?} {open_n}: its lock row is back"
+                ),
+                None,
+                "{pin:?} {open_n}: an unverified lock is not stored as one"
             );
             assert!(
                 !spendable(&engine, &session, id, a),

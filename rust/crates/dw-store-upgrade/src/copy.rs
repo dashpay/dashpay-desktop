@@ -251,8 +251,8 @@ impl From<&SnapshotState> for BackupState {
 /// not proved, which never offers the earlier version (MG (A)).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProvedState {
-    /// A new build migrated it (refinery's `MAX(version)` past V018) or
-    /// part-upgraded it, so no earlier version opens it ([`migrated`]).
+    /// A new build migrated or part-upgraded it, so no earlier version opens
+    /// it ([`migrated`]).
     pub migrated: Option<bool>,
     pub backup: Option<BackupState>,
     /// `Some(true)`: this start changed nothing and the file is not
@@ -307,14 +307,12 @@ enum Upgrade {
     Done,
 }
 
-/// Whether `network_dir`'s `wallet.sqlite` was changed past what a fork
-/// build opens, read with `immutable=1`: migrated past the last version a
-/// fork build wrote (refinery `MAX(version)` > 18), or part-upgraded (fork
-/// history present and R1's drop of `contacts.external_account_reference`
-/// committed; every published fork version set adds that column, and no
-/// released build opens the file without it). `None` when that can't be
-/// proved: no file, no refinery history or `contacts`, a read error, or an
-/// unchanged-looking file with a non-empty `-wal` or `-journal` the
+/// Whether `network_dir`'s `wallet.sqlite` was changed past what a released
+/// build opens, read with `immutable=1`: migrated by upstream, or
+/// part-upgraded (converted and not yet migrated, or as a 1.0 release left it
+/// after its drop of `contacts.external_account_reference`). `None` when that
+/// can't be proved: no file, no refinery history or `contacts`, a read error,
+/// or an unchanged-looking file with a non-empty `-wal` or `-journal` the
 /// immutable read can't see.
 pub fn migrated(network_dir: &Path) -> Option<bool> {
     upgrade(network_dir).map(|u| u != Upgrade::NotStarted)
@@ -329,23 +327,17 @@ fn upgrade(network_dir: &Path) -> Option<Upgrade> {
     if !crate::sql::has_table(&conn, "refinery_schema_history").ok()? {
         return None;
     }
-    let max: i64 = conn
-        .query_row(
-            "SELECT MAX(version) FROM refinery_schema_history",
-            [],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .ok()??;
-    if max > crate::fork::FORK_REFINERY_MAX {
+    let state = crate::snapshot::upgrade_state(&conn).ok()?;
+    if state.migrated {
         return Some(Upgrade::Done);
     }
-    if crate::sql::has_table(&conn, crate::fork::FORK_HISTORY).ok()? {
-        if !crate::sql::has_table(&conn, crate::fork::CONTACTS).ok()? {
-            return None;
-        }
-        if !crate::sql::has_column(&conn, crate::fork::CONTACTS, crate::fork::EXTERNAL_REF).ok()? {
-            return Some(Upgrade::Part);
-        }
+    if state.between {
+        return Some(Upgrade::Part);
+    }
+    if !state.fork_versions.is_empty()
+        && !crate::sql::has_table(&conn, crate::fork::CONTACTS).ok()?
+    {
+        return None;
     }
     let logged = ["-wal", "-journal"].iter().any(|suffix| {
         std::fs::metadata(network_dir.join(format!("{}{suffix}", STORE_FILES[0])))

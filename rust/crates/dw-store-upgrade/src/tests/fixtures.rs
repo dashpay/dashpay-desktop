@@ -89,14 +89,17 @@ fn upgrade(version: &str, want: &[u32]) {
     );
     let conn = Connection::open(f.wallet()).unwrap();
     assert!(!crate::sql::has_column(&conn, "contacts", "external_account_reference").unwrap());
-    let (_fresh_dir, fresh) = fresh_store();
-    let fresh_conn = Connection::open(&fresh).unwrap();
-    assert_eq!(columns(&conn, "contacts"), columns(&fresh_conn, "contacts"));
+    assert!(crate::shapes::contacts_is_release_1_0(&conn).unwrap());
     drop(conn);
 
     let (persister, token) = open_and_load(&f.net);
     drop(persister);
     drop(token);
+    let (_fresh_dir, fresh) = fresh_store();
+    assert_eq!(
+        columns(&Connection::open(f.wallet()).unwrap(), "contacts"),
+        columns(&Connection::open(&fresh).unwrap(), "contacts")
+    );
 
     assert!(matches!(
         precheck_with(&f.net, adopters).unwrap(),

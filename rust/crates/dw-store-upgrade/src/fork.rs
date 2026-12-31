@@ -13,6 +13,7 @@ pub(crate) const FORK_HISTORY_SQL: &str = "CREATE TABLE dw_fork_schema_history(\
 
 pub(crate) const V1_SQL: &str =
     include_str!("../data/fork-c5917e6bd5/V1__dashpay_external_rotation.sql");
+#[cfg(test)]
 pub(crate) const V2_SQL: &str =
     include_str!("../data/fork-c5917e6bd5/V2__verified_instant_locks.sql");
 pub(crate) const V3_SQL: &str =
@@ -25,22 +26,123 @@ pub(crate) const EXTERNAL_REF: &str = "external_account_reference";
 pub(crate) const INSTANT_LOCKS: &str = "core_instant_locks";
 pub(crate) const VERIFIED: &str = "verified";
 
-/// The last refinery version every published fork pin wrote: a fork file
-/// whose refinery history goes no further has not been migrated by upstream.
+/// The refinery version every release before 1.0 wrote, beside the fork's
+/// own history.
 pub(crate) const FORK_REFINERY_MAX: i64 = 18;
 
-/// Tables later fork versions create (dev builds only; never released), and
-/// the upstream migration that creates a table of the same name.
-pub(crate) const UNRELEASED_TABLES: &[(u32, &str, &str)] = &[
-    (4, "core_dismissed_txids", "core_dismissed_txids"),
-    (5, "core_block_spends", "core_block_spends"),
+/// Tables later fork versions create (dev builds only; never released in a
+/// file with the fork's own history).
+pub(crate) const UNRELEASED_TABLES: &[(u32, &str)] =
+    &[(4, "core_dismissed_txids"), (5, "core_block_spends")];
+
+/// The versions both numberings share: upstream's V001 to V020 are the
+/// fork's, byte for byte.
+pub(crate) const SHARED_MAX: i64 = 20;
+/// Upstream's version of the last 1.0 migration it also has.
+pub(crate) const RENUMBERED_MAX: i64 = 23;
+
+/// The tables of a 1.0 file that upstream's V035 or its open creates only
+/// where they are missing.
+pub(crate) const ADOPTED_TABLES: &[&str] = &[
+    RETIRED_POOL,
+    "core_block_spends",
+    "core_block_spends_migrated",
+    "core_dismissed_txids",
 ];
+
+/// The first refinery version this app ships in upstream's numbering: a
+/// file of upstream's that stops earlier is none of ours.
+pub(crate) const UPSTREAM_MIN: i64 = 36;
+
+/// A migration of the 1.0 releases past [`SHARED_MAX`], as their files
+/// record it.
+pub(crate) struct ReleaseMigration {
+    pub version: i64,
+    pub name: &'static str,
+    pub checksum: &'static str,
+    /// Upstream's number of the same SQL (refinery's checksum covers the
+    /// number, so the row takes upstream's). `None`: upstream has no such
+    /// numbered migration. V024's table is upstream's V035, which keeps one
+    /// already there; V025's and V026's are created without a number at
+    /// every open; V023's column goes once upstream has migrated.
+    pub upstream: Option<i64>,
+}
+
+/// What the 1.0 releases recorded past [`SHARED_MAX`]. Every tag from
+/// v1.0.0-rc.1 to v1.0.3-rc.1 embeds the same 27 migrations, applied in one
+/// transaction, so no released build left a file between 18 and 27.
+pub(crate) const RELEASE_1_0: &[ReleaseMigration] = &[
+    ReleaseMigration {
+        version: 21,
+        name: "core_transaction_accounting",
+        checksum: "15819999530864711245",
+        upstream: Some(22),
+    },
+    ReleaseMigration {
+        version: 22,
+        name: "core_locked_outpoints",
+        checksum: "1974845921780884922",
+        upstream: Some(23),
+    },
+    ReleaseMigration {
+        version: 23,
+        name: "instant_lock_verified",
+        checksum: "11829837546467351397",
+        upstream: None,
+    },
+    ReleaseMigration {
+        version: 24,
+        name: "core_address_pool_retired",
+        checksum: "10764514290919977260",
+        upstream: None,
+    },
+    ReleaseMigration {
+        version: 25,
+        name: "core_block_spends",
+        checksum: "8080625038982396940",
+        upstream: None,
+    },
+    ReleaseMigration {
+        version: 26,
+        name: "core_dismissed_txids",
+        checksum: "15089418453000098780",
+        upstream: None,
+    },
+    ReleaseMigration {
+        version: 27,
+        name: "profile_address_encoding",
+        checksum: "16776383553215235281",
+        upstream: Some(21),
+    },
+];
+
+/// Every schema object of a store a 1.0 release created, in `sqlite_master`
+/// order: `SELECT sql || ';' FROM sqlite_master WHERE sql IS NOT NULL` on the
+/// v1.0.1 fixture's `wallet.sqlite`.
+pub(crate) const RELEASE_1_0_SCHEMA: &str = include_str!("../data/release-1.0/schema.sql");
+
+/// The row the conversion adds to [`FORK_HISTORY`], which it creates when the
+/// file has none. It marks a file that upstream may not have migrated yet:
+/// its refinery history alone would let a 1.0 build try to open it, while
+/// every released build refuses a fork version it doesn't know, with a
+/// screen and nothing written.
+pub(crate) const GUARD: KnownForkMigration = KnownForkMigration {
+    version: 100,
+    name: "upstream_numbering",
+    checksum: "0",
+};
 
 /// The name the fork recorded in `dw_fork_schema_history`, and its checksum.
 pub(crate) struct KnownForkMigration {
     pub version: u32,
     pub name: &'static str,
     pub checksum: &'static str,
+}
+
+impl KnownForkMigration {
+    pub(crate) fn is(&self, version: i64, name: &str, checksum: &str) -> bool {
+        i64::from(self.version) == version && self.name == name && self.checksum == checksum
+    }
 }
 
 pub(crate) const KNOWN: &[KnownForkMigration] = &[
@@ -67,24 +169,6 @@ pub(crate) const PRE_HISTORY_V19_NAMES: &[&str] = &[
     "dashpay_external_rotation",
     "contact_external_account_reference",
 ];
-
-/// The migrations releases 1.0.x recorded in refinery's own history under
-/// numbers that name other migrations upstream.
-pub(crate) const RELEASE_1_0_HISTORY: &[(i64, &str)] = &[
-    (21, "core_transaction_accounting"),
-    (22, "core_locked_outpoints"),
-    (23, "instant_lock_verified"),
-    (24, "core_address_pool_retired"),
-    (25, "core_block_spends"),
-    (26, "core_dismissed_txids"),
-    (27, "profile_address_encoding"),
-];
-
-/// Whether `history` past version 20 is what a 1.0.x release recorded.
-pub(crate) fn wrote_release_1_0<'a>(history: impl Iterator<Item = (i64, &'a str)>) -> bool {
-    let later: Vec<_> = history.filter(|(version, _)| *version > 20).collect();
-    !later.is_empty() && RELEASE_1_0_HISTORY.starts_with(&later)
-}
 
 pub(crate) const PUBLISHED_PINS: &str = include_str!("../data/published-pins.md");
 

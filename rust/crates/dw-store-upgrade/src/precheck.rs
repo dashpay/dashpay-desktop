@@ -12,7 +12,7 @@ use platform_wallet_storage::{
 };
 
 use crate::adopters::Adopters;
-use crate::classify::{Classification, ForkState, classify};
+use crate::classify::{Classification, ForkState, Stage, classify};
 use crate::error::{Result, StoreUpgradeError};
 use crate::snapshot::STORE_FILES;
 use crate::sql::{map_sqlite, open_existing, open_immutable};
@@ -20,10 +20,10 @@ use crate::sql::{map_sqlite, open_existing, open_immutable};
 /// What a network directory's `wallet.sqlite` is to this build.
 #[derive(Debug)]
 pub enum Precheck {
-    /// No fork history: a fresh directory, an upstream file, or one already
-    /// retired. Opens as usual.
+    /// A fresh directory, or a file in upstream's numbering. Opens as usual.
     NotForked,
-    /// A fork file this build upgrades.
+    /// A release's file this build upgrades, with its fork versions: none
+    /// for a store a 1.0 release created.
     Fork { versions: BTreeSet<u32> },
     /// This build can't open it. Nothing in `{folder}` was changed.
     Refuse { reason: StoreUpgradeError },
@@ -170,11 +170,11 @@ fn check(
         other => other?,
     };
     match found {
-        Classification::Fork(state) if state.upgrade_writes() => {
+        Classification::Fork(state) if state.stage != Stage::Migrated => {
             if let Some(refused) = refuse_unopenable_file(network_dir)? {
                 return Ok(refused);
             }
-            ScratchCopy::of(network_dir)?.rehearse(state, open)
+            ScratchCopy::of(network_dir)?.rehearse(state, open, adopters)
         }
         other => Ok(verdict(other)),
     }
@@ -193,10 +193,10 @@ fn check_locked(
     let found = classify(&conn, adopters);
     drop(conn);
     match found? {
-        Classification::Fork(state) if state.upgrade_writes() => {
+        Classification::Fork(state) if state.stage != Stage::Migrated => {
             match refuse_unopenable_file(network_dir)? {
                 Some(refused) => Ok(refused),
-                None => copy.rehearse(state, open),
+                None => copy.rehearse(state, open, adopters),
             }
         }
         other => Ok(verdict(other)),
@@ -296,14 +296,19 @@ impl ScratchCopy {
         Ok(Self { dir, wallet })
     }
 
-    /// M4: R1's drop, then the upstream open and load under
+    /// M4: the conversion, then the upstream open and load under
     /// `LoadPolicy::Strict`, on the copy, with `open`'s settings (journal mode, synchronous, busy
     /// timeout, flush mode, whether auto-backups are on) and its backup
     /// directory moved into scratch. A failure on the data is a refusal
     /// before the real file is touched; a failure of the machine is a
     /// retryable [`StoreUpgradeError::Io`], except SQLite refusing to write
     /// the copy ([`write_refused`]), which is refused.
-    fn rehearse(&self, state: ForkState, open: &SqlitePersisterConfig) -> Result<Precheck> {
+    fn rehearse(
+        &self,
+        state: ForkState,
+        open: &SqlitePersisterConfig,
+        adopters: &Adopters,
+    ) -> Result<Precheck> {
         let failed = |detail: String| {
             Ok(Precheck::Refuse {
                 reason: StoreUpgradeError::UpgradeRehearsalFailed { detail },
@@ -320,13 +325,15 @@ impl ScratchCopy {
             Err(e) if sqlite_fault(&e) => return Err(machine_fault(e)),
             Err(e) => return failed(format!("open the copy: {e}")),
         };
-        match crate::reconcile::drop_external_reference(&conn) {
+        let converted = conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .and_then(|()| crate::reconcile::convert(&conn, state.stage, adopters))
+            .and_then(|()| conn.execute_batch("COMMIT"));
+        match converted {
             Ok(()) => {}
-            Err(e) if write_refused(&e) => {
-                return unwritable(format!("drop contacts.external_account_reference: {e}"));
-            }
+            Err(e) if write_refused(&e) => return unwritable(format!("convert the copy: {e}")),
             Err(e) if sqlite_fault(&e) => return Err(machine_fault(e)),
-            Err(e) => return failed(format!("drop contacts.external_account_reference: {e}")),
+            Err(e) => return failed(format!("convert the copy: {e}")),
         }
         drop(conn);
         let mut config = open.clone();
@@ -371,6 +378,11 @@ impl ScratchCopy {
             }
             Err(e) if persistence_fault(&e) => return Err(machine_fault(e)),
             Err(e) => return failed(format!("upstream load: {e}")),
+        }
+        drop(persister);
+        let conn = open_existing(&self.wallet).map_err(map_sqlite("open the migrated copy"))?;
+        if let Some(object) = crate::shapes::check_migrated(&conn, &state.versions, adopters)? {
+            return failed(format!("{object} is not this build's once migrated"));
         }
         Ok(Precheck::Fork {
             versions: state.versions,

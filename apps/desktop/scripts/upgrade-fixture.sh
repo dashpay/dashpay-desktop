@@ -15,7 +15,7 @@
 #   scripts/upgrade-fixture.sh v0.2.0 981af3a867cdd8560af5feb73c66cac443923d5541ed70c3440ff4a6b64f6e0f
 set -euo pipefail
 tag=${1:?usage: upgrade-fixture.sh <release tag, e.g. v0.2.0> <sha256 of its linux-amd64 .deb>}
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "upgrade-fixture: $tag is not a release tag" >&2; exit 2; }
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "upgrade-fixture: $tag is not a release tag" >&2; exit 2; }
 pinned=${2:-${DW_UPGRADE_SHA256:-}}
 [[ $pinned =~ ^[0-9a-f]{64}$ ]] || { echo "upgrade-fixture: give the .deb's SHA-256 as the second argument or DW_UPGRADE_SHA256 (testdata/upgrade/README.md says where it comes from)" >&2; exit 2; }
 cd "$(dirname "$0")/.."
@@ -55,8 +55,11 @@ got=$(sha256sum "$work/assets/$deb" | awk '{ print $1 }')
 [[ "$got" == "$pinned" ]] || { echo "upgrade-fixture: $deb is $got, not the pinned $pinned" >&2; exit 1; }
 [[ -n "$want" && "$want" == "$got" ]] || { echo "upgrade-fixture: $deb does not match SHA256SUMS ($got, want ${want:-none})" >&2; exit 1; }
 # GitHub keeps the attestations of releases from before the move with the former owner (docs/release/verifying.md).
-gh attestation verify "$work/assets/$deb" --owner PastaPastaPasta \
-  --signer-workflow PastaPastaPasta/dashwallet-desktop/.github/workflows/release.yml --source-ref "refs/tags/$tag" >&2 ||
+from=(--repo dashpay/dashpay-desktop)
+if [[ $tag == v0.* ]]; then
+  from=(--owner PastaPastaPasta --signer-workflow PastaPastaPasta/dashwallet-desktop/.github/workflows/release.yml)
+fi
+gh attestation verify "$work/assets/$deb" "${from[@]}" --source-ref "refs/tags/$tag" >&2 ||
   { echo "upgrade-fixture: $deb has no build attestation from the release workflow at $tag" >&2; exit 1; }
 dpkg-deb -x "$work/assets/$deb" "$work/release"
 app="$work/release/usr/bin/$binary"

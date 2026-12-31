@@ -240,7 +240,7 @@ pub fn add_retired_row(path: &Path) {
         path,
         "INSERT INTO core_address_pool_retired (wallet_id, account_type, account_index, account_xpub, \
            pool_type, address_index, script, used) \
-         SELECT wallet_id, 'dashpay_external', 0, x'0488b21e', 2, 0, x'76a914' || randomblob(20) || x'88ac', 1 \
+         SELECT wallet_id, 'dashpay_external', 0, x'0488b21e', 2, 0, CAST(x'76a914' || randomblob(20) || x'88ac' AS BLOB), 1 \
          FROM wallets LIMIT 1",
     );
 }

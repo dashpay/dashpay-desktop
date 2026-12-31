@@ -1,16 +1,18 @@
 # Fixtures still owed (Q78 R5)
 
-The tests here run on copies of `testdata/upgrade/v0.1.0`, `v0.2.0` and
-`v0.3.0`, which are never edited. These fixtures are still missing. Each one
-is generated from fork pin c5917e6bd5 through the T4 dump crate, which reads
-copies only and records the fork rev and each file's sha256.
+The tests here run on copies of `testdata/upgrade/v0.1.0`, `v0.2.0`,
+`v0.3.0` and `v1.0.*`, and of `data/release-1.0`, which are never edited.
+These fixtures are still missing. Each one is generated from fork pin
+c5917e6bd5 through the T4 dump crate, which reads copies only and records the
+fork rev and each file's sha256.
 
 - **Rotated contact:** a v0.3.0-shape `wallet.sqlite` whose
   `core_address_pool_retired` has real rows written by a contact rotation.
   It must be refused at a pin without P9a and must count correctly at the
   integration-3 pin (`rotated_contact_fork_file_counts_correctly_with_p9a`).
   Until it exists, the tests insert one retired row by hand
-  (`tests::add_retired_row`).
+  (`tests::add_retired_row`). A 1.0 store with such rows is there:
+  `data/release-1.0/extended`.
 - **Stamped contact:** a contact whose `external_account_reference` is
   non-NULL, to show R1's drop loses nothing a later build reads.
 - **Fork V4 / V5 dev files:** `{1,2,3,4}`, `{1,2,3,5}` and `{1,2,3,4,5}`.
