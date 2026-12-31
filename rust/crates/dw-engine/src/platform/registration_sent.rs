@@ -58,7 +58,8 @@ struct Turn<'a>(&'a Registering, [u8; 32]);
 impl Registering {
     fn turn(&self, wallet: [u8; 32]) -> Option<Turn<'_>> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.insert(wallet).then_some(Turn(self, wallet))
+        // Made only where it is its turn: dropping one frees the wallet.
+        all.insert(wallet).then(|| Turn(self, wallet))
     }
 }
 
