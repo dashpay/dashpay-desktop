@@ -4,7 +4,7 @@
 use dpp::platform_value::string_encoding::Encoding;
 use tokio::sync::Notify;
 
-use super::super::own_spend_disk_tests::{add_contact_account, chain_lock, contact_address};
+use super::super::own_spend_disk_tests::{add_contact_account, contact_address};
 use super::super::psbt_sent_mark_tests::install_broadcaster;
 use super::*;
 use crate::platform::abandoned_payment::{
@@ -14,8 +14,8 @@ use crate::platform::{AbandonedPayment, KnownPayee, PaidFrom, PaymentArrival};
 use crate::send::SendFailure;
 
 const OTHER: &str = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
-const OPEN: &str = "shielded.earlier_open";
-const ARRIVED: &str = "shielded.earlier_arrived";
+pub(super) const OPEN: &str = "shielded.earlier_open";
+pub(super) const ARRIVED: &str = "shielded.earlier_arrived";
 const PART: u64 = COIN / 4;
 
 fn person(n: u8) -> KnownPayee {
@@ -29,7 +29,7 @@ fn person(n: u8) -> KnownPayee {
 /// A new payment: whom it pays, from which of the wallet's coins, and what the
 /// user was warned of.
 #[derive(Clone, Default)]
-struct New<'a> {
+pub(super) struct New<'a> {
     to: &'a [&'a str],
     coin: usize,
     payee: Option<KnownPayee>,
@@ -37,7 +37,7 @@ struct New<'a> {
     message: Option<&'a str>,
 }
 
-fn new<'a>(to: &'a [&'a str], coin: usize) -> New<'a> {
+pub(super) fn new<'a>(to: &'a [&'a str], coin: usize) -> New<'a> {
     New {
         to,
         coin,
@@ -103,7 +103,7 @@ impl Wallet {
     }
 
     /// What `new` is refused with, before its approval is used.
-    fn refused(&self, new: &New<'_>, because: &Transaction) -> &'static str {
+    pub(super) fn refused(&self, new: &New<'_>, because: &Transaction) -> &'static str {
         let (draft, grant) = (self.draft(new), self.grant());
         let code = names(self.engine.block_on(draft.prepare(grant.clone())), because);
         assert!(self.session().vault().grant_was_asked(&grant).is_ok());
@@ -113,7 +113,7 @@ impl Wallet {
     }
 
     /// `new` is prepared, and then left.
-    fn goes(&self, new: &New<'_>) {
+    pub(super) fn goes(&self, new: &New<'_>) {
         let draft = self.draft(new);
         let prepared = self.engine.block_on(draft.prepare(self.grant())).unwrap();
         self.engine.block_on(draft.abandon(prepared)).unwrap();
@@ -172,7 +172,7 @@ impl Wallet {
     }
 
     /// The user saw that `tx` arrived.
-    fn saw(&self, tx: &Transaction) {
+    pub(super) fn saw(&self, tx: &Transaction) {
         let dp = self.session().dashpay(self.id);
         let saw = dp.answer_earlier_payment(tx.txid().to_string(), true);
         assert_eq!(self.engine.block_on(saw).unwrap(), PaymentArrival::Shown);
@@ -183,13 +183,6 @@ impl Wallet {
         let session = self.session();
         let set = session.write_settings(self.id, vec![(key, to.map(Into::into))]);
         self.engine.block_on(set).unwrap();
-    }
-
-    fn chain_locked(&self) {
-        let height = self.tip.get();
-        let block = super::super::block_with(self.block(height)).block_hash();
-        chain_lock(&self.engine, &self.session(), self.id, height, block);
-        self.session().hub.settle_rereads();
     }
 }
 

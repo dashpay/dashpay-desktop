@@ -1009,6 +1009,14 @@ impl NetworkSession {
                 }
             }
         }
+        // A contact's payment lock is older than the wallet it comes back in,
+        // whatever the clocks say.
+        for t in tables.iter_mut().filter(|t| t.table == "dp_payment_lock") {
+            if let Some(i) = t.columns.iter().position(|c| c == "since") {
+                (t.rows.iter_mut().filter_map(|row| row.get_mut(i)))
+                    .for_each(|since| *since = SqlValue::Integer(0));
+            }
+        }
         strip_name_bidi_controls(&mut tables);
         let issued = bundled_issued(&tables, id)?;
         // Checked only: a restore scans no fewer addresses ahead than any

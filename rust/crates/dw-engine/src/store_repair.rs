@@ -99,7 +99,7 @@ const STAGED_KEY: &str = "staged";
 
 /// The account type of a contact's address pool: its coins are not given
 /// back.
-const CONTACT_POOL: &str = "dashpay_external";
+pub(crate) const CONTACT_POOL: &str = "dashpay_external";
 
 /// The fork's record of the claims its open dropped as unsigned.
 const LEGACY: &str = "core_dropped_unsigned_spends";

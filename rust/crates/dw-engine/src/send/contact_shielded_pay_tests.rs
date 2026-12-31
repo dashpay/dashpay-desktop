@@ -587,7 +587,10 @@ fn a_shielded_contact_payment_refuses_after_the_payee_while_spends_are_off() {
 
     let txid = Txid::from_byte_array([4; 32]);
     let pair = (id(ME), id(BOB));
-    (f.engine).block_on(f.session.lock_payment(f.wallet, pair, txid, vec![]));
+    (f.engine).block_on(
+        f.session
+            .lock_payment(f.wallet, pair, txid, Default::default()),
+    );
     let locked = |e: ContactError| match e {
         ContactError::PaymentLocked { txid } => txid,
         other => panic!("expected contact.payment_locked, got {other:?}"),

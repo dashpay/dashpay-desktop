@@ -19,7 +19,9 @@ cat > "$work/bin/gh" <<'EOF'
 case $2 in
   */check-runs/*) f=${2#*/check-runs/}; f=notes-${f%%/*} ;;
   "repos/o/r/actions/workflows/nightly.yml/runs?branch=main&per_page=100") f=runs ;;
-  *) f=jobs ;;
+  */actions/runs/7/attempts/1/jobs*) f=jobs ;;
+  */actions/runs/*/jobs*) f=${2#*/actions/runs/}; f=jobs-${f%%/*} ;;
+  *) exit 1 ;;
 esac
 [[ -f $F/$f ]] || exit 1
 jq -r "$4" "$F/$f"
@@ -27,11 +29,15 @@ EOF
 chmod +x "$work/bin/gh" "$work/ci/nightly-issue.sh"
 export PATH="$work/bin:$PATH" F=$work/f GH_REPO=o/r RUN=7 ATTEMPT=1 RUN_URL=https://x/runs/7 GITHUB_SHA=0123456789abcdef
 
-run() { # run ID EVENT TIME: a run on main, in December
-  jq --argjson id "$1" --arg e "$2" --arg t "2026-12-$3:00Z" '.workflow_runs += [{id: $id, event: $e, created_at: $t}]' "$F/runs" > "$F/r"
-  mv "$F/r" "$F/runs"
+run() { # run ID EVENT REGTEST REPORT [NOTE]: a run on main, later that day the higher its ID, with the conclusions of two of
+  # its jobs ("null": not done, "none": not listed yet) and what GitHub noted on the first
+  jq --argjson id "$1" --arg e "$2" '.workflow_runs += [{id: $id, event: $e, created_at: "2026-12-24T\($id + 10):00:00Z"}]' "$F/runs" > "$F/r"; mv "$F/r" "$F/runs"
+  jq -n --argjson id "$1" --arg a "$3" --arg b "$4" '{jobs: [{id: ($id * 100), name: "Regtest suites (T1)", conclusion: $a, steps: [{}]},
+    {id: ($id * 100 + 1), name: "Report the nightly\u0027s result", conclusion: $b, steps: [{}]}]
+    | map(select(.conclusion != "none") | .conclusion |= if . == "null" then null else . end)}' > "$F/jobs-$1"
+  jq -n --arg m "${5:-}" '[{message: $m}]' > "$F/notes-$(($1 * 100))"
 }
-start() { rm -rf "$F"; mkdir "$F"; echo '{"jobs": []}' > "$F/jobs"; echo '{"workflow_runs": []}' > "$F/runs"; run 7 workflow_dispatch 24T05:45; : > "$F/calls"; : > "$F/messages"; n=0; }
+start() { rm -rf "$F"; mkdir "$F"; echo '{"jobs": []}' > "$F/jobs"; echo '{"workflow_runs": []}' > "$F/runs"; run 7 workflow_dispatch null null; : > "$F/calls"; : > "$F/messages"; n=0; }
 job() { # job NAME CONCLUSION [NOTE]: a job of the night and what GitHub noted on it; the note "none" is one that never started
   n=$((n + 1))
   jq --argjson id "$n" --arg n "$1" --arg c "$2" '.jobs += [{id: $id, name: $n, conclusion: $c, html_url: "u", steps: [{}]}]' "$F/jobs" > "$F/j"
@@ -76,18 +82,35 @@ if grep -q "could not be listed" "$F/messages"; then echo "ok: in words"; else e
 start; job a success
 expect "a red result without a red job is still reported" "failed " "cancelled"
 
-start; job a failure; run 6 schedule 23T05:17; run 8 schedule 24T13:00
-expect "a late scheduled run of the same day does not silence the night it gave way to" "failed [a]" "failure"
-start; job a success; run 8 schedule 24T13:00
+start; job a failure; run 6 schedule failure success; run 8 schedule skipped skipped
+expect "a newer run that skipped its suites, and an older one, do not silence this night" "failed [a]" "failure"
+start; job a success; run 8 schedule skipped success
 expect "nor keep its green from closing the issue" "green " "success"
-start; job a failure; run 8 schedule 25T05:17
-expect "the next night does" "" "failure"
-start; job a failure; run 8 workflow_dispatch 24T13:00
-expect "and so does a newer one started by hand" "" "failure"
-start; job a failure; run 8 pull_request 25T05:17
+for event in schedule workflow_dispatch; do
+  start; job a success; run 8 "$event" failure success
+  expect "a newer $event night that failed keeps an older green one from closing the issue" "" "success"
+  start; job a failure; run 8 "$event" success null
+  expect "a newer $event night whose suites passed keeps an older one from opening it" "" "failure"
+  start; job a failure; run 8 "$event" cancelled success "$hand"
+  expect "a newer $event night cancelled by hand before anything failed does not" "failed [a]" "failure"
+  start; job a failure; run 8 "$event" null none
+  expect "nor one that still runs: it reports after this one" "failed [a]" "failure"
+done
+start; job a failure; run 8 schedule none none
+expect "nor one that has not decided yet" "failed [a]" "failure"
+start; job a success; run 8 schedule cancelled success "$late"
+expect "a newer night that ran out of time counts" "" "success"
+start; job a success; run 8 schedule cancelled success "$hand"
+jq '.jobs += [{id: 899, name: "b", conclusion: "failure", steps: [{}]}]' "$F/jobs-8" > "$F/j"; mv "$F/j" "$F/jobs-8"
+expect "and one cancelled by hand after a job had failed" "" "success"
+start; job a failure; run 8 schedule cancelled success "$hand"; run 9 schedule skipped skipped; run 10 workflow_dispatch null none; run 5 schedule success success
+expect "several such newer ones together do not silence this night" "failed [a]" "failure"
+start; job a failure; run 8 schedule success success; run 9 schedule skipped skipped
+expect "one that counts, behind one that does not, does" "" "failure"
+start; job a failure; run 8 pull_request success success
 expect "a pull request's run does not" "failed [a]" "failure"
-start; job a failure; echo '{"workflow_runs": []}' > "$F/runs"; run 8 schedule 24T13:00
-expect "a night too old to be in the list reports nothing" "" "failure"
 start; job a failure; rm "$F/runs"
 expect "when the runs cannot be read, the issue is left as it is" "error" "failure"
+start; job a failure; run 8 schedule success success; rm "$F/jobs-8"
+expect "and so when the jobs of a newer one cannot" "error" "failure"
 exit "$fail"
