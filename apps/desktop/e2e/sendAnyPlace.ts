@@ -1,0 +1,56 @@
+import { expect, type Page } from "@playwright/test";
+import { IDENTITY } from "../src/fixture/dashpay";
+import { fixtureUrl } from "./helpers";
+import { dashWalletHolds } from "./sendFunds";
+
+export const USERNAME = `dashpay://user?id=${IDENTITY.mallory}&username=mallory`;
+
+/** What Shielded says while the app still prepares it. */
+export const PENDING = ["isn't read yet", "isn't bound yet", "is in its first scan"] as const;
+export type Pending = (typeof PENDING)[number];
+const SAYS: Partial<Record<Pending, object>> = { "isn't bound yet": { account: "binding", ready: false }, "is in its first scan": { scanning: true, ready: false } };
+
+const shielded = (page: Page, set: object) => page.evaluate((set) => {
+  const f = window.__dwFixture!;
+  Object.assign(f.world.pending.shielded!, set);
+  f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+}, set);
+
+/** Send, on the Dash wallet because Shielded is still being prepared. */
+export async function openPending(page: Page, state: Pending, extra = "", openSend = async () => page.getByTestId("shortcut-send").click(), start = async (options: string) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light", options));
+  await page.getByTestId("shortcut-send").waitFor();
+}) {
+  await start(`${state === "isn't read yet" ? "&hold=shielded_status" : ""}${extra}`);
+  await dashWalletHolds(page, 500_000_000);
+  if (SAYS[state]) await shielded(page, SAYS[state]);
+  await openSend();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core", { timeout: 10_000 });
+}
+
+/** Shielded is ready, with its balance, or with none. */
+export async function prepared(page: Page, state: Pending, holds = true) {
+  const now = { account: "bound", ready: true, scanning: false, ...(holds ? {} : { balance: "0" }) };
+  await shielded(page, now);
+  if (state === "isn't read yet") await page.evaluate(() => window.__dwFixture!.release("shielded_status"));
+}
+
+/** The username is entered, and found once what this returns is called. */
+export async function enterHeld(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(() => void ((window as unknown as { __find: () => void }).__find = window.__dwFixture!.hold("dashpay_verify_scanned", undefined, true)));
+  await page.getByTestId("pay-address").fill(USERNAME);
+  return () => page.evaluate(() => (window as unknown as { __find: () => void }).__find());
+}
+
+/** Notes in every frame which balances From lists, and where. */
+export const watchRows = (page: Page) => page.evaluate(() => {
+  const w = window as unknown as { __rows: string[] };
+  w.__rows = [];
+  const look = () => {
+    const now = [...document.querySelectorAll(".pay-from-row")].map((r) => `${r.getAttribute("data-testid")} ${Math.round(r.getBoundingClientRect().y)}`).join(", ");
+    if (now !== w.__rows.at(-1)) w.__rows.push(now);
+    requestAnimationFrame(look);
+  };
+  look();
+});
+export const rowsSeen = (page: Page) => page.evaluate(() => (window as unknown as { __rows: string[] }).__rows);
