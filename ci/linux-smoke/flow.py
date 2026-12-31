@@ -9,7 +9,8 @@ Ubuntu 24.04 with what setup.sh installs, and a user who may use sudo to install
 
 .deb:      install, first start, create a wallet, About, Lock and unlock, the update check, quit, remove.
 AppImage:  first start, restore the throwaway phrase of ci/rc-smoke/testnet-restore.json, sync, Receive, a small send to
-           the wallet's own address, Activity, the update check, quit, start again.
+           the wallet's own address, Activity, the update check, a payment as Send offers it (from Shielded), quit,
+           start again.
 --update-to: only that the installed OLD AppImage is offered NEW, installs it (the very file FILE), restarts into it and
            still opens its wallet. --candidates turns on release candidates first.
 
@@ -433,6 +434,48 @@ class Flow:
             until("the payment in Activity", 60, lambda: own_payments() > before, every=1)
             return f"lists the payment beside {before} earlier ones to itself today"
 
+        def send_shielded():
+            """As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there."""
+            if age(self.args.version) < age("1.0.3-rc.2"):
+                return "this version doesn't pick Shielded by itself: nothing sent"
+            app.click("sidebar-pay")
+            time.sleep(0.6)
+            if app.has("pay-tabs-address"):
+                app.click("pay-tabs-address")
+            app.type("pay-address", address)
+            app.type("pay-amount", "0.001")
+            app.click("pay-continue", 120)
+            until("a confirmation", 60, lambda: app.has("pay-route-confirm") or app.has("pay-confirm"))
+            if not app.has("pay-route-confirm"):
+                raise Failed("Send offered another balance than Shielded; nothing sent")
+            source = app.text("pay-route-confirm-from").strip()
+            if source != "Shielded balance":
+                raise Failed(f"the confirmation says From {source!r}; nothing sent")
+            fee = app.text("pay-route-fee").strip()
+            begin = time.monotonic()
+            app.click("pay-route-go", 60)
+
+            def state():
+                return app.js("return document.querySelector('[data-testid=\"pay-route-progress\"]')?.dataset.state||''")
+
+            def said():
+                return next((app.text(w).strip() for w in ("pay-route-refused", "pay-route-progress") if app.has(w)), "nothing on the screen")
+
+            until("the payment on its way, or the passphrase asked", 60,
+                  lambda: state() or app.has("grant-sheet-field") or app.has("pay-route-refused"))
+            if app.has("grant-sheet-field"):
+                app.type("grant-sheet-field", PASS)
+                app.click("grant-sheet-submit")
+            try:
+                until("the payment's result", 900, lambda: state() == "sent" or app.has("pay-route-refused"), every=2)
+            except TimedOut as e:
+                raise Failed(f"{e}; the app says: {said()[:300]}") from None
+            if state() != "sent":
+                raise Failed(said()[:300])
+            app.click("pay-route-done")
+            app.gone("pay-route-progress")
+            return f"0.001 tDASH from Shielded balance to the wallet's own address, fee {fee}: sent after {time.monotonic() - begin:.0f} s"
+
         def updates():
             self.about(app)
             if "-rc." in self.args.version:
@@ -468,6 +511,7 @@ class Flow:
         self.step("appimage-send", ["appimage-sync", "appimage-receive"], lambda: app, send)
         self.step("appimage-activity", ["appimage-send"], lambda: app, activity)
         self.step("appimage-updates", ["appimage-restore"], lambda: app, updates)
+        self.step("appimage-send-shielded", ["appimage-sync", "appimage-receive"], lambda: app, send_shielded)
         self.step("appimage-restart", ["appimage-restore"], lambda: app, again)
         self.step("appimage-quit", ["appimage-first-start"], lambda: app, leave, shot=False)
 

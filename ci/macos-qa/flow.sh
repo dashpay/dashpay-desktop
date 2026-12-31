@@ -347,6 +347,31 @@ send() {
   "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
   echo "0.01 tDASH sent to own address $to: Payment sent"
 }
+# As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there.
+send_shielded() {
+  local to from r; to=$(cat "$out/.receive-address")
+  home || return 1
+  "$ax" press "$pid" '^Send$' 30 || return 1
+  "$ax" press "$pid" '^Send to an address' 10 >/dev/null 2>&1 || true
+  "$ax" set "$pid" 'field:Dash address|^Send to' "$to" || return 1
+  "$ax" set "$pid" 'field:^Amount' 0.001 || return 1
+  "$ax" press "$pid" '^Review$' 120 AXButton || { echo "Review never enabled"; return 1; }
+  "$ax" wait "$pid" '^Confirm payment$' 60 || return 1
+  # The text after "From" in the confirmation, not the one on the page under it.
+  from=$("$ax" texts "$pid" '.' | awk '$0 == "Confirm payment" { seen = 1; label = 0; got = ""; next } !seen || got != "" { next } $0 == "From" { label = 1; next } label { got = $0 } END { print got }')
+  [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance; nothing sent"; return 1; }
+  local t0=$SECONDS
+  "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
+  if "$ax" wait "$pid" '^Enter your passphrase to authorize this payment\.$' 5 >/dev/null 2>&1; then
+    "$ax" set "$pid" secure:0 "$pass" || return 1
+    "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
+  fi
+  r=$("$ax" wait "$pid" '^(Payment sent|Payment not sent|Payment status unknown)$' 900) || { echo "no result after $((SECONDS - t0)) s; the app shows: $("$ax" texts "$pid" '[Pp]ayment|Sending|Dash wallet' | tail -n 6 | tr '\n' ';')"; return 1; }
+  [[ "$r" == "Payment sent"* ]] || { echo "result: $r"; return 1; }
+  "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
+  "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
+  echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s"
+}
 activity() {
   "$ax" press "$pid" '^Activity$' 30 || return 1
   sleep 3
@@ -547,6 +572,10 @@ step activity send activity
 step shielded-receive restore-wallet shielded_receive
 step shield synced-balance shield
 step after-shield shield after_shield
+# Send picks Shielded by itself from 1.0.3-rc.2 on (#3120). Intel Macs run the same page and engine, only slower.
+if [[ $(uname -m) == arm64 && ! "${TAG:-}" =~ ^v1\.0\.([0-2](-rc\..*)?|3-rc\.1)$ ]]; then
+  step send-shielded synced-balance,receive send_shielded
+fi
 step still-running first-launch alive
 
 kill "$pid" 2>/dev/null || true
