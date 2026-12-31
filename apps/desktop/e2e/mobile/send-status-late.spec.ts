@@ -54,7 +54,7 @@ for (const who of ["an address", "a contact", "a username"] as const) {
     await pays(page, "auto");
   });
 
-  test(`${who}, no answer, and one after five seconds with an amount typed: ${steps ? "the Dash wallet pays" : "it is waited for"}`, async ({ page }, info) => {
+  test(`${who}, no answer, and one after five seconds with an amount typed: ${steps ? "the Dash wallet pays until then" : "it is waited for"}`, async ({ page }, info) => {
     await enter(page, who, info.project.name);
     await pass(page, 5_000);
     await page.clock.resume();
@@ -64,7 +64,7 @@ for (const who of ["an address", "a contact", "a username"] as const) {
     else await expect(review(page)).toBeDisabled();
     await answer(page);
     await expect(page.getByText("Syncing Shielded…")).toHaveCount(0);
-    await pays(page, steps ? "core" : "auto");
+    await pays(page, "auto");
   });
 
   test(`${who}, Shielded picked: it is waited for, and the form says so`, async ({ page }, info) => {

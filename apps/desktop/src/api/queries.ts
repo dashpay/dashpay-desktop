@@ -70,7 +70,8 @@ export const keys = {
   /** What Dash moved from Shielded for a payment that was not sent (pay/paymentMoves.ts). */
   paymentMoves: (walletId: string) => ["balance", walletId, "payment-moves"] as const,
   // Under "dashpay" like the Platform keys: `platform{domain:"shielded"}` re-reads them all.
-  shieldedStatus: (walletId: string) => ["dashpay", "shielded", "status", walletId] as const,
+  shieldedStatusAll: ["dashpay", "shielded", "status"] as const,
+  shieldedStatus: (walletId: string) => [...keys.shieldedStatusAll, walletId] as const,
   shieldedSyncInfo: (walletId: string) => ["dashpay", "shielded", "syncInfo", walletId] as const,
   shieldedAll: ["dashpay", "shielded"] as const,
   shieldedHistoryAll: ["dashpay", "shielded", "history"] as const,
@@ -85,7 +86,7 @@ export const keys = {
   earlierPayments: (walletId: string, to: string, identity: string | null, dash: string | null, open: string) => ["earlierPayments", walletId, to, identity, dash, open] as const,
   unfinishedTransfers: (walletId: string) => ["dashpay", "unfinished", walletId] as const,
   unfinishedTransfersAll: ["dashpay", "unfinished"] as const,
-  shieldedQuote: (walletId: string, request: string) => ["shieldedQuote", walletId, request] as const,
+  shieldedQuote: (walletId: string, request: string, basis: string | null = null) => ["shieldedQuote", walletId, request, basis] as const,
   // Under "dashpay": a `platform{domain:"platformAddresses"}` event is a domain events.ts does not
   // name, which it answers by invalidating everything under that prefix.
   platformAddresses: (walletId: string) => ["dashpay", "platformAddresses", walletId] as const,
@@ -820,12 +821,19 @@ export function useShieldedMoves(walletId: string) {
   return useQuery({ queryKey: keys.shieldedMoves(walletId), queryFn: () => b.shieldedMoves(walletId), retry: false });
 }
 
-/** What `request` costs and buys, read while the sheet asks to confirm it. */
-export function useShieldedQuote(walletId: string, request: ShieldedRequest | null) {
+/** What `request` costs and buys, read while the sheet asks to confirm it. An answer is of the balance it was asked
+ * for: once that has changed it is asked again, unless the move `runs`. */
+export function useShieldedQuote(walletId: string, request: ShieldedRequest | null, runs = false) {
   const b = useBackend();
+  const fromShielded = request !== null && request.kind !== "add" && request.kind !== "resume";
+  const status = useShieldedStatus(walletId, false, fromShielded).data;
+  const held = useRef<string | null>(null);
+  if (!runs) held.current = fromShielded && status ? `${status.ready} ${status.balance} ${status.unseen}` : null;
+  // The earlier payments a send was warned of change nothing it costs: its review shares the form's quote.
+  const key = keys.shieldedQuote(walletId, JSON.stringify(request?.kind === "send" ? { ...request, acceptEarlier: undefined } : request), held.current);
   return useQuery({
-    // The earlier payments a send was warned of change nothing it costs: its review shares the form's quote.
-    queryKey: keys.shieldedQuote(walletId, JSON.stringify(request?.kind === "send" ? { ...request, acceptEarlier: undefined } : request)),
+    queryKey: key,
+    placeholderData: (last: ShieldedQuoteView | undefined, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
     queryFn: async (): Promise<ShieldedQuoteView> => {
       switch (request?.kind) {
         case "add": {

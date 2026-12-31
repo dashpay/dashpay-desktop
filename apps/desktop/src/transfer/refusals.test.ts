@@ -54,6 +54,16 @@ it.each([
 });
 
 it("keeps the network minimum when Max cannot move enough", () => {
-  const error = appError("credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, otherArrivingDuffs: 0 });
+  const error = appError("credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, heldDuffs: 0, otherArrivingDuffs: 0 });
   expect(coreMaxRefusal(error, true, dash, shown.masked())).toBe(`Max can move only ${shown.masked()}, which is less than the smallest amount, 0.00056001 tDASH.`);
+});
+
+it("sends the person to Repair for an earlier move that may have been sent, for Max as for an amount", () => {
+  const error = appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" });
+  const platform = (all: boolean) => fundErrorText(error, credits, dash, { request: { kind: "add", duffs: 0, all } });
+  const shielded = (max: boolean) => shieldedErrorText(error, credits, dash, "add", null, max);
+  for (const said of [platform, shielded]) {
+    expect(said(true)).toBe(said(false));
+    expect(said(true)).toContain("Open Tools ▸ Repair to settle it");
+  }
 });

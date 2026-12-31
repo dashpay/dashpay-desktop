@@ -27,6 +27,7 @@ use platform_wallet::PlatformEventHandler;
 use platform_wallet::changeset::BlockSpend;
 use platform_wallet::events::WalletEvent;
 use platform_wallet::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
+use platform_wallet::spv::HeaderLookup;
 
 use crate::history::{ForkRestorations, HistoryStore};
 use crate::pump::{EventPump, NewTxs, PumpTarget, TxidSet};
@@ -615,14 +616,9 @@ const STAMP_MAX_AGE: u64 = 3 * 3600;
 pub(crate) type SweepNewsHook =
     Box<dyn Fn(WalletId, crate::coinjoin::SweepNews<'_>) -> Option<bool> + Send + Sync>;
 
-/// The hash of the block the SPV header chain holds at a height; `None`
-/// unless the header store has one there (`SpvRuntime::header_hash_at`
-/// answered `Found`).
-pub(crate) type HeaderSource = Arc<
-    dyn Fn(u32) -> futures_util::future::BoxFuture<'static, Option<dashcore::BlockHash>>
-        + Send
-        + Sync,
->;
+/// What the SPV header chain holds at a height (`SpvRuntime::header_hash_at`).
+pub(crate) type HeaderSource =
+    Arc<dyn Fn(u32) -> futures_util::future::BoxFuture<'static, HeaderLookup> + Send + Sync>;
 
 /// What drops the history's transactions built on a sweep's: the wallet
 /// and what the sweep dropped that can never confirm (`tx_actions`, #739).
@@ -666,6 +662,9 @@ impl HeldSend {
             .min()
     }
 }
+
+/// Notes the blocks of a wallet's payouts to contacts.
+type PayoutBlocks = Box<dyn Fn(WalletId, Vec<crate::platform::PaidInBlock>) + Send + Sync>;
 
 /// Claims the coins of a wallet's payments a fork took out of their block, above a height.
 type ReplacedClaims = Box<dyn Fn(WalletId, Option<u32>) + Send + Sync>;
@@ -725,6 +724,7 @@ pub(crate) struct SessionHub {
     /// Claims the coins of payments a fork took out of their block, and reads
     /// the balances again.
     replaced_claims: OnceLock<ReplacedClaims>,
+    payout_blocks: OnceLock<PayoutBlocks>,
     /// Sweeps a redelivered payment a ChainLock defeat abandoned, before
     /// its balance is published (#1225).
     defeat_resweep: OnceLock<Box<dyn Fn(WalletId, Txid) + Send + Sync>>,
@@ -783,6 +783,9 @@ pub(crate) struct SessionHub {
     /// The wallets a status read found ready (a ledger restored from the
     /// store), before any pass of this session scanned them.
     shielded_ready: Mutex<HashSet<WalletId>>,
+    /// The wallets a status read found a Shielded balance of whose notes
+    /// could not be marked as found.
+    shielded_unmarked: Mutex<HashSet<WalletId>>,
     /// Each wallet's last Platform-address pass of this session; absent
     /// (pending) until a pass ran for it.
     platform_addresses: Mutex<HashMap<WalletId, crate::platform::AddressSync>>,
@@ -1187,6 +1190,16 @@ impl SessionHub {
         lock(&self.shielded_ready).insert(wallet);
     }
 
+    /// `wallet` holds Dash in Shielded, but no mark on disk says so.
+    pub(crate) fn note_shielded_unmarked(&self, wallet: WalletId) {
+        lock(&self.shielded_unmarked).insert(wallet);
+    }
+
+    /// Whether [`Self::note_shielded_unmarked`] said so this session.
+    pub(crate) fn shielded_unmarked(&self, wallet: WalletId) -> bool {
+        lock(&self.shielded_unmarked).contains(&wallet)
+    }
+
     /// `wallet`'s last Platform-address pass of this session.
     pub(crate) fn platform_addresses(&self, wallet: WalletId) -> crate::platform::AddressSync {
         (lock(&self.platform_addresses).get(&wallet).copied())
@@ -1300,6 +1313,7 @@ impl SessionHub {
             look_again: Mutex::default(),
             balance_reread: OnceLock::new(),
             replaced_claims: OnceLock::new(),
+            payout_blocks: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
             held_refresh: OnceLock::new(),
             held_refresh_queued: std::sync::atomic::AtomicBool::new(false),
@@ -1325,6 +1339,7 @@ impl SessionHub {
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
+            shielded_unmarked: Mutex::new(HashSet::new()),
             platform_addresses: Mutex::new(HashMap::new()),
             dead_children: Mutex::new(Vec::new()),
             retired_invalid: Mutex::new(HashMap::new()),
@@ -1544,6 +1559,11 @@ impl SessionHub {
     /// (once).
     pub(crate) fn attach_replaced_claims(&self, run: ReplacedClaims) {
         let _ = self.replaced_claims.set(run);
+    }
+
+    /// Sets what notes the blocks of payouts to contacts (once).
+    pub(crate) fn attach_payout_blocks(&self, run: PayoutBlocks) {
+        let _ = self.payout_blocks.set(run);
     }
 
     /// The coins of `wallet`'s payments a fork took out of their block are claimed
@@ -2018,19 +2038,47 @@ impl SessionHub {
 
     /// Sets the SPV header chain the sweep records' evidence is checked
     /// against.
-    pub(crate) fn attach_headers(&self, headers: HeaderSource) {
+    pub(crate) fn attach_header_source(&self, headers: HeaderSource) {
         *self.headers.write().unwrap_or_else(|p| p.into_inner()) = Some(headers);
+    }
+
+    /// Tests: the headers a chain has; none at another height reads.
+    #[cfg(test)]
+    pub(crate) fn attach_headers(
+        &self,
+        headers: Arc<
+            dyn Fn(u32) -> futures_util::future::BoxFuture<'static, Option<dashcore::BlockHash>>
+                + Send
+                + Sync,
+        >,
+    ) {
+        self.attach_header_source(Arc::new(move |height| {
+            let found = headers(height);
+            Box::pin(async move {
+                let unread = || HeaderLookup::Unreadable("a test's".into());
+                found.await.map_or_else(unread, HeaderLookup::Found)
+            })
+        }));
+    }
+
+    /// What the SPV header chain holds at `height`.
+    pub(crate) async fn header_at(&self, height: u32) -> HeaderLookup {
+        let source = (self.headers.read())
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match source {
+            Some(source) => source(height).await,
+            None => HeaderLookup::NoSource,
+        }
     }
 
     /// The hash of the block the SPV header chain holds at `height`, if the
     /// header store has one.
     pub(crate) async fn header_hash(&self, height: u32) -> Option<dashcore::BlockHash> {
-        let source = self
-            .headers
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()?;
-        source(height).await
+        match self.header_at(height).await {
+            HeaderLookup::Found(hash) => Some(hash),
+            _ => None,
+        }
     }
 
     /// [`Self::header_hash`] of each of `heights` that has one.
@@ -2659,6 +2707,7 @@ impl SessionHub {
     /// this load's.
     fn forget_shielded_passes(&self, id: &WalletId) {
         lock(&self.shielded_ready).remove(id);
+        lock(&self.shielded_unmarked).remove(id);
         lock(&self.platform_addresses).remove(id);
         lock(&self.shielded_synced).remove(id);
         lock(&self.shielded_failed).remove(id);
@@ -3551,6 +3600,12 @@ impl SessionHub {
         }
         let now = Some(unix_now());
         self.run_sweep_retry(id);
+        let paid = crate::platform::paid_in_blocks(event);
+        if !paid.is_empty()
+            && let Some(note) = self.payout_blocks.get()
+        {
+            note(id, paid);
+        }
         let carried = carried_txids(event);
         if !carried.is_empty() {
             self.history

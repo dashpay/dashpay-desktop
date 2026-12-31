@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./base";
 import { LANGS } from "../languageFit";
-import { enterHeld, openPending, PENDING, prepared, rowsSeen, shielded, watchRows } from "../sendAnyPlace";
+import { enterHeld, LEFT, openPending, PENDING, prepared, rowsSeen, shielded, watchRows } from "../sendAnyPlace";
 import { openPhone, settle } from "./phone";
 
 // "Any balance" has its place in the phone's From sheet too while Shielded is still being prepared (#3244).
@@ -14,7 +14,7 @@ for (const state of PENDING)
     const find = await enterHeld(page);
     await page.getByTestId("pay-from-fold").tap();
     const any = page.getByTestId("pay-from-auto");
-    if (state === "isn't read yet" || state === "isn't bound yet") await expect(any.getByRole("radio")).toBeChecked();
+    if (LEFT.includes(state)) await expect(any.getByRole("radio")).toBeChecked();
     else {
       await expect(any).toContainText("Syncing…");
       await expect(any.getByRole("radio")).toBeDisabled();
@@ -24,8 +24,8 @@ for (const state of PENDING)
     await watchRows(page);
     await find();
     await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
-    // A scan is not waited for: their Dash address is paid meanwhile.
-    if (state.includes("scan")) await expect(any.getByRole("radio")).toBeDisabled();
+    // Shielded's own first scan is not waited for: their Dash address is paid meanwhile.
+    if (state.includes("first scan")) await expect(any.getByRole("radio")).toBeDisabled();
     else await expect(any.getByRole("radio")).toBeChecked();
     await page.waitForTimeout(500);
     expect(await rowsSeen(page)).toHaveLength(1);

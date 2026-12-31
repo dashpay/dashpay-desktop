@@ -637,15 +637,19 @@ describe("Max", () => {
     expect(t.lines.coreToShielded.state).toMatchObject({ kind: "refused", whole: true, error: { code: SHIELDED_CODES.tooManyInputs } });
   });
 
-  describe("from the Dash wallet: what a Core Max leaves arriving is said before Confirm, with its amount, only when above 0; CoinJoin coins are no note", () => {
+  describe("from the Dash wallet: what a Core Max leaves arriving, locked or held is said before Confirm, with its amount, only when above 0; CoinJoin coins are no note", () => {
     const fmt = (d: number) => `${d} duffs`;
     const ARRIVING = "5000 duffs still arriving stays in your Dash wallet. Move it once it confirms.";
+    const HELD = "7000 duffs stays in your Dash wallet because it's locked or held.";
     it.each([
-      ["nothing left or arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
-      ["CoinJoin coins only", { inputs: 2, leftDuffs: 633, arrivingDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
-      ["coins still arriving only", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
-      ["both", { inputs: 2, leftDuffs: 633, arrivingDuffs: 5_000, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
-      ["mixed coins included", { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "both", mixedDuffs: 7_000 }, ["Continue moves the 7000 duffs of mixed coins first, in their own step. Then use Max again for the rest."]],
+      ["Dash the person locked", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 7_000, heldReason: "userLocked", coinSet: "fixture", mixedDuffs: 0 }, [`${HELD} You can unlock coins in Coin selection.`]],
+      ["Dash of an unfinished payment", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 7_000, heldReason: "reserved", coinSet: "fixture", mixedDuffs: 0 }, [HELD]],
+      ["Dash for a masternode, and some arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, heldDuffs: 7_000, heldReason: "masternode", coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING, HELD]],
+      ["nothing left or arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
+      ["CoinJoin coins only", { inputs: 2, leftDuffs: 633, arrivingDuffs: 0, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
+      ["coins still arriving only", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
+      ["both", { inputs: 2, leftDuffs: 633, arrivingDuffs: 5_000, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
+      ["mixed coins included", { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "both", mixedDuffs: 7_000 }, ["Continue moves the 7000 duffs of mixed coins first, in their own step. Then use Max again for the rest."]],
     ] as const)("%s", (_name, max, notes) => {
       expect(coreMaxNotes(max, fmt)).toEqual(notes);
     });

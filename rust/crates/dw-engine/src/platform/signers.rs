@@ -849,6 +849,9 @@ fn provider_error(e: SignerError) -> PlatformWalletError {
 #[derive(Debug, Clone)]
 pub struct VaultContactCrypto {
     signer: VaultSigner,
+    /// How often an extended public key was asked for.
+    #[cfg(test)]
+    pub(crate) asked: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl VaultContactCrypto {
@@ -856,7 +859,11 @@ impl VaultContactCrypto {
     /// or `Vault::platform_signer` under a `PlatformOp` grant).
     pub fn new(signer: VaultSigner) -> Result<Self, EngineError> {
         require_scope(&signer, SignerScope::DashPayCrypto)?;
-        Ok(Self { signer })
+        Ok(Self {
+            signer,
+            #[cfg(test)]
+            asked: Default::default(),
+        })
     }
 
     /// `contact_info_open`, telling a document apart from the signer: one
@@ -890,6 +897,8 @@ impl ContactCryptoProvider for VaultContactCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        #[cfg(test)]
+        (self.asked).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.signer
             .extended_public_key(path)
             .await

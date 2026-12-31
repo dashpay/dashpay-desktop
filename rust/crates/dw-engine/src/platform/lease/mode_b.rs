@@ -2626,7 +2626,8 @@ impl NetworkSession {
 
     /// [`Self::funding_call_permit`] for a drain of the CoinJoin account or
     /// a Core Max: the lock's fee comes out of its inputs, so the
-    /// quote is `inputs_duffs`, their sum, with no fee bound added.
+    /// quote is `inputs_duffs`, their sum, with no fee bound added. The coins
+    /// that stay are locked for the build.
     pub(crate) async fn drain_call_permit(
         &self,
         lease: &Lease,
@@ -2636,6 +2637,8 @@ impl NetworkSession {
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        let snapshot = self.fenced_coins(&fence).await?;
+        self.exclude_funding_under_fence(&fence, &snapshot).await?;
         self.quoted_funding_call_permit(lease, label, inputs_duffs, Some(0), step, key, fence)
             .await
     }

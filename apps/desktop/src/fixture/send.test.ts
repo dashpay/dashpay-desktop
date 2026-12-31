@@ -175,7 +175,7 @@ describe("fixture spend of unconfirmed funds (QT-065, owner ruling 2026-12-12)",
     const refusal = await cmd.draftEstimate(await draftFor(pay(10_000_000))).catch((e: cmd.AppError) => e);
     expect(refusal).toMatchObject({ code: "send.amount_exceeds_balance", data: { kind: "duffs", available: 5_000_000 } });
     const listed = (await cmd.utxos(W, { includeLocked: true, fullyMixedOnly: false, minConfirmations: null })).find((u) => u.outpoint.txid === pending.outpoint.txid);
-    expect(listed).toMatchObject({ receivedUnconfirmed: true, spendable: true });
+    expect(listed).toMatchObject({ dustLocked: false, receivedUnconfirmed: true, spendable: true });
     const d = await picked(2_000_000, pending.outpoint);
     const est = await cmd.draftEstimate(d);
     expect(est.waitsForIncoming).toBe(true);

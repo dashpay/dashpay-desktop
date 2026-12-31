@@ -291,6 +291,26 @@ fn a_done_move_takes_the_fee_on_its_fee_source() {
     assert_eq!((r.fee_taken, r.inputs[0].unseen), (None, 650));
 }
 
+/// A payout that failed once it was looked for may have been signed; one that
+/// ended in its call says whether it was.
+#[test]
+fn a_payout_that_was_looked_for_may_have_been_signed() {
+    let mut payout = record("p", 1, &[("a", 4)]);
+    (payout.kind, payout.signed) = (MoveKind::ToContact, false);
+    let unsigned = |m: &MoveRecord| ended_unsigned(&serde_json::to_string(m).unwrap());
+    // Its nonce went to another, and there is no document of its own.
+    let (mut moves, seen) = (vec![payout.clone()], seen(10, &[("a", Some(4))]));
+    settle(&mut moves, &seen);
+    settle_payouts(&mut moves, &seen, &[("p".to_owned(), false)].into());
+    assert_eq!(moves[0].state, PlatformActivityState::Failed);
+    assert!(!moves[0].holds());
+    assert!(!unsigned(&moves[0]));
+    payout.state = PlatformActivityState::Failed;
+    assert!(unsigned(&payout));
+    payout.signed = true;
+    assert!(!unsigned(&payout));
+}
+
 #[test]
 fn done_contact_payout_reports_actual_debit_or_estimated_fee() {
     let mut r = record("p1", 1, &[("a", 1), ("b", 1)]);

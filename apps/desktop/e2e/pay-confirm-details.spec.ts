@@ -44,11 +44,12 @@ for (const viewport of SIZES)
       await expect(field).toBeFocused();
       const before = await places(page);
       for (const p of before) expect(p.y + p.height, p.id).toBeLessThanOrEqual(viewport.height);
-      for (const id of ["pay-confirm-fee-mode", "pay-confirm-using", "pay-confirm-unsigned"]) await expect(page.getByTestId(id)).toHaveCount(0);
+      await expect(page.getByTestId("pay-confirm-using")).toContainText("Dash wallet");
+      for (const id of ["pay-confirm-fee-mode", "pay-confirm-unsigned"]) await expect(page.getByTestId(id)).toHaveCount(0);
 
       const details = await openConfirmDetails(page);
       await expect(details.getByTestId("pay-confirm-fee-mode")).toContainText("15 minutes (6 blocks)");
-      await expect(details.getByTestId("pay-confirm-using")).toContainText("Any available funds");
+      await expect(details.getByTestId("pay-confirm-using")).toHaveCount(0);
       await expect(details.getByTestId("pay-confirm-unsigned")).toBeInViewport({ ratio: 1 });
       expect(await places(page)).toEqual(before);
 

@@ -288,7 +288,7 @@ it("reads a Dash wallet to Platform Max review, with both fees taken from the am
   const q: PlatformFundQuote = {
     duffs: 30_196_983, feeDuffs: 1_304, totalDuffs: 30_198_287,
     feeCredits: "56000000", credits: "30140983000", to,
-    max: { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "set", mixedDuffs: 0 },
+    max: { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "set", mixedDuffs: 0 },
     grant: { maxDuffs: 30_198_287, maxCredits: "0" },
   };
   const html = renderWith(b, createElement(FundBody, { flow, walletId, network }), (c) =>
@@ -305,7 +305,7 @@ it("reads a Dash wallet to Shielded Max review with its fee as a bound and its T
   const q: ShieldQuote = {
     duffs: 100_000, feeDuffs: 1_044, totalDuffs: 101_044, poolFeeCredits: "10000000",
     credits: "90000000", grant: { maxDuffs: 101_044, maxCredits: "0" },
-    max: { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, coinSet: "set", mixedDuffs: 0 },
+    max: { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "set", mixedDuffs: 0 },
   };
   const html = renderToStaticMarkup(createElement(ShieldedReview, { quote: { kind: "add", quote: q }, request: { kind: "add", duffs: q.duffs, all: true }, fmt }));
   addsUp(html, "shielded-quote", shownDuffs);

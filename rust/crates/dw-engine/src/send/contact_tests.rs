@@ -3306,6 +3306,7 @@ mod payout;
 mod earlier_payee;
 
 mod kill9;
+mod next_address;
 
 impl Fixture {
     /// Closes the network and opens it again.

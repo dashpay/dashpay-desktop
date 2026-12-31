@@ -30,6 +30,7 @@ mod bringup;
 #[cfg(test)]
 mod close_unload_gate_tests;
 mod coin_choice;
+mod contact_addresses;
 mod contact_names;
 pub(crate) mod contact_payout;
 mod contacts;
@@ -81,6 +82,7 @@ mod payment_sync;
 mod payments;
 #[cfg(test)]
 mod payments_tests;
+mod payout_blocks;
 mod platform_addresses;
 pub(crate) mod platform_fund;
 #[cfg(test)]
@@ -110,6 +112,7 @@ pub(crate) mod registration_platform;
 mod registration_rows;
 pub(crate) mod registration_sent;
 mod registration_shielded;
+pub(crate) use payout_blocks::{PaidInBlock, paid_in_blocks};
 pub(crate) use registration_shielded::preserve_consumed_proofs;
 pub(crate) mod abandoned_payment;
 pub use abandoned_payment::AbandonedPayment;

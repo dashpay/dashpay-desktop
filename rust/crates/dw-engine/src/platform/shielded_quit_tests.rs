@@ -652,6 +652,43 @@ fn every_payment_sent_before_the_app_ended_is_in_activity_and_settles() {
     }
 }
 
+/// After a restart the balance is worth waiting for until a pass has looked.
+/// Then the notes of a payment open at the close stay out of it, and what of
+/// them comes back counts as still to come; also after another restart, and
+/// where Platform's proof was the last the app read. Once a scan finds the
+/// change it is the balance, and nothing more is to come.
+#[test]
+fn the_change_of_a_payment_open_at_the_close_is_still_to_come() {
+    let change: u64 = ROUTES.iter().map(|r| change(*r).value).sum();
+    let holds = |app: &Relaunched| {
+        let dp = app.session.dashpay(app.wallet);
+        let status = app.engine.block_on(dp.shielded_status()).unwrap();
+        (status.ready, status.balance, status.unseen)
+    };
+    for cut in ["sent quit", "sent kill", "proved quit", "proved kill"] {
+        let mut app = Relaunched::after(cut).unlocked();
+        let starts = |app: &Relaunched| {
+            let dp = app.session.dashpay(app.wallet);
+            assert!(!holds(app).0, "{cut}: not looked yet");
+            let info = app.engine.block_on(dp.shielded_sync_info()).unwrap();
+            assert_eq!((info.established, info.used), (false, Some(true)), "{cut}");
+        };
+        let landings = match cut.starts_with("sent") {
+            true => &[Landed::Unspent, Landed::Nowhere][..],
+            false => &[Landed::Nowhere][..],
+        };
+        for landed in landings {
+            starts(&app);
+            app.pass(*landed);
+            assert_eq!(holds(&app), (true, 0, Some(change)), "{cut}: {landed:?}");
+            app = app.again().unlocked();
+        }
+        starts(&app);
+        app.pass(Landed::Together);
+        assert_eq!(holds(&app), (true, change, Some(0)), "{cut}");
+    }
+}
+
 /// #3242: Platform proved the payments before the app ended, and the next
 /// whole scan settles them: a close does not cut it.
 #[test]

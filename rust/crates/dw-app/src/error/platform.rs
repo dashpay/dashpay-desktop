@@ -248,6 +248,8 @@ impl From<ShieldedError> for AppError {
                         arriving_duffs: m.arriving_duffs,
                         arriving_clears: m.arriving_clears,
                         arriving_block: m.arriving_block,
+                        held_duffs: m.held_duffs,
+                        held_reason: m.held_reason.map(|r| r.as_str().to_owned()),
                         other_arriving_duffs: m.other_arriving_duffs,
                     },
                     None => ErrorData::Number { value: min },
@@ -788,6 +790,8 @@ impl From<CreditsError> for AppError {
                         arriving_duffs: m.arriving_duffs,
                         arriving_clears: m.arriving_clears,
                         arriving_block: m.arriving_block,
+                        held_duffs: m.held_duffs,
+                        held_reason: m.held_reason.map(|r| r.as_str().to_owned()),
                         other_arriving_duffs: m.other_arriving_duffs,
                     },
                     None => ErrorData::Limit { duffs: min },
@@ -1378,11 +1382,14 @@ mod tests {
             arriving_duffs: 5_000,
             arriving_clears: false,
             arriving_block: Some(dw_engine::platform::CoreMaxArrivalBlock::Held),
+            held_duffs: 7_000,
+            held_reason: Some(dw_engine::platform::MaxHeldReason::UserLocked),
             other_arriving_duffs: 10_000,
         });
         let max = serde_json::json!({
             "kind": "maxMinimum", "min": 30_000, "duffs": 1_200, "leftDuffs": 40_000,
-            "arrivingDuffs": 5_000, "arrivingClears": false, "arrivingBlock": "held", "otherArrivingDuffs": 10_000
+            "arrivingDuffs": 5_000, "arrivingClears": false, "arrivingBlock": "held",
+            "heldDuffs": 7_000, "heldReason": "userLocked", "otherArrivingDuffs": 10_000
         });
         let below = [
             (

@@ -955,6 +955,7 @@ export function PayFooter({
   above,
   heldBy,
   waitsFor,
+  show,
 }: {
   reviewLabel?: string;
   /** What an incomplete form still needs. */
@@ -980,10 +981,21 @@ export function PayFooter({
   heldBy?: string;
   /** What a complete form waits for, where that is known. */
   waitsFor?: string;
+  /** Opens the move that the form waits for, or that holds it back. */
+  show?: { label: string; run: () => void } | null;
 }) {
   const t = useT();
   const fiat = usePhoneFiat(shown.phone);
   const waiting = incomplete ? incompleteText(form) : (waitsFor ?? t("pay.checking"));
+  // Outside #pay-reason, so Review's description stays the reason alone.
+  const shows = show && !incomplete && (
+    <>
+      {" "}
+      <DashButton variant="tintedBlue" size="small" data-testid="pay-show-move" onClick={show.run}>
+        {show.label}
+      </DashButton>
+    </>
+  );
   return (
     <div className="pay-footer" data-testid="pay-footer">
       {above}
@@ -994,7 +1006,7 @@ export function PayFooter({
             <span className="form-problem" id="pay-reason" data-testid="pay-problem">
               {problem}
             </span>
-            {/* Outside #pay-reason, so Review's description stays the reason alone. */}
+            {shows}
             {offer && (
               <span className="form-problem" data-testid="pay-offer">
                 {" "}
@@ -1021,9 +1033,12 @@ export function PayFooter({
             )}
           </span>
         ) : !ready ? (
-          <span className="field-hint" id="pay-reason" data-testid="pay-incomplete">
-            {waiting}
-          </span>
+          <>
+            <span className="field-hint" id="pay-reason" data-testid="pay-incomplete" data-waits={!incomplete && waitsFor ? "" : undefined}>
+              {waiting}
+            </span>
+            {shows}
+          </>
         ) : null}
       </div>
       <DashButton ref={reviewRef} type="submit" variant="filledBlue" size="large" data-testid="pay-continue" disabled={!ready} aria-describedby={heldBy} why={problem ?? (heldBy ? null : waiting)} whyId="pay-reason">

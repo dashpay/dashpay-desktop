@@ -4268,16 +4268,7 @@ fn spendable_of(snapshot: &crate::coins::CoinSnapshot) -> Spendable {
         .collect();
     let held = || policy.held.iter().filter(|c| !dust.contains(&c.outpoint));
     let held_reason = held()
-        .map(|c| match c.hold {
-            crate::coins::CoinHold::UserLock => MaxHeldReason::UserLocked,
-            crate::coins::CoinHold::DustLock => MaxHeldReason::Dust,
-            crate::coins::CoinHold::Masternode => MaxHeldReason::Masternode,
-            crate::coins::CoinHold::Reserved
-            | crate::coins::CoinHold::UnresolvedLock
-            | crate::coins::CoinHold::AwaitingHistory => MaxHeldReason::Reserved,
-            crate::coins::CoinHold::Denomination => MaxHeldReason::Denomination,
-            crate::coins::CoinHold::Unavailable => MaxHeldReason::Unavailable,
-        })
+        .map(|c| MaxHeldReason::of(c.hold))
         .min_by_key(|reason| reason.priority());
     Spendable {
         protected: policy.refused.len(),

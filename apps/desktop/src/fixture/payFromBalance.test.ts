@@ -133,6 +133,8 @@ describe("fixture contact payment from a balance", () => {
     expect(row).toMatchObject({ id: out.reference, kind: "withdrawal", status: "confirmed", credits: CREDITS, contact: { identity: BOB } });
     expect(before - BigInt(fixture.world.pending.shielded!.balance)).toBe(BigInt(CREDITS) + BigInt(q.feeCredits));
     expect((await cmd.dashpayContact(W, ME, BOB))?.paymentLock).toBeNull();
+    // Its change is found: only the used grant is in the way.
+    fixture.world.pending.shielded!.refreshUntil = undefined;
     expect(await refusal(cmd.contactPay(W, ME, BOB, { credits: CREDITS, source: "shielded", note: null, confirmUnrecorded: false, payee: knownContact(BOB), acceptEarlier: [] }, grant.id))).toBe("platform.grant_invalid");
   });
 

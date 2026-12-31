@@ -477,9 +477,7 @@ pub(crate) async fn quote(
         Err(refused) => return Err(or_stuck(session, wallet, refused).await),
         Ok(quote) => quote,
     };
-    if matches!(amount, FundAmount::Duffs { .. }) {
-        refreshed_step(session, wallet).await?;
-    }
+    refreshed_step(session, wallet).await?;
     Ok(quote)
 }
 

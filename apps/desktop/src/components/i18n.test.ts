@@ -159,7 +159,7 @@ describe("Coin Selection's Tree mode rows", () => {
     spendable: true,
     excluded: null,
     pendingUnproven: false,
-    receivedUnconfirmed: false,
+    dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
     assetLockSpendable: true,
   });
   const ONE = "yAddressOne0000000000000000000001";

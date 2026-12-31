@@ -251,7 +251,7 @@ export function buildCoins(variant: HistoryVariant, pendingTxid?: string, pendin
     assetLockSpendable: confirmations > 0,
     excluded: null,
     pendingUnproven: false,
-    receivedUnconfirmed: false,
+    dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
     ...extra,
   });
   return [
@@ -446,7 +446,7 @@ function sourceCoins(world: World, wallet: FixtureWallet, source: CoinSource): U
 const isSendAccount = (u: Utxo) => !u.coinjoinDenominated && u.coinjoinRounds === null;
 
 export function isAssetLockSpendable(coin: Utxo): boolean {
-  const held = coin as Utxo & { dustLocked?: boolean; masternodeHeld?: boolean; lockInput?: boolean };
+  const held = coin as Utxo & { lockInput?: boolean };
   const collateral = coin.amount === 100_000_000_000 || coin.amount === 400_000_000_000;
   const trackedCollateral = Boolean(held.lockInput && collateral && !held.userLocked && !held.dustLocked);
   return isSendAccount(coin) && coin.spendable && (trackedCollateral || (!coin.userLocked && !held.dustLocked && !coin.reserved && !coin.pendingUnproven && coin.excluded === null && !held.masternodeHeld)) && (coin.confirmations > 0 || coin.instantLocked);
@@ -454,10 +454,9 @@ export function isAssetLockSpendable(coin: Utxo): boolean {
 
 /** The fixture's funding-policy summary, matching dw-engine's held amount and main reason. */
 export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
-  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !(coin as { dustLocked?: boolean }).dustLocked && !isAssetLockSpendable(coin));
+  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !coin.dustLocked && !isAssetLockSpendable(coin));
   const reasonOf = (coin: Utxo): "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" => {
-    const c = coin as Utxo & { masternodeHeld?: boolean };
-    if (c.masternodeHeld) return "masternode";
+    if (coin.masternodeHeld) return "masternode";
     if (coin.reserved || coin.pendingUnproven) return "reserved";
     if (coin.userLocked) return "userLocked";
     if (coin.coinjoinDenominated) return "denomination";
@@ -473,7 +472,7 @@ export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: 
  * other. */
 export function limitDust(world: World): void {
   const limit = world.settings.dust;
-  for (const coin of world.wallets.flatMap((w) => w.coins) as (Utxo & { smallReceived?: boolean; dustLocked?: boolean })[])
+  for (const coin of world.wallets.flatMap((w) => w.coins) as (Utxo & { smallReceived?: boolean })[])
     if (coin.smallReceived) coin.dustLocked = coin.userLocked = limit !== null && coin.amount <= limit;
 }
 
@@ -840,7 +839,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
         spendable: true,
         assetLockSpendable: true,
         pendingUnproven: false,
-        receivedUnconfirmed: false,
+        dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
       });
     const row: TxRow = {
       txid: s.txid,
@@ -894,7 +893,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
         assetLockSpendable: true,
         excluded: null,
         pendingUnproven: false,
-        receivedUnconfirmed: false,
+        dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
       });
       recv.rows = [
         {

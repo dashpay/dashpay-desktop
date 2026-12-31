@@ -145,7 +145,7 @@ export function slowText(steps: number): string {
 
 function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hideNeeded: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
-  const quote = useShieldedQuote(walletId, flow.request);
+  const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const masked = useFormats(network);
@@ -584,7 +584,7 @@ export function useShieldedReceiveContent(walletId: string, network: NetworkInfo
 
 /** Why Pay can't send from Shielded now: syncing, a call running, another kind's result not yet seen
  * (a Transfer move), or nothing to send; `null` when it can. `estimating`: a confirmed move's change
- * or new note is not the engine's yet (`useShieldedEstimate`). */
-export function shieldedPayWhy(flow: ShieldedFlow, status: ShieldedStatus, estimating: boolean): string | null {
-  return shieldedWaitText(status) ?? (flow.running ? C.card.why.busy : flow.unseen && flow.kind !== "send" ? C.unseenSend : !shieldedDuffs(status) ? (estimating ? C.card.why.refreshing : C.card.why.empty) : null);
+ * or new note is not the engine's yet (`useShieldedEstimate`). `empty`: what an empty balance says. */
+export function shieldedPayWhy(flow: ShieldedFlow, status: ShieldedStatus, estimating: boolean, empty: string | null = C.card.why.empty): string | null {
+  return shieldedWaitText(status) ?? (flow.running ? C.card.why.busy : flow.unseen && flow.kind !== "send" ? C.unseenSend : !shieldedDuffs(status) ? (estimating ? C.card.why.refreshing : empty) : null);
 }

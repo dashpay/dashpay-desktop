@@ -166,6 +166,30 @@ fn drop_coin(w: &Wallet, outpoint: OutPoint) {
     });
 }
 
+/// A small coin that someone sent to an address of the account, with dust
+/// protection on: the move leaves it and takes the others, and it stays
+/// locked.
+#[test]
+fn the_move_leaves_a_small_coin_that_dust_protection_locked() {
+    let w = wallet_with_coins();
+    let small = w.credit_coinjoin(0x64, 1_000);
+    assert_eq!(plan(&w).len(), 4, "dust protection off");
+    let protects = w
+        .engine
+        .block_on(w.session.set_dust_protection(Some(1_000)));
+    protects.unwrap();
+    let coins = plan(&w);
+    assert_eq!(coins.len(), 3);
+    assert!(coins.iter().all(|c| !c.held && c.outpoint != small));
+    let funded = fund(&w, &coins, floor());
+    assert!(
+        matches!(funded.result, Err(FundError::Rejected(_))),
+        "{funded:?}"
+    );
+    assert_eq!(funded.signatures, 3, "only the planned coins");
+    assert_eq!(plan(&w).len(), 3);
+}
+
 /// The library's drain of the planned coins: its builder takes exactly
 /// them, the drain signer admits the build and signs each coin once, and
 /// the library then refuses its own broadcast (no SPV client) and untracks
