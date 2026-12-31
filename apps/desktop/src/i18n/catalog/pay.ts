@@ -252,6 +252,15 @@ export const pay = {
       nobodyAddressNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.",
       nobodySeveralNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to one of these addresses, the recipient could get both.",
     },
+    /** The records of the payments from the Shielded balance can't be read. The app knows of none: never say that there is one. */
+    unread: {
+      title: "Earlier payments can't be checked",
+      address: "The app can't check right now whether an earlier payment from your Shielded balance to this address may still go through. If one does, the recipient could get both.",
+      /** The new payment has several recipients. */
+      several: "The app can't check right now whether an earlier payment from your Shielded balance to one of these addresses may still go through. If one does, that recipient could get both.",
+      /** They could be read at Review, and no longer when it was sent. */
+      refused: "The app can't check right now whether an earlier payment may still go through, so this one wasn't sent. Review it again before sending.",
+    },
     /** Several, from whichever balances: it names none. */
     warnSeveral: {
       one: "Your earlier payment to {name} may still go through. If you pay again, they could get both.",

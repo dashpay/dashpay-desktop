@@ -79,7 +79,7 @@ use serde::{Deserialize, Serialize};
 use super::payout::PayoutSignature;
 use super::{Asks, FeeMode, Recipient, SendFailure, TxDraft, validate_recipients};
 use crate::coins::{CoinFilter, CoinInfo};
-use crate::platform::abandoned_payment::{self, Past, To};
+use crate::platform::abandoned_payment::{self, To};
 use crate::platform::{BudgetPurpose, ContactError, FlowKind, Waiting, lease::Lease};
 use crate::session::NetworkSession;
 use crate::{EngineError, WalletId};
@@ -164,6 +164,10 @@ pub struct RouteRecord {
     /// when the route shows again as not paid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// The earlier payments to the recipient that the user was warned of at
+    /// Start (txids): step 2 asks about any other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept_earlier: Vec<String>,
 }
 
 /// A route as the caller plans it from step 1's quote.
@@ -235,6 +239,7 @@ impl RouteState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteAutoRefusal {
     Send(SendFailure),
+    Contact(ContactError),
     Vault(VaultError),
     Other(String),
 }
@@ -243,6 +248,7 @@ impl RouteAutoRefusal {
     fn of(e: &EngineError) -> Self {
         match e {
             EngineError::Send(f) => Self::Send(f.clone()),
+            EngineError::Contact(e) => Self::Contact(e.clone()),
             EngineError::Vault(v) => Self::Vault(v.clone()),
             other => Self::Other(other.to_string()),
         }
@@ -252,6 +258,7 @@ impl RouteAutoRefusal {
     pub fn error(&self) -> EngineError {
         match self {
             Self::Send(f) => EngineError::Send(f.clone()),
+            Self::Contact(e) => EngineError::Contact(e.clone()),
             Self::Vault(v) => EngineError::Vault(v.clone()),
             Self::Other(s) => EngineError::Internal(s.clone()),
         }
@@ -286,9 +293,6 @@ pub(crate) struct RouteAutoRuntime {
     /// Each route's approved payment: its recipient, amount, lease and the
     /// vault grant that lease was redeemed from.
     payments: Mutex<HashMap<AutoKey, (String, u64, Lease, String)>>,
-    /// What each route's Start went past ([`RoutePlan::accept_earlier`]), until
-    /// its step 2 is sent.
-    past: Mutex<HashMap<AutoKey, Past>>,
     /// Routes whose ready funds step 2 sends without Finish.
     armed: Mutex<HashSet<AutoKey>>,
     /// The refusal of a route's last automatic attempt.
@@ -355,7 +359,6 @@ impl RouteAutoRuntime {
         self.payments.lock().unwrap().remove(key);
         self.armed.lock().unwrap().remove(key);
         self.refused.lock().unwrap().remove(key);
-        self.past.lock().unwrap().remove(key);
     }
 
     /// A full unlock was noted and the pass that arms open routes has not
@@ -1161,8 +1164,10 @@ impl NetworkSession {
         crate::platform::after_sends(self, wallet, &asks.to)
             .await
             .map_err(ContactError::from)?;
+        // Before `paying`, as step 2 takes them.
+        let _write = ROUTE_LOCK.lock().await;
         let _paying = self.paying(wallet).await;
-        let past = (self.past_abandoned(wallet, &asks, HashSet::new())).await?;
+        self.past_abandoned(wallet, &asks, HashSet::new()).await?;
         let fee_per_kb = super::RECOMMENDED_FEE_PER_KB;
         let payment = if let Some(grant) = plan.spend_grant {
             let terms = self.route_terms(wallet, &plan.recipient, plan.amount_duffs)?;
@@ -1192,7 +1197,6 @@ impl NetworkSession {
             None
         };
         let shown_auto = plan.auto;
-        let _write = ROUTE_LOCK.lock().await;
         let views = self.route_views_as(wallet, evidence, true).await?;
         if views.iter().any(|v| v.state.open()) {
             return Err(refused("open"));
@@ -1225,6 +1229,7 @@ impl NetworkSession {
             auto: false,
             unpaid: false,
             left: false,
+            accept_earlier: asks.accepted.iter().map(ToString::to_string).collect(),
         };
         let record = RouteRecord {
             auto: shown_auto && payment.is_none() && self.route_auto_usable(&record).await?,
@@ -1237,8 +1242,6 @@ impl NetworkSession {
             serde_json::to_string(&record).map_err(|e| EngineError::Internal(e.to_string()))?;
         self.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&value)))
             .await?;
-        let key = (wallet, record.id.clone());
-        self.route_auto.past.lock().unwrap().insert(key, past);
         if let Some((lease, grant)) = payment {
             self.route_auto.payments.lock().unwrap().insert(
                 (wallet, record.id.clone()),
@@ -1400,6 +1403,7 @@ impl NetworkSession {
             label: None,
             message: None,
         }])?;
+        draft.set_payee(None, record.accept_earlier.clone())?;
         // The rate step 1 moved the fee for: a route begun before an update
         // finishes at its own.
         draft.set_fee(FeeMode::PerKb(record.fee_per_kb))?;
@@ -1455,10 +1459,6 @@ impl NetworkSession {
         }
         sent?;
         let key = (wallet, id.to_owned());
-        let past = self.route_auto.past.lock().unwrap().remove(&key);
-        if let Some(past) = past {
-            abandoned_payment::went(self, wallet, &past).await;
-        }
         self.route_auto.forget(&key);
         self.route_view(wallet, record, Step1Evidence::Unknown, true)
             .await
@@ -1467,14 +1467,21 @@ impl NetworkSession {
     /// Finish: step 2 of a ready route under `grant` (a `Payment` grant for
     /// [`Self::route_terms`] of at least [`route_finish_cap`]), as [`Self::route_draft`] then
     /// [`Self::route_send`]. The user's Finish and the automatic step 2 both
-    /// go through here.
+    /// go through here. `accept_earlier`: the earlier payments to the recipient
+    /// that the user was warned of since Start (txids).
     pub async fn route_finish(
         self: &Arc<Self>,
         wallet: WalletId,
         id: &str,
         grant: String,
+        accept_earlier: Vec<String>,
     ) -> Result<RouteView, EngineError> {
         let draft = self.route_draft(wallet, id).await?;
+        if !accept_earlier.is_empty() {
+            let mut accepted = self.route_record(wallet, id).await?.accept_earlier;
+            accepted.extend(accept_earlier);
+            draft.set_payee(None, accepted)?;
+        }
         #[cfg(test)]
         if let Some(b) = self.route_auto.broadcaster.lock().unwrap().clone() {
             *draft.broadcaster.lock().unwrap() = Some(b);
@@ -1659,7 +1666,9 @@ impl NetworkSession {
             }
         }
         if let Some(lease) = self.route_auto.payment(wallet, &view.record) {
-            let outcome = self.route_finish(wallet, id, lease.id_string()).await;
+            let outcome = self
+                .route_finish(wallet, id, lease.id_string(), Vec::new())
+                .await;
             if outcome.as_ref().is_err_and(waits) {
                 return Some(outcome);
             }
@@ -1725,7 +1734,7 @@ impl NetworkSession {
                     let _ = release.await;
                 }
                 let id_of_grant = grant.id.clone();
-                let out = self.route_finish(wallet, id, grant.id).await;
+                let out = self.route_finish(wallet, id, grant.id, Vec::new()).await;
                 if out.is_err() {
                     self.vault().revoke_grant(&id_of_grant);
                 }
@@ -1773,6 +1782,7 @@ mod tests {
             auto: false,
             unpaid: false,
             left: false,
+            accept_earlier: Vec::new(),
         }
     }
 

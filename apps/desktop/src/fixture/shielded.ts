@@ -6,6 +6,7 @@
 
 import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
+import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
@@ -48,6 +49,8 @@ export interface ShieldedWorld {
   /** The upgrade could not move the old Shielded records, and why: every call, the status's
    * included, is `shielded.store_closed`. */
   closed?: "in_use" | "damaged" | "failed" | "no_upgrade_copy";
+  /** The records of the open payments can't be read (`open_sends.rs`). */
+  sendsUnread?: boolean;
   /** Keys bound and the notes scanned. */
   ready: boolean;
   /** A sync pass is running on a ready account. */
@@ -1007,7 +1010,7 @@ export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "ide
       .filter((p) => (to.includes(p.to) || (!!payee && (!!p.nobodys || p.identity === payee.identity || p.to === payee.dash))) && !(p.coin && spends.includes(p.coin)))
       .map((p) => {
         const nobodys = !!p.nobodys && !to.includes(p.to);
-        return { txid: p.txid, duffs: nobodys ? null : p.duffs, to: to.includes(p.to) ? p.to : null, arrived: !!p.arrived, from: "dash" as const, unsure: nobodys };
+        return { txid: p.txid, duffs: nobodys ? null : p.duffs, to: to.includes(p.to) ? p.to : null, arrived: !!p.arrived, from: "dash" as const, unsure: nobodys, unread: false };
       }),
     ...openSendsOf(w, to, payee),
   ];
@@ -1017,6 +1020,10 @@ export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "ide
 function openSendsOf(w: World, to: string[], payee: { identity: string; dash?: string | null; shielded?: string | null } | null | undefined): AbandonedPayment[] {
   const s = w.pending.shielded;
   if (!s || (to.length === 0 && !payee)) return [];
+  if (s.sendsUnread) {
+    if (payee) raise(SHIELDED_CODES.earlierUnchecked, "the open payments could not be read", { kind: "txid", txid: "" });
+    return [{ txid: UNREAD_PAYMENTS, duffs: null, to: null, arrived: false, from: "shielded", unsure: true, unread: true }];
+  }
   const ids = [...new Set([...s.unresolved, ...s.unrecorded].map((o) => o.activityId))];
   return ids.flatMap((id): AbandonedPayment[] => {
     const row = s.activity.find((a) => a.id === id);
@@ -1025,14 +1032,14 @@ function openSendsOf(w: World, to: string[], payee: { identity: string; dash?: s
     const theirs = (!!payee && row?.contact?.identity === payee.identity) || (at !== null && (to.includes(at) || at === payee?.dash || at === payee?.shielded));
     if (!theirs && (at !== null || row?.contact)) return [];
     if (!theirs && row?.kind === "sent" && !payee) return [];
-    return [{ txid: activityTxid(id), duffs: row && BigInt(row.credits) > 0n ? Number(BigInt(row.credits) / CREDITS_PER_DUFF) : null, to: at !== null && to.includes(at) ? at : null, arrived: false, from: "shielded", unsure: !theirs }];
+    return [{ txid: activityTxid(id), duffs: row && BigInt(row.credits) > 0n ? Number(BigInt(row.credits) / CREDITS_PER_DUFF) : null, to: at !== null && to.includes(at) ? at : null, arrived: false, from: "shielded", unsure: !theirs, unread: false }];
   });
 }
 
 function admitAbandoned(w: World, to: string[], payee: Parameters<typeof abandonedOf>[2], accepted: string[], spends: string[] = []) {
   for (const p of abandonedOf(w, to, payee, spends)) {
     if (p.arrived) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: p.txid });
-    if (!accepted.includes(p.txid)) raise(SHIELDED_CODES.earlierOpen, "an earlier payment to them", { kind: "txid", txid: p.txid });
+    if (!accepted.includes(p.txid)) raise(p.unread ? SHIELDED_CODES.earlierUnchecked : SHIELDED_CODES.earlierOpen, "an earlier payment to them", { kind: "txid", txid: p.txid });
   }
 }
 

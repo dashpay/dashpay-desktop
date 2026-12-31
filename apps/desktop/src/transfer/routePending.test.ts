@@ -17,6 +17,7 @@ const route = (o: Partial<SendRouteView> = {}): SendRouteView => ({
   state: { kind: "ready" },
   arrivedDuffs: 25_090_000,
   step1Known: true,
+  acceptEarlier: [],
   auto: { kind: "off" },
   ...o,
 });

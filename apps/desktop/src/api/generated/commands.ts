@@ -3005,10 +3005,11 @@ export function sendRoutes(walletId: string): Promise<Array<SendRouteView>> {
 /**
  * Step 2 of a ready two-step payment: pays the recipient the route's
  * amount from the Dash wallet under `grant` (a `payment` grant for
- * the route's payment), at most once.
+ * the route's payment), at most once. `accept_earlier`: the earlier
+ * payments to them that the user was warned of since Start (txids).
  */
-export function sendRouteFinish(walletId: string, id: string, grant: string): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_finish", { walletId, id, grant });
+export function sendRouteFinish(walletId: string, id: string, grant: string, acceptEarlier: Array<string>): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_finish", { walletId, id, grant, acceptEarlier });
 }
 
 /**
@@ -6270,7 +6271,7 @@ export type CommandArgs = {
   send_route_quote: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number };
   send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: Array<string> };
   send_routes: { walletId: string };
-  send_route_finish: { walletId: string; id: string; grant: string };
+  send_route_finish: { walletId: string; id: string; grant: string; acceptEarlier: Array<string> };
   send_route_cancel: { walletId: string; id: string };
   send_route_dismiss: { walletId: string; id: string };
   platform_cancel_quote: { walletId: string; of: string };
