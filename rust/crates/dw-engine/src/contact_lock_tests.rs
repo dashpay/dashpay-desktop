@@ -3,7 +3,10 @@
 
 use dpp::platform_value::string_encoding::Encoding;
 
-use super::super::own_spend_disk_tests::{add_contact_account, contact_address};
+use super::super::held_sends_tests::Unlisted;
+use super::super::own_spend_disk_tests::{
+    add_contact_account, add_contact_account_of, contact_address,
+};
 use super::abandoned_payment_tests::{ARRIVED, OPEN, new};
 use super::*;
 use crate::platform::LockResolution;
@@ -14,6 +17,19 @@ fn identity(n: u8) -> String {
 }
 
 impl Wallet {
+    /// The wallet has the contact's account, as it does once they accepted.
+    fn has_the_contact(&self) {
+        let (session, id) = (self.session(), self.id);
+        let known = self.engine.block_on(async {
+            let handle = session.wallet(&id).await.unwrap();
+            let info = crate::wallet_read::info_of(&handle).await.unwrap();
+            !(info.core_wallet.accounts.dashpay_external_accounts).is_empty()
+        });
+        if !known {
+            add_contact_account(&self.engine, &session, id);
+        }
+    }
+
     /// The contact waits for `tx`, whose outcome is not known.
     fn contact_waits_for(&self, tx: &Transaction) {
         self.lock_contact(tx);
@@ -73,6 +89,7 @@ impl Wallet {
             session.platform.payments.get(&self.id, &pair).is_some()
         };
         if held() {
+            self.has_the_contact();
             let checked = session.resolve_payment_lock_of(self.id, identity(1), identity(2));
             self.engine.block_on(checked).unwrap();
         }
@@ -85,6 +102,12 @@ impl Wallet {
 
     /// What a check says of `tx`.
     fn evidence(&self, tx: &Transaction) -> LockResolution {
+        self.has_the_contact();
+        self.evidence_now(tx)
+    }
+
+    /// The same with the wallet as it is.
+    fn evidence_now(&self, tx: &Transaction) -> LockResolution {
         let session = self.session();
         let pair = pair_of(&identity(1), &identity(2)).unwrap();
         (self.engine).block_on(session.lock_evidence(self.id, &pair, &tx.txid()))
@@ -399,7 +422,7 @@ fn an_older_lock_ends_as_in_1_0_2() {
     ] {
         for restarts in [false, true] {
             let wallet = Wallet::new();
-            add_contact_account(&wallet.engine, &wallet.session(), wallet.id);
+            wallet.has_the_contact();
             let paid = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
             let first =
                 super::super::spend_of(wallet.coins[0], vec![(paid.script_pubkey(), COIN / 2)]);
@@ -419,7 +442,7 @@ fn an_older_lock_ends_as_in_1_0_2() {
             wallet.chain_locked();
             if restarts {
                 wallet.restart();
-                add_contact_account(&wallet.engine, &wallet.session(), wallet.id);
+                wallet.has_the_contact();
                 says("a start later", LockResolution::Unknown);
                 wallet.rescans();
             }
@@ -785,7 +808,7 @@ fn the_lock_and_the_question_agree() {
 #[test]
 fn another_payment_to_another_address_of_the_contacts_was_sent() {
     let wallet = Wallet::new();
-    add_contact_account(&wallet.engine, &wallet.session(), wallet.id);
+    wallet.has_the_contact();
     let [first, next] = [0, 1].map(|n| contact_address(n).to_string());
     let first = wallet.pays(wallet.coins[0], COIN / 4, &first);
     wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
@@ -830,4 +853,235 @@ fn a_late_check_leaves_the_lock_of_the_next_payment() {
     session.platform.payments.restart();
     wallet.engine.block_on(session.load_payment_locks(id));
     assert_eq!(held(), next, "on disk too");
+}
+
+/// A lock of an older version or not, whose payment spent `coins` coins: the
+/// first went to `to` for good.
+fn lost(older: bool, coins: usize, to: &str) -> (Wallet, Transaction) {
+    let wallet = Wallet::new();
+    let paid = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+    let pays = vec![(paid.script_pubkey(), COIN / 2)];
+    let mut first = super::super::spend_of(wallet.coins[0], pays);
+    for coin in &wallet.coins[1..coins] {
+        let mut input = first.input[0].clone();
+        input.previous_output = *coin;
+        first.input.push(input);
+    }
+    wallet.lock_contact_at(&first, (!older).then_some(paid));
+    wallet.spent_with(0, &[to], Some(COIN / 8));
+    wallet.chain_locked();
+    (wallet, first)
+}
+
+/// What can't be read says nothing about the contact.
+#[test]
+fn a_check_that_can_not_read_the_wallet_frees_nobody() {
+    for older in [false, true] {
+        for to in [OTHER.to_owned(), contact_address(1).to_string()] {
+            let (wallet, first) = lost(older, 1, &to);
+            wallet.has_the_contact();
+            crate::wallet_read::gone_tests::detach(&wallet.engine, &wallet.session(), wallet.id);
+            let evidence = wallet.evidence_now(&first);
+            assert_eq!(evidence, LockResolution::Unknown, "older: {older}, {to}");
+        }
+    }
+}
+
+/// Nor does a history that was read in part, or not at all, while one of the
+/// coins is free: what else spends it may be missing. Once each is spent for
+/// good nothing can, so a history that never loads whole keeps nobody waiting.
+#[test]
+fn a_check_without_the_whole_history_frees_nobody() {
+    for older in [false, true] {
+        for (loaded, incomplete) in [(false, false), (true, true)] {
+            for coins in [1, 2] {
+                let (wallet, first) = lost(older, coins, OTHER);
+                let read = |loaded, incomplete| {
+                    (wallet.session().hub.history).with_wallet(wallet.id, |h| {
+                        h.loaded = loaded;
+                        h.load_incomplete = incomplete;
+                    });
+                    wallet.evidence(&first)
+                };
+                let case = format!("older: {older}, loaded: {loaded}, {coins} coins");
+                let evidence = match coins {
+                    1 => LockResolution::NotSent,
+                    _ => LockResolution::Unknown,
+                };
+                assert_eq!(read(loaded, incomplete), evidence, "{case}");
+                assert_eq!(read(true, false), LockResolution::NotSent, "{case}");
+            }
+        }
+    }
+}
+
+/// The same with a row of the wallet's that never reads again: the contact
+/// waits while the payment's second coin is free, and no longer.
+#[test]
+fn a_damaged_row_keeps_the_contact_waiting_only_while_a_coin_is_free() {
+    let (wallet, first) = lost(false, 2, OTHER);
+    let damaged = wallet.pays(wallet.coins[2], COIN / 4, OTHER);
+    wait_stored(&wallet.session(), wallet.id, &[damaged.txid()]);
+    let _row = Unlisted::without(&wallet, damaged.txid());
+    let starts = || {
+        wallet.restart();
+        let read = |h: &crate::history::WalletHistory| h.load_incomplete;
+        assert!((wallet.session().hub.history).read_wallet(&wallet.id, read));
+    };
+    starts();
+    assert_eq!(wallet.evidence(&first), LockResolution::Unknown);
+    assert!(wallet.waits());
+    wallet.spent_with(1, &[OTHER], Some(COIN / 8));
+    wallet.chain_locked();
+    starts();
+    assert_eq!(wallet.evidence(&first), LockResolution::NotSent);
+    assert!(!wallet.waits());
+}
+
+/// Without the contact's account the wallet doesn't know their addresses.
+#[test]
+fn a_check_without_the_contacts_account_frees_nobody() {
+    for older in [false, true] {
+        let (wallet, first) = lost(older, 1, OTHER);
+        let evidence = wallet.evidence_now(&first);
+        assert_eq!(evidence, LockResolution::Unknown, "older: {older}");
+        let evidence = wallet.evidence(&first);
+        assert_eq!(evidence, LockResolution::NotSent, "older: {older}");
+    }
+}
+
+/// The app frees the contact by itself when it opens the wallet.
+#[test]
+fn a_start_frees_the_contact_by_itself() {
+    let (wallet, _) = lost(false, 1, OTHER);
+    wallet.has_the_contact();
+    let session = wallet.session();
+    let pair = pair_of(&identity(1), &identity(2)).unwrap();
+    assert!((session.platform.payments).get(&wallet.id, &pair).is_some());
+    (wallet.engine).block_on(session.load_payment_locks(wallet.id));
+    assert!((session.platform.payments).get(&wallet.id, &pair).is_none());
+    assert!(!wallet.waits());
+}
+
+/// A payment of the other coin to the contact can still confirm: they wait,
+/// also behind a lock of an older version.
+#[test]
+fn a_pending_payment_of_the_other_coin_keeps_the_contact_waiting() {
+    let theirs = contact_address(1).to_string();
+    for older in [false, true] {
+        let (wallet, first) = lost(older, 2, OTHER);
+        wallet.has_the_contact();
+        let again = wallet.pays(wallet.coins[1], COIN / 4, &theirs);
+        assert_eq!(wallet.evidence(&first), LockResolution::Unknown, "{older}");
+        wait_stored(&wallet.session(), wallet.id, &[again.txid()]);
+        abandon(&wallet.engine, &wallet.session(), wallet.id, again.txid());
+        wallet.scan();
+        assert_eq!(wallet.evidence(&first), LockResolution::Unknown, "{older}");
+        assert!(wallet.waits());
+        wallet.spent_with(1, &[OTHER], Some(COIN / 8));
+        wallet.chain_locked();
+        assert_eq!(wallet.evidence(&first), LockResolution::NotSent, "{older}");
+        assert!(!wallet.waits());
+    }
+}
+
+/// The other coin went to somebody else before a start: that holds nobody.
+#[test]
+fn a_coin_that_went_elsewhere_before_a_start_keeps_nobody_waiting() {
+    for older in [false, true] {
+        let (wallet, first) = lost(older, 2, OTHER);
+        wallet.restart();
+        wallet.spent_with(1, &[OTHER], Some(COIN / 8));
+        wallet.chain_locked();
+        assert_eq!(wallet.evidence(&first), LockResolution::NotSent, "{older}");
+        assert!(!wallet.waits());
+    }
+}
+
+/// An address two accounts hold names nobody, whether it is another one of the
+/// contact's or the one the lock keeps.
+#[test]
+fn a_payment_to_an_address_two_accounts_hold_keeps_the_contact_waiting() {
+    let theirs = contact_address(1).to_string();
+    for older in [false, true] {
+        for (to, evidence) in [
+            (&*theirs, LockResolution::Unknown),
+            (OTHER, LockResolution::NotSent),
+        ] {
+            let (wallet, first) = lost(older, 1, to);
+            wallet.has_the_contact();
+            add_contact_account_of(&wallet.engine, &wallet.session(), wallet.id, [3; 32]);
+            assert_eq!(wallet.evidence(&first), evidence, "older: {older}, {to}");
+            assert_eq!(wallet.waits(), evidence == LockResolution::Unknown);
+        }
+    }
+    let kept = contact_address(0);
+    let wallet = Wallet::new();
+    wallet.has_the_contact();
+    add_contact_account_of(&wallet.engine, &wallet.session(), wallet.id, [3; 32]);
+    let first = super::super::spend_of(wallet.coins[0], vec![(kept.script_pubkey(), COIN / 2)]);
+    wallet.lock_contact_at(&first, Some(kept.clone()));
+    wallet.spent_with(0, &[&kept.to_string()], Some(COIN / 8));
+    wallet.chain_locked();
+    assert_eq!(wallet.evidence(&first), LockResolution::Unknown);
+    assert!(wallet.waits());
+}
+
+/// The locked payment itself in a block was sent, whoever else holds the
+/// address it paid.
+#[test]
+fn a_payment_in_a_block_to_an_address_two_accounts_hold_was_sent() {
+    for older in [false, true] {
+        for closed in [false, true] {
+            let wallet = Wallet::new();
+            wallet.has_the_contact();
+            add_contact_account_of(&wallet.engine, &wallet.session(), wallet.id, [3; 32]);
+            let to = contact_address(0);
+            let first = wallet.pays(wallet.coins[0], COIN / 4, &to.to_string());
+            wallet.lock_contact_at(&first, (!older).then_some(to));
+            assert!(wallet.waits());
+            wallet.in_the_next_block(&first);
+            wallet.scan();
+            wallet.chain_locked();
+            if closed {
+                wallet.restart();
+            }
+            let case = format!("older: {older}, closed: {closed}");
+            assert_eq!(wallet.evidence(&first), LockResolution::Sent, "{case}");
+            assert!(!wallet.waits(), "{case}");
+        }
+    }
+}
+
+/// A lock that doesn't say where its payment paid: the payment's record does,
+/// and an abandoned payment to the same address can still confirm.
+#[test]
+fn an_abandoned_payment_to_the_same_address_keeps_the_contact_waiting() {
+    for (to, evidence) in [
+        (FOREIGN, LockResolution::Unknown),
+        (OTHER, LockResolution::NotSent),
+    ] {
+        let wallet = Wallet::new();
+        let coins = CoinSource::Outpoints(wallet.coins[..2].to_vec());
+        let first = wallet.abandoned(coins, COIN + COIN / 2, false, None);
+        let kept = Locked {
+            inputs: first.input.iter().map(|i| i.previous_output).collect(),
+            to: None,
+            older: false,
+        };
+        let pair = pair_of(&identity(1), &identity(2)).unwrap();
+        let session = wallet.session();
+        (wallet.engine).block_on(session.lock_payment(wallet.id, pair, first.txid(), kept));
+        wallet.takes(wallet.coins[0], COIN / 4, OTHER);
+        wallet.chain_locked();
+        let again = wallet.pays(wallet.coins[1], COIN / 4, to);
+        wait_stored(&session, wallet.id, &[again.txid()]);
+        abandon(&wallet.engine, &session, wallet.id, again.txid());
+        drop(session);
+        wallet.scan();
+        let record = wallet.session().hub.history.get(&wallet.id, &first.txid());
+        assert!(record.is_some(), "the wallet has the payment's record");
+        assert_eq!(wallet.evidence(&first), evidence, "to {to}");
+        assert_eq!(wallet.waits(), evidence == LockResolution::Unknown);
+    }
 }

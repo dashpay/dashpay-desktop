@@ -267,6 +267,11 @@ impl Payees {
             .map(|s| s.contact)
     }
 
+    /// Whether two sides hold `script`, so that it names neither.
+    pub(crate) fn shares(&self, script: &ScriptBuf) -> bool {
+        self.scripts.get(script).is_some_and(Option::is_none)
+    }
+
     /// The counterparty record of `contact`.
     pub(crate) fn counterparty(&self, contact: &Identifier) -> Option<Counterparty> {
         self.parties.get(contact).cloned()

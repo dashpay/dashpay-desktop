@@ -22,6 +22,7 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::transaction_checking::TransactionContext;
 use platform_wallet::PlatformWalletInfo;
 
+use super::attribution::Payees;
 use super::contacts_model::identifier;
 use super::errors::{ContactError, PlatformError};
 use super::flows::DispatchState;
@@ -33,7 +34,7 @@ use super::payments::{
 use super::registration_flow::b58;
 use super::runtime::guard;
 use super::shielded_payout::ArmedPayout;
-use crate::history::TxEntry;
+use crate::history::{TxEntry, WalletHistory};
 use crate::send::check_payee;
 use crate::{EngineError, NetworkSession, PlatformChange, WalletId};
 
@@ -96,7 +97,8 @@ impl Locked {
     }
 }
 
-/// Every address of `pair`'s contact in the wallet.
+/// Every address of `pair`'s contact in the wallet: none where it lacks their
+/// account.
 fn contact_scripts(info: &PlatformWalletInfo, pair: &Pair) -> HashSet<ScriptBuf> {
     (info.core_wallet.accounts.dashpay_external_accounts.iter())
         .filter(|(key, _)| {
@@ -107,6 +109,59 @@ fn contact_scripts(info: &PlatformWalletInfo, pair: &Pair) -> HashSet<ScriptBuf>
         .flat_map(|pool| pool.addresses().values())
         .map(|info| info.address.script_pubkey())
         .collect()
+}
+
+/// How a payment is known to have paid a lock's contact.
+struct Payee {
+    /// Their addresses, and the one the locked payment paid.
+    theirs: HashSet<ScriptBuf>,
+    /// Those of them that another account holds too, which name nobody.
+    shared: HashSet<ScriptBuf>,
+    /// The wallet has the contact's own addresses.
+    known: bool,
+}
+
+impl Payee {
+    fn paid(among: &HashSet<ScriptBuf>, e: &TxEntry) -> bool {
+        (e.tx.output.iter()).any(|output| among.contains(&output.script_pubkey))
+    }
+
+    fn may_be_paid(&self, e: &TxEntry) -> bool {
+        Self::paid(&self.theirs, e) || Self::paid(&self.shared, e)
+    }
+
+    /// What `finals`, the final payments of coins among the lock's `coins`, say
+    /// of it; `complete`: nothing else is known that could still pay the contact.
+    /// While one of the coins is free, that needs the `whole` history.
+    fn says(
+        &self,
+        finals: &[&TxEntry],
+        coins: &HashSet<OutPoint>,
+        whole: bool,
+        complete: bool,
+    ) -> LockResolution {
+        if finals.iter().any(|e| Self::paid(&self.theirs, e)) {
+            return LockResolution::Sent;
+        }
+        let whole = whole || coins.is_subset(&coins_of(finals));
+        let elsewhere = !finals.is_empty() && !finals.iter().any(|e| self.may_be_paid(e));
+        match complete && whole && self.known && elsewhere {
+            true => LockResolution::NotSent,
+            false => LockResolution::Unknown,
+        }
+    }
+}
+
+/// Every coin that one of `payments` spends.
+fn coins_of(payments: &[&TxEntry]) -> HashSet<OutPoint> {
+    (payments.iter())
+        .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
+        .collect()
+}
+
+/// Whether the history lacks nothing that the wallet stored.
+fn loaded_whole(h: &WalletHistory) -> bool {
+    h.loaded && !h.load_incomplete
 }
 
 /// Whether the payment `txid` of `coins` can still confirm: no other one took
@@ -1259,30 +1314,61 @@ impl NetworkSession {
         txid: &Txid,
         inputs: &[OutPoint],
     ) -> LockResolution {
-        let theirs = match self.wallet(&id).await {
-            Ok(handle) => (crate::wallet_read::info_of(&handle).await)
-                .map(|info| contact_scripts(&info, pair))
-                .unwrap_or_default(),
-            Err(_) => HashSet::new(),
+        let Some(payee) = self.payee_of(id, pair, None, None).await else {
+            return LockResolution::Unknown;
         };
-        self.hub.history.read(&id, |txs| {
+        self.hub.history.read_wallet(&id, |h| {
             let spends =
                 |e: &TxEntry| (e.tx.input.iter()).any(|i| inputs.contains(&i.previous_output));
-            let by: Vec<&TxEntry> = (txs.iter())
+            let by: Vec<&TxEntry> = (h.txs.iter())
                 .filter(|(other, e)| {
                     *other != txid && matches!(e.context, TransactionContext::InChainLockedBlock(_))
                 })
                 .map(|(_, e)| e)
                 .filter(|e| spends(e))
                 .collect();
-            let mut to = by.iter().flat_map(|e| &e.tx.output);
-            if to.any(|output| theirs.contains(&output.script_pubkey)) {
-                LockResolution::Sent
-            } else if by.is_empty() {
-                LockResolution::Unknown
-            } else {
-                LockResolution::NotSent
-            }
+            // Another coin of it went to the contact in a payment that may still
+            // confirm. One to somebody else never pays them, so it must not
+            // count, whatever the history says of it.
+            let gone = coins_of(&by);
+            let waits = (h.txs.iter())
+                .filter(|(other, e)| *other != txid && spends(e))
+                .filter(|(_, e)| payee.may_be_paid(e))
+                .any(|(_, e)| (e.tx.input.iter()).all(|i| !gone.contains(&i.previous_output)));
+            let inputs = inputs.iter().copied().collect();
+            payee.says(&by, &inputs, loaded_whole(h), !waits)
+        })
+    }
+
+    /// How a payment is known to have paid `pair`'s contact, whose locked
+    /// payment paid `to`, or an output of `ours`, its record. `None` where the
+    /// wallet can't be read.
+    async fn payee_of(
+        &self,
+        id: WalletId,
+        pair: &Pair,
+        ours: Option<&TxEntry>,
+        to: Option<&Address>,
+    ) -> Option<Payee> {
+        let handle = self.wallet(&id).await.ok()?;
+        let info = crate::wallet_read::info_of(&handle).await.ok()?;
+        let mut theirs = contact_scripts(&info, pair);
+        let known = !theirs.is_empty();
+        match to {
+            Some(to) => theirs.extend([to.script_pubkey()]),
+            None => theirs.extend(
+                (ours.iter().flat_map(|e| &e.tx.output))
+                    .map(|output| &output.script_pubkey)
+                    .filter(|script| !self.is_own(&info, script))
+                    .cloned(),
+            ),
+        }
+        let payees = Payees::of(&info, &id);
+        let (shared, theirs) = theirs.into_iter().partition(|script| payees.shares(script));
+        Some(Payee {
+            theirs,
+            shared,
+            known,
         })
     }
 
@@ -1333,54 +1419,32 @@ impl NetworkSession {
         if by.is_empty() {
             return LockResolution::Unknown;
         }
-        let mut theirs = match crate::wallet_read::info_of(&handle).await {
-            Ok(info) => contact_scripts(&info, pair),
-            Err(_) => return LockResolution::Unknown,
+        let payee = self
+            .payee_of(id, pair, ours.as_ref(), kept.to.as_ref())
+            .await;
+        let Some(payee) = payee else {
+            return LockResolution::Unknown;
         };
-        theirs.extend(kept.to.iter().map(Address::script_pubkey));
         // Another coin of it went out in a payment that may still confirm; of
         // the abandoned ones only one to the contact counts. No guard of the
         // wallet is held here: this takes its lock too.
-        let open: Vec<(Txid, HashSet<OutPoint>)> = self.hub.history.read(&id, |txs| {
-            let coins = |e: &TxEntry| e.tx.input.iter().map(|i| i.previous_output).collect();
-            (txs.iter())
+        type Open = Vec<(Txid, HashSet<OutPoint>)>;
+        let (open, whole): (Open, bool) = self.hub.history.read_wallet(&id, |h| {
+            let open = (h.txs.iter())
                 .filter(|(t, _)| *t != txid && !by.contains(*t))
-                .filter(|(_, e)| {
-                    let to = || e.tx.output.iter().map(|o| &o.script_pubkey);
-                    !e.is_abandoned() || to().any(|script| theirs.contains(script))
-                })
-                .map(|(t, e)| (*t, coins(e)))
-                .filter(|(_, coins): &(Txid, HashSet<OutPoint>)| !coins.is_disjoint(&inputs))
-                .collect()
+                .filter(|(_, e)| !e.is_abandoned() || payee.may_be_paid(e))
+                .map(|(t, e)| (*t, coins_of(&[e])))
+                .filter(|(_, coins)| !coins.is_disjoint(&inputs))
+                .collect();
+            (open, loaded_whole(h))
         });
         let coins = open.iter().flat_map(|(_, coins)| coins).copied().collect();
         let gone = self.finally_spent(id, &handle, &coins).await;
         let waits = (open.iter()).any(|(t, coins)| may_confirm(t, coins, &gone.by));
-        let Ok(info) = crate::wallet_read::info_of(&handle).await else {
-            return LockResolution::Unknown;
-        };
-        let own = |script: &ScriptBuf| self.is_own(&info, script);
-        // The contact's addresses, and the one the payment itself paid.
-        let mut paid = theirs;
-        if kept.to.is_none() {
-            paid.extend(
-                (ours.iter().flat_map(|e| &e.tx.output))
-                    .map(|o| &o.script_pubkey)
-                    .filter(|script| !own(script))
-                    .cloned(),
-            );
-        }
         self.hub.history.read(&id, |txs| {
-            let others: Vec<&TxEntry> = by.iter().filter_map(|t| txs.get(t)).collect();
-            let to = || (others.iter()).flat_map(|e| e.tx.output.iter().map(|o| &o.script_pubkey));
-            if to().any(|script| paid.contains(script)) {
-                return LockResolution::Sent;
-            }
-            if waits || !spent.complete || others.len() < by.len() {
-                LockResolution::Unknown
-            } else {
-                LockResolution::NotSent
-            }
+            let finals: Vec<&TxEntry> = by.iter().filter_map(|t| txs.get(t)).collect();
+            let complete = !waits && spent.complete && finals.len() == by.len();
+            payee.says(&finals, &inputs, whole, complete)
         })
     }
 }

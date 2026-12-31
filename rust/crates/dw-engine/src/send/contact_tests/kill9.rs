@@ -168,8 +168,9 @@ fn marked(f: &Fixture, txid: &str) -> bool {
         .any(|(k, _)| k.ends_with(txid))
 }
 
-/// Run by [`sent_payment`] in a child process: the fixture's coin stored, a
-/// payment to Bob under way to the child's point; then it reports.
+/// Run by [`sent_payment`] in a child process: the fixture's coin and Bob's
+/// account stored, a payment to him under way to the child's point; then it
+/// reports.
 #[test]
 #[ignore = "a child process of the H-03 kill -9 matrix"]
 fn sent_payment_child() {
@@ -189,6 +190,7 @@ fn sent_payment_child() {
         }),
         ..Default::default()
     });
+    f.store(f.bobs_account(contact_xpub(BOB)));
     let d = f.draft(BOB);
     let at = POINTS.iter().position(|p| *p == child.point).unwrap();
     let park = Arc::new(Park {
