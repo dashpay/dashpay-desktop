@@ -293,12 +293,13 @@ Step 'create-wallet' {
         Press '^Continue$' 30 'ControlType.Button'
         $next = Poll 90 {
             if (Present '^Your recovery phrase$') { 'phrase' }
-            elseif (Present '^The supplied passphrases do not match\.$') { 'mismatch' }
+            # The second is what it says when the first field stayed empty.
+            elseif (Present '^(The supplied passphrases do not match|Enter a passphrase)\.$') { 'refused' }
         }
         if ($next -eq 'phrase') { break }
-        if ($next -ne 'mismatch') { throw 'timed out waiting for /^Your recovery phrase$/' }
-        if ($again -eq 2) { throw 'the app refused the passphrases as not matching, 3 times' }
-        Write-Host 'the passphrases did not match: typing both again'
+        if ($next -ne 'refused') { throw 'timed out waiting for /^Your recovery phrase$/' }
+        if ($again -eq 2) { throw 'the app refused the passphrases as not matching or empty, 3 times' }
+        Write-Host 'the app refused the passphrases as not matching or empty: typing both again'
     }
     Start-Sleep -Seconds 1
     $words = @(TextsMatching '^[a-z]{3,8}$')
