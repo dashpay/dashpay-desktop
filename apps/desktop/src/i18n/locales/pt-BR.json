@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "A caminho da carteira de {name}.",
   "pay.contact.from.shielded": "Saldo blindado",
   "pay.contact.from.shieldedHeld": "Parte do seu saldo blindado está retida por um pagamento anterior que ainda pode ser concluído. Você poderá enviar do saldo blindado quando a situação dele estiver definida.",
+  "pay.contact.from.shieldedHeldShort": "Um pagamento anterior retém parte do seu saldo blindado.",
   "pay.contact.from.shieldedPending": "Um pagamento blindado anterior ainda está sendo verificado. Tente novamente quando a situação dele estiver definida.",
   "pay.contact.from.title": "De",
   "pay.contact.from.total": "Saída de {source}: cerca de {total} ({amount} para {contact} e ~{fee} de taxa da Platform).",

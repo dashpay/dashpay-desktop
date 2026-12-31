@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "الدفعة في طريقها إلى محفظة {name}.",
   "pay.contact.from.shielded": "الرصيد المحمي",
   "pay.contact.from.shieldedHeld": "جزء من رصيدك المحمي محجوز بسبب دفعة سابقة قد تكتمل رغم ذلك. يمكنك الإرسال من الرصيد المحمي بعد أن تُحسم.",
+  "pay.contact.from.shieldedHeldShort": "جزء من رصيدك المحمي محجوز بسبب دفعة سابقة.",
   "pay.contact.from.shieldedPending": "لا تزال دفعة محمية سابقة قيد التحقق. أعد المحاولة بعد أن تُحسم.",
   "pay.contact.from.title": "من",
   "pay.contact.from.total": "يُخصم نحو {total} من {source}: {amount} إلى {contact} ونحو {fee} رسوم Platform.",

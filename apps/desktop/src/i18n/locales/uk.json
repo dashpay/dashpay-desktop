@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "Прямує до гаманця {name}.",
   "pay.contact.from.shielded": "Екранований",
   "pay.contact.from.shieldedHeld": "Частину вашого екранованого балансу утримує попередній платіж, який ще може пройти. Відправляти з екранованого балансу можна, коли це з’ясується.",
+  "pay.contact.from.shieldedHeldShort": "Попередній платіж утримує частину вашого екранованого балансу.",
   "pay.contact.from.shieldedPending": "Попередній екранований платіж ще перевіряється. Спробуйте, коли це з’ясується.",
   "pay.contact.from.title": "Звідки",
   "pay.contact.from.total": "Джерело: {source}. Піде близько {total}: {amount} для {contact} і ≈{fee} комісії Platform.",

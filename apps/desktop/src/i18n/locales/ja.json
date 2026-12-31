@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "{name}さんのウォレットに送金中です。",
   "pay.contact.from.shielded": "シールド残高",
   "pay.contact.from.shieldedHeld": "シールド残高の一部は、まだ完了する可能性がある以前の支払いのために確保されています。その支払いが確定すると、シールド残高から送金できます。",
+  "pay.contact.from.shieldedHeldShort": "以前の支払いにより、シールド残高の一部が確保されています。",
   "pay.contact.from.shieldedPending": "以前のシールド支払いをまだ確認中です。確定してからもう一度お試しください。",
   "pay.contact.from.title": "送金元",
   "pay.contact.from.total": "{source}から約{total}が引かれます。{contact}さんに{amount}、Platform手数料は約{fee}です。",

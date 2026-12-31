@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "Unterwegs zur Wallet von {name}.",
   "pay.contact.from.shielded": "Abgeschirmt",
   "pay.contact.from.shieldedHeld": "Ein Teil deines abgeschirmten Guthabens wird von einer früheren Zahlung zurückgehalten, die noch durchgehen kann. Du kannst aus dem abgeschirmten Guthaben senden, sobald sie abgeschlossen ist.",
+  "pay.contact.from.shieldedHeldShort": "Eine frühere Zahlung bindet Teile deines abgeschirmten Guthabens.",
   "pay.contact.from.shieldedPending": "Eine frühere abgeschirmte Zahlung wird noch geprüft. Versuche es erneut, wenn sie abgeschlossen ist.",
   "pay.contact.from.title": "Von",
   "pay.contact.from.total": "Quelle: {source}. Abbuchung ca. {total}: {amount} an {contact} und ca. {fee} Platform-Gebühr.",
