@@ -19,6 +19,7 @@ import { isCode } from "../../shielded/flow";
 import { lacksAmount } from "../../shielded/lessFee";
 import { spendsFrom } from "../giftCards/funding";
 import type { PaySource } from "./fromBalance";
+import type { ShieldedComing } from "./shieldedComes";
 
 /** `auto`: left to the wallet. */
 export type SendChoice = PaySource | "auto";
@@ -28,8 +29,9 @@ const STATUS_WAIT_MS = 3_000;
 
 /** Whether Shielded can pay now, so that a payment nobody chose a balance for is left to the wallet; `undefined` while
  * that is being read: nothing is shown or reviewed as another balance's meanwhile. Not where it is off, empty or still
- * scanned, or before the wallet's own first scan is done, or when no answer comes, unless `patient`. */
-export function useShieldedPays(walletId: string, wanted: boolean, patient = false): boolean | undefined {
+ * scanned, or before the wallet's own first scan is done, or when no answer comes, unless `patient`. The first look at a
+ * balance this device used is waited for. */
+export function useShieldedPays(walletId: string, wanted: boolean, coming: ShieldedComing | undefined, patient = false, direct = false): boolean | undefined {
   const status = useShieldedStatus(walletId, false, wanted);
   const scanned = useWalletScanned(walletId, wanted);
   const waits = wanted && status.data === undefined && !status.isError;
@@ -40,10 +42,13 @@ export function useShieldedPays(walletId: string, wanted: boolean, patient = fal
     return () => clearTimeout(timer);
   }, [waits, walletId]);
   if (!wanted) return false;
+  if (coming === undefined || coming.start) return undefined;
   if (status.data === undefined) return status.isError || (late && !patient) ? false : undefined;
   if (patient && status.data !== null && spendsUnread(status.data)) return undefined;
-  if (!spendsFrom(status.data) || creditsToDuffs(status.data.balance) === 0) return false;
-  return scanned;
+  if (!spendsFrom(status.data)) return false;
+  // Empty until its change is back: the payment itself waits for that (payFunds.ts).
+  if (creditsToDuffs(status.data.balance) === 0 && coming.back === 0) return false;
+  return direct || scanned;
 }
 
 /** How Shielded pays without a payment signed here; `null` where it doesn't. */

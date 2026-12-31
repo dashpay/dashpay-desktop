@@ -586,7 +586,10 @@ fn a_shielded_contact_payment_refuses_after_the_payee_while_spends_are_off() {
 
     let txid = Txid::from_byte_array([4; 32]);
     let pair = (id(ME), id(BOB));
-    (f.engine).block_on(f.session.lock_payment(f.wallet, pair, txid, vec![]));
+    (f.engine).block_on(
+        f.session
+            .lock_payment(f.wallet, pair, txid, Default::default()),
+    );
     let locked = |e: ContactError| match e {
         ContactError::PaymentLocked { txid } => txid,
         other => panic!("expected contact.payment_locked, got {other:?}"),
@@ -902,4 +905,37 @@ fn a_payment_by_username_waits_for_the_one_to_the_contact() {
     drop(held);
     f.engine.block_on(paying).unwrap().unwrap();
     f.engine.block_on(new).unwrap().unwrap();
+}
+
+/// A payment to the contact from the Dash wallet that was started first, and
+/// still waits for something else, has its turn before this one.
+#[test]
+fn a_payment_to_a_contact_waits_for_the_one_started_before() {
+    let f = fixture(false);
+    let lib = f.hooked();
+    let payee = crate::platform::ShieldPayee {
+        identity: b58(BOB),
+        username: None,
+        dash: None,
+    };
+    let started = crate::platform::Makes::to(&f.session, f.wallet, "", Some(&payee));
+    let call = f.call(BOB, credits(), &f.credits_grant(), false);
+    let paying = f.spawn_shielded(&lib, call);
+    // It waits without the wallet's lock, which the other one needs.
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    while f.session.platform.sends.lock().unwrap().is_empty() {
+        assert!(!paying.is_finished(), "it did not wait");
+        pause(5);
+    }
+    pause(100);
+    let lock = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
+    let free = (0..40).any(|_| {
+        pause(5);
+        lock.try_lock().is_ok()
+    });
+    assert!(free && !paying.is_finished(), "it did not wait");
+    assert!(f.payout_rows().is_empty());
+    drop(started);
+    f.engine.block_on(paying).unwrap().unwrap();
+    assert_eq!(f.payout_rows().len(), 1);
 }

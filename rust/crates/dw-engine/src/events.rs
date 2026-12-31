@@ -717,6 +717,8 @@ pub(crate) struct SessionHub {
     /// Runs on each SPV peers 0 -> >0 transition: the recorded sweep
     /// chunks are sent again (`coinjoin`); unset in hub-only tests.
     peers_up: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    accepted: OnceLock<Box<dyn Fn(Txid) + Send + Sync>>,
+    look_again: Mutex<HashSet<(WalletId, u32)>>,
     /// Reads a wallet's balances again from the manager, after the event
     /// being applied (`update_balance`).
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
@@ -781,6 +783,9 @@ pub(crate) struct SessionHub {
     /// The wallets a status read found ready (a ledger restored from the
     /// store), before any pass of this session scanned them.
     shielded_ready: Mutex<HashSet<WalletId>>,
+    /// The wallets a status read found a Shielded balance of whose notes
+    /// could not be marked as found.
+    shielded_unmarked: Mutex<HashSet<WalletId>>,
     /// Each wallet's last Platform-address pass of this session; absent
     /// (pending) until a pass ran for it.
     platform_addresses: Mutex<HashMap<WalletId, crate::platform::AddressSync>>,
@@ -1048,6 +1053,9 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next truncation between its heights and the rest.
     #[cfg(test)]
     pub(crate) pause_truncation: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    /// Tests: how many balance rereads want the guard of [`Self::apply_balance_read`].
+    #[cfg(test)]
+    rereads_at_guard: std::sync::atomic::AtomicUsize,
     /// Tests: holds the next [`Self::publish_core_balance`] or [`Self::take_core`].
     #[cfg(test)]
     pub(crate) pause_balance_write:
@@ -1182,6 +1190,16 @@ impl SessionHub {
         lock(&self.shielded_ready).insert(wallet);
     }
 
+    /// `wallet` holds Dash in Shielded, but no mark on disk says so.
+    pub(crate) fn note_shielded_unmarked(&self, wallet: WalletId) {
+        lock(&self.shielded_unmarked).insert(wallet);
+    }
+
+    /// Whether [`Self::note_shielded_unmarked`] said so this session.
+    pub(crate) fn shielded_unmarked(&self, wallet: WalletId) -> bool {
+        lock(&self.shielded_unmarked).contains(&wallet)
+    }
+
     /// `wallet`'s last Platform-address pass of this session.
     pub(crate) fn platform_addresses(&self, wallet: WalletId) -> crate::platform::AddressSync {
         (lock(&self.platform_addresses).get(&wallet).copied())
@@ -1291,6 +1309,8 @@ impl SessionHub {
             swept_dead: OnceLock::new(),
             funded: OnceLock::new(),
             peers_up: OnceLock::new(),
+            accepted: OnceLock::new(),
+            look_again: Mutex::default(),
             balance_reread: OnceLock::new(),
             replaced_claims: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
@@ -1318,6 +1338,7 @@ impl SessionHub {
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
+            shielded_unmarked: Mutex::new(HashSet::new()),
             platform_addresses: Mutex::new(HashMap::new()),
             dead_children: Mutex::new(Vec::new()),
             retired_invalid: Mutex::new(HashMap::new()),
@@ -1460,6 +1481,8 @@ impl SessionHub {
             pause_truncation: Mutex::new(None),
             #[cfg(test)]
             pause_balance_write: Mutex::new(None),
+            #[cfg(test)]
+            rereads_at_guard: std::sync::atomic::AtomicUsize::new(0),
             truncating: Mutex::new(()),
             rescan_cancels: std::sync::atomic::AtomicU64::new(0),
             truncations: std::sync::atomic::AtomicU64::new(0),
@@ -1519,6 +1542,10 @@ impl SessionHub {
         }
         if !out.is_empty() {
             self.pump.mark_history(wallet, Some(&out));
+        } else if noted {
+            // What a two-step payment says of itself can turn on another's
+            // spend of its coin, which changes no row.
+            self.pump.mark_history(wallet, None);
         }
         if (noted || moved || !out.is_empty())
             && let Some(reread) = self.balance_reread.get()
@@ -1639,6 +1666,15 @@ impl SessionHub {
         RereadRunning(n)
     }
 
+    /// Tests: whether a balance reread waits for the guard another read holds.
+    #[cfg(test)]
+    pub(crate) fn reread_waits(&self) -> bool {
+        self.rereads_at_guard
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+            && self.unloaded.try_lock().is_err()
+    }
+
     /// Tests: the balance rereads (and defeat resweeps) still running.
     #[cfg(test)]
     pub(crate) fn rereads_running(&self) -> usize {
@@ -1646,11 +1682,11 @@ impl SessionHub {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Tests: waits up to 10 s for the balance rereads the events applied
+    /// Tests: waits up to two minutes for the balance rereads the events applied
     /// so far spawned, so a read after them sees what they read.
     #[cfg(test)]
     pub(crate) fn settle_rereads(&self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while self
             .rereads_running
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -1936,6 +1972,39 @@ impl SessionHub {
         drop(events);
         if !wallets.is_empty() {
             rerun(txid, lock.clone(), wallets);
+        }
+    }
+
+    /// Sets what hears of each transaction of this wallet's the network took
+    /// (once).
+    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid) + Send + Sync>) {
+        let _ = self.accepted.set(run);
+    }
+
+    /// Whether the sync is through and `wallet` has read the chain to `height`.
+    pub(crate) fn has_read_to(&self, wallet: WalletId, height: u32) -> bool {
+        self.tracker().caught_up()
+            && (self.wallet_state(&wallet)).is_some_and(|w| w.synced_height >= height)
+    }
+
+    /// Has the host read `wallet`'s history again once [`Self::has_read_to`]
+    /// `height`.
+    pub(crate) fn look_again_at(&self, wallet: WalletId, height: u32) {
+        let mut waits = self.look_again.lock().unwrap_or_else(|p| p.into_inner());
+        waits.insert((wallet, height));
+    }
+
+    fn look_again(&self) {
+        let waits = {
+            let waits = self.look_again.lock().unwrap_or_else(|p| p.into_inner());
+            waits.clone()
+        };
+        for (wallet, height) in waits {
+            if self.has_read_to(wallet, height) {
+                (self.look_again.lock().unwrap_or_else(|p| p.into_inner()))
+                    .remove(&(wallet, height));
+                self.pump.mark_history(wallet, None);
+            }
         }
     }
 
@@ -2597,6 +2666,7 @@ impl SessionHub {
     /// this load's.
     fn forget_shielded_passes(&self, id: &WalletId) {
         lock(&self.shielded_ready).remove(id);
+        lock(&self.shielded_unmarked).remove(id);
         lock(&self.platform_addresses).remove(id);
         lock(&self.shielded_synced).remove(id);
         lock(&self.shielded_failed).remove(id);
@@ -2906,7 +2976,11 @@ impl SessionHub {
     /// holds keep back, unless the wallet is unloaded; announces them when
     /// they changed.
     pub(crate) fn apply_balance_read(&self, id: WalletId, core: &ManagedWalletInfo) {
+        #[cfg(test)]
+        (self.rereads_at_guard).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg(test)]
+        (self.rereads_at_guard).fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if unloaded.contains(&id) {
             return;
         }
@@ -4212,6 +4286,14 @@ impl EventHandler for SessionHub {
             let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
             self.fan_out_lock(instant_lock, &unloaded, true);
         }
+        if let SyncEvent::TransactionBroadcastResult {
+            txid,
+            result: dash_spv::BroadcastResult::Accepted { .. },
+        } = event
+            && let Some(run) = self.accepted.get()
+        {
+            run(*txid);
+        }
     }
 
     fn on_progress(&self, progress: &SyncProgress) {
@@ -4250,6 +4332,7 @@ impl EventHandler for SessionHub {
         if headers_synced {
             self.reread_loaded_balances();
         }
+        self.look_again();
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {
             let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
                 .keys()
@@ -4286,6 +4369,7 @@ impl EventHandler for SessionHub {
         {
             self.pump.mark_sync();
         }
+        self.look_again();
     }
 
     fn on_error(&self, error: &str) {

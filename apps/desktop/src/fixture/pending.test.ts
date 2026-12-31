@@ -647,6 +647,15 @@ describe("fixture Add from Dash wallet", () => {
     return { q, outcome: await backend.platformFund(W, { kind: "duffs", duffs: duffs }, grant.id) };
   };
 
+  it("adds to Platform from free coins when another coin is locked", async () => {
+    const locked = fixture.world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const { q, outcome } = await add(50_000_000);
+    expect(q.totalDuffs).toBe(50_001_000);
+    expect(outcome.state.kind).toBe("applied");
+    expect(locked.userLocked).toBe(true);
+  });
+
   it("quotes the lock fee, Platform's fee and what arrives, to the wallet's receive address", async () => {
     const q = await backend.platformFundQuote(W, { kind: "duffs", duffs: 50_000_000 });
     expect(q).toEqual({ duffs: 50_000_000, feeDuffs: 1_000, totalDuffs: 50_001_000, feeCredits: "56000000", credits: "49944000000", to: platform().receive.address, grant: { maxDuffs: 50_001_000, maxCredits: "0" }, max: null });
@@ -858,6 +867,15 @@ describe("fixture Shield Max with mixed coins included", () => {
       await expect(b.shieldQuote(id, { kind: "allWithMixed" })).rejects.toMatchObject({ code: "shielded.coins_locked", data: { kind: "reason", reason } });
     }
   });
+});
+
+it("adds a typed amount to Shielded from free coins when another coin is locked", async () => {
+  const locked = fixture.world.wallets[0].coins.find((coin) => coin.spendable)!;
+  locked.userLocked = true;
+  const quote = await backend.shieldQuote(W, { kind: "duffs", duffs: 1_000_000 });
+  const grant = await backend.authorize({ kind: "platformOp", maxDuffs: quote.totalDuffs, maxCredits: "0" }, W, { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE });
+  await backend.shieldFromCore(W, { kind: "duffs", duffs: 1_000_000 }, grant.id);
+  expect(locked.userLocked).toBe(true);
 });
 
 describe("fixture Core Max of coins still arriving", () => {

@@ -1074,6 +1074,7 @@ mod tests {
                 excluded: Default::default(),
                 in_round: Vec::new(),
                 masternode_held: Default::default(),
+                masternode_operation_held: Default::default(),
             },
             unspent: HashSet::new(),
             locked: HashSet::new(),

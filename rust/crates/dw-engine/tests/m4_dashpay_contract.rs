@@ -1187,8 +1187,11 @@ fn error_codes_match_the_contract() {
             RegistrationError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             RegistrationError::CoinsLocked,
+            RegistrationError::CoinsChanged,
             RegistrationError::IslockTimeout,
             RegistrationError::Recoverable { draft: s() },
             RegistrationError::AlreadyHasUsername,
@@ -1300,6 +1303,8 @@ fn error_codes_match_the_contract() {
             CreditsError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             CreditsError::BelowMinimum { min: 0, max: None },
             CreditsError::CoinsLocked,
@@ -1351,6 +1356,8 @@ fn error_codes_match_the_contract() {
             ShieldedError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             ShieldedError::BelowMinimum { min: 0, max: None },
             ShieldedError::CoinsLocked,

@@ -281,7 +281,24 @@ impl NetworkSession {
     /// Whether a payment is between its two steps now, or is being sent: that goes on
     /// through a lock. From memory.
     pub fn payment_is_waiting(&self) -> bool {
-        self.platform.broadcasts.load(Ordering::SeqCst) > 0 || self.waiting(|_| true)
+        self.payment_is_being_sent() || self.waiting(|_| true)
+    }
+
+    /// Whether a payment is handed to the network now.
+    fn payment_is_being_sent(&self) -> bool {
+        self.platform.broadcasts.load(Ordering::SeqCst) > 0
+    }
+
+    /// Whether anything is on its way that a restart of the sync could cost its
+    /// answer: a payment, also one sent again, a Shielded call that signs, or a
+    /// call of a move, a top-up, a registration or a withdrawal.
+    pub(crate) fn something_is_being_sent(&self) -> bool {
+        self.payment_is_being_sent()
+            || self.hand_over.runs_again()
+            || self.shielded_call_runs()
+            || self.leases().map_or(true, |leases| {
+                (leases.iter()).any(|lease| lease.call_running || lease.in_flight > 0)
+            })
     }
 
     /// A payment is handed to the network until this is dropped.
@@ -508,22 +525,34 @@ impl NetworkSession {
         });
     }
 
-    /// Tests: returns once a payment's move waits with its grant to be redeemed,
-    /// as a vault lock under way makes it.
-    pub(super) async fn redeeming_in_tests(&self) {
-        let mut in_a_row = 0;
-        let started = tokio::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_secs(60) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            in_a_row = match self.platform.lifecycle.try_lock() {
-                Err(_) => in_a_row + 1,
-                Ok(_) => 0,
-            };
-            if in_a_row == 20 {
-                return;
+    pub(super) async fn redeeming_in_tests<T: std::fmt::Debug + Send + 'static>(
+        &self,
+        moving: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let (signal, waiting) = tokio::sync::oneshot::channel();
+        let previous = self
+            .leases
+            .test_begin_waiting
+            .lock()
+            .unwrap()
+            .replace(signal);
+        assert!(previous.is_none(), "already watching for lease redemption");
+
+        let mut task = tokio::spawn(moving);
+        tokio::select! {
+            biased;
+            result = &mut task => panic!("move ended before waiting for lease redemption: {result:?}"),
+            reached = tokio::time::timeout(Duration::from_secs(60), waiting) => {
+                reached
+                    .expect("move still running after 60 s without reaching the frozen lease barrier")
+                    .expect("lease began without waiting at the frozen barrier");
             }
         }
-        panic!("`platform.lifecycle` was not held");
+        assert!(
+            self.platform.lifecycle.try_lock().is_err(),
+            "`platform.lifecycle` was not held at the frozen lease barrier"
+        );
+        task
     }
 
     /// Tests: the library's own checkpoint of `wallet` is at `height`, and

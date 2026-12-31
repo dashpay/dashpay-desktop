@@ -204,6 +204,16 @@ export const pay = {
     /** The same where the Dash wallet can't pay them either. */
     alone: "Your Shielded balance couldn't be checked.",
   },
+  /** Above Review, while a payment whose balance was left to the wallet waits for the Shielded balance. {balance} and
+   * {from} are what the form calls them: "Dash wallet" and "From". Never show an amount here. */
+  shieldedComes: {
+    /** After the app started, also while it is offline. */
+    start: "Your Shielded balance is still syncing. To pay without it, choose {balance} under {from}.",
+    /** After a payment from it, once that has taken a while. */
+    back: "Your Shielded balance is still updating after your last payment. To pay without it, choose {balance} under {from}.",
+    /** It can't be read. */
+    unread: "Your Shielded balance couldn't be checked. To pay without it, choose {balance} under {from}.",
+  },
   /** An earlier payment from the Dash wallet to the same person's Shielded address, with no result yet. */
   earlier: {
     /** While the network is asked about it. */
@@ -251,6 +261,15 @@ export const pay = {
       nobodyNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to {name}, they could get both.",
       nobodyAddressNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.",
       nobodySeveralNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to one of these addresses, the recipient could get both.",
+    },
+    /** The records of the payments from the Shielded balance can't be read. The app knows of none: never say that there is one. */
+    unread: {
+      title: "Earlier payments can't be checked",
+      address: "The app can't check right now whether an earlier payment from your Shielded balance to this address may still go through. If one does, the recipient could get both.",
+      /** The new payment has several recipients. */
+      several: "The app can't check right now whether an earlier payment from your Shielded balance to one of these addresses may still go through. If one does, that recipient could get both.",
+      /** They could be read at Review, and no longer when it was sent. */
+      refused: "The app can't check right now whether an earlier payment may still go through, so this one wasn't sent. Review it again before sending.",
     },
     /** Several, from whichever balances: it names none. */
     warnSeveral: {
@@ -530,6 +549,9 @@ export const pay = {
     most: "You can send up to {amount} now.",
     /** The same, naming where the rest is. `rest`: a list such as "0.20 DASH pending · 1.00 DASH in Platform balance". */
     mostRest: "You can send up to {amount} now. The rest: {rest}.",
+    /** Max, where the balance picked has nothing to send and "Mixed" has. `mixed` and `from` are what the form calls them:
+     * the balance "Mixed" and the list "From". */
+    inMixed: "The Dash you can send is in {mixed}. To send it, choose {mixed} under {from}.",
     /** A part of that list, beside "0.20 DASH pending" and "2.22 DASH in CoinJoin". */
     inPlatform: "{amount} in Platform balance",
     /** Beside a picked balance that is too small: goes back to the wallet's own choice ("Any balance"). */
@@ -766,6 +788,8 @@ export const pay = {
       shieldedPending: "An earlier Shielded payment is still being checked. Try again when it's settled.",
       /** `shieldedPending` while what holds the payment back is a hold: no "Try again". */
       shieldedHeld: "Part of your Shielded balance is held by an earlier payment that may still go through. You can send from Shielded once it settles.",
+      /** The same on a phone, in the row of "Any balance" in the From sheet, which has room for two lines. */
+      shieldedHeldShort: "An earlier payment holds part of your Shielded balance.",
     },
   },
   /** As `transfer.status`, for a payment from the Platform addresses. */
@@ -937,6 +961,11 @@ export const pay = {
       autoRefused: "Couldn't send automatically. {reason}",
       readyShort: "There are fewer funds available than expected. Resuming will use other funds in your Dash wallet to pay {amount}.",
       sent: "Payment sent.",
+      /** No answer says whether the network took it, as after an ordinary payment's `pay.result.title.unknown`. `{resume}`:
+       * the button that hands the same transaction over again. */
+      unknown: "This payment may have been sent. The app can't tell yet. {resume} sends the same payment again, so the recipient can't be paid twice.",
+      /** As `unknown`, and the wallet has lost the transaction, so nothing can be sent again. */
+      unknownGone: "This payment may have been sent. The app can't tell, and it can't send the payment again.",
       notMoved: "Payment failed. Nothing was sent.",
       notMovedArrived: "Nothing was sent to the recipient. The funds are in your Dash wallet.",
       notMovedUnknown: "Nothing was sent to the recipient. Check your {source} before trying again.",
@@ -954,9 +983,13 @@ export const pay = {
       title: "Payment",
       to: "To",
       chip: "Pending",
+      /** In place of `chip` in history: nothing was sent, and only the user sends it now. */
+      chipNotSent: "Not sent",
+      /** In place of `chip` in history: it may have been sent. */
+      chipUnknown: "Status unknown",
       notMoved: "Payment of {amount} didn't go through",
       refused: "Couldn't send {amount}",
-      /** Step 2 refused after its send was bound to the payment: it may have gone out. */
+      /** Step 2 was handed over and no answer came: it may have gone out. */
       unknown: "Can't tell yet whether {amount} was sent",
       /** Ready a long while, and only the user's Finish sends it. */
       waiting: "Payment of {amount} is waiting for you",
@@ -967,6 +1000,12 @@ export const pay = {
       title: "Cancel this payment?",
       text: "The recipient won't be paid. Moved funds stay in your Dash wallet.",
       confirm: "Cancel payment",
+      /** The button that goes back and changes nothing. "it" is the payment. */
+      keep: "Keep it",
+      /** Under "Cancel this payment?" and "Dismiss this payment?", of a payment that may have been sent. "it" is the payment. */
+      mayGo: "It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
+      /** Over the button "Dismiss", which only puts the payment out of sight. */
+      dismissTitle: "Dismiss this payment?",
     },
     refused: {
       open: "Another payment is pending. Wait for it to finish or cancel it first.",

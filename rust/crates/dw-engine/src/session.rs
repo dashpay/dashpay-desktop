@@ -637,6 +637,7 @@ pub struct NetworkSession {
     /// timeout (60 s), and SPV's stop waits for the write lock
     /// (rs-platform-wallet spv/runtime.rs:321-330, :446).
     pub(crate) resends: Mutex<Vec<tokio::task::AbortHandle>>,
+    pub(crate) hand_over: crate::hand_over::HandOver,
     /// SPV was started and not stopped since (`spv_watch`).
     pub(crate) spv_wanted: std::sync::atomic::AtomicBool,
     /// Test seam: the sync loop counts as ended.
@@ -1333,6 +1334,7 @@ impl NetworkSession {
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
             resends: Mutex::new(Vec::new()),
+            hand_over: Default::default(),
             spv_wanted: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             spv_ended: std::sync::atomic::AtomicBool::new(false),
@@ -1407,6 +1409,7 @@ impl NetworkSession {
         session.attach_drain_drops();
         session.attach_dead_claims();
         session.attach_sweep_resend();
+        session.attach_accepted();
         session.attach_rebroadcast_rebuild(rebuild_requests);
         session.attach_spv_watch();
         session.attach_scanned_blocks();
@@ -1501,7 +1504,6 @@ impl NetworkSession {
         for id in manager.list_wallet_ids_blocking() {
             session.refresh_wallet_state(&manager, WalletId(id)).await;
             session.load_identity_choices(WalletId(id)).await;
-            session.load_payment_locks(WalletId(id)).await;
             // Each pass fetches the contacts' profiles (DP4-01 D12).
             session
                 .expire_contact_profiles(&manager, WalletId(id))
@@ -1529,6 +1531,11 @@ impl NetworkSession {
                     validated: true,
                 },
             );
+        }
+        // With the history and those locks: they say what became of the
+        // locked payments.
+        for id in manager.list_wallet_ids_blocking() {
+            session.load_payment_locks(WalletId(id)).await;
         }
         session.clean_export_staging().await;
         session.start_pump(&manager, appdb);
@@ -1562,7 +1569,9 @@ impl NetworkSession {
     /// to key-wallet state (an abandon, the coins re-placed after a load,
     /// the duplicate reconcile), so the mirror can keep a total they undid.
     /// A fork truncation no event announced is applied first
-    /// (`SessionHub::detect_truncation`): the read would hide it.
+    /// (`SessionHub::detect_truncation`): the read would hide it. Before the
+    /// read takes the hub's guard, which an InstantSend lock heard meanwhile
+    /// needs.
     pub(crate) async fn refresh_wallet_state(&self, manager: &Manager, id: WalletId) {
         let wm = manager.wallet_manager_arc();
         let wm = wm.read().await;

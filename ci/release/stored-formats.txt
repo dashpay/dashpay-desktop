@@ -55,8 +55,12 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 # A record with another version reads as unverified until it is fetched again
 - rust/crates/dw-engine/src/platform/reverify.rs DIGEST_VERSION
 # Not listed below, as they have no version and no type: the marks of payments to Shielded addresses, beside the settings of
-# app.sqlite (earlier_payment.rs: marked:, sending:, used:, tell:). An older app doesn't read one that it doesn't know, and
-# leaves it. A newer one reads records without it as they are
+# app.sqlite (earlier_payment.rs: marked:, sending:, used:, tell:), and those of abandoned payments in the settings
+# (abandoned_payment.rs: abandoned-ask:). An older app doesn't read one that it doesn't know, and leaves it. A newer one reads
+# records without it as they are
+# Nor is what is kept beside the record of a two-step payment there (send/route_more.rs: send-route-more:). The record stays
+# as 1.0.0 to 1.0.2 write it, so that they show the payment as they always did: they can cancel it until its second step was
+# handed over, and dismiss it. They leave the entry
 
 # Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
 rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder
@@ -111,6 +115,7 @@ rust/crates/dw-engine/src/masternodes/shared_records.rs type:KeyBase
 rust/crates/dw-engine/src/masternodes/shared/store.rs type:Recorded
 rust/crates/dw-engine/src/masternodes/shared/store.rs type:Approved
 rust/crates/dw-engine/src/masternodes/shared/recovery.rs type:LogEntry
+rust/crates/dw-engine/src/platform/abandoned_payment.rs type:Recipient
 rust/crates/dw-engine/src/platform/app_connect.rs type:ConnectRecord
 rust/crates/dw-engine/src/platform/shielded.rs type:ShieldPayee
 rust/crates/dw-engine/src/governance/kept_votes.rs type:Kept
@@ -160,7 +165,7 @@ rust/crates/dw-engine/src/platform/registration_rows.rs type:Phase
 # NOT covered: rows of app.sqlite that are plain text, whose format is only in the code that reads and writes them. Look at a
 # change there yourself. In dw-engine/src: replay_record.rs (ReplayRecord), rescan_hold.rs (RescanHold), history.rs
 # (DropOrigin, SpendNote, SweptBy), tx_actions.rs (parse_inputs), coinjoin.rs (BeatenAt, SweepOut, the settings),
-# fork_marks.rs (ForkMark), platform/contest_watch.rs (Seen)
+# fork_marks.rs (ForkMark), platform/contest_watch.rs (Seen), platform/payment_locks.rs (Locked)
 
 # Left out on purpose, because their types change often and no money or key is in them: settings.json, where a file that
 # cannot be read gives the default settings, auto-lock included (settings.rs, read), and network.json, where the app asks for the network again

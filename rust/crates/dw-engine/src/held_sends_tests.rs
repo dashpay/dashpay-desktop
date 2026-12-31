@@ -24,14 +24,14 @@ use crate::send::CoinSource;
 use crate::session::NetworkSession;
 
 /// The starts from now on do not list a payment that is on its way, until this goes.
-struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
+pub(super) struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
 
 impl Unlisted {
     fn from_now_on(wallet: &Wallet) -> Self {
         Self::without(wallet, wallet.funded.txid())
     }
 
-    fn without(wallet: &Wallet, txid: Txid) -> Self {
+    pub(super) fn without(wallet: &Wallet, txid: Txid) -> Self {
         let gate = FAULT_GATE.lock().unwrap_or_else(|p| p.into_inner());
         let store = (wallet.session().data_dir()).join(crate::session::WALLET_DB_FILE);
         *FORCE_UNREADABLE.lock().unwrap() = Some((store, txid));
@@ -543,12 +543,15 @@ fn the_total_leaves_out_held_dash() {
             });
             stop[0].wait();
             its.is_held(held);
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while session.hub.rereads_running() > 0 && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let on_its_way = || session.hub.rereads_running() > 0 && !session.hub.reread_waits();
+            while on_its_way() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
+            let late = on_its_way();
             stop[1].wait();
             its.wallet.engine.block_on(reads).unwrap();
+            assert!(!late, "{case}: the reread neither waits nor ends");
             its.assert_total(held, &case);
         }
     }

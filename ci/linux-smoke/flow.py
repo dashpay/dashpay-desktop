@@ -9,7 +9,8 @@ Ubuntu 24.04 with what setup.sh installs, and a user who may use sudo to install
 
 .deb:      install, first start, create a wallet, About, Lock and unlock, the update check, quit, remove.
 AppImage:  first start, restore the throwaway phrase of ci/rc-smoke/testnet-restore.json, sync, Receive, a small send to
-           the wallet's own address, Activity, the update check, quit, start again.
+           the wallet's own address, Activity, the update check, a payment as Send offers it (from Shielded), quit,
+           start again.
 --update-to: only that the installed OLD AppImage is offered NEW, installs it (the very file FILE), restarts into it and
            still opens its wallet. --candidates turns on release candidates first.
 
@@ -357,7 +358,7 @@ class Flow:
     # --- the AppImage
     def appimage(self):
         app = None
-        address, before = "", 0
+        address = txid = ""
 
         def start():
             nonlocal app
@@ -396,38 +397,129 @@ class Flow:
                 raise Failed(f"no testnet address: {address!r}")
             return f"testnet address {address}"
 
-        def own_payments():
-            """How often today's part of Activity says "Sent to yourself": the fixture has payments of other runs too."""
-            app.click("sidebar-activity")
-            time.sleep(1.5)
-            today = re.split(r"\n(?:Yesterday|Last week|This week|This month|Earlier)\b", app.text().split("\nToday\n", 1)[-1])[0]
-            return today.count("Sent to yourself") if "\nToday\n" in app.text() else 0
+        def confirm(seconds):
+            """Send in the window "Confirm payment", to its end. Returns the transaction ID it shows."""
+            go = "pay-confirm-send" if app.has("pay-confirm-send") else "pay-confirm-accept"
+            asked = app.has("pay-confirm-passphrase")
+            if not asked:
+                app.click(go, 60)
+                until("the payment on its way, or the passphrase asked", seconds,
+                      lambda: app.has("pay-result") or app.has("pay-confirm-passphrase"))
+                asked = not app.has("pay-result")
+            if asked:
+                app.type("pay-confirm-passphrase", PASS)
+                app.click(go, 60)
+                app.wait("pay-result", seconds)
+            until("the payment's result", seconds, lambda: not app.has("pay-sending"))
+            result = app.text("pay-result")
+            if "Payment sent" not in result:
+                raise Failed(result[:300])
+            sent = app.js("return document.querySelector('[data-testid=\"pay-result-txid\"] .identifier')?.title||''")
+            if not re.fullmatch(r"[0-9a-f]{64}", sent):
+                raise Failed(f"Payment sent, but with no transaction ID: {sent!r}")
+            app.click("pay-result-close")
+            return sent
 
         def send():
-            nonlocal before
-            before = own_payments()
+            nonlocal txid
             app.click("sidebar-pay")
             time.sleep(0.6)
             if app.has("pay-tabs-address"):
                 app.click("pay-tabs-address")
             app.type("pay-address", address)
             app.type("pay-amount", "0.001")
+            # Send pays from Shielded first where there is some (#3120); this step tests the Dash wallet's payment.
+            app.click("pay-from-core")
+            until("the Dash wallet chosen under From", 20, lambda: app.js(
+                "return document.querySelector('[data-testid=\"pay-from-core\"] input')?.checked===true"))
             app.click("pay-continue", 120)
             app.wait("pay-confirm", 60)
-            if app.has("pay-confirm-passphrase"):
-                app.type("pay-confirm-passphrase", PASS)
-            app.click("pay-confirm-send" if app.has("pay-confirm-send") else "pay-confirm-accept", 60)
-            app.wait("pay-result", 120)
-            until("the payment's result", 120, lambda: not app.has("pay-sending"))
-            result = app.text("pay-result")
-            if "Payment sent" not in result:
-                raise Failed(result[:300])
-            app.click("pay-result-close")
+            txid = confirm(120)
             return f"0.001 tDASH to the wallet's own address {address}: Payment sent"
 
         def activity():
-            until("the payment in Activity", 60, lambda: own_payments() > before, every=1)
-            return f"lists the payment beside {before} earlier ones to itself today"
+            """This run's own payment, by its transaction ID: the fixture has payments of other runs today too."""
+            row = f'[data-txid="{txid}"]'
+            app.click("sidebar-activity")
+            until(f"the payment {txid} in Activity", 60, lambda: app.has(row), every=1)
+            said = " ".join(app.text(row).split())
+            if "Sent to yourself" not in said:
+                raise Failed(f"Activity lists the payment {txid} as {said!r}")
+            return f"lists this run's payment {txid}: {said}"
+
+        def send_shielded():
+            """As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there."""
+            if age(self.args.version) < age("1.0.3-rc.2"):
+                return "this version doesn't pick Shielded by itself: nothing sent"
+            app.click("sidebar-pay")
+            time.sleep(0.6)
+            if app.has("pay-tabs-address"):
+                app.click("pay-tabs-address")
+            app.type("pay-address", address)
+            app.type("pay-amount", "0.001")
+            # What Shielded holds, read off its tile: "0.19 of 0.49 tDASH" while a part of it waits, or "0.49 tDASH".
+            # It grows while Shielded is still read, so too little is said only after a while.
+            held = ""
+
+            def enough():
+                nonlocal held
+                held = app.text("pay-from-shielded-balance").strip()
+                return re.match(r"\d[\d.]* ", held) and float(held.split()[0]) >= 0.005
+
+            try:
+                until("enough Shielded balance", 300, enough)
+            except TimedOut:
+                raise Failed(f"too little Shielded balance in the test wallet after 300 s: {held or 'none shown'}; nothing sent") from None
+            app.click("pay-continue", 120)
+            until("a confirmation", 60, lambda: app.has("pay-route-confirm") or app.has("pay-confirm"))
+            if not app.has("pay-route-confirm"):
+                # Shielded can refuse to pay the address directly, for example with too many notes. It then pays through this window.
+                paid_from = app.js("return [...document.querySelectorAll('[data-testid^=\"pay-confirm-from-\"]')].map(e=>e.innerText.trim())")
+                if paid_from != ["Shielded balance"]:
+                    raise Failed(f"Send offered {' and '.join(paid_from) or 'the Dash wallet'}, not Shielded, which holds {held}; nothing sent")
+                begin = time.monotonic()
+                sent = confirm(900)
+                return (f"0.001 tDASH from Shielded balance to the wallet's own address, through the Dash wallet's window: "
+                        f"{sent} sent after {time.monotonic() - begin:.0f} s; Shielded held {held}")
+            source = app.text("pay-route-confirm-from").strip()
+            if source != "Shielded balance":
+                raise Failed(f"the confirmation says From {source!r}; nothing sent")
+            fee = app.text("pay-route-fee").strip()
+            begin = time.monotonic()
+            app.click("pay-route-go", 60)
+
+            def state():
+                return app.js("return document.querySelector('[data-testid=\"pay-route-progress\"]')?.dataset.state||''")
+
+            def said():
+                return next((app.text(w).strip() for w in ("pay-route-refused", "pay-route-progress") if app.has(w)), "nothing on the screen")
+
+            until("the payment on its way, or the passphrase asked", 60,
+                  lambda: state() or app.has("grant-sheet-field") or app.has("pay-route-refused"))
+            if app.has("grant-sheet-field"):
+                app.type("grant-sheet-field", PASS)
+                app.click("grant-sheet-submit")
+            shown = []
+
+            def over():
+                now = " / ".join(said().split("\n"))
+                if not shown or shown[-1] != now:
+                    shown.append(now)
+                    print(f"  after {time.monotonic() - begin:.0f} s the app shows: {now}", flush=True)
+                # A stopped payment may still go on by itself; not one marked failed, or whose second move was refused.
+                return (state() == "sent" or app.has("pay-route-refused") or "The payment was not sent." in now
+                        or app.has('[data-testid="pay-route-progress"].result-failed'))
+
+            try:
+                until("the payment's result", 900, over, every=2)
+            except TimedOut as e:
+                raise Failed(f"{e}; the app says: {said()[:300]}") from None
+            if state() != "sent":
+                raise Failed(said()[:300])
+            took = time.monotonic() - begin
+            app.click("pay-route-done")
+            app.gone("pay-route-progress")
+            return f"0.001 tDASH from Shielded balance to the wallet's own address, fee {fee}: sent after {took:.0f} s; Shielded held {held}"
 
         def updates():
             self.about(app)
@@ -464,6 +556,7 @@ class Flow:
         self.step("appimage-send", ["appimage-sync", "appimage-receive"], lambda: app, send)
         self.step("appimage-activity", ["appimage-send"], lambda: app, activity)
         self.step("appimage-updates", ["appimage-restore"], lambda: app, updates)
+        self.step("appimage-send-shielded", ["appimage-sync", "appimage-receive"], lambda: app, send_shielded)
         self.step("appimage-restart", ["appimage-restore"], lambda: app, again)
         self.step("appimage-quit", ["appimage-first-start"], lambda: app, leave, shot=False)
 

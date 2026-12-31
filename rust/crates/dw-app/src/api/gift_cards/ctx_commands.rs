@@ -2937,6 +2937,8 @@ mod tests {
                 true => {
                     assert_eq!(bound(&demo, key).as_deref(), Some(txid.as_str()));
                     assert_eq!(kept, Some((txid, 0)), "kept for later posts");
+                    let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+                    assert_eq!(dw_engine::test_support::route_settings(&session, wallet), 0, "no two-step payment");
                 }
                 false => {
                     assert_eq!(bound(&demo, key), None);
@@ -3213,6 +3215,11 @@ mod tests {
         demo.ok("close_network", json!({}));
         demo.open();
         demo.ok("start_spv", json!({}));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while demo.ok("spv_state", json!({})) != "running" {
+            assert!(std::time::Instant::now() < until, "the sync doesn't run");
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Abandons `txid` once the sync runs.

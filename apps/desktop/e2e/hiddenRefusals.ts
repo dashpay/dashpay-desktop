@@ -112,7 +112,9 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         await expect(field).toHaveValue(mask);
         const core = route === "coreToPlatform";
         const reads = () => page.evaluate((core) => window.__dwFixture!.calls.filter((c) => c === (core ? "utxos" : "platform_addresses")).length, core);
+        const quotes = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "platform_shield_quote").length);
         const before = await reads();
+        const quoted = await quotes();
         await page.evaluate((core) => {
           const f = window.__dwFixture!;
           const wallet = f.world.wallets[0];
@@ -132,12 +134,18 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         await expect.poll(reads).toBeGreaterThan(before);
         if (phone) await expect(page.getByTestId("transfer-max")).toHaveAttribute("aria-pressed", "false");
         await expect(field).toHaveValue(mask);
-        if (!core) await fail(page, "platform_shield_quote", "platform.insufficient_credits", { kind: "credits", needed: "40000000000", available: "39999000000" });
+        if (!core) {
+          // The form's own quote of the new amount is not the one to be refused.
+          await expect.poll(quotes).toBeGreaterThan(quoted);
+          await fail(page, "platform_shield_quote", "platform.insufficient_credits", { kind: "credits", needed: "40000000000", available: "39999000000" });
+        }
         await page.getByTestId("transfer-continue").click();
         const words = (n: string, a: string) => `Not enough ${core ? "Dash in your wallet" : "on Platform"}: ${n} needed with the fee, ${a} available.`;
         const need = core ? "30.19697695" : "0.40";
         const has = core ? "30.19697687" : "0.39999";
-        await check(page.getByTestId(core ? "platform-fund-quote-error" : "platform-shield-quote-error"), words(mask, mask), words(need + " tDASH", has + " tDASH"), has);
+        const held = (amount: string) => core ? ` Another ${amount} isn't available yet. Try again later.` : "";
+        await check(page.getByTestId(core ? "platform-fund-quote-error" : "platform-shield-quote-error"),
+          words(mask, mask) + held(mask), words(need + " tDASH", has + " tDASH") + held("0.20 tDASH"), has);
       });
     }
     test("Shielded send refusal after Max", async ({ page }) => {
@@ -202,6 +210,24 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       });
     }
 
+    for (const route of ["coreToShielded", "coreToPlatform"] as const) {
+      test(`held funding after typing ${route}`, async ({ page }) => {
+        await open(page);
+        await openTransfer(page, route);
+        await page.getByTestId("transfer-amount").fill("0.1");
+        const shield = route === "coreToShielded";
+        if (shield) await expect(page.getByTestId("transfer-fee")).toContainText(/0\.0/);
+        await fail(page, shield ? "shield_quote" : "platform_fund_quote", shield ? "shielded.funding_insufficient" : "credits.funding_insufficient", {
+          kind: "duffs", needed: 10_001_000, available: 5_000_000, held: 12_345_678, heldReason: "userLocked",
+        });
+        await page.getByTestId("transfer-continue").click();
+        const words = (has: string) => `Not enough Dash in your wallet: 0.10001 tDASH needed with the fee, ${has} available.`;
+        await check(page.getByTestId(shield ? "shielded-quote-error" : "platform-fund-quote-error"),
+          words(mask) + ` Another ${mask} is locked or held. You can unlock coins in Coin selection.`,
+          words("0.05 tDASH") + " Another 0.12345678 tDASH is locked or held. You can unlock coins in Coin selection.", "0.12345678");
+      });
+    }
+
     for (const [route, typed, need, has] of [
       ["shieldedToCore", "1.249", "1.25175191", "1.25"],
       ["shieldedToPlatform", "1.2499", "1.25158934", "1.25"],
@@ -218,7 +244,10 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         const words = (n: string) => phone && source === "in Shielded" ? "Not enough in Shielded." : `Not enough ${source}: ${need} tDASH needed with the fee, ${n} available.`;
         await expect(field).toHaveValue(typed);
         if (route === "coreToPlatform") await page.getByTestId("transfer-continue").click();
-        await check(page.getByTestId(route === "coreToPlatform" ? "platform-fund-quote-error" : "transfer-fee"), words(mask), words(has + " tDASH"), has);
+        const held = route.startsWith("core");
+        await check(page.getByTestId(route === "coreToPlatform" ? "platform-fund-quote-error" : "transfer-fee"),
+          words(mask) + (held ? ` Another ${mask} isn't available yet. Try again later.` : ""),
+          words(has + " tDASH") + (held ? " Another 0.20 tDASH isn't available yet. Try again later." : ""), has);
       });
     }
     for (const route of ["shieldedToCore", "shieldedToPlatform"] as const) {

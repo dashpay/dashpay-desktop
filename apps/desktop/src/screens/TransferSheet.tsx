@@ -769,7 +769,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
       : null;
   const maxRefused = line.state.kind === "refused" && (line.state.whole === true || coreMax);
   const fromMax = hidden || maxRefused || (line.state.kind === "refused" && line.state.max);
-  const masks = discreet ? { balance: mask, needed: fromMax ? mask : undefined } : {};
+  const masks = { chain: shown.chain, balance: discreet ? mask : undefined, needed: discreet && fromMax ? mask : undefined };
   const credits = (c: string) => shown.withUnit(creditsToDuffs(c));
   const refusal =
     line.state.kind !== "refused"

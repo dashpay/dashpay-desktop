@@ -4,7 +4,7 @@
 use dpp::platform_value::string_encoding::Encoding;
 use tokio::sync::Notify;
 
-use super::super::own_spend_disk_tests::{add_contact_account, chain_lock, contact_address};
+use super::super::own_spend_disk_tests::{add_contact_account, contact_address};
 use super::super::psbt_sent_mark_tests::install_broadcaster;
 use super::*;
 use crate::platform::abandoned_payment::{
@@ -14,8 +14,8 @@ use crate::platform::{AbandonedPayment, KnownPayee, PaidFrom, PaymentArrival};
 use crate::send::SendFailure;
 
 const OTHER: &str = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
-const OPEN: &str = "shielded.earlier_open";
-const ARRIVED: &str = "shielded.earlier_arrived";
+pub(super) const OPEN: &str = "shielded.earlier_open";
+pub(super) const ARRIVED: &str = "shielded.earlier_arrived";
 const PART: u64 = COIN / 4;
 
 fn person(n: u8) -> KnownPayee {
@@ -29,7 +29,7 @@ fn person(n: u8) -> KnownPayee {
 /// A new payment: whom it pays, from which of the wallet's coins, and what the
 /// user was warned of.
 #[derive(Clone, Default)]
-struct New<'a> {
+pub(super) struct New<'a> {
     to: &'a [&'a str],
     coin: usize,
     payee: Option<KnownPayee>,
@@ -37,7 +37,7 @@ struct New<'a> {
     message: Option<&'a str>,
 }
 
-fn new<'a>(to: &'a [&'a str], coin: usize) -> New<'a> {
+pub(super) fn new<'a>(to: &'a [&'a str], coin: usize) -> New<'a> {
     New {
         to,
         coin,
@@ -103,7 +103,7 @@ impl Wallet {
     }
 
     /// What `new` is refused with, before its approval is used.
-    fn refused(&self, new: &New<'_>, because: &Transaction) -> &'static str {
+    pub(super) fn refused(&self, new: &New<'_>, because: &Transaction) -> &'static str {
         let (draft, grant) = (self.draft(new), self.grant());
         let code = names(self.engine.block_on(draft.prepare(grant.clone())), because);
         assert!(self.session().vault().grant_was_asked(&grant).is_ok());
@@ -113,7 +113,7 @@ impl Wallet {
     }
 
     /// `new` is prepared, and then left.
-    fn goes(&self, new: &New<'_>) {
+    pub(super) fn goes(&self, new: &New<'_>) {
         let draft = self.draft(new);
         let prepared = self.engine.block_on(draft.prepare(self.grant())).unwrap();
         self.engine.block_on(draft.abandon(prepared)).unwrap();
@@ -172,7 +172,7 @@ impl Wallet {
     }
 
     /// The user saw that `tx` arrived.
-    fn saw(&self, tx: &Transaction) {
+    pub(super) fn saw(&self, tx: &Transaction) {
         let dp = self.session().dashpay(self.id);
         let saw = dp.answer_earlier_payment(tx.txid().to_string(), true);
         assert_eq!(self.engine.block_on(saw).unwrap(), PaymentArrival::Shown);
@@ -184,13 +184,6 @@ impl Wallet {
         let set = session.write_settings(self.id, vec![(key, to.map(Into::into))]);
         self.engine.block_on(set).unwrap();
     }
-
-    fn chain_locked(&self) {
-        let height = self.tip.get();
-        let block = super::super::block_with(self.block(height)).block_hash();
-        chain_lock(&self.engine, &self.session(), self.id, height, block);
-        self.session().hub.settle_rereads();
-    }
 }
 
 fn open(tx: &Transaction, to: Option<&str>) -> AbandonedPayment {
@@ -201,6 +194,7 @@ fn open(tx: &Transaction, to: Option<&str>) -> AbandonedPayment {
         arrived: false,
         from: PaidFrom::Dash,
         unsure: false,
+        unread: false,
     }
 }
 
@@ -774,9 +768,22 @@ fn a_payment_goes_out_with_whom_it_is_to() {
         wallet.goes(&new(&[OTHER], 1));
     });
 
+    // Its note stays where it can't be written once more.
+    let second = wallet.left(&to(2).past(&[&first]));
+    fails(1);
+    let session = wallet.session();
+    let (id, txid) = (wallet.id, second.txid());
+    let them = person(1).identity;
+    let again = keep_recipient(&session, id, txid, &them, FOREIGN);
+    wallet.engine.block_on(again).unwrap();
+    let theirs = |n| wallet.earlier(&new(&[OTHER], 1).payee(person(n)));
+    let txid = txid.to_string();
+    assert!(theirs(1).iter().any(|p| p.txid == txid && !p.unsure));
+    assert!(theirs(2).iter().all(|p| p.txid != txid));
+
     fails(2);
     let (draft, net) = (
-        wallet.draft(&to(1).past(&[&first])),
+        wallet.draft(&to(1).past(&[&first, &second])),
         wallet.net(Handed::Over),
     );
     *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
@@ -830,6 +837,73 @@ fn one_that_names_them_without_an_address_is_theirs() {
     for to in [FOREIGN, OTHER] {
         assert_eq!(wallet.refused(&new(&[to], 2), &first), OPEN, "{to}");
     }
+}
+
+/// "Send anyway" counts once the payment is out, also where the first try had no
+/// answer.
+#[test]
+fn a_payment_sent_at_the_second_try_went_past_the_question() {
+    let wallet = Wallet::new();
+    let first = wallet.left(&new(&[FOREIGN, OTHER], 0));
+    let draft = wallet.draft(&new(&[FOREIGN], 1).past(&[&first]));
+    let prepared = wallet
+        .engine
+        .block_on(draft.prepare(wallet.grant()))
+        .unwrap();
+    for ends in [Handed::Maybe, Handed::Over] {
+        *draft.broadcaster.lock().unwrap() = Some(wallet.net(ends) as _);
+        let sent = draft.broadcast(Arc::clone(&prepared));
+        assert_eq!(wallet.engine.block_on(sent).is_ok(), ends == Handed::Over);
+    }
+    assert_eq!(wallet.earlier(&new(&[FOREIGN], 2)), []);
+    let other = wallet.earlier(&new(&[OTHER], 2));
+    assert_eq!(other, [open(&first, Some(OTHER))]);
+}
+
+/// A payment that the wallet received and the user abandoned was none of
+/// theirs to whom else it pays.
+#[test]
+fn a_received_payment_asks_nothing_of_whom_else_it_pays() {
+    let wallet = Wallet::new();
+    let session = wallet.session();
+    let mine = fresh_address(&wallet.engine, &session, wallet.id);
+    let other: dashcore::Address<_> = OTHER.parse().unwrap();
+    let received = funding(9, &[mine, other.assume_checked()], PART);
+    mempool(&wallet.engine, &session, wallet.id, &received);
+    wait_stored(&session, wallet.id, &[received.txid()]);
+    wallet.abandon(&received);
+    let sent = wallet.left(&new(&[FOREIGN], 0));
+    also_restarted(&wallet, |when| {
+        assert_eq!(wallet.earlier(&new(&[OTHER], 1)), [], "{when}");
+        wallet.goes(&new(&[OTHER], 1));
+        assert_eq!(wallet.refused(&new(&[FOREIGN], 1), &sent), OPEN, "{when}");
+    });
+}
+
+/// A payment of this wallet made on another device, seen by its change before
+/// the wallet knows the coins it spent, is asked about as its own are.
+#[test]
+fn a_payment_from_another_device_is_asked_about() {
+    let wallet = Wallet::new();
+    let session = wallet.session();
+    let change = wallet.engine.block_on(async {
+        let of = session.wallet(&wallet.id).await.unwrap();
+        of.core().next_change_address_for_account(0).await.unwrap()
+    });
+    let other: dashcore::Address<_> = OTHER.parse().unwrap();
+    let sent = funding(9, &[other.assume_checked(), change], PART);
+    mempool(&wallet.engine, &session, wallet.id, &sent);
+    wait_stored(&session, wallet.id, &[sent.txid()]);
+    let extras = session.tx_detail_extras(wallet.id, sent.txid());
+    let extras = wallet.engine.block_on(extras).unwrap();
+    assert_eq!((extras.total_debit, extras.can_abandon), (None, true));
+    wallet.abandon(&sent);
+    drop(session);
+    also_restarted(&wallet, |when| {
+        assert_eq!(wallet.refused(&new(&[OTHER], 1), &sent), OPEN, "{when}");
+        wallet.goes(&new(&[FOREIGN], 1));
+        wallet.goes(&new(&[OTHER], 1).past(&[&sent]));
+    });
 }
 
 /// An arrival is told whatever was noted of it.

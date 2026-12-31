@@ -104,8 +104,10 @@ export interface FromRow<S extends string = PaySource> {
   duffs?: number;
   /** Said in the balance's place while it is unread. */
   waits?: string;
-  /** Why this source cannot pay now; `null` when it can. Every row stays selectable: a picked row
-   * with a reason holds Review and says it. */
+  /** Listed, but not to be picked yet. */
+  off?: boolean;
+  /** Why this source cannot pay now; `null` when it can. It stays selectable all the same: a
+   * picked row with a reason holds Review and says it. */
   reason: string | null;
   detail?: string;
   /** A phone's row takes a second line for a long `detail` instead of cutting it. */
@@ -185,7 +187,8 @@ export function fromRows(i: FromInputs): FromRow[] {
   const pool = (source: "shielded" | "platform", reading: PoolReading): FromRow => {
     const duffs = typeof reading === "number" ? reading : reading === "absent" ? 0 : undefined;
     const most = source === "shielded" && !i.discreet && duffs !== undefined ? (i.shieldedMost ?? null) : null;
-    const balance = most !== null && duffs !== undefined ? ofBalance(i.amount, most, duffs) : shown(duffs);
+    // A figure read before the balance fell says nothing about it.
+    const balance = most !== null && duffs !== undefined && most < duffs ? ofBalance(i.amount, most, duffs) : shown(duffs);
     const waits = source === "shielded" && i.shieldedSyncs ? t("shell.sync.items.syncing") : undefined;
     return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), waits, next: routed(source).next };
   };
@@ -249,6 +252,8 @@ export function fromErrorText(e: unknown, credits: string | null, amount: (credi
       return t("pay.contact.from.notOffered");
     case "contact.payment_locked":
       return t("pay.contact.banner.paymentLock");
+    case "platform.grant_invalid":
+      return t("pay.error.grantInvalid");
     default:
       return moveErrorText(e, amount, undefined, undefined, masks);
   }

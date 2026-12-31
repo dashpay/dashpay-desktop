@@ -134,7 +134,8 @@ function SendSheet({
     close();
     if (sent && !flow.running) onLeave(confirmed?.tip);
   };
-  const reviewsAgain = refusedForEarlier(flow.error);
+  // Not once a lock took its form away: there is nothing left to review.
+  const reviewsAgain = !!onLookAgain && refusedForEarlier(flow.error);
   // Refused for good: nothing is held, so the payment can be sent again from the form.
   const notSent = settled === "refused" || (outcome?.state === "failed" && !outcome.mayLand);
   return (
@@ -213,7 +214,7 @@ function SendSheet({
                 {C.close}
               </DashButton>
               {reviewsAgain && (
-                <DashButton variant="filledBlue" size="large" data-testid="platform-send-review-again" onClick={() => (onClose(false), onLookAgain?.())}>
+                <DashButton variant="filledBlue" size="large" data-testid="platform-send-review-again" onClick={() => (onClose(false), onLookAgain())}>
                   {t("pay.form.review")}
                 </DashButton>
               )}

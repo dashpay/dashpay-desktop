@@ -40,7 +40,7 @@ import { nextMoveText } from "./sendMatrix";
 const FREES: ReadonlySet<string> = new Set(["core", "auto"]);
 
 /** The sources as one row of tiles, each a radio with its name and, quieter under it, its balance
- * (P16). Every tile can be picked. What the picked source needs said sits in one line under the
+ * (P16). Every tile can be picked, but for one that is `off` for now. What the picked source needs said sits in one line under the
  * tiles, whose room is kept: why it cannot pay (it holds Review), what part of it can be sent, the
  * move that comes first when it pays through another balance (`onNext`), or that the form started
  * on it (`chosenForYou`), so the choice is never a silent one. A tile that is not picked keeps its
@@ -94,11 +94,12 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
         {rows.map((r) => {
           const picked = source === r.source;
           return (
-            <label key={r.source} className="pay-from-row" data-testid={`pay-from-${r.source}`} data-blocked={r.reason !== null || undefined} title={picked ? undefined : (r.reason ?? r.detail)}>
+            <label key={r.source} className="pay-from-row" data-testid={`pay-from-${r.source}`} data-blocked={r.reason !== null || undefined} data-disabled={r.off || undefined} title={picked ? undefined : (r.reason ?? r.detail)}>
               <input
                 type="radio"
                 name={`${id}-source`}
                 checked={picked}
+                disabled={r.off}
                 aria-describedby={[r.reason !== null && `${id}-${r.source}-reason`, r.detail && (r.reason === null || r.source === "core") && `${id}-${r.source}-detail`].filter(Boolean).join(" ") || undefined}
                 onChange={() => {
                   onChange(r.source);

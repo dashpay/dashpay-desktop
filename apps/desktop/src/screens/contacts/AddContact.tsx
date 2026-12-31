@@ -415,7 +415,7 @@ function SearchTab({
     if (prefix === null || search.isPending || (search.isError && search.isFetching))
       return (
         <p className="contacts-network-note" role="status">
-          {t("contacts.searching")}
+          {t(search.waits ? "dashpay.wait.network" : "contacts.searching")}
         </p>
       );
     if (search.isError)

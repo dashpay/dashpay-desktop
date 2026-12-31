@@ -23,6 +23,13 @@ const amount = (d: number) => `${d / 1e8} tDASH`;
 const credits = (c: string) => amount(Number(BigInt(c) / 1000n));
 const base: FromInputs = { coreDuffs: 5e8, mixedDuffs: 1e8, mixedAvailable: 1e8, shielded: 2e8, platform: 3e8, amount, discreet: false, acceptsToo: false };
 
+it("Shielded says how much of it one payment can move, and only while that is less than it holds", () => {
+  const says = (shielded: number, shieldedMost: number) => fromRows({ ...base, shielded, shieldedMost }).find((r) => r.source === "shielded")!.balance;
+  expect(says(2e8, 1e8)).toBe("1 of 2 tDASH");
+  expect(says(1e8, 2e8)).toBe("1 tDASH");
+  expect(says(0, 0)).toBe("0 tDASH");
+});
+
 describe("the From step for a payment to a username", () => {
   const address = { ...base, directAddress: true };
   const reasons = (i: FromInputs) => Object.fromEntries(fromRows(i).map((r) => [r.source, [r.reason, r.next ?? null]]));
@@ -208,6 +215,7 @@ describe("a Shielded payment waiting on a hold", () => {
 
   it("more notes than one move carries says how much fits", () => {
     const many = appError("shielded.too_many_notes", { kind: "spendNotes", notes: 7, max: 6, most: "59940000000" });
+    expect(fromErrorText(appError("platform.grant_invalid"), "70000000000", credits)).toBe("The authorization expired. Send again.");
     expect(fromErrorText(many, "70000000000", credits)).toBe(`That's too many Shielded amounts for one move. Move up to ${credits("59940000000")} first, then the rest.`);
   });
 

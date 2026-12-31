@@ -3,7 +3,7 @@
 
 import { useId, useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import type { ContactSummaryInfo, UserHit } from "../../api/generated/types";
-import { Chip, DashButton, VisuallyHidden } from "../../components/basics";
+import { Chip, DashButton } from "../../components/basics";
 import { avatarLetters, moveFocus, NETWORK_SHOWN, publicly, relationTitle, rowChips, rowNote, shownName, subtitle, type Group, type RowChip } from "../../contacts/model";
 import { useT } from "../../i18n";
 import { Leaving, useLeavingRows, type LeavingProps } from "../../components/leavingRows";
@@ -174,6 +174,7 @@ function ContactGroup({
  * included), so nothing moves when it arrives. */
 export function NetworkResults({
   state,
+  waits,
   slow,
   shown,
   more,
@@ -182,6 +183,8 @@ export function NetworkResults({
   onMore,
 }: {
   state: "loading" | "error" | "done";
+  /** It searches once the app is ready to: no rows are on their way yet. */
+  waits: boolean;
   /** The error is the engine's deadline (`platform.timeout`). */
   slow: boolean;
   shown: UserHit[];
@@ -209,10 +212,10 @@ export function NetworkResults({
       </h2>
       {state === "loading" && (
         <>
-          <VisuallyHidden>
-            <span role="status">{t("contacts.searching")}</span>
-          </VisuallyHidden>
-          <ul className="tx-group-rows" aria-hidden="true" data-testid="contacts-network-loading">
+          <p className={waits ? "contacts-network-note" : "sr-only"} role="status">
+            {t(waits ? "dashpay.wait.network" : "contacts.searching")}
+          </p>
+          {!waits && <ul className="tx-group-rows" aria-hidden="true" data-testid="contacts-network-loading">
             {Array.from({ length: NETWORK_SHOWN }, (_, i) => (
               <li key={i} className="contact-row-item has-actions contact-row-skeleton">
                 <span className="contact-row tx-row">
@@ -227,7 +230,7 @@ export function NetworkResults({
                 </span>
               </li>
             ))}
-          </ul>
+          </ul>}
         </>
       )}
       {state === "error" && (

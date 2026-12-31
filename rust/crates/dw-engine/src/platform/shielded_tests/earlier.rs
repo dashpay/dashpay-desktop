@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use dw_appdb::dispatch::ArtifactStatus;
 
+use super::super::abandoned_payment;
 use super::super::earlier_payment::{self as earlier, LOOK};
 use super::super::shield_used::{self, Scan, Settled};
 use super::super::shielded::{EarlierState, PaymentArrival, PendingShield, ShieldPayee};
@@ -727,6 +728,18 @@ pub(super) fn tells(fx: &Fixture) -> Vec<Txid> {
         .filter(|(_, tell)| tell == "1")
         .map(|(key, _)| key["tell:".len()..].parse().unwrap())
         .collect()
+}
+
+/// Whether that of `txid` alone comes to be noted.
+fn comes_to_tell(fx: &Fixture, txid: Txid) -> bool {
+    let until = Instant::now() + Duration::from_secs(120);
+    while tells(fx) != [txid] {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 pub(super) const ARRIVED: Paid = Err("shielded.earlier_arrived");
@@ -1885,7 +1898,11 @@ fn an_arrival_that_was_seen_is_not_noted_again() {
         for doubt in [earlier::Doubt::Open, earlier::Doubt::Unconfirmed] {
             earlier::note_doubt(&s, wallet, at.txid, doubt).await;
         }
-        earlier::went(&s, wallet, &[at.txid]).await;
+        let to = abandoned_payment::To {
+            identity: Some(alice().identity),
+            ..Default::default()
+        };
+        super::super::payee_paid(&s, wallet, &to, &[at.txid], &Default::default()).await;
     });
     warned(&fx, &lib, false, &[at.txid]).unwrap();
     pay(&fx, &lib, By::Dash, false, &[at]).unwrap();
@@ -3012,8 +3029,33 @@ fn a_first_scan_that_takes_the_whole_look_notes_the_doubt() {
             Err("shielded.earlier_unchecked"),
             "{by}, runs: {runs}"
         );
-        assert_eq!(tells(&fx), [at.txid], "{by}, runs: {runs}");
+        assert!(comes_to_tell(&fx, at.txid), "{by}, runs: {runs}");
     }
+}
+
+/// A refusal names the payment, and the doubt about it is noted.
+#[test]
+fn a_refusal_always_names_the_payment() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = unanswered(&fx, &lib, false, SpentRead::Unspent);
+    lib.syncs.fetch_add(1, Ordering::SeqCst);
+    lib.ledger_missing_after_scan.store(true, Ordering::SeqCst);
+    lib.scan_hangs.store(true, Ordering::SeqCst);
+    let other = rusqlite::Connection::open(fx.s.data_dir().join(dw_appdb::APP_DB_FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let wallet = fx.wallet;
+    let found = run(&fx, &lib, move |s, lib| async move {
+        let to = stranger().to_bech32m_string(Network::Regtest);
+        earlier::standing(&s, wallet, &*lib, Some(&to), None).await
+    });
+    other.execute_batch("COMMIT").unwrap();
+    let found = found.map(drop);
+    assert!(
+        matches!(&found, Err(ShieldedError::EarlierUnchecked { txid }) if *txid == at.txid.to_string()),
+        "{found:?}"
+    );
+    assert!(comes_to_tell(&fx, at.txid));
 }
 
 /// The app starts anew: the wallet's notes are to be scanned for again.

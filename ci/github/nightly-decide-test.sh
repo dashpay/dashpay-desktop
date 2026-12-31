@@ -21,7 +21,10 @@ while [[ $# -gt 0 ]]; do
 done
 path=$1; shift
 case "$path" in
-  repos/*/actions/workflows/nightly.yml/runs*)
+  "repos/dashpay/dashpay-desktop/actions/workflows/nightly.yml/runs?branch=main&created=%3E%3D2026-12-24&per_page=100")
+    cat "$API/today.json"
+    ;;
+  repos/*/actions/workflows/nightly.yml/runs[?]head_sha=*)
     [[ -f "$API/runs.json" ]] || exit 1
     cat "$API/runs.json"
     ;;
@@ -34,9 +37,19 @@ case "$path" in
   *) exit 4 ;;
 esac
 GH
-chmod +x "$work/bin/gh"
+cat > "$work/bin/date" <<'DATE'
+#!/usr/bin/env bash
+[[ "$*" == "-u +%F" ]] || exit 4
+echo 2026-12-24
+DATE
+chmod +x "$work/bin/gh" "$work/bin/date"
 
-reset_api() { rm -rf "$work/api"; mkdir -p "$work/api"; echo '{"workflow_runs":[]}' > "$work/api/runs.json"; }
+reset_api() { rm -rf "$work/api"; mkdir -p "$work/api"; echo '{"workflow_runs":[]}' | tee "$work/api/runs.json" > "$work/api/today.json"; }
+add_today() { # add_today ID EVENT STATUS CONCLUSION [BRANCH]: a run of another commit, created today
+  jq --argjson id "$1" --arg e "$2" --arg s "$3" --arg c "$4" --arg b "${5:-main}" \
+    '.workflow_runs += [{id:$id, event:$e, status:$s, conclusion:(if $c == "null" then null else $c end), head_branch:$b}]' \
+    "$work/api/today.json" > "$work/api/r.tmp" && mv "$work/api/r.tmp" "$work/api/today.json"
+}
 add_run() {
   # add_run ID EVENT STATUS CONCLUSION CREATED
   jq --argjson id "$1" --arg e "$2" --arg s "$3" --arg c "$4" --arg t "$5" \
@@ -73,7 +86,7 @@ write_skipped_jobs() {
   local id=$1
   cat > "$work/api/jobs-$id.json" <<'JSON'
 {"jobs":[
-  {"name":"Skip if this commit already passed Nightly","status":"completed","conclusion":"success"},
+  {"name":"Skip if this commit already passed Nightly, or main had today's","status":"completed","conclusion":"success"},
   {"name":"Regtest suites (T1)","status":"completed","conclusion":"skipped"}
 ]}
 JSON
@@ -83,9 +96,9 @@ run_decide() {
   : > "$work/out"
   PATH="$work/bin:$PATH" API="$work/api" GH_TOKEN=t GH_REPO=dashpay/dashpay-desktop \
     GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 GITHUB_RUN_ID=999 \
-    GITHUB_RUN_ATTEMPT="${ATTEMPT:-1}" FORCE="${FORCE:-false}" GITHUB_OUTPUT="$work/out" \
+    GITHUB_EVENT_NAME="${EVENT:-workflow_dispatch}" GITHUB_RUN_ATTEMPT="${ATTEMPT:-1}" FORCE="${FORCE:-false}" GITHUB_OUTPUT="$work/out" \
     "$here/nightly-decide.sh" > "$work/log" 2>&1 || { echo error; return; }
-  sed -n 's/^run=//p' "$work/out"
+  sed -n 's/^run=//p; s/^today=true$/today/p' "$work/out" | paste -sd ' '
 }
 
 expect() {
@@ -176,6 +189,51 @@ expect "API failure fails open -> runs" true
 reset_api
 echo 'not json' > "$work/api/runs.json"
 expect "an unreadable answer fails open -> runs" true
+
+# One nightly a day on main: a scheduled run gives way to one that already started.
+reset_api; add_today 20 workflow_dispatch completed failure; write_full_jobs 20
+EVENT=schedule expect "scheduled, after today's nightly by hand, red or green -> skips" "today false"
+EVENT=workflow_dispatch expect "by hand, after today's nightly -> runs" true
+EVENT=schedule ATTEMPT=2 expect "a scheduled run that somebody re-ran -> runs" true
+
+reset_api; add_today 20 workflow_dispatch in_progress null; write_full_jobs 20
+jq '.jobs[0] |= (.status = "in_progress" | .conclusion = null)' "$work/api/jobs-20.json" > "$work/api/j.tmp"; mv "$work/api/j.tmp" "$work/api/jobs-20.json"
+EVENT=schedule expect "scheduled, while today's nightly runs -> skips" "today false"
+echo '{"jobs":[]}' > "$work/api/jobs-20.json"
+EVENT=schedule expect "scheduled, while another has not decided whether to run its suites -> runs" true
+echo '{"jobs":[{"name":"Regtest suites (T1)","status":"queued","conclusion":null}]}' > "$work/api/jobs-20.json"
+EVENT=schedule expect "scheduled, while the suites of today's nightly wait for a machine -> skips" "today false"
+
+reset_api; add_today 20 schedule completed success; write_full_jobs 20
+EVENT=schedule expect "scheduled, after a scheduled one of today -> skips" "today false"
+
+reset_api; add_today 1000 schedule queued null; write_full_jobs 1000
+EVENT=schedule expect "scheduled, beside a later scheduled one -> runs" true
+
+reset_api; add_today 20 workflow_dispatch completed cancelled; write_full_jobs 20
+EVENT=schedule expect "scheduled, after a cancelled nightly -> runs" true
+
+reset_api; add_today 20 workflow_dispatch completed success; write_skipped_jobs 20
+EVENT=schedule expect "scheduled, after one that skipped its suites -> runs" true
+echo '{"jobs":[]}' > "$work/api/jobs-20.json"
+EVENT=schedule expect "scheduled, after one that ended without its suites -> runs" true
+add_today 19 workflow_dispatch completed success; write_full_jobs 19
+EVENT=schedule expect "scheduled, after such a one and a real one -> skips" "today false"
+
+reset_api; add_today 20 workflow_dispatch completed success v1.0.3; write_full_jobs 20
+add_today 21 pull_request completed success; write_full_jobs 21
+add_today 999 schedule in_progress null; write_full_jobs 999
+EVENT=schedule expect "scheduled, after a tag's run, a pull request's and itself only -> runs" true
+
+reset_api; rm "$work/api/today.json"
+EVENT=schedule expect "today's runs cannot be read -> runs" true
+echo 'not json' > "$work/api/today.json"
+EVENT=schedule expect "an unreadable list of today's runs -> runs" true
+reset_api; add_today 20 workflow_dispatch completed success
+EVENT=schedule expect "the jobs of today's nightly cannot be read -> runs" true
+
+reset_api; add_run 10 workflow_dispatch completed success "2026-12-23T18:00:00Z"; write_full_jobs 10
+EVENT=schedule expect "scheduled, commit passed yesterday -> skips as passed, not as today's" false
 
 # A renamed job would quietly end the skipping: each name it wants is one of nightly.yml's.
 wanted=0

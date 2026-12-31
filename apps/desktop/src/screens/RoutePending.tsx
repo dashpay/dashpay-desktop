@@ -4,13 +4,14 @@
 
 import { sendWords } from "../components/sendWords";
 import { summaryMark } from "../components/stepSummary";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../api/generated/types";
 import { isAppError } from "../api/backend";
 import { keys, useBackend, useKeyless, useLockStatus, useSendRoutes } from "../api/queries";
 import { device } from "../app/device";
 import { useCompact } from "../app/layout";
+import { useUi } from "../app/ui";
 import { AddressLine } from "../components/AddressLine";
 import { DashButton } from "../components/basics";
 import type { RowDecor } from "../components/history";
@@ -19,10 +20,12 @@ import type { ActivityRow } from "../history/sourceRows";
 import { t, useT } from "../i18n";
 import { usePaymentSync } from "../api/queries";
 import { useModel } from "../onboarding/model";
-import { routeAttention, routeIdOf, routeLateAt, routeNeedsUser, type RouteAttention } from "../transfer/routePending";
+import { routeAttention, routeChip, routeIdOf, routeLateAt, routeNeedsUser, type RouteAttention } from "../transfer/routePending";
+import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
+import { EarlierWarning } from "./pay/EarlierPayment";
 import { syncOffOf } from "./pay/paymentSync";
 import { routeOpen } from "../api/pending";
-import { autoRefusalText, finishCap, routeErrorText, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
+import { autoRefusalText, finishCap, refusalAdds, resumeRefusalText, routeCancellable, routeErrorText, routeResumable, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
 import { useFormats } from "./ShieldedSheet";
 import { GrantSheet } from "./tools/common";
 import type { ReactNode } from "react";
@@ -59,6 +62,10 @@ function ToRecipient({ address, whole = false }: { address: string; whole?: bool
   );
 }
 
+/** The route whose row this is: its own, or once it was handed over and no answer came, its transaction's. */
+const routeOf = (routes: readonly SendRouteView[] | null, row: { txid: string }): SendRouteView | undefined =>
+  routes?.find((r) => `route:${r.id}` === row.txid || (r.state.kind === "unknown" && r.state.txid === row.txid));
+
 /** History's side of the open payments: the routes (for `withRoutes`), a route row's decor, and the
  * sheet a route row opens. */
 export function useRouteHistory(walletId: string) {
@@ -68,12 +75,19 @@ export function useRouteHistory(walletId: string) {
     /** Changes whenever what the routes show changes (a read may hand back the same objects). */
     key: (routes ?? []).map((v) => `${v.id}:${v.state.kind}:${v.auto.kind}`).join(","),
     decorate: (row: ActivityRow): RowDecor | undefined => {
-      const v = routes?.find((r) => `route:${r.id}` === row.txid);
-      return v ? { title: `${t("pay.route.pending.to")} ${v.recipient}`, titleNode: <ToRecipient address={v.recipient} /> } : undefined;
+      const v = routeOf(routes, row);
+      if (!v) return undefined;
+      const chip = routeChip(v);
+      return {
+        title: `${t("pay.route.pending.to")} ${v.recipient}`,
+        titleNode: <ToRecipient address={v.recipient} />,
+        note: chip === null ? undefined : t(chip === "notSent" ? "pay.route.pending.chipNotSent" : "pay.route.pending.chipUnknown"),
+      };
     },
-    /** Opens the payment's sheet for a route row; `false` for any other row. */
+    /** Opens the payment's sheet for a route row, and for the transaction of one without an answer; `false` for any
+     * other row. */
     open: (row: { txid: string }): boolean => {
-      const id = routeIdOf(row);
+      const id = routeIdOf(row) ?? routeOf(routes, row)?.id ?? null;
       if (id === null) return false;
       flow.show(id);
       return true;
@@ -172,11 +186,54 @@ export function RouteLines({ walletId, network }: { walletId: string; network: N
 export function RouteSheet({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const { flow, routes } = useRoutes(walletId);
   const v = flow.shown === null ? null : (routes?.find((r) => r.id === flow.shown) ?? null);
+  useEffect(() => flow.host(), [flow]);
   return (
     <>
       {v && <RouteSheetBody view={v} flow={flow} walletId={walletId} network={network} />}
+      {flow.asking && <RouteWarning asking={flow.asking} walletId={walletId} network={network} />}
       <GrantSheet grants={flow.grants} />
     </>
+  );
+}
+
+/** Before Finish: what may still go through to the recipient, abandoned since Start. */
+function RouteWarning({ asking: { warns, answer }, walletId, network }: { asking: NonNullable<SendRouteFlow["asking"]>; walletId: string; network: NetworkInfo }) {
+  const fmt = useFormats(network);
+  const hidden = useUi((s) => s.discreet);
+  const goes = useRef(false);
+  return (
+    <EarlierWarning
+      warns={warns.map((p) => ({ ...p, state: "warn" as const }))}
+      waits={false}
+      several={warns.every((p) => p.to !== null)}
+      to={null}
+      walletId={walletId}
+      network={network}
+      who={undefined}
+      amount={(duffs) => <bdi dir="ltr">{fmt.duffs(duffs)}</bdi>}
+      hidden={hidden}
+      onGo={() => (goes.current = true, answer(true))}
+      onClose={() => queueMicrotask(() => goes.current || answer(false))}
+    />
+  );
+}
+
+/** Before a payment without an answer is cancelled, or put away once its transaction is gone (`gone`): what Activity
+ * says before an Abandon. */
+export function UnknownAsk({ gone = false, onClose, onConfirm }: { gone?: boolean; onClose: () => void; onConfirm: () => void }) {
+  const tr = useT();
+  return (
+    <QuestionSheet
+      title={tr(gone ? "pay.route.cancelAsk.dismissTitle" : "pay.route.cancelAsk.title")}
+      text={tr("pay.route.cancelAsk.mayGo")}
+      confirm={tr(gone ? "pay.route.card.dismiss" : "pay.route.cancelAsk.confirm")}
+      back={tr("pay.route.cancelAsk.keep")}
+      testId="pay-route-cancel-ask"
+      destructive
+      confirmTestId="pay-route-cancel-yes"
+      onConfirm={onConfirm}
+      onClose={onClose}
+    />
   );
 }
 
@@ -185,16 +242,16 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   const tr = useT();
   const client = useQueryClient();
   const fmt = useFormats(network, "exact", true);
-  const [asking, setAsking] = useState(false);
+  /** The payment as it stood when its Cancel or Dismiss asked. */
+  const [asking, setAsking] = useState<SendRouteView | null>(null);
   const keyless = useKeyless(walletId);
   const encrypted = useLockStatus().data?.encrypted !== false;
   const masked = useFormats(network);
   const format = { credits: masked.credits, duffs: masked.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
-  // A refusal of this payment's last call, or of the engine's own step 2; a stale one beside a sent
-  // payment only where Home says so too.
-  const attention = routeAttention(v, useBackend().now().getTime(), flow.error?.call === "finish" && flow.error.id === v.id && isAppError(flow.error.error) ? flow.error.error.code : null);
-  const own = flow.error?.id === v.id && (routeOpen(v) || attention !== null) ? routeErrorText(flow.error.error, flow.error.call, format) : null;
-  const refusal = own ?? (v.state.kind === "sent" && attention !== null && v.auto.kind === "refused" ? routeErrorText(v.auto.error, "finish", format) : autoRefusalText(v, format));
+  const unknown = v.state.kind === "unknown";
+  // A refusal of this payment's last call, or of the engine's own step 2, while it is not settled.
+  const own = flow.error?.id === v.id && (routeOpen(v) || unknown) && refusalAdds(v, flow.error.error) ? routeErrorText(flow.error.error, flow.error.call, format) : null;
+  const refusal = own ?? resumeRefusalText(v, format) ?? autoRefusalText(v, format);
   const syncOff = syncOffOf(usePaymentSync(walletId, routeWaitsForSync(v)).data);
   // It may have been paid since the last read, and "Not paid yet" is not said of that.
   useEffect(() => {
@@ -202,9 +259,8 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   }, [syncOff, client, walletId]);
   // On its way: no words but Pending. Otherwise what is known of the money.
   // One waiting on the user (a device unlock did not send it) says so instead.
-  const onItsWay = routeOpen(v) && refusal === null && !(v.state.kind === "ready" && v.arrivedDuffs < v.amountDuffs) && v.auto.kind !== "awaitingPassphrase" && !syncOff;
-  // A refusal after step 2's send was bound says what is known itself: never "Sent" beside it.
-  const text = onItsWay || (v.state.kind === "sent" && refusal !== null) ? null : routeText(v, fmt.duffs, encrypted, syncOff);
+  const onItsWay = v.state.kind === "sending" || (routeOpen(v) && refusal === null && !(v.state.kind === "ready" && v.arrivedDuffs < v.amountDuffs) && v.auto.kind !== "awaitingPassphrase" && !syncOff);
+  const text = onItsWay ? null : routeText(v, fmt.duffs, encrypted, syncOff);
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   // A refusal stays (Home's line keeps saying it) until the next call on the payment.
   const close = () => {
@@ -212,9 +268,14 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
     // A result the user has now seen is put away: a payment sent, or cancelled by them.
     if (refusal === null && (v.state.kind === "sent" || v.state.kind === "cancelled")) void flow.dismiss(v).then(after);
   };
+  const dismiss = () =>
+    void flow.dismiss(v).then(() => {
+      after();
+      if (flow.error === null) close();
+    });
   const asReview = (facts: ReactNode) => (compact ? <div className="review-rows">{facts}</div> : facts);
   return (
-    <Sheet title={tr("pay.route.pending.title")} width="small" testId="route-sheet" grants={flow.grants} onClose={close}>
+    <Sheet title={tr(unknown ? "pay.result.title.unknown" : "pay.route.pending.title")} width="small" testId="route-sheet" grants={flow.grants} onClose={close}>
       {/* A phone draws it as every review: one card of rows, Pending as history's chip (B2-24). */}
       {asReview(<>
       <dl className={compact ? "detail-list card-l1" : "detail-list"} data-testid="route-sheet-facts" data-state={v.state.kind} data-auto={v.auto.kind} {...summaryMark(tr("components.pinStep.action.send", { amount: fmt.duffs(v.amountDuffs) }), tr("components.pinStep.tail.send", { who: v.recipient }))}>
@@ -255,50 +316,42 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
       {refusal && (
         <p className="form-problem" role="alert" data-testid="route-sheet-refused">
           {refusal}
+          <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(own !== null ? flow.error?.error : v.auto.kind === "refused" ? v.auto.error : null)} />
         </p>
       )}
       </>)}
       <div className="sheet-actions">
-        {routeOpen(v) && (
-          <DashButton variant="tintedGray" size="large" data-testid="route-sheet-cancel" disabled={flow.busy !== null} onClick={() => setAsking(true)}>
+        {routeCancellable(v) && (
+          <DashButton variant="tintedGray" size="large" data-testid="route-sheet-cancel" disabled={flow.busy !== null} onClick={() => setAsking(v)}>
             {tr("pay.route.card.cancel")}
           </DashButton>
         )}
-        {v.state.kind === "ready" && v.auto.kind !== "armed" && (
-          <DashButton variant="filledBlue" size="large" data-testid="route-sheet-finish" arm disabled={flow.busy !== null || keyless} why={keyless ? tr("home.keysFirst") : null} onClick={() => void flow.finish(v).then(after)}>
-            {flow.busy === "finish" ? tr("pay.route.card.finishing") : tr("pay.route.card.finish")}
+        {routeResumable(v) && (
+          <DashButton variant="filledBlue" size="large" data-testid="route-sheet-finish" arm disabled={flow.busy !== null || (keyless && !unknown)} why={keyless && !unknown ? tr("home.keysFirst") : null} onClick={() => void flow.resume(v).then(after)}>
+            {flow.busy === "finish" || flow.busy === "resume" ? tr("pay.route.card.finishing") : tr("pay.route.card.finish")}
           </DashButton>
         )}
-        {!routeOpen(v) && (
-          <DashButton
-            variant="filledBlue"
-            size="large"
-            data-testid="route-sheet-dismiss"
-            disabled={flow.busy !== null}
-            onClick={() =>
-              void flow.dismiss(v).then(() => {
-                after();
-                if (flow.error === null) close();
-              })
-            }
-          >
+        {!routeCancellable(v) && (
+          <DashButton variant="filledBlue" size="large" data-testid="route-sheet-dismiss" disabled={flow.busy !== null} onClick={() => (unknown ? setAsking(v) : dismiss())}>
             {tr("pay.route.card.dismiss")}
           </DashButton>
         )}
       </div>
-      {asking && (
+      {asking?.state.kind === "unknown" && <UnknownAsk gone={!routeCancellable(asking)} onClose={() => setAsking(null)} onConfirm={() => (setAsking(null), routeCancellable(asking) ? void flow.cancel(asking).then(after) : dismiss())} />}
+      {asking && asking.state.kind !== "unknown" && (
         <QuestionSheet
           title={tr("pay.route.cancelAsk.title")}
           text={tr("pay.route.cancelAsk.text")}
           confirm={tr("pay.route.cancelAsk.confirm")}
+          back={tr("pay.route.cancelAsk.keep")}
           testId="pay-route-cancel-ask"
           destructive
           confirmTestId="pay-route-cancel-yes"
           onConfirm={() => {
-            setAsking(false);
-            void flow.cancel(v).then(after);
+            setAsking(null);
+            void flow.cancel(asking).then(after);
           }}
-          onClose={() => setAsking(false)}
+          onClose={() => setAsking(null)}
         />
       )}
     </Sheet>

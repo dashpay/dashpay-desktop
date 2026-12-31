@@ -401,6 +401,7 @@ describe("Pay from Platform", () => {
     expect(held([row("x-1", { kind: "moveToCore", to: null })])).toBe("A move to your Dash wallet may still go through. Wait for it, or move again from Transfer.");
     expect(held([])).toBe("An earlier payment or move from Platform may still go through. Wait for it to finish.");
     expect(sendErrorText(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }), credits)).toMatch(/may have been sent/);
+    expect(sendErrorText(appError("platform.grant_invalid"), credits)).toBe("The authorization expired. Send again.");
   });
 
   it("says about for a debit the balances show, and shows no fee maximum anywhere", () => {

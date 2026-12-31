@@ -1313,7 +1313,7 @@ export function SellFlow({
     DEFAULT_ADVANCED,
     locked || sheets.held || !pinned || sent !== null,
     shown,
-    `dex:${reviewIdentity}:${funds.choice}:${pinned ? sellKey(pinned) : ""}`,
+    `dex:${reviewIdentity}:${funds.choice}:${funds.comes}:${pinned ? sellKey(pinned) : ""}`,
   );
 
   const reviewShortfall = exactOutput ? balanceProblem(pinned?.amountDuffs ?? null) : shortfall;

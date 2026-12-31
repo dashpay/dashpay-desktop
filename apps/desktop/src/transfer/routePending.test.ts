@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SendRouteView } from "../api/generated/types";
-import { isRouteLeg, isRouteRow, ROUTE_LATE_MS, routeAttention, routeIdOf, routeNeedsUser, routeRows } from "./routePending";
+import { isRouteLeg, isRouteRow, ROUTE_LATE_MS, routeAttention, routeChip, routeIdOf, routeNeedsUser, routeRows } from "./routePending";
 
 const NOW = 1_800_000_000_000;
 const route = (o: Partial<SendRouteView> = {}): SendRouteView => ({
@@ -17,6 +17,7 @@ const route = (o: Partial<SendRouteView> = {}): SendRouteView => ({
   state: { kind: "ready" },
   arrivedDuffs: 25_090_000,
   step1Known: true,
+  acceptEarlier: [],
   auto: { kind: "off" },
   ...o,
 });
@@ -81,13 +82,23 @@ describe("Home asks for attention only for a payment in trouble", () => {
     expect(routeAttention(route({ state: { kind: "cancelled", moved: true } }), NOW, null)).toBeNull();
   });
 
-  it("never hides a step 2 refused after its send was bound: it may have gone out", () => {
-    expect(routeAttention(route({ state: { kind: "sent", txid: "t" } }), NOW, "send.broadcast_unknown")).toBe("unknown");
-    expect(routeAttention(route({ state: { kind: "sent", txid: "t" } }), NOW, "send.held_until_restart")).toBe("unknown");
-    expect(routeAttention(route({ state: { kind: "sent", txid: "t" } }), NOW, "send.broadcast_rejected")).toBe("refused");
-    // A Finish refused before its send was bound, then the engine's own send went out: nothing to say.
-    expect(routeAttention(route({ state: { kind: "sent", txid: "t" } }), NOW, "send.amount_with_fee_exceeds_balance")).toBeNull();
-    expect(routeAttention(route({ state: { kind: "sent", txid: "t" }, auto: { kind: "refused", error: { code: "send.broadcast_unknown", message: "fixture: ?", data: null } as never } }), NOW, null)).toBe("unknown");
+  it("asks for attention while no answer says whether a payment was sent, and not once it was", () => {
+    const unknown = { kind: "unknown", txid: "t", held: true } as const;
+    expect(routeAttention(route({ state: unknown }), NOW, null)).toBe("unknown");
+    expect(routeAttention(route({ state: { ...unknown, held: false } }), NOW, null)).toBe("unknown");
+    // What was refused before the payment went out is past.
+    const past = { kind: "refused", error: { code: "send.broadcast_unknown", message: "fixture: ?", data: null } as never } as const;
+    for (const state of [{ kind: "sent", txid: "t" }, { kind: "sending", txid: "t" }] as const) expect(routeAttention(route({ state, auto: past }), NOW, "send.broadcast_unknown")).toBeNull();
+  });
+
+  it("has a word of its own in history once it stopped unsent, or may have been sent", () => {
+    expect(routeChip(route({ state: { kind: "moving" }, auto: { kind: "armed" } }))).toBeNull();
+    expect(routeChip(route({ state: { kind: "ready" }, auto: { kind: "armed" } }))).toBeNull();
+    expect(routeChip(route({ state: { kind: "sending", txid: "t" } }))).toBeNull();
+    expect(routeChip(route({ state: { kind: "sent", txid: "t" } }))).toBeNull();
+    for (const auto of [{ kind: "off" }, { kind: "awaitingPassphrase" }, { kind: "refused", error: { code: "send.broadcast_rejected", message: "fixture: no", data: null } as never }] as const)
+      expect(routeChip(route({ state: { kind: "ready" }, auto }))).toBe("notSent");
+    expect(routeChip(route({ state: { kind: "unknown", txid: "t", held: true } }))).toBe("unknown");
   });
 
   it("a payment long waiting on the user's Finish says so, not that it is slow; its Finish stays", () => {
