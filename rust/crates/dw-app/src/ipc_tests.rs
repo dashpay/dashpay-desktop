@@ -4317,7 +4317,7 @@ fn send_routes_over_ipc() {
         demo.ok("send_routes", json!({ "walletId": wallet })),
         json!([])
     );
-    for cmd in ["send_route_cancel", "send_route_dismiss"] {
+    for cmd in ["send_route_cancel", "send_route_dismiss", "send_route_resume"] {
         demo.err(
             cmd,
             json!({ "walletId": wallet, "id": "no-such-route" }),

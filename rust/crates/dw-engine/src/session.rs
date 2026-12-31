@@ -1407,6 +1407,7 @@ impl NetworkSession {
         session.attach_drain_drops();
         session.attach_dead_claims();
         session.attach_sweep_resend();
+        session.attach_accepted();
         session.attach_rebroadcast_rebuild(rebuild_requests);
         session.attach_spv_watch();
         session.attach_scanned_blocks();

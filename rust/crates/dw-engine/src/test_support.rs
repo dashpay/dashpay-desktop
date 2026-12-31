@@ -276,6 +276,15 @@ pub fn sent_marks(session: &NetworkSession, wallet: crate::WalletId) -> Vec<Stri
         .collect()
 }
 
+/// How many settings of `wallet` belong to its two-step payments, straight
+/// from the app database.
+pub fn route_settings(session: &NetworkSession, wallet: crate::WalletId) -> usize {
+    let live = session.live().expect("a live session");
+    (live.appdb.settings_with_prefix(&wallet.to_string(), "send-route"))
+        .expect("read the two-step payments")
+        .len()
+}
+
 /// Records `txid` as the durable payment of `invoice`, as a broadcast's
 /// send record does, so other crates can see a paid invoice offline.
 pub fn bind_invoice_payment(session: &NetworkSession, invoice: [u8; 32], txid: &str) {
