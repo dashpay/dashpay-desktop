@@ -1947,6 +1947,7 @@ impl SessionHub {
             self.pump.mark_history(*id, Some(&[txid]));
         }
         if verified {
+            self.history.keep_early_lock(lock);
             let known = self.history.out_of_a_block(&txid, skip);
             wallets.extend(known);
             wallets.sort_unstable();
@@ -3637,6 +3638,12 @@ impl SessionHub {
                         tracing::debug!(wallet = %id, txid = %record.txid, lock = %lock.txid,
                             "a detected record's lock names another transaction: not fanned out");
                     }
+                } else if matches!(record.context, TransactionContext::Mempool)
+                    && crate::history::is_wallets(record)
+                    && let Some(lock) = self.history.early_lock(&record.txid)
+                {
+                    // Its lock came first: heard again, now that the payment is known.
+                    self.fan_out_lock(&lock, &unloaded, true);
                 }
                 // Last: the fan-out marks what has no lock yet, so a resweep
                 // started before it could see its own unlock undone.
@@ -3896,11 +3903,14 @@ impl SessionHub {
                             self.history.drop_claims(&id, drop_ids.iter().copied());
                             self.forget_restore_holds(id, &drop_ids);
                             if !locked_open.is_empty() {
+                                let copy = crate::tx_actions::PENDING_LOCK_PREFIX;
                                 let rows: Vec<(String, String)> = (locked_open.iter())
-                                    .map(|t| (format!("beaten_lock:{t}"), "1".to_string()))
+                                    .map(|t| (format!("beaten_lock:{t}"), format!("{copy}{t}")))
                                     .collect();
                                 let writes: Vec<(&str, Option<&str>)> = (rows.iter())
-                                    .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+                                    .flat_map(|(beaten, copy)| {
+                                        [(beaten.as_str(), Some("1")), (copy.as_str(), None)]
+                                    })
                                     .collect();
                                 if let Err(e) = appdb.set_settings_durable(&id.to_string(), &writes)
                                 {

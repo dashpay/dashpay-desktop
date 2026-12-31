@@ -2977,6 +2977,8 @@ pub(crate) struct EarlyInstantLocks {
     order: VecDeque<Txid>,
     pub(crate) inputs: HashMap<Txid, Vec<OutPoint>>,
     pub(crate) spends: HashMap<OutPoint, HashSet<Txid>>,
+    /// Those of [`Self::inputs`] as the network told them.
+    whole: HashMap<Txid, dashcore::InstantLock>,
     input_count: usize,
     pub(crate) overflow: bool,
 }
@@ -3013,6 +3015,7 @@ impl EarlyInstantLocks {
                 .inputs
                 .remove(&oldest)
                 .expect("every queued lock has inputs");
+            self.whole.remove(&oldest);
             self.input_count -= old_inputs.len();
             for o in old_inputs {
                 if let std::collections::hash_map::Entry::Occupied(mut spenders) =
@@ -3542,6 +3545,21 @@ impl HistoryStore {
             h.hold_defeats();
         }
         (marked, withheld)
+    }
+
+    /// Keeps a verified lock [`Self::note_instant_lock`] was told of, for a payment
+    /// that is told after it.
+    pub(crate) fn keep_early_lock(&self, lock: &dashcore::InstantLock) {
+        let mut locks = self.early_locks.write().unwrap_or_else(|p| p.into_inner());
+        if locks.inputs.contains_key(&lock.txid) {
+            locks.whole.insert(lock.txid, lock.clone());
+        }
+    }
+
+    /// The verified lock of `txid` that came before its payment.
+    pub(crate) fn early_lock(&self, txid: &Txid) -> Option<dashcore::InstantLock> {
+        let locks = self.early_locks.read().unwrap_or_else(|p| p.into_inner());
+        locks.whole.get(txid).cloned()
     }
 
     /// The wallets, but those of `skip`, with `txid` out of a block, whether they

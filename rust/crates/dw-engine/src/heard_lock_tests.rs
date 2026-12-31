@@ -20,9 +20,18 @@ enum Behind {
     ThePayment,
 }
 
-/// The network told the lock of `tx`, first the app and then, as key-wallet
-/// passes it on, the library.
-fn heard(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Transaction) {
+/// Who passes the lock on first. The library tells the app of locks and of its
+/// wallets' payments on two tasks, so either can be ahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    TheNetwork,
+    TheWallet,
+    /// The network, even before the wallet tells of the payment.
+    BeforeThePayment,
+}
+
+/// The network told the lock of `tx`.
+fn told(session: &NetworkSession, tx: &Transaction) {
     let lock = InstantLock {
         txid: tx.txid(),
         inputs: tx.input.iter().map(|i| i.previous_output).collect(),
@@ -32,7 +41,6 @@ fn heard(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Transacti
         instant_lock: lock,
         validated: true,
     });
-    instant_lock(engine, session, id, tx);
 }
 
 fn rows(session: &NetworkSession, table: &str, txid: Txid) -> i64 {
@@ -62,7 +70,7 @@ fn killed_now(data: &std::path::Path) -> (tempfile::TempDir, Engine, Arc<Network
     (dir, engine, session)
 }
 
-fn a_kill_right_after_the_lock_keeps_it(new_wallet: bool, behind: Behind) {
+fn a_kill_right_after_the_lock_keeps_it(new_wallet: bool, behind: Behind, first: First) {
     let (dir, engine, mut session, id) = engine_wallet();
     if !new_wallet {
         session = reopen(&engine, session);
@@ -90,12 +98,21 @@ fn a_kill_right_after_the_lock_keeps_it(new_wallet: bool, behind: Behind) {
         }
         Behind::ThePayment => {
             holds(core);
+            if first == First::BeforeThePayment {
+                told(&session, &tx);
+            }
             mempool(&engine, &session, id, &tx);
         }
     }
     writing.0.wait();
 
-    heard(&engine, &session, id, &tx);
+    if first == First::TheNetwork {
+        told(&session, &tx);
+    }
+    instant_lock(&engine, &session, id, &tx);
+    if first == First::TheWallet {
+        told(&session, &tx);
+    }
     let saved = |session: &NetworkSession| {
         let appdb = &session.live().unwrap().appdb;
         let saved = crate::tx_actions::saved_pending_locks(appdb, id);
@@ -113,8 +130,9 @@ fn a_kill_right_after_the_lock_keeps_it(new_wallet: bool, behind: Behind) {
         return assert_locked(&killed, id, txid);
     }
     assert_eq!(rows(&killed, "core_transactions", txid), 0);
-    // The network tells the payment again.
+    // The network tells the payment again, but not its lock.
     mempool(&engine, &killed, id, &tx);
+    assert_locked(&killed, id, txid);
     eventually("the payment is stored", || {
         rows(&killed, "core_transactions", txid) == 1
     });
@@ -135,20 +153,48 @@ fn assert_locked(session: &NetworkSession, id: WalletId, txid: Txid) {
 
 #[test]
 fn a_lock_heard_while_a_block_is_written_survives_a_kill() {
-    a_kill_right_after_the_lock_keeps_it(false, Behind::ABlock);
+    a_kill_right_after_the_lock_keeps_it(false, Behind::ABlock, First::TheWallet);
 }
 
 #[test]
 fn a_lock_of_a_wallet_added_now_survives_a_kill_while_a_block_is_written() {
-    a_kill_right_after_the_lock_keeps_it(true, Behind::ABlock);
+    a_kill_right_after_the_lock_keeps_it(true, Behind::ABlock, First::TheNetwork);
 }
 
 #[test]
 fn a_lock_heard_before_its_payment_is_written_survives_a_kill() {
-    a_kill_right_after_the_lock_keeps_it(false, Behind::ThePayment);
+    a_kill_right_after_the_lock_keeps_it(false, Behind::ThePayment, First::TheNetwork);
 }
 
 #[test]
 fn a_lock_of_a_wallet_added_now_survives_a_kill_before_its_payment_is_written() {
-    a_kill_right_after_the_lock_keeps_it(true, Behind::ThePayment);
+    a_kill_right_after_the_lock_keeps_it(true, Behind::ThePayment, First::TheWallet);
+}
+
+#[test]
+fn a_lock_heard_before_its_payment_survives_a_kill() {
+    a_kill_right_after_the_lock_keeps_it(false, Behind::ThePayment, First::BeforeThePayment);
+}
+
+#[test]
+fn a_lock_heard_before_the_payment_of_a_wallet_added_now_survives_a_kill() {
+    a_kill_right_after_the_lock_keeps_it(true, Behind::ThePayment, First::BeforeThePayment);
+}
+
+/// A copy kept for a payment that is gone would hold the payment's coins at
+/// every start.
+#[test]
+fn the_copy_of_a_lock_goes_with_its_payment() {
+    use crate::tx_actions::{forget_sent, save_pending_lock, saved_pending_locks};
+    let (_dir, engine, session, id) = engine_wallet();
+    let tx = payment(&receive_address(&engine, &session, id));
+    let appdb = &session.live().unwrap().appdb;
+    let lock = InstantLock {
+        txid: tx.txid(),
+        ..InstantLock::default()
+    };
+    save_pending_lock(appdb, id, &lock, false).unwrap();
+    assert_eq!(saved_pending_locks(appdb, id).len(), 1);
+    forget_sent(appdb, id, &[tx.txid()]).unwrap();
+    assert!(saved_pending_locks(appdb, id).is_empty());
 }

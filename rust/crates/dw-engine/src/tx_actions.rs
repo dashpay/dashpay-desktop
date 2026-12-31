@@ -1238,6 +1238,7 @@ pub(crate) fn forget_swept(
                 SENT_PREFIX,
                 SENT_TX_PREFIX,
                 SENT_IN_PREFIX,
+                PENDING_LOCK_PREFIX,
                 crate::restore_gate::RESTORE_HOLD_PREFIX,
             ]
             .map(|p| format!("{p}{t}"))
