@@ -3516,7 +3516,8 @@ fn a_contact_payment_whose_mark_fails_keeps_its_address() {
 }
 
 /// Each payment to a contact takes their next address, also after a restart:
-/// an address paid twice ties the two payments together on the chain.
+/// an address paid twice ties the two payments together on the chain. The
+/// contact watches ten past the last one paid there, so these stay within.
 #[test]
 fn a_restart_keeps_which_of_a_contacts_addresses_were_paid() {
     use crate::platform::signers::LockedContactCrypto;
@@ -3542,8 +3543,8 @@ fn a_restart_keeps_which_of_a_contacts_addresses_were_paid() {
     let at = |from: u32, to: u32| -> Vec<Address> {
         (from..to).map(|n| f.contact_address(BOB, n)).collect()
     };
-    let (first, later) = (at(0, 25), at(25, 28));
-    assert_eq!(taken(&f, 25), first);
+    let (first, later) = (at(0, 7), at(7, 10));
+    assert_eq!(taken(&f, 7), first);
     f.relaunch();
     assert_eq!(taken(&f, 3), later);
 }
