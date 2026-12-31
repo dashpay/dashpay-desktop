@@ -385,7 +385,7 @@ test("two presses in one task open and close More filters", async ({ page }) => 
  * presses the row again as the first step of the opening is written, part way open. */
 async function startGroups(page: Page, pressMidway = false) {
   await page.evaluate((pressMidway) => {
-    type W = { __g: { t: number; h: number; row: number; actions: number }[]; __on: boolean; __inertShown: boolean; __pressedAt: number | null; __whole: number };
+    type W = { __g: { t: number; h: number; row: number; actions: number }[]; __on: boolean; __inertShown: boolean; __pressedAt: number | null; __whole: number; __watch: MutationObserver };
     const w = window as unknown as W;
     const g = document.querySelector<HTMLElement>('[data-testid="tx-filter-more-groups"]')!;
     const row = document.querySelector<HTMLButtonElement>('[data-testid="tx-filter-more"]')!;
@@ -395,7 +395,7 @@ async function startGroups(page: Page, pressMidway = false) {
     w.__inertShown = false;
     w.__pressedAt = null;
     let pressed = !pressMidway;
-    new MutationObserver(() => {
+    w.__watch = new MutationObserver(() => {
       if (g.inert && !g.hidden) w.__inertShown = true;
       const h = parseFloat(g.style.height);
       if (!pressed && h > 0) {
@@ -404,7 +404,8 @@ async function startGroups(page: Page, pressMidway = false) {
         w.__whole = g.scrollHeight;
         row.click();
       }
-    }).observe(g, { attributes: true });
+    });
+    w.__watch.observe(g, { attributes: true });
     const read = () => w.__g.push({ t: performance.now(), h: g.hidden ? 0 : g.getBoundingClientRect().height, row: row.getBoundingClientRect().top, actions: actions.getBoundingClientRect().bottom });
     const tick = () =>
       requestAnimationFrame(() =>
@@ -422,8 +423,9 @@ async function startGroups(page: Page, pressMidway = false) {
 async function stopGroups(page: Page) {
   await settled(page);
   return page.evaluate(() => {
-    const w = window as unknown as { __g: { t: number; h: number; row: number; actions: number }[]; __on: boolean; __inertShown: boolean; __pressedAt: number | null; __whole: number };
+    const w = window as unknown as { __g: { t: number; h: number; row: number; actions: number }[]; __on: boolean; __inertShown: boolean; __pressedAt: number | null; __whole: number; __watch: MutationObserver };
     w.__on = false;
+    w.__watch.disconnect();
     return { frames: w.__g, inertShown: w.__inertShown, pressedAt: w.__pressedAt, whole: w.__whole };
   });
 }
@@ -432,9 +434,19 @@ test("pressed again mid-way, More filters turns back from where it is, the row a
   await openPhone(page);
   await openActivity(page);
   await openSheet(page);
-  await startGroups(page, true);
-  await more(page).tap();
-  const { frames, pressedAt, whole } = await stopGroups(page);
+  const openAndPress = async () => {
+    await startGroups(page, true);
+    await more(page).tap();
+    return stopGroups(page);
+  };
+  let run = await openAndPress();
+  // A page that stalled drew no frame part way open to press in: closed, and opened again.
+  for (let again = 0; run.pressedAt === null && again < 4; again++) {
+    await more(page).tap();
+    await expect(groups(page)).toBeHidden();
+    run = await openAndPress();
+  }
+  const { frames, pressedAt, whole } = run;
   await expect(more(page)).toHaveAttribute("aria-expanded", "false");
   await expect(groups(page)).toBeHidden();
   const say = JSON.stringify({ pressedAt, whole, frames: frames.map((f) => [Math.round(f.t), Math.round(f.h)]) });
