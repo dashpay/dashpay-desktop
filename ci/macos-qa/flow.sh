@@ -374,7 +374,7 @@ send_shielded() {
   [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance, which holds $held; nothing sent"; return 1; }
   # Send, the passphrase if asked, and the result: whichever shows, for 15 minutes. A payment refused before it starts leaves the
   # confirmation there, its Send button ready again (until the payment starts, the button is off).
-  local t0=$SECONDS all window asked=0 back=0 sends
+  local t0=$SECONDS all window asked=0 send_asked=0 back=0 sends
   sends=$("$ax" buttons "$pid" '^Send$' | wc -l)
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
   while :; do
@@ -393,6 +393,12 @@ send_shielded() {
         "$ax" set "$pid" secure:0 "$pass" || return 1
         "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
       fi
+    elif ((!send_asked)) && grep -qxF 'Enter your passphrase to send this payment.' <<<"$window"; then
+      # Shielded can refuse to pay the address directly, for example with too many notes; this is the window it then pays through.
+      back=0
+      send_asked=1
+      "$ax" set "$pid" secure:0 "$pass" || return 1
+      "$ax" press "$pid" '^Send$' 30 AXButton@last || return 1
     elif grep -qxF 'Confirm payment' <<<"$all" && (($("$ax" buttons "$pid" '^Send$' enabled | wc -l) >= sends)); then
       back=$((back + 1))
     else

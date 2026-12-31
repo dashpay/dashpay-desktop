@@ -577,7 +577,8 @@ impl LockReason {
 
 /// A `dp_payment_lock` row (DP3-01): payments from `identity` to `contact`
 /// wait for `txid`'s outcome, locked at `since`; `inputs` are its
-/// comma-separated `txid:vout` outpoints.
+/// comma-separated `txid:vout` outpoints, with dw-engine's own entries around
+/// them (`payment_locks.rs`, `Locked`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpPaymentLockRow {
     pub identity: String,

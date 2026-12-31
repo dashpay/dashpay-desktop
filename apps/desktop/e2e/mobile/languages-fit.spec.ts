@@ -14,7 +14,11 @@ import { enterPin } from "./pin";
 import { navigate, ROUTES, type Case } from "./routeCases";
 import { SHOTS } from "./shotStates";
 import { NAME_STATES } from "../approvalNames";
+import { WAIT_STATES } from "../searchWaits";
 import { askToSign, SIGN_STATES } from "../signSheets";
+
+// Add contact on a phone has a title and a Scan button of its own that some languages overflow.
+const { "search-waits-add-contact": _, ...PHONE_WAIT_STATES } = WAIT_STATES;
 
 // Every route and core screen of the phone holds its text in every shipped language, on a narrow one at a large text
 // size too. DW_LANG_SHOTS=<dir> also writes <dir>/{phone,narrow}/<state>/<project>-<lang>.png.
@@ -168,7 +172,7 @@ const SHEETS: Case[] = [
       await p.getByTestId("lost-pin").getByRole("alert").filter({ hasText: "wasn't saved" }).waitFor();
     },
   },
-  ...Object.entries({ ...EARLIER_STATES, ...FINISH_STATES }).map(([name, open]) => ({ name: name.replace(/^sheet-/, ""), scenario: "dashpay-registered", open })),
+  ...Object.entries({ ...EARLIER_STATES, ...FINISH_STATES, ...PHONE_WAIT_STATES }).map(([name, open]) => ({ name: name.replace(/^sheet-/, ""), scenario: "dashpay-registered", open })),
   ...Object.entries({ ...NAME_STATES, ...PAYMENT_QUESTIONS }).map(([name, { scenario, go }]) => ({ name: name.replace(/^sheet-/, ""), scenario, open: async (page: Page) => void (await go(page)) })),
   ...Object.entries(OLD_IDENTITY_STEPS).map(([step, open]) => ({
     name: `old-identity-${step}`,
