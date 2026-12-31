@@ -455,7 +455,8 @@ enum Found {
 
 /// The payments to `person` a new one has to do with ([`Earlier`]), oldest
 /// first. `accepted`: those the user was warned of, listed also once they
-/// arrived.
+/// arrived. `open`: the one of which the app says that it may still go through,
+/// as this ends without an answer.
 async fn earlier(
     session: &NetworkSession,
     wallet: WalletId,
@@ -463,6 +464,7 @@ async fn earlier(
     person: &Person,
     accepted: &[Txid],
     until: Instant,
+    open: &mut Option<Txid>,
 ) -> Result<Vec<Earlier>, ShieldedError> {
     if !session.leases.journal_ready() {
         return Err(pool::journal_unread(session));
@@ -560,8 +562,8 @@ async fn earlier(
     // notes say.
     let asks =
         |e: &Earlier| !e.done && !e.refused && !e.unsure && (e.sent || person.identity.is_some());
-    if let Some((open, ..)) = found.iter().rfind(|(e, ..)| asks(e)) {
-        let (txid, sent) = (open.at.txid, open.sent);
+    if let Some((asked, ..)) = found.iter().rfind(|(e, ..)| asks(e)) {
+        let (txid, sent) = (asked.at.txid, asked.sent);
         let paid = async {
             // Without a scan since the app started, no note says anything.
             if !shield_used::scanned_yet(lib).await? {
@@ -577,14 +579,12 @@ async fn earlier(
             Ok::<_, ShieldedError>(Some((sends, shown)))
         };
         // A scan can keep what these read to itself. They end before the look
-        // does, so that what the page or a refusal says then is still noted.
+        // does, which then says which payment it is about.
         let paid = tokio::time::timeout_at(until - GLANCE / 2, paid).await;
         let (mut sends, shown) = match paid.unwrap_or(Ok(None)) {
             Ok(Some(paid)) => paid,
             unread => {
-                if sent {
-                    note_doubt(session, wallet, txid, Doubt::Open).await;
-                }
+                *open = sent.then_some(txid);
                 let txid = txid.to_string();
                 return Err(unread
                     .err()
@@ -1411,13 +1411,36 @@ async fn looked(
     accepted: &[Txid],
 ) -> Result<Vec<(Earlier, Found)>, ShieldedError> {
     let until = Instant::now() + LOOK;
-    let mut open = in_time(until, "", {
-        earlier(session, wallet, lib, person, accepted, until)
-    })
-    .await?;
+    let mut open = earlier_in_time(session, wallet, lib, person, accepted, until, "").await?;
     open.retain(|e| e.sent || person.identity.is_some() && !e.unsure);
     let found = look(session, wallet, lib, &open, false, until).await;
     Ok(open.into_iter().zip(found).collect())
+}
+
+/// [`earlier`], no longer than `until`, about the payment `txid`. What the app
+/// says then of one is noted after that, in the time that is left: a store that
+/// takes longer notes it all the same.
+async fn earlier_in_time(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    person: &Person,
+    accepted: &[Txid],
+    until: Instant,
+    txid: &str,
+) -> Result<Vec<Earlier>, ShieldedError> {
+    let mut open = None;
+    let found = in_time(until, txid, {
+        earlier(session, wallet, lib, person, accepted, until, &mut open)
+    });
+    let found = found.await;
+    if let Some(open) = open {
+        let noted = note_doubt(session, wallet, open, Doubt::Open);
+        if tokio::time::timeout_at(until, noted).await.is_err() {
+            tracing::warn!(txid = %open, "a doubt about a payment takes long to store");
+        }
+    }
+    found
 }
 
 /// `read` of the wallet's own records, which a scan may hold, no longer than
@@ -2012,13 +2035,12 @@ pub(super) async fn answer(
         identity: None,
     };
     let until = Instant::now() + LOOK;
-    let open: Vec<_> = in_time(until, &txid.to_string(), {
-        earlier(session, wallet, lib, &person, &[], until)
-    })
-    .await?
-    .into_iter()
-    .filter(|e| e.at.txid == txid)
-    .collect();
+    let asked = txid.to_string();
+    let open: Vec<_> = earlier_in_time(session, wallet, lib, &person, &[], until, &asked)
+        .await?
+        .into_iter()
+        .filter(|e| e.at.txid == txid)
+        .collect();
     match look(session, wallet, lib, &open, true, until).await.first() {
         Some(Found::Arrived) => return Ok(shown(session, wallet, txid, arrived).await),
         // Its note was linked, and only the settling is missing.

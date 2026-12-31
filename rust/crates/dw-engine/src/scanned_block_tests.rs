@@ -2437,6 +2437,7 @@ fn an_open_wallet_that_followed_a_fork_has_nothing_left_to_scan() {
                 let marks = crate::fork_marks::load(&appdb, id).unwrap();
                 marks.contains_key(&paid.txid())
             });
+            engine.block_on(session.live().unwrap().replay.settled());
         };
         let new_blocks = || {
             for height in FORK + 1..=TIP + 1 {

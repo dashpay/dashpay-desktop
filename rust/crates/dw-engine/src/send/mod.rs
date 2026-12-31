@@ -29,6 +29,7 @@ pub(crate) mod payout;
 pub(crate) mod plan;
 pub(crate) mod psbt;
 pub mod route;
+mod route_more;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -3893,7 +3894,8 @@ impl TxDraft {
         invoice: Option<[u8; 32]>,
     ) -> Result<(), EngineError> {
         let id = prepared.summary.txid.clone();
-        let scope = self.wallet_id.to_string();
+        let wallet = self.wallet_id;
+        let scope = wallet.to_string();
         let is_own =
             |o: &OutPoint| (prepared.own_inputs.as_ref()).is_none_or(|own| own.contains(o));
         let mut own: Vec<_> = (prepared.summary.inputs.iter())
@@ -3975,6 +3977,10 @@ impl TxDraft {
                 let reverse = crate::tx_actions::invoice_tx_key(&txid);
                 scoped.push((INVOICE_SCOPE, key.as_str(), sent.then_some(txid.as_str())));
                 scoped.push((&scope, &reverse, sent.then_some(key.as_str())));
+                let beside = route_more::mark_write(db, wallet, &invoice, &txid, sent)?;
+                if let Some((key, value)) = &beside {
+                    scoped.push((&scope, key, value.as_deref()));
+                }
                 if !db.set_scoped_settings_if_durable(
                     Some((INVOICE_SCOPE, &key, existing.as_deref())),
                     &scoped,

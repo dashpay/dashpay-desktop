@@ -142,6 +142,7 @@
     "allow-send-route-start",
     "allow-send-routes",
     "allow-send-route-finish",
+    "allow-send-route-resume",
     "allow-send-route-cancel",
     "allow-send-route-dismiss"
   ]

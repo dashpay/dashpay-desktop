@@ -1,0 +1,1687 @@
+//! What a two-step payment says of its second step from the hand-off on:
+//! on its way, sent once the network has it, unknown when no answer came,
+//! also after the app ended meanwhile; and what Resume, Cancel and Dismiss
+//! do then.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::Path;
+use std::sync::Mutex;
+
+use dashcore::Network;
+use dashcore::network::address::Address as NetAddress;
+use dashcore::network::constants::ServiceFlags;
+use dashcore::network::message::{NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec};
+use dashcore::network::message_blockdata::Inventory;
+use dashcore::network::message_network::VersionMessage;
+use futures_util::{SinkExt, StreamExt};
+use platform_wallet::PlatformWalletError;
+use platform_wallet::key_wallet_manager::WalletInterface as _;
+use tokio_util::codec::Framed;
+
+use super::*;
+use crate::kill9;
+
+const PASS: &[u8] = b"pass phrase";
+const KEPT: &str = "send-route-more:";
+
+type Told = Result<(), PlatformWalletError>;
+type Handed<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
+
+#[expect(clippy::result_large_err, reason = "the broadcaster's own answer")]
+fn unanswered() -> Told {
+    Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+        "no acceptance signal".into(),
+    ))
+}
+
+#[expect(clippy::result_large_err, reason = "the broadcaster's own answer")]
+fn refused_with(reason: &str) -> Told {
+    Err(PlatformWalletError::TransactionBroadcast(reason.into()))
+}
+
+/// A network that holds a hand-off until the test answers it, and takes
+/// every one it was given no answer for.
+#[derive(Default)]
+struct Net {
+    answers: Mutex<VecDeque<tokio::sync::oneshot::Receiver<Told>>>,
+    reached: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    taken: Mutex<Vec<Txid>>,
+}
+
+impl crate::send::TestBroadcaster for Net {
+    fn before_entry(&self) -> Handed<()> {
+        Box::pin(async {})
+    }
+
+    fn broadcast(
+        &self,
+        tx: &Transaction,
+        _first: bool,
+    ) -> Handed<Result<Txid, PlatformWalletError>> {
+        let txid = tx.txid();
+        let answer = self.answers.lock().unwrap().pop_front();
+        if answer.is_none() {
+            self.taken.lock().unwrap().push(txid);
+        }
+        if let Some(reached) = self.reached.lock().unwrap().take() {
+            let _ = reached.send(());
+        }
+        Box::pin(async move {
+            match answer {
+                Some(answer) => answer.await.unwrap().map(|()| txid),
+                None => Ok(txid),
+            }
+        })
+    }
+}
+
+/// The events of an engine, by name.
+#[derive(Default)]
+struct Heard(Mutex<Vec<crate::EngineEvent>>);
+
+impl crate::EventSink for Heard {
+    fn emit(&self, event: crate::EngineEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+impl Heard {
+    /// Whether the host was told since the last call to read the history
+    /// again, and with it the routes.
+    fn reads_again(&self) -> bool {
+        let limit = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < limit {
+            let mut events = self.0.lock().unwrap();
+            let told =
+                (events.iter()).any(|e| matches!(e, crate::EngineEvent::HistoryChanged { .. }));
+            if told {
+                events.clear();
+                return true;
+            }
+            drop(events);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+}
+
+/// A peer that takes transactions and says nothing of them.
+struct Peer {
+    at: std::net::SocketAddr,
+    got: Arc<Mutex<Vec<Txid>>>,
+    says: tokio::sync::broadcast::Sender<Txid>,
+    _rt: tokio::runtime::Runtime,
+}
+
+impl Peer {
+    fn new() -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let at = listener.local_addr().unwrap();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let taken = Arc::clone(&got);
+        let says = tokio::sync::broadcast::channel(8).0;
+        let heard = says.clone();
+        rt.spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(Self::serve(
+                    stream,
+                    at,
+                    Arc::clone(&taken),
+                    heard.subscribe(),
+                ));
+            }
+        });
+        Self {
+            at,
+            got,
+            says,
+            _rt: rt,
+        }
+    }
+
+    async fn serve(
+        stream: tokio::net::TcpStream,
+        at: std::net::SocketAddr,
+        got: Arc<Mutex<Vec<Txid>>>,
+        mut says: tokio::sync::broadcast::Receiver<Txid>,
+    ) {
+        let mut head = [0; 4];
+        while (stream.peek(&mut head).await).is_ok_and(|n| n > 0 && n < head.len()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let magic = Network::Regtest.magic();
+        // The encrypted transport is tried first.
+        if u32::from_le_bytes(head) != magic {
+            return;
+        }
+        let mut stream = Framed::new(stream, RawNetworkMessageCodec);
+        let wrap = |payload| RawNetworkMessage { magic, payload };
+        loop {
+            let message = tokio::select! {
+                message = stream.next() => message,
+                Ok(txid) = says.recv() => {
+                    let inv = vec![Inventory::Transaction(txid)];
+                    let _ = stream.send(wrap(NetworkMessage::Inv(inv))).await;
+                    continue;
+                }
+            };
+            let Some(Ok(message)) = message else {
+                return;
+            };
+            match message.payload {
+                NetworkMessage::Version(_) => {
+                    let services =
+                        ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS | ServiceFlags::BLOOM;
+                    let address = NetAddress::new(&at, services);
+                    let version = VersionMessage::new(
+                        services,
+                        0,
+                        address.clone(),
+                        address,
+                        7,
+                        "/test/".into(),
+                        1,
+                        true,
+                        [0; 32],
+                    );
+                    let _ = stream.send(wrap(NetworkMessage::Version(version))).await;
+                    let _ = stream.send(wrap(NetworkMessage::Verack)).await;
+                }
+                NetworkMessage::Ping(nonce) => {
+                    let _ = stream.send(wrap(NetworkMessage::Pong(nonce))).await;
+                }
+                NetworkMessage::Tx(tx) => got.lock().unwrap().push(tx.txid()),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn open_at(root: &Path, peers: Vec<String>, heard: Arc<Heard>) -> (Engine, Arc<NetworkSession>) {
+    let engine = Engine::new(
+        EngineConfig {
+            data_root: root.join("data"),
+            worker_threads: Some(4),
+            vault: VaultConfig {
+                kdf: KdfPolicy::Fixed(KdfParams::TEST),
+                os_store: Arc::new(MemoryOsStore::new()),
+                ..VaultConfig::default()
+            },
+        },
+        heard,
+    )
+    .unwrap();
+    let session = engine
+        .block_on(engine.open_network(
+            DashNetwork::Regtest,
+            crate::SessionOptions {
+                dapi_addresses: vec!["http://127.0.0.1:1".into()],
+                quorum_url: Some("http://127.0.0.1:1".into()),
+                spv_peers: peers,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    (engine, session)
+}
+
+fn new_wallet(engine: &Engine, session: &Arc<NetworkSession>) -> WalletId {
+    engine
+        .block_on(session.vault_op(|v| v.create(Some(PASS))))
+        .unwrap();
+    engine
+        .block_on(session.adopt_signing_window_default())
+        .unwrap();
+    engine
+        .block_on(session.import_wallet(
+            Zeroizing::new(PHRASE.as_bytes().to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions {
+                birth_height: Some(0),
+                core_compat: false,
+                ..Default::default()
+            },
+        ))
+        .unwrap()
+}
+
+/// A block's payment of `value` to `address`.
+fn funding(address: &str, seed: u8, value: u64) -> Transaction {
+    let address: dashcore::Address = (address.parse::<dashcore::Address<_>>().unwrap())
+        .require_network(Network::Regtest)
+        .unwrap();
+    Transaction {
+        version: 2,
+        lock_time: 0,
+        input: vec![dashcore::TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array([seed; 32]), 3),
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value,
+            script_pubkey: address.script_pubkey(),
+        }],
+        special_transaction_payload: None,
+    }
+}
+
+impl Fixture {
+    fn listening(heard: &Arc<Heard>) -> Self {
+        let dir = dw_testutil::private_tempdir();
+        let peers = vec!["127.0.0.1:1".into()];
+        let (engine, session) = open_at(dir.path(), peers, Arc::clone(heard));
+        let wallet = new_wallet(&engine, &session);
+        Fixture {
+            _dir: dir,
+            engine,
+            session,
+            wallet,
+        }
+    }
+
+    /// Step 2 of a new route ends with `answer`, asked for by the approval
+    /// of its Start; its coin came in a block.
+    fn answered(&self, answer: Told) -> (RouteRecord, Txid) {
+        let record = authorized_route(self, false);
+        let net = Arc::new(Net::default());
+        let (tell, told) = tokio::sync::oneshot::channel();
+        net.answers.lock().unwrap().push_back(told);
+        *self.session.route_auto.broadcaster.lock().unwrap() = Some(net);
+        tip_at(self, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+        tell.send(answer).unwrap();
+        self.auto();
+        let txid = self.bound(&record.id).map(|t| t.parse().unwrap());
+        (record, txid.unwrap_or_else(Txid::all_zeros))
+    }
+
+    fn state_of(&self, id: &str) -> RouteState {
+        self.state(id, Step1Evidence::Unknown)
+    }
+
+    /// SPV runs with a peer, and what is handed over again goes to the list.
+    fn connected(&self) -> Arc<Mutex<Vec<Txid>>> {
+        self.engine
+            .block_on(self.session.start_spv_unreachable())
+            .unwrap();
+        let limit = Instant::now() + Duration::from_secs(120);
+        while self.session.spv_state().unwrap() != crate::SpvState::Running {
+            assert!(Instant::now() < limit, "SPV runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        dash_spv::EventHandler::on_network_event(
+            &*self.session.hub,
+            &dash_spv::network::NetworkEvent::PeerConnected("127.0.0.1:9".parse().unwrap()),
+        );
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        *self.session.hub.resend_wire.lock().unwrap() = Some(Arc::clone(&wire));
+        wire
+    }
+
+    /// SPV runs, connected to the session's `peers`.
+    fn with_peers(&self, peers: u32) {
+        self.engine
+            .block_on(self.session.start_spv_unreachable())
+            .unwrap();
+        let limit = Instant::now() + Duration::from_secs(120);
+        while self.session.sync_snapshot().unwrap().connected_peers != peers {
+            assert!(Instant::now() < limit, "the peer connected");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn resume(&self, id: &str) -> Result<RouteView, EngineError> {
+        self.engine
+            .block_on(self.session.route_resume(self.wallet, id))
+    }
+
+    fn cancel_route(&self, id: &str) -> Result<RouteView, EngineError> {
+        self.cancel_asked(id, None)
+    }
+
+    /// Cancel, with the transaction the user was told has no answer.
+    fn cancel_asked(&self, id: &str, unanswered: Option<Txid>) -> Result<RouteView, EngineError> {
+        let evidence = Step1Evidence::Unknown;
+        self.engine.block_on(
+            self.session
+                .route_cancel(self.wallet, id, evidence, unanswered),
+        )
+    }
+
+    fn setting(&self, key: &str) -> Option<String> {
+        let db = self.session.live().unwrap().appdb;
+        db.setting(&self.wallet.to_string(), key).unwrap()
+    }
+
+    fn set(&self, key: &str, value: Option<&str>) {
+        let db = self.session.live().unwrap().appdb;
+        db.set_setting_durable(&self.wallet.to_string(), key, value)
+            .unwrap();
+    }
+
+    /// `tx` is mined at `height`, in the chain whose headers the sync has: the
+    /// app takes a block that spent the wallet's coin for the payment's once it
+    /// is in that chain.
+    fn mined_in_chain(&self, height: u32, tx: Transaction) {
+        let block = crate::mempool_sync_tests::block_with(vec![tx.clone()]);
+        self.active_header(height, block.block_hash());
+        crate::mempool_sync_tests::mined(
+            &self.engine,
+            &self.session,
+            self.wallet,
+            height,
+            vec![tx],
+        );
+    }
+
+    /// The sync reached the tip, and the wallet read every block to `height`.
+    fn read_to(&self, height: u32) {
+        tip_at(self, height, vec![]);
+        let mut headers = dash_spv::BlockHeadersProgress::default();
+        headers.set_state(dash_spv::SyncState::Synced);
+        headers.update_tip_height(height);
+        headers.update_target_height(height);
+        let mut progress = dash_spv::SyncProgress::default();
+        progress.update_headers(headers);
+        self.session.hub.tracker().set_running(true);
+        self.session.hub.pin_progress(&progress);
+        assert!(self.session.hub.tracker().caught_up());
+    }
+
+    fn eventually(&self, what: &str, id: &str, state: &RouteState) {
+        let limit = Instant::now() + Duration::from_secs(60);
+        while self.state_of(id) != *state {
+            assert!(Instant::now() < limit, "{what}: {:?}", self.state_of(id));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn unknown(txid: Txid) -> RouteState {
+    RouteState::Unknown {
+        txid: txid.to_string(),
+        held: true,
+    }
+}
+
+fn sent_as(txid: Txid) -> RouteState {
+    RouteState::Sent {
+        txid: txid.to_string(),
+    }
+}
+
+/// From the hand-off to `answer`, with the user done with the payment and
+/// asking for another one meanwhile: what both get.
+fn from_the_hand_off_to(answer: Told) -> (Arc<Heard>, Fixture, RouteRecord, String, String) {
+    let heard = Arc::new(Heard::default());
+    let f = Fixture::listening(&heard);
+    let record = authorized_route(&f, false);
+    let net = Arc::new(Net::default());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    net.answers.lock().unwrap().push_back(told);
+    let (reached, at) = std::sync::mpsc::channel();
+    *net.reached.lock().unwrap() = Some(reached);
+    *f.session.route_auto.broadcaster.lock().unwrap() = Some(net);
+    f.credit_at(&record.own_address, 42, EXPECTED, true);
+    let next = plan(&f.own_address());
+    let session = Arc::clone(&f.session);
+    let pass = (f.session.rt).spawn(async move { session.route_auto_finish().await });
+    at.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(
+        matches!(f.state_of(&record.id), RouteState::Sending { .. }),
+        "{:?}",
+        f.state_of(&record.id)
+    );
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+    let done = (f.session.rt).spawn(async move {
+        session
+            .route_dismiss(wallet, &id, Step1Evidence::Unknown)
+            .await
+    });
+    let session = Arc::clone(&f.session);
+    let another = (f.session.rt)
+        .spawn(async move { session.route_begin(wallet, next, &HashMap::new()).await });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!done.is_finished() && !another.is_finished());
+    heard.0.lock().unwrap().clear();
+    tell.send(answer).unwrap();
+    f.engine.block_on(pass).unwrap();
+    let words = |r: Result<(), EngineError>| r.map_or_else(|e| format!("{e:?}"), |()| "ok".into());
+    let done = words(f.engine.block_on(done).unwrap());
+    let another = words((f.engine.block_on(another).unwrap()).map(|_| ()));
+    (heard, f, record, done, another)
+}
+
+#[test]
+fn a_payment_is_on_its_way_until_the_network_took_it() {
+    let (heard, f, record, done, another) = from_the_hand_off_to(Ok(()));
+    assert!(heard.reads_again());
+    assert_eq!((done.as_str(), another.as_str()), ("ok", "ok"));
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    // Put away by the user; it stays recorded until a block has it.
+    assert!(f.shown().iter().all(|v| v.record.id != record.id));
+    let f = f.reopen();
+    let kept = f.setting(&format!("{KEPT}{}", record.id)).unwrap();
+    assert!(kept.contains(&txid.to_string()) && kept.contains("taken"));
+    assert!(f.shown().iter().all(|v| v.record.id != record.id));
+}
+
+#[test]
+fn a_payment_no_peer_took_is_not_sent_and_goes_with_the_next_pass() {
+    let (heard, f, record, done, another) =
+        from_the_hand_off_to(refused_with("no peers connected"));
+    assert!(heard.reads_again());
+    assert!(done.contains("ready") && another.contains("open"));
+    assert_eq!(f.state_of(&record.id), RouteState::Ready);
+    assert_eq!(f.setting(&format!("{KEPT}{}", record.id)), None);
+    assert!(sent(&f.auto(), &record.id));
+    assert!(f.auto().is_empty());
+    assert_eq!(refusal(f.finish(&record.id)), "sent");
+}
+
+#[test]
+fn a_payment_the_network_refused_is_not_sent_and_waits_for_finish() {
+    let (heard, f, record, done, another) = from_the_hand_off_to(refused_with("rejected: no"));
+    assert!(heard.reads_again());
+    assert!(done.contains("ready") && another.contains("open"));
+    let view = f.view(&record.id, Step1Evidence::Unknown);
+    assert_eq!(view.state, RouteState::Ready);
+    assert!(matches!(view.auto, RouteAuto::Refused(_)));
+    assert!(f.auto().is_empty());
+    f.finish(&record.id).unwrap();
+    assert!(matches!(f.state_of(&record.id), RouteState::Sent { .. }));
+}
+
+#[test]
+fn a_payment_without_an_answer_stays_in_sight_and_stops_no_other() {
+    let (heard, f, record, done, another) = from_the_hand_off_to(unanswered());
+    assert!(heard.reads_again());
+    assert_eq!((done.as_str(), another.as_str()), ("ok", "ok"));
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert_eq!(refusal(f.finish(&record.id)), "unsure");
+}
+
+#[test]
+fn an_answer_that_never_came_is_still_missing_after_a_restart() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let f = f.reopen();
+    f.unlock(dw_vault::UnlockScope::Full);
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert!(f.auto().is_empty(), "nothing goes out by itself");
+    assert_eq!(f.bound(&record.id), Some(txid.to_string()));
+    // Its block says it all, also one read after another restart.
+    let paid = f.sent_tx(&record.id);
+    let f = f.reopen();
+    f.mined_in_chain(6, paid.clone());
+    f.eventually("its block says it all", &record.id, &sent_as(txid));
+    let f = f.reopen();
+    // The stored headers are there from the start.
+    let block = crate::mempool_sync_tests::block_with(vec![paid]);
+    f.active_header(6, block.block_hash());
+    f.engine
+        .block_on(f.session.reconcile_duplicate_coins(f.wallet));
+    f.eventually("its block still does", &record.id, &sent_as(txid));
+    f.dismiss(&record.id).unwrap();
+    assert!(f.shown().is_empty());
+}
+
+#[test]
+fn resume_hands_the_same_transaction_over_again() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    // Offline it is refused, and still unknown.
+    assert!(f.resume(&record.id).is_err());
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let wire = f.connected();
+    f.resume(&record.id).unwrap();
+    f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert_eq!(*wire.lock().unwrap(), [txid]);
+    assert_eq!(refusal(f.resume(&record.id)), "sent");
+    assert_eq!(*wire.lock().unwrap(), [txid]);
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+#[test]
+fn a_payment_whose_coin_went_elsewhere_is_not_handed_over_again() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let wire = f.connected();
+    let coin = f.sent_tx(&record.id).input[0].previous_output;
+    let mut other = funding(FOREIGN, 78, 1_000);
+    other.input[0].previous_output = coin;
+    tip_at(&f, 6, vec![other]);
+    assert!(f.resume(&record.id).is_err());
+    assert!(wire.lock().unwrap().is_empty());
+    assert_ne!(f.state_of(&record.id), sent_as(txid));
+}
+
+#[test]
+fn cancel_abandons_a_payment_without_an_answer_and_its_block_brings_it_back() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    let paid = f.sent_tx(&record.id);
+    // The sync is off: nothing is abandoned.
+    assert!(f.cancel_asked(&record.id, Some(txid)).is_err());
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let wire = f.connected();
+    // Asked about something else, before it was handed over.
+    assert_eq!(refusal(f.cancel_route(&record.id)), "unsure");
+    let other = Txid::from_byte_array([8; 32]);
+    assert_eq!(refusal(f.cancel_asked(&record.id, Some(other))), "unsure");
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let view = f.cancel_asked(&record.id, Some(txid)).unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    assert_eq!(refusal(f.resume(&record.id)), "cancelled");
+    assert!(wire.lock().unwrap().is_empty());
+    let f = f.reopen();
+    assert_eq!(
+        f.state_of(&record.id),
+        RouteState::Cancelled { moved: true }
+    );
+    f.mined_in_chain(6, paid);
+    f.eventually("its block brings it back", &record.id, &sent_as(txid));
+}
+
+/// The next payment, to the same address: from the Dash wallet, from chosen
+/// coins, and as another route.
+#[test]
+fn the_next_payment_leaves_the_coins_of_one_without_an_answer() {
+    let f = fixture(true);
+    let (record, _) = f.answered(unanswered());
+    let coins: Vec<OutPoint> = (f.sent_tx(&record.id).input.iter())
+        .map(|input| input.previous_output)
+        .collect();
+    let own = f.own_address();
+    tip_at(&f, 6, vec![funding(&own, 79, EXPECTED)]);
+    // Each under a signing window of its own.
+    let grant = |f: &Fixture| {
+        f.relock_and_unlock();
+        f.spend_grant(AMOUNT + FEE_ROOM)
+    };
+    let looks = |f: &Fixture, when: &str| {
+        let listed = (f.engine)
+            .block_on(
+                f.session
+                    .utxos(f.wallet, crate::coins::CoinFilter::default()),
+            )
+            .unwrap();
+        assert!(
+            listed
+                .iter()
+                .all(|c| !coins.contains(&c.outpoint) || !c.spendable),
+            "{when}: offered by hand"
+        );
+        let picked = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+        let by_hand = picked.set_source(crate::send::CoinSource::Outpoints(coins.clone()));
+        let by_hand =
+            by_hand.and_then(|()| f.engine.block_on(picked.prepare(grant(f))).map(|_| ()));
+        assert!(by_hand.is_err(), "{when}: taken by hand");
+        let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+        let next = f.engine.block_on(draft.prepare(grant(f))).unwrap();
+        for input in &next.summary().inputs {
+            assert!(!coins.contains(&input.outpoint), "{when}: taken");
+        }
+        f.engine.block_on(draft.abandon(next)).unwrap();
+        // Another two-step payment: from what its own first step brings, and,
+        // where that falls short, from any of the wallet's coins with it.
+        for (seed, brings) in [(80, EXPECTED), (81, EXPECTED * 19 / 20)] {
+            let (another, running) = f.begin(&f.own_address()).unwrap();
+            f.note(&another.id, RouteStep1::Sent { reference: None });
+            drop(running);
+            let seed = seed + if when == "after a restart" { 2 } else { 0 };
+            tip_at(
+                f,
+                u32::from(seed) - 73,
+                vec![funding(&another.own_address, seed, brings)],
+            );
+            let draft = f
+                .engine
+                .block_on(f.session.route_draft(f.wallet, &another.id))
+                .unwrap();
+            let next = f.engine.block_on(draft.prepare(grant(f))).unwrap();
+            for input in &next.summary().inputs {
+                assert!(!coins.contains(&input.outpoint), "{when}: taken by {seed}");
+            }
+            f.engine.block_on(draft.abandon(next)).unwrap();
+            f.cancel_route(&another.id).unwrap();
+        }
+    };
+    looks(&f, "in the same session");
+    let f = f.reopen();
+    f.unlock(dw_vault::UnlockScope::Full);
+    looks(&f, "after a restart");
+}
+
+#[test]
+fn a_payment_an_earlier_version_sent_reads_unknown_only_some_blocks_later() {
+    let peers = vec!["127.0.0.1:1".into()];
+    let first = Fixture::listening(&Arc::default());
+    let (record, txid) = first.answered(Ok(()));
+    let kept = format!("{KEPT}{}", record.id);
+    first.set(&kept, None);
+    // Put away, as the user would one that read as sent.
+    first.dismiss(&record.id).unwrap();
+    first.set(&kept, None);
+    let Fixture {
+        _dir,
+        engine,
+        session,
+        wallet,
+    } = first;
+    drop(session);
+    engine.block_on(engine.shutdown()).unwrap();
+    drop(engine);
+    let heard = Arc::new(Heard::default());
+    let (engine, session) = open_at(_dir.path(), peers, Arc::clone(&heard));
+    let f = Fixture {
+        _dir,
+        engine,
+        session,
+        wallet,
+    };
+    let id = record.id.as_str();
+    assert!(f.shown().is_empty(), "put away, and nothing to say of it");
+    let look = f.setting(&kept).unwrap();
+    assert!(look.contains("\"readTo\":5"), "{look}");
+    f.read_to(10);
+    assert!(f.shown().is_empty());
+    assert_eq!(refusal(f.cancel_route(id)), "sent");
+    assert_eq!(refusal(f.resume(id)), "sent");
+    std::thread::sleep(Duration::from_millis(500));
+    heard.0.lock().unwrap().clear();
+    f.read_to(11);
+    assert!(heard.reads_again(), "the host is told to look");
+    assert_eq!(f.state_of(id), unknown(txid));
+    // It stays so while the sync is behind again.
+    f.session.hub.tracker().set_running(false);
+    assert_eq!(f.state_of(id), unknown(txid));
+}
+
+/// Cancel was asked for while the payment waited to be sent; it was handed
+/// over before Cancel had its turn, and no answer came.
+#[test]
+fn a_cancel_overtaken_by_the_hand_off_leaves_the_payment() {
+    let f = fixture(true);
+    let record = authorized_route(&f, false);
+    let net = Arc::new(Net::default());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    net.answers.lock().unwrap().push_back(told);
+    let (reached, at) = std::sync::mpsc::channel();
+    *net.reached.lock().unwrap() = Some(reached);
+    *f.session.route_auto.broadcaster.lock().unwrap() = Some(net);
+    f.credit_at(&record.own_address, 42, EXPECTED, true);
+    let session = Arc::clone(&f.session);
+    let pass = (f.session.rt).spawn(async move { session.route_auto_finish().await });
+    at.recv_timeout(Duration::from_secs(60)).unwrap();
+    let (waits, waiting) = std::sync::mpsc::channel();
+    *f.session.route_auto.cancel_waits.lock().unwrap() = Some(waits);
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+    let cancel = (f.session.rt).spawn(async move {
+        session
+            .route_cancel(wallet, &id, Step1Evidence::Unknown, None)
+            .await
+    });
+    waiting.recv_timeout(Duration::from_secs(60)).unwrap();
+    tell.send(unanswered()).unwrap();
+    f.engine.block_on(pass).unwrap();
+    assert_eq!(refusal(f.engine.block_on(cancel).unwrap()), "unsure");
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let coins: Vec<OutPoint> = (f.sent_tx(&record.id).input.iter())
+        .map(|input| input.previous_output)
+        .collect();
+    let free = |f: &Fixture| {
+        (f.engine)
+            .block_on(
+                f.session
+                    .utxos(f.wallet, crate::coins::CoinFilter::default()),
+            )
+            .unwrap()
+            .into_iter()
+            .any(|c| c.spendable && coins.contains(&c.outpoint))
+    };
+    assert!(!free(&f), "its coin is given back");
+    f.dismiss(&record.id).unwrap();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    assert!(!free(&f), "its coin is given back by Dismiss");
+}
+
+#[test]
+fn an_acceptance_that_comes_late_still_counts() {
+    let heard = Arc::new(Heard::default());
+    let f = Fixture::listening(&heard);
+    let (record, txid) = f.answered(unanswered());
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    f.took(Txid::from_byte_array([8; 32]));
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    std::thread::sleep(Duration::from_millis(500));
+    heard.0.lock().unwrap().clear();
+    f.took(txid);
+    f.eventually("the network has it", &record.id, &sent_as(txid));
+    assert!(heard.reads_again());
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+/// A session beside `peers`, whose two-step payment they took and said
+/// nothing of.
+fn unanswered_by(peers: &[&Peer], heard: &Arc<Heard>) -> (Fixture, RouteRecord, Txid) {
+    let dir = dw_testutil::private_tempdir();
+    let at = peers.iter().map(|peer| peer.at.to_string()).collect();
+    let (engine, session) = open_at(dir.path(), at, Arc::clone(heard));
+    let wallet = new_wallet(&engine, &session);
+    let f = Fixture {
+        _dir: dir,
+        engine,
+        session,
+        wallet,
+    };
+    let record = authorized_route(&f, false);
+    *f.session.route_auto.broadcaster.lock().unwrap() = None;
+    tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+    f.with_peers(u32::try_from(peers.len()).unwrap());
+    f.auto();
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    (f, record, txid)
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(180);
+    while !done() {
+        assert!(Instant::now() < limit, "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+impl Fixture {
+    fn run(&self) -> u64 {
+        self.session.manager().unwrap().spv().run_session()
+    }
+
+    /// Its block said that the payment is sent, as the page reads it once the
+    /// block is there.
+    fn noted_in_a_block(&self, id: &str, txid: Txid) {
+        until("its block is noted", || {
+            let sent = self.state_of(id) == sent_as(txid);
+            let kept = self.setting(&format!("{KEPT}{id}"));
+            sent && kept.is_some_and(|kept| kept.contains("mined"))
+        });
+    }
+
+    fn took(&self, txid: Txid) {
+        let took = dash_spv::SyncEvent::TransactionBroadcastResult {
+            txid,
+            result: dash_spv::BroadcastResult::Accepted { relayed_by: 1 },
+        };
+        dash_spv::EventHandler::on_sync_event(&*self.session.hub, &took);
+    }
+}
+
+/// A peer takes the payment and says nothing, in one run of the app: Resume
+/// sends it again, which the client that has it already would not.
+#[test]
+fn resume_in_the_same_run_sends_the_payment_again() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let run = f.run();
+    assert_eq!(*peer.got.lock().unwrap(), [txid]);
+    let view = f.resume(&record.id).unwrap();
+    assert!(
+        matches!(view.state, RouteState::Sending { .. }),
+        "{:?}",
+        view.state
+    );
+    assert_eq!(refusal(f.resume(&record.id)), "sent");
+    assert_eq!(refusal(f.cancel_asked(&record.id, Some(txid))), "sent");
+    until("the peer has it again", || {
+        peer.got.lock().unwrap().len() > 1
+    });
+    assert_eq!(*peer.got.lock().unwrap(), [txid, txid]);
+    assert_eq!(f.run(), run + 1, "one restart");
+    // The sync stops before an answer: still nobody can tell.
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+    f.eventually("no answer came", &record.id, &unknown(txid));
+}
+
+/// Put away while Resume sends it, a payment comes back into sight when that
+/// ends without an answer.
+#[test]
+fn a_payment_put_away_while_it_is_sent_comes_back_without_an_answer() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    f.resume(&record.id).unwrap();
+    until("the peer has it again", || {
+        peer.got.lock().unwrap().len() > 1
+    });
+    let state = f.state_of(&record.id);
+    assert!(matches!(state, RouteState::Sending { .. }), "{state:?}");
+    f.dismiss(&record.id).unwrap();
+    assert!(f.shown().is_empty(), "put away");
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+    until("no answer came", || {
+        let shown: Vec<_> = f.shown().into_iter().map(|v| v.state).collect();
+        shown == [unknown(txid)]
+    });
+}
+
+/// Two payments without an answer, both resumed at once: the client runs anew
+/// once, and each gets its own answer.
+#[test]
+fn two_resumes_share_one_restart_and_keep_their_answers() {
+    let peer = Peer::new();
+    let (f, first, one) = unanswered_by(&[&peer], &Arc::default());
+    f.relock_and_unlock();
+    let second = route_with_approval(&f, Credential::Passphrase(PASS));
+    tip_at(&f, 6, vec![funding(&second.own_address, 78, EXPECTED)]);
+    until("the second is handed over", || {
+        f.auto();
+        f.bound(&second.id).is_some()
+    });
+    let two: Txid = f.bound(&second.id).unwrap().parse().unwrap();
+    f.eventually("no answer came", &second.id, &unknown(two));
+    let run = f.run();
+    f.resume(&first.id).unwrap();
+    f.resume(&second.id).unwrap();
+    let times = |txid| {
+        let got = peer.got.lock().unwrap();
+        got.iter().filter(|got| **got == txid).count()
+    };
+    until("the peer has the first again", || times(one) == 2);
+    assert_eq!(times(two), 1, "the second waits");
+    f.took(one);
+    f.eventually("the network has the first", &first.id, &sent_as(one));
+    until("the peer has the second again", || times(two) == 2);
+    f.took(two);
+    f.eventually("the network has the second", &second.id, &sent_as(two));
+    // Each recipient is paid once: one transaction of each, whatever was handed
+    // over again.
+    assert_ne!(one, two);
+    let handed: HashSet<Txid> = peer.got.lock().unwrap().iter().copied().collect();
+    assert_eq!(handed, HashSet::from([one, two]));
+    for route in [&first, &second] {
+        assert_eq!(paid_to(&f.sent_tx(&route.id), FOREIGN), AMOUNT);
+    }
+    assert_eq!(f.run(), run + 1, "one restart");
+    assert_eq!(times(one), 2);
+}
+
+/// Resume waits for an ordinary payment that is being sent, which gets its
+/// answer: another peer tells of it.
+#[test]
+fn resume_leaves_a_payment_that_is_being_sent_its_answer() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, txid) = unanswered_by(&[&one, &two], &Arc::default());
+    let own = f.own_address();
+    tip_at(&f, 6, vec![funding(&own, 79, EXPECTED)]);
+    f.relock_and_unlock();
+    let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+    let prepared = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(AMOUNT + FEE_ROOM)))
+        .unwrap();
+    let ordinary: Txid = prepared.summary().txid.parse().unwrap();
+    let run = f.run();
+    let sending =
+        (f.session.rt).spawn(async move { draft.broadcast(prepared).await.map(|o| o.txid) });
+    let has = |peer: &Peer, txid| peer.got.lock().unwrap().contains(&txid);
+    until("a peer has the ordinary one", || {
+        has(&one, ordinary) || has(&two, ordinary)
+    });
+    f.resume(&record.id).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(f.run(), run, "the restart waits");
+    let other = if has(&one, ordinary) { &two } else { &one };
+    other.says.send(ordinary).unwrap();
+    let sent = f.engine.block_on(sending).unwrap().unwrap();
+    assert_eq!(sent, ordinary.to_string());
+    until("the client ran anew", || f.run() == run + 1);
+    let times = || {
+        let count = |peer: &Peer| {
+            let got = peer.got.lock().unwrap();
+            got.iter().filter(|got| **got == txid).count()
+        };
+        count(&one) + count(&two)
+    };
+    until("the peers have the two-step one again", || times() > 1);
+}
+
+/// A move into or out of Shielded runs: its proof comes through the client
+/// Resume has run anew, so Resume waits for it.
+#[test]
+fn resume_waits_for_a_move_that_is_on_its_way() {
+    let peer = Peer::new();
+    let (f, record, _) = unanswered_by(&[&peer], &Arc::default());
+    let run = f.run();
+    let session = Arc::clone(&f.session);
+    let moving = f.engine.block_on(session.platform.close_preflight.read());
+    f.resume(&record.id).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(f.run(), run, "the restart waits");
+    assert_eq!(f.session.spv_state().unwrap(), crate::SpvState::Running);
+    drop(moving);
+    until("the peer has it again", || {
+        peer.got.lock().unwrap().len() > 1
+    });
+    assert_eq!(f.run(), run + 1);
+}
+
+/// A Shielded pass can take hours: Resume does not wait for it, and the client
+/// that runs anew leaves the pass and the loops that run it alone.
+#[test]
+fn a_shielded_pass_goes_on_while_resume_has_the_client_run_anew() {
+    let peer = Peer::new();
+    let (f, record, _) = unanswered_by(&[&peer], &Arc::default());
+    let run = f.run();
+    let session = Arc::clone(&f.session);
+    let loops = || {
+        let on = &session.platform.loops_on;
+        on.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    until("the loops run", loops);
+    let passes = Arc::clone(&session.platform.shielded_passes);
+    let pass = f.engine.block_on(passes.read());
+    f.resume(&record.id).unwrap();
+    until("the peer has it again", || {
+        assert!(loops(), "a pass would end");
+        peer.got.lock().unwrap().len() > 1
+    });
+    assert_eq!(f.run(), run + 1);
+    drop(pass);
+    assert!(loops());
+}
+
+/// The client does not run anew: Resume says so, and the sync comes back by
+/// itself once it can.
+#[cfg(unix)]
+#[test]
+fn a_restart_that_fails_leaves_the_payment_and_the_sync_comes_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let run = f.run();
+    let held = f.engine.block_on(f.session.platform.close_preflight.read());
+    f.resume(&record.id).unwrap();
+    let chain = f.session.data_dir().join(crate::session::SPV_DIR);
+    let open = std::fs::metadata(&chain).unwrap().permissions();
+    std::fs::set_permissions(&chain, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&chain).is_ok() {
+        // No folder is closed to root.
+        return;
+    }
+    drop(held);
+    until("the sync is off", || {
+        f.session.spv_state().unwrap() != crate::SpvState::Running
+    });
+    // Resume waits for as long as a slow stop can take.
+    until("Resume ends", || f.state_of(&record.id) == unknown(txid));
+    let view = f.view(&record.id, Step1Evidence::Unknown);
+    assert!(
+        matches!(view.auto, RouteAuto::Refused(_)),
+        "{:?}",
+        view.auto
+    );
+    assert_eq!(*peer.got.lock().unwrap(), [txid]);
+    std::fs::set_permissions(&chain, open).unwrap();
+    until("the sync is back", || {
+        f.session.sync_snapshot().unwrap().connected_peers == 1
+    });
+    assert!(f.run() > run);
+    f.resume(&record.id).unwrap();
+    until("the peer has it again", || {
+        peer.got.lock().unwrap().len() > 1
+    });
+    assert_eq!(*peer.got.lock().unwrap(), [txid, txid]);
+}
+
+/// Cancel has the client run anew too, so it waits for a payment that is being
+/// sent, which gets its answer.
+#[test]
+fn cancel_leaves_a_payment_that_is_being_sent_its_answer() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, txid) = unanswered_by(&[&one, &two], &Arc::default());
+    let own = f.own_address();
+    tip_at(&f, 6, vec![funding(&own, 79, EXPECTED)]);
+    f.relock_and_unlock();
+    let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+    let prepared = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(AMOUNT + FEE_ROOM)))
+        .unwrap();
+    let ordinary: Txid = prepared.summary().txid.parse().unwrap();
+    let sending =
+        (f.session.rt).spawn(async move { draft.broadcast(prepared).await.map(|o| o.txid) });
+    let has = |peer: &Peer| peer.got.lock().unwrap().contains(&ordinary);
+    until("a peer has the ordinary one", || has(&one) || has(&two));
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+    let cancel = (f.session.rt).spawn(async move {
+        session
+            .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(txid))
+            .await
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!cancel.is_finished(), "Cancel waits");
+    let other = if has(&one) { &two } else { &one };
+    other.says.send(ordinary).unwrap();
+    let sent = f.engine.block_on(sending).unwrap().unwrap();
+    assert_eq!(sent, ordinary.to_string());
+    let view = f.engine.block_on(cancel).unwrap().unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+}
+
+/// The connection does not come back: Resume says so, and is there again.
+#[test]
+fn resume_that_finds_no_peer_says_so_and_can_be_pressed_again() {
+    let peer = Peer::new();
+    let heard = Arc::new(Heard::default());
+    let (f, record, txid) = unanswered_by(&[&peer], &heard);
+    f.resume(&record.id).unwrap();
+    drop(peer);
+    f.eventually("no peer came back", &record.id, &unknown(txid));
+    let view = f.view(&record.id, Step1Evidence::Unknown);
+    let RouteAuto::Refused(why) = view.auto else {
+        panic!("{:?}", view.auto)
+    };
+    assert!(matches!(
+        why.error(),
+        EngineError::Send(SendFailure::NoPeers)
+    ));
+    assert!(heard.reads_again());
+    assert_eq!(f.session.spv_state().unwrap(), crate::SpvState::Running);
+    assert!(matches!(
+        send_failure(f.resume(&record.id)),
+        SendFailure::NoPeers
+    ));
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let view = f.cancel_asked(&record.id, Some(txid)).unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+}
+
+/// What says that the network has a payment counts whatever was noted before,
+/// and nothing said later takes it back.
+#[test]
+fn a_block_a_lock_or_an_acceptance_ends_what_nobody_could_tell() {
+    let earlier = |how: &str| {
+        let f = fixture(true);
+        let (record, txid) = f.answered(Ok(()));
+        f.set(&format!("{KEPT}{}", record.id), None);
+        let f = f.reopen();
+        assert!(matches!(f.state_of(&record.id), RouteState::Sending { .. }));
+        f.read_to(11);
+        assert_eq!(f.state_of(&record.id), unknown(txid), "{how}");
+        f.session.hub.tracker().set_running(false);
+        let paid = f.sent_tx(&record.id);
+        match how {
+            "block" => f.mined_in_chain(12, paid),
+            "lock" => {
+                crate::mempool_sync_tests::instant_lock(&f.engine, &f.session, f.wallet, &paid);
+            }
+            _ => {
+                f.connected();
+                *f.session.hub.resend_wire.lock().unwrap() = None;
+                f.resume(&record.id)
+                    .unwrap_or_else(|_| f.view(&record.id, Step1Evidence::Unknown));
+                f.eventually("no peer takes it", &record.id, &unknown(txid));
+                f.took(txid);
+            }
+        }
+        f.eventually(how, &record.id, &sent_as(txid));
+        let unknown = crate::send::route_more::Answer::Unknown;
+        let id = txid.to_string();
+        let late = (f.session).route_note_answer(f.wallet, &record.id, &id, unknown);
+        f.engine.block_on(late).unwrap();
+        assert_eq!(
+            f.state_of(&record.id),
+            sent_as(txid),
+            "{how}, then a late refusal"
+        );
+    };
+    earlier("block");
+    earlier("lock");
+    earlier("acceptance");
+}
+
+#[test]
+fn a_payment_whose_transaction_the_wallet_lost_can_only_be_put_away() {
+    let f = fixture(true).reopen();
+    let own = f.own_address();
+    let (record, running) = f.begin(&own).unwrap();
+    f.note(&record.id, RouteStep1::Sent { reference: None });
+    drop(running);
+    let txid = Txid::from_byte_array([9; 32]);
+    let invoice = route_key(f.wallet, &record.id);
+    let db = f.session.live().unwrap().appdb;
+    let bound = (hex::encode(invoice), txid.to_string());
+    db.set_setting_durable(crate::send::INVOICE_SCOPE, &bound.0, Some(&bound.1))
+        .unwrap();
+    drop(db);
+    f.engine
+        .block_on(f.session.route_note_answer(
+            f.wallet,
+            &record.id,
+            &txid.to_string(),
+            crate::send::route_more::Answer::Unknown,
+        ))
+        .unwrap();
+    let gone = RouteState::Unknown {
+        txid: txid.to_string(),
+        held: false,
+    };
+    assert_eq!(f.state_of(&record.id), gone);
+    // While the history is not read yet nothing is said to be lost.
+    let whole = |whole| (f.session.hub.history).with_wallet(f.wallet, |h| h.loaded = whole);
+    whole(false);
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    f.dismiss(&record.id).unwrap();
+    assert_eq!(f.route_records().len(), 1, "nothing is forgotten");
+    whole(true);
+    assert_eq!(f.state_of(&record.id), gone);
+    assert_eq!(refusal(f.resume(&record.id)), "unsure");
+    assert_eq!(refusal(f.cancel_asked(&record.id, Some(txid))), "unsure");
+    f.dismiss(&record.id).unwrap();
+    assert!(f.route_records().is_empty());
+    assert_eq!(f.setting(&format!("{KEPT}{}", record.id)), None);
+}
+
+#[test]
+fn a_payment_without_an_answer_outlives_the_chain_data() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    f.engine.block_on(f.session.reset_chain_data()).unwrap();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    let wire = f.connected();
+    f.resume(&record.id).unwrap();
+    f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert_eq!(*wire.lock().unwrap(), [txid]);
+}
+
+/// The record as 1.0.0 to 1.0.2 write it, field by field.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EarlierRecord {
+    id: String,
+    source: RouteSource,
+    recipient: String,
+    amount_duffs: u64,
+    fee_per_kb: u64,
+    own_address: String,
+    step1_credits: String,
+    step1_fee_credits: String,
+    step1_expected_duffs: u64,
+    step2_fee_duffs: u64,
+    created_at: u64,
+    step1: RouteStep1,
+    cancelled: bool,
+    #[serde(default)]
+    arrived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unpaid: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
+}
+
+/// What 1.0.2 would find in the record's place if it wrote back what it reads.
+fn as_earlier_versions_write(stored: &str) -> String {
+    serde_json::to_string(&serde_json::from_str::<EarlierRecord>(stored).unwrap()).unwrap()
+}
+
+#[test]
+fn the_record_stays_as_earlier_versions_write_it() {
+    let f = fixture(true);
+    let own = f.own_address();
+    let warned = Txid::from_byte_array([3; 32]).to_string();
+    let plan = RoutePlan {
+        accept_earlier: vec![warned.clone()],
+        ..plan(&own)
+    };
+    let (record, running) = f
+        .engine
+        .block_on(f.session.route_begin(f.wallet, plan, &HashMap::new()))
+        .unwrap();
+    drop(running);
+    let key = format!("{}{}", crate::send::route::ROUTE_PREFIX, record.id);
+    let same = |f: &Fixture, when: &str| {
+        let stored = f.setting(&key).unwrap();
+        assert_eq!(stored, as_earlier_versions_write(&stored), "{when}");
+        stored
+    };
+    let stored = same(&f, "recorded");
+    assert_eq!(f.shown()[0].accept_earlier, std::slice::from_ref(&warned));
+
+    // As a candidate of this version wrote it.
+    f.set(&format!("{KEPT}{}", record.id), None);
+    let field = format!(",\"acceptEarlier\":[\"{warned}\"]}}");
+    f.set(
+        &key,
+        Some(&stored.replacen('}', &field, 2).replacen(&field, "}", 1)),
+    );
+    assert_ne!(f.setting(&key).unwrap(), stored);
+    let f = f.reopen();
+    assert_eq!(f.shown()[0].accept_earlier, std::slice::from_ref(&warned));
+    assert_eq!(same(&f, "read"), stored);
+    let f = f.reopen();
+    assert_eq!(f.shown()[0].accept_earlier, [warned]);
+
+    f.note(&record.id, RouteStep1::Sent { reference: None });
+    same(&f, "moved");
+    f.cancel_route(&record.id).unwrap();
+    same(&f, "cancelled");
+    f.dismiss(&record.id).unwrap();
+    assert_eq!(f.setting(&key), None);
+    assert_eq!(f.setting(&format!("{KEPT}{}", record.id)), None);
+}
+
+#[test]
+fn what_is_kept_beside_a_record_goes_with_it() {
+    let f = fixture(false);
+    let (record, _) = f.ready_route();
+    f.finish(&record.id).unwrap();
+    let (key, beside) = (
+        format!("{}{}", crate::send::route::ROUTE_PREFIX, record.id),
+        format!("{KEPT}{}", record.id),
+    );
+    assert!(f.setting(&beside).is_some());
+    // An earlier version forgot the route.
+    f.set(&key, None);
+    assert!(f.shown().is_empty());
+    assert_eq!(f.setting(&beside), None);
+}
+
+/// A gift card's payment, a payment request's and a swap's are bound to keys
+/// of their own.
+#[test]
+fn a_payment_of_another_order_has_nothing_kept_beside_it() {
+    let f = fixture(false);
+    let (record, running) = f.begin(&f.own_address()).unwrap();
+    drop(running);
+    f.credit(1, COIN);
+    let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
+    *draft.broadcaster.lock().unwrap() = Some(Arc::new(AcceptBroadcast));
+    let prepared = f
+        .engine
+        .block_on(draft.prepare(f.spend_grant(10_000_000 + FEE_ROOM)))
+        .unwrap();
+    f.engine
+        .block_on(draft.broadcast_invoice(prepared, [4; 32]))
+        .unwrap();
+    let db = f.session.live().unwrap().appdb;
+    let kept = db
+        .settings_with_prefix(&f.wallet.to_string(), KEPT)
+        .unwrap();
+    assert_eq!(kept, []);
+    assert_eq!(f.bound(&record.id), None);
+}
+
+/// Reports the payment it is sending.
+struct Stopped(Mutex<std::sync::mpsc::Sender<()>>);
+
+impl crate::send::TestBroadcaster for Stopped {
+    fn before_entry(&self) -> Handed<()> {
+        let _ = self.0.lock().unwrap().send(());
+        Box::pin(std::future::pending())
+    }
+
+    fn broadcast(
+        &self,
+        _tx: &Transaction,
+        _first: bool,
+    ) -> Handed<Result<Txid, PlatformWalletError>> {
+        unreachable!("not reached")
+    }
+}
+
+#[test]
+#[ignore = "a child process of the test below"]
+fn route_child() {
+    let Some(child) = kill9::child("route") else {
+        return;
+    };
+    let peers = vec!["127.0.0.1:1".into()];
+    let (engine, session) = open_at(&child.root, peers, Arc::default());
+    let wallet = new_wallet(&engine, &session);
+    let f = Fixture {
+        _dir: kill9::scratch(&child),
+        engine,
+        session,
+        wallet,
+    };
+    let record = authorized_route(&f, false);
+    let (reached, at) = std::sync::mpsc::channel();
+    let stop = Arc::new(Stopped(Mutex::new(reached)));
+    *f.session.route_auto.broadcaster.lock().unwrap() = Some(stop);
+    tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+    let session = Arc::clone(&f.session);
+    let _pass = (f.session.rt).spawn(async move { session.route_auto_finish().await });
+    at.recv_timeout(Duration::from_secs(120)).unwrap();
+    let txid = f.bound(&record.id).unwrap();
+    kill9::reached(&child, &format!("{txid} {}", record.id));
+}
+
+/// Its payment has no answer, and Resume was pressed in the same run.
+#[test]
+#[ignore = "a child process of the test below"]
+fn resuming_child() {
+    let Some(child) = kill9::child("resuming") else {
+        return;
+    };
+    let peer = Peer::new();
+    let (engine, session) = open_at(&child.root, vec![peer.at.to_string()], Arc::default());
+    let wallet = new_wallet(&engine, &session);
+    let f = Fixture {
+        _dir: kill9::scratch(&child),
+        engine,
+        session,
+        wallet,
+    };
+    let record = authorized_route(&f, false);
+    *f.session.route_auto.broadcaster.lock().unwrap() = None;
+    tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+    f.with_peers(1);
+    f.auto();
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    f.eventually("no answer came", &record.id, &unknown(txid));
+    f.resume(&record.id).unwrap();
+    kill9::reached(&child, &format!("{txid} {}", record.id));
+}
+
+/// The app ends while a payment is being sent, or during a Resume; the next
+/// start can't tell, and Resume hands over that one transaction.
+fn after_the_process_ended(test: &str, row: &str) {
+    let test = format!("send::flow_tests::route_tests::answer::{test}");
+    let (dir, report) = kill9::killed_at(&test, row, "marked");
+    let (txid, id) = report.split_once(' ').unwrap();
+    let txid: Txid = txid.parse().unwrap();
+    let peer = Peer::new();
+    let (engine, session) = open_at(dir.path(), vec![peer.at.to_string()], Arc::default());
+    let wallet = session.wallet_infos().unwrap()[0].wallet_id;
+    let f = Fixture {
+        _dir: dir,
+        engine,
+        session,
+        wallet,
+    };
+    assert_eq!(f.state_of(id), unknown(txid));
+    f.unlock(dw_vault::UnlockScope::Full);
+    f.with_peers(1);
+    assert!(f.auto().is_empty());
+    assert_eq!(f.state_of(id), unknown(txid));
+    assert!(peer.got.lock().unwrap().is_empty());
+    let view = f.resume(id).unwrap();
+    assert!(
+        matches!(view.state, RouteState::Sending { .. }),
+        "{:?}",
+        view.state
+    );
+    assert_eq!(refusal(f.resume(id)), "sent");
+    let limit = Instant::now() + Duration::from_secs(30);
+    while peer.got.lock().unwrap().is_empty() {
+        assert!(Instant::now() < limit, "the peer has it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let paid = f.sent_tx(id);
+    assert_eq!(paid_to(&paid, FOREIGN), AMOUNT);
+    f.mined_in_chain(6, paid);
+    f.eventually("its block says it all", id, &sent_as(txid));
+    f.dismiss(id).unwrap();
+    assert!(f.route_records().is_empty());
+    assert_eq!(f.setting(&format!("{KEPT}{id}")), None);
+    assert_eq!(*peer.got.lock().unwrap(), [txid]);
+}
+
+/// The block that had the payment is replaced by a chain without it. What the
+/// network said of the payment before is no longer proof of anything.
+#[test]
+fn a_payment_whose_block_is_replaced_does_not_stay_sent() {
+    for answer in [Ok(()), unanswered()] {
+        let f = fixture(true);
+        let (record, txid) = f.answered(answer);
+        let f = f.reopen();
+        f.mined_in_chain(6, f.sent_tx(&record.id));
+        f.noted_in_a_block(&record.id, txid);
+        crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, |wm| {
+            Box::pin(async move {
+                wm.truncate_above(5).unwrap();
+            })
+        });
+        f.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
+        f.eventually("nobody can tell again", &record.id, &unknown(txid));
+        until("the wallet follows", || {
+            f.state_of(&record.id) == unknown(txid) && f.entry_of(txid) == Some((None, false))
+        });
+        // Still so at the next start, whose sync is off.
+        until("it is stored", || {
+            assert_eq!(f.state_of(&record.id), unknown(txid));
+            let kept = f.setting(&format!("{KEPT}{}", record.id)).unwrap();
+            kept.contains("\"unknown\"")
+        });
+        let f = f.reopen();
+        assert_eq!(f.state_of(&record.id), unknown(txid));
+        let wire = f.connected();
+        f.resume(&record.id).unwrap();
+        f.eventually("the network took it", &record.id, &sent_as(txid));
+        assert_eq!(*wire.lock().unwrap(), [txid]);
+    }
+}
+
+/// An InstantSend lock outlives the block: what replaces it has the payment
+/// again.
+#[test]
+fn a_locked_payment_stays_sent_when_its_block_is_replaced() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    let paid = f.sent_tx(&record.id);
+    let lock = dash_spv::SyncEvent::InstantLockReceived {
+        instant_lock: dashcore::InstantLock {
+            txid,
+            inputs: spent(&paid),
+            ..Default::default()
+        },
+        validated: true,
+    };
+    dash_spv::EventHandler::on_sync_event(&*f.session.hub, &lock);
+    f.eventually("it is locked", &record.id, &sent_as(txid));
+    f.mined_in_chain(6, paid);
+    until("its block is noted", || {
+        f.entry_of(txid) == Some((Some(6), false))
+    });
+    crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, |wm| {
+        Box::pin(async move {
+            wm.truncate_above(5).unwrap();
+        })
+    });
+    f.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
+    until("the wallet follows", || {
+        f.entry_of(txid) == Some((None, true))
+    });
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+/// A lock that only a stored row speaks of after a fork says nothing for sure,
+/// be it the payment's own or that of another with its coin.
+#[test]
+fn only_a_lock_that_is_known_to_be_right_counts() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    let history = &f.session.hub.history;
+    history.with_wallet(f.wallet, |h| {
+        h.txs.get_mut(&txid).unwrap().instant_locked = true;
+        h.fork_unverified.insert(txid);
+    });
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    history.with_wallet(f.wallet, |h| {
+        h.txs.get_mut(&txid).unwrap().instant_locked = false;
+        h.fork_unverified.remove(&txid);
+    });
+    let mut other = funding(FOREIGN, 78, EXPECTED - 1_000);
+    other.input[0].previous_output = f.sent_tx(&record.id).input[0].previous_output;
+    let its = other.txid();
+    history.with_wallet(f.wallet, |h| {
+        let mut entry = h.txs[&txid].clone();
+        entry.tx = other;
+        entry.instant_locked = true;
+        h.txs.insert(its, entry);
+        h.fork_unverified.insert(its);
+    });
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+    history.with_wallet(f.wallet, |h| h.fork_unverified.remove(&its));
+    let never = RouteState::Unknown {
+        txid: txid.to_string(),
+        held: false,
+    };
+    assert_eq!(f.state_of(&record.id), never);
+    assert_eq!(refusal(f.resume(&record.id)), "unsure");
+}
+
+/// The same in one run of the app, after the network took the payment: Resume
+/// waits for an answer of its own.
+#[test]
+fn an_acceptance_from_before_a_replaced_block_is_no_answer_to_resume() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    f.connected();
+    f.resume(&record.id).unwrap();
+    f.took(txid);
+    f.eventually("the network took it", &record.id, &sent_as(txid));
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, |wm| {
+        Box::pin(async move {
+            wm.truncate_above(5).unwrap();
+        })
+    });
+    f.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
+    f.eventually("nobody can tell again", &record.id, &unknown(txid));
+    *f.session.hub.resend_wire.lock().unwrap() = None;
+    f.resume(&record.id).unwrap();
+    f.eventually("no answer came", &record.id, &unknown(txid));
+}
+
+/// A block had the payment. The next start can't tell whether that block is in
+/// the chain until the sync has its headers: the payment stays sent, unless
+/// there is another block in its place.
+#[test]
+fn a_mined_payment_stays_sent_while_the_sync_is_off() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+    let another = funding(FOREIGN, 90, 1_000);
+    let block = crate::mempool_sync_tests::block_with(vec![another]);
+    f.active_header(6, block.block_hash());
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+}
+
+/// The network refused the payment, and the user sends it: what was refused is
+/// not said beside a hand-off that got no answer.
+#[test]
+fn a_refusal_from_before_the_hand_off_is_past() {
+    let f = fixture(false);
+    let (record, _) = f.ready_route();
+    f.broadcast_refusing("rejected: no");
+    f.auto();
+    let auto = |f: &Fixture| f.view(&record.id, Step1Evidence::Unknown).auto;
+    assert!(matches!(auto(&f), RouteAuto::Refused(_)));
+    let net = Arc::new(Net::default());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    net.answers.lock().unwrap().push_back(told);
+    tell.send(unanswered()).unwrap();
+    *f.session.route_auto.broadcaster.lock().unwrap() = Some(net);
+    let grant = f.payment_grant(FOREIGN, AMOUNT, route_finish_cap(&record));
+    let finish = (f.session).route_finish(f.wallet, &record.id, grant, Vec::new());
+    assert!(f.engine.block_on(finish).is_err());
+    let state = f.state_of(&record.id);
+    assert!(matches!(state, RouteState::Unknown { .. }), "{state:?}");
+    assert_eq!(auto(&f), RouteAuto::Off);
+}
+
+/// After the same, another transaction spends the payment's coin in a block,
+/// with a Resume the network answered before that, and without.
+#[test]
+fn a_payment_whose_coin_another_spent_in_a_block_is_never_sent() {
+    for resumed in [false, true] {
+        let test = "send::flow_tests::route_tests::answer::route_child";
+        let (dir, report) = kill9::killed_at(test, "route", "marked");
+        let (txid, id) = report.split_once(' ').unwrap();
+        let txid: Txid = txid.parse().unwrap();
+        let peers = vec!["127.0.0.1:1".into()];
+        let (engine, session) = open_at(dir.path(), peers, Arc::default());
+        let wallet = session.wallet_infos().unwrap()[0].wallet_id;
+        let f = Fixture {
+            _dir: dir,
+            engine,
+            session,
+            wallet,
+        };
+        f.unlock(dw_vault::UnlockScope::Full);
+        assert_eq!(f.state_of(id), unknown(txid));
+        if resumed {
+            let wire = f.connected();
+            f.resume(id).unwrap();
+            f.eventually("the network took it", id, &sent_as(txid));
+            assert_eq!(*wire.lock().unwrap(), [txid]);
+        }
+        let mut other = funding(FOREIGN, 78, EXPECTED - 1_000);
+        other.input[0].previous_output = f.sent_tx(id).input[0].previous_output;
+        f.mined_in_chain(6, other);
+        let never = RouteState::Unknown {
+            txid: txid.to_string(),
+            held: false,
+        };
+        f.eventually("it can't be sent any more", id, &never);
+        assert_eq!(refusal(f.resume(id)), "unsure", "resumed {resumed}");
+        assert_eq!(refusal(f.cancel_asked(id, Some(txid))), "unsure");
+        let f = f.reopen();
+        assert_eq!(f.state_of(id), never);
+        // Which transaction spent the coin is no longer known.
+        let stored = Arc::clone(&f.session.live().unwrap().persister);
+        assert!(stored.clear_block_spends(&f.wallet.0).unwrap() > 0);
+        drop(stored);
+        let f = f.reopen();
+        let before = if resumed {
+            sent_as(txid)
+        } else {
+            unknown(txid)
+        };
+        assert_eq!(f.state_of(id), before);
+        let mut again = funding(FOREIGN, 78, EXPECTED - 1_000);
+        again.input[0].previous_output = f.sent_tx(id).input[0].previous_output;
+        f.mined_in_chain(7, again);
+        f.eventually("it can't be sent any more", id, &never);
+        f.dismiss(id).unwrap();
+        assert!(f.route_records().is_empty());
+    }
+}
+
+#[test]
+fn a_payment_the_app_ended_beside_reads_unknown_and_resume_sends_it_once() {
+    after_the_process_ended("route_child", "route");
+}
+
+#[test]
+fn a_resume_the_app_ended_beside_can_be_pressed_again() {
+    after_the_process_ended("resuming_child", "resuming");
+}

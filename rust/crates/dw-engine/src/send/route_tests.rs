@@ -455,17 +455,20 @@ fn a_crash_after_step2_is_marked_never_pays_twice() {
     f.credit_at(&own, 13, EXPECTED, true);
     assert_eq!(
         f.state(&record.id, Step1Evidence::Unknown),
-        RouteState::Sent { txid: txid.clone() }
+        RouteState::Unknown {
+            txid: txid.clone(),
+            held: true
+        }
     );
-    assert_eq!(refusal(f.finish(&record.id)), "sent");
+    assert_eq!(refusal(f.finish(&record.id)), "unsure");
     assert_eq!(
-        refusal(
-            f.engine.block_on(
-                f.session
-                    .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown)
-            )
-        ),
-        "sent"
+        refusal(f.engine.block_on(f.session.route_cancel(
+            f.wallet,
+            &record.id,
+            Step1Evidence::Unknown,
+            None
+        ))),
+        "unsure"
     );
     // Even a draft built before the restart cannot bind a second payment.
     let other = f.draft(vec![pay(FOREIGN, AMOUNT)]);
@@ -492,7 +495,7 @@ fn a_cancel_after_step1_keeps_the_funds_in_the_dash_wallet() {
         .engine
         .block_on(
             f.session
-                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown),
+                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown, None),
         )
         .unwrap();
     assert_eq!(view.state, RouteState::Cancelled { moved: true });
@@ -684,7 +687,7 @@ fn a_cancel_while_the_source_cannot_be_read_does_not_claim_funds_moved() {
         .engine
         .block_on(
             f.session
-                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown),
+                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown, None),
         )
         .unwrap();
     // Step 1 may have gone out, so the cancel keeps what it moved in the
@@ -1337,7 +1340,7 @@ fn a_cancel_before_step2_starts_wins_over_the_automatic_step2() {
         .engine
         .block_on(
             f.session
-                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown),
+                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown, None),
         )
         .unwrap();
     assert_eq!(cancelled.state, RouteState::Cancelled { moved: true });
@@ -1372,7 +1375,7 @@ fn a_cancel_between_step2s_draft_and_its_send_wins_over_the_automatic_step2() {
         .engine
         .block_on(
             f.session
-                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown),
+                .route_cancel(f.wallet, &record.id, Step1Evidence::Unknown, None),
         )
         .unwrap();
     assert_eq!(cancelled.state, RouteState::Cancelled { moved: true });
@@ -1433,7 +1436,7 @@ fn a_cancel_racing_a_running_step2_is_refused_once_it_was_marked() {
     *f.session.route_auto.cancel_waits.lock().unwrap() = Some(waits);
     let cancel = f.session.rt.spawn(async move {
         session
-            .route_cancel(wallet, &id, Step1Evidence::Unknown)
+            .route_cancel(wallet, &id, Step1Evidence::Unknown, None)
             .await
     });
     waiting
@@ -1441,10 +1444,10 @@ fn a_cancel_racing_a_running_step2_is_refused_once_it_was_marked() {
         .expect("the cancel waits for step 2's route lock");
     assert!(!cancel.is_finished(), "the cancel waits for step 2");
     f.crash(pass);
-    assert_eq!(refusal(f.engine.block_on(cancel).unwrap()), "sent");
+    assert_eq!(refusal(f.engine.block_on(cancel).unwrap()), "unsure");
     assert!(matches!(
         f.view(&record.id, Step1Evidence::Unknown).state,
-        RouteState::Sent { .. }
+        RouteState::Unknown { .. }
     ));
 }
 
@@ -1480,11 +1483,11 @@ fn a_crash_after_the_automatic_step2_was_marked_never_pays_twice() {
     f.credit_at(&record.own_address, 40, EXPECTED, true);
     assert_eq!(
         f.state(&record.id, Step1Evidence::Unknown),
-        RouteState::Sent { txid }
+        RouteState::Unknown { txid, held: true }
     );
     f.accept_auto();
     assert!(f.auto().is_empty());
-    assert_eq!(refusal(f.finish(&record.id)), "sent");
+    assert_eq!(refusal(f.finish(&record.id)), "unsure");
 }
 
 #[test]
@@ -1524,7 +1527,10 @@ fn a_crash_after_the_mark_then_a_restart_and_unlock_never_pays_twice() {
     assert!(f.auto().is_empty());
     assert_eq!(
         f.state(&record.id, Step1Evidence::Unknown),
-        RouteState::Sent { txid: txid.clone() }
+        RouteState::Unknown {
+            txid: txid.clone(),
+            held: true
+        }
     );
     assert_eq!(f.bound(&record.id), Some(txid));
 }
@@ -2802,7 +2808,7 @@ fn a_two_step_payment_waits_until_its_second_step_is_sent_or_needs_the_user() {
     f.accept_auto();
     let record = f.moving_route();
     waiting(&f, &record.id);
-    let cancelled = (f.session).route_cancel(f.wallet, &record.id, Step1Evidence::Seen);
+    let cancelled = (f.session).route_cancel(f.wallet, &record.id, Step1Evidence::Seen, None);
     f.engine.block_on(cancelled).unwrap();
     assert!(f.hold(), "cancelled");
 
@@ -3211,3 +3217,6 @@ fn an_automatic_step2_waits_for_finish_without_the_records() {
     assert_eq!(paid, Err("shielded.earlier_unchecked"));
     f.finishes_past(&payment, [0; 32]);
 }
+
+#[path = "route_answer_tests.rs"]
+mod answer;

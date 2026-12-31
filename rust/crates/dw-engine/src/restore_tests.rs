@@ -6315,7 +6315,11 @@ fn the_chain_data_is_checked_with_no_client_left() {
     engine
         .block_on(session.on_runtime(async move { s.start_spv_inner(&*s.manager()?, None).await }))
         .unwrap();
-    assert_eq!(session.spv_state().unwrap(), crate::SpvState::Running);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while session.spv_state().unwrap() != crate::SpvState::Running {
+        assert!(std::time::Instant::now() < until, "it doesn't run");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     engine.block_on(session.stop_spv()).unwrap();
 }
 

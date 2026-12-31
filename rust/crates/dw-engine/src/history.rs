@@ -2074,6 +2074,19 @@ impl WalletHistory {
         self.truncate(&forked, &[], &[], lock_overflow);
     }
 
+    /// Whether another transaction spends a coin of the payment `txid` in a
+    /// processed block, or with an InstantSend lock that is known to be right.
+    pub(crate) fn spent_by_another(&self, txid: &Txid) -> bool {
+        let Some(e) = self.txs.get(txid) else {
+            return false;
+        };
+        let coins: BTreeSet<OutPoint> = e.tx.input.iter().map(|i| i.previous_output).collect();
+        let in_a_block = (coins.iter())
+            .filter_map(|coin| self.block_spends.get(coin))
+            .any(|spend| spend.spender_txid != *txid);
+        in_a_block || self.certain_other_spends(txid, &coins)
+    }
+
     /// Notes the coins of the wallet processed blocks spent. Returns whether one is a
     /// coin that a payment out of a block spends, or one in a block by its spends.
     pub(crate) fn note_block_spends(&mut self, spends: &[BlockSpend]) -> bool {
@@ -2242,12 +2255,16 @@ impl WalletHistory {
     pub(crate) fn is_over(&self, txid: &Txid, coins: &BTreeSet<OutPoint>) -> bool {
         let its = self.txs.get(txid);
         its.is_some_and(|e| e.is_abandoned() || e.context.block_info().is_some())
-            || (self.txs.iter())
-                .filter(|(t, e)| *t != txid && e.network_has())
-                .filter(|(t, e)| {
-                    e.context.block_info().is_some() || !self.fork_unverified.contains(*t)
-                })
-                .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
+            || self.certain_other_spends(txid, coins)
+    }
+
+    /// Whether a payment other than `txid`, in a block or with an InstantSend lock that is
+    /// known to be right, spends one of `coins`.
+    fn certain_other_spends(&self, txid: &Txid, coins: &BTreeSet<OutPoint>) -> bool {
+        (self.txs.iter())
+            .filter(|(t, e)| *t != txid && e.network_has())
+            .filter(|(t, e)| e.context.block_info().is_some() || !self.fork_unverified.contains(*t))
+            .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
     }
 
     /// Whether [`Self::mined_by_spends`] put the payment `txid` in its block.

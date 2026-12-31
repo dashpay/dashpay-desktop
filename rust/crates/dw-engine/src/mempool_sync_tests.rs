@@ -337,7 +337,12 @@ fn relay(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Transacti
     });
 }
 
-fn instant_lock(engine: &Engine, session: &NetworkSession, id: WalletId, tx: &Transaction) {
+pub(crate) fn instant_lock(
+    engine: &Engine,
+    session: &NetworkSession,
+    id: WalletId,
+    tx: &Transaction,
+) {
     let tx = tx.clone();
     deliver(engine, session, id, move |wm| {
         Box::pin(async move {

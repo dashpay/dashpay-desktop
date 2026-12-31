@@ -286,10 +286,21 @@ Step 'welcome' {
 Step 'create-wallet' {
     Press '^Create a new wallet$' 30
     [void](WaitFor '^Choose a passphrase$' 60)
-    SetText 'secure:0' $pass
-    SetText 'secure:1' $pass
-    Press '^Continue$' 30 'ControlType.Button'
-    [void](WaitFor '^Your recovery phrase$' 90)
+    # A lost key goes unnoticed in a password field, so the app's own refusal is what tells: then both are typed again.
+    for ($again = 0; ; $again++) {
+        SetText 'secure:0' $pass
+        SetText 'secure:1' $pass
+        Press '^Continue$' 30 'ControlType.Button'
+        $next = Poll 90 {
+            if (Present '^Your recovery phrase$') { 'phrase' }
+            # The second is what it says when the first field stayed empty.
+            elseif (Present '^(The supplied passphrases do not match|Enter a passphrase)\.$') { 'refused' }
+        }
+        if ($next -eq 'phrase') { break }
+        if ($next -ne 'refused') { throw 'timed out waiting for /^Your recovery phrase$/' }
+        if ($again -eq 2) { throw 'the app refused the passphrases as not matching or empty, 3 times' }
+        Write-Host 'the app refused the passphrases as not matching or empty: typing both again'
+    }
     Start-Sleep -Seconds 1
     $words = @(TextsMatching '^[a-z]{3,8}$')
     foreach ($w in $words) { $script:secrets.Add($w) }
@@ -306,7 +317,7 @@ Step 'create-wallet' {
         Start-Sleep -Milliseconds 500
     }
     [void](WaitFor '^Your wallet is ready$' 120)
-    "12-word phrase, $($slots.Count) words verified, wallet created"
+    "12-word phrase, $($slots.Count) words verified, wallet created; passphrases typed again $again times"
 }
 Step 'created-home' {
     Press '^Open wallet$' 30

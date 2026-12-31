@@ -219,6 +219,12 @@ impl Fixture {
         }));
     }
 
+    /// SPV's start is over.
+    fn sync_started(&self) {
+        let leases = &self.session.leases;
+        assert!(eventually("the start's pass", || leases.passes_ended()));
+    }
+
     /// The scan finds a coin of the wallet, then the lock transaction that
     /// spent it to credit `credit`, in a block the next ChainLock covers.
     fn scan(&self, credit: &Address) -> Transaction {
@@ -517,6 +523,7 @@ fn a_seventh_top_up_of_an_identity_finds_a_key() {
         mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
         f.bring_up(3);
         assert!(eventually("the account", || f.has_account(3)));
+        f.sync_started();
         for _ in 1..=5 {
             f.sends(3, earlier);
         }
@@ -568,6 +575,7 @@ fn two_top_ups_at_once_take_two_keys() {
     mined(&f.engine, &f.session, f.wallet, COIN_AT, coins);
     f.bring_up(3);
     assert!(eventually("the account", || f.has_account(3)));
+    f.sync_started();
     for _ in 0..5 {
         f.sends(3, true);
     }
