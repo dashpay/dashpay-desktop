@@ -45,6 +45,7 @@ const ALLOWED_FRAGMENTS: Record<string, string[]> = {
   "screens/masternodes/RegisterSheet.tsx": ["….review.runSelf | ….review.runHosted"],
   // A name set off by its place in the sentence (after a colon, in brackets or quotes, or before one).
   "screens/HomeShortcuts.tsx": ["home.shortcuts.backupTile"],
+  "screens/pay/Pay.tsx": ["pay.contact.from.title"],
   "screens/dashpay/TipAddresses.tsx": ["dashpay.tips.…"],
   "screens/masternodes/SharedSetup.tsx": ["….label"],
   // A label and its value (`common.labelled`).

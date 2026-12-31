@@ -539,6 +539,9 @@ export const pay = {
     most: "You can send up to {amount} now.",
     /** The same, naming where the rest is. `rest`: a list such as "0.20 DASH pending · 1.00 DASH in Platform balance". */
     mostRest: "You can send up to {amount} now. The rest: {rest}.",
+    /** Max, where the balance picked has nothing to send and "Mixed" has. `mixed` and `from` are what the form calls them:
+     * the balance "Mixed" and the list "From". */
+    inMixed: "The Dash you can send is in {mixed}. To send it, choose {mixed} under {from}.",
     /** A part of that list, beside "0.20 DASH pending" and "2.22 DASH in CoinJoin". */
     inPlatform: "{amount} in Platform balance",
     /** Beside a picked balance that is too small: goes back to the wallet's own choice ("Any balance"). */
@@ -775,6 +778,8 @@ export const pay = {
       shieldedPending: "An earlier Shielded payment is still being checked. Try again when it's settled.",
       /** `shieldedPending` while what holds the payment back is a hold: no "Try again". */
       shieldedHeld: "Part of your Shielded balance is held by an earlier payment that may still go through. You can send from Shielded once it settles.",
+      /** The same on a phone, in the row of "Any balance" in the From sheet, which has room for two lines. */
+      shieldedHeldShort: "An earlier payment holds part of your Shielded balance.",
     },
   },
   /** As `transfer.status`, for a payment from the Platform addresses. */
