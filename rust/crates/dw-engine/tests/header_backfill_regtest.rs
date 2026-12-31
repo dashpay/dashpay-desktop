@@ -22,8 +22,8 @@
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use dash_spv::chain::checkpoints::CHECKPOINT_HEADERS;
@@ -1492,5 +1492,218 @@ fn a_payment_of_everything_mined_while_the_app_was_closed_is_confirmed() {
     becomes(TxStatusKind::Unconfirmed);
     node.mine(7);
     becomes(TxStatusKind::Confirmed);
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+}
+
+/// A chain with two payments to [`HISTORY_PHRASE`], mined once for all tests that copy it.
+struct SharedChain {
+    dir: tempfile::TempDir,
+    kept: String,
+    spent: String,
+}
+
+static CHAIN: Mutex<Weak<SharedChain>> = Mutex::new(Weak::new());
+
+impl SharedChain {
+    /// The chain another test holds, or a new one; the last test to drop it deletes it.
+    fn get(dashd: &Path) -> Arc<Self> {
+        let mut shared = CHAIN.lock().unwrap_or_else(|e| e.into_inner());
+        shared.upgrade().unwrap_or_else(|| {
+            let chain = Arc::new(Self::mine(dashd));
+            *shared = Arc::downgrade(&chain);
+            chain
+        })
+    }
+
+    fn mine(dashd: &Path) -> Self {
+        let dir = dw_testutil::private_tempdir();
+        let node = Dashd::start_with(dashd, dir.path(), &["-checkblockindex=0"]);
+        node.cli(&["createwallet", "miner"]);
+        let to = first_receive_address(HISTORY_PHRASE);
+        let nobodys = first_receive_address("zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong");
+        node.mine(149);
+        let (kept, spent) = (node.pay(&to), node.pay(&to));
+        while node.height() < 20_000 {
+            let blocks = 1_000.min(20_000 - node.height()).to_string();
+            node.cli(&["generatetoaddress", &blocks, &nobodys]);
+        }
+        Self { dir, kept, spent }
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The txids and total of the coins a payment from wallet `id` can take.
+fn offered(f: &Fixture, id: WalletId) -> (Vec<String>, u64) {
+    let filter = CoinFilter {
+        include_locked: true,
+        fully_mixed_only: false,
+        min_confirmations: None,
+    };
+    let coins = f.engine.block_on(f.session.utxos(id, filter)).unwrap();
+    let coins: Vec<_> = coins.into_iter().filter(|c| c.spendable).collect();
+    let mut txids: Vec<_> = coins.iter().map(|c| c.outpoint.txid.to_string()).collect();
+    txids.sort();
+    (txids, coins.iter().map(|c| c.amount).sum())
+}
+
+/// A payment the wallet got and one it made were in the replaced block. Out of the blocks,
+/// neither counts, each shows once as pending and no coin of theirs is offered; in a block
+/// again, both count.
+#[test]
+fn payments_in_a_replaced_last_block_wait_for_the_new_chain() {
+    the_last_block_is_replaced(false, false);
+}
+
+/// The new blocks have both payments.
+#[test]
+fn payments_in_a_replaced_last_block_are_confirmed_by_the_new_chain() {
+    the_last_block_is_replaced(true, false);
+}
+
+/// As the first, for a wallet that is opened once the sync is through.
+#[test]
+fn payments_wait_for_the_new_chain_after_a_start() {
+    the_last_block_is_replaced(false, true);
+}
+
+fn the_last_block_is_replaced(mined_again: bool, opened_later: bool) {
+    let Some(dashd) = std::env::var_os("DASHD_PATH").map(PathBuf::from) else {
+        eprintln!("skipped: DASHD_PATH is not set");
+        return;
+    };
+    let chain = SharedChain::get(&dashd);
+    let dir = dw_testutil::private_tempdir();
+    let node_dir = dir.path().join("dashd");
+    copy_folder(chain.dir.path(), &node_dir);
+    let node = Dashd::start(&dashd, &node_dir);
+    node.cli(&["loadwallet", "miner"]);
+    let (kept, spent) = (chain.kept.clone(), chain.spent.clone());
+    let to = first_receive_address(HISTORY_PHRASE);
+    let elsewhere = node.cli(&["-rpcwallet=miner", "getnewaddress"]);
+    let empty = |n: u32| {
+        for _ in 0..n {
+            node.cli(&["generateblock", &elsewhere, "[]"]);
+        }
+    };
+    let got = node.cli(&["-rpcwallet=miner", "sendtoaddress", &to, "1.0"]);
+    let (made, change) = spend(&node, HISTORY_PHRASE, &spent);
+    node.mine(1);
+    let tip = node.height();
+
+    let mut f = Fixture::new(dir.path(), &node);
+    let id = f.import(HISTORY_PHRASE, 0);
+    let open = f.import(TIP_PHRASE, 0);
+    f.start_spv();
+    f.wait_scanned(id, tip);
+    f.wait_scanned(open, tip);
+    f.wait_caught_up();
+    // Every row of Activity: a payment that shows twice is there twice.
+    let shown = |f: &Fixture| {
+        let query = HistoryQuery {
+            filter: Default::default(),
+            sort: dw_engine::HistorySort::NewestFirst,
+            cursor: None,
+            limit: 10,
+        };
+        let page = (f.engine)
+            .block_on(f.session.history_page(id, query))
+            .unwrap();
+        let mut rows: Vec<_> = (page.records.into_iter())
+            .map(|r| (r.txid, format!("{:?}", r.status.kind)))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let rows = |last_two: TxStatusKind| {
+        let mut rows: Vec<_> = [&kept, &spent]
+            .map(|txid| (txid.clone(), format!("{:?}", TxStatusKind::Confirmed)))
+            .into();
+        rows.extend([&got, &made].map(|txid| (txid.clone(), format!("{last_two:?}"))));
+        rows.sort();
+        rows
+    };
+    let state = |f: &Fixture| {
+        let (coins, total) = offered(f, id);
+        let balances = f.session.balances(&id).unwrap().unwrap();
+        (coins, total, balances.confirmed, balances.total, shown(f))
+    };
+    let sorted = |mut coins: Vec<String>| {
+        coins.sort();
+        coins
+    };
+    let all = 2 * COIN + change;
+    let in_blocks = |kind: TxStatusKind| {
+        let coins = sorted(vec![kept.clone(), got.clone(), made.clone()]);
+        (coins, all, all, all, rows(kind))
+    };
+    let becomes = |f: &Fixture, expected: &_, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while state(f) != *expected {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {:?}, not {expected:?}",
+                state(f)
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    becomes(&f, &in_blocks(TxStatusKind::Confirming), "synced");
+    if opened_later {
+        f.engine.block_on(f.session.unload_wallet(id)).unwrap();
+        (f.engine)
+            .block_on(f.session.set_load_on_startup(id, false))
+            .unwrap();
+    }
+
+    f.reopen_after(&node, |_| {
+        node.cli(&["invalidateblock", &node.cli(&["getbestblockhash"])]);
+        if mined_again {
+            node.mine(2);
+        } else {
+            empty(2);
+        }
+        let blocks = [tip, tip + 1].map(|h| node.cli(&["getblockhash", &h.to_string()]));
+        for txid in [&got, &made] {
+            let mined = |hash: &String| node.cli(&["getblock", hash]).contains(txid);
+            assert_eq!(blocks.iter().any(mined), mined_again, "{txid}");
+        }
+    });
+    f.start_spv();
+    f.wait_scanned(open, tip + 1);
+    if opened_later {
+        f.engine.block_on(f.session.load_wallet(id)).unwrap();
+    }
+    f.wait_scanned(id, tip + 1);
+    let after = if mined_again {
+        in_blocks(TxStatusKind::Confirming)
+    } else {
+        let pending = rows(TxStatusKind::Unconfirmed);
+        (vec![kept.clone()], COIN, COIN, COIN, pending)
+    };
+    becomes(&f, &after, "the new chain");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(state(&f), after, "it stays");
+
+    f.reopen(&node);
+    if opened_later {
+        f.engine.block_on(f.session.load_wallet(id)).unwrap();
+    }
+    becomes(&f, &after, "the next start");
+    f.start_spv();
+    node.mine(7);
+    f.wait_scanned(id, tip + 8);
+    becomes(&f, &in_blocks(TxStatusKind::Confirmed), "mined");
     f.engine.block_on(f.session.stop_spv()).unwrap();
 }

@@ -11,6 +11,7 @@ import { authorize, dashArrived, fixtureUrl, sendFromDash } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
 import { OLD_IDENTITY_STEPS } from "./oldIdentity";
+import { TAKEOVER_STEPS } from "./takeoverSteps";
 import { askToSign, SIGN_STATES } from "./signSheets";
 import { STATES as SWEPT, type State } from "./sweepStates";
 import { TREZOR_STATES } from "./trezorStates";
@@ -127,6 +128,12 @@ const STATES: Record<string, State> = {
     Object.entries(OLD_IDENTITY_STEPS).map(([step, go]): [string, State] => [
       `sheet-old-identity-${step}`,
       { scenario: "dashpay-one-username", go: async (page) => (await navigate(page, "profile"), await go(page)) },
+    ]),
+  ),
+  ...Object.fromEntries(
+    Object.entries(TAKEOVER_STEPS).map(([step, go]): [string, State] => [
+      `sheet-takeover-${step}`,
+      { scenario: "dashpay-no-identity", go: async (page) => (await navigate(page, "joinDashPay"), await go(page)) },
     ]),
   ),
   ...Object.fromEntries(Object.entries(SIGN_STATES).map(([name, sheet]) => [name, { scenario: "dashpay-registered", go: (page) => askToSign(page, sheet) }])),

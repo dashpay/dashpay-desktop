@@ -17,7 +17,7 @@ import { device } from "../app/device";
 import { useCompact } from "../app/layout";
 import { AmountText, DashButton, Icon } from "../components/basics";
 import { CompactOnly } from "../components/adaptive";
-import { LoadingState } from "../components/history";
+import { AmountPlaceholder, LoadingState } from "../components/history";
 import { Sheet } from "../components/sheet";
 import { CopyValue, DetailRow } from "../components/detail";
 import { findContact } from "../contacts/model";
@@ -27,8 +27,9 @@ import { dexOrderRowTitle, dexOrdersByTxid, normalizeDexTxid, orderShown } from 
 import { SwapAmounts } from "../dex/SwapAmounts";
 import { GiftLogo } from "../history/GiftLogo";
 import { droppedLine, invalidSourceDetail, recipientOf } from "../history/dropped";
-import { detailArrived, detailRow, giftCardTitle, isPlatformFund, platformFundId } from "../history/sourceRows";
+import { arrivalGap, detailArrived, detailRow, giftCardTitle, isPlatformFund, platformFundId } from "../history/sourceRows";
 import { useShieldLocks } from "../history/shieldLocks";
+import { useArrivalReads } from "../history/arrivals";
 import { usePayoutNames } from "../history/payoutNames";
 import { recordUnreadableText, unreadableWallet } from "../history/recordUnreadable";
 import { contactListQuery, useContactsOwner } from "../contacts/queries";
@@ -789,11 +790,15 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   // A Shield's figure is the add History pairs with it: it waits, as the name does, for Shielded's history and,
   // when an add names no lock, for the wallet's other Shield locks.
   const locks = useShieldLocks(walletId, named?.purpose?.kind === "shield");
-  const figureWaits = named?.purpose?.kind === "shield" && (shieldedLegs.isPending || locks.pending);
-  // The name, icon and figure wait for those reads for a moment at most, then show what is known.
+  // The name and icon wait for those reads for a moment at most, then show what is known. The figure waits as its
+  // row's does: the amount sent is never shown for the amount that arrived.
   const held = useHeldFor(settling, HOLD_NAME_MS);
-  const figureHeld = useHeldFor(figureWaits, HOLD_NAME_MS);
   const fund = fundId ? platform.data?.find((record) => record.id === fundId && isPlatformFund(record)) : undefined;
+  const reads = useArrivalReads(walletId, locks, named ? [{ ...named, status: d.status }] : [], row?.txType === "assetLock");
+  const arrived = detailArrived(named, fund, shieldedLegs.data, locks.locks, locks.pairUnlinked);
+  const gap = named && arrivalGap({ ...named, status: d.status, platformFund: fund, arrived }, reads);
+  const figureHeld = gap === "reading";
+  const noFigure = gap === "unknown";
   const pendingFund = fund?.state === "pending" && !isProblem(d.status) && !d.status.dropped;
   const amount = d.rows.reduce((sum, r) => sum + r.amount, 0);
   const giftCard = useGiftCardPayments(walletId)?.get(d.txid);
@@ -814,7 +819,6 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
     row?.address ?? d.outputs.find((o) => (amount >= 0 ? o.isMine : !o.isMine) && !o.isChange)?.address ?? null;
   // While the name is held the amount shows without a sign: the sign is the name's.
   // An own lock's heading is what arrived where it went, as its row's is; the fee is under Details.
-  const arrived = detailArrived(named, fund, shieldedLegs.data, locks.locks, locks.pairUnlinked);
   const ownLock = named?.txType === "assetLock" && type === "platformTransfer";
   const moved = ownLock ? lockArrived({ amount, fee: d.fee, arrived }) : amount;
   // Platform's estimate of the credit reads as one, as the Platform line under it does.
@@ -834,9 +838,9 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   const who = giftCard && giftCardTitle(giftCard, row?.label) ? giftCard.merchantName : row ? detailWho({ ...row, address: counterparty }) : null;
   const sub = contact && who === contact ? contactHandle(row?.counterparty) : null;
   const fiat = useFiat();
-  const now = discreet ? null : fiat.text(shown.duffs);
+  const now = discreet || noFigure ? null : fiat.text(shown.duffs);
   // A stamp is history, shown while prices are on, today's price or not; off hides every value.
-  const stamp = !discreet && fiat.view && fiat.view.state.kind !== "off" ? row?.fiatThen : undefined;
+  const stamp = !discreet && !noFigure && fiat.view && fiat.view.state.kind !== "off" ? row?.fiatThen : undefined;
   const recipient = row ? recipientOf({ ...row, address: counterparty }) : null;
   // The decimals past the second are drawn smaller, as Home's balance, and trailing zeros left off.
   const exact = display.full(shown.duffs, shown.signed);
@@ -860,9 +864,10 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
           )}
         </div>
         <span className="tx-detail-room" aria-hidden="true" />
-        <AmountText className="tx-detail-amount" testId="tx-detail-amount" text={discreet ? display.masked() : estimatedCredit ? `≈ ${digits.major}` : digits.major} minor={discreet ? "" : digits.minor} unitName={unit} glyphFactor={0.8} />
+        {noFigure && <p className="tx-detail-no-amount" data-testid="tx-detail-no-amount">{t("activity.sourceRow.amountUnknown")}</p>}
+        {!noFigure && <AmountText className="tx-detail-amount" testId="tx-detail-amount" text={discreet ? display.masked() : estimatedCredit ? `≈ ${digits.major}` : digits.major} minor={discreet ? "" : digits.minor} unitName={unit} glyphFactor={0.8} />}
         <CompactOnly>
-          <FiatLine fiat={fiat} duffs={shown.duffs} hidden={discreet} className="tx-detail-fiat" testId="tx-detail-fiat" />
+          {!noFigure && <FiatLine fiat={fiat} duffs={shown.duffs} hidden={discreet} className="tx-detail-fiat" testId="tx-detail-fiat" />}
         </CompactOnly>
         <div className="tx-detail-status">
           {stamp && <FiatThen stamp={stamp} duffs={shown.duffs} sent={amount < 0} internal={!shown.signed} locale={backend.locale} />}
@@ -893,6 +898,12 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
       </div>
       <dl className="detail-list card-l1" data-testid="tx-detail-facts">
         {pendingFund && <DetailRow label={t("transfer.pools.core")}>{statusText(d.status)}</DetailRow>}
+        {noFigure && (
+          // What left the Dash wallet is known, and said as that.
+          <DetailRow label={t("transfer.pools.core")} testId="tx-detail-left-core">
+            <AmountText text={discreet ? display.masked() : display.exact(amount, true)} unitName={unit} glyph={display.phone} />
+          </DetailRow>
+        )}
         {fund?.state === "done" && (
           <DetailRow label={t("transfer.pools.platform")} testId="tx-detail-platform-credit">
             <AmountText text={discreet ? display.masked() : `${fund.estimated ? "≈ " : ""}${display.exact(creditsToDuffs(fund.credits))}`} unitName={unit} glyph={display.phone} />
@@ -955,7 +966,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
         )}
         {now !== null && (
           <DetailRow label={t("activity.detail.valueNow")} testId="tx-detail-value-now">
-            <FiatLine fiat={fiat} duffs={shown.duffs} testId="tx-detail-value-now-text" />
+            {figureHeld ? <AmountPlaceholder /> : <FiatLine fiat={fiat} duffs={shown.duffs} testId="tx-detail-value-now-text" />}
           </DetailRow>
         )}
         {d.message && <DetailRow label={t("activity.detail.message")}>{d.message}</DetailRow>}

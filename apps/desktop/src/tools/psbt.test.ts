@@ -276,6 +276,10 @@ describe("PSBT (QT-076…079)", () => {
     await m.sign();
     expect(m.error).toBe("Cannot sign inputs while wallet is locked.");
     expect(vault.calls.revoked).toEqual(["grant-1"]);
+
+    api.signPsbt.mockRejectedValueOnce(appError("psbt.coin_held"));
+    await m.sign();
+    expect(m.error).toBe("The wallet is holding one of this payment's coins, so it can't be signed now.");
     expect(m.step).toBe("ready");
   });
 
@@ -333,13 +337,22 @@ describe("PSBT (QT-076…079)", () => {
     );
     expect(held.m.earlier).not.toEqual({ kind: "unknown" });
 
-    // A coin the wallet no longer has, or holds for another payment: not sent.
-    const gone = psbt();
-    gone.api.broadcastPsbt.mockRejectedValueOnce(appError("send.outpoint_unavailable"));
-    await gone.m.loadText(SIGNED);
-    await gone.m.broadcast();
-    expect(gone.m.error).toBe(PsbtText.broadcastFailed("A selected coin is no longer available. Choose the coins again."));
-    expect(gone.m.earlier).not.toEqual({ kind: "unknown" });
+    // A coin the wallet holds, or another payment spends: not sent, and it can be tried again.
+    for (const [code, why] of [
+      ["psbt.coin_held", "The wallet is holding one of this payment's coins, so it can't be sent now. If this payment is pending in Activity, use Resend there."],
+      ["psbt.coin_spent", "Another payment already spent one of this payment's coins, so it can't be sent."],
+      ["psbt.coin_in_use", "Another payment that isn't confirmed yet uses one of this payment's coins, so only one of them can go through. To send this one instead, abandon the other one in Activity first."],
+      ["psbt.coin_in_use_no_abandon", "Another payment that isn't confirmed yet uses one of this payment's coins, so this one can't be sent now."],
+      ["send.outpoint_unavailable", "A selected coin is no longer available. Choose the coins again."],
+    ] as const) {
+      const refused = psbt();
+      refused.api.broadcastPsbt.mockRejectedValueOnce(appError(code));
+      await refused.m.loadText(SIGNED);
+      await refused.m.broadcast();
+      expect(refused.m.error).toBe(PsbtText.broadcastFailed(why));
+      expect(refused.m.earlier).not.toEqual({ kind: "unknown" });
+      expect(refused.m.canBroadcast).toBe(true);
+    }
 
     const unknown = psbt();
     unknown.api.broadcastPsbt.mockRejectedValueOnce(appError("psbt.broadcast_unknown"));

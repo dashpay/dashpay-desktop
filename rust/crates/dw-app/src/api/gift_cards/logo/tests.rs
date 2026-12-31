@@ -387,6 +387,7 @@ fn ctx_logo_host_allows_only_https_s3_bucket() {
     assert!(CTX.parse("https://evil.example/0/abc123").is_none());
 }
 
+#[cfg_attr(windows, ignore = "dw_fs::PrivateCacheDir is Unix-only: Windows keeps logos in memory")]
 #[tokio::test]
 async fn a_logo_is_found_on_disk_by_the_address_an_order_kept_without_the_network() {
     let root = dw_testutil::private_tempdir();

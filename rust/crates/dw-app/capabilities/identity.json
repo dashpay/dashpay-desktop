@@ -38,6 +38,8 @@
     "allow-refresh-usernames",
     "allow-old-identity-check",
     "allow-old-identity-transfer",
+    "allow-takeover-check",
+    "allow-take-over-identity",
     "allow-search-marketplace-names",
     "allow-marketplace-name-state",
     "allow-marketplace-name-history",

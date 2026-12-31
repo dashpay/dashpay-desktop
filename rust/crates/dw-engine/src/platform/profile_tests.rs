@@ -763,6 +763,70 @@ fn an_off_holds_for_a_read_waiting_on_platform() {
     assert_eq!((f.profile_reads(), p.server.connections()), (before, 0));
 }
 
+/// Closes `f`'s session while Dave's picture is read `times` over and
+/// `reached` has come: what the reads say.
+fn close_while_read(
+    f: &Fixture,
+    times: usize,
+    reached: impl FnOnce(),
+) -> Vec<Result<Option<super::profile::AvatarImage>, super::errors::AvatarError>> {
+    let reads: Vec<_> = (0..times)
+        .map(|_| {
+            let (dp, net) = (f.s.dashpay(f.wallet), Arc::clone(&f.net));
+            let size = super::profile::AvatarSize::Small;
+            f.s.rt
+                .spawn(async move { dp.avatar_through(move |_| net, b58(&id(DAVE)), size).await })
+        })
+        .collect();
+    reached();
+    let s = Arc::clone(&f.s);
+    let closing = f.s.rt.spawn(async move { s.close().await });
+    f.engine.block_on(async {
+        let closed = tokio::time::timeout(Duration::from_secs(60), closing).await;
+        closed.expect("the close never ended").unwrap();
+        let mut said = Vec::new();
+        for read in reads {
+            let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+            said.push(read.expect("a read outlives the close").unwrap());
+        }
+        said
+    })
+}
+
+/// A close ends a picture's read (#3242), whose downloads wait for each other:
+/// the picture's server takes the connection and never answers, and a second
+/// read waits behind the first. Both say that the session closed, not that the
+/// fetch failed, so none waited for its own end; and no failure is recorded,
+/// which would hold the next start's fetch back.
+#[test]
+fn a_close_does_not_wait_for_a_picture_server_that_never_answers() {
+    let f = fixture();
+    let p = with_daves_avatar(&f);
+    let said = close_while_read(&f, 2, || {
+        wait_until("the picture's request", Duration::from_secs(60), || {
+            p.server.connections() > 0
+        });
+    });
+    for read in said {
+        assert_eq!(read.unwrap_err().code(), "network_not_open");
+    }
+    let key = (super::avatar::Target::parse(&p.url).unwrap()).url_sha;
+    let row = (f.engine).block_on(p.pipeline.blocking(move |store| store.row(&key)));
+    assert!(row.unwrap().is_none(), "a cut fetch was recorded");
+}
+
+/// The same while Platform never answers for the contact's profile.
+#[test]
+fn a_close_does_not_wait_for_a_contacts_profile_either() {
+    let f = fixture();
+    let p = with_daves_avatar(&f);
+    let toggle = f.s.platform.avatars.toggle();
+    let (reached, _never) = super::avatar_tests::pause_at(&toggle, "platform");
+    let said = close_while_read(&f, 1, || f.engine.block_on(reached).unwrap());
+    assert_eq!(said[0].as_ref().unwrap_err().code(), "network_not_open");
+    assert_eq!(p.server.connections(), 0);
+}
+
 /// The regtest session opened again (after a close).
 fn reopen(engine: &crate::Engine) -> Arc<crate::NetworkSession> {
     engine

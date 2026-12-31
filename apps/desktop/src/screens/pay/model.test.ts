@@ -731,11 +731,12 @@ describe("why a payment cannot be reviewed yet (P15)", () => {
     expect(reviewBlockedReason(false, [null], true)).toBe(PAY_CHECKING);
   });
 
-  it("asks the contact form only for an amount, and the address form for both", () => {
+  it("asks only for what is missing: both, the amount, or whom to pay", () => {
     expect(PAY_INCOMPLETE_CONTACT).toBe("Enter an amount first.");
     expect(PAY_INCOMPLETE).toBe("Enter an address and an amount first.");
     expect(reviewBlockedReason(false, [null], false, "contact")).toBe(PAY_INCOMPLETE_CONTACT);
     expect(reviewBlockedReason(false, [null], false, "address")).toBe(PAY_INCOMPLETE);
+    expect(reviewBlockedReason(false, [null], false, "recipient")).toBe("Choose a recipient first.");
     expect(reviewBlockedReason(false, [null], true, "contact")).toBe(PAY_CHECKING);
   });
 });

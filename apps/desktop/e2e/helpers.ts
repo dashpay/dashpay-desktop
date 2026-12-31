@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
-import type { ToolsTab } from "../src/api/generated/types";
+import type { SyncStatus, ToolsTab } from "../src/api/generated/types";
 import { motion } from "../src/styles/tokens.generated";
 
 export type Theme = "light" | "dark";
@@ -549,6 +549,16 @@ export async function network(page: Page, online: boolean) {
     Object.defineProperty(navigator, "onLine", { configurable: true, get: () => on });
     window.dispatchEvent(new Event(on ? "online" : "offline"));
   }, online);
+}
+
+/** What sync says from now on, with `change` in it. */
+export async function syncReading(page: Page, change: Partial<SyncStatus> = {}) {
+  return page.evaluate((more) => {
+    const { world, emit } = window.__dwFixture!;
+    world.sync = { ...world.sync, ...more };
+    emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+    return world.sync;
+  }, change);
 }
 
 /** Keeps the next toast up until the page is left: it goes after 3 s, and a slow machine needs longer to look at it. Only

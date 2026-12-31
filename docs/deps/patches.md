@@ -20,7 +20,7 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Upstream it contains | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2`, rev `f53ba8ab8f` | `v5.2-dev` at `ff10d89da0` (2026-12-30) | 10 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
+| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2`, rev `7b348b9a8f` | `v5.2-dev` at `ff10d89da0` (2026-12-30) | 10 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
 | 5 crates of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` branch `desktop/0.48`, rev `dd6a3bb18e` | `dev` at `334d23f789` (version `0.48.0`, not tagged) | 6 topics (§2) | Merge #1602 and #1768, settle the other four |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.1.0` | The tag Platform pins too | None, not a fork | Follow Platform's grovedb pin (§3) |
 | `tools/drive-disconnect-fee-probe` | The app's Platform pin | Same as the app | None of its own | Manual tool with a CI pin check (§4) |
@@ -34,9 +34,9 @@ There are no Cargo `[patch]` sections and no pnpm patches in the tree.
 `rust/Cargo.toml` takes `platform-wallet`, `platform-wallet-storage`,
 `dash-sdk`, `dpp`, `dash-context-provider`, `drive`,
 `rs-sdk-trusted-context-provider` and `platform-encryption` at rev
-`f53ba8ab8f03f5f85fd5b13357f88a226810f01c`. None of them is published on
+`7b348b9a8f8d4942917e41d1724656bb1253f5b7`. None of them is published on
 crates.io in this form. The branch is `v5.2-dev` with the
-topics on top, so `git log ff10d89da0..f53ba8ab8f` is the whole difference:
+topics on top, so `git log ff10d89da0..7b348b9a8f` is the whole difference:
 
 | Topic | Commit | Upstream status |
 |---|---|---|
@@ -44,7 +44,7 @@ topics on top, so `git log ff10d89da0..f53ba8ab8f` is the whole difference:
 | Keep the transactions a wallet dismissed | `5bf81e6155`, `830e248f7d`, `0691887481` | [#6269](https://github.com/dashpay/platform/pull/6269), [#6293](https://github.com/dashpay/platform/pull/6293) and [#6302](https://github.com/dashpay/platform/pull/6302) closed unmerged. Goes with the dismissals in §2 |
 | Report each completed Shielded pass's anchor evidence to the host | `499bf139e1` | Not filed |
 | Record block spends, so that a coin a block spent stays spent | `edbdb85877`, `c01fb50334`, `3e1791659c` | Not filed |
-| Keep the spent mark of a coin delivered again | `921c31dd05` | Not filed. Rest of [#5792](https://github.com/dashpay/platform/pull/5792), of which [#6847](https://github.com/dashpay/platform/pull/6847) merged the larger part |
+| Keep the spent mark of a coin a block credits again, and read a payment as locked by the lock stored for it | `921c31dd05`, `7b348b9a8f` | Not filed. Rest of [#5792](https://github.com/dashpay/platform/pull/5792), of which [#6847](https://github.com/dashpay/platform/pull/6847) merged the larger part |
 | Spend Shielded tokens with a caller-held keyset | `053a9b1946` | Open PR [#8176](https://github.com/dashpay/platform/pull/8176) |
 | Tests of the last fork for behaviour upstream has too | `8e97c1a0b7` | Not filed |
 | Add a deleted wallet again in the same session | `eeac7d3817` | Open PR [#8197](https://github.com/dashpay/platform/pull/8197) |

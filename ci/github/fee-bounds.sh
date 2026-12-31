@@ -13,7 +13,8 @@ tests=(fee_bound_covers_a_transfer fee_bound_covers_a_top_up fee_bound_covers_an
   fee_bound_covers_dashpay_to_core
   fee_bound_covers_a_move_to_dash_wallet_with_1_input
   fee_bound_covers_a_move_to_dash_wallet_with_16_inputs
-  fee_bound_covers_dashpay_to_a_new_platform_address)
+  fee_bound_covers_dashpay_to_a_new_platform_address
+  fee_bound_covers_a_takeover)
 out=$(mktemp)
 cargo test -p dw-engine --lib --features fee-meter --locked -- "${tests[@]}" | tee "$out"
 status=0

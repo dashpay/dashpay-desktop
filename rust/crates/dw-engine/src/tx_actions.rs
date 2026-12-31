@@ -168,7 +168,7 @@ const RESEND_HANDOFF: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Settings key prefix (wallet scope) of an abandoned transaction; the
 /// value is its consensus hex.
-const ABANDONED_PREFIX: &str = "abandoned:";
+pub(crate) const ABANDONED_PREFIX: &str = "abandoned:";
 const ABANDON_RELEASE_PREFIX: &str = "abandon_release:";
 /// A ChainLock defeat kept with an abandoned mark (#1225): winner txid,
 /// block height and block hash. Intake sweeps the payment again while a
@@ -3283,10 +3283,11 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
 /// Whether Abandon is offered: also where its claims are over, as its refusal says that a
 /// restart comes first.
 fn offers_abandon(f: &Facts) -> bool {
-    match f.abandon_refusal() {
-        Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
-        refusal => refusal.is_none(),
-    }
+    !f.awaits_its_scan
+        && match f.abandon_refusal() {
+            Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
+            refusal => refusal.is_none(),
+        }
 }
 
 impl Facts {
@@ -3658,6 +3659,20 @@ impl NetworkSession {
             .await
     }
 
+    /// Whether Activity offers to abandon `txid`: not where it does not list it.
+    pub(crate) async fn abandon_offered(
+        &self,
+        manager: &Manager,
+        wallet: WalletId,
+        txid: Txid,
+    ) -> Result<bool, EngineError> {
+        match self.tx_facts(manager, wallet, txid, true).await {
+            Ok((_, f)) => Ok(offers_abandon(&f)),
+            Err(EngineError::TxNotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// dash-qt detail fields and action enablement for one transaction.
     pub async fn tx_detail_extras(
         self: &Arc<Self>,
@@ -3716,7 +3731,7 @@ impl NetworkSession {
                 matures_in: f.matures_in,
                 in_mempool: None,
                 abandoned: f.abandoned,
-                can_abandon: offers_abandon(&f) && !f.awaits_its_scan,
+                can_abandon: offers_abandon(&f),
                 can_resend: ((f.resend_refusal().is_none() && !f.awaits_its_scan)
                     || this.can_restart_abandoned_sweep(wallet, txid, &f).await)
                     && !this.is_invoice_payment(wallet, txid).await?,

@@ -646,8 +646,8 @@ impl TrustProvider {
     /// then marks no quorum failed closed: the quorum stays exactly as
     /// unknown as it was. That refusal, and every later lookup in that read,
     /// is [`read_ended`], which the SDK does not take to another node. Under
-    /// a background pass's [`Preempt`] the wait also ends while a spend asks
-    /// for the pass's turn, with the same kind of refusal (`Config`, no
+    /// a pass's [`Preempt`] the wait also ends while a spend asks for the
+    /// pass's turn, and at a close, with the same kind of refusal (`Config`, no
     /// quorum marked failed closed); later lookups are served as before.
     fn wait_for_verified(
         &self,
@@ -683,7 +683,7 @@ impl TrustProvider {
         }
         let preempt = Preempt::current();
         if let Some(preempt) = &preempt
-            && preempt.asked.load(Ordering::SeqCst)
+            && preempt.is_asked()
         {
             return Err(preempt.cuts(quorum.1));
         }
@@ -923,9 +923,10 @@ impl WaitBound {
     }
 }
 
-/// The quorum waits of one background shielded pass that a spend or a quote
-/// waiting for the pass to end may take the turn of (#2295), set on its task
-/// with [`Preempt::scope`]; the pass stops its library scan too
+/// The quorum waits of one shielded pass: a background one that a spend or a
+/// quote waiting for the pass to end may take the turn of (#2295), or any
+/// that settles no payment, which a close ends ([`Preempt::close`], #3242).
+/// Set on its task with [`Preempt::scope`]; the pass stops its library scan too
 /// (`shielded_pool::PassTurn::scan`). Only a wait for a quorum SPV has not
 /// verified ends, while a call asks: whether it was parked when the call
 /// came or parks while the call waits. A verified key is served as without it, and each
@@ -936,6 +937,8 @@ impl WaitBound {
 #[derive(Default)]
 pub(crate) struct Preempt {
     asked: AtomicBool,
+    /// The session closes: asked for good, whatever [`Self::withdraw`] says.
+    closing: AtomicBool,
     cut: AtomicBool,
     asked_now: tokio::sync::Notify,
 }
@@ -946,7 +949,7 @@ tokio::task_local! {
 
 impl Preempt {
     /// Runs `fut` under `preempt`: its quorum waits on this task end when a
-    /// spend or a quote asks.
+    /// spend or a quote asks, or at a close.
     pub(crate) async fn scope<F: Future>(preempt: Arc<Self>, fut: F) -> F::Output {
         PREEMPT.scope(preempt, fut).await
     }
@@ -960,6 +963,16 @@ impl Preempt {
     pub(crate) fn ask(&self) {
         self.asked.store(true, Ordering::SeqCst);
         self.asked_now.notify_waiters();
+    }
+
+    /// The session closes: the pass's waits and its scan end.
+    pub(crate) fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        self.asked_now.notify_waiters();
+    }
+
+    fn is_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst) || self.closing.load(Ordering::SeqCst)
     }
 
     /// No call waits any more: later waits run their course.
@@ -981,7 +994,7 @@ impl Preempt {
     fn cuts(&self, quorum_hash: [u8; 32]) -> ContextProviderError {
         self.cut.store(true, Ordering::SeqCst);
         ContextProviderError::Config(format!(
-            "quorum {} is not verified by SPV and a waiting call took the pass's turn",
+            "quorum {} is not verified by SPV and a waiting call or a close ended the pass's wait",
             hex::encode(quorum_hash)
         ))
     }
@@ -991,7 +1004,7 @@ impl Preempt {
             let asked = self.asked_now.notified();
             tokio::pin!(asked);
             asked.as_mut().enable();
-            if self.asked.load(Ordering::SeqCst) {
+            if self.is_asked() {
                 return;
             }
             asked.await;

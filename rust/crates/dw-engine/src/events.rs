@@ -667,6 +667,9 @@ impl HeldSend {
     }
 }
 
+/// Claims the coins of a wallet's payments a fork took out of their block, above a height.
+type ReplacedClaims = Box<dyn Fn(WalletId, Option<u32>) + Send + Sync>;
+
 /// In-memory state of one session, updated from SPV and wallet callbacks.
 pub(crate) struct SessionHub {
     pub network: DashNetwork,
@@ -719,7 +722,7 @@ pub(crate) struct SessionHub {
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
     /// Claims the coins of payments a fork took out of their block, and reads
     /// the balances again.
-    replaced_claims: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
+    replaced_claims: OnceLock<ReplacedClaims>,
     /// Sweeps a redelivered payment a ChainLock defeat abandoned, before
     /// its balance is published (#1225).
     defeat_resweep: OnceLock<Box<dyn Fn(WalletId, Txid) + Send + Sync>>,
@@ -767,6 +770,9 @@ pub(crate) struct SessionHub {
     shielded_scan: Mutex<Option<(u64, u64)>>,
     /// The batches shielded passes committed to the tree, this session.
     shielded_batches: std::sync::atomic::AtomicU64,
+    /// Tests: run once, by the next batch a shielded pass commits.
+    #[cfg(test)]
+    pub(crate) shielded_batch_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The wallets a shielded pass has synced this session: the first one
     /// establishes the account, which hosts hear even when it found nothing.
     shielded_synced: Mutex<HashSet<WalletId>>,
@@ -1300,6 +1306,8 @@ impl SessionHub {
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
             shielded_batches: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            shielded_batch_probe: Mutex::default(),
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
@@ -1510,15 +1518,15 @@ impl SessionHub {
 
     /// Sets what claims the coins of payments a fork took out of their block
     /// (once).
-    pub(crate) fn attach_replaced_claims(&self, run: Box<dyn Fn(WalletId) + Send + Sync>) {
+    pub(crate) fn attach_replaced_claims(&self, run: ReplacedClaims) {
         let _ = self.replaced_claims.set(run);
     }
 
     /// The coins of `wallet`'s payments a fork took out of their block are claimed
-    /// soon.
-    pub(crate) fn claim_replaced(&self, wallet: WalletId) {
+    /// soon; `above` is the height it left the blocks to, where that is known.
+    pub(crate) fn claim_replaced(&self, wallet: WalletId, above: Option<u32>) {
         if let Some(claim) = self.replaced_claims.get() {
-            claim(wallet);
+            claim(wallet, above);
         }
     }
 
@@ -3251,7 +3259,7 @@ impl SessionHub {
             (changed.iter()).any(|t| h.fork_replaced.contains_key(t))
         });
         if replaced {
-            self.claim_replaced(id);
+            self.claim_replaced(id, Some(height));
         }
         self.mark_young(id);
         if self.update_balance(id, balance, accounts) || flipped {
@@ -4357,6 +4365,13 @@ impl PlatformEventHandler for SessionHub {
                 .collect();
             for wallet in established {
                 self.pump.mark_platform(wallet, [PlatformChange::Shielded]);
+            }
+        }
+        #[cfg(test)]
+        {
+            let probe = lock(&self.shielded_batch_probe).take();
+            if let Some(probe) = probe {
+                probe();
             }
         }
     }

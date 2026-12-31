@@ -21,7 +21,8 @@
 //!
 //! Every key is `ECDSA_SECP256K1`, derived at the DIP-13 slot
 //! `m/9'/coin'/5'/0'/0'/identity'/key'` with the key index equal to the key
-//! id (what [`super::VaultIdentitySigner`] signs with), and is version 0,
+//! id (what [`super::VaultIdentitySigner`] signs with; a MASTER key an
+//! identity got later, by a takeover, stays at index 0), and is version 0,
 //! writable and unlimited, as the FFI's `decode_identity_pubkeys` builds
 //! iOS's rows. Keys are derived when needed and never stored (DASHPAY §3.3).
 
@@ -97,6 +98,16 @@ pub fn registration_specs() -> Vec<KeySpec> {
             .zip(DASHPAY_PURPOSES)
             .map(|(id, purpose)| KeySpec::dashpay(id, purpose)),
     );
+    specs
+}
+
+/// The keys an identity taken over gets, from id `first` on: a new
+/// identity's ([`registration_specs`]), after those it had.
+pub(crate) fn takeover_specs(first: KeyID) -> Vec<KeySpec> {
+    let mut specs = registration_specs();
+    for spec in &mut specs {
+        spec.id = spec.id.saturating_add(first);
+    }
     specs
 }
 
@@ -181,6 +192,38 @@ pub fn key_path(
         .map_err(|e| EngineError::InvalidArgument(e.to_string()))
 }
 
+/// The key index of an identity's MASTER key, the one a search for a phrase's
+/// identities asks Platform for.
+const MASTER_SLOT: KeyID = 0;
+
+/// The DIP-13 path a key of `spec` is derived at: its id's, but
+/// [`MASTER_SLOT`]'s for a MASTER key, so that the identity is found from the
+/// phrase whatever id the key has.
+pub(crate) fn spec_path(
+    network: key_wallet::Network,
+    identity_index: u32,
+    spec: &KeySpec,
+) -> Result<DerivationPath, EngineError> {
+    let slot = match spec.security_level {
+        SecurityLevel::MASTER => MASTER_SLOT,
+        _ => spec.id,
+    };
+    key_path(network, identity_index, slot)
+}
+
+/// The DIP-13 paths `key` of identity `identity_index` may be derived at: its
+/// id's, and [`MASTER_SLOT`]'s for a MASTER key with another id.
+pub(crate) fn key_paths(
+    network: key_wallet::Network,
+    identity_index: u32,
+    key: &IdentityPublicKey,
+) -> impl Iterator<Item = DerivationPath> {
+    let master = key.security_level() == SecurityLevel::MASTER && key.id() != MASTER_SLOT;
+    std::iter::once(key.id())
+        .chain(master.then_some(MASTER_SLOT))
+        .filter_map(move |slot| key_path(network, identity_index, slot).ok())
+}
+
 /// The public keys of `specs` for identity `identity_index`, keyed by id, for
 /// IdentityCreate or IdentityUpdate. `signer` derives them (a
 /// `PlatformIdentity` signer may); no private key leaves the vault.
@@ -192,7 +235,7 @@ pub async fn derive_keys(
     unique_specs(specs)?;
     let mut keys = BTreeMap::new();
     for spec in specs {
-        let path = key_path(signer.network(), identity_index, spec.id)?;
+        let path = spec_path(signer.network(), identity_index, spec)?;
         let public_key = signer.public_key(&path).await?;
         keys.insert(spec.id, spec_key(spec, &public_key));
     }
@@ -227,6 +270,8 @@ pub(crate) fn spec_key(spec: &KeySpec, public_key: &EcdsaPublicKey) -> IdentityP
 
 #[cfg(test)]
 mod tests {
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+
     use super::*;
 
     fn key(
@@ -416,6 +461,40 @@ mod tests {
         let specs = upgrade_specs(&keys, None);
         assert!(specs.iter().all(|s| s.id == u32::MAX));
         assert!(key_path(key_wallet::Network::Testnet, 0, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn a_takeover_adds_the_registration_set_after_the_old_keys() {
+        let (new, taken) = (registration_specs(), takeover_specs(3));
+        assert_eq!(taken[0].id, 3);
+        for (new, taken) in new.iter().zip(&taken) {
+            assert_eq!(taken.id, new.id + 3);
+            assert_eq!(
+                KeySpec {
+                    id: new.id,
+                    ..taken.clone()
+                },
+                *new
+            );
+        }
+        assert_eq!(new.len(), taken.len());
+    }
+
+    #[test]
+    fn a_master_key_is_derived_where_a_search_looks_for_it() {
+        let net = key_wallet::Network::Testnet;
+        let at = |slot| key_path(net, 1, slot).unwrap();
+        let specs = takeover_specs(3);
+        assert_eq!(spec_path(net, 1, &specs[0]).unwrap(), at(0));
+        assert_eq!(spec_path(net, 1, &specs[1]).unwrap(), at(4));
+        let paths = |id, level| {
+            let mut key = ecdsa(id, Purpose::AUTHENTICATION);
+            key.set_security_level(level);
+            key_paths(net, 1, &key).collect::<Vec<_>>()
+        };
+        assert_eq!(paths(3, SecurityLevel::MASTER), [at(3), at(0)]);
+        assert_eq!(paths(0, SecurityLevel::MASTER), [at(0)]);
+        assert_eq!(paths(3, SecurityLevel::HIGH), [at(3)]);
     }
 
     #[test]

@@ -478,7 +478,7 @@ impl DashPay {
     }
 
     /// Runs `body` on the engine runtime with the wallet's library.
-    async fn on_lib<T, F, Fut>(&self, body: F) -> Result<T, RegistrationError>
+    pub(super) async fn on_lib<T, F, Fut>(&self, body: F) -> Result<T, RegistrationError>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PwLib>) -> Fut + Send + 'static,
@@ -490,7 +490,11 @@ impl DashPay {
     /// [`Self::on_lib`]; `signing`: admitted under the session's
     /// `close_preflight` first, as `shielded_pool::on_pool_signing` is, so
     /// an in-app close is refused while it runs.
-    async fn run_lib<T, F, Fut>(&self, signing: bool, body: F) -> Result<T, RegistrationError>
+    pub(super) async fn run_lib<T, F, Fut>(
+        &self,
+        signing: bool,
+        body: F,
+    ) -> Result<T, RegistrationError>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PwLib>) -> Fut + Send + 'static,

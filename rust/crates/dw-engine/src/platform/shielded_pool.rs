@@ -9370,6 +9370,9 @@ pub(crate) const SHIELDED_PASS_DRAIN: Duration = Duration::from_secs(10);
 ///   whole spends, at most 100 nullifiers each unless one spend alone has
 ///   more (`shielded_release`).
 ///
+/// A close stops the scan of a pass that can settle no payment instead
+/// ([`end_scans_at_close`]).
+///
 /// The worst case is therefore a pass's call count times about 160 s; on
 /// a reachable network a pass takes seconds (testnet, 6,430 notes: about 1
 /// s).
@@ -9424,6 +9427,10 @@ pub(crate) struct PassPreempt {
     /// move's refresh is asked for).
     waiting: usize,
     asking: usize,
+    /// The passes in flight a close may stop ([`end_scans_at_close`]), and
+    /// whether it did: no such pass starts any more.
+    closable: Vec<Arc<super::trust::Preempt>>,
+    closing: bool,
     /// A spend or a quote ended a quorum wait of a preemptible pass, or a
     /// scan that had committed a batch (a stop throws its notes away):
     /// background passes run to their end until one of them takes the
@@ -9469,6 +9476,54 @@ impl Drop for SpendWaits<'_> {
     }
 }
 
+/// The close (#3242): stops the library's scan of each pass in flight that
+/// can settle no payment ([`settles_nothing`]), and starts no other. What
+/// the cut scan read is not published: the next start scans it again. A pass
+/// over a payment of unknown result is waited for as before
+/// ([`drain_passes`]), and so is the request in flight of a watched token's
+/// pool.
+pub(crate) fn end_scans_at_close(session: &NetworkSession) {
+    let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    state.closing = true;
+    state.closable.iter().for_each(|p| p.close());
+}
+
+/// Whether a pass over `wallets` can settle no spend of the Shielded
+/// balance: none has a result that is not known ([`holds_unresolved`]) or
+/// not settled in the journal (one Platform proved before the app ended
+/// settles on the next whole scan), and none is `orphaned`. What cannot be
+/// read counts as one. It stays so while the caller holds `shielded_spends`:
+/// a spend is dispatched and recorded only under its own hold of it
+/// ([`hold_passes`]).
+async fn settles_nothing(
+    session: &NetworkSession,
+    manager: &Manager,
+    wallets: &BTreeSet<[u8; 32]>,
+    orphaned: &[OrphanedDispatch],
+) -> bool {
+    let Ok(live) = session.live() else {
+        return false;
+    };
+    if !orphaned.is_empty() {
+        return false;
+    }
+    for wallet in wallets.iter().copied().map(WalletId) {
+        if holds_unresolved(&session.leases, manager, &live.appdb, wallet).await {
+            return false;
+        }
+        let Ok(artifacts) = session.leases.unarchived_shielded_artifacts(wallet).await else {
+            return false;
+        };
+        // No pass settles an imported spend of unknown result, or a create
+        // its registration's evidence does.
+        let settles = |a| open_artifact(a) && !freed_unknown(a) && !spent_create(a);
+        if artifacts.iter().any(settles) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Tests: the spends waiting in [`hold_passes`] and the quotes in
 /// [`on_pool_notes`].
 #[cfg(test)]
@@ -9487,6 +9542,7 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
 /// A pass's preemptible read phases (#2295). Only a background pass
 /// (periodic, on a receive, or a check's) with no stored spend to redrive, while no
 /// move's refresh is asked for, and not owed a full pass, is preemptible.
+/// Any pass that [`settles_nothing`] ends at a close.
 struct PassTurn<'a> {
     session: &'a NetworkSession,
     preempt: Option<Arc<super::trust::Preempt>>,
@@ -9494,23 +9550,33 @@ struct PassTurn<'a> {
 }
 
 impl<'a> PassTurn<'a> {
-    fn enter(session: &'a NetworkSession, preemptible: bool) -> Self {
+    /// `None` for a `closable` pass once the session closes.
+    fn enter(session: &'a NetworkSession, preemptible: bool, closable: bool) -> Option<Self> {
         let preemptible = preemptible && !session.platform.shielded_refreshes.active();
         let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
+        if closable && state.closing {
+            return None;
+        }
         let owed = preemptible && state.owed_a_full_pass;
-        let preempt = (preemptible && !owed).then(|| {
+        let yields = preemptible && !owed;
+        let preempt = (yields || closable).then(|| {
             let preempt = Arc::new(super::trust::Preempt::default());
-            if state.asking > 0 {
-                preempt.ask();
+            if yields {
+                if state.asking > 0 {
+                    preempt.ask();
+                }
+                state.active.push(Arc::clone(&preempt));
             }
-            state.active.push(Arc::clone(&preempt));
+            if closable {
+                state.closable.push(Arc::clone(&preempt));
+            }
             preempt
         });
-        Self {
+        Some(Self {
             session,
             preempt,
             owed,
-        }
+        })
     }
 
     /// Right before the library's call, with no await until its slot: an
@@ -9532,8 +9598,8 @@ impl<'a> PassTurn<'a> {
 
     /// The library's scan, which holds the note store from its start to its
     /// end, network reads included (a node that does not answer holds it for
-    /// minutes): stopped once a call asks for the turn, as the pass's quorum
-    /// waits end. Upstream's stop ends the scan at its next batch; one that
+    /// minutes): stopped once a call asks for the turn, or a close, as the
+    /// pass's quorum waits end. Upstream's stop ends the scan at its next batch; one that
     /// had committed a batch owes a full pass (`owed_a_full_pass`).
     async fn scan<F: Future + Unpin>(&self, mut scan: F, stop: impl FnOnce()) -> F::Output {
         let Some(preempt) = &self.preempt else {
@@ -9561,6 +9627,7 @@ impl Drop for PassTurn<'_> {
         };
         let mut state = super::runtime::guard(&self.session.platform.shielded_pass_preempt);
         state.active.retain(|p| !Arc::ptr_eq(p, preempt));
+        state.closable.retain(|p| !Arc::ptr_eq(p, preempt));
         state.owed_a_full_pass |= preempt.cut_a_wait();
     }
 }
@@ -9974,11 +10041,13 @@ async fn pass(
     // while this pass holds `_spends`: with none now, the pass broadcasts
     // nothing, and a waiting spend may end its quorum waits.
     let background = !matches!(trigger, PassTrigger::Forced);
-    let turn = PassTurn::enter(
-        session,
-        background && no_pending_redrives(&*coordinator.store().read().await, &wallets),
-    );
+    let preemptible =
+        background && no_pending_redrives(&*coordinator.store().read().await, &wallets);
     let orphaned = orphaned_dispatches(session, &coordinator, &wallets).await;
+    let closable = settles_nothing(session, manager, &wallets, &orphaned).await;
+    let Some(turn) = PassTurn::enter(session, preemptible, closable) else {
+        return PassRun::Stopped;
+    };
     let heightless = orphaned
         .iter()
         .filter(|c| c.recorded_at.is_none())
@@ -10037,9 +10106,9 @@ async fn pass(
         manager.shielded_sync().sync_now(force).await
     });
     let stop = || {
+        manager.shielded_sync().stop();
         #[cfg(test)]
         session.platform.scan_stopped.notify_one();
-        manager.shielded_sync().stop();
     };
     let summary = turn
         .scope(async {

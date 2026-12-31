@@ -148,6 +148,11 @@ impl IdentityChecks {
         *guard(&self.of(wallet).searched) = Some(crate::events::unix_now());
     }
 
+    /// Forgets [`Self::note_search`]: the phrase may have an identity now.
+    pub(super) fn forget_search(&self, wallet: WalletId) {
+        *guard(&self.of(wallet).searched) = None;
+    }
+
     /// Whether [`Self::note_search`] was within the last `secs`.
     pub(super) fn searched_within(&self, wallet: WalletId, secs: u64) -> bool {
         let now = crate::events::unix_now();

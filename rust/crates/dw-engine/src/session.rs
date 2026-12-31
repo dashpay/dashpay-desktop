@@ -1659,6 +1659,20 @@ impl NetworkSession {
         EngineError::NetworkNotOpen(self.network.to_string())
     }
 
+    /// `read`, dropped where it stands once the session's gate closes: a close
+    /// does not wait for it (#3242). Only for a read that shows something and
+    /// that the next start makes again.
+    pub(crate) async fn unless_closed<T>(
+        &self,
+        read: impl Future<Output = T>,
+    ) -> Result<T, EngineError> {
+        tokio::select! {
+            biased;
+            () = self.gate.until_closed() => Err(self.not_open()),
+            read = read => Ok(read),
+        }
+    }
+
     /// Whether `wait`, a lock's proof wait, proves it before the session's
     /// gate closes: a close does not wait for it, and ends it unproved.
     pub(crate) async fn proved_unless_closed<E>(
@@ -2089,6 +2103,8 @@ impl NetworkSession {
         // a quit is not refused by a signing call in flight; it revokes the
         // leases and drains the passes before its gate waits for that call.
         self.platform.hook_fence.close();
+        // A scan that only refreshes the Shielded balance ends here (#3242).
+        crate::platform::shielded_pool::end_scans_at_close(self);
         // Nothing starts SPV again by itself while the rest is waited for.
         self.spv_wanted
             .store(false, std::sync::atomic::Ordering::SeqCst);

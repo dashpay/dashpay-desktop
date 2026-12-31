@@ -226,7 +226,7 @@ impl DashPay {
     /// (DP4-02 D32, D42): `None` without an avatar, for a user who is no
     /// accepted contact or a hidden one (D44), or for another user's while
     /// "Load contact pictures" is off; a picture that does not match is
-    /// `avatar.hash_mismatch`.
+    /// `avatar.hash_mismatch`. A close ends the read (`network_not_open`).
     pub async fn avatar(
         &self,
         identity: String,
@@ -253,7 +253,10 @@ impl DashPay {
         let answer = self
             .on_wallet(move |session, manager, _| async move {
                 let net = net(&manager);
-                Ok::<_, AvatarError>(session.avatar_of(&*net, wallet_id, &identity, size).await)
+                let read = session.avatar_of(&*net, wallet_id, &identity, size);
+                Ok::<_, AvatarError>(
+                    (session.unless_closed(read).await).map_err(PlatformError::from)?,
+                )
             })
             .await?;
         let pictures = self.session.platform.avatars.toggle();

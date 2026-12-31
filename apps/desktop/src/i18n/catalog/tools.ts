@@ -527,6 +527,16 @@ export const tools = {
       grantExceeded: "The amount is more than was authorized. Please try again.",
       noPeers: "No peers are connected. Try again when the wallet is connected to the network.",
       broadcastRejected: "The network rejected the transaction.",
+      /** After "Transaction broadcast failed: ". "Pending" is the status Activity shows for the payment: use its word. Resend is a button in Activity; "holding" is the wallet keeping the coin back, not owning it. */
+      coinHeld: "The wallet is holding one of this payment's coins, so it can't be sent now. If this payment is pending in Activity, use Resend there.",
+      /** After Sign was pressed, on its own. */
+      coinHeldSign: "The wallet is holding one of this payment's coins, so it can't be signed now.",
+      /** After "Transaction broadcast failed: ". It can never be sent. */
+      coinSpent: "Another payment already spent one of this payment's coins, so it can't be sent.",
+      /** After "Transaction broadcast failed: ". Abandon is a button in Activity: only for a person who wants this payment instead of the other one. */
+      coinInUse: "Another payment that isn't confirmed yet uses one of this payment's coins, so only one of them can go through. To send this one instead, abandon the other one in Activity first.",
+      /** The other payment can't be abandoned, or Activity doesn't list it. */
+      coinInUseNoAbandon: "Another payment that isn't confirmed yet uses one of this payment's coins, so this one can't be sent now.",
       heldUntilRestart:
         "The network rejected the transaction, so it was not sent. Its saved copy couldn't be removed: after you restart DashPay Desktop it's listed as pending in Activity and holds its coins until you abandon it there.",
       walletLocked: "Cannot sign inputs while wallet is locked.",
