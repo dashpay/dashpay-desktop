@@ -24,7 +24,7 @@ Generated 2026-11-24T23:42Z from every desktop tag (rust/Cargo.lock platform rev
 
 # 1.0 releases: platform pins and refinery migrations
 
-From `git tag` and each tag's `rust/Cargo.lock`, 2026-12-30: every tag from v1.0.0-rc.1 on. The fork's own
+From `git tag` and each tag's `rust/Cargo.lock`, 2026-12-31: every tag from v1.0.0-rc.1 on. The fork's own
 history table is no longer written; a store brought from 0.x keeps it (`dw_fork_schema_history`, renamed
 `_retired` at the second start). All eight pins have the same `migrations/` tree (`9222d11ff6`), V001 to V027,
 and apply it in one transaction, so no release left a store that stops between 18 and 27.
@@ -38,4 +38,4 @@ and apply it in one transaction, so no release left a store that stops between 1
 | 019555a03286 | v1.0.0-rc.44 | 23 | v1.0.0 | V027 |
 | fba1ead823a1 | v1.0.1-rc.2 | 1 | | V027 |
 | ee2ffd000b30 | v1.0.1-rc.3 | 2 | | V027 |
-| 5ababe452b87 | v1.0.1 | 7 | v1.0.1, v1.0.2, v1.0.3-rc.1 | V027 |
+| 5ababe452b87 | v1.0.1 | 8 | v1.0.1, v1.0.2; latest v1.0.3-rc.2 | V027 |

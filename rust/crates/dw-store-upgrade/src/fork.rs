@@ -69,7 +69,7 @@ pub(crate) struct ReleaseMigration {
 }
 
 /// What the 1.0 releases recorded past [`SHARED_MAX`]. Every tag from
-/// v1.0.0-rc.1 to v1.0.3-rc.1 embeds the same 27 migrations, applied in one
+/// v1.0.0-rc.1 to v1.0.3-rc.2 embeds the same 27 migrations, applied in one
 /// transaction, so no released build left a file between 18 and 27.
 pub(crate) const RELEASE_1_0: &[ReleaseMigration] = &[
     ReleaseMigration {
