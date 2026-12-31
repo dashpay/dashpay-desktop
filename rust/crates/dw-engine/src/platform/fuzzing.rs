@@ -2,11 +2,10 @@
 //! with the `fuzzing` feature.
 
 use dash_sdk::platform::dashpay::{InviterInfo, encode_invitation_uri};
-use dashcore::hashes::Hash;
+use dashcore::ecdsa::EcdsaSecretKey;
 use dashcore::{Network, OutPoint, Txid};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
-use secp256k1::SecretKey;
 
 use super::avatar_image::{self, Crop};
 use super::profile::{AvatarSize, CropRect};
@@ -49,7 +48,7 @@ pub fn invitation(text: &str) -> bool {
 /// invitation tests' voucher and a ChainLock proof), with an inviter or
 /// without: a seed that reaches a successful parse.
 pub fn sample_invitation(with_inviter: bool) -> String {
-    let voucher = SecretKey::from_secret_bytes([0x11; 32]).expect("a valid secret");
+    let voucher = EcdsaSecretKey::from_bytes(&[0x11; 32]).expect("a valid secret");
     let outpoint = OutPoint::new(Txid::from_byte_array([0x22; 32]), 1);
     let proof = AssetLockProof::Chain(ChainAssetLockProof::new(10, outpoint.into()));
     let inviter = with_inviter.then(|| InviterInfo {
