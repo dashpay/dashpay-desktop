@@ -665,7 +665,8 @@ pub struct LockRow {
 }
 
 impl LockRow {
-    /// Whether the outpoint is currently excluded from coin selection.
+    /// Whether the lock is not released. A dust lock holds its coin only while
+    /// the engine's limit says so.
     pub fn is_locked(&self) -> bool {
         self.released_at.is_none()
     }
@@ -1992,6 +1993,12 @@ impl AppDb {
     /// `key`'s value in `scope`, `None` when there is none or it isn't
     /// text: only a failed query is an error.
     pub fn setting_lossy(&self, scope: &str, key: &str) -> Result<Option<String>> {
+        Ok(self.setting_kept(scope, key)?.flatten())
+    }
+
+    /// [`Self::setting_lossy`] that tells a value that isn't text (`Some(None)`)
+    /// from none.
+    pub fn setting_kept(&self, scope: &str, key: &str) -> Result<Option<Option<String>>> {
         Ok(self
             .conn()
             .query_row(
@@ -1999,8 +2006,7 @@ impl AppDb {
                 params![scope, key],
                 |r| Ok(r.get_ref(0)?.as_str().ok().map(str::to_owned)),
             )
-            .optional()?
-            .flatten())
+            .optional()?)
     }
 
     // ---- DashPay identity choices ----

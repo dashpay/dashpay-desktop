@@ -181,10 +181,14 @@ export interface Backend {
   sendRouteStart(walletId: string, source: SendRouteSource, recipient: string, amountDuffs: number, step1Credits: string, spendGrant: string, grant: string, confirmUnrecorded: boolean, acceptEarlier: string[]): Promise<SendRouteView>;
   /** The wallet's two-step payments, each with its state. */
   sendRoutes(walletId: string): Promise<SendRouteView[]>;
-  /** Step 2 of a ready payment under a `spend` `grant`: pays the recipient once. */
-  sendRouteFinish(walletId: string, id: string, grant: string): Promise<SendRouteView>;
-  /** Cancels an unfinished payment: step 2 never runs; what step 1 moved stays in the Dash wallet. */
-  sendRouteCancel(walletId: string, id: string): Promise<SendRouteView>;
+  /** Step 2 of a ready payment under a `spend` `grant`: pays the recipient once. `acceptEarlier`: the earlier payments to
+   * them the user was warned of since Start (txids). */
+  sendRouteFinish(walletId: string, id: string, grant: string, acceptEarlier: string[]): Promise<SendRouteView>;
+  /** Hands the transaction of a payment whose state is `unknown` to the network again. */
+  sendRouteResume(walletId: string, id: string): Promise<SendRouteView>;
+  /** Cancels an unfinished payment: step 2 never runs; what step 1 moved stays in the Dash wallet. One whose state is
+   * `unknown` is abandoned, only when `unanswered` is the transaction that state named as the user was asked. */
+  sendRouteCancel(walletId: string, id: string, unanswered: string | null): Promise<SendRouteView>;
   /** Forgets a payment that ended. */
   sendRouteDismiss(walletId: string, id: string): Promise<null>;
   /** What cancelling the held move or contact payment `of` takes (`platform_cancel_quote`): its inputs,

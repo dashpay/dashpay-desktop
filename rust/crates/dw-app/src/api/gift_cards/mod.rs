@@ -1882,6 +1882,8 @@ async fn check_affordable(
     short.data = Some(ErrorData::Duffs {
         needed: Some(needed),
         available,
+        held: None,
+        held_reason: None,
     });
     Err(short)
 }

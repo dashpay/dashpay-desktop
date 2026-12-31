@@ -84,7 +84,7 @@ fn funding_availability_matches_the_asset_lock_builder() {
                 FundLib::spendable(&platform).await.unwrap(),
             ),
         ] {
-            assert_eq!((available.duffs, available.protected), (COIN, 1), "{route}");
+            assert_eq!((available.duffs, available.protected), (COIN, 0), "{route}");
         }
         assert_eq!(ShieldedLib::coin_values(&shield).await.unwrap(), [COIN]);
         assert_eq!(FundLib::coin_values(&platform).await.unwrap(), [COIN]);

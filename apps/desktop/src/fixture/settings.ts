@@ -12,6 +12,7 @@ import { hasRefusedNameCharacter } from "../format/walletName";
 import { defaultAutoLockSecs } from "../settings/autoLock";
 import { noIdentity } from "./dashpay";
 import { deviceUnlockStatus, refuseWithoutWayBack } from "./phone";
+import { limitDust } from "./send";
 import { fixtureTrezorAddress, type FixtureTrezor } from "./trezor";
 import type { Ctx, Handlers } from "./handlers";
 import { emptyWallet, type FixtureGrant, type FixtureWallet, type World } from "./scenarios";
@@ -677,6 +678,7 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
       if (threshold !== null && (!Number.isInteger(threshold) || threshold < 1 || threshold > MAX_DUST))
         throw fail("invalid_argument", "the dust threshold must be 1 to 1,000,000 duffs");
       world.settings.dust = threshold;
+      limitDust(world);
       return null;
     },
   };

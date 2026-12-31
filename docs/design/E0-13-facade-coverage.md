@@ -426,6 +426,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::route_note_step1` | dw-engine/src/send/route.rs | `send_route_start` |
 | `NetworkSession::route_records` | dw-engine/src/send/route.rs | `send_route_start` |
 | `NetworkSession::route_refuse_off` | dw-engine/src/send/route.rs | `send_route_quote`, `send_route_start` |
+| `NetworkSession::route_resume` | dw-engine/src/send/route.rs | `send_route_resume` |
 | `NetworkSession::route_send` | dw-engine/src/send/route.rs | `send_route_finish` |
 | `NetworkSession::route_views` | dw-engine/src/send/route.rs | `send_route_start`, `send_routes` |
 | `NetworkSession::run_on_engine` | dw-engine/src/session.rs | `console_execute` |

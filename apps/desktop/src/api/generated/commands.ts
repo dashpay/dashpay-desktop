@@ -3005,18 +3005,30 @@ export function sendRoutes(walletId: string): Promise<Array<SendRouteView>> {
 /**
  * Step 2 of a ready two-step payment: pays the recipient the route's
  * amount from the Dash wallet under `grant` (a `payment` grant for
- * the route's payment), at most once.
+ * the route's payment), at most once. `accept_earlier`: the earlier
+ * payments to them that the user was warned of since Start (txids).
  */
-export function sendRouteFinish(walletId: string, id: string, grant: string): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_finish", { walletId, id, grant });
+export function sendRouteFinish(walletId: string, id: string, grant: string, acceptEarlier: Array<string>): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_finish", { walletId, id, grant, acceptEarlier });
+}
+
+/**
+ * Hands the transaction of a two-step payment whose state is `unknown`
+ * to the network again: the same one, so the recipient can't be paid
+ * twice. It reads `sending` until the answer.
+ */
+export function sendRouteResume(walletId: string, id: string): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_resume", { walletId, id });
 }
 
 /**
  * Cancels an unfinished two-step payment: step 2 never runs, and what
- * step 1 moved stays in the Dash wallet.
+ * step 1 moved stays in the Dash wallet. One whose state is `unknown` is
+ * abandoned, as `abandonTransaction` does, when `unanswered` is the
+ * transaction that state named as the user was asked; refused otherwise.
  */
-export function sendRouteCancel(walletId: string, id: string): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_cancel", { walletId, id });
+export function sendRouteCancel(walletId: string, id: string, unanswered: string | null): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_cancel", { walletId, id, unanswered });
 }
 
 /**
@@ -6270,8 +6282,9 @@ export type CommandArgs = {
   send_route_quote: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number };
   send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: Array<string> };
   send_routes: { walletId: string };
-  send_route_finish: { walletId: string; id: string; grant: string };
-  send_route_cancel: { walletId: string; id: string };
+  send_route_finish: { walletId: string; id: string; grant: string; acceptEarlier: Array<string> };
+  send_route_resume: { walletId: string; id: string };
+  send_route_cancel: { walletId: string; id: string; unanswered: string | null };
   send_route_dismiss: { walletId: string; id: string };
   platform_cancel_quote: { walletId: string; of: string };
   platform_cancel: { walletId: string; of: string; to: string; grant: string };
@@ -6939,6 +6952,7 @@ export type CommandResults = {
   send_route_start: SendRouteView;
   send_routes: Array<SendRouteView>;
   send_route_finish: SendRouteView;
+  send_route_resume: SendRouteView;
   send_route_cancel: SendRouteView;
   send_route_dismiss: null;
   platform_cancel_quote: PlatformCancelQuote;
@@ -7609,6 +7623,7 @@ export const COMMANDS: Record<CommandName, string> = {
   send_route_start: "identity",
   send_routes: "identity",
   send_route_finish: "identity",
+  send_route_resume: "identity",
   send_route_cancel: "identity",
   send_route_dismiss: "identity",
   platform_cancel_quote: "identity",
@@ -8238,6 +8253,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "registration.in_progress",
   "registration.funding_insufficient",
   "registration.coins_locked",
+  "registration.coins_changed",
   "registration.islock_timeout",
   "registration.recoverable",
   "registration.already_has_username",

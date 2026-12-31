@@ -302,6 +302,8 @@ impl From<SendFailure> for AppError {
                 Some(ErrorData::Duffs {
                     needed: None,
                     available,
+                    held: None,
+                    held_reason: None,
                 }),
             ),
             F::AmountWithFeeExceedsBalance { fee, available } => (
@@ -319,6 +321,8 @@ impl From<SendFailure> for AppError {
                 Some(ErrorData::Duffs {
                     needed: None,
                     available,
+                    held: None,
+                    held_reason: None,
                 }),
             ),
             F::OutpointUnavailable(outpoint) => (

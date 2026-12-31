@@ -252,6 +252,15 @@ export const pay = {
       nobodyAddressNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.",
       nobodySeveralNoAmount: "An earlier payment from your Shielded balance may still go through, and the app can't tell who it was to. If it was to one of these addresses, the recipient could get both.",
     },
+    /** The records of the payments from the Shielded balance can't be read. The app knows of none: never say that there is one. */
+    unread: {
+      title: "Earlier payments can't be checked",
+      address: "The app can't check right now whether an earlier payment from your Shielded balance to this address may still go through. If one does, the recipient could get both.",
+      /** The new payment has several recipients. */
+      several: "The app can't check right now whether an earlier payment from your Shielded balance to one of these addresses may still go through. If one does, that recipient could get both.",
+      /** They could be read at Review, and no longer when it was sent. */
+      refused: "The app can't check right now whether an earlier payment may still go through, so this one wasn't sent. Review it again before sending.",
+    },
     /** Several, from whichever balances: it names none. */
     warnSeveral: {
       one: "Your earlier payment to {name} may still go through. If you pay again, they could get both.",
@@ -940,6 +949,11 @@ export const pay = {
       autoRefused: "Couldn't send automatically. {reason}",
       readyShort: "There are fewer funds available than expected. Resuming will use other funds in your Dash wallet to pay {amount}.",
       sent: "Payment sent.",
+      /** No answer says whether the network took it, as after an ordinary payment's `pay.result.title.unknown`. `{resume}`:
+       * the button that hands the same transaction over again. */
+      unknown: "This payment may have been sent. The app can't tell yet. {resume} sends the same payment again, so the recipient can't be paid twice.",
+      /** As `unknown`, and the wallet has lost the transaction, so nothing can be sent again. */
+      unknownGone: "This payment may have been sent. The app can't tell, and it can't send the payment again.",
       notMoved: "Payment failed. Nothing was sent.",
       notMovedArrived: "Nothing was sent to the recipient. The funds are in your Dash wallet.",
       notMovedUnknown: "Nothing was sent to the recipient. Check your {source} before trying again.",
@@ -957,9 +971,13 @@ export const pay = {
       title: "Payment",
       to: "To",
       chip: "Pending",
+      /** In place of `chip` in history: nothing was sent, and only the user sends it now. */
+      chipNotSent: "Not sent",
+      /** In place of `chip` in history: it may have been sent. */
+      chipUnknown: "Status unknown",
       notMoved: "Payment of {amount} didn't go through",
       refused: "Couldn't send {amount}",
-      /** Step 2 refused after its send was bound to the payment: it may have gone out. */
+      /** Step 2 was handed over and no answer came: it may have gone out. */
       unknown: "Can't tell yet whether {amount} was sent",
       /** Ready a long while, and only the user's Finish sends it. */
       waiting: "Payment of {amount} is waiting for you",

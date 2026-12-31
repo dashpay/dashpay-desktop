@@ -61,9 +61,7 @@ pub(crate) async fn check(wallet: &PlatformWallet, duffs: u64) -> Result<(), Pla
         snapshot
             .coins
             .iter()
-            .filter(|c| {
-                c.send_account && c.utxo.is_spendable(snapshot.height) && !c.counted_denomination
-            })
+            .filter(|c| c.asset_lock_selectable(snapshot.height))
             .map(|c| c.utxo.value())
             .collect()
     };

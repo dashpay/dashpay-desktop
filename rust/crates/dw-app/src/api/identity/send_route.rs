@@ -76,14 +76,19 @@ pub struct SendRouteQuote {
     pub grant: GrantRequest,
 }
 
-/// Where a two-step payment stands. `cancelled.moved`: step 1 went out, or
-/// may have, so its funds are (or will be) in the Dash wallet.
+/// Where a two-step payment stands. `sent`: the network took it. `sending`:
+/// it is being handed over. `unknown`: it was asked for, and no answer says
+/// whether the network took it; `held`: the wallet still has the transaction
+/// and its coins, so `sendRouteResume` can hand it over again. `cancelled.moved`: step 1 went
+/// out, or may have, so its funds are (or will be) in the Dash wallet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SendRouteState {
     Moving,
     Ready,
     Sent { txid: String },
+    Sending { txid: String },
+    Unknown { txid: String, held: bool },
     NotMoved,
     Cancelled { moved: bool },
 }
@@ -94,6 +99,8 @@ impl From<RouteState> for SendRouteState {
             RouteState::Moving => SendRouteState::Moving,
             RouteState::Ready => SendRouteState::Ready,
             RouteState::Sent { txid } => SendRouteState::Sent { txid },
+            RouteState::Sending { txid } => SendRouteState::Sending { txid },
+            RouteState::Unknown { txid, held } => SendRouteState::Unknown { txid, held },
             RouteState::NotMoved => SendRouteState::NotMoved,
             RouteState::Cancelled { moved } => SendRouteState::Cancelled { moved },
         }
@@ -155,6 +162,8 @@ pub struct SendRouteView {
     pub step1_known: bool,
     /// Whether step 2 runs on its own.
     pub auto: SendRouteAuto,
+    /// The earlier payments to them that the user was warned of at Start.
+    pub accept_earlier: Vec<String>,
 }
 
 impl From<RouteView> for SendRouteView {
@@ -175,6 +184,7 @@ impl From<RouteView> for SendRouteView {
             arrived_duffs: v.arrived_duffs,
             step1_known: v.step1_known,
             auto: v.auto.into(),
+            accept_earlier: v.accept_earlier,
         }
     }
 }
@@ -588,8 +598,20 @@ pub(crate) async fn finish(
     wallet: WalletId,
     id: &str,
     grant: String,
+    accept_earlier: Vec<String>,
 ) -> Result<SendRouteView, AppError> {
-    session.route_finish(wallet, id, grant).await?;
+    session.route_finish(wallet, id, grant, accept_earlier).await?;
+    view_of(session, dashpay, wallet, id).await
+}
+
+/// `sendRouteResume`.
+pub(crate) async fn resume(
+    session: &Arc<NetworkSession>,
+    dashpay: &DashPay,
+    wallet: WalletId,
+    id: &str,
+) -> Result<SendRouteView, AppError> {
+    session.route_resume(wallet, id).await?;
     view_of(session, dashpay, wallet, id).await
 }
 
@@ -599,10 +621,12 @@ pub(crate) async fn cancel(
     dashpay: &DashPay,
     wallet: WalletId,
     id: &str,
+    unanswered: Option<String>,
 ) -> Result<SendRouteView, AppError> {
+    let unanswered = unanswered.map(|txid| crate::dto::parse_txid(&txid)).transpose()?;
     let e = evidence(session, dashpay, wallet).await?;
     let e = e.get(id).copied().unwrap_or(Step1Evidence::Unknown);
-    session.route_cancel(wallet, id, e).await?;
+    session.route_cancel(wallet, id, e, unanswered).await?;
     view_of(session, dashpay, wallet, id).await
 }
 
@@ -715,6 +739,7 @@ mod tests {
     #[test]
     fn a_read_wakes_the_automatic_step2_only_for_a_ready_armed_route() {
         let view = |state: RouteState, auto: RouteAuto| RouteView {
+            accept_earlier: Vec::new(),
             record: dw_engine::RouteRecord {
                 id: "r".into(),
                 source: RouteSource::Shielded,

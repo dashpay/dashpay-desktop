@@ -886,6 +886,37 @@ describe("the fee line", () => {
     expect(line.state).toEqual({ kind: "quoted", amount: 123, quote: { duffs: 123 } });
   });
 
+  it("reads the unchanged amount again while a previous funding is still being sent", async () => {
+    const { timers, tick, pending } = manualTimers();
+    const fetch = vi.fn(async (d: number) => d).mockRejectedValueOnce(appError("platform.will_be_sent"));
+    const line = new QuoteLine(fetch, timers);
+    line.set(123);
+    tick(400);
+    await flush();
+    expect(line.state).toMatchObject({ kind: "refused", amount: 123 });
+    tick(14_999);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    tick(1);
+    await flush();
+    expect(line.state).toEqual({ kind: "quoted", amount: 123, quote: 123 });
+    expect(pending()).toBe(0);
+  });
+
+  it("cancels a pending retry and never retries an unknown broadcast", async () => {
+    const { timers, tick, pending } = manualTimers();
+    const fetch = vi.fn().mockRejectedValueOnce(appError("platform.will_be_sent")).mockRejectedValue(appError("platform.broadcast_unknown"));
+    const line = new QuoteLine(fetch, timers);
+    line.set(123);
+    tick(400);
+    await flush();
+    expect(pending()).toBe(1);
+    line.set(456);
+    tick(400);
+    await flush();
+    expect(pending()).toBe(0);
+    expect(fetch.mock.calls).toEqual([[123], [456]]);
+  });
+
   it("has one quote out at a time: a newer amount waits for it and wins, the older answer is dropped", async () => {
     const { timers, tick } = manualTimers();
     const answers = new Map<number, ReturnType<typeof deferred<{ duffs: number }>>>();

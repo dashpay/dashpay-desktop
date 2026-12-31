@@ -3248,6 +3248,18 @@ fn plan_drop(
     })
 }
 
+/// Whether `tx` pays one of the wallet's change addresses, which it gives to
+/// nobody.
+fn pays_change(
+    tx: &Transaction,
+    owned: &HashMap<dashcore::ScriptBuf, crate::history::Owned>,
+) -> bool {
+    (tx.output.iter()).any(|o| {
+        (owned.get(&o.script_pubkey))
+            .is_some_and(|w| w.chain == crate::history::AddressChain::Change)
+    })
+}
+
 fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
     let (credit, debit, from_me) = amounts(entry, view);
     let all_from_me = from_me > 0 && from_me == entry.tx.input.len();
@@ -3281,10 +3293,7 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
         debit_unknown: debit == 0
             && from_me < entry.tx.input.len()
             && !entry.tx.is_coin_base()
-            && (entry.tx.output.iter()).any(|o| {
-                (view.owned.get(&o.script_pubkey))
-                    .is_some_and(|w| w.chain == crate::history::AddressChain::Change)
-            }),
+            && pays_change(&entry.tx, view.owned),
         matures_in: status.matures_in,
         abandon_marked: false,
         platform_funding: false,
@@ -3709,16 +3718,9 @@ impl NetworkSession {
                     });
                     !matches!(marked.await, Ok(false))
                 });
-            let txid_s = txid.to_string();
-            let id = wallet.to_string();
-            let locks = this.appdb_op(move |db| db.locks(&id)).await?;
-            let dust_locked_outputs = locks
-                .into_iter()
-                .filter(|row| {
-                    row.txid == txid_s && row.reason == LockReason::Dust && row.is_locked()
-                })
-                .filter(|row| (row.vout as usize) < entry.tx.output.len())
-                .map(|row| OutPoint::new(txid, row.vout))
+            let dust_locked_outputs = (this.locked_coins(wallet).await?.into_iter())
+                .filter(|(o, reason)| o.txid == txid && *reason == LockReason::Dust)
+                .map(|(o, _)| o)
                 .collect();
             let withheld_outputs = {
                 let wm = live.manager.wallet_manager_arc();
@@ -4257,17 +4259,24 @@ impl NetworkSession {
             if let Some(defeat) = defeat {
                 marks.push(defeat_mark(root, &defeat));
             }
-            // The user's own, not the app's of what can't confirm.
-            if dead_drop.is_none() && own.is_empty() && taken.is_none() {
-                use crate::platform::abandoned_payment::{TELL, ask_key};
-                marks.extend(txs.iter().map(|(t, _)| (ask_key(*t), Some(TELL.into()))));
-            }
             let planned_release = released.iter().copied().collect();
             marks.extend(
                 txs.iter()
                     .map(|(t, tx)| release_mark(*t, tx, &planned_release)),
             );
             let sent = self.sent_by(wallet, &planned, info).await?;
+            // The user's own, not the app's of what can't confirm.
+            if dead_drop.is_none() && own.is_empty() && taken.is_none() {
+                use crate::platform::abandoned_payment::{RECEIVED, TELL, ask_key};
+                // Change of the wallet's makes it the user's, made on another
+                // device, before the coins it spent are known.
+                let owned = crate::history_ops::owned_scripts(info);
+                marks.extend(txs.iter().map(|(t, tx)| {
+                    let ours = sent.contains(t) || pays_change(tx, &owned);
+                    let said = if ours { TELL } else { RECEIVED };
+                    (ask_key(*t), Some(said.into()))
+                }));
+            }
             // A drop of what can never confirm is recorded with the marks,
             // and its sent marks go in the same write: a stop before the
             // sweep leaves it for the open's sweep of marked payments and
@@ -7083,7 +7092,7 @@ impl NetworkSession {
                     Err(e) => return Err(e),
                 }
                 match self
-                    .resend_transaction_inner(wallet, txid, Some(generation), false)
+                    .resend_transaction_inner(wallet, txid, Some(generation), false, None)
                     .await
                 {
                     Ok(()) => {
@@ -7107,7 +7116,7 @@ impl NetworkSession {
         wallet: WalletId,
         txid: Txid,
     ) -> Result<(), EngineError> {
-        self.resend_stored(wallet, txid, None).await
+        self.resend_stored(wallet, txid, None, None).await
     }
 
     /// Resends the same stored transaction only for its original payment order.
@@ -7117,7 +7126,20 @@ impl NetworkSession {
         txid: Txid,
         invoice: [u8; 32],
     ) -> Result<(), EngineError> {
-        self.resend_stored(wallet, txid, Some(invoice)).await
+        self.resend_stored(wallet, txid, Some(invoice), None).await
+    }
+
+    /// [`Self::resend_invoice_transaction`], which tells `answer` whether
+    /// the network took it; dropped untold when nobody will know.
+    pub(crate) async fn resend_invoice_answered(
+        self: &Arc<Self>,
+        wallet: WalletId,
+        txid: Txid,
+        invoice: [u8; 32],
+        answer: tokio::sync::oneshot::Sender<bool>,
+    ) -> Result<(), EngineError> {
+        self.resend_stored(wallet, txid, Some(invoice), Some(answer))
+            .await
     }
 
     async fn resend_stored(
@@ -7125,6 +7147,7 @@ impl NetworkSession {
         wallet: WalletId,
         txid: Txid,
         invoice: Option<[u8; 32]>,
+        answer: Option<tokio::sync::oneshot::Sender<bool>>,
     ) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
@@ -7142,7 +7165,7 @@ impl NetworkSession {
                     "Check the gift card order in Spend & buy before paying it again.".into(),
                 ));
             }
-            this.resend_transaction_inner(wallet, txid, None, invoice.is_some())
+            this.resend_transaction_inner(wallet, txid, None, invoice.is_some(), answer)
                 .await
         })
         .await
@@ -7154,6 +7177,7 @@ impl NetworkSession {
         txid: Txid,
         replay_generation: Option<u64>,
         invoice: bool,
+        answer: Option<tokio::sync::oneshot::Sender<bool>>,
     ) -> Result<(), EngineError> {
         self.refuse_tx_action_while_restored()?;
         let manager = self.manager()?;
@@ -7221,9 +7245,15 @@ impl NetworkSession {
             #[cfg(test)]
             if let Some(wire) = wire {
                 wire.lock().unwrap().push(transaction.txid());
+                if let Some(answer) = answer {
+                    let _ = answer.send(true);
+                }
                 return Ok(transaction.txid());
             }
             let outcome = handle.core().broadcast_transaction(&transaction).await;
+            if let Some(answer) = answer {
+                let _ = answer.send(outcome.is_ok());
+            }
             match &outcome {
                 Ok(_) => tracing::info!(%txid, "resent transaction accepted"),
                 Err(e) => {

@@ -796,8 +796,11 @@ export function Pay({
     if (addressPicked) keptFor.current = null;
     const freed = !someOpen && !openUnread && keptFor.current === found.identity;
     // Again when the address picked is no longer published, one the wallet chose is no longer to be paid by itself, or
-    // the payment it kept their Shielded one for is settled or answered for.
-    if (tip && !freed && (tip.kind === "shielded" || !keepShielded)) return;
+    // the payment it kept their Shielded one for is settled or answered for. And when the balance was picked just as the
+    // form chose their address: the one that goes with the pick is paid.
+    const theirs = addressPicked ? kindFrom(explicit!, payable) : null;
+    const crossed = theirs !== null && theirs !== tip?.kind;
+    if (tip && !freed && !crossed && (tip.kind === "shielded" || !keepShielded)) return;
     const duffsOf = (r: PoolReading) => (typeof r === "number" ? r : r === "loading" ? undefined : 0);
     const kind = (keepShielded ? "shielded" : (explicit ?? coinsPick) !== null ? kindFrom((explicit ?? coinsPick)!, payable) : null) ?? startKind(payable, {
       // Coins the user chose pay it, whatever they hold now: their figure decides nothing, so nothing waits for it.

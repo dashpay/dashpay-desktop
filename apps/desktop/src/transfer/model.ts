@@ -507,11 +507,7 @@ export class QuoteLine<Q> extends Model {
     if (amount === null) this.state = { kind: "idle" };
     else {
       this.state = { kind: "quoting" };
-      this.timer = this.timers.set(() => {
-        this.timer = null;
-        this.due = true;
-        this.pump();
-      }, this.delayMs);
+      this.schedule(this.delayMs);
     }
     this.changed();
   }
@@ -526,14 +522,24 @@ export class QuoteLine<Q> extends Model {
     return this.state.kind === "quoted" && this.state.amount === amount && this.basis === basis;
   }
 
+  private schedule(delay: number) {
+    this.timer = this.timers.set(() => {
+      this.timer = null;
+      this.due = true;
+      this.pump();
+    }, delay);
+  }
+
   private pump() {
     if (this.inflight || !this.due || this.target === null) return;
     const amount = this.target;
+    const gen = this.maxGen;
     this.due = false;
     this.inflight = this.run(amount).then((r) => {
       this.inflight = null;
-      if (amount === this.target && !this.maxing) {
+      if (gen === this.maxGen) {
         this.state = r.ok ? { kind: "quoted", amount, quote: r.quote } : { kind: "refused", amount, error: r.error };
+        if (!r.ok && isAppError(r.error) && r.error.code === "platform.will_be_sent") this.schedule(15_000);
         this.changed();
       }
       this.pump();

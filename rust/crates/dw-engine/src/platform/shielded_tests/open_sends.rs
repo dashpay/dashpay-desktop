@@ -1,6 +1,8 @@
 //! A new payment to somebody whom the Shielded balance pays, or may still pay
 //! (`open_sends.rs`), over the real store, hook and journal.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use dashcore::{Address, Txid};
 use dpp::address_funds::OrchardAddress;
 use platform_wallet::changeset::{
@@ -174,7 +176,7 @@ impl Hooked {
         let (session, wallet) = (Arc::clone(&self.f.session), self.f.wallet);
         let past = admitted.on_record();
         (self.f.engine).block_on(async move {
-            super::super::super::payee_paid(&session, wallet, &[], &past).await
+            super::super::super::payee_paid(&session, wallet, &Default::default(), &[], &past).await
         });
     }
 
@@ -497,42 +499,57 @@ fn an_open_payment_is_listed_with_what_its_recipient_gets() {
     }
 }
 
-/// A payment to a person is refused where the journal can't be read.
+/// Without the records, a payment to a person can't go. One to a Dash address
+/// alone can, past a warning that stands for whatever they say.
 #[test]
-fn a_payment_to_a_person_needs_the_journal() {
+fn without_the_records_an_address_is_warned_of_once_and_a_person_waits() {
     let h = Hooked::new();
+    let unread = [0; 32];
+    let to = To {
+        addresses: vec![core_address(7)],
+        ..To::default()
+    };
+    let admits = |accepted: Vec<Txid>| {
+        let (session, wallet, to) = (Arc::clone(&h.f.session), h.f.wallet, to.clone());
+        let admitted = h.f.engine.block_on(async move {
+            abandoned_payment::admit(&session, wallet, &to, &accepted, &Default::default()).await
+        });
+        admitted.map(drop).map_err(|e| e.code())
+    };
+    let listed = || {
+        let (session, wallet, to) = (Arc::clone(&h.f.session), h.f.wallet, to.clone());
+        let all = h.f.engine.block_on(async move {
+            abandoned_payment::standing(&session, wallet, &to, &Default::default()).await
+        });
+        (all.unwrap().into_iter())
+            .map(|p| (p.txid, p.unsure, p.unread))
+            .collect::<Vec<_>>()
+    };
+    let asks = |why: &str| {
+        let all = [(Txid::from_byte_array(unread).to_string(), true, true)];
+        assert_eq!(listed(), all, "{why}");
+        assert_eq!(
+            admits(Vec::new()),
+            Err("shielded.earlier_unchecked"),
+            "{why}"
+        );
+        assert_eq!(admits(vec![Txid::from_byte_array(unread)]), Ok(()), "{why}");
+        let refused = h.admits(&known(alice(), None), &[]).map(drop);
+        assert_eq!(refused, Err("shielded.earlier_unchecked"), "{why}");
+        let refused = h.admits(&known(alice(), None), &[0]).map(drop);
+        assert_eq!(refused, Err("shielded.earlier_unchecked"), "{why}");
+    };
+    assert_eq!((listed(), admits(Vec::new())), (Vec::new(), Ok(())));
     let journal = h.f.session.leases.journal.get();
     h.f.session.leases.journal.set(None);
-    let (session, wallet) = (Arc::clone(&h.f.session), h.f.wallet);
-    let to = To {
-        addresses: vec![core_address(7)],
-        ..To::default()
-    };
-    let admitted = h.f.engine.block_on(async move {
-        abandoned_payment::admit(&session, wallet, &to, &[], &Default::default()).await
-    });
-    assert!(admitted.is_ok());
-    let refused = h.admits(&known(alice(), None), &[]).map(drop);
-    assert_eq!(refused, Err("shielded.earlier_unchecked"));
+    asks("it is closed");
     h.f.session.leases.journal.set(journal);
-
-    // Open, but it fails to read.
-    let path = (h.f.session.data_dir()).join(dw_appdb::dispatch::DISPATCH_DB_FILE);
-    let journal = rusqlite::Connection::open(path).unwrap();
-    journal
-        .execute("ALTER TABLE shielded_artifact RENAME TO gone", [])
-        .unwrap();
-    let (session, wallet) = (Arc::clone(&h.f.session), h.f.wallet);
-    let to = To {
-        addresses: vec![core_address(7)],
-        ..To::default()
-    };
-    let admitted = h.f.engine.block_on(async move {
-        abandoned_payment::admit(&session, wallet, &to, &[], &Default::default()).await
-    });
-    assert!(admitted.is_ok());
-    let refused = h.admits(&known(alice(), None), &[]).map(drop);
-    assert_eq!(refused, Err("shielded.earlier_unchecked"));
+    assert_eq!((listed(), admits(Vec::new())), (Vec::new(), Ok(())));
+    h.forgets_the_records();
+    asks("it fails to read");
+    let vault = h.f.session.vault();
+    assert!(vault.delete_wallet_secret(&h.f.wallet.0).unwrap());
+    assert_eq!((listed(), admits(Vec::new())), (Vec::new(), Ok(())));
 }
 
 /// A payment that is being sent is in no record yet: a new one to the same
@@ -616,30 +633,33 @@ fn a_warning_no_pass_can_end_ends_with_the_payment_past_it() {
     );
 }
 
+/// Payment 1 to Alice, whose bytes the library lost; `dated`: its anchor's height
+/// is kept.
+fn loses(dated: bool) -> Hooked {
+    let h = Hooked::new();
+    h.sends(1, ShieldedDispatchKind::Transfer, to_alice());
+    let (coordinator, subwallet) = (Arc::clone(&h.coordinator), h.subwallet());
+    h.f.engine.block_on(async move {
+        let mut store = coordinator.store().write().await;
+        store.clear_redrive(subwallet, &[1; 32]).unwrap();
+        store
+            .clear_pending(subwallet, &nullifiers(&[1])[0])
+            .unwrap();
+    });
+    if !dated {
+        let db = &h.f.session.live().unwrap().appdb;
+        let key = format!("shielded_anchor_recorded/{}", hex::encode(h.st_hash(1)));
+        let scope = dw_appdb::local_scope(&h.f.wallet.to_string());
+        assert!(db.setting(&scope, &key).unwrap().is_some());
+        db.set_setting_durable(&scope, &key, None).unwrap();
+    }
+    h
+}
+
 /// The warning ends with a payment past it only where no pass can judge the
 /// first one.
 #[test]
 fn a_warning_ends_only_where_no_pass_can_judge_the_payment() {
-    let loses = |dated: bool| {
-        let h = Hooked::new();
-        h.sends(1, ShieldedDispatchKind::Transfer, to_alice());
-        let (coordinator, subwallet) = (Arc::clone(&h.coordinator), h.subwallet());
-        h.f.engine.block_on(async move {
-            let mut store = coordinator.store().write().await;
-            store.clear_redrive(subwallet, &[1; 32]).unwrap();
-            store
-                .clear_pending(subwallet, &nullifiers(&[1])[0])
-                .unwrap();
-        });
-        if !dated {
-            let db = &h.f.session.live().unwrap().appdb;
-            let key = format!("shielded_anchor_recorded/{}", hex::encode(h.st_hash(1)));
-            let scope = dw_appdb::local_scope(&h.f.wallet.to_string());
-            assert!(db.setting(&scope, &key).unwrap().is_some());
-            db.set_setting_durable(&scope, &key, None).unwrap();
-        }
-        h
-    };
     let h = loses(true);
     h.finishes_one_that(true);
     h.rewrite(1, "at = 1");
@@ -748,4 +768,306 @@ fn a_confirmed_payment_is_not_asked_about_twice() {
     };
     assert_eq!(confirmed(false), []);
     assert_eq!(confirmed(true), [Txid::from_byte_array([2; 32])]);
+}
+
+/// A pass that can't read the records changes nothing of what was found before.
+#[test]
+fn a_pass_that_cannot_read_the_records_keeps_what_was_found() {
+    let h = loses(false);
+    h.rewrite(1, "at = 1");
+    h.finishes_one_that(true);
+    let journal = h.f.session.leases.journal.get();
+    h.f.session.leases.journal.set(None);
+    h.finishes_one_that(true);
+    h.f.session.leases.journal.set(journal);
+    assert!(h.ends());
+}
+
+/// Counts what the network is handed, and takes it.
+#[derive(Default)]
+struct Net(AtomicUsize);
+
+impl Net {
+    fn handed(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl crate::send::TestBroadcaster for Net {
+    fn before_entry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async {})
+    }
+
+    fn broadcast(
+        &self,
+        tx: &dashcore::Transaction,
+        _: bool,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<Txid, platform_wallet::PlatformWalletError>> + Send>,
+    > {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(tx.txid())))
+    }
+}
+
+impl crate::send::psbt::PsbtBroadcaster for Net {
+    fn broadcast(
+        &self,
+        tx: &dashcore::Transaction,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<Txid, platform_wallet::broadcaster::BroadcastError>> + Send>,
+    > {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(tx.txid())))
+    }
+}
+
+const COIN: u64 = 100_000_000;
+
+impl Hooked {
+    /// The wallet's one confirmed coin, and the payment that made it.
+    fn coin(&self) -> dashcore::OutPoint {
+        let (s, id) = (Arc::clone(&self.f.session), self.f.wallet);
+        let prev = self
+            .f
+            .engine
+            .block_on(self.f.session.on_runtime(async move {
+                let wallet = s.wallet(&id).await?;
+                let address = wallet.core().next_receive_address_for_account(0).await?;
+                let prev = dashcore::Transaction {
+                    version: 2,
+                    lock_time: 0,
+                    input: vec![dashcore::TxIn {
+                        previous_output: dashcore::OutPoint::new(Txid::from_byte_array([9; 32]), 0),
+                        ..Default::default()
+                    }],
+                    output: vec![dashcore::TxOut {
+                        value: COIN,
+                        script_pubkey: address.script_pubkey(),
+                    }],
+                    special_transaction_payload: None,
+                };
+                let coin = dashcore::OutPoint::new(prev.txid(), 0);
+                let mut utxo =
+                    key_wallet::Utxo::new(coin, prev.output[0].clone(), address, 1, false);
+                utxo.is_confirmed = true;
+                let mut state = wallet.state_mut().await;
+                let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
+                (accounts.get_mut(&0).unwrap().utxos).insert(coin, utxo);
+                crate::events::set_checkpoint(&mut state.core_wallet, 1000);
+                Ok(prev)
+            }));
+        let prev = prev.unwrap();
+        let coin = dashcore::OutPoint::new(prev.txid(), 0);
+        (self.f.session.hub.history).with_wallet(self.f.wallet, |h| {
+            let entry = crate::history::TxEntry {
+                tx: prev.clone(),
+                context: key_wallet::transaction_checking::TransactionContext::Mempool,
+                instant_locked: false,
+                first_seen: None,
+                own_inputs: Default::default(),
+                abandoned: false,
+            };
+            h.txs.insert(prev.txid(), entry)
+        });
+        coin
+    }
+
+    /// A payment from the Dash wallet to `address`, of `payee` where given, past
+    /// the warnings of `accepted`.
+    fn draft(
+        &self,
+        address: &Address,
+        payee: Option<KnownPayee>,
+        accepted: &[u8],
+    ) -> Arc<crate::send::TxDraft> {
+        let draft = self.f.session.new_tx_draft(self.f.wallet).unwrap();
+        let recipient = crate::send::Recipient {
+            address: address.to_string(),
+            amount: COIN / 2,
+            subtract_fee_from_amount: false,
+            label: None,
+            message: None,
+        };
+        draft.set_recipients(vec![recipient]).unwrap();
+        let accepted = accepted.iter().map(|n| id(*n)).collect();
+        draft.set_payee(payee, accepted).unwrap();
+        draft
+    }
+
+    fn spend_grant(&self) -> String {
+        let purpose = dw_vault::GrantPurpose::Spend { max_duffs: COIN };
+        let credential = dw_vault::Credential::Passphrase(PASS);
+        let vault = self.f.session.vault();
+        let granted = vault.authorize(purpose, Some(&self.f.wallet.0), credential);
+        granted.unwrap().id
+    }
+
+    /// The journal is open, but its records fail to read.
+    fn forgets_the_records(&self) {
+        let path = (self.f.session.data_dir()).join(dw_appdb::dispatch::DISPATCH_DB_FILE);
+        let journal = rusqlite::Connection::open(path).unwrap();
+        let gone = "ALTER TABLE shielded_artifact RENAME TO gone";
+        journal.execute(gone, []).unwrap();
+    }
+
+    fn reserved(&self) -> usize {
+        self.f.session.spends.snapshot(&self.f.wallet).len()
+    }
+}
+
+/// Whom the new payment pays, and the payment from the Shielded balance that
+/// opens before it is handed over: to a person, and to a Dash address alone.
+fn both_ways() -> [(Option<KnownPayee>, ShieldedDispatchKind, Whom); 2] {
+    let address = core_address(7);
+    [
+        (
+            Some(known(alice(), None)),
+            ShieldedDispatchKind::Transfer,
+            to_alice(),
+        ),
+        (
+            None,
+            ShieldedDispatchKind::Withdraw,
+            Whom {
+                raw: Some(address.script_pubkey().to_bytes()),
+                payee: None,
+            },
+        ),
+    ]
+}
+
+fn is_open<T: std::fmt::Debug>(refused: Result<T, EngineError>, case: &str) {
+    assert!(
+        matches!(&refused, Err(EngineError::Contact(e)) if e.code() == "shielded.earlier_open"),
+        "{case}: {refused:?}"
+    );
+}
+
+/// A payment from the Dash wallet that is prepared, and then not alone: one from
+/// the Shielded balance to the same person or address is open by now. It isn't
+/// handed over, and its coin is free for the next one, which goes past that.
+#[test]
+fn one_that_opens_after_prepare_stops_the_payment_at_its_hand_over() {
+    for (payee, kind, whom) in both_ways() {
+        let case = format!("{kind:?}");
+        let h = Hooked::new();
+        h.coin();
+        let net = Arc::new(Net::default());
+        let goes = |accepted: &[u8], opens: bool| {
+            let draft = h.draft(&core_address(7), payee.clone(), accepted);
+            *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+            let prepared = draft.prepare(h.spend_grant());
+            let prepared = h.f.engine.block_on(prepared).unwrap();
+            assert_eq!(h.reserved(), 1, "{case}");
+            if opens {
+                h.sends(1, kind, whom.clone());
+            }
+            h.f.engine.block_on(draft.broadcast(prepared))
+        };
+        is_open(goes(&[], true), &case);
+        assert_eq!((net.handed(), h.reserved()), (0, 0), "{case}");
+        goes(&[1], false).unwrap();
+        assert_eq!(net.handed(), 1, "{case}");
+    }
+}
+
+/// The same of a payment signed elsewhere, on a device or in another app.
+#[test]
+fn one_that_opens_after_a_psbt_was_signed_stops_it_at_its_hand_over() {
+    for (payee, kind, whom) in both_ways() {
+        let case = format!("{kind:?}");
+        let h = Hooked::new();
+        let coin = h.coin();
+        let net = Arc::new(Net::default());
+        *h.f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        let goes = |accepted: &[u8], opens: bool| {
+            let draft = h.draft(&core_address(7), payee.clone(), accepted);
+            let unsigned = h.f.engine.block_on(draft.create_unsigned()).unwrap();
+            // As a device's signature holds it.
+            let device = crate::send::SpendOwner::Device(dw_psbt::unsigned_txid(&unsigned));
+            let signed = h.f.session.sign_psbt(h.f.wallet, unsigned, h.spend_grant());
+            let signed = h.f.engine.block_on(signed).unwrap();
+            (h.f.session.spends).reserve(h.f.wallet, device, [coin]);
+            if opens {
+                h.sends(1, kind, whom.clone());
+            }
+            h.f.engine.block_on(draft.broadcast_psbt(signed))
+        };
+        is_open(goes(&[], true), &case);
+        assert_eq!((net.handed(), h.reserved()), (0, 0), "{case}");
+        goes(&[1], false).unwrap();
+        assert_eq!(net.handed(), 1, "{case}");
+    }
+}
+
+/// One that is being sent is on no record yet. A payment that is handed over
+/// waits for it first, and holds nothing that it needs.
+#[test]
+fn a_payment_waits_at_its_hand_over_for_one_that_is_being_sent() {
+    for psbt in [false, true] {
+        let h = Hooked::new();
+        h.coin();
+        let net = Arc::new(Net::default());
+        let draft = h.draft(&core_address(7), None, &[]);
+        *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        *h.f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        let to = To {
+            addresses: vec![core_address(7)],
+            ..To::default()
+        };
+        let sending = || Sends::to(&h.f.session, h.f.wallet, to.clone());
+        let (held, sent) = if psbt {
+            let unsigned = h.f.engine.block_on(draft.create_unsigned()).unwrap();
+            let signed = h.f.session.sign_psbt(h.f.wallet, unsigned, h.spend_grant());
+            let signed = h.f.engine.block_on(signed).unwrap();
+            let held = sending();
+            let sent = async move { draft.broadcast_psbt(signed).await.map(drop) };
+            (held, h.f.session.rt.spawn(sent))
+        } else {
+            let prepared = h.f.engine.block_on(draft.prepare(h.spend_grant())).unwrap();
+            let held = sending();
+            let sent = async move { draft.broadcast(prepared).await.map(drop) };
+            (held, h.f.session.rt.spawn(sent))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!sent.is_finished() && net.handed() == 0, "psbt {psbt}");
+        let session = Arc::clone(&h.f.session);
+        let wallet = h.f.wallet;
+        let free = async move {
+            drop(session.abandoning(vec![wallet]).await);
+        };
+        let free = (h.f.engine)
+            .block_on(async { tokio::time::timeout(Duration::from_millis(300), free).await });
+        assert!(free.is_ok(), "psbt {psbt}: it holds something meanwhile");
+        drop(held);
+        h.f.engine.block_on(sent).unwrap().unwrap();
+        assert_eq!(net.handed(), 1, "psbt {psbt}");
+    }
+}
+
+/// "Send anyway" sends while the records still can't be read: the hand-over asks
+/// nothing twice. Where they fail to read only then, it asks.
+#[test]
+fn a_payment_past_records_that_cannot_be_read_goes_out() {
+    let h = Hooked::new();
+    h.coin();
+    let net = Arc::new(Net::default());
+    let goes = |accepted: &[u8], fails: bool| {
+        let draft = h.draft(&core_address(7), None, accepted);
+        *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        let prepared = h.f.engine.block_on(draft.prepare(h.spend_grant())).unwrap();
+        if fails {
+            h.forgets_the_records();
+        }
+        h.f.engine.block_on(draft.broadcast(prepared))
+    };
+    let refused = goes(&[], true);
+    assert!(
+        matches!(&refused, Err(EngineError::Contact(e)) if e.code() == "shielded.earlier_unchecked"),
+        "{refused:?}"
+    );
+    assert_eq!((net.handed(), h.reserved()), (0, 0));
+    goes(&[0], false).unwrap();
+    assert_eq!(net.handed(), 1);
 }

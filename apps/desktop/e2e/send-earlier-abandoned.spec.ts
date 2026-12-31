@@ -88,6 +88,23 @@ for (const [source, amount] of [["auto", "0.01"], ["shielded", "0.01"], ["auto",
     await expect.poll(async () => (await made(page, PAID)).length).toBeGreaterThan(0);
   });
 
+test("one that arrives while a payment from Shielded is on its way is said in its sheet once, and Resume pays", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => void (window.__dwFixture!.world.sendRoutePaysAfterMs = null));
+  await toAddress(page, "0.01", "shielded");
+  await reviews(page);
+  await authorize(page, page.getByTestId("pay-route-go"));
+  await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sending");
+  await page.evaluate(({ txid, to }) => {
+    const f = window.__dwFixture!;
+    f.world.send.abandoned = [{ txid, duffs: 50_000_000, to, arrived: true }];
+    f.payRoute(Object.values(f.world.sendRoutes!)[0][0].id);
+  }, { txid: TXID, to: PAYEE });
+  await expect(page.getByTestId("pay-route-progress-text")).toHaveText("Couldn't send automatically. Your earlier payment arrived after all, so this one wasn't sent.");
+  await authorize(page, page.getByTestId("pay-route-resume"));
+  await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sent");
+});
+
 test("one abandoned behind the review stops a payment both balances make before anything moves", async ({ page }) => {
   await open(page, 100_000_000);
   await toAddress(page, "2", "auto");
@@ -357,6 +374,67 @@ for (const read of ["check_payee", "draft_estimate"] as const) {
     expect(await relation(page, IDENTITY.grace)).toBe("pendingIncoming");
   });
 }
+
+/** The records of the payments from the Shielded balance can't be read from now on; `news`: Send looks again. */
+const unread = (page: Page, news: boolean) => page.evaluate((news) => {
+  const f = window.__dwFixture!;
+  f.world.pending.shielded!.sendsUnread = true;
+  if (news) f.emit({ kind: "historyChanged", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, txids: [] });
+}, news);
+const CANT = "The app can't check right now whether an earlier payment";
+const unchecked = (page: Page) => page.getByRole("dialog", { name: "Earlier payments can't be checked" });
+
+test("where the payments from Shielded can't be read, an address is warned of that, and Send anyway sends", async ({ page }) => {
+  await open(page);
+  await toAddress(page, "0.01");
+  await reviews(page);
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await expect(warning(page)).toHaveCount(0);
+  await page.getByTestId("pay-confirm").getByRole("button", { name: "Cancel" }).click();
+  await unread(page, true);
+  await reviews(page);
+  await expect(unchecked(page)).toBeVisible();
+  await expect(warning(page)).toHaveText(`${CANT} from your Shielded balance to this address may still go through. If one does, the recipient could get both.`);
+  await page.getByTestId("earlier-back").click();
+  expect(await made(page, PAID)).toEqual([]);
+  await reviews(page);
+  await page.getByTestId("earlier-go").click();
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+  expect(await made(page, PAID)).toEqual(["draft_broadcast"]);
+});
+
+for (const [amount, balances] of [["0.01", "the Dash wallet"], ["2", "both balances"]] as const)
+  test(`records that can't be read from Review on refuse the payment once, and never again: ${balances}`, async ({ page }) => {
+    await open(page, amount === "2" ? 100_000_000 : undefined);
+    await toAddress(page, amount, amount === "2" ? "auto" : "core");
+    await reviews(page);
+    await unread(page, false);
+    await confirms(page);
+    await expect(page.getByTestId("pay-result-text")).toHaveText(`${CANT} may still go through, so this one wasn't sent. Review it again before sending.`);
+    expect(await made(page, PAID)).toEqual([]);
+    await page.getByTestId("pay-result-review").click();
+    await expect(unchecked(page)).toBeVisible();
+    await page.getByTestId("earlier-go").click();
+    await confirms(page);
+    if (amount === "2") {
+      await expect.poll(() => made(page, ["unshield_to_core"])).toHaveLength(1);
+      await landed(page);
+    }
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible({ timeout: REACHED });
+  });
+
+test("of several recipients, the warning of what can't be checked names none", async ({ page }) => {
+  await open(page);
+  await unread(page, true);
+  await toAddress(page, "0.01");
+  await openPaySection(page, "pay-more-options");
+  await page.getByTestId("pay-add-recipient").click();
+  await page.getByTestId("pay-more-2-address").fill(SECOND);
+  await page.getByTestId("pay-more-2-amount").fill("0.02");
+  await reviews(page);
+  await expect(warning(page)).toHaveText(`${CANT} from your Shielded balance to one of these addresses may still go through. If one does, that recipient could get both.`);
+});
 
 test("of several recipients, each one paid before is named", async ({ page }) => {
   await open(page);

@@ -6,13 +6,14 @@
 
 import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
+import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
 import type { FixtureWallet, World } from "./scenarios";
-import { isAssetLockSpendable, moveCoreBalance, onCoinJoinAccount } from "./send";
+import { fundingHeld, isAssetLockSpendable, moveCoreBalance } from "./send";
 import { arriveLater } from "./incoming";
 import { FIXTURE_NOW } from "./wallet";
 
@@ -48,12 +49,16 @@ export interface ShieldedWorld {
   /** The upgrade could not move the old Shielded records, and why: every call, the status's
    * included, is `shielded.store_closed`. */
   closed?: "in_use" | "damaged" | "failed" | "no_upgrade_copy";
+  /** The records of the open payments can't be read (`open_sends.rs`). */
+  sendsUnread?: boolean;
   /** Keys bound and the notes scanned. */
   ready: boolean;
   /** A sync pass is running on a ready account. */
   scanning?: boolean;
   /** A confirmed move's background refresh runs until this time (ms): the sync reads say syncing. */
   refreshUntil?: number;
+  /** The fee limit of a move or payment from the Dash wallet, which grows with its coins; unset: the usual one. */
+  lockFeeDuffs?: number;
   /** The move's change or new note the refresh has not found yet: the ledger's balance lacks it until then. */
   unseenCredits?: string;
   /** Where the viewing key stands; unset: bound. Not bound, nothing scans and no address reads. */
@@ -337,16 +342,18 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   // A lock that may already be applied (`consumption_unknown`) blocks no new shield; any other pending one does.
   const blocking = s.pendingShields.find((p) => !p.consumptionUnknown);
   if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
-  const total = duffs + LOCK_FEE_DUFFS;
+  const feeDuffs = s.lockFeeDuffs ?? LOCK_FEE_DUFFS;
+  const total = duffs + feeDuffs;
   // As the engine: the main balance must cover the lock and its fee bound, in at most 50 coins.
   const w = wallet(ctx.world, walletId);
   const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
-  if (total > available) raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available });
-  // `held_funding_coins`: one held coin of the funding accounts refuses it, though the others would do.
-  if (w.coins.some((c) => !onCoinJoinAccount(ctx.world, c) && (c.userLocked || c.reserved) && c.excluded === null)) raise(SHIELDED_CODES.coinsLocked, "coins locked");
+  if (total > available) {
+    const held = fundingHeld(w);
+    raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available, ...held });
+  }
   const inputs = lockInputs(w, total);
   if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
-  return { duffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
+  return { duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
 }
 
 /** A drain lock's fee bound (`asset_lock_fee_bound`), in duffs. */
@@ -1006,7 +1013,7 @@ export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "ide
       .filter((p) => (to.includes(p.to) || (!!payee && (!!p.nobodys || p.identity === payee.identity || p.to === payee.dash))) && !(p.coin && spends.includes(p.coin)))
       .map((p) => {
         const nobodys = !!p.nobodys && !to.includes(p.to);
-        return { txid: p.txid, duffs: nobodys ? null : p.duffs, to: to.includes(p.to) ? p.to : null, arrived: !!p.arrived, from: "dash" as const, unsure: nobodys };
+        return { txid: p.txid, duffs: nobodys ? null : p.duffs, to: to.includes(p.to) ? p.to : null, arrived: !!p.arrived, from: "dash" as const, unsure: nobodys, unread: false };
       }),
     ...openSendsOf(w, to, payee),
   ];
@@ -1016,6 +1023,10 @@ export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "ide
 function openSendsOf(w: World, to: string[], payee: { identity: string; dash?: string | null; shielded?: string | null } | null | undefined): AbandonedPayment[] {
   const s = w.pending.shielded;
   if (!s || (to.length === 0 && !payee)) return [];
+  if (s.sendsUnread) {
+    if (payee) raise(SHIELDED_CODES.earlierUnchecked, "the open payments could not be read", { kind: "txid", txid: "" });
+    return [{ txid: UNREAD_PAYMENTS, duffs: null, to: null, arrived: false, from: "shielded", unsure: true, unread: true }];
+  }
   const ids = [...new Set([...s.unresolved, ...s.unrecorded].map((o) => o.activityId))];
   return ids.flatMap((id): AbandonedPayment[] => {
     const row = s.activity.find((a) => a.id === id);
@@ -1024,14 +1035,14 @@ function openSendsOf(w: World, to: string[], payee: { identity: string; dash?: s
     const theirs = (!!payee && row?.contact?.identity === payee.identity) || (at !== null && (to.includes(at) || at === payee?.dash || at === payee?.shielded));
     if (!theirs && (at !== null || row?.contact)) return [];
     if (!theirs && row?.kind === "sent" && !payee) return [];
-    return [{ txid: activityTxid(id), duffs: row && BigInt(row.credits) > 0n ? Number(BigInt(row.credits) / CREDITS_PER_DUFF) : null, to: at !== null && to.includes(at) ? at : null, arrived: false, from: "shielded", unsure: !theirs }];
+    return [{ txid: activityTxid(id), duffs: row && BigInt(row.credits) > 0n ? Number(BigInt(row.credits) / CREDITS_PER_DUFF) : null, to: at !== null && to.includes(at) ? at : null, arrived: false, from: "shielded", unsure: !theirs, unread: false }];
   });
 }
 
 function admitAbandoned(w: World, to: string[], payee: Parameters<typeof abandonedOf>[2], accepted: string[], spends: string[] = []) {
   for (const p of abandonedOf(w, to, payee, spends)) {
     if (p.arrived) raise(SHIELDED_CODES.earlierArrived, "the earlier payment arrived", { kind: "txid", txid: p.txid });
-    if (!accepted.includes(p.txid)) raise(SHIELDED_CODES.earlierOpen, "an earlier payment to them", { kind: "txid", txid: p.txid });
+    if (!accepted.includes(p.txid)) raise(p.unread ? SHIELDED_CODES.earlierUnchecked : SHIELDED_CODES.earlierOpen, "an earlier payment to them", { kind: "txid", txid: p.txid });
   }
 }
 

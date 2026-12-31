@@ -302,18 +302,20 @@ pub(super) async fn seen(session: &NetworkSession, wallet: WalletId, txid: Txid)
     }
 }
 
-/// A payment went past the warning of the payments `accepted`, and that is
-/// known: whoever chose that needs no word of their arrival. Not for one that
-/// may have been to somebody else, who is told of it.
-pub(super) async fn went(session: &NetworkSession, wallet: WalletId, accepted: &[Txid]) {
+/// A payment to `person` went past the warning of the payments `accepted`, and
+/// that is known: whoever chose that needs no word of their arrival. Not for one
+/// that was, or may have been, to somebody else, who is told of it.
+async fn went(session: &NetworkSession, wallet: WalletId, person: &Person, accepted: &[Txid]) {
     if accepted.is_empty() {
         return;
     }
     let marked = async {
         let marks = marks(session, wallet).await?;
-        let sure: Vec<Txid> = (session.leases.shield_payments(wallet).iter())
-            .filter(|p| accepted.contains(&p.txid) && says_to_whom(session, &marks, p))
-            .map(|p| p.txid)
+        let payments = session.leases.shield_payments(wallet);
+        let sure: Vec<Txid> = (to_person(session, &marks, &payments, person).iter())
+            .filter(|theirs| !theirs.unsure && says_to_whom(session, &marks, theirs.payment))
+            .map(|theirs| theirs.payment.txid)
+            .filter(|txid| accepted.contains(txid))
             .collect();
         mark_to_tell(session, wallet, &sure, TOLD).await
     };
@@ -453,7 +455,8 @@ enum Found {
 
 /// The payments to `person` a new one has to do with ([`Earlier`]), oldest
 /// first. `accepted`: those the user was warned of, listed also once they
-/// arrived.
+/// arrived. `open`: the one of which the app says that it may still go through,
+/// as this ends without an answer.
 async fn earlier(
     session: &NetworkSession,
     wallet: WalletId,
@@ -461,6 +464,7 @@ async fn earlier(
     person: &Person,
     accepted: &[Txid],
     until: Instant,
+    open: &mut Option<Txid>,
 ) -> Result<Vec<Earlier>, ShieldedError> {
     if !session.leases.journal_ready() {
         return Err(pool::journal_unread(session));
@@ -558,8 +562,8 @@ async fn earlier(
     // notes say.
     let asks =
         |e: &Earlier| !e.done && !e.refused && !e.unsure && (e.sent || person.identity.is_some());
-    if let Some((open, ..)) = found.iter().rfind(|(e, ..)| asks(e)) {
-        let (txid, sent) = (open.at.txid, open.sent);
+    if let Some((asked, ..)) = found.iter().rfind(|(e, ..)| asks(e)) {
+        let (txid, sent) = (asked.at.txid, asked.sent);
         let paid = async {
             // Without a scan since the app started, no note says anything.
             if !shield_used::scanned_yet(lib).await? {
@@ -575,14 +579,12 @@ async fn earlier(
             Ok::<_, ShieldedError>(Some((sends, shown)))
         };
         // A scan can keep what these read to itself. They end before the look
-        // does, so that what the page or a refusal says then is still noted.
+        // does, which then says which payment it is about.
         let paid = tokio::time::timeout_at(until - GLANCE / 2, paid).await;
         let (mut sends, shown) = match paid.unwrap_or(Ok(None)) {
             Ok(Some(paid)) => paid,
             unread => {
-                if sent {
-                    note_doubt(session, wallet, txid, Doubt::Open).await;
-                }
+                *open = sent.then_some(txid);
                 let txid = txid.to_string();
                 return Err(unread
                     .err()
@@ -1286,7 +1288,10 @@ pub(super) async fn standing(
     payee: Option<&ShieldPayee>,
 ) -> Result<Vec<EarlierPayment>, ShieldedError> {
     let person = person(lib.network(), to, payee)?;
-    let _held = turn_after(session, wallet, &person).await;
+    let _held = in_time(Instant::now() + LOOK, "", async {
+        Ok(turn_after(session, wallet, &person).await)
+    })
+    .await?;
     let found = looked(session, wallet, lib, &person, &[]).await?;
     if found.iter().any(|(_, found)| *found == Found::Arrived) {
         (session.hub.pump).mark_platform(wallet, [PlatformChange::Shielded]);
@@ -1406,13 +1411,36 @@ async fn looked(
     accepted: &[Txid],
 ) -> Result<Vec<(Earlier, Found)>, ShieldedError> {
     let until = Instant::now() + LOOK;
-    let mut open = in_time(until, "", {
-        earlier(session, wallet, lib, person, accepted, until)
-    })
-    .await?;
+    let mut open = earlier_in_time(session, wallet, lib, person, accepted, until, "").await?;
     open.retain(|e| e.sent || person.identity.is_some() && !e.unsure);
     let found = look(session, wallet, lib, &open, false, until).await;
     Ok(open.into_iter().zip(found).collect())
+}
+
+/// [`earlier`], no longer than `until`, about the payment `txid`. What the app
+/// says then of one is noted after that, in the time that is left: a store that
+/// takes longer notes it all the same.
+async fn earlier_in_time(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    person: &Person,
+    accepted: &[Txid],
+    until: Instant,
+    txid: &str,
+) -> Result<Vec<Earlier>, ShieldedError> {
+    let mut open = None;
+    let found = in_time(until, txid, {
+        earlier(session, wallet, lib, person, accepted, until, &mut open)
+    });
+    let found = found.await;
+    if let Some(open) = open {
+        let noted = note_doubt(session, wallet, open, Doubt::Open);
+        if tokio::time::timeout_at(until, noted).await.is_err() {
+            tracing::warn!(txid = %open, "a doubt about a payment takes long to store");
+        }
+    }
+    found
 }
 
 /// `read` of the wallet's own records, which a scan may hold, no longer than
@@ -1475,7 +1503,13 @@ async fn admit_to(
         return Err(pool::journal_unread(session));
     }
     // Before the look; without it nothing goes.
-    mark_to_tell(session, wallet, accepted, TELL).await?;
+    let marked = marks(session, wallet).await?;
+    let payments = session.leases.shield_payments(wallet);
+    let theirs: Vec<Txid> = (to_person(session, &marked, &payments, person).iter())
+        .map(|theirs| theirs.payment.txid)
+        .filter(|txid| accepted.contains(txid))
+        .collect();
+    mark_to_tell(session, wallet, &theirs, TELL).await?;
     let open = looked(session, wallet, lib, person, accepted).await?;
     let warned = |e: &Earlier| accepted.contains(&e.at.txid);
     let refused = (open.iter()).filter_map(|(e, found)| {
@@ -1793,7 +1827,10 @@ pub(super) async fn asks(
         return Ok(false);
     }
     // Unread, each of them may be open.
-    let settled = (session.leases.top_ups_settled(wallet).await).unwrap_or_default();
+    let settled = (session.leases.top_ups_settled(wallet).await).unwrap_or_else(|error| {
+        tracing::warn!(%wallet, %error, "the settled payments can't be read");
+        Default::default()
+    });
     Ok(theirs.iter().any(|Theirs { payment: p, .. }| {
         let told = |key: &str| marks.get(key).map(String::as_str);
         !arrived(&p.txid, &settled, &marks)
@@ -1838,13 +1875,40 @@ async fn turn_after(
     }
 }
 
+/// The wallet's shielded lock for a payment from the Shielded balance to `to`,
+/// once no payment to them waits for it ([`turn_after`]). One that waits for
+/// something else keeps this one no longer than a look takes.
+pub(crate) async fn turn_to(
+    session: &NetworkSession,
+    wallet: WalletId,
+    to: &To,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, ShieldedError> {
+    let person = Person {
+        address: to.shielded,
+        identity: to.identity.clone(),
+    };
+    let mut until = None;
+    loop {
+        let held = pool::wallet_lock(session, wallet).lock_owned().await;
+        if !is_being_made(session, wallet, &person) {
+            return Ok(held);
+        }
+        drop(held);
+        if Instant::now() >= *until.get_or_insert_with(|| Instant::now() + LOOK) {
+            let txid = String::new();
+            return Err(ShieldedError::EarlierUnchecked { txid });
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Says that the wallet makes a payment to `to`, until this is dropped: it
 /// waits for the wallet's lock or is under it, but in no record before it is
 /// signed.
-pub(super) struct Makes<'a>(&'a NetworkSession, WalletId, u64);
+pub(crate) struct Makes<'a>(&'a NetworkSession, WalletId, u64);
 
 impl<'a> Makes<'a> {
-    pub(super) fn to(
+    pub(crate) fn to(
         session: &'a NetworkSession,
         wallet: WalletId,
         to: &str,
@@ -1880,16 +1944,19 @@ impl Drop for Makes<'_> {
     }
 }
 
-/// The payment past the warning of those `payee` names went out ([`went`]).
+/// The payment to `to` past the warning of those `accepted` went out ([`went`]).
 pub(crate) async fn payee_paid(
     session: &NetworkSession,
     wallet: WalletId,
+    to: &To,
     accepted: &[Txid],
     past: &Past,
 ) {
-    if !accepted.is_empty() {
-        went(session, wallet, accepted).await;
-    }
+    let person = Person {
+        address: to.shielded,
+        identity: to.identity.clone(),
+    };
+    went(session, wallet, &person, accepted).await;
     abandoned_payment::went(session, wallet, past).await;
 }
 
@@ -1968,13 +2035,12 @@ pub(super) async fn answer(
         identity: None,
     };
     let until = Instant::now() + LOOK;
-    let open: Vec<_> = in_time(until, &txid.to_string(), {
-        earlier(session, wallet, lib, &person, &[], until)
-    })
-    .await?
-    .into_iter()
-    .filter(|e| e.at.txid == txid)
-    .collect();
+    let asked = txid.to_string();
+    let open: Vec<_> = earlier_in_time(session, wallet, lib, &person, &[], until, &asked)
+        .await?
+        .into_iter()
+        .filter(|e| e.at.txid == txid)
+        .collect();
     match look(session, wallet, lib, &open, true, until).await.first() {
         Some(Found::Arrived) => return Ok(shown(session, wallet, txid, arrived).await),
         // Its note was linked, and only the settling is missing.

@@ -16,7 +16,7 @@ mod names;
 mod platform_addresses;
 mod registration;
 pub(crate) mod send_route;
-pub(crate) mod shielded;
+mod shielded;
 mod startup;
 mod tokens;
 mod unfinished;
@@ -44,9 +44,9 @@ use self::registration::{
     FaucetLockKey, FinishReport, RegistrationQuote, RegistrationRequest, RegistrationStatus,
 };
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
-pub(crate) use self::shielded::{FinishReviewData, PaidFrom};
+pub(crate) use self::shielded::{FinishReviewData, KnownPayee, PaidFrom};
 use self::shielded::{
-    EarlierPayment, FundAmount, KnownPayee, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
+    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress, ShieldedFundraising,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
     ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, ShieldedViewingKey, StuckShieldFunding,
@@ -979,24 +979,39 @@ commands! {
 
     /// Step 2 of a ready two-step payment: pays the recipient the route's
     /// amount from the Dash wallet under `grant` (a `payment` grant for
-    /// the route's payment), at most once.
+    /// the route's payment), at most once. `accept_earlier`: the earlier
+    /// payments to them that the user was warned of since Start (txids).
     #[facade("NetworkSession::route_finish", "NetworkSession::route_draft", "NetworkSession::route_send")]
-    fn send_route_finish(state, wallet_id: String, id: String, grant: String) -> SendRouteView {
+    fn send_route_finish(state, wallet_id: String, id: String, grant: String, accept_earlier: Vec<String>) -> SendRouteView {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
         let dashpay = state.dashpay(&wallet_id).await?;
         let _in_flight = state.broadcasting();
-        send_route::finish(&session, &dashpay, wallet, &id, grant).await
+        send_route::finish(&session, &dashpay, wallet, &id, grant, accept_earlier).await
     }
 
-    /// Cancels an unfinished two-step payment: step 2 never runs, and what
-    /// step 1 moved stays in the Dash wallet.
-    #[facade("NetworkSession::route_cancel")]
-    fn send_route_cancel(state, wallet_id: String, id: String) -> SendRouteView {
+    /// Hands the transaction of a two-step payment whose state is `unknown`
+    /// to the network again: the same one, so the recipient can't be paid
+    /// twice. It reads `sending` until the answer.
+    #[facade("NetworkSession::route_resume")]
+    fn send_route_resume(state, wallet_id: String, id: String) -> SendRouteView {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
         let dashpay = state.dashpay(&wallet_id).await?;
-        send_route::cancel(&session, &dashpay, wallet, &id).await
+        let _in_flight = state.broadcasting();
+        send_route::resume(&session, &dashpay, wallet, &id).await
+    }
+
+    /// Cancels an unfinished two-step payment: step 2 never runs, and what
+    /// step 1 moved stays in the Dash wallet. One whose state is `unknown` is
+    /// abandoned, as `abandonTransaction` does, when `unanswered` is the
+    /// transaction that state named as the user was asked; refused otherwise.
+    #[facade("NetworkSession::route_cancel")]
+    fn send_route_cancel(state, wallet_id: String, id: String, unanswered: Option<String>) -> SendRouteView {
+        let wallet = parse_wallet_id(&wallet_id)?;
+        let session = state.session().await?;
+        let dashpay = state.dashpay(&wallet_id).await?;
+        send_route::cancel(&session, &dashpay, wallet, &id, unanswered).await
     }
 
     /// Forgets a two-step payment that ended.
