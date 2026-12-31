@@ -651,6 +651,38 @@ fn a_snapshot_of_other_data_stops_the_conversion() {
     assert_ne!(fresh.dir(), snapshot.dir());
 }
 
+/// A kill during a write of a store that isn't in WAL mode, as a restored
+/// folder's: the next start puts the data before that write back and goes on.
+#[test]
+fn a_write_cut_short_outside_wal_mode_is_undone() {
+    for name in ["wallet.sqlite", "app.sqlite"] {
+        let f = store("extended");
+        let path = f.net.join(name);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; PRAGMA cache_spill = 1;",
+        )
+        .unwrap();
+        let original = tables(&path);
+        let fill = "CREATE TABLE cut (a); INSERT INTO cut \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+             SELECT randomblob(1000) FROM n;";
+        conn.execute_batch(&format!("BEGIN IMMEDIATE; {fill}"))
+            .unwrap();
+        let journal = f.net.join(format!("{name}-journal"));
+        let (db, log) = (std::fs::read(&path), std::fs::read(&journal));
+        conn.execute_batch("ROLLBACK").unwrap();
+        drop(conn);
+        std::fs::write(&path, db.unwrap()).unwrap();
+        std::fs::write(&journal, log.unwrap()).unwrap();
+
+        let snapshot = take_snapshot(&f.net, now()).unwrap();
+        assert_eq!(tables(&path), original, "{name}");
+        assert_eq!(tables(&snapshot.dir().join(name)), original, "{name}");
+        finish(&f);
+    }
+}
+
 const CHILD: &str = "DWSU_START_CHILD";
 
 fn at(root: &Path) -> Fixture {

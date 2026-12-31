@@ -1200,7 +1200,7 @@ pub(crate) fn upgrade_state(wallet: &Connection) -> rusqlite::Result<FileState> 
 /// `-wal` or `-journal`, read-only, never checkpointing (not even on close),
 /// waiting at most `busy`. In that second case SQLite still opens `-shm`
 /// read-write, creating it if missing, and a hot rollback journal fails as
-/// `SQLITE_READONLY_ROLLBACK`; the stores run in WAL mode. The check for a
+/// `SQLITE_READONLY_ROLLBACK` ([`undo_cut_write`]). The check for a
 /// log and the open are not atomic: they rely on running under the instance
 /// lock before any store opens, and M1 re-checks under the write lock.
 fn open_source(path: &Path, busy: std::time::Duration) -> rusqlite::Result<Connection> {
@@ -1227,7 +1227,26 @@ fn logged(path: &Path) -> bool {
 }
 
 fn open_live(path: &Path) -> rusqlite::Result<Connection> {
-    open_source(path, std::time::Duration::from_secs(5))
+    let busy = std::time::Duration::from_secs(5);
+    undo_cut_write(path, busy)?;
+    open_source(path, busy)
+}
+
+/// A write a kill cut short in a store that isn't in WAL mode, as a restored
+/// one is until its first open, leaves a rollback journal. No read-only
+/// connection can undo it, so every start would stop at reading the store.
+/// The first read of one that may write lets SQLite put the last committed
+/// data back; it leaves the journal of a write still running alone.
+fn undo_cut_write(path: &Path, busy: std::time::Duration) -> rusqlite::Result<()> {
+    if fs::metadata(fsx::suffixed(path, "-journal")).map_or(0, |m| m.len()) == 0 {
+        return Ok(());
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(busy)?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
 }
 
 /// M1: `snapshot` is of the data `wallet` (a connection holding the write
