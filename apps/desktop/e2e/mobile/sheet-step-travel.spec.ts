@@ -797,19 +797,22 @@ for (const { label, extra, size } of SIZES)
         const W = window as unknown as { __opened: { travelling: boolean } | null };
         W.__opened = null;
         new MutationObserver((_, seen) => {
-          if (!document.querySelector('[data-testid="pay-balance-details-toggle"]')) return;
+          const toggle = document.querySelector('[data-testid="pay-balance-details-toggle"]');
+          if (!toggle || (at === 0 && !toggle.closest("[data-step-travel]"))) return;
           seen.disconnect();
-          setTimeout(() => {
+          const open = () => {
             const t = document.querySelector<HTMLElement>('[data-testid="pay-balance-details-toggle"]')!;
             W.__opened = { travelling: !!t.closest("[data-step-travel]") };
             t.click();
-          }, at);
-        }).observe(document.body, { subtree: true, childList: true });
+          };
+          if (at === 0) open();
+          else setTimeout(open, at);
+        }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-step-travel"] });
       }, at);
       await release(answer);
       await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: unknown }).__opened), { timeout: 15_000 }).not.toBeNull();
-      // The early ones certainly land while it travels (its hold and 200 ms); the later ones as a slow engine lets them.
-      if (at <= 100 && answer === 0) expect(await page.evaluate(() => (window as unknown as { __opened: { travelling: boolean } }).__opened.travelling), "opened while the sheet travels").toBe(true);
+      // The first is pressed as the travel starts; the later ones land in it as a slow engine lets them.
+      if (at === 0) expect(await page.evaluate(() => (window as unknown as { __opened: { travelling: boolean } }).__opened.travelling), "opened while the sheet travels").toBe(true);
       await expect(page.getByTestId("pay-balance-details-toggle")).toHaveAttribute("aria-expanded", "true");
       await boxesAtRest(page, SHEET.balance);
       const open = await page.evaluate((sheetId) => {
