@@ -469,6 +469,7 @@ export function ConfirmSheet({
         const fee = facts.querySelector<HTMLElement>('[data-testid="pay-confirm-fee"]');
         form.style.setProperty("--facts-pinned-top", whole || !fee ? "0px" : `${-fee.offsetTop}px`);
         if (!whole) {
+          if (left > 0 && !userScrolls) body.scrollTop = 0;
           left = -1;
           fitted = sized();
           return;
