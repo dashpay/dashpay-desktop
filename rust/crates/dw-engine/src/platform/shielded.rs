@@ -53,6 +53,14 @@ pub struct ShieldedStatus {
     pub ready: bool,
     /// Spendable credits: unspent notes less those a pending spend holds.
     pub balance: u64,
+    /// Credits the wallet's own operations, those from before the app's last
+    /// start included, left or brought it whose notes no pass has found yet:
+    /// a spend's change, a shield's note. Not in `balance`. Worked out from the
+    /// notes and the activity at each read, so a pass that failed or found
+    /// nothing leaves it as it is, until the wallet has scanned an hour of
+    /// blocks past the operation. `None` while that can't be worked out; `0`
+    /// while not `ready`.
+    pub unseen: Option<u64>,
     /// Credits of the account's activity still pending (sent, not yet seen
     /// confirmed), in either direction.
     pub pending: u64,
@@ -161,6 +169,11 @@ pub struct ShieldedSyncInfo {
     /// The account's ledger is established: a pass scanned it this session,
     /// or a status read found it ready.
     pub established: bool,
+    /// This device recorded an operation of the wallet's Shielded balance
+    /// that didn't fail, in this session or an earlier one: before the
+    /// account is established, its balance is worth waiting for. `None`
+    /// while the records can't be read.
+    pub used: Option<bool>,
     /// A pass is running.
     pub syncing: bool,
     pub scan: Option<ShieldedScanProgress>,

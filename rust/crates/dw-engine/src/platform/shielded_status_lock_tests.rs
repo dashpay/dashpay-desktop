@@ -130,6 +130,48 @@ fn a_first_scan_failing_mid_stream_holds_neither_read_and_establishes_nothing() 
     assert!(!info(&engine, &session, wallet).established);
 }
 
+/// Whether this device used the wallet's Shielded balance reads from its own
+/// records, so also while the first scan after a start holds the store, and
+/// with the vault locked. A refused operation is no use of it, and one wallet's
+/// says nothing of another's.
+#[test]
+fn a_first_scan_leaves_readable_whether_shielded_was_used() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    let _guard = hold_store(&engine, &session);
+    let used = || info(&engine, &session, wallet).used;
+    assert_eq!(used(), Some(false));
+
+    let keep = |owner: WalletId, id: u8, status: ShieldedActivityStatus| {
+        let row = ShieldedActivityEntry {
+            id: [id; 32],
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: 200,
+            fee: Some(5),
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status,
+            created_at_ms: 1_700_000_000_000,
+            min_note_position: None,
+            note_cmxs: vec![[id; 32]],
+            spent_nullifiers: Vec::new(),
+        };
+        let appdb = session.live().unwrap().appdb;
+        crate::platform::shielded_kept::write(&appdb, session.vault(), owner, &[row]).unwrap();
+    };
+    keep(wallet, 1, ShieldedActivityStatus::Failed);
+    assert_eq!(used(), Some(false));
+    keep(WalletId([9; 32]), 2, ShieldedActivityStatus::Confirmed);
+    assert_eq!(used(), Some(false));
+    keep(wallet, 3, ShieldedActivityStatus::Confirmed);
+    assert_eq!(used(), Some(true));
+    session.vault().lock();
+    assert_eq!(used(), Some(true));
+}
+
 /// Two wallets on the network's one coordinator, one established and the
 /// other's last pass failed, the next pass holding the store: each
 /// wallet's sync read and address are its own, whichever is read first.

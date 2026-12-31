@@ -662,6 +662,11 @@ pub(crate) struct FakeShielded {
     scan_finds: Mutex<Option<Status>>,
     /// The ledger the next pass establishes (the notes it found), when set.
     scan_ledger: Mutex<Option<Ledger>>,
+    scanned_until: std::sync::atomic::AtomicU64,
+    /// The newest block time proved, and when rows were first missed by it.
+    proved_at: std::sync::atomic::AtomicU64,
+    missed: Mutex<HashMap<[u8; 32], u64>>,
+    kept_unread: AtomicBool,
     /// The library's sync loop as the status reads it.
     sync: Mutex<SyncState>,
     /// The locks of unknown consumption, as `app.sqlite` keeps them.
@@ -965,6 +970,10 @@ impl Default for FakeShielded {
             rows: Mutex::default(),
             scan_finds: Mutex::new(None),
             scan_ledger: Mutex::default(),
+            scanned_until: std::sync::atomic::AtomicU64::new(0),
+            proved_at: std::sync::atomic::AtomicU64::new(0),
+            missed: Mutex::default(),
+            kept_unread: AtomicBool::new(false),
             sync: Mutex::new(SyncState {
                 last_sync_at: Some(1_700_000_000),
                 ..SyncState::default()
@@ -1534,8 +1543,28 @@ impl ShieldedLib for FakeShielded {
         (self.bound && !self.owner_unread.load(Ordering::SeqCst)).then_some(own)
     }
 
-    async fn kept_rows(&self) -> (Vec<ShieldedActivityEntry>, HashSet<[u8; 32]>) {
-        (self.kept.clone(), HashSet::new())
+    fn scanned_until(&self) -> u64 {
+        self.scanned_until.load(Ordering::SeqCst)
+    }
+
+    fn note_missed(&self, rows: Vec<[u8; 32]>) {
+        let at = self.proved_at.load(Ordering::SeqCst);
+        let mut missed = self.missed.lock().unwrap();
+        for id in rows.into_iter().filter(|_| at > 0) {
+            missed.entry(id).or_insert(at);
+        }
+    }
+
+    fn missed(&self) -> HashMap<[u8; 32], u64> {
+        self.missed.lock().unwrap().clone()
+    }
+
+    async fn kept_rows(&self) -> pool::KeptRows {
+        pool::KeptRows {
+            rows: self.kept.clone(),
+            unread: self.kept_unread.load(Ordering::SeqCst),
+            ..Default::default()
+        }
     }
 
     async fn ledger(&self) -> Result<Option<Ledger>, PlatformError> {
@@ -2689,6 +2718,367 @@ fn the_status_shows_the_held_spends_and_their_unspent_notes() {
     let (status, _) = status_of(unreadable);
     assert!(status.held_spends.is_empty());
     assert_eq!((status.held, status.balance), (0, 2 * NOTE));
+}
+
+/// What the wallet's own operations left it is `unseen` until a pass finds
+/// one of their notes, however long that takes: neither it nor the balance
+/// says before that the wallet has less than it has.
+#[test]
+fn the_status_counts_what_its_own_operations_left_until_a_pass_finds_it() {
+    let fx = Fixture::new(0);
+    let status_of = |lib: FakeShielded| {
+        run(&fx, &Arc::new(lib), |_, lib| async move {
+            pool::status(&*lib).await.unwrap()
+        })
+    };
+    // This device's own row, unlike a scan's: it has a time.
+    let own = |kind, amount, status, cmxs: &[u8], spent: &[&ShieldedNote]| ShieldedActivityEntry {
+        fee: Some(5),
+        created_at_ms: 1_700_000_000_000,
+        counterparty: Some(stranger().to_raw_bytes().to_vec()),
+        note_cmxs: cmxs.iter().map(|c| [*c; 32]).collect(),
+        spent_nullifiers: spent.iter().map(|n| n.nullifier).collect(),
+        ..entry(kind, amount, status)
+    };
+    let gone = |n: u64, value| ShieldedNote {
+        is_spent: true,
+        ..note(n, value)
+    };
+    let (a, b) = (gone(1, 1_000), gone(2, 500));
+    let unseen = |rows: Vec<ShieldedActivityEntry>, found: &[ShieldedNote]| {
+        let notes = [a.clone(), b.clone()].into_iter().chain(found.to_vec());
+        status_of(FakeShielded {
+            activity: rows,
+            all_notes: Mutex::new(Some(notes.collect())),
+            ..FakeShielded::default()
+        })
+        .unseen
+        .unwrap()
+    };
+
+    // 1,500 spent, 200 of it paid and 5 the fee: 1,295 comes back.
+    let paid = own(Kind::Sent, 200, Status::Confirmed, &[50, 51], &[&a, &b]);
+    assert_eq!(unseen(vec![paid.clone()], &[]), 1_295);
+    // Found as either output: the change is in the balance.
+    assert_eq!(unseen(vec![paid.clone()], &[note(51, 1_295)]), 0);
+    // Another payment's note says nothing of this one's.
+    assert_eq!(unseen(vec![paid.clone()], &[note(60, 1)]), 1_295);
+    // Two operations at once: each until its own is found.
+    let second = own(Kind::Unshield, 100, Status::Confirmed, &[61], &[&b]);
+    let first = own(Kind::Withdrawal, 300, Status::Confirmed, &[60], &[&a]);
+    let both = vec![first.clone(), second];
+    assert_eq!(unseen(both.clone(), &[]), 695 + 395);
+    assert_eq!(unseen(both, &[note(60, 695)]), 395);
+
+    // Paid again from the first one's change before the second one's is found:
+    // the first one's was found, though it is spent since.
+    let change = gone(50, 795);
+    let once = own(Kind::Sent, 200, Status::Confirmed, &[50], &[&a]);
+    let again = own(Kind::Sent, 90, Status::Confirmed, &[52], &[&change]);
+    let twice = vec![again, once.clone()];
+    assert_eq!(unseen(twice.clone(), &[change.clone()]), 700);
+    assert_eq!(unseen(twice, &[change.clone(), note(52, 700)]), 0);
+    // So it is when another device on the same recovery phrase spent it: its
+    // payment is a scan's row here, and no row of this device's.
+    let theirs = ShieldedActivityEntry {
+        created_at_ms: 0,
+        ..own(Kind::Sent, 90, Status::Confirmed, &[53], &[&change])
+    };
+    assert_eq!(unseen(vec![theirs, once], &[change]), 0);
+
+    // The result not known yet: the change comes, or the notes are free again.
+    let unresolved = own(Kind::Sent, 200, Status::Pending, &[50], &[&a]);
+    assert_eq!(unseen(vec![unresolved], &[]), 795);
+    // It never went through: its notes are the balance's again.
+    let failed = own(Kind::Sent, 200, Status::Failed, &[50], &[&a]);
+    assert_eq!(unseen(vec![failed], &[]), 0);
+
+    // To this wallet's own address all but the fee comes back.
+    let to_self = ShieldedActivityEntry {
+        counterparty: Some(payee().to_raw_bytes().to_vec()),
+        ..paid.clone()
+    };
+    assert_eq!(unseen(vec![to_self], &[]), 1_495);
+    // A token's amount counts tokens: only its fee left the credits.
+    let token = own(
+        Kind::TokenShieldedTransfer,
+        900,
+        Status::Confirmed,
+        &[50],
+        &[&a],
+    );
+    assert_eq!(unseen(vec![token], &[]), 995);
+
+    // Into Shielded: once it has gone through.
+    let shield = |status| ShieldedActivityEntry {
+        direction: Direction::In,
+        ..own(Kind::ShieldFromAssetLock, 700, status, &[70], &[])
+    };
+    assert_eq!(unseen(vec![shield(Status::Confirmed)], &[]), 700);
+    assert_eq!(unseen(vec![shield(Status::Pending)], &[]), 0);
+    assert_eq!(unseen(vec![shield(Status::Confirmed)], &[note(70, 700)]), 0);
+
+    // A row a scan built is of notes it found.
+    let scanned = ShieldedActivityEntry {
+        created_at_ms: 0,
+        ..paid.clone()
+    };
+    assert_eq!(unseen(vec![scanned], &[]), 0);
+
+    // A spend held for good is in `held`, not here.
+    let held = status_of(FakeShielded {
+        activity: vec![paid.clone()],
+        holds: Mutex::new(vec![pool::Hold {
+            transition: [9; 32],
+            activity: paid.id,
+            nullifiers: paid.spent_nullifiers.clone(),
+        }]),
+        all_notes: Mutex::new(Some(vec![note(1, 1_000), note(2, 500)])),
+        ..FakeShielded::default()
+    });
+    assert_eq!((held.held, held.unseen), (1_500, Some(0)));
+
+    // The notes unreadable: not known, which is not none; the rest reads.
+    let unread = FakeShielded {
+        activity: vec![paid.clone()],
+        ..FakeShielded::default()
+    };
+    unread.notes_unreadable.store(true, Ordering::SeqCst);
+    let unread = status_of(unread);
+    assert_eq!((unread.balance, unread.unseen), (2 * NOTE, None));
+    // Nothing scanned yet: no balance either.
+    let first_scan = status_of(FakeShielded {
+        activity: vec![paid.clone()],
+        ledger: None,
+        ..FakeShielded::default()
+    });
+    assert_eq!((first_scan.ready, first_scan.unseen), (false, Some(0)));
+
+    // What one spent is not among the notes: not known either.
+    let of_unknown = status_of(FakeShielded {
+        activity: vec![paid.clone()],
+        all_notes: Mutex::new(Some(vec![a.clone()])),
+        ..FakeShielded::default()
+    });
+    assert_eq!(of_unknown.unseen, None);
+
+    // An hour of blocks scanned since they were first missed and none of its
+    // notes found: they won't come. The library names no block for an operation
+    // confirmed here.
+    assert_eq!(paid.block_height, None);
+    let pending = ShieldedActivityEntry {
+        status: Status::Pending,
+        ..paid.clone()
+    };
+    assert_eq!(
+        waits_by_block_time(&fx, vec![paid], vec![], &[a.clone(), b.clone()]),
+        1_295
+    );
+    let lib = missing(vec![pending], vec![], &[a, b]);
+    for scanned_until in [MISSED, MISSED + 86_400] {
+        lib.scanned_until.store(scanned_until, Ordering::SeqCst);
+        assert_eq!(unseen_of(&fx, &lib), Some(1_295), "it may still go through");
+    }
+}
+
+/// The newest block time proved as the tests' operations are first missed.
+const MISSED: u64 = 1_700_000_000;
+
+/// A wallet with these rows, whose own operations' notes no pass has found.
+fn missing(
+    activity: Vec<ShieldedActivityEntry>,
+    kept: Vec<ShieldedActivityEntry>,
+    notes: &[ShieldedNote],
+) -> Arc<FakeShielded> {
+    let lib = FakeShielded {
+        activity,
+        kept,
+        all_notes: Mutex::new(Some(notes.to_vec())),
+        ..FakeShielded::default()
+    };
+    lib.proved_at.store(MISSED, Ordering::SeqCst);
+    Arc::new(lib)
+}
+
+fn unseen_of(fx: &Fixture, lib: &Arc<FakeShielded>) -> Option<u64> {
+    run(fx, lib, |_, lib| async move {
+        pool::status(&*lib).await.unwrap().unseen
+    })
+}
+
+/// What these rows leave unseen, which lasts until a scan began an hour of
+/// blocks after the first look, and no longer.
+fn waits_by_block_time(
+    fx: &Fixture,
+    activity: Vec<ShieldedActivityEntry>,
+    kept: Vec<ShieldedActivityEntry>,
+    notes: &[ShieldedNote],
+) -> u64 {
+    let lib = missing(activity, kept, notes);
+    let first = unseen_of(fx, &lib);
+    lib.proved_at.store(MISSED + 3_599, Ordering::SeqCst);
+    for scanned_until in [MISSED, MISSED + 3_599] {
+        lib.scanned_until.store(scanned_until, Ordering::SeqCst);
+        assert_eq!(unseen_of(fx, &lib), first);
+    }
+    lib.scanned_until.store(MISSED + 3_600, Ordering::SeqCst);
+    assert_eq!(unseen_of(fx, &lib), Some(0));
+    first.unwrap()
+}
+
+/// After the app's start the library holds no row of a payment sent before it,
+/// and the first scan can end at a node that lacks the payment's block: its
+/// kept row still counts, until a scan finds a note of it or an hour of blocks
+/// went by. This computer's clock may be four days ahead or a day behind as it
+/// was sent: it makes the wait neither longer nor shorter.
+#[test]
+fn a_payment_from_before_the_start_counts_until_its_change_is_found() {
+    let fx = Fixture::new(0);
+    let day = 86_400;
+    let now = MISSED - 20;
+    let spent = ShieldedNote {
+        is_spent: true,
+        ..note(1, 1_000)
+    };
+    let row = |status, sent: u64| ShieldedActivityEntry {
+        id: [50; 32],
+        fee: Some(5),
+        created_at_ms: sent * 1_000,
+        counterparty: Some(stranger().to_raw_bytes().to_vec()),
+        note_cmxs: vec![[50; 32]],
+        spent_nullifiers: vec![spent.nullifier],
+        ..entry(Kind::Sent, 200, status)
+    };
+    let received = entry(Kind::Received, 999, Status::Confirmed);
+    let notes = [spent.clone()];
+    for sent in [now, now + 4 * day, now - day] {
+        let paid = row(Status::Confirmed, sent);
+        let left = waits_by_block_time(&fx, vec![received.clone()], vec![paid.clone()], &notes);
+        assert_eq!(left, 795, "sent at {sent}");
+        // The same in the run of the app that sent it.
+        assert_eq!(
+            waits_by_block_time(&fx, vec![paid.clone()], vec![], &notes),
+            795
+        );
+
+        let found = [spent.clone(), note(50, 795)];
+        assert_eq!(
+            unseen_of(&fx, &missing(vec![], vec![paid.clone()], &found)),
+            Some(0)
+        );
+        // No block time proved yet: nothing ends the wait.
+        let unproved = missing(vec![], vec![paid], &notes);
+        unproved.proved_at.store(0, Ordering::SeqCst);
+        unproved.scanned_until.store(MISSED + day, Ordering::SeqCst);
+        assert_eq!(unseen_of(&fx, &unproved), Some(795));
+    }
+    let unread = missing(vec![], vec![], &notes);
+    unread.kept_unread.store(true, Ordering::SeqCst);
+    assert_eq!(unseen_of(&fx, &unread), None, "nobody knows what was sent");
+    let failed = missing(vec![], vec![row(Status::Failed, now)], &notes);
+    assert_eq!(unseen_of(&fx, &failed), Some(0));
+}
+
+/// A payment from before the start whose change never came stops counting once
+/// a block time is proved more than three days after it, and not before. One of
+/// this run counts whatever this computer's clock said.
+#[test]
+fn a_payment_from_long_before_the_start_counts_only_until_a_block_time_is_proved() {
+    let fx = Fixture::new(0);
+    let day = 86_400;
+    let spent = ShieldedNote {
+        is_spent: true,
+        ..note(1, 1_000)
+    };
+    let row = |sent: u64| ShieldedActivityEntry {
+        fee: Some(5),
+        created_at_ms: sent * 1_000,
+        note_cmxs: vec![[50; 32]],
+        spent_nullifiers: vec![spent.nullifier],
+        ..entry(Kind::Unshield, 200, Status::Confirmed)
+    };
+    let notes = [spent.clone()];
+    for (sent, left) in [
+        (MISSED - 400 * day, 0),
+        (MISSED - 3 * day - 1, 0),
+        (MISSED - 3 * day, 795),
+    ] {
+        let lib = missing(vec![], vec![row(sent)], &notes);
+        lib.proved_at.store(0, Ordering::SeqCst);
+        assert_eq!(unseen_of(&fx, &lib), Some(795), "no block time yet");
+        lib.proved_at.store(MISSED, Ordering::SeqCst);
+        assert_eq!(unseen_of(&fx, &lib), Some(left));
+    }
+    let this_run = row(MISSED - 400 * day);
+    assert_eq!(
+        waits_by_block_time(&fx, vec![this_run.clone()], vec![this_run], &notes),
+        795
+    );
+}
+
+/// Of several payments from before the start only the one whose change is
+/// missing counts, however old the others are; with none missing, nothing is
+/// waited for.
+#[test]
+fn only_the_missing_one_of_several_payments_from_before_the_start_counts() {
+    let fx = Fixture::new(0);
+    let now = MISSED;
+    let gone = |n: u64, value| ShieldedNote {
+        is_spent: true,
+        ..note(n, value)
+    };
+    let row = |cmx: u8, spent: &ShieldedNote, sent: u64| ShieldedActivityEntry {
+        id: [cmx; 32],
+        fee: Some(5),
+        created_at_ms: sent * 1_000,
+        note_cmxs: vec![[cmx; 32]],
+        spent_nullifiers: vec![spent.nullifier],
+        ..entry(Kind::Unshield, 200, Status::Confirmed)
+    };
+    // Each spends the change of the one before it.
+    let (first, second, third) = (gone(1, 1_000), gone(50, 795), gone(51, 590));
+    let old = row(50, &first, now - 400 * 86_400);
+    let last_week = row(51, &second, now - 7 * 86_400);
+    let just_now = row(52, &third, now - 20);
+    let notes = [first, second, third];
+    let kept = vec![just_now, old.clone(), last_week.clone()];
+    assert_eq!(waits_by_block_time(&fx, vec![], kept.clone(), &notes), 385);
+    let all = [notes.to_vec(), vec![note(52, 385)]].concat();
+    assert_eq!(unseen_of(&fx, &missing(vec![], kept, &all)), Some(0));
+    let only_old = missing(vec![], vec![old, last_week], &notes);
+    only_old.proved_at.store(0, Ordering::SeqCst);
+    assert_eq!(unseen_of(&fx, &only_old), Some(0));
+}
+
+/// An operation whose notes don't come is named once: as the scan passes the
+/// end of the wait for them.
+#[test]
+fn an_own_operation_whose_notes_do_not_come_is_named_once() {
+    let fx = Fixture::new(0);
+    let row = |status| ShieldedActivityEntry {
+        created_at_ms: 1_700_000_000_000,
+        note_cmxs: vec![[50; 32]],
+        ..entry(Kind::Sent, 200, status)
+    };
+    let paid = row(Status::Confirmed);
+    let end = MISSED + 3_600;
+    let named = |row: &ShieldedActivityEntry, notes: &[ShieldedNote], from, to| {
+        let lib = missing(vec![row.clone()], vec![], notes);
+        unseen_of(&fx, &lib);
+        run(&fx, &lib, move |_, lib| async move {
+            pool::note_unfound(&*lib, from, to).await.unwrap()
+        })
+    };
+    assert!(named(&paid, &[], end - 60, end));
+    assert!(!named(&paid, &[note(50, 1)], end - 60, end));
+    assert!(!named(&paid, &[], end - 120, end - 60), "still waited for");
+    assert!(!named(&paid, &[], end, end + 60), "named before");
+    assert!(!named(&row(Status::Pending), &[], end - 60, end));
+    let scanned = ShieldedActivityEntry {
+        created_at_ms: 0,
+        ..paid
+    };
+    assert!(!named(&scanned, &[], 0, end));
 }
 
 #[test]
@@ -4167,6 +4557,63 @@ fn an_unconfirmed_spend_stays_pending_until_a_scan_resolves_it() {
             "no second transition"
         );
     }
+}
+
+/// A payment of a note that is spent on Platform already, which the wallet did
+/// not know yet: Platform's refusal proves nothing of it by itself, so it waits
+/// for a pass and what it would leave is `unseen` meanwhile, so that Send waits
+/// too. The pass that reads the note spent by another transition ends it as not
+/// sent, and nothing of it stays held, pending or missing.
+#[test]
+fn a_payment_of_a_note_spent_before_ends_as_not_sent_and_holds_nothing() {
+    let fx = Fixture::new(0);
+    let spent = note(1, NOTE);
+    let lib = Arc::new(FakeShielded {
+        all_notes: Mutex::new(Some(vec![spent.clone(), note(2, NOTE)])),
+        ..FakeShielded::default()
+    });
+    lib.proved_at.store(MISSED, Ordering::SeqCst);
+    let credits = Rules::at(version(LATEST)).unwrap().min.max(NOTE / 2);
+    lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        operation: "transfer",
+        reason: "the nullifier is already spent".into(),
+    });
+    let lease = fx.flow(FlowKind::ShieldedSpend, vec![fx.grant(10 * NOTE)]);
+    let (wallet, l) = (fx.wallet, lease.clone());
+    let out = run(&fx, &lib, move |s, lib| async move {
+        let to = (&*payee_text(), credits);
+        pool::send(&s, wallet, &*lib, to, None, &l, Default::default()).await
+    });
+    assert_eq!(out.unwrap().state, ShieldedSpendState::Pending);
+    for row in lib.rows.lock().unwrap().iter_mut() {
+        row.created_at_ms = 1;
+        row.fee = Some(5);
+        row.note_cmxs = vec![[50; 32]];
+        row.spent_nullifiers = vec![spent.nullifier];
+    }
+    let read = || {
+        run(&fx, &lib, |_, lib| async move {
+            let row = pool::history(&*lib, 0, 1).await.unwrap().remove(0).status;
+            (row, pool::status(&*lib).await.unwrap())
+        })
+    };
+    let (row, status) = read();
+    assert_eq!(row, ShieldedActivityStatus::Pending);
+    assert_eq!(status.unresolved_spends.len(), 1);
+    assert_eq!(status.unseen, Some(NOTE - credits - 5));
+
+    *lib.scan_finds.lock().unwrap() = Some(Status::Failed);
+    run(&fx, &lib, |_, lib| async move {
+        assert_eq!(lib.sync_now().await, pool::PassOutcome::Ran)
+    });
+    let (row, status) = read();
+    assert_eq!(row, ShieldedActivityStatus::Failed);
+    assert!(status.unresolved_spends.is_empty() && status.held_spends.is_empty());
+    assert_eq!(
+        (status.held, status.pending, status.unseen),
+        (0, 0, Some(0))
+    );
+    assert_eq!(lib.spent().len(), 1, "nothing is sent again");
 }
 
 /// A refusal as the host reads it: `not_synced:<reason>`, or the code.
