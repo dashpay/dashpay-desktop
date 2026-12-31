@@ -626,12 +626,16 @@ fn change_filters(engine: &Engine, data: &Path, change: impl FnOnce(&mut Vec<Vec
         let storage = PersistentFilterStorage::open(&spv).await.unwrap();
         let mut filters = storage.load_filters(2_000..4_000).await.unwrap();
         change(&mut filters);
-        std::fs::remove_file(data.join(FILTERS)).unwrap();
-        let mut storage = PersistentFilterStorage::open(&spv).await.unwrap();
+        // Written apart: dash-spv refuses to write where a file it stored is gone.
+        let apart = data.join("filters-apart");
+        let mut storage = PersistentFilterStorage::open(&apart).await.unwrap();
         for (height, filter) in (2_000..).zip(&filters) {
             storage.store_filter(height, filter).await.unwrap();
         }
-        storage.persist(&spv).await.unwrap();
+        storage.persist(&apart).await.unwrap();
+        let file = Path::new(FILTERS).strip_prefix("spv").unwrap();
+        std::fs::rename(apart.join(file), data.join(FILTERS)).unwrap();
+        std::fs::remove_dir_all(&apart).unwrap();
     });
 }
 
