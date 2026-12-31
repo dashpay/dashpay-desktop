@@ -344,7 +344,7 @@ send() {
   local r
   r=$("$ax" wait "$pid" '^(Payment sent|Payment not sent|Payment status unknown)$' 180) || return 1
   [[ "$r" == "Payment sent"* ]] || { echo "result: $r"; return 1; }
-  echo "$begin $(date +%s)" >"$out/.sent-at"
+  echo "$begin" >"$out/.sent-at"
   "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
   "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
   echo "0.01 tDASH sent to own address $to: Payment sent"
@@ -407,23 +407,32 @@ send_shielded() {
   echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s; Shielded held $held"
 }
 activity() {
-  local begin end t times="" row=""
-  read -r begin end <"$out/.sent-at" || { echo "no time kept of this run's payment"; return 1; }
-  # The test wallet has payments to itself of other runs today, so the newest one must be of these minutes: runs take turns,
-  # and the row says when the wallet saw the payment, or its block's time.
-  for ((t = begin - 60; t < end + 240; t += 60)); do times+="|$(LC_ALL=C date -r "$t" '+%l:%M.%p' | tr -d ' ')"; done
+  local begin now today t at day wanted row=""
+  read -r begin <"$out/.sent-at" || { echo "no time kept of this run's payment"; return 1; }
   "$ax" press "$pid" '^Activity$' 30 || return 1
+  # The test wallet has payments to itself of other runs, so the newest one must be from the day and the minutes since this
+  # run sent its own. Runs take turns. The row says when the wallet saw the payment, or its block's time if that is earlier.
   for _ in $(seq 30); do
-    row=$("$ax" buttons "$pid" '^Sent to yourself ' | head -n 1 | grep -E "^Sent to yourself (${times#|})")
-    [[ -z "$row" ]] || break
+    now=$(date +%s); today=$(date -r "$now" +%F); wanted=""
+    for ((t = begin - 60; t < now + 60; t += 60)); do
+      at=$((t < now ? t : now)); day=Yesterday
+      [[ $(date -r "$at" +%F) != "$today" ]] || day=Today
+      wanted+="|$day: Sent to yourself $(LC_ALL=C date -r "$at" '+%l:%M.%p' | tr -d ' ')"
+    done
+    # A row says the time alone; its day is the heading above it.
+    "$ax" dump "$pid" "$out/.activity" >/dev/null
+    row=$(awk '/ AXHeading .* \| 3$/ { day = $0; sub(/^ *AXHeading /, "", day); sub(/ \| 3$/, "", day) }
+      / AXButton Sent to yourself / { sub(/^ *AXButton /, ""); print day ": " $0; exit }' "$out/.activity")
+    rm -f "$out/.activity"
+    if grep -qE "^(${wanted#|})" <<<"$row"; then
+      echo "Activity lists this run's payment: $row"
+      return 0
+    fi
     sleep 2
   done
-  if [[ -z "$row" ]]; then
-    "$ax" buttons "$pid" 'tDASH' | head -n 6
-    echo "this run's payment isn't in Activity after 60 s (looked for Sent to yourself at ${times#|})"
-    return 1
-  fi
-  echo "Activity lists this run's payment: $row"
+  "$ax" buttons "$pid" 'tDASH' | head -n 6
+  echo "this run's payment isn't in Activity after 60 s; the newest one to itself: ${row:-none}; looked for ${wanted#|}"
+  return 1
 }
 shielded_receive() {
   "$ax" press "$pid" '^Receive$' 30 || return 1
