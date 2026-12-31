@@ -13,6 +13,7 @@ import { shieldedSpendsOff } from "../../shielded/spends";
 import { shieldedWait } from "../../shielded/syncing";
 import { shieldedPayWhy, useFormats } from "../ShieldedSheet";
 import { FormField } from "./form";
+import { comesBack, comesWait, shieldedWaitWords } from "./shieldedComes";
 import { fieldAmount } from "../../format/display";
 
 const MEMO_BYTES = 32;
@@ -59,7 +60,12 @@ export function useShieldedPay({
   const spendsOff = shieldedSpendsOff(status);
   // As the old link said it: spends off, then the sync, a move running or unseen, an empty balance; the row's reason last.
   const keysFirst = useKeysFirst(walletId);
-  const why = !active ? null : keysFirst ? keysFirst : spendsOff ? blocked : ((status ? shieldedPayWhy(flow, status, estimating) : null) ?? blocked);
+  // Empty until its change is back, it isn't empty: what that may pay waits, and only more than all of it is too much.
+  const back = comesBack(status);
+  const comes = back > 0 && status !== null && !shieldedDuffs(status);
+  const tooMuch = comes && typeof duffs === "number" && duffs > back;
+  const busy = status ? shieldedPayWhy(flow, status, estimating, tooMuch ? null : comes ? shieldedWaitWords(comesWait(status)) : undefined) : null;
+  const why = !active ? null : keysFirst ? keysFirst : spendsOff ? blocked : (busy ?? (tooMuch ? null : blocked));
   const memoText = to?.route === "shielded" ? memo.trim() : "";
   const longMemo = memoTooLong(memoText);
   const credits = active && to !== null && settled && typeof duffs === "number" && duffs > 0 ? String(BigInt(duffs) * CREDITS_PER_DUFF) : null;

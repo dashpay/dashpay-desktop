@@ -252,6 +252,31 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await reviews(page, "Dash wallet");
   });
 
+  for (const to of ["a Dash address", "a Shielded address"] as const)
+    for (const left of [0, 0.25]) {
+      const picked = async (page: Page, amount: string) => {
+        await open(page, to);
+        await paid(page, left);
+        await send(page, to, amount);
+        if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
+        await page.getByTestId("pay-from-shielded").click();
+        await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "shielded");
+      };
+      test(`Shielded picked for ${to} with ${left} left waits while its missing change may pay`, async ({ page }) => {
+        await picked(page, "0.5");
+        await waits(page);
+        await expect(page.locator("main")).not.toContainText(/Not enough|exceeds|Nothing in Shielded/);
+        await found(page);
+        await reviews(page, "Shielded");
+      });
+      test(`Shielded picked for ${to} with ${left} left waits for nothing where even all of it is too little`, async ({ page }) => {
+        await picked(page, "2");
+        await expect(says(page)).toContainText(/Not enough|exceeds/);
+        await expect(says(page)).not.toContainText(REFRESHES);
+        await expect(review(page)).toBeDisabled();
+      });
+    }
+
   test("an open review keeps what it says when Shielded is read behind it", async ({ page }) => {
     await open(page, "a Dash address");
     await shielded(page, { ready: false, used: false });
@@ -713,6 +738,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await open(page, "a Dash address");
     await shielded(page, { balance: "0", unseenUnread: true });
     await send(page, "a Dash address", "0.5");
-    await waits(page);
+    // Nobody paid anything here: it names no last payment.
+    await waits(page, SYNCS);
   });
 }

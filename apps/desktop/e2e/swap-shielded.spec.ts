@@ -1126,6 +1126,24 @@ for (const [what, { is, then, says }] of Object.entries(COMES)) {
   });
 }
 
+for (const source of ["auto", "shielded"] as const)
+  test(`a swap that needs the change of the last payment waits at its amount, and more than all of it is too much (${source})`, async ({ page }) => {
+    await sell(page, "light", 20_000_000);
+    await shieldedIs(page, COMES["for the change of the last payment"].is);
+    await pick(page, source);
+    const error = page.getByTestId("dex-sell-step1").locator(".field-error");
+    await page.getByTestId("dex-sell-amount").fill("0.5");
+    await expect(error).toHaveText(AFTER_PAYMENT);
+    await expect(page.getByTestId("dex-sell-next-dest")).toBeDisabled();
+    await page.getByTestId("dex-sell-amount").fill("5");
+    await expect(error).not.toHaveText(AFTER_PAYMENT);
+    await expect(error).toHaveCount(1);
+    await page.getByTestId("dex-sell-amount").fill("0.5");
+    await shieldedIs(page, COMES["for the change of the last payment"].then);
+    await expect(error).toHaveCount(0);
+    await toReview(page);
+  });
+
 /** The quote of a move out of Shielded fails, or answers again: of one transition, it is an unshield in the fixture. */
 const quotesFail = (page: Page, fail: boolean) =>
   page.evaluate((fail) => window.__dwFixture!.fail("unshield_quote", fail ? { code: "platform.unavailable", message: "", data: null } : null), fail);

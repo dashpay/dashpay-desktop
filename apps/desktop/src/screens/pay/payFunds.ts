@@ -9,6 +9,7 @@ import type { NetworkInfo, Recipient, TxEstimate } from "../../api/generated/typ
 import { subscribeWalletGate, walletGateClosed } from "../../api/lockGate";
 import { keys, PENDING_MOVE_REFETCH_MS, useBackend, useShieldedMost, useShieldedStatus } from "../../api/queries";
 import { t } from "../../i18n";
+import { creditsToDuffs } from "../../api/pending";
 import { pendingShortfall } from "../../format/spendable";
 import { listed } from "../../network/choice";
 import { shieldedSpendsOff } from "../../shielded/spends";
@@ -19,7 +20,7 @@ import {
 } from "../giftCards/funding";
 import { sourceLabel, type FromRow } from "./fromBalance";
 import { PayFundingRefused, subtractsFee, type PayFunding } from "./model";
-import { paysAll, refuseAtStart, refuseWhileBack, saysNo, ShieldedComes, shieldedWaitWords, useAskAgain, useShieldedComing } from "./shieldedComes";
+import { comesBack, comesWait, paysAll, refuseAtStart, refuseWhileBack, saysNo, ShieldedComes, shieldedWaitWords, useAskAgain, useShieldedComing } from "./shieldedComes";
 import { asideCovers, CUT, estimateAlone, leftOf, runAlone, type Left } from "./shieldedAlone";
 import type { DraftApi, DraftSpec } from "./useDraft";
 
@@ -150,7 +151,12 @@ export function usePayFunds(walletId: string, choice: FundsChoice, own: number |
   // A choice made while Shielded was offered does not outlive it.
   const given = { choice: offered ? choice : "auto", own, offered, waiting, joined } as const;
   const asRead = { ...payFunds({ ...given, reach, limits }, covered), left: moved.left, comes };
-  if (known) return asRead;
+  if (known) {
+    // Short only until Dash that is still to come to Shielded is there.
+    const all = comesBack(status ?? null) === 0 || given.choice === "core" ? 0 : creditsToDuffs(status!.balance) + comesBack(status!) + (given.choice === "auto" && joined ? (own ?? 0) : 0);
+    const wait = comesWait(status);
+    return all === 0 ? asRead : { ...asRead, starts: (duffs) => (duffs <= all && asRead.short(duffs) ? shieldedWaitWords(wait === "back" ? "backLong" : wait) : null) };
+  }
   const unknown = { ...payFunds({ ...given, reach: undefined, limits: undefined }, covered), left: moved.left, comes };
   const start = coming!.start as "start" | "unread";
   // Before the wallet's own scan is done, what Shielded holds is known, and so is what is too much for it.
@@ -325,6 +331,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
         });
         if (alone) return alone;
         if (choice === "shielded") {
+          await refuseWhileBack(b, walletId, sumOf(spec), null);
           const reach = await b.shieldedMost(walletId, "core").then((m) => Number(BigInt(m.whole) / 1000n), () => 0);
           throw { code: "send.amount_exceeds_balance", message: "the Shielded balance does not cover the payment", data: { kind: "duffs", needed: null, available: reach } };
         }

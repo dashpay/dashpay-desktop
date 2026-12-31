@@ -47,7 +47,7 @@ import { HeldPlatformSend, PayFromPlatform, platformSendMayLand } from "./PayFro
 import { ShieldedMemo, useShieldedPay } from "./PayFromShielded";
 import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFunds, usePayFunds, type FundsChoice, type PaidFrom } from "./payFunds";
 import { directWay, forItsBalance, mostOf, mostText, payerOf, shieldPaymentMax, useShieldedPays, type SendChoice } from "./sendFunds";
-import { CHECK_LIMIT_MS, ShieldedComes, shieldedWaitWords, useLongWait, useShieldedComing } from "./shieldedComes";
+import { CHECK_LIMIT_MS, comesWait, ShieldedComes, shieldedWaitWords, useLongWait, useShieldedComing } from "./shieldedComes";
 import { paymentShortfall, type FundedEstimate } from "../giftCards/funding";
 import { pendingShortfall } from "../../format/spendable";
 import { activityTxid, creditsToDuffs, routeOpen } from "../../api/pending";
@@ -1228,7 +1228,7 @@ export function Pay({
   const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | { of: string; waits: "start" | "unread" | "back" | "move" } | null>(null);
   const maxOf = JSON.stringify([choice, revision, amount.text, funds.available, back, coming?.start, moveOpen]);
   // All of what Shielded holds is not there yet.
-  const maxWaits = (choice !== "auto" && choice !== "shielded") || !(shared || toShielded) ? null : coming?.start || (moveOpen ? "move" : back > 0 ? "back" : null);
+  const maxWaits = (choice !== "auto" && choice !== "shielded") || !(shared || toShielded) ? null : coming?.start || (moveOpen ? "move" : back > 0 ? comesWait(shieldedRoute) : null);
   const maxWaitsOf = JSON.stringify([choice, revision, amount.text, maxWaits]);
   const maxProblem = maxRefusal === null || maxRefusal.of !== ("waits" in maxRefusal ? maxWaitsOf : maxOf) ? null : "waits" in maxRefusal ? (maxRefusal.waits === "move" ? shielded.why : shieldedWaitWords(maxRefusal.waits)) : "cause" in maxRefusal
     ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core")
@@ -1552,10 +1552,12 @@ export function Pay({
   const told = useRef<ShieldedComes["wait"] | null>(null);
   if (estimate.error instanceof ShieldedComes) told.current = estimate.error.wait;
   else if (!estimate.isFetching) told.current = null;
-  const awaited: ShieldedComes["wait"] | null = !leftToAny ? null
+  // Picked by hand, Shielded is waited for only as long as what is still to come to it may pay.
+  const pickedComes = choice === "shielded" && (shared || toShielded) && comesFor && (pastHolds || (toShielded && shieldedShort));
+  const awaited: ShieldedComes["wait"] | null = !leftToAny ? (pickedComes ? comesWait(shieldedRoute) : choice === "shielded" && shared ? told.current : null)
     : coming?.start ? (shieldedMissing ? "unread" : coming.start)
     : shared && moveHolds ? null
-    : mayComeBack || (shared && comesFor && payer !== "direct" && funds.from(entered!) !== "shielded") ? "back"
+    : mayComeBack || (shared && comesFor && payer !== "direct" && funds.from(entered!) !== "shielded") ? comesWait(shieldedRoute)
     : shared ? told.current : null;
   const longWait = useLongWait(awaited === "back");
   const waitsForShielded = awaited !== null || (shared && moveHolds) || (shieldedUnread && external === null && !platform && !accepts && !moveFirst && (choice === "shielded" || choice === "auto" || shortUnread || address?.route === "shielded"));

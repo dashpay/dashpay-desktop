@@ -11,6 +11,7 @@ import { creditsToDuffs, SHIELDED_CODES } from "../../api/pending";
 import { useShieldedStatus, useShieldedSyncInfo, useWalletScanned } from "../../api/queries";
 import { readScanned } from "../../api/walletScanned";
 import { t } from "../../i18n";
+import { shieldedMoved } from "../../shielded/flow";
 import { spendsFrom } from "../giftCards/funding";
 import { sourceLabel } from "./fromBalance";
 import { askAgainMs, PayFundingUnread } from "./model";
@@ -82,6 +83,10 @@ export function shieldedWaitWords(wait: ShieldedWait): string {
   }
 }
 
+/** What a payment waits for while Dash may still come to Shielded: the change of the last one or, where nobody knows
+ * whether any does and none was made since the app started, the balance itself. */
+export const comesWait = (status: ShieldedStatus | null | undefined): "back" | "start" => (status?.unseen === null && !shieldedMoved() ? "start" : "back");
+
 /** Whether `waits` has been so for longer than `ms`. */
 export function useLongWait(waits: boolean, ms = REFRESH_LIMIT_MS): boolean {
   const [long, setLong] = useState(false);
@@ -142,5 +147,5 @@ export async function refuseWhileBack(api: ComesApi, walletId: string, duffs: nu
   if (!status) return;
   const back = comesBack(status);
   const holds = creditsToDuffs(status.balance);
-  if ((back > 0 || (held !== null && holds > held)) && duffs <= holds + back + more) throw new ShieldedComes("back");
+  if ((back > 0 || (held !== null && holds > held)) && duffs <= holds + back + more) throw new ShieldedComes(back > 0 ? comesWait(status) : "back");
 }

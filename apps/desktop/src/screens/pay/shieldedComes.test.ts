@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ShieldedStatus, ShieldedSyncInfo, SyncStatus } from "../../api/generated/types";
+import { shieldedSettled } from "../../shielded/flow";
 import { PayFundingUnread } from "./model";
 import { refuseAtStart, refuseWhileBack, saysNo, ShieldedComes, useAskAgain } from "./shieldedComes";
 
@@ -98,7 +99,8 @@ describe("the change of the last payment", () => {
     expect(await back(coming, 51)).toBeNull();
     expect(await back(coming, 60, 10)).toBe("back");
     expect(await back({ balance: "20000" }, 50)).toBeNull();
-    expect(await back({ unseen: null }, 1_000_000)).toBe("back");
+    // Not known, with no payment made since the start: nothing to name.
+    expect(await back({ unseen: null }, 1_000_000)).toBe("start");
     expect(await back({ ...coming, ready: false }, 50)).toBeNull();
   });
 
@@ -114,6 +116,11 @@ describe("the change of the last payment", () => {
     expect(await unread(20)).toBe("unread");
     expect(await unread(null)).toBeNull();
   });
+});
+
+it("what comes back isn't known after a payment: it is that one's change", async () => {
+  shieldedSettled();
+  expect(await waits(refuseWhileBack(api(status({ unseen: null })), "w", 50, null))).toBe("back");
 });
 
 it("a read that failed is asked again by itself, later each time, and no more once it isn't wanted", async () => {
