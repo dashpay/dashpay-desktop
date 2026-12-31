@@ -136,6 +136,8 @@ pub(crate) mod restore_hold;
 #[cfg(test)]
 mod restore_hold_tests;
 mod restored_locks;
+#[cfg(test)]
+pub(crate) use restored_locks::add_account as add_top_up_account;
 mod reverify;
 pub(crate) mod runtime;
 #[cfg(test)]

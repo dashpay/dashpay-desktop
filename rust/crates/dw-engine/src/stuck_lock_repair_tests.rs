@@ -24,18 +24,13 @@ use crate::send::{CoinSource, SendFailure};
 use crate::session::NetworkSession;
 use crate::{Engine, EngineError, WalletId};
 
+#[path = "never_sent_lock_tests.rs"]
+mod never_sent;
 #[path = "overtaken_older_coins_tests.rs"]
 mod older_coins;
 
-/// A registration's funding step whose call signed `lock` and failed: its
-/// marker stands, and the wallet tracks `lock` as `Broadcast` with no
-/// proof. Returns the step.
-fn stuck_on(
-    engine: &Engine,
-    session: &Arc<NetworkSession>,
-    id: WalletId,
-    lock: &Transaction,
-) -> String {
+/// A registration that waits for its funding: the funding's step.
+fn registration_step(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> String {
     use dw_appdb::{SqlValue, TableRows};
     let w = id.to_string();
     let draft = engine
@@ -69,7 +64,19 @@ fn stuck_on(
             Ok(db.registration_identity_indices(&w)?[0].0)
         }))
         .unwrap();
-    let step = format!("registration/{draft}/funding");
+    format!("registration/{draft}/funding")
+}
+
+/// A registration's funding step whose call signed `lock` and failed: its
+/// marker stands, and the wallet tracks `lock` as `Broadcast` with no
+/// proof. Returns the step.
+fn stuck_on(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    lock: &Transaction,
+) -> String {
+    let step = registration_step(engine, session, id);
     signed_by(
         engine,
         session,
@@ -809,6 +816,21 @@ fn track(
     lock: &Transaction,
     funding_type: platform_wallet::AssetLockFundingType,
 ) {
+    let status = platform_wallet::AssetLockStatus::Broadcast;
+    track_at(engine, session, id, lock, (funding_type, status));
+}
+
+/// [`track`] at `status`.
+fn track_at(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    lock: &Transaction,
+    (funding_type, status): (
+        platform_wallet::AssetLockFundingType,
+        platform_wallet::AssetLockStatus,
+    ),
+) {
     use platform_wallet::changeset::{
         AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
@@ -824,7 +846,7 @@ fn track(
         funding_type,
         identity_index: 0,
         amount: lock.output[0].value,
-        status: platform_wallet::AssetLockStatus::Broadcast,
+        status,
         proof: None,
     };
     let changes = PlatformWalletChangeSet {
@@ -1093,6 +1115,18 @@ fn asset_lock(
     coins: &[OutPoint],
     funding_type: platform_wallet::AssetLockFundingType,
 ) -> Transaction {
+    let credit = foreign().output[0].script_pubkey.clone();
+    asset_lock_to(engine, session, id, coins, (funding_type, credit))
+}
+
+/// [`asset_lock`] whose credit goes to `credit`.
+fn asset_lock_to(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    coins: &[OutPoint],
+    (funding_type, credit): (platform_wallet::AssetLockFundingType, dashcore::ScriptBuf),
+) -> Transaction {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::CreditOutputFunding;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     let phrase = std::str::from_utf8(super::PHRASE).unwrap();
@@ -1118,7 +1152,7 @@ fn asset_lock(
     let credit = CreditOutputFunding {
         output: dashcore::TxOut {
             value: COIN * coins.len() as u64 - COIN / 2,
-            script_pubkey: foreign().output[0].script_pubkey.clone(),
+            script_pubkey: credit,
         },
         funding_type,
         identity_index: key_wallet::ChildIndex::ZERO,

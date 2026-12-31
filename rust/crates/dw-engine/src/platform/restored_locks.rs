@@ -274,7 +274,7 @@ fn account_keys(
 /// Adds the account as the library's top-up does (`asset_lock/build.rs`
 /// `ensure_identity_topup_account`), but with the scan left where it is, and
 /// takes it out again when `store` fails, so a later call stores it.
-fn add_account(
+pub(crate) fn add_account(
     wallet: &mut Wallet,
     info: &mut PlatformWalletInfo,
     index: ChildIndex,
