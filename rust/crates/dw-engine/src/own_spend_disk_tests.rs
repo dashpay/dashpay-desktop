@@ -4866,14 +4866,13 @@ fn credited_with_late_events(
     session.hub.settle_rereads();
     let manager = session.manager().unwrap();
     let tx = tx.clone();
-    let events = engine.block_on(async move {
+    engine.block_on(async move {
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         let mut rx = wm.subscribe_events();
         assert!(wm.process_mempool_transaction(&tx, None).await.is_relevant);
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
-    });
-    events
+    })
 }
 
 /// An unlocked payment, its child abandoned, and after a restart a

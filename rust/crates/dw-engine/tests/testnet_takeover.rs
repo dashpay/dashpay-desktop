@@ -117,7 +117,7 @@ impl RawKeys {
     }
 
     #[allow(clippy::result_large_err)]
-    fn sign_as(&self, hash: [u8; 20], data: &[u8]) -> Result<BinaryData, ProtocolError> {
+    fn sign_as(&self, hash: &[u8], data: &[u8]) -> Result<BinaryData, ProtocolError> {
         let secret = (self.0.iter())
             .find(|s| hash_of(s) == hash)
             .ok_or_else(|| ProtocolError::ExternalSignerError("no such key".into()))?;
@@ -126,7 +126,7 @@ impl RawKeys {
         Ok(signature.to_vec().into())
     }
 
-    fn has(&self, hash: [u8; 20]) -> bool {
+    fn has(&self, hash: &[u8]) -> bool {
         self.0.iter().any(|s| hash_of(s) == hash)
     }
 }
@@ -134,7 +134,7 @@ impl RawKeys {
 #[async_trait]
 impl Signer<IdentityPublicKey> for RawKeys {
     async fn sign(&self, k: &IdentityPublicKey, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.sign_as(k.public_key_hash()?, data)
+        self.sign_as(&k.public_key_hash()?, data)
     }
 
     async fn sign_create_witness(
@@ -146,14 +146,14 @@ impl Signer<IdentityPublicKey> for RawKeys {
     }
 
     fn can_sign_with(&self, k: &IdentityPublicKey) -> bool {
-        k.public_key_hash().is_ok_and(|hash| self.has(hash))
+        k.public_key_hash().is_ok_and(|hash| self.has(&hash))
     }
 }
 
 #[async_trait]
 impl Signer<PlatformAddress> for RawKeys {
     async fn sign(&self, a: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.sign_as(*a.hash(), data)
+        self.sign_as(a.hash(), data)
     }
 
     async fn sign_create_witness(
@@ -161,12 +161,12 @@ impl Signer<PlatformAddress> for RawKeys {
         address: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        let signature = self.sign_as(*address.hash(), data)?;
+        let signature = self.sign_as(address.hash(), data)?;
         Ok(AddressWitness::P2pkh { signature })
     }
 
     fn can_sign_with(&self, address: &PlatformAddress) -> bool {
-        self.has(*address.hash())
+        self.has(address.hash())
     }
 }
 
