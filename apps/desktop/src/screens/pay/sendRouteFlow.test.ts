@@ -231,6 +231,11 @@ describe("SendRouteFlow", () => {
     expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice", dash: null }, []);
   });
 
+  it("knows of no earlier payment where the records can't be read", () => {
+    const refused = { code: "shielded.earlier_unchecked", message: "refused", data: { kind: "txid", txid: "0".repeat(64) } };
+    for (const call of ["start", "finish"] as const) expect(routeErrorText(refused, call, fmt, "core")).toBe("The app can't check right now whether an earlier payment may still go through, so this one wasn't sent. Review it again before sending.");
+  });
+
   it("names the earlier payments the user was warned of, and says why the engine refused one", async () => {
     for (const [code, text] of [
       ["earlier_open", "An earlier payment may still go through. Review this payment again before sending."],

@@ -163,6 +163,9 @@ pub struct AbandonedPayment {
     pub from: PaidFrom,
     /// The wallet's records don't say that it was to them.
     pub unsure: bool,
+    /// The records of the open payments from the Shielded balance can't be read:
+    /// this stands for whatever they say.
+    pub unread: bool,
 }
 
 /// Whom a payment to a contact or username was to.
@@ -490,7 +493,10 @@ pub(crate) async fn admit(
     })?;
     if let Some(open) = sends.iter().find(|open| !accepted.contains(&open.id)) {
         let txid = open.id.to_string();
-        return Err(ShieldedError::EarlierOpen { txid });
+        return Err(match open.is_unread() {
+            true => ShieldedError::EarlierUnchecked { txid },
+            false => ShieldedError::EarlierOpen { txid },
+        });
     }
     // Not one that wasn't asked about, as they share a coin. Nor one that may
     // have been to somebody else, who is still to be asked about it.
@@ -523,8 +529,10 @@ pub(crate) async fn standing(
             to: f.to.map(|a| a.to_string()),
             arrived: f.arrived,
             from: PaidFrom::Dash,
+            unread: false,
         })
         .chain(sends.into_iter().map(|open| AbandonedPayment {
+            unread: open.is_unread(),
             txid: open.id.to_string(),
             duffs: open.duffs,
             to: open.to.map(|a| a.to_string()),

@@ -44,7 +44,12 @@ arrived: boolean, from: PaidFrom,
 /**
  * The wallet's records don't say that it was to them.
  */
-unsure: boolean, };
+unsure: boolean,
+/**
+ * The records of the open payments from the Shielded balance can't be
+ * read: this stands for whatever they say.
+ */
+unread: boolean, };
 
 /**
  * An account-level extended public key (IOS-111).

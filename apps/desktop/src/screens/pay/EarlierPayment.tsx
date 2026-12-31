@@ -47,7 +47,7 @@ export function earlierWords({ looking, quiet, asks }: Pick<Earlier, "looking" |
 export const EARLIER_TEXT = "earlier-text";
 
 /** An earlier payment as Send warns of it; `to`: the Dash address among those the new one pays, for an abandoned one. */
-export type Warned = EarlierPayment & { to?: string | null };
+export type Warned = EarlierPayment & { to?: string | null; /** The app knows of none: the records can't be read. */ unread?: boolean };
 
 /** What the abandoned payments are looked for by: the Dash addresses the new payment pays, and whom it is to. `own`:
  * those in the way of a payment of the Dash wallet's own coins, by its estimate: one that spends an abandoned one's coin
@@ -132,7 +132,7 @@ export function withAbandoned(earlier: readonly EarlierPayment[], abandoned: rea
   const listed = new Set(earlier.map((p) => p.txid));
   return [
     ...earlier.map((p): Warned => ({ ...p, to: known.get(p.txid)?.to })),
-    ...abandoned.filter((p) => !listed.has(p.txid)).map((p): Warned => ({ txid: p.txid, duffs: p.duffs, state: p.arrived ? "arrived" : "warn", from: p.from, unsure: p.unsure, to: p.to })),
+    ...abandoned.filter((p) => !listed.has(p.txid)).map((p): Warned => ({ txid: p.txid, duffs: p.duffs, state: p.arrived ? "arrived" : "warn", from: p.from, unsure: p.unsure, to: p.to, ...(p.unread && { unread: true }) })),
   ].filter((p) => !spared.has(p.txid));
 }
 
@@ -369,6 +369,7 @@ export function warningTexts(t: ReturnType<typeof useT>, { warns, who, several, 
   const unnamed = warns.filter((p) => p.unsure && !theirs.some(({ txid }) => txid === p.txid));
   const text = (group: readonly Warned[]): ReactNode => {
     const [one] = group;
+    if (one.unread) return t(named ? "pay.earlier.unread.several" : "pay.earlier.unread.address");
     const name = named && one.to ? nameIn(middleTruncate(one.to, 8)) : personName(who);
     const of = group.length === 1 && one.duffs !== null && !hidden ? amount(one.duffs) : null;
     if (one.unsure && one.from === "dash") return name ? t.rich("pay.earlier.nobody", { name }) : t("pay.earlier.nobodyAddress");
@@ -418,7 +419,7 @@ export function EarlierWarning({ warns, waits, several = false, to, walletId, ne
   const finishing = finish.busy(first.txid);
   const texts = warningTexts(t, { warns, who, several, amount, hidden });
   return (
-    <Sheet title={t("transfer.shielded.unrecorded.title")} width="small" testId="earlier-warning" onClose={onClose}>
+    <Sheet title={t(warns.every((p) => p.unread) ? "pay.earlier.unread.title" : "transfer.shielded.unrecorded.title")} width="small" testId="earlier-warning" onClose={onClose}>
       {texts.map(({ of, text }) => <p key={of} className="sheet-text" data-testid="earlier-warning-text">{text}</p>)}
       <div className="sheet-actions">
         <DashButton variant="tintedGray" data-autofocus data-testid="earlier-back" onClick={onClose}>

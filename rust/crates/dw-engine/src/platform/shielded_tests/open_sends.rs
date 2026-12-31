@@ -464,42 +464,57 @@ fn an_open_payment_to_a_dash_address_is_known_by_the_address() {
     );
 }
 
-/// A payment to a person is refused where the journal can't be read.
+/// Without the records, a payment to a person can't go. One to a Dash address
+/// alone can, past a warning that stands for whatever they say.
 #[test]
-fn a_payment_to_a_person_needs_the_journal() {
+fn without_the_records_an_address_is_warned_of_once_and_a_person_waits() {
     let h = Hooked::new();
+    let unread = [0; 32];
+    let to = To {
+        addresses: vec![core_address(7)],
+        ..To::default()
+    };
+    let admits = |accepted: Vec<Txid>| {
+        let (session, wallet, to) = (Arc::clone(&h.f.session), h.f.wallet, to.clone());
+        let admitted = h.f.engine.block_on(async move {
+            abandoned_payment::admit(&session, wallet, &to, &accepted, &Default::default()).await
+        });
+        admitted.map(drop).map_err(|e| e.code())
+    };
+    let listed = || {
+        let (session, wallet, to) = (Arc::clone(&h.f.session), h.f.wallet, to.clone());
+        let all = h.f.engine.block_on(async move {
+            abandoned_payment::standing(&session, wallet, &to, &Default::default()).await
+        });
+        (all.unwrap().into_iter())
+            .map(|p| (p.txid, p.unsure, p.unread))
+            .collect::<Vec<_>>()
+    };
+    let asks = |why: &str| {
+        let all = [(Txid::from_byte_array(unread).to_string(), true, true)];
+        assert_eq!(listed(), all, "{why}");
+        assert_eq!(
+            admits(Vec::new()),
+            Err("shielded.earlier_unchecked"),
+            "{why}"
+        );
+        assert_eq!(admits(vec![Txid::from_byte_array(unread)]), Ok(()), "{why}");
+        let refused = h.admits(&known(alice(), None), &[]).map(drop);
+        assert_eq!(refused, Err("shielded.earlier_unchecked"), "{why}");
+        let refused = h.admits(&known(alice(), None), &[0]).map(drop);
+        assert_eq!(refused, Err("shielded.earlier_unchecked"), "{why}");
+    };
+    assert_eq!((listed(), admits(Vec::new())), (Vec::new(), Ok(())));
     let journal = h.f.session.leases.journal.get();
     h.f.session.leases.journal.set(None);
-    let (session, wallet) = (Arc::clone(&h.f.session), h.f.wallet);
-    let to = To {
-        addresses: vec![core_address(7)],
-        ..To::default()
-    };
-    let admitted = h.f.engine.block_on(async move {
-        abandoned_payment::admit(&session, wallet, &to, &[], &Default::default()).await
-    });
-    assert!(admitted.is_ok());
-    let refused = h.admits(&known(alice(), None), &[]).map(drop);
-    assert_eq!(refused, Err("shielded.earlier_unchecked"));
+    asks("it is closed");
     h.f.session.leases.journal.set(journal);
-
-    // Open, but it fails to read.
-    let path = (h.f.session.data_dir()).join(dw_appdb::dispatch::DISPATCH_DB_FILE);
-    let journal = rusqlite::Connection::open(path).unwrap();
-    journal
-        .execute("ALTER TABLE shielded_artifact RENAME TO gone", [])
-        .unwrap();
-    let (session, wallet) = (Arc::clone(&h.f.session), h.f.wallet);
-    let to = To {
-        addresses: vec![core_address(7)],
-        ..To::default()
-    };
-    let admitted = h.f.engine.block_on(async move {
-        abandoned_payment::admit(&session, wallet, &to, &[], &Default::default()).await
-    });
-    assert!(admitted.is_ok());
-    let refused = h.admits(&known(alice(), None), &[]).map(drop);
-    assert_eq!(refused, Err("shielded.earlier_unchecked"));
+    assert_eq!((listed(), admits(Vec::new())), (Vec::new(), Ok(())));
+    h.forgets_the_records();
+    asks("it fails to read");
+    let vault = h.f.session.vault();
+    assert!(vault.delete_wallet_secret(&h.f.wallet.0).unwrap());
+    assert_eq!((listed(), admits(Vec::new())), (Vec::new(), Ok(())));
 }
 
 /// A payment that is being sent is in no record yet: a new one to the same
@@ -583,30 +598,33 @@ fn a_warning_no_pass_can_end_ends_with_the_payment_past_it() {
     );
 }
 
+/// Payment 1 to Alice, whose bytes the library lost; `dated`: its anchor's height
+/// is kept.
+fn loses(dated: bool) -> Hooked {
+    let h = Hooked::new();
+    h.sends(1, ShieldedDispatchKind::Transfer, to_alice());
+    let (coordinator, subwallet) = (Arc::clone(&h.coordinator), h.subwallet());
+    h.f.engine.block_on(async move {
+        let mut store = coordinator.store().write().await;
+        store.clear_redrive(subwallet, &[1; 32]).unwrap();
+        store
+            .clear_pending(subwallet, &nullifiers(&[1])[0])
+            .unwrap();
+    });
+    if !dated {
+        let db = &h.f.session.live().unwrap().appdb;
+        let key = format!("shielded_anchor_recorded/{}", hex::encode(h.st_hash(1)));
+        let scope = dw_appdb::local_scope(&h.f.wallet.to_string());
+        assert!(db.setting(&scope, &key).unwrap().is_some());
+        db.set_setting_durable(&scope, &key, None).unwrap();
+    }
+    h
+}
+
 /// The warning ends with a payment past it only where no pass can judge the
 /// first one.
 #[test]
 fn a_warning_ends_only_where_no_pass_can_judge_the_payment() {
-    let loses = |dated: bool| {
-        let h = Hooked::new();
-        h.sends(1, ShieldedDispatchKind::Transfer, to_alice());
-        let (coordinator, subwallet) = (Arc::clone(&h.coordinator), h.subwallet());
-        h.f.engine.block_on(async move {
-            let mut store = coordinator.store().write().await;
-            store.clear_redrive(subwallet, &[1; 32]).unwrap();
-            store
-                .clear_pending(subwallet, &nullifiers(&[1])[0])
-                .unwrap();
-        });
-        if !dated {
-            let db = &h.f.session.live().unwrap().appdb;
-            let key = format!("shielded_anchor_recorded/{}", hex::encode(h.st_hash(1)));
-            let scope = dw_appdb::local_scope(&h.f.wallet.to_string());
-            assert!(db.setting(&scope, &key).unwrap().is_some());
-            db.set_setting_durable(&scope, &key, None).unwrap();
-        }
-        h
-    };
     let h = loses(true);
     h.finishes_one_that(true);
     h.rewrite(1, "at = 1");
@@ -715,6 +733,19 @@ fn a_confirmed_payment_is_not_asked_about_twice() {
     };
     assert_eq!(confirmed(false), []);
     assert_eq!(confirmed(true), [Txid::from_byte_array([2; 32])]);
+}
+
+/// A pass that can't read the records changes nothing of what was found before.
+#[test]
+fn a_pass_that_cannot_read_the_records_keeps_what_was_found() {
+    let h = loses(false);
+    h.rewrite(1, "at = 1");
+    h.finishes_one_that(true);
+    let journal = h.f.session.leases.journal.get();
+    h.f.session.leases.journal.set(None);
+    h.finishes_one_that(true);
+    h.f.session.leases.journal.set(journal);
+    assert!(h.ends());
 }
 
 /// Counts what the network is handed, and takes it.
@@ -837,6 +868,14 @@ impl Hooked {
         granted.unwrap().id
     }
 
+    /// The journal is open, but its records fail to read.
+    fn forgets_the_records(&self) {
+        let path = (self.f.session.data_dir()).join(dw_appdb::dispatch::DISPATCH_DB_FILE);
+        let journal = rusqlite::Connection::open(path).unwrap();
+        let gone = "ALTER TABLE shielded_artifact RENAME TO gone";
+        journal.execute(gone, []).unwrap();
+    }
+
     fn reserved(&self) -> usize {
         self.f.session.spends.snapshot(&self.f.wallet).len()
     }
@@ -925,4 +964,75 @@ fn one_that_opens_after_a_psbt_was_signed_stops_it_at_its_hand_over() {
         goes(&[1], false).unwrap();
         assert_eq!(net.handed(), 1, "{case}");
     }
+}
+
+/// One that is being sent is on no record yet. A payment that is handed over
+/// waits for it first, and holds nothing that it needs.
+#[test]
+fn a_payment_waits_at_its_hand_over_for_one_that_is_being_sent() {
+    for psbt in [false, true] {
+        let h = Hooked::new();
+        h.coin();
+        let net = Arc::new(Net::default());
+        let draft = h.draft(&core_address(7), None, &[]);
+        *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        *h.f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        let to = To {
+            addresses: vec![core_address(7)],
+            ..To::default()
+        };
+        let sending = || Sends::to(&h.f.session, h.f.wallet, to.clone());
+        let (held, sent) = if psbt {
+            let unsigned = h.f.engine.block_on(draft.create_unsigned()).unwrap();
+            let signed = h.f.session.sign_psbt(h.f.wallet, unsigned, h.spend_grant());
+            let signed = h.f.engine.block_on(signed).unwrap();
+            let held = sending();
+            let sent = async move { draft.broadcast_psbt(signed).await.map(drop) };
+            (held, h.f.session.rt.spawn(sent))
+        } else {
+            let prepared = h.f.engine.block_on(draft.prepare(h.spend_grant())).unwrap();
+            let held = sending();
+            let sent = async move { draft.broadcast(prepared).await.map(drop) };
+            (held, h.f.session.rt.spawn(sent))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!sent.is_finished() && net.handed() == 0, "psbt {psbt}");
+        let session = Arc::clone(&h.f.session);
+        let wallet = h.f.wallet;
+        let free = async move {
+            drop(session.abandoning(vec![wallet]).await);
+        };
+        let free = (h.f.engine)
+            .block_on(async { tokio::time::timeout(Duration::from_millis(300), free).await });
+        assert!(free.is_ok(), "psbt {psbt}: it holds something meanwhile");
+        drop(held);
+        h.f.engine.block_on(sent).unwrap().unwrap();
+        assert_eq!(net.handed(), 1, "psbt {psbt}");
+    }
+}
+
+/// "Send anyway" sends while the records still can't be read: the hand-over asks
+/// nothing twice. Where they fail to read only then, it asks.
+#[test]
+fn a_payment_past_records_that_cannot_be_read_goes_out() {
+    let h = Hooked::new();
+    h.coin();
+    let net = Arc::new(Net::default());
+    let goes = |accepted: &[u8], fails: bool| {
+        let draft = h.draft(&core_address(7), None, accepted);
+        *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        let prepared = h.f.engine.block_on(draft.prepare(h.spend_grant())).unwrap();
+        if fails {
+            h.forgets_the_records();
+        }
+        h.f.engine.block_on(draft.broadcast(prepared))
+    };
+    let refused = goes(&[], true);
+    assert!(
+        matches!(&refused, Err(EngineError::Contact(e)) if e.code() == "shielded.earlier_unchecked"),
+        "{refused:?}"
+    );
+    assert_eq!((net.handed(), h.reserved()), (0, 0));
+    goes(&[0], false).unwrap();
+    assert_eq!(net.handed(), 1);
 }

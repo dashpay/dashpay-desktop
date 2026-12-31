@@ -72,7 +72,9 @@ fn released(e: &EngineError) -> bool {
     let earlier = matches!(
         e,
         EngineError::Contact(ContactError::Shielded(
-            ShieldedError::EarlierOpen { .. } | ShieldedError::EarlierArrived { .. }
+            ShieldedError::EarlierOpen { .. }
+                | ShieldedError::EarlierArrived { .. }
+                | ShieldedError::EarlierUnchecked { .. }
         ))
     );
     earlier || matches!(
@@ -557,7 +559,7 @@ fn a_payment_stopped_for_an_earlier_one_is_let_go() {
     let txid = || "ab".repeat(32);
     assert!(stopped(ShieldedError::EarlierOpen { txid: txid() }));
     assert!(stopped(ShieldedError::EarlierArrived { txid: txid() }));
-    assert!(!stopped(ShieldedError::EarlierUnchecked { txid: txid() }));
+    assert!(stopped(ShieldedError::EarlierUnchecked { txid: txid() }));
     for e in [ShieldedError::EarlierOpen { txid: txid() }, ShieldedError::EarlierArrived { txid: txid() }] {
         let signed_elsewhere = draft_psbt_error(EngineError::Contact(ContactError::Shielded(e)));
         assert_eq!(signed_elsewhere.data, Some(ErrorData::Txid { txid: txid() }));

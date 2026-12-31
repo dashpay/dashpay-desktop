@@ -207,6 +207,9 @@ pub struct AbandonedPayment {
     pub from: PaidFrom,
     /// The wallet's records don't say that it was to them.
     pub unsure: bool,
+    /// The records of the open payments from the Shielded balance can't be
+    /// read: this stands for whatever they say.
+    pub unread: bool,
 }
 
 impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
@@ -218,6 +221,7 @@ impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
             arrived,
             from,
             unsure,
+            unread,
         } = p;
         Self {
             txid,
@@ -226,6 +230,7 @@ impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
             arrived,
             from: from.into(),
             unsure,
+            unread,
         }
     }
 }

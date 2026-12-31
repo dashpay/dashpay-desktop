@@ -201,6 +201,7 @@ fn open(tx: &Transaction, to: Option<&str>) -> AbandonedPayment {
         arrived: false,
         from: PaidFrom::Dash,
         unsure: false,
+        unread: false,
     }
 }
 

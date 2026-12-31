@@ -5,7 +5,7 @@ import { t } from "../../i18n";
 import { earlierWords, warningTexts, withAbandoned } from "./EarlierPayment";
 
 const DASH = { from: "dash" as const, unsure: false };
-const one = (txid: string, over: Partial<{ duffs: number | null; to: string | null; arrived: boolean }> = {}) => ({ txid, duffs: 5, to: "yAddress", arrived: false, ...DASH, ...over });
+const one = (txid: string, over: Partial<{ duffs: number | null; to: string | null; arrived: boolean }> = {}) => ({ txid, duffs: 5, to: "yAddress", arrived: false, unread: false, ...DASH, ...over });
 
 it("lists an abandoned payment once, with the address it pays", () => {
   const shield = { txid: "s", duffs: 1, state: "finish" as const, ...DASH };
@@ -71,6 +71,14 @@ describe("what the warning says of the payments that may still go through", () =
     expect(says([nobodys, dash])).toEqual([one, expect.stringContaining(WHO)]);
     expect(says([nobodys, dash, shielded])).toEqual([two, expect.stringContaining(WHO)]);
     expect(says([{ ...dash, duffs: null }])).toEqual(["An earlier payment to @mallory may still go through." + BOTH]);
+  });
+
+  it("says that it can't check, not that there is one, where the records can't be read", () => {
+    const unread = { ...nobodys, duffs: null, unread: true };
+    const ONE = " If one does, the recipient could get both.";
+    const CANT = "The app can't check right now whether an earlier payment from your Shielded balance to";
+    expect(says([unread], { who: undefined })).toEqual([`${CANT} this address may still go through.${ONE}`]);
+    expect(says([dash, unread], { who: undefined, several: true })).toEqual([expect.stringContaining("Your earlier payment of 5 DASH"), `${CANT} one of these addresses may still go through. If one does, that recipient could get both.`]);
   });
 
   it("shows each address what was paid to it", () => {

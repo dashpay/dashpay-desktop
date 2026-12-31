@@ -146,6 +146,17 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "send_route_finish").length)).toBe(1);
   });
 
+  test("where the payments from Shielded can't be read, Finish says so first, and pays past it", async ({ page }) => {
+    await open(page, "two-step-ready");
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.sendsUnread = true));
+    await page.locator(ROUTE_ROW).first().click();
+    await page.getByTestId("route-sheet-finish").click();
+    await expect(page.getByRole("dialog", { name: "Earlier payments can't be checked" })).toBeVisible();
+    await authorize(page, page.getByTestId("earlier-go"));
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "send_route_finish").length)).toBe(1);
+    await expect(page.getByTestId("route-sheet-refused")).toHaveCount(0);
+  });
+
   test("one that arrived is said once, and then Finish pays", async ({ page }) => {
     await open(page, "two-step-ready");
     await page.evaluate(() => void (window.__dwFixture!.world.send.abandoned = [{ txid: "ab".repeat(32), duffs: 50_000_000, to: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", arrived: true }]));
