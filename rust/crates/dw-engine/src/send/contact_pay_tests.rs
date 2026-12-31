@@ -258,6 +258,29 @@ fn a_restart_clears_a_payout_with_no_source_record_and_returns_its_address() {
     assert_eq!(states, ["not_sent"; 3]);
 }
 
+/// Once paid, that address is used, before the payment's record is there too:
+/// whether it was chosen again or paid as it was kept.
+#[test]
+fn a_returned_address_is_paid_once() {
+    for as_kept in [false, true] {
+        let f = fixture(false);
+        assert_eq!(f.write_payout(f.payout(BOB, "platform", MOVE, None)), None);
+        f.restart();
+        f.session.trust.set_trusted_only(as_kept);
+        for index in 0..2 {
+            f.credit(10 + index, 100_000_000);
+            let d = f.draft(BOB);
+            Seam::install(&d, Net::Accept);
+            let p = f.prepare(&d).unwrap();
+            let next = f.contact_address(BOB, index.into()).to_string();
+            assert_eq!(paid(&p), next, "as kept: {as_kept}");
+            let coins = p.summary().inputs.clone();
+            f.engine.block_on(d.broadcast(p)).unwrap();
+            coins.iter().for_each(|i| f.see_spent(i.outpoint));
+        }
+    }
+}
+
 /// A restored `.dwbackup` carries the payout rows but not their source
 /// records (the move record is `local:`, the artifact in dispatch.sqlite):
 /// a row this install did not write stays the lock, its address consumed,

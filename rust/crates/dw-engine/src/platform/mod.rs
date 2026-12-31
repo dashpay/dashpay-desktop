@@ -30,6 +30,7 @@ mod bringup;
 #[cfg(test)]
 mod close_unload_gate_tests;
 mod coin_choice;
+mod contact_addresses;
 mod contact_names;
 pub(crate) mod contact_payout;
 mod contacts;

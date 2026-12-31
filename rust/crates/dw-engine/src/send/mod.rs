@@ -65,7 +65,7 @@ use crate::{EngineError, NetworkSession, WalletId};
 
 pub use self::approval::{PaymentPayee, PaymentTerms};
 pub use self::contact::ContactRecipient;
-pub(crate) use self::contact::check_payee;
+pub(crate) use self::contact::{check_payee, reserve_contact_address};
 
 /// dash-qt `-maxtxfee` default: a fee above 0.1 DASH is absurd (QT-058).
 pub const MAX_TX_FEE: u64 = 10_000_000;
