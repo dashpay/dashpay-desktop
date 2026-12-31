@@ -1246,9 +1246,17 @@ impl From<platform_wallet::PlatformWalletError> for PlatformError {
         // what they wrap, or `storage` when that has no code.
         let mut leaf = e;
         let mut restoring = false;
-        while let Pw::PersisterRestore(inner) = leaf {
-            leaf = *inner;
-            restoring = true;
+        loop {
+            leaf = match library_reason(leaf) {
+                Pw::PersisterRestore(inner) => {
+                    restoring = true;
+                    *inner
+                }
+                reason => {
+                    leaf = reason;
+                    break;
+                }
+            };
         }
         match (wallet_leaf(leaf), restoring) {
             (Self::Internal { detail }, true) => Self::Storage {
@@ -1259,6 +1267,19 @@ impl From<platform_wallet::PlatformWalletError> for PlatformError {
     }
 }
 
+/// The error that says why a call failed, out of the library's two wrappers
+/// that only add whether anything of its payment had been sent.
+pub(crate) fn library_reason(
+    mut e: platform_wallet::PlatformWalletError,
+) -> platform_wallet::PlatformWalletError {
+    use platform_wallet::PlatformWalletError as Pw;
+    while let Pw::PaymentAlreadyDispatched { source, .. } | Pw::RefusedBeforeDispatch { source } = e
+    {
+        e = *source;
+    }
+    e
+}
+
 /// One library error that is not a restore envelope. Its SDK sources map
 /// through the shared conversion (review r2 N1), which does not recurse.
 fn wallet_leaf(e: platform_wallet::PlatformWalletError) -> PlatformError {
@@ -1267,7 +1288,6 @@ fn wallet_leaf(e: platform_wallet::PlatformWalletError) -> PlatformError {
         Pw::Sdk(source)
         | Pw::TokenOperationFailed { source, .. }
         | Pw::IdentityLookupFailed { source, .. } => source.into(),
-        Pw::RefusedBeforeDispatch { source } => (*source).into(),
         // The scan never reached Platform: `unavailable` unless the last
         // probe's failure says more.
         Pw::IdentityDiscoveryIncomplete { source, .. } => {
@@ -1767,6 +1787,43 @@ mod deep_envelope_tests {
         );
         let unknown = PlatformError::from(deep(dash_sdk::Error::Generic("leaf".into())));
         assert_eq!(unknown.code(), "platform.unavailable");
+    }
+
+    /// The library's wrappers that say whether anything was sent change no
+    /// code, for the platform's error and for the engine's.
+    #[test]
+    fn a_wrapped_library_error_reads_as_what_it_wraps() {
+        let refused = |source| PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(source),
+        };
+        let dispatched = |source| PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: None,
+            source: Box::new(source),
+        };
+        let network = || {
+            PlatformWalletError::Sdk(dash_sdk::Error::TimeoutReached(
+                std::time::Duration::ZERO,
+                String::new(),
+            ))
+        };
+        for wrapped in [
+            refused(network()),
+            dispatched(network()),
+            dispatched(refused(network())),
+            PlatformWalletError::PersisterRestore(Box::new(dispatched(network()))),
+        ] {
+            let shown = format!("{wrapped:?}");
+            assert_eq!(
+                PlatformError::from(wrapped),
+                PlatformError::Timeout,
+                "{shown}"
+            );
+        }
+        let missing = || PlatformWalletError::WalletNotFound(String::new());
+        for wrapped in [refused(missing()), dispatched(refused(missing()))] {
+            let read = EngineError::from(wrapped);
+            assert!(matches!(read, EngineError::WalletNotFound(_)), "{read:?}");
+        }
     }
 
     #[test]

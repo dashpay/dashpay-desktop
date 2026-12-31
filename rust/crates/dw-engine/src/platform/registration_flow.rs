@@ -622,7 +622,7 @@ pub(crate) fn claim_refusal(
 ) -> ClaimRefusal {
     use platform_wallet::PlatformWalletError as E;
     use platform_wallet::error::is_asset_lock_already_consumed;
-    ClaimRefusal::Error(match e {
+    ClaimRefusal::Error(match super::errors::library_reason(e) {
         E::InvitationAlreadyClaimed { .. } | E::InvitationClaimedByThisWallet { .. } => {
             return ClaimRefusal::Consumed { seen: true };
         }
@@ -4098,7 +4098,7 @@ fn call_error(
 pub(super) fn fund_error(e: platform_wallet::PlatformWalletError) -> FundError {
     use platform_wallet::PlatformWalletError as E;
     match e {
-        E::FinalityTimeout(_) => FundError::IsTimeout,
+        e if e.instant_lock_timeout().is_some() => FundError::IsTimeout,
         // The definite-rejection contract (`build.rs`: the row is gone, the
         // inputs are free). The wallet's broadcaster refuses only while SPV
         // is not started or has no peer: a wait for the network.
@@ -4349,10 +4349,7 @@ impl RegistrationLib for PwLib {
                 LockInfo {
                     outpoint: l.out_point,
                     registration: l.funding_type == AssetLockFundingType::IdentityRegistration,
-                    identity_index: match l.identity_index {
-                        platform_wallet::UNKNOWN_REGISTRATION_SLOT => 0,
-                        index => index,
-                    },
+                    identity_index: FundingKey::of_tracked(&l).identity_index,
                     account: l.account_index,
                     amount: l.amount,
                     status: match credit_costs::makes_no_identity(&l, least) {

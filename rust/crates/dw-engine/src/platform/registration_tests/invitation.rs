@@ -947,6 +947,11 @@ fn the_librarys_claim_refusals_read_as_the_flows() {
             ClaimRefusal::Consumed { seen: true },
             "{r:?}"
         );
+        // The library's check before it sends wraps the same answer.
+        let before = E::RefusedBeforeDispatch {
+            source: Box::new(r.error().0),
+        };
+        assert_eq!(read(before), ClaimRefusal::Consumed { seen: true }, "{r:?}");
     }
     for r in [
         Refusal::KeysTaken { broadcast: false },

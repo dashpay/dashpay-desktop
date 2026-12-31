@@ -361,6 +361,7 @@ impl From<WalletStorageError> for EngineError {
 
 impl From<PlatformWalletError> for EngineError {
     fn from(e: PlatformWalletError) -> Self {
+        let e = crate::platform::errors::library_reason(e);
         // Most Platform calls (contact requests, DPNS, transfers, tokens)
         // hand back the balance refusal still inside the SDK error.
         if let PlatformWalletError::Sdk(source)

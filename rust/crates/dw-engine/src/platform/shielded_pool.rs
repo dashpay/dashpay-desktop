@@ -2051,7 +2051,7 @@ pub(super) async fn authority(
 /// was sent. An unconfirmed result is no refusal, nor is a failed send
 /// whose notes the library holds: `spend` keeps both pending.
 pub(crate) fn spend_error(e: PlatformWalletError) -> ShieldedError {
-    match e {
+    match super::errors::library_reason(e) {
         PlatformWalletError::ShieldedInsufficientBalance {
             available,
             required,

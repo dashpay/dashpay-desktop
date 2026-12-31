@@ -139,7 +139,7 @@ const UNRECORDED_CONSUMED: &str = "asset-lock reconciliation requires persistenc
 /// refusal: Platform's "already consumed" for the lock the call applied.
 /// No other persistence error is.
 pub(crate) fn consumed_unrecorded(error: &PlatformWalletError) -> bool {
-    match error {
+    match error.dispatched_source() {
         PlatformWalletError::Persistence(detail) => detail.starts_with(UNRECORDED_CONSUMED),
         _ => false,
     }

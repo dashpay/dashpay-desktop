@@ -46,7 +46,7 @@ mod credit_costs;
 mod credit_transfer;
 mod credits;
 mod dashpay;
-mod errors;
+pub(crate) mod errors;
 mod flows;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
