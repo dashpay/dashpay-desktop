@@ -10,8 +10,14 @@
 //! which nobody can see, would hold the data root's lock against every
 //! relaunch.
 
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -23,6 +29,9 @@ pub const ENGINE_LIMIT: Duration = crate::state::QUIT_LIMIT;
 /// How much longer than the engine's close the rest of the exit may take.
 #[cfg(desktop)]
 const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "linux")]
+const WEBKIT_EXIT_LIMIT: Duration = Duration::from_secs(2);
 
 /// From the exit's start: the process ends by itself, or it is ended once the engine had `limit`. Of
 /// several calls the earliest end counts.
@@ -97,17 +106,36 @@ pub fn hide_for_exit<R: Runtime>(app: &AppHandle<R>) {
 /// runtime unmount first can leave them with a SIGBUS (#1858).
 #[cfg(target_os = "linux")]
 pub fn stop_webviews_for_exit<R: Runtime>(app: &AppHandle<R>) {
+    use gtk::glib::MainContext;
     use gtk::prelude::WidgetExtManual;
     use webkit2gtk::WebViewExt;
 
     for window in app.webview_windows().values() {
         if let Err(e) = window.with_webview(|webview| {
             let view = webview.inner();
+            let terminated = Arc::new(AtomicBool::new(false));
+            let observed = Arc::clone(&terminated);
+            view.connect_web_process_terminated(move |_, _| {
+                observed.store(true, Ordering::Release);
+            });
             view.stop_loading();
             view.terminate_web_process();
             // The web view owns the connection to the network process. Destroy
-            // it on the GTK thread so both helpers can tear down before exit.
+            // it on the GTK thread, then keep dispatching GLib teardown events
+            // until WebKit reports the web helper has exited or the bound ends.
             unsafe { view.destroy() };
+            drop(view);
+            let context = MainContext::default();
+            let deadline = Instant::now() + WEBKIT_EXIT_LIMIT;
+            while !terminated.load(Ordering::Acquire) && Instant::now() < deadline {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if !terminated.load(Ordering::Acquire) {
+                eprintln!("dw-app: WebKitGTK helper teardown reached its 2s bound");
+            }
         }) {
             eprintln!("dw-app: WebKitGTK exit cleanup: {e}");
         }

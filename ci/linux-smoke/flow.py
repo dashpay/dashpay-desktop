@@ -183,11 +183,29 @@ class App:
                     continue
         return None
 
+    def webkit_coredumps(self):
+        """Returns WebKit helper coredumps already recorded by systemd-coredump."""
+        if not shutil.which("coredumpctl"):
+            return set()
+        result = self.run(["coredumpctl", "--no-pager", "--no-legend", "--json=short", "list"])
+        if result.returncode != 0:
+            return set()
+        dumps = set()
+        for line in result.stdout.splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("COREDUMP_COMM") in {"WebKitWebProcess", "WebKitNetworkProcess"}:
+                dumps.add((record.get("COREDUMP_PID"), record.get("COREDUMP_TIMESTAMP"), record.get("COREDUMP_COMM")))
+        return dumps
+
     def quit(self, seconds=90):
         """Ctrl+Q, as a user does it. Returns how long the process took to end."""
         if not self.pid():
             raise Failed("the app was not running any more")
         begin = time.monotonic()
+        webkit_dumps_before = self.webkit_coredumps() if self.name == "appimage" else set()
         said = os.path.getsize(self.log.name)
         self.run(["xdotool", "search", "--onlyvisible", "--name", "DashPay Desktop", "windowfocus", "--sync", "key", "--delay",
                   "60", "ctrl+q"], timeout=20)
@@ -198,6 +216,9 @@ class App:
             crash = re.search(rb"[^\n]*(panicked at|Segmentation fault|SIGSEGV|SIGABRT)[^\n]*", log.read())
         if crash:
             raise Failed(f"the app crashed after Ctrl+Q: {crash.group(0).decode(errors='replace')[:300]}")
+        new_webkit_dumps = self.webkit_coredumps() - webkit_dumps_before
+        if new_webkit_dumps:
+            raise Failed(f"new WebKit helper coredump after AppImage quit: {sorted(new_webkit_dumps)!r}")
         self.session = None
         return time.monotonic() - begin
 
@@ -527,7 +548,9 @@ class Flow:
             return f"ended {took:.1f} s after Ctrl+Q, and the passphrase opens the wallet again"
 
         def leave():
-            return f"ended {app.quit():.1f} s after Ctrl+Q"
+            app.click("toolbar-lock")
+            app.wait("lock-field")
+            return f"locked and ended {app.quit():.1f} s after Ctrl+Q"
 
         self.step("appimage-first-start", [], lambda: app, start)
         self.step("appimage-restore", ["appimage-first-start"], lambda: app, restore, secret=True)
