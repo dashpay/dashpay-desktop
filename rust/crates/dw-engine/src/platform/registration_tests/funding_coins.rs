@@ -855,7 +855,9 @@ fn a_reopened_tracked_input_keeps_its_lock_and_resumes_after_funding() {
             let funding = Funding::new(&f, action);
             let wallet = &funding.lib.wallet;
             // The library applies the lock again as it loads: its input is no
-            // coin of the wallet's, locked by the user or not.
+            // coin of the wallet's, locked by the user or not. The balance is
+            // lower by the amount and the fee until the lock is sent or given
+            // up; given up, the input is a coin again.
             let read = snapshot(&f);
             assert!(read.coins.iter().all(|c| c.utxo.outpoint != input));
             f.engine.block_on(async {
