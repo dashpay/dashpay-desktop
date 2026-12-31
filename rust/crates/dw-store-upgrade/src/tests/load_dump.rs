@@ -319,7 +319,7 @@ pub(crate) fn managed(persister: std::sync::Arc<SqlitePersister>) -> Vec<String>
                 out.extend((info.tracked_asset_locks.values()).map(|l| lock_line(w, l)));
             }
         }
-        manager.shutdown().await;
+        let _ = manager.shutdown().await;
         out
     });
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
