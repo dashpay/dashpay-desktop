@@ -23,7 +23,7 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await expect(page.getByTestId("transfer-attention")).toHaveCount(0);
     const row = page.locator(ROUTE_ROW);
     await expect(row).toContainText("To");
-    await expect(row).toContainText("Pending");
+    await expect(row).toContainText("Not sent");
     await expect(row.locator(".address-line")).toHaveCount(1);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("breakdown-core").click();

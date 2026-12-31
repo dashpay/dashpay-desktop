@@ -2937,6 +2937,8 @@ mod tests {
                 true => {
                     assert_eq!(bound(&demo, key).as_deref(), Some(txid.as_str()));
                     assert_eq!(kept, Some((txid, 0)), "kept for later posts");
+                    let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+                    assert_eq!(dw_engine::test_support::route_settings(&session, wallet), 0, "no two-step payment");
                 }
                 false => {
                     assert_eq!(bound(&demo, key), None);

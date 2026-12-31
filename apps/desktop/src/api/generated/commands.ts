@@ -3013,11 +3013,22 @@ export function sendRouteFinish(walletId: string, id: string, grant: string, acc
 }
 
 /**
- * Cancels an unfinished two-step payment: step 2 never runs, and what
- * step 1 moved stays in the Dash wallet.
+ * Hands the transaction of a two-step payment whose state is `unknown`
+ * to the network again: the same one, so the recipient can't be paid
+ * twice. It reads `sending` until the answer.
  */
-export function sendRouteCancel(walletId: string, id: string): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_cancel", { walletId, id });
+export function sendRouteResume(walletId: string, id: string): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_resume", { walletId, id });
+}
+
+/**
+ * Cancels an unfinished two-step payment: step 2 never runs, and what
+ * step 1 moved stays in the Dash wallet. One whose state is `unknown` is
+ * abandoned, as `abandonTransaction` does, when `unanswered` is the
+ * transaction that state named as the user was asked; refused otherwise.
+ */
+export function sendRouteCancel(walletId: string, id: string, unanswered: string | null): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_cancel", { walletId, id, unanswered });
 }
 
 /**
@@ -6272,7 +6283,8 @@ export type CommandArgs = {
   send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: Array<string> };
   send_routes: { walletId: string };
   send_route_finish: { walletId: string; id: string; grant: string; acceptEarlier: Array<string> };
-  send_route_cancel: { walletId: string; id: string };
+  send_route_resume: { walletId: string; id: string };
+  send_route_cancel: { walletId: string; id: string; unanswered: string | null };
   send_route_dismiss: { walletId: string; id: string };
   platform_cancel_quote: { walletId: string; of: string };
   platform_cancel: { walletId: string; of: string; to: string; grant: string };
@@ -6940,6 +6952,7 @@ export type CommandResults = {
   send_route_start: SendRouteView;
   send_routes: Array<SendRouteView>;
   send_route_finish: SendRouteView;
+  send_route_resume: SendRouteView;
   send_route_cancel: SendRouteView;
   send_route_dismiss: null;
   platform_cancel_quote: PlatformCancelQuote;
@@ -7610,6 +7623,7 @@ export const COMMANDS: Record<CommandName, string> = {
   send_route_start: "identity",
   send_routes: "identity",
   send_route_finish: "identity",
+  send_route_resume: "identity",
   send_route_cancel: "identity",
   send_route_dismiss: "identity",
   platform_cancel_quote: "identity",

@@ -189,6 +189,11 @@ describe("two-step payment words", () => {
     });
     // Still moving after a lock took its authorization: it waits, with nothing to resume yet.
     expect(routeProgress(view({ kind: "moving" }), fmt)).toEqual({ kind: "stopped", text: "Payment pending. This can take a few minutes.", resume: false, ended: false });
+    // Handed over: sending until the answer, then sent, or that nobody can tell.
+    expect(routeProgress(view({ kind: "sending", txid: "a" }), fmt)).toEqual({ kind: "sending" });
+    const unknown = { kind: "stopped", text: expect.stringMatching(/^This payment may have been sent\./), ended: false, unknown: true };
+    expect(routeProgress(view({ kind: "unknown", txid: "a", held: true }), fmt)).toEqual({ ...unknown, resume: true });
+    expect(routeProgress(view({ kind: "unknown", txid: "a", held: false }), fmt)).toEqual({ ...unknown, resume: false });
     // Ended unpaid.
     expect(routeProgress(view({ kind: "notMoved" }), fmt)).toEqual({ kind: "stopped", text: "Payment failed. Nothing was sent.", resume: false, ended: true });
     expect(routeProgress(view({ kind: "cancelled", moved: true }), fmt)).toMatchObject({ kind: "stopped", resume: false, ended: true });
@@ -334,6 +339,18 @@ describe("SendRouteFlow", () => {
     expect([flow.watched, changes.mock.calls.length]).toEqual(["r1", 1]);
     flow.watch(null);
     expect(flow.watched).toBeNull();
+  });
+
+  it("resumes a payment without an answer by handing it over again, with no authorization", async () => {
+    const unknown = view({ kind: "unknown", txid: "a", held: true });
+    const sendRouteResume = vi.fn(async () => view({ kind: "sending", txid: "a" }));
+    const authorize = vi.fn();
+    const flow = new SendRouteFlow({ sendRouteResume, authorize } as unknown as SendRouteApi, "w");
+    expect(await flow.resume(unknown)).toMatchObject({ state: { kind: "sending" } });
+    expect([sendRouteResume.mock.calls, authorize.mock.calls.length]).toEqual([[["w", "r1"]], 0]);
+    sendRouteResume.mockRejectedValueOnce(appError("no_peers" as never));
+    expect(await flow.resume(unknown)).toBeNull();
+    expect(routeErrorText(flow.error!.error, flow.error!.call, fmt)).toBe("Not connected to the Dash network. Try again once the wallet is online.");
   });
 
   it("forgets a paid route at once when idle, else when the running call ends, and keeps a refusal for its card", async () => {
