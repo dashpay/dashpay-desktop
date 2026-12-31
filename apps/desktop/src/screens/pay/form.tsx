@@ -528,7 +528,7 @@ export function useMax(
   recipientRevision = "",
   acceptResult: () => boolean = () => true,
   offer: (max: number) => number = (max) => max,
-  basis = "",
+  choice = "",
 ) {
   const b = useBackend();
   const [refused, setRefused] = useState<{ of: string; why: { cause: unknown } | { asked: number; pending: number; max: number } } | null>(null);
@@ -537,8 +537,8 @@ export function useMax(
   const source = coinSource(advanced);
   const pending = usePaymentPending(walletId).confirming;
   const scope = JSON.stringify([walletId, source, fee, shown.unit, recipientRevision]);
-  // A refusal is said only of the coins, and of what they were (`basis`), that it was made for.
-  const refusedOf = JSON.stringify([walletId, source, basis]);
+  // A refusal is said only of the coins and the balance (`choice`) it was made for.
+  const refusedOf = JSON.stringify([walletId, source, choice]);
   const refusal = refused?.of === refusedOf ? refused.why : null;
   const currentScope = useRef(scope);
   currentScope.current = scope;

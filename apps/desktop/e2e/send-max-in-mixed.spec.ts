@@ -14,8 +14,8 @@ const from = (page: Page) => page.getByTestId("pay-from");
 const form = (page: Page) => page.getByTestId("pay-address-form");
 
 type Shielded = "is being bound" | "isn't read";
-async function open(page: Page, shielded: Shielded, set: { confirming?: boolean; sendable?: boolean } = {}) {
-  await page.goto(fixtureUrl("coins-all-mixed", "light", shielded === "isn't read" ? "&hold=shielded_status" : ""));
+async function open(page: Page, shielded: Shielded, set: { confirming?: boolean; sendable?: boolean; extra?: string } = {}) {
+  await page.goto(fixtureUrl("coins-all-mixed", "light", `${shielded === "isn't read" ? "&hold=shielded_status" : ""}${set.extra ?? ""}`));
   await page.getByTestId("shortcut-send").waitFor();
   await page.evaluate(({ binding, confirming, sendable }) => {
     const f = window.__dwFixture!;
@@ -86,6 +86,16 @@ for (const shielded of ["is being bound", "isn't read"] as const) {
     await expect(amount(page)).toHaveValue(/^1\.2/);
     await expect(form(page)).not.toContainText(SAYS);
     await expect(form(page)).not.toContainText(NONE);
+  });
+
+  test(`Max of the Dash wallet pressed while what it can send is still read answers all the same: Shielded ${shielded}`, async ({ page }) => {
+    await open(page, shielded, { extra: "&hold=max_spendable" });
+    await pick(page, "core");
+    await max(page).click();
+    await page.waitForTimeout(300);
+    await expect(form(page)).not.toContainText(SAYS);
+    await page.evaluate(() => window.__dwFixture!.release("max_spendable"));
+    await expect(form(page)).toContainText(SAYS);
   });
 
   test(`where Mixed can't be picked to pay either, Max doesn't send anybody there: Shielded ${shielded}`, async ({ page }) => {

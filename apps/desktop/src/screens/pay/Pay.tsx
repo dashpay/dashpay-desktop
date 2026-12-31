@@ -1191,7 +1191,7 @@ export function Pay({
     revision,
     () => addressNow.current?.route !== "platform" && ["core", "mixed", "auto"].includes(choiceNow.current),
     (most) => plainOffer(most, advanced.coins, core?.core, coinjoin?.state) ?? most,
-    JSON.stringify([choice, funds.available]),
+    choice,
   );
   // Max of the wallet's own choice, or of Shielded: the most that one balance, or both together, can send.
   const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | null>(null);
@@ -1211,8 +1211,11 @@ export function Pay({
   // Any balance and the Dash wallet leave out what is in Mixed: with nothing else to send, Max says that it is there, as
   // long as it can be picked.
   const mixedRow = rows.find((r) => r.source === "mixed");
-  const inMixed = !compact && (choice === "auto" || choice === "core") && advanced.coins === "any" && mixedRow?.reason === null && (mixedRow.duffs ?? 0) > 0
-    && (ownMax.nothing || (maxRefusal?.of === maxOf && "other" in maxRefusal && !maxRefusal.other))
+  // Nothing to send is said only while there is nothing: Shielded can answer after Max was refused, or meanwhile.
+  const hasNone = (funds.available ?? 0) === 0;
+  const ownRefusal = choice === "auto" && ownMax.nothing && !hasNone ? null : ownMax;
+  const inMixed = !compact && (choice === "auto" || choice === "core") && advanced.coins === "any" && hasNone && mixedRow?.reason === null && (mixedRow.duffs ?? 0) > 0
+    && (ownRefusal?.nothing || (maxRefusal?.of === maxOf && "other" in maxRefusal && !maxRefusal.other))
     ? t("pay.funds.inMixed", { mixed: sourceLabel("mixed"), from: t("pay.contact.from.title") }) : null;
   const sharedMax: typeof ownMax & { busy?: boolean; why?: string | null } = {
     run: async () => {
@@ -1223,8 +1226,8 @@ export function Pay({
       if (!maxByShielded && funds.available === funds.own) return ownMax.run();
       fillMax(funds.available);
     },
-    error: shielded.maxError ?? inMixed ?? maxProblem ?? ownMax.error,
-    line: shielded.maxError ? { line: t("pay.amountLine.maxRefused"), hint: shielded.maxError } : ownMax.line,
+    error: shielded.maxError ?? inMixed ?? maxProblem ?? ownRefusal?.error ?? null,
+    line: shielded.maxError ? { line: t("pay.amountLine.maxRefused"), hint: shielded.maxError } : ownRefusal?.line ?? null,
     clearError: () => {
       setMaxRefusal(null);
       ownMax.clearError();
