@@ -776,6 +776,10 @@ impl NetworkSession {
         let dir = data_dir.clone();
         let (appdb, names) = tokio::task::spawn_blocking(move || open_app_db(&dir)).await??;
         let appdb = Arc::new(appdb);
+        {
+            let (dir, db) = (data_dir.clone(), Arc::clone(&appdb));
+            tokio::task::spawn_blocking(move || crate::dropped_locks::note(&dir, &db)).await??;
+        }
         // Before the persister holds wallet.sqlite and once app.sqlite,
         // where its records go, is open: no other writer can touch the
         // store, and the load reads what was dropped (#739, Q112).
