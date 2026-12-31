@@ -47,7 +47,7 @@ export function earlierWords({ looking, quiet, asks }: Pick<Earlier, "looking" |
 export const EARLIER_TEXT = "earlier-text";
 
 /** An earlier payment as Send warns of it; `to`: the Dash address among those the new one pays, for an abandoned one. */
-export type Warned = EarlierPayment & { to?: string | null; /** The app knows of none: the records can't be read. */ unread?: boolean };
+export type Warned = Omit<EarlierPayment, "abandoned"> & { to?: string | null; /** The app knows of none: the records can't be read. */ unread?: boolean };
 
 /** What the abandoned payments are looked for by: the Dash addresses the new payment pays, and whom it is to. `own`:
  * those in the way of a payment of the Dash wallet's own coins, by its estimate: one that spends an abandoned one's coin
@@ -76,7 +76,7 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
   const status = useShieldedStatus(walletId, false, someone).data;
   const read = useEarlierPayments(walletId, to, who ? shieldPayee(who) : null);
   const abandoned = useAbandonedPayments(walletId, dash.to, dash.payee);
-  const all = withAbandoned(someone ? (read.data ?? []) : [], abandoned.data ?? [], dash.own);
+  const all = withAbandoned(someone ? (read.data ?? []) : [], abandoned.data ?? [], answersFor(abandoned, dash.payee, to, who), dash.own);
   // `null`: a wallet that makes no payment to a Shielded address.
   const reads = [...(someone && status !== null ? [read] : []), ...(dash.to.length > 0 || dash.payee !== null ? [abandoned] : [])];
   const failed = reads.some((r) => r.isError);
@@ -92,7 +92,7 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
     return () => (clearTimeout(says), setLate(false));
   }, [looking]);
   // A question whose next look failed is not asked again: it may have been answered.
-  const unread: EarlierPayment | null = failed ? { txid: "", duffs: null, state: "unchecked", from: "dash", unsure: true } : null;
+  const unread: Warned | null = failed ? { txid: "", duffs: null, state: "unchecked", from: "dash", unsure: true } : null;
   const asks = unread ?? asked ?? null;
   return {
     to,
@@ -125,13 +125,20 @@ export function useEarlier(walletId: string, to: string | null, who: Person | un
 const spares = (abandoned: readonly AbandonedPayment[], own?: readonly AbandonedPayment[]): string[] =>
   own ? abandoned.filter((p) => p.from === "dash" && !own.some((o) => o.txid === p.txid)).map((p) => p.txid) : [];
 
-/** `earlier` with the abandoned payments, each once, less those the new payment can't go through beside (`AbandonedAsk`). */
-export function withAbandoned(earlier: readonly EarlierPayment[], abandoned: readonly AbandonedPayment[], own?: readonly AbandonedPayment[]): Warned[] {
+/** Whether `read`, the abandoned payments to `payee`, is an answer about all that the look for `who` at `to` asked: the
+ * same person, at the same addresses. */
+export const answersFor = (read: Parameters<typeof isAnswered>[0], payee: KnownPayee | null, to: string | null, who: Pick<Person, "identity" | "dash"> | undefined): boolean =>
+  isAnswered(read) && (to === null || to === payee?.shielded) && (!who || (who.identity === payee?.identity && (who.dash ?? null) === payee.dash));
+
+/** `earlier` with the abandoned payments, each once, less those the new payment can't go through beside (`AbandonedAsk`).
+ * `answered`: `abandoned` alone says which there are (`answersFor`), as `earlier` isn't read again for a change of the history. */
+export function withAbandoned(earlier: readonly EarlierPayment[], abandoned: readonly AbandonedPayment[], answered: boolean, own?: readonly AbandonedPayment[]): Warned[] {
   const spared = new Set(spares(abandoned, own));
-  const known = new Map(abandoned.map((p) => [p.txid, p]));
-  const listed = new Set(earlier.map((p) => p.txid));
+  const told = new Set(abandoned.map((p) => p.txid));
+  const kept = earlier.filter((p) => !p.abandoned || (!answered && !told.has(p.txid)));
+  const listed = new Set(kept.map((p) => p.txid));
   return [
-    ...earlier.map((p): Warned => ({ ...p, to: known.get(p.txid)?.to })),
+    ...kept,
     ...abandoned.filter((p) => !listed.has(p.txid)).map((p): Warned => ({ txid: p.txid, duffs: p.duffs, state: p.arrived ? "arrived" : "warn", from: p.from, unsure: p.unsure, to: p.to, ...(p.unread && { unread: true }) })),
   ].filter((p) => !spared.has(p.txid));
 }

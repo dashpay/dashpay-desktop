@@ -960,16 +960,16 @@ function settleArrived(s: ShieldedWorld, to: string | null, payee: Pick<ShieldPa
 /** `earlier_payments`: the open payments to the person at `to` that stand between them and a new one. */
 function earlierOf(s: ShieldedWorld, to: string | null, payee: Pick<ShieldPayee, "identity"> | null): EarlierPayment[] {
   settleArrived(s, to, payee);
-  const untold = (s.untold ?? []).filter((p) => paidThem(p, to, payee)).map((p): EarlierPayment => ({ txid: p.txid, duffs: delivers(s, p) ?? null, state: "arrived", from: "dash", unsure: false }));
+  const untold = (s.untold ?? []).filter((p) => paidThem(p, to, payee)).map((p): EarlierPayment => ({ txid: p.txid, duffs: delivers(s, p) ?? null, state: "arrived", from: "dash", unsure: false, abandoned: false }));
   const same = s.pendingShields.filter((p) => paidThem(p, to, payee));
   const open = same.flatMap((p): EarlierPayment[] => {
     if (p.said) return [];
     // The oldest is the first: one with a later payment to them waits for no Finish.
     const finishes = p.recipient === to && !p.paidSince && p === same[same.length - 1];
-    if (p.recipientUnavailable) return [{ txid: p.txid, duffs: null, state: "warn", from: "dash", unsure: true }];
+    if (p.recipientUnavailable) return [{ txid: p.txid, duffs: null, state: "warn", from: "dash", unsure: true, abandoned: false }];
     const open = payee ? (finishes ? "finish" : "warn") : p.consumptionUnknown ? "warn" : null;
     const state = s.earlier?.[p.txid] ?? (p.used ? "unconfirmed" : open);
-    return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state, from: "dash", unsure: false }];
+    return state === null ? [] : [{ txid: p.txid, duffs: s.unlisted?.includes(p.txid) ? null : (delivers(s, p) ?? null), state, from: "dash", unsure: false, abandoned: false }];
   });
   return [...untold, ...open];
 }
@@ -1003,7 +1003,7 @@ export function admitPayee(w: World, payee: KnownPayee | null | undefined, accep
 }
 
 /** `abandoned_payments`: those to one of `to`, or to `payee`, that a payment which spends `spends` can go through beside. */
-export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "identity"> & { dash?: string | null } | null | undefined, spends: string[] = []): AbandonedPayment[] =>
+export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "identity"> & { dash?: string | null; shielded?: string | null } | null | undefined, spends: string[] = []): AbandonedPayment[] =>
   [
     ...(w.send.abandoned ?? [])
       .filter((p) => (to.includes(p.to) || (!!payee && (!!p.nobodys || p.identity === payee.identity || p.to === payee.dash))) && !(p.coin && spends.includes(p.coin)))
@@ -1330,7 +1330,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
   earlier_payments: ({ walletId, to, payee }: { walletId: string; to: string | null; payee: ShieldPayee | null }, ctx: Ctx) => {
     // Its own records say so where nobody was paid, whatever Shielded can do now.
     const records = ctx.world.pending.shielded;
-    const sends = openSendsOf(ctx.world, [], payee || to ? { ...payee, identity: payee?.identity ?? "", shielded: to } : null).map(({ txid, duffs, from, unsure }): EarlierPayment => ({ txid, duffs, state: "warn", from, unsure }));
+    const sends = abandonedOf(ctx.world, [], payee || to ? { ...payee, identity: payee?.identity ?? "", shielded: to } : null).map(({ txid, duffs, arrived, from, unsure }): EarlierPayment => ({ txid, duffs, state: arrived ? "arrived" : "warn", from, unsure, abandoned: true }));
     if (records && ![...records.pendingShields, ...(records.untold ?? [])].some((p) => paidThem(p, to, payee))) return sends;
     const s = shieldedOf(ctx, walletId, "earlier_payments");
     const open = s.pendingShields.length;

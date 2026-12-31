@@ -1333,6 +1333,7 @@ pub(super) async fn standing(
             state,
             from: PaidFrom::Dash,
             unsure: e.unsure,
+            abandoned: false,
         })
         .chain(abandoned)
         .collect())
@@ -1358,6 +1359,7 @@ async fn abandoned(
             },
             from: a.from,
             unsure: a.unsure,
+            abandoned: true,
         })
         .collect())
 }

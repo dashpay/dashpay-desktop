@@ -36,6 +36,7 @@ use super::attribution::Payees;
 use super::errors::{PlatformError, ShieldedError};
 use super::shielded_kept;
 use super::shielded_pool::{self as pool, KeptPayee};
+use super::withdrawal::expected_duffs;
 use crate::{EngineError, NetworkSession, WalletId};
 
 /// How far behind a node that answers a pass may be.
@@ -124,7 +125,6 @@ pub(super) async fn to_them(
         }
         let named = matches!(payee, KeptPayee::Named(_));
         let lost = matches!(payee, KeptPayee::Lost);
-        let duffs = (row.as_ref()).map_or(0, |row| row.amount / CREDITS_PER_DUFF);
         let counterparty = row.as_ref().and_then(|row| row.counterparty.as_deref());
         let paid = match (kind, row.as_ref().map(|row| &row.kind)) {
             (Some(ArtifactKind::Withdraw), _) | (None, Some(Kind::Withdrawal)) => Paid::Dash(
@@ -147,10 +147,15 @@ pub(super) async fn to_them(
         else {
             continue;
         };
+        let duffs = row.as_ref().and_then(|row| match &paid {
+            // Core's fee may come out of it; not said where that isn't known.
+            Paid::Dash(_) => expected_duffs(row.amount, session.known_rules()?).ok(),
+            _ => Some(row.amount / CREDITS_PER_DUFF),
+        });
         found.push(OpenSend {
             id: Txid::from_byte_array(id),
             sure,
-            duffs: (duffs != 0).then_some(duffs),
+            duffs: duffs.filter(|duffs| *duffs != 0),
             to: address,
             // Not one whose records name somebody who still has to be warned.
             ends: !unread

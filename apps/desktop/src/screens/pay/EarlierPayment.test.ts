@@ -2,30 +2,81 @@ import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { t } from "../../i18n";
-import { earlierWords, warningTexts, withAbandoned } from "./EarlierPayment";
+import { answersFor, earlierWords, warningTexts, withAbandoned } from "./EarlierPayment";
 
 const DASH = { from: "dash" as const, unsure: false };
+const SHIELD = { txid: "s", duffs: 1, state: "finish" as const, ...DASH, abandoned: false };
 const one = (txid: string, over: Partial<{ duffs: number | null; to: string | null; arrived: boolean }> = {}) => ({ txid, duffs: 5, to: "yAddress", arrived: false, unread: false, ...DASH, ...over });
 
 it("lists an abandoned payment once, with the address it pays", () => {
-  const shield = { txid: "s", duffs: 1, state: "finish" as const, ...DASH };
   const listed = { txid: "a", duffs: 5, state: "warn" as const, ...DASH };
-  expect(withAbandoned([shield, listed], [one("a"), one("b", { to: null, arrived: true })])).toEqual([
-    { ...shield, to: undefined },
+  expect(withAbandoned([SHIELD, { ...listed, abandoned: true }], [one("a"), one("b", { to: null, arrived: true })], true)).toEqual([
+    SHIELD,
     { ...listed, to: "yAddress" },
     { txid: "b", duffs: 5, state: "arrived", ...DASH, to: null },
   ]);
 });
 
+it("lists one that both know of once, as it asks or warns", () => {
+  const warned = { ...SHIELD, state: "warn" as const };
+  for (const answered of [true, false]) {
+    expect(withAbandoned([SHIELD], [one("s")], answered)).toEqual([SHIELD]);
+    expect(withAbandoned([warned], [one("s"), one("b")], answered).map((p) => p.txid)).toEqual(["s", "b"]);
+  }
+});
+
+it("says of an abandoned payment what the last read of them does", () => {
+  const listed = { txid: "a", duffs: 5, state: "warn" as const, ...DASH, abandoned: true };
+  const warned = { ...SHIELD, txid: "w", state: "warn" as const };
+  expect(withAbandoned([SHIELD, warned, listed], [], true)).toEqual([SHIELD, warned]);
+  expect(withAbandoned([listed], [one("a", { arrived: true })], true).map((p) => p.state)).toEqual(["arrived"]);
+  expect(withAbandoned([SHIELD, listed], [], false)).toEqual([SHIELD, listed]);
+});
+
+describe("whether the last read of the abandoned payments answers for the person the form pays", () => {
+  const answered = { isSuccess: true, isFetching: false, isPlaceholderData: false };
+  const who = { identity: "m", dash: "yMallory" };
+  const payee = { identity: "m", shielded: "z", dash: "yMallory" };
+
+  it("does for the same person at the same addresses", () => {
+    expect(answersFor(answered, payee, "z", who)).toBe(true);
+    expect(answersFor(answered, payee, null, who)).toBe(true);
+    expect(answersFor(answered, { identity: "b", shielded: null, dash: null }, null, { identity: "b", dash: null })).toBe(true);
+  });
+
+  it("doesn't for an entered Shielded address, alone or with several recipients", () => {
+    expect(answersFor(answered, null, "z", undefined)).toBe(false);
+  });
+
+  it("doesn't once an address of theirs is another", () => {
+    expect(answersFor(answered, payee, "z2", who)).toBe(false);
+    expect(answersFor(answered, payee, "z", { ...who, dash: "yOther" })).toBe(false);
+    expect(answersFor(answered, { ...payee, shielded: null }, "z", who)).toBe(false);
+  });
+
+  it("doesn't for somebody else, nor while it is what an earlier look said, nor once it failed", () => {
+    expect(answersFor(answered, payee, null, { identity: "b", dash: null })).toBe(false);
+    expect(answersFor({ ...answered, isPlaceholderData: true }, payee, "z", who)).toBe(false);
+    expect(answersFor({ ...answered, isFetching: true }, payee, "z", who)).toBe(false);
+    expect(answersFor({ ...answered, isSuccess: false }, payee, "z", who)).toBe(false);
+  });
+});
+
+it("keeps one that the last read of them doesn't answer for", () => {
+  const listed = { txid: "a", duffs: 5, state: "warn" as const, ...DASH, from: "shielded" as const, abandoned: true };
+  expect(withAbandoned([listed], [one("b")], false).map((p) => p.txid)).toEqual(["a", "b"]);
+  expect(withAbandoned([listed], [one("a", { arrived: true })], false).map((p) => p.state)).toEqual(["arrived"]);
+});
+
 it("leaves out one whose coin the Dash wallet's payment spends, and keeps the others", () => {
-  const listed = { txid: "a", duffs: 5, state: "warn" as const, ...DASH };
-  expect(withAbandoned([listed], [one("a"), one("b")], [one("b")]).map((p) => p.txid)).toEqual(["b"]);
-  expect(withAbandoned([listed], [one("a"), one("b")]).map((p) => p.txid)).toEqual(["a", "b"]);
+  const listed = { txid: "a", duffs: 5, state: "warn" as const, ...DASH, abandoned: true };
+  expect(withAbandoned([listed], [one("a"), one("b")], true, [one("b")]).map((p) => p.txid)).toEqual(["b"]);
+  expect(withAbandoned([listed], [one("a"), one("b")], true).map((p) => p.txid)).toEqual(["a", "b"]);
 });
 
 it("keeps one from the Shielded balance that the Dash wallet's estimate doesn't know of yet", () => {
-  const sent = { txid: "s", duffs: 5, state: "warn" as const, from: "shielded" as const, unsure: false };
-  expect(withAbandoned([sent], [one("s", { from: "shielded" } as never), one("b")], []).map((p) => p.txid)).toEqual(["s"]);
+  const sent = { txid: "s", duffs: 5, state: "warn" as const, from: "shielded" as const, unsure: false, abandoned: true };
+  expect(withAbandoned([sent], [one("s", { from: "shielded" } as never), one("b")], true, []).map((p) => p.txid)).toEqual(["s"]);
 });
 
 describe("what the warning says of the payments that may still go through", () => {
