@@ -1264,7 +1264,10 @@ impl From<platform_wallet::PlatformWalletError> for PlatformError {
 fn wallet_leaf(e: platform_wallet::PlatformWalletError) -> PlatformError {
     use platform_wallet::PlatformWalletError as Pw;
     match e {
-        Pw::Sdk(source) | Pw::TokenOperationFailed { source, .. } => source.into(),
+        Pw::Sdk(source)
+        | Pw::TokenOperationFailed { source, .. }
+        | Pw::IdentityLookupFailed { source, .. } => source.into(),
+        Pw::RefusedBeforeDispatch { source } => (*source).into(),
         // The scan never reached Platform: `unavailable` unless the last
         // probe's failure says more.
         Pw::IdentityDiscoveryIncomplete { source, .. } => {

@@ -4109,8 +4109,15 @@ pub(super) fn fund_error(e: platform_wallet::PlatformWalletError) -> FundError {
         // The failures before the lock is built and tracked.
         e @ (E::AssetLockTransaction(_)
         | E::AssetLockInsufficientFunds { .. }
+        | E::AssetLockFundsAwaitingFinality { .. }
         | E::InputMidBroadcast { .. }
+        | E::RefusedBeforeDispatch { .. }
         | E::TransactionBuild(_)) => FundError::NotSent(e.into()),
+        // Signed, then dropped with its row and its inputs freed, as a lock
+        // the broadcaster refused.
+        E::AssetLockAbandonedBeforeSend { reason, .. } => {
+            FundError::Rejected(PlatformError::Storage { detail: reason })
+        }
         // Raised once the lock is signed (its wallet left before tracking,
         // or over the asset lock's input cap): the step stays `MaybeSent`,
         // which Repair settles, so neither reads as not sent. The input cap
@@ -4623,6 +4630,10 @@ impl RegistrationLib for PwLib {
                 // lock stays tracked; the network is waited for.
                 platform_wallet::PlatformWalletError::TransactionBroadcastUnconfirmed(_) => {
                     FundError::Failed(PlatformError::Unavailable)
+                }
+                // Says nothing of the lock's earlier sends.
+                e @ platform_wallet::PlatformWalletError::RefusedBeforeDispatch { .. } => {
+                    FundError::Failed(e.into())
                 }
                 e => fund_error(e),
             })

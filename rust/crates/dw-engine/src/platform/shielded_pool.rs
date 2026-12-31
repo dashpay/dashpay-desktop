@@ -1859,16 +1859,13 @@ fn account_fee(
     kind: ShieldedFeeKind,
 ) -> Result<u64, ShieldedError> {
     match select_notes_with_fee(notes, credits, MIN_ACTIONS, kind, version) {
-        Ok((selected, _, fee)) => {
-            let max = bound::max_notes(kind, version)?;
-            if selected.len() > max {
-                return Err(ShieldedError::TooManyNotes {
-                    notes: selected.len() as u64,
-                    max: max as u64,
-                    most: bound::most_in_one_move(notes, max, kind, version)?,
-                });
-            }
-            Ok(fee)
+        Ok((_, _, fee)) => Ok(fee),
+        Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed, max }) => {
+            Err(ShieldedError::TooManyNotes {
+                notes: needed as u64,
+                max: max as u64,
+                most: bound::most_in_one_move(notes, max, kind, version)?,
+            })
         }
         Err(PlatformWalletError::ShieldedInsufficientBalance { required, .. }) => {
             Err(ShieldedError::InsufficientFunds {
@@ -2046,9 +2043,21 @@ pub(crate) fn spend_error(e: PlatformWalletError) -> ShieldedError {
             needed: required,
             available,
         },
+        PlatformWalletError::ShieldedBalanceHeld {
+            available,
+            required: Some(required),
+            ..
+        } => ShieldedError::InsufficientFunds {
+            needed: required,
+            available,
+        },
         PlatformWalletError::ShieldedTooManyNotes {
             required_notes,
             max_notes,
+        }
+        | PlatformWalletError::ShieldedSpendTooManyNotes {
+            needed: required_notes,
+            max: max_notes,
         } => ShieldedError::TooManyNotes {
             notes: required_notes as u64,
             max: max_notes as u64,

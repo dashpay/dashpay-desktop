@@ -726,8 +726,8 @@ fn plan(
 }
 
 /// The library's selection of `credits` from `pool` as `account`'s
-/// transition, and the total of its notes; `None` when the notes do not
-/// cover it.
+/// transition, and the total of its notes; `None` when the notes one
+/// transition carries do not cover it.
 fn transition(
     pool: &[&ShieldedNote],
     account: u32,
@@ -750,7 +750,8 @@ fn transition(
         ))),
         Err(
             PlatformWalletError::ShieldedInsufficientBalance { .. }
-            | PlatformWalletError::ShieldedNoUnspentNotes,
+            | PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedSpendTooManyNotes { .. },
         ) => Ok(None),
         Err(e) => Err(PlatformError::from(e).into()),
     }

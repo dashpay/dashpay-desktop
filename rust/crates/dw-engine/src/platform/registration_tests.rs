@@ -2661,6 +2661,42 @@ fn fund_error_maps_the_refusals_after_a_signature_to_failed() {
     }
 }
 
+/// A refusal the library gives before it builds a lock is not sent, with the
+/// code of its cause; a lock it signed and dropped because its row could not
+/// be stored is one the broadcaster refused.
+#[test]
+fn fund_error_maps_the_librarys_refusals_before_a_send() {
+    use platform_wallet::PlatformWalletError as E;
+    let offline = || {
+        E::Sdk(dash_sdk::Error::StaleNode(
+            dash_sdk::error::StaleNodeError::Time {
+                expected_timestamp_ms: 2,
+                received_timestamp_ms: 1,
+                tolerance_ms: 0,
+            },
+        ))
+    };
+    let refused = E::RefusedBeforeDispatch {
+        source: Box::new(offline()),
+    };
+    assert_eq!(
+        flow::fund_error(refused),
+        FundError::NotSent(PlatformError::Unavailable)
+    );
+    let waiting = E::AssetLockFundsAwaitingFinality { waiting: 1 };
+    assert!(matches!(flow::fund_error(waiting), FundError::NotSent(_)));
+    let unstored = E::AssetLockAbandonedBeforeSend {
+        out_point: OutPoint::null(),
+        reason: "disk full".into(),
+        retryable: false,
+    };
+    let detail = "disk full".into();
+    assert_eq!(
+        flow::fund_error(unstored),
+        FundError::Rejected(PlatformError::Storage { detail })
+    );
+}
+
 /// The dispatch state of `draft`'s funding step, if it has one.
 fn funding_state(f: &Fixture, draft: i64) -> Option<crate::platform::DispatchState> {
     let steps = f
