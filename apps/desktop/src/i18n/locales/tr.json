@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "Önceki ödemeniz kontrol ediliyor…",
   "pay.earlier.finish": "{name} adlı alıcıya {amount} tutarındaki önceki ödemeniz hâlâ gerçekleşebilir. Yeniden ödemeden önce onu tamamlayın.",
   "pay.earlier.finishGo": "Ödemeyi tamamla",
+  "pay.earlier.nobody": "Dash cüzdanınızdan önceki bir ödeme hâlâ gerçekleşebilir ve uygulama kime yapıldığını bilemiyor. {name} adlı alıcıya yapıldıysa ikisi de ulaşabilir.",
+  "pay.earlier.nobodyAddress": "Dash cüzdanınızdan önceki bir ödeme hâlâ gerçekleşebilir ve uygulama kime yapıldığını bilemiyor. Bu adrese yapıldıysa alıcı ikisini de alabilir.",
   "pay.earlier.notArrived": "Ulaşmadı",
   "pay.earlier.reviewAgain": "Önceki bir ödeme hâlâ gerçekleşebilir. Göndermeden önce bu ödemeyi yeniden inceleyin.",
   "pay.earlier.saidArrived": "Ulaştığını söylediniz.",

@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "Frühere Zahlung wird geprüft…",
   "pay.earlier.finish": "Deine frühere Zahlung über {amount} an {name} kann noch durchgehen. Schließe sie ab, bevor du erneut an {name} bezahlst.",
   "pay.earlier.finishGo": "Zahlung abschließen",
+  "pay.earlier.nobody": "Eine frühere Zahlung aus deiner Dash-Wallet kann noch durchgehen, und die App kann nicht erkennen, an wen sie ging. Falls sie an {name} ging, könnten beide ankommen.",
+  "pay.earlier.nobodyAddress": "Eine frühere Zahlung aus deiner Dash-Wallet kann noch durchgehen, und die App kann nicht erkennen, an wen sie ging. Falls sie an diese Adresse ging, könnte der Empfänger beide erhalten.",
   "pay.earlier.notArrived": "Nicht angekommen",
   "pay.earlier.reviewAgain": "Eine frühere Zahlung kann noch durchgehen. Prüfe diese Zahlung vor dem Senden noch einmal.",
   "pay.earlier.saidArrived": "Du hast gesagt, sie ist angekommen.",

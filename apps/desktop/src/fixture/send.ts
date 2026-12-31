@@ -100,6 +100,8 @@ export interface FixtureAbandoned {
   to: string;
   identity?: string;
   arrived?: boolean;
+  /** Whom it was to is not known: it may be to any contact or username. */
+  nobodys?: boolean;
   /** The coin (`txid:vout`) it spends: a new payment that spends it too can't go beside it. */
   coin?: string;
 }

@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "Comprobando tu pago anterior…",
   "pay.earlier.finish": "Tu pago anterior de {amount} a {name} aún puede completarse. Termínalo antes de volver a pagarle.",
   "pay.earlier.finishGo": "Terminar pago",
+  "pay.earlier.nobody": "Un pago anterior desde tu billetera Dash aún puede completarse, y la app no puede saber a quién iba. Si iba a {name}, podría recibir ambos.",
+  "pay.earlier.nobodyAddress": "Un pago anterior desde tu billetera Dash aún puede completarse, y la app no puede saber a quién iba. Si iba a esta dirección, el destinatario podría recibir ambos.",
   "pay.earlier.notArrived": "No llegó",
   "pay.earlier.reviewAgain": "Un pago anterior aún puede completarse. Revisa este pago de nuevo antes de enviarlo.",
   "pay.earlier.saidArrived": "Dijiste que llegó.",

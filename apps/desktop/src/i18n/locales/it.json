@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "Controllo del pagamento precedente…",
   "pay.earlier.finish": "Il tuo pagamento precedente di {amount} a {name} può ancora andare a buon fine. Completalo prima di pagare di nuovo.",
   "pay.earlier.finishGo": "Completa pagamento",
+  "pay.earlier.nobody": "Un pagamento precedente dal tuo portafoglio Dash può ancora andare a buon fine, e l’app non può sapere a chi era destinato. Se era destinato a {name}, potrebbero arrivare entrambi.",
+  "pay.earlier.nobodyAddress": "Un pagamento precedente dal tuo portafoglio Dash può ancora andare a buon fine, e l’app non può sapere a chi era destinato. Se era destinato a questo indirizzo, il destinatario potrebbe riceverli entrambi.",
   "pay.earlier.notArrived": "Non è arrivato",
   "pay.earlier.reviewAgain": "Un pagamento precedente può ancora andare a buon fine. Rivedi questo pagamento prima di inviarlo.",
   "pay.earlier.saidArrived": "Hai detto che è arrivato.",

@@ -16,7 +16,7 @@ const reviews = (page: Page) => review(page).and(page.locator(":enabled")).click
 const warning = (page: Page) => page.getByTestId("earlier-warning-text");
 
 type Who = "mallory" | "bob" | "grace";
-type Abandoned = { txid?: string; duffs?: number | null; to?: string; who?: Who; arrived?: boolean; coin?: "first" };
+type Abandoned = { txid?: string; duffs?: number | null; to?: string; who?: Who; arrived?: boolean; coin?: "first"; nobodys?: boolean };
 
 async function abandoned(page: Page, ...all: Abandoned[]) {
   await page.evaluate(
@@ -24,7 +24,7 @@ async function abandoned(page: Page, ...all: Abandoned[]) {
       const f = window.__dwFixture!;
       const w = f.world.wallets[0];
       const first = w.coins.find((c) => c.spendable)!.outpoint;
-      f.world.send.abandoned = all.map((a) => ({ txid: a.txid ?? txid, duffs: a.duffs === undefined ? 50_000_000 : a.duffs, to: a.to ?? payee, ...(a.who && { identity: identities[a.who] }), ...(a.arrived && { arrived: true }), ...(a.coin && { coin: `${first.txid}:${first.vout}` }) }));
+      f.world.send.abandoned = all.map((a) => ({ txid: a.txid ?? txid, duffs: a.duffs === undefined ? 50_000_000 : a.duffs, to: a.to ?? payee, ...(a.who && { identity: identities[a.who] }), ...(a.arrived && { arrived: true }), ...(a.nobodys && { nobodys: true }), ...(a.coin && { coin: `${first.txid}:${first.vout}` }) }));
       f.emit({ kind: "historyChanged", network: f.world.launch.network.dirName, walletId: w.summary.walletId, txids: [] });
     },
     { all, txid: TXID, payee: PAYEE, identities: { mallory: IDENTITY.mallory, bob: IDENTITY.bob, grace: IDENTITY.grace } },
@@ -235,6 +235,21 @@ test("a username and a contact are warned by name, at whichever address it was p
   await page.getByTestId("pay-amount").fill("0.01");
   await reviews(page);
   await expect(warning(page)).toHaveText(/^An earlier payment to Bob.* may still go through\. If you pay again, they could get both\.$/);
+});
+
+test("one whose recipient is not known is never said to be to them", async ({ page }) => {
+  await open(page);
+  await abandoned(page, { to: SECOND, nobodys: true });
+  await page.getByTestId("shortcut-send").click();
+  await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+  await expect(page.getByTestId("pay-recipient-note")).toBeVisible();
+  await pick(page, "core");
+  await page.getByTestId("pay-amount").fill("0.01");
+  await reviews(page);
+  await expect(warning(page)).toHaveText("An earlier payment from your Dash wallet may still go through, and the app can't tell who it was to. If it was to @mallory, they could get both.");
+  await page.getByTestId("earlier-go").click();
+  await confirms(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
 });
 
 const relation = (page: Page, id: string) =>

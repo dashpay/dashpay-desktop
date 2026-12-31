@@ -8,7 +8,7 @@ use super::super::own_spend_disk_tests::{add_contact_account, chain_lock, contac
 use super::super::psbt_sent_mark_tests::install_broadcaster;
 use super::*;
 use crate::platform::abandoned_payment::{
-    MARK_FAULT, RECIPIENT_FAULT, TELL, ask_key, recipient_key,
+    MARK_FAULT, RECIPIENT_FAULT, TELL, ask_key, keep_recipient, recipient_key,
 };
 use crate::platform::{AbandonedPayment, KnownPayee, PaidFrom, PaymentArrival};
 use crate::send::SendFailure;
@@ -732,13 +732,17 @@ fn one_is_known_by_its_record_or_its_note() {
     loads(false);
     let to = |n| new(&[OTHER], 1).payee(person(n));
     assert_eq!(wallet.refused(&to(1), &first), OPEN);
+    let theirs = AbandonedPayment {
+        duffs: None,
+        ..open(&first, None)
+    };
+    assert_eq!(wallet.earlier(&to(1)), [theirs]);
     wallet.goes(&to(1).past(&[&first]));
     wallet.goes(&to(2));
     wallet.goes(&new(&[OTHER], 1));
     let address = new(&[FOREIGN], 1);
     let asks = AbandonedPayment {
         duffs: None,
-        unsure: true,
         ..open(&first, Some(FOREIGN))
     };
     assert_eq!(wallet.earlier(&address), [asks]);
@@ -802,6 +806,30 @@ fn going_past_one_that_may_be_theirs_ends_nothing() {
     assert_eq!(wallet.refused(&bob, &first), OPEN);
     wallet.pay(&bob.past(&[&first]), Handed::Over);
     assert_eq!(wallet.refused(&new(&[FOREIGN], 2), &first), OPEN);
+}
+
+/// One whose note names them, but no address that reads, is theirs. "Send anyway"
+/// says nothing then of whom else it paid.
+#[test]
+fn one_that_names_them_without_an_address_is_theirs() {
+    let wallet = Wallet::new();
+    let first = wallet.left(&new(&[FOREIGN, OTHER], 0).payee(person(1)));
+    let session = wallet.session();
+    let (id, txid, them) = (wallet.id, first.txid(), person(1).identity);
+    let kept = keep_recipient(&session, id, txid, &them, "?");
+    wallet.engine.block_on(kept).unwrap();
+    let third = contact_address(9).to_string();
+    let third = [third.as_str()];
+    let moved = new(&third, 1).payee(person(1));
+    let theirs = AbandonedPayment {
+        duffs: None,
+        ..open(&first, None)
+    };
+    assert_eq!(wallet.earlier(&moved), [theirs]);
+    wallet.pay(&moved.past(&[&first]), Handed::Over);
+    for to in [FOREIGN, OTHER] {
+        assert_eq!(wallet.refused(&new(&[to], 2), &first), OPEN, "{to}");
+    }
 }
 
 /// An arrival is told whatever was noted of it.

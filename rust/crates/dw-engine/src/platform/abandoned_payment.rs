@@ -170,6 +170,8 @@ struct Found {
     vouts: Vec<u32>,
     duffs: Option<u64>,
     to: Option<Address>,
+    /// [`AbandonedPayment::unsure`].
+    unsure: bool,
     arrived: bool,
     line: HashSet<Txid>,
     coins: HashSet<OutPoint>,
@@ -329,7 +331,7 @@ async fn found(
             });
             theirs.map(|(vout, _)| vout).collect()
         };
-        let mut push = |vouts: Vec<u32>, to: Option<&Address>, known: bool| {
+        let mut push = |vouts: Vec<u32>, to: Option<&Address>, known: bool, unsure: bool| {
             if vouts.is_empty() {
                 return;
             }
@@ -341,6 +343,7 @@ async fn found(
                 vouts,
                 duffs: known.then_some(duffs),
                 to: to.cloned(),
+                unsure,
                 arrived: !a.open,
                 line: a.line.clone(),
                 coins: a.coins.clone(),
@@ -352,7 +355,7 @@ async fn found(
             let script = address.script_pubkey();
             let vouts = paid(&|s| *s == script);
             if asked.insert(script) {
-                push(vouts, Some(address), true);
+                push(vouts, Some(address), true, false);
             }
         }
         let Some(identity) = to.identity.as_deref() else {
@@ -366,7 +369,7 @@ async fn found(
         let elsewhere =
             |is: &dyn Fn(&ScriptBuf) -> bool| paid(&|script| !asked.contains(script) && is(script));
         let Some(sealed) = recipient else {
-            push(elsewhere(&theirs), None, true);
+            push(elsewhere(&theirs), None, true, false);
             continue;
         };
         match open(session, wallet, a.txid, &sealed) {
@@ -375,23 +378,24 @@ async fn found(
                     .map(|address| address.assume_checked().script_pubkey());
                 let read = script.is_ok();
                 let paid = |s: &ScriptBuf| script.as_ref().map_or(true, |script| script == s);
-                push(elsewhere(&paid), None, read);
+                push(elsewhere(&paid), None, read, false);
             }
             Some(_) => {}
             // It was to some contact or username: it may be them.
-            None => push(elsewhere(&|_| true), None, false),
+            None => push(elsewhere(&|_| true), None, false, true),
         }
     }
     for (txid, (_, recipient)) in lone.into_iter().zip(of_lone) {
         let Some(sealed) = recipient else {
             continue;
         };
-        let (paid, theirs) = match open(session, wallet, txid, &sealed) {
+        let (paid, theirs, unsure) = match open(session, wallet, txid, &sealed) {
             Some(kept) => {
                 let paid = to.addresses.iter().find(|a| a.to_string() == kept.address);
-                (paid.cloned(), to.identity.as_ref() == Some(&kept.identity))
+                let theirs = to.identity.as_ref() == Some(&kept.identity);
+                (paid.cloned(), theirs, false)
             }
-            None => (None, to.identity.is_some()),
+            None => (None, to.identity.is_some(), true),
         };
         if paid.is_some() || theirs {
             found.push(Found {
@@ -399,6 +403,7 @@ async fn found(
                 vouts: Vec::new(),
                 duffs: None,
                 to: paid,
+                unsure,
                 arrived: false,
                 line: HashSet::new(),
                 coins: HashSet::new(),
@@ -491,7 +496,7 @@ pub(crate) async fn standing(
         .filter(|f| f.arrived || f.coins.is_disjoint(coins))
         .map(|f| AbandonedPayment {
             txid: f.txid.to_string(),
-            unsure: f.duffs.is_none(),
+            unsure: f.unsure,
             duffs: f.duffs,
             to: f.to.map(|a| a.to_string()),
             arrived: f.arrived,

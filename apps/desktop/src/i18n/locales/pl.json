@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "Sprawdzanie poprzedniej płatności…",
   "pay.earlier.finish": "Twoja poprzednia płatność na {amount} (odbiorca: {name}) może jeszcze przejść. Dokończ ją, zanim zapłacisz ponownie.",
   "pay.earlier.finishGo": "Dokończ płatność",
+  "pay.earlier.nobody": "Poprzednia płatność z portfela Dash może jeszcze przejść, a aplikacja nie może stwierdzić, kto był odbiorcą. Jeśli odbiorcą jest {name}, mogą dojść obie.",
+  "pay.earlier.nobodyAddress": "Poprzednia płatność z portfela Dash może jeszcze przejść, a aplikacja nie może stwierdzić, kto był odbiorcą. Jeśli była to płatność na ten adres, odbiorca może dostać obie.",
   "pay.earlier.notArrived": "Nie dotarła",
   "pay.earlier.reviewAgain": "Poprzednia płatność może jeszcze przejść. Przed wysłaniem sprawdź tę płatność jeszcze raz.",
   "pay.earlier.saidArrived": "Twoja odpowiedź: dotarła.",

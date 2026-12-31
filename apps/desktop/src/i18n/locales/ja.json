@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "以前の支払いを確認中…",
   "pay.earlier.finish": "{name}への以前の{amount}の支払いは、まだ完了する可能性があります。もう一度支払う前に完了させてください。",
   "pay.earlier.finishGo": "支払いを完了",
+  "pay.earlier.nobody": "Dashウォレットからの以前の支払いは、まだ完了する可能性がありますが、誰への支払いだったかはアプリでは判断できません。{name}への支払いだった場合、両方とも届く可能性があります。",
+  "pay.earlier.nobodyAddress": "Dashウォレットからの以前の支払いは、まだ完了する可能性がありますが、誰への支払いだったかはアプリでは判断できません。このアドレスへの支払いだった場合、受取人が両方を受け取る可能性があります。",
   "pay.earlier.notArrived": "届いていない",
   "pay.earlier.reviewAgain": "以前の支払いは、まだ完了する可能性があります。送金する前に、この支払いをもう一度確認してください。",
   "pay.earlier.saidArrived": "「届いた」と回答しました。",

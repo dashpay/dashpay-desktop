@@ -347,7 +347,7 @@ for (const from of ["shielded", "core"] as const)
     });
     await byUsername(from)(page);
     await reviews(page);
-    await expect(page.getByTestId("earlier-warning-text")).toHaveText("An earlier payment to @mallory may still go through. If you pay again, they could get both.");
+    await expect(page.getByTestId("earlier-warning-text")).toHaveText("An earlier payment from your Dash wallet may still go through, and the app can't tell who it was to. If it was to @mallory, they could get both.");
     await page.getByTestId("earlier-go").click();
     await expect(page.getByTestId("earlier-warning-text")).toHaveCount(0);
     if (from === "core") await confirms(page);
@@ -355,6 +355,20 @@ for (const from of ["shielded", "core"] as const)
     await expect.poll(async () => (await made(page, PAID)).length).toBe(1);
     await expect(page.getByTestId("earlier-warning-text")).toHaveCount(0);
   });
+
+test("an earlier payment that may have been to anyone is warned of before one to a Shielded address", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const s = window.__dwFixture!.world.pending.shielded!;
+    s.pendingShields = [{ txid: "c4".repeat(32), duffs: 50_010_000, proved: true, consumptionUnknown: true, recipientUnavailable: true }];
+  });
+  await page.getByTestId("shortcut-send").click();
+  await page.getByTestId("pay-address").fill("tdash1z" + "q".repeat(76));
+  await pick(page, "core");
+  await page.getByTestId("pay-amount").fill("0.01");
+  await reviews(page);
+  await expect(page.getByTestId("earlier-warning-text")).toHaveText("An earlier payment from your Dash wallet may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.");
+});
 
 test("of two earlier payments that may have been to anyone, one that comes after the warning is warned of too", async ({ page }) => {
   await open(page);
@@ -373,7 +387,8 @@ test("of two earlier payments that may have been to anyone, one that comes after
   await expect(page.getByTestId("pay-result-text")).toContainText("An earlier payment may still go through.");
   expect(await made(page, PAID)).toEqual([]);
   await page.getByTestId("pay-result-review").click();
-  await expect(page.getByTestId("earlier-warning-text")).toContainText("Your 2 earlier payments to @mallory may still go through");
+  // Neither is said to have been to them.
+  await expect(page.getByTestId("earlier-warning-text")).toHaveText([1, 2].map(() => /^An earlier payment from your Dash wallet .* can't tell who it was to\. If it was to @mallory, they could get both\.$/));
   await page.getByTestId("earlier-go").click();
   await confirms(page);
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();

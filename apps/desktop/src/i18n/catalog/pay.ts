@@ -235,6 +235,9 @@ export const pay = {
     warnAddress: "Your earlier payment of {amount} to this address may still go through. If you pay again, the recipient could get both.",
     warnNoAmount: "An earlier payment to {name} may still go through. If you pay again, they could get both.",
     warnAddressNoAmount: "An earlier payment to this address may still go through. If you pay again, the recipient could get both.",
+    /** The wallet's records don't say whom it was to. Its amount is never known then. */
+    nobody: "An earlier payment from your Dash wallet may still go through, and the app can't tell who it was to. If it was to {name}, they could get both.",
+    nobodyAddress: "An earlier payment from your Dash wallet may still go through, and the app can't tell who it was to. If it was to this address, the recipient could get both.",
     /** The same of a payment from the Shielded balance. `nobody`: the wallet's records don't say whom it was to. */
     shielded: {
       warn: "Your earlier payment of {amount} from your Shielded balance to {name} may still go through. If you pay again, they could get both.",

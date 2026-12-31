@@ -363,16 +363,16 @@ export function warningTexts(t: ReturnType<typeof useT>, { warns, who, several, 
   // Of several recipients, what was paid to each.
   const named = several && !who;
   // Whom it was to isn't known: not counted as one to them.
-  const nobodys = (p: Warned) => p.from === "shielded" && p.unsure;
-  const theirs = warns.filter((p) => !nobodys(p));
+  const theirs = warns.filter((p) => !p.unsure);
   const groups = named ? [...new Set(theirs.map((p) => p.to ?? null))].map((at) => theirs.filter((p) => (p.to ?? null) === at)) : theirs.length > 0 ? [theirs] : [];
   // A sentence for each: "Send anyway" goes past them all.
-  const unnamed = warns.filter(nobodys);
+  const unnamed = warns.filter((p) => p.unsure && !theirs.some(({ txid }) => txid === p.txid));
   const text = (group: readonly Warned[]): ReactNode => {
     const [one] = group;
     const name = named && one.to ? nameIn(middleTruncate(one.to, 8)) : personName(who);
     const of = group.length === 1 && one.duffs !== null && !hidden ? amount(one.duffs) : null;
-    if (nobodys(one)) {
+    if (one.unsure && one.from === "dash") return name ? t.rich("pay.earlier.nobody", { name }) : t("pay.earlier.nobodyAddress");
+    if (one.unsure) {
       if (name) return of ? t.rich("pay.earlier.shielded.nobody", { name, amount: of }) : t.rich("pay.earlier.shielded.nobodyNoAmount", { name });
       if (named) return of ? t.rich("pay.earlier.shielded.nobodySeveral", { amount: of }) : t("pay.earlier.shielded.nobodySeveralNoAmount");
       return of ? t.rich("pay.earlier.shielded.nobodyAddress", { amount: of }) : t("pay.earlier.shielded.nobodyAddressNoAmount");

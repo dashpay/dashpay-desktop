@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "이전 결제를 확인하는 중…",
   "pay.earlier.finish": "{name}님에게 보낸 이전 {amount} 결제가 아직 처리될 수 있습니다. 다시 결제하기 전에 먼저 마무리하세요.",
   "pay.earlier.finishGo": "결제 마무리",
+  "pay.earlier.nobody": "Dash 지갑에서 보낸 이전 결제가 아직 처리될 수 있으며, 누구에게 보낸 것인지 앱에서는 알 수 없습니다. {name}님에게 보낸 것이라면 상대방이 둘 다 받을 수 있습니다.",
+  "pay.earlier.nobodyAddress": "Dash 지갑에서 보낸 이전 결제가 아직 처리될 수 있으며, 누구에게 보낸 것인지 앱에서는 알 수 없습니다. 이 주소로 보낸 것이라면 받는 사람이 둘 다 받을 수 있습니다.",
   "pay.earlier.notArrived": "도착 안 함",
   "pay.earlier.reviewAgain": "이전 결제가 아직 처리될 수 있습니다. 보내기 전에 이 결제를 다시 검토하세요.",
   "pay.earlier.saidArrived": "도착했다고 답했습니다.",

@@ -1003,8 +1003,11 @@ export function admitPayee(w: World, payee: KnownPayee | null | undefined, accep
 export const abandonedOf = (w: World, to: string[], payee: Pick<KnownPayee, "identity"> & { dash?: string | null } | null | undefined, spends: string[] = []): AbandonedPayment[] =>
   [
     ...(w.send.abandoned ?? [])
-      .filter((p) => (to.includes(p.to) || (!!payee && (p.identity === payee.identity || p.to === payee.dash))) && !(p.coin && spends.includes(p.coin)))
-      .map((p) => ({ txid: p.txid, duffs: p.duffs, to: to.includes(p.to) ? p.to : null, arrived: !!p.arrived, from: "dash" as const, unsure: p.duffs === null })),
+      .filter((p) => (to.includes(p.to) || (!!payee && (!!p.nobodys || p.identity === payee.identity || p.to === payee.dash))) && !(p.coin && spends.includes(p.coin)))
+      .map((p) => {
+        const nobodys = !!p.nobodys && !to.includes(p.to);
+        return { txid: p.txid, duffs: nobodys ? null : p.duffs, to: to.includes(p.to) ? p.to : null, arrived: !!p.arrived, from: "dash" as const, unsure: nobodys };
+      }),
     ...openSendsOf(w, to, payee),
   ];
 

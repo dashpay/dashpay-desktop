@@ -53,6 +53,16 @@ describe("what the warning says of the payments that may still go through", () =
     expect(says([{ ...nobodys, duffs: null }], { who: undefined })).toEqual([`An earlier payment from your Shielded balance${WHO} If it was to this address, the recipient could get both.`]);
   });
 
+  it("says so of one from the Dash wallet too, each by itself", () => {
+    const lost = { ...dash, txid: "l", duffs: null, unsure: true };
+    const theirs = `An earlier payment from your Dash wallet${WHO} If it was to @mallory, they could get both.`;
+    expect(says([lost])).toEqual([theirs]);
+    expect(says([lost], { who: undefined })).toEqual([`An earlier payment from your Dash wallet${WHO} If it was to this address, the recipient could get both.`]);
+    // One that paid their address, and others that aren't known, is said once.
+    expect(says([dash, { ...lost, txid: dash.txid }])).toEqual(["Your earlier payment of 5 DASH to @mallory may still go through." + BOTH]);
+    expect(says([lost, dash, nobodys])).toEqual(["Your earlier payment of 5 DASH to @mallory may still go through." + BOTH, theirs, expect.stringContaining("Shielded balance")]);
+  });
+
   it("names the Shielded balance of no payment from the Dash wallet, alone or beside others", () => {
     const one = "Your earlier payment of 5 DASH to @mallory may still go through." + BOTH;
     const two = "Your 2 earlier payments to @mallory may still go through. If you pay again, they could get all of them.";
@@ -60,7 +70,7 @@ describe("what the warning says of the payments that may still go through", () =
     for (const both of [[dash, shielded], [shielded, dash], [shielded, { ...shielded, txid: "s2" }]]) expect(says(both)).toEqual([two]);
     expect(says([nobodys, dash])).toEqual([one, expect.stringContaining(WHO)]);
     expect(says([nobodys, dash, shielded])).toEqual([two, expect.stringContaining(WHO)]);
-    expect(says([{ ...dash, duffs: null, unsure: true }])).toEqual(["An earlier payment to @mallory may still go through." + BOTH]);
+    expect(says([{ ...dash, duffs: null }])).toEqual(["An earlier payment to @mallory may still go through." + BOTH]);
   });
 
   it("shows each address what was paid to it", () => {

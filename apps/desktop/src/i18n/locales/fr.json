@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "Vérification du paiement précédent…",
   "pay.earlier.finish": "Votre précédent paiement de {amount} à {name} peut encore aboutir. Terminez-le avant de payer à nouveau cette personne.",
   "pay.earlier.finishGo": "Terminer le paiement",
+  "pay.earlier.nobody": "Un précédent paiement depuis votre portefeuille Dash peut encore aboutir, et l’application ne peut pas savoir à qui il était destiné. S’il était destiné à {name}, les deux pourraient arriver.",
+  "pay.earlier.nobodyAddress": "Un précédent paiement depuis votre portefeuille Dash peut encore aboutir, et l’application ne peut pas savoir à qui il était destiné. S’il était destiné à cette adresse, le destinataire pourrait recevoir les deux.",
   "pay.earlier.notArrived": "Pas arrivé",
   "pay.earlier.reviewAgain": "Un précédent paiement peut encore aboutir. Vérifiez à nouveau ce paiement avant de l’envoyer.",
   "pay.earlier.saidArrived": "Vous avez indiqué qu’il est arrivé.",

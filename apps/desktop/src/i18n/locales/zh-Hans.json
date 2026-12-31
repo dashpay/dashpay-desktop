@@ -5823,6 +5823,8 @@
   "pay.earlier.checking": "正在查询较早的付款…",
   "pay.earlier.finish": "您较早向 {name} 支付的 {amount} 仍可能完成。请先完成该付款，再向对方付款。",
   "pay.earlier.finishGo": "完成付款",
+  "pay.earlier.nobody": "较早从您的 Dash 钱包发出的一笔付款仍可能完成，应用无法判断它付给了谁。如果是付给 {name} 的，对方可能收到两笔。",
+  "pay.earlier.nobodyAddress": "较早从您的 Dash 钱包发出的一笔付款仍可能完成，应用无法判断它付给了谁。如果是付到此地址的，收款方可能收到两笔。",
   "pay.earlier.notArrived": "没到账",
   "pay.earlier.reviewAgain": "较早的一笔付款仍可能完成。发送前请重新核对这笔付款。",
   "pay.earlier.saidArrived": "您回答：已到账。",
