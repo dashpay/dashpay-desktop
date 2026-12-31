@@ -1,23 +1,23 @@
 {
-  "version": "1.0.3-rc.2",
-  "notes": "https://github.com/dashpay/dashpay-desktop/releases/tag/v1.0.3-rc.2",
-  "pub_date": "2026-12-31T05:58:02Z",
+  "version": "1.0.3-rc.3",
+  "notes": "https://github.com/dashpay/dashpay-desktop/releases/tag/v1.0.3-rc.3",
+  "pub_date": "2026-12-31T13:18:14Z",
   "platforms": {
     "linux-x86_64-appimage": {
-      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.2/dashpay-desktop-1.0.3-rc.2-linux-x86_64.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSUxsMTl2UGdkOFlsbG9KU3BIc1crNmVWd0Z5OC9NeVNFQmp4NTNsTyswMWZhdC95UEJsdTFDUHVQMVVZNEpzNnF4YWVOeGFRekNITS9vYnllZGtZcEFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njk2NjgxCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjItbGludXgteDg2XzY0LkFwcEltYWdlCXZlcnNpb246MS4wLjMtcmMuMgpqYlI0cldodGtITEgxTEd3NnMwTDhmL25oUElEQkMzeStIM2tjSEFzYTl1N2lnTmZ3dld0UkJYU0JkUlROM1FyNS9lOVJna1hEbTU0enVWZ2wwN0tBdz09Cg=="
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.3/dashpay-desktop-1.0.3-rc.3-linux-x86_64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSUliTCtqMm5NZFhkYU5paFh3Q2RIaVRSdzhEZURUNDBDakZ2SEkvZzU4NXoxeDFrc2oxV3AyZ1kySll1aUM1OUd0dk1lMmN6SUVlK2p2M1drM1h2bkFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMDkyCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjMtbGludXgteDg2XzY0LkFwcEltYWdlCXZlcnNpb246MS4wLjMtcmMuMwpTMFZwUFlVMGY0dkEzM0xRRlRpR3JlQWU5bUltcVVoT05oWWZpb0dxd2ZUTThnbWpQUXRhOFNrYXloeGJJbm5jWHcrdVl2eWpORXpveHE3ZWY0cGNCZz09Cg=="
     },
     "windows-x86_64-nsis": {
-      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.2/dashpay-desktop-1.0.3-rc.2-windows-x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSUQ4d00rR3dsK20wR1N4TzhQajdLbDByTkdjRS9vWG83bklpeVQwQnNDZllIcVExWGZBc0hSTVZIQjBpWHNNdnFpUTFWUmxLbTRGcXNwLzV4VC96L3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njk2NjgxCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjItd2luZG93cy14NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMtcmMuMgpqQzl4QVBHc1F3OXJrTDU0UnlPS3FSd0U2SEh5dnorTlVFUGdJN2dGTEYvbHh3VDlzQVNWODgwUmx1UVR6RytJQ29MUjg4WWRPVlA5WFN1bHZSVGxEQT09Cg=="
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.3/dashpay-desktop-1.0.3-rc.3-windows-x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSUZobGxZSmdsdHIvWGxweXRmK1BwUkJaajE0NWxzeEhiS2libklaUnlBb3VEdmY0ZDJyZEUrT2VpeVVnU21OSzNLd3B3QlFoTGhrcHJqUDBzRzZjZndZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMDkyCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjMtd2luZG93cy14NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMtcmMuMwpNdWE4OWJ2RVNRNXBacW1IbW13cWpoMURvQ1VyN0d4SXljeS8xUDhLOWNnQWMyeExnWTZxS1NSdEdndW4zRzBIZlBLZkJxQkZkUndtek5CZlgrQS9Edz09Cg=="
     },
     "darwin-aarch64-app": {
-      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.2/dashpay-desktop-1.0.3-rc.2-macos-universal.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSUp1bXFVbjF3UUdUOUFVSVBVVTlDMEY0OHdUcEhnM2graFJqdDI3VVY0MytNVWxkWHlFTm44OG05dU1jNGcyOWkzSGh0allTeDZyWHJCQUp5LzJxMEE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njk2NjgxCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjItbWFjb3MtdW5pdmVyc2FsLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMy1yYy4yCmtBa3h6SnMxUjdCV1B3MmRXcHN6cStuWUppd1ZPcGplSVNrMEF0YmhTUzgrVy9GRFRVbUxabTg3c2plZ1RQaHAzamxJQnhUc2NjTW1jWFpGZHUzOUFBPT0K"
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.3/dashpay-desktop-1.0.3-rc.3-macos-universal.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSU5uT3ROS3dkUlpSWVFtSThtaExWUzRiMytndUY4Slp1V0x2UmxlUFRDM0xIR3VnbjdBZm1JcDhLbnE0UlVPY014REdFZzRPKzNET3FuV2JTWFBLbndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMDkyCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjMtbWFjb3MtdW5pdmVyc2FsLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMy1yYy4zCm13MStHSjVJMTBYcWdScmZ3Z2N5ZFNjNkpZQmp2Tk15aDQxcHlVNHZnYTBrYzExWXVMaWZ3eklrbVBzZmpPd000d1JNaUQ3eS9uUjBGYXBLREFGY0RBPT0K"
     },
     "darwin-x86_64-app": {
-      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.2/dashpay-desktop-1.0.3-rc.2-macos-universal.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSUp1bXFVbjF3UUdUOUFVSVBVVTlDMEY0OHdUcEhnM2graFJqdDI3VVY0MytNVWxkWHlFTm44OG05dU1jNGcyOWkzSGh0allTeDZyWHJCQUp5LzJxMEE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njk2NjgxCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjItbWFjb3MtdW5pdmVyc2FsLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMy1yYy4yCmtBa3h6SnMxUjdCV1B3MmRXcHN6cStuWUppd1ZPcGplSVNrMEF0YmhTUzgrVy9GRFRVbUxabTg3c2plZ1RQaHAzamxJQnhUc2NjTW1jWFpGZHUzOUFBPT0K"
+      "url": "https://github.com/dashpay/dashpay-desktop/releases/download/v1.0.3-rc.3/dashpay-desktop-1.0.3-rc.3-macos-universal.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNVJYRWs0dFZNSU5uT3ROS3dkUlpSWVFtSThtaExWUzRiMytndUY4Slp1V0x2UmxlUFRDM0xIR3VnbjdBZm1JcDhLbnE0UlVPY014REdFZzRPKzNET3FuV2JTWFBLbndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMDkyCWZpbGU6ZGFzaHBheS1kZXNrdG9wLTEuMC4zLXJjLjMtbWFjb3MtdW5pdmVyc2FsLmFwcC50YXIuZ3oJdmVyc2lvbjoxLjAuMy1yYy4zCm13MStHSjVJMTBYcWdScmZ3Z2N5ZFNjNkpZQmp2Tk15aDQxcHlVNHZnYTBrYzExWXVMaWZ3eklrbVBzZmpPd000d1JNaUQ3eS9uUjBGYXBLREFGY0RBPT0K"
     }
   }
 }
