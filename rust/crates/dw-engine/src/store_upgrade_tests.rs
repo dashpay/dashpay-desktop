@@ -705,7 +705,6 @@ fn a_second_engine_on_a_swept_root_does_not_sweep() {
 /// payment until its lock comes again.
 #[test]
 fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() {
-    use dashcore::hashes::Hash;
     use dashcore::{InstantLock, OutPoint, Txid};
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::TransactionContext;
