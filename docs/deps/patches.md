@@ -20,7 +20,7 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Upstream it contains | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2-3`, rev `3e548a9635` | `v5.2-dev` at `e94e455829` (2026-12-31) | 12 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
+| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2-5`, rev `224c87c5cb` | `v5.2-dev` at `e94e455829` (2026-12-31) | 14 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
 | 5 crates of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` branch `desktop/0.48`, rev `5bfa4d7479` | `dev` at `608b3a395e` (version `0.48.0`, not tagged) | 6 topics (§2) | Merge #1602 and #1768, settle the other four |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.1.0` | The tag Platform pins too | None, not a fork | Follow Platform's grovedb pin (§3) |
 | `tools/drive-disconnect-fee-probe` | The app's Platform pin | Same as the app | None of its own | Manual tool with a CI pin check (§4) |
@@ -34,9 +34,9 @@ There are no Cargo `[patch]` sections and no pnpm patches in the tree.
 `rust/Cargo.toml` takes `platform-wallet`, `platform-wallet-storage`,
 `dash-sdk`, `dpp`, `dash-context-provider`, `drive`,
 `rs-sdk-trusted-context-provider` and `platform-encryption` at rev
-`3e548a96358c785fd4e77b0389a917597eed3a2e`. None of them is published on
+`224c87c5cb34aa077ec2de44113647ae0bcf70e0`. None of them is published on
 crates.io in this form. The branch is `v5.2-dev` with the
-topics on top, so `git log e94e455829..3e548a9635` is the whole difference:
+topics on top, so `git log e94e455829..224c87c5cb` is the whole difference:
 
 | Topic | Commit | Upstream status |
 |---|---|---|
@@ -52,6 +52,8 @@ topics on top, so `git log e94e455829..3e548a9635` is the whole difference:
 | Let a host spend coins it picked before they are final | `a9b4665eab` | To be filed |
 | Let a host that journals its Shielded spends judge the pending ones | `0a5913350f` | To be filed |
 | Bind the seed of a regtest or devnet wallet read back from the store | `cd90ae707d` | Not filed |
+| Let a host resume the asset locks an earlier process left without a proof | `07c5a70e1f` | To be filed. The app has rules of its own for what may be sent again |
+| Let a host decide when a Platform operation of this run is sent again | `224c87c5cb` | To be filed with the topic above, for the same reason |
 | Take rust-dashcore from the desktop branch | `440e078759`, `f53ba8ab8f`, `30c3af8bfe` | Integration only |
 
 The storage topics keep three tables of their own: `core_block_spends`,
@@ -62,6 +64,23 @@ stay upstream's.
 Run Platform's tests with `cargo nextest run`, as its CI does. Under plain
 `cargo test` some `platform-wallet` tests fail through state they share in one
 process.
+
+### What the library sends by itself
+
+A new upstream version can bring a loop that sends a stored transaction or
+state transition without a call from the app. Go through this list with every
+pin: `git grep -nE 'start_sync_loop|spawn\(' packages/rs-platform-wallet/src`
+finds what runs by itself, `git grep -nE '\.send\(&|broadcast'` what sends.
+
+| What | Who decides in this app |
+|---|---|
+| Asset locks an earlier process left without a proof (`manager/asset_lock_catch_up.rs`) | The app: off through `set_host_resumes_asset_locks`. `platform/lease/resume.rs` sends them |
+| The retry of a resume that found no connection (`resume_when_transport_ready`) | The app: `await_asset_lock_resume` ends it with the attempt |
+| Unconfirmed Core payments at a load (`manager/load.rs`, `pending_resends`) | Off: the SQLite store hands it none. `tx_actions.rs` sends them |
+| Shielded spends without a result (`redrive_pending_spends`) | The app: the dispatch hook admits each one |
+| Moves from an identity into Shielded without a result (`redrive_pending_identity_shields`) | Never happens: the app makes none |
+| Platform operations of this run without a result (`manager/pending_operations.rs`) | The app: off through `set_host_resends_pending_operations`; the library only looks for the outcome. After a restart the list is gone, as it is kept in memory |
+| Core transactions sent in this run (dash-spv, every ten minutes for a day) | The app: it starts a new client when a payment is given up |
 
 ## 2. Fork of `dashpay/rust-dashcore`
 

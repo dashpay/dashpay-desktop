@@ -1204,6 +1204,11 @@ impl NetworkSession {
                 Err(BroadcastError::MaybeSent { reason }) => {
                     Err(PsbtFailure::BroadcastUnknown { reason }.into())
                 }
+                // It may have left before the wallet saw the lock that beat it.
+                Err(e @ BroadcastError::Superseded { .. }) => Err(PsbtFailure::BroadcastUnknown {
+                    reason: e.to_string(),
+                }
+                .into()),
                 Err(BroadcastError::Rejected { reason }) => {
                     let mut drop_failed = false;
                     for m in marked {
