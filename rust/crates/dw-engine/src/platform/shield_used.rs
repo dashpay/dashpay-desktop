@@ -410,10 +410,9 @@ fn had_rest(lock: &LockInfo, left: &HashMap<OutPoint, u64>) -> bool {
 
 /// Those of `locks` whose payment made no note of what it was to deliver:
 /// Platform proved a rest of the lock (`left`), and proves it used up now,
-/// within [`RESTS_WAIT`] for all of them together. In Platform at 5ababe452b,
-/// rs-drive's `action_convert_to_operations/shielded/
-/// shield_from_asset_lock_transition.rs`, versions 0 (`:43`) and 1 (`:109`), a
-/// shield that executes leaves no rest and adds its note in the same batch. So
+/// within [`RESTS_WAIT`] for all of them together. In rs-drive's
+/// `action_convert_to_operations/shielded/
+/// shield_from_asset_lock_transition.rs`, versions 0 and 1, a shield that executes leaves no rest and adds its note in the same batch. So
 /// none had executed when a rest was proved, and one of that rest delivers
 /// less, at that version's fees. `None` where it gave no proved answer about
 /// one of them.
