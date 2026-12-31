@@ -92,6 +92,28 @@ pub fn hide_for_exit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Stops WebKitGTK's helper processes before an AppImage runtime unmounts its
+/// squashfs. WebKit maps its bundled libraries in the helpers, so letting the
+/// runtime unmount first can leave them with a SIGBUS (#1858).
+#[cfg(target_os = "linux")]
+pub fn stop_webviews_for_exit<R: Runtime>(app: &AppHandle<R>) {
+    use gtk::prelude::WidgetExtManual;
+    use webkit2gtk::WebViewExt;
+
+    for window in app.webview_windows().values() {
+        if let Err(e) = window.with_webview(|webview| {
+            let view = webview.inner();
+            view.stop_loading();
+            view.terminate_web_process();
+            // The web view owns the connection to the network process. Destroy
+            // it on the GTK thread so both helpers can tear down before exit.
+            unsafe { view.destroy() };
+        }) {
+            eprintln!("dw-app: WebKitGTK exit cleanup: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
