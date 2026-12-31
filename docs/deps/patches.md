@@ -79,7 +79,7 @@ finds what runs by itself, `git grep -nE '\.send\(&|broadcast'` what sends.
 | Unconfirmed Core payments at a load (`manager/load.rs`, `pending_resends`) | Off: the SQLite store hands it none. `tx_actions.rs` sends them |
 | Shielded spends without a result (`redrive_pending_spends`) | The app: the dispatch hook admits each one |
 | Moves from an identity into Shielded without a result (`redrive_pending_identity_shields`) | Never happens: the app makes none |
-| Platform operations of this run without a result (`manager/pending_operations.rs`) | The app: off through `set_host_resends_pending_operations`; the library only looks for the outcome. After a restart the list is gone, as it is kept in memory |
+| Platform operations of this run without a result (`manager/pending_operations.rs`) | The app: off through `set_host_resends_pending_operations`; the library only looks for the outcome, and a resume of the same lock sends the same bytes. It never gives up by itself and refuses every other registration meanwhile, so `platform/registration_sent.rs` does: a refused one at once, one without an answer after two minutes. After a restart the list is gone, as it is kept in memory |
 | Core transactions sent in this run (dash-spv, every ten minutes for a day) | The app: it starts a new client when a payment is given up |
 
 ## 2. Fork of `dashpay/rust-dashcore`

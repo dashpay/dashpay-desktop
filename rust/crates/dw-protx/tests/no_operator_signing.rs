@@ -122,6 +122,12 @@ const ALLOWED: &[(&str, Allowed)] = &[
         "rust/crates/dw-engine/tests/dp5_02_claim_signing.rs",
         Allowed::Text("        &dpp::native_bls::NativeBlsModule,\n"),
     ),
+    // The same argument, for the bytes of a registration a test node refuses:
+    // the wallet's six keys are ECDSA too.
+    (
+        "rust/crates/dw-engine/src/registration_refused_tests.rs",
+        Allowed::Text("                &dpp::native_bls::NativeBlsModule,\n"),
+    ),
 ];
 
 const THIS_FILE: &str = "rust/crates/dw-protx/tests/no_operator_signing.rs";

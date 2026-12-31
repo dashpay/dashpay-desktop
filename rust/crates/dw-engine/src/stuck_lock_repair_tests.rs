@@ -831,9 +831,6 @@ fn track_at(
         platform_wallet::AssetLockStatus,
     ),
 ) {
-    use platform_wallet::changeset::{
-        AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     let row = platform_wallet::TrackedAssetLock {
         operation_id: None,
         shielded_recipient: None,
@@ -848,6 +845,18 @@ fn track_at(
         amount: lock.output[0].value,
         status,
         proof: None,
+    };
+    track_row(engine, session, id, row);
+}
+
+fn track_row(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    row: platform_wallet::TrackedAssetLock,
+) {
+    use platform_wallet::changeset::{
+        AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     let changes = PlatformWalletChangeSet {
         asset_locks: Some(AssetLockChangeSet {

@@ -334,22 +334,23 @@ impl LeaseTable {
             if loaded {
                 self.request_refresh(wallet);
             }
-            let again = self.with_j(|i, _| {
+            let (again, ended) = self.with_j(|i, _| {
                 let passes = &mut i.mode_b.passes;
                 match passes.running.get_mut(&wallet) {
                     Some(p) if p.id == id && p.again && !i.closed => {
                         p.again = false;
-                        true
+                        (true, false)
                     }
                     Some(p) if p.id == id => {
                         passes.running.remove(&wallet);
-                        false
+                        (false, true)
                     }
-                    _ => false,
+                    // Another one took over, or the wallet was closed.
+                    _ => (false, false),
                 }
             });
             if !again {
-                if silent {
+                if silent && ended {
                     self.retry_later(wallet);
                 }
                 return;

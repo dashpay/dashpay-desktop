@@ -501,6 +501,10 @@ pub(crate) struct PlatformRuntime {
     /// ([`crate::NetworkSession::start_spv_unreachable`]).
     #[cfg(test)]
     pub(super) platform_budget: Mutex<Option<Duration>>,
+    /// Tests: how long a pass waits for the proof of a lock it sent, in place
+    /// of the library's own three minutes.
+    #[cfg(test)]
+    pub(crate) resume_wait: Mutex<Option<Duration>>,
     /// Tests: holds the next [`Self::await_bring_up`] after it read the
     /// hold and before it waits for a change.
     #[cfg(test)]
@@ -891,6 +895,8 @@ impl PlatformRuntime {
             bring_up_waits: Mutex::new(None),
             #[cfg(test)]
             platform_budget: Mutex::new(None),
+            #[cfg(test)]
+            resume_wait: Mutex::new(None),
             #[cfg(test)]
             pause_bring_up_wait: Mutex::new(None),
             contact_drains: Mutex::default(),

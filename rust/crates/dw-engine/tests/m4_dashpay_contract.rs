@@ -424,6 +424,7 @@ const NOT_FACADE: &[&str] = &[
     "registration_platform.rs",
     "registration_platform_tests.rs",
     "registration_rows.rs",
+    "registration_sent.rs",
     "registration_shielded.rs",
     "registration_tests",
     "registration_tests.rs",

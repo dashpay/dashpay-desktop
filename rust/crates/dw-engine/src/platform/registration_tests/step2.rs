@@ -129,6 +129,39 @@ fn step2_a_parked_flow_whose_first_attempt_landed_signs_nothing_more() {
     );
 }
 
+/// The same with an identity only Platform knows of: the wallet searches for
+/// it before the steps that sign with it, and waits while it can't.
+#[test]
+fn step2_an_identity_that_landed_late_is_brought_into_the_wallet() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().identity_script = [IdentityAttempt::ReleasedThenUnavailable].into();
+    let draft = f.insert(core_row(PLAIN));
+    let lease = f.lease();
+    f.drive(&lib, draft, Some(lease.clone()), false);
+    let row = f.row(draft);
+    let (outpoint, index) = (
+        flow::outpoint_of(&row).unwrap(),
+        row.identity_index.unwrap(),
+    );
+    let id = lib.create_identity(outpoint, index);
+    {
+        let mut w = lib.w();
+        w.elsewhere = std::mem::take(&mut w.identities);
+        w.unsearchable = Some(PlatformError::Unavailable);
+    }
+    f.drive(&lib, draft, Some(lease.clone()), false);
+    let waits = f.row(draft);
+    assert_eq!((waits.identity, waits.error), (None, None));
+
+    lib.w().unsearchable = None;
+    f.drive(&lib, draft, Some(lease), false);
+    done(&f, draft);
+    assert_eq!(f.row(draft).identity.as_ref(), Some(&id));
+    assert_eq!(lib.w().identities, [(index, id)]);
+    assert_eq!(lib.counts(), (1, 1));
+}
+
 /// The first attempt landed before the re-sign met the lock: the call
 /// fails, the identity is found at once and recorded, and the flow parks
 /// only at the names step, whose signer the lock stopped too. Granted

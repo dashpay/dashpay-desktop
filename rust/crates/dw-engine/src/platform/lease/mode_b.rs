@@ -2506,9 +2506,13 @@ impl Resumer for SessionTracked {
             tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
             return Resumed::NotRun;
         }
+        #[cfg(not(test))]
+        let wait = None;
+        #[cfg(test)]
+        let wait = *session.platform.resume_wait.lock().unwrap();
         drop(session);
         match await_asset_lock_resume(gate, async move {
-            w.asset_locks().resume_asset_lock(&out_point, None).await
+            w.asset_locks().resume_asset_lock(&out_point, wait).await
         })
         .await
         {

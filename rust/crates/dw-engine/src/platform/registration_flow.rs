@@ -2293,6 +2293,19 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
         Ok((!at.is_empty()).then(|| at.iter().any(|id| id == own)))
     }
 
+    /// Has the wallet hold `id`, the identity Platform made for a registration
+    /// that was told as failed: the next steps sign with it. Or the step to end
+    /// this run with.
+    async fn bring_in(&self, index: u32, id: &str) -> Result<Option<Step>, PlatformError> {
+        let searched = self.lib.search_identities(registration_look::FAR_GAP).await;
+        match searched {
+            Err(e) if self.identity_at(index).await?.as_deref() != Some(id) => {
+                self.after_read(&e).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     async fn identity_at(&self, index: u32) -> Result<Option<String>, PlatformError> {
         Ok((self.lib.identities().await?.into_iter())
             .find(|(i, _)| *i == index)
@@ -2844,7 +2857,12 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             return self.advance(row, registered(own)).await;
         }
         match self.lib.find_identity(outpoint).await {
-            Ok(Some(id)) => return self.advance(row, registered(id)).await,
+            Ok(Some(id)) => {
+                return match self.bring_in(index, &id).await? {
+                    Some(step) => Ok(step),
+                    None => self.advance(row, registered(id)).await,
+                };
+            }
             Ok(None) => {}
             Err(e) => return Ok(self.failed(&e)),
         }
@@ -2870,8 +2888,8 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
         };
         // The call holds P2b's step permit (E0-04 §2a.3): the step's marker
         // is durable before the library starts, and the permit's identity
-        // signer counts what it releases. Step 2's ChainLock-height and
-        // IS→CL retries re-sign inside the one call, so an earlier attempt
+        // signer counts what it releases. A registration a node refused is
+        // signed again inside the one call, so an earlier attempt
         // may execute: a call that released a signature and then failed
         // reads `MaybeSent`, and one whose signer met the lock parks the
         // flow. Either way the identity is looked for first (it is the
@@ -2902,7 +2920,10 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             Ok(id) => self.advance(row, registered(id)).await,
             Err(e) => {
                 if let Ok(Some(id)) = self.lib.find_identity(outpoint).await {
-                    return self.advance(row, registered(id)).await;
+                    return match self.bring_in(index, &id).await? {
+                        Some(step) => Ok(step),
+                        None => self.advance(row, registered(id)).await,
+                    };
                 }
                 // A signer that met the lock parks the flow: the permit's
                 // counted signers say so, the proof's uncounted one only
@@ -4045,6 +4066,22 @@ impl PwLib {
         }
     }
 
+    /// The identity Platform has at `lock` with `keys`, now recorded at
+    /// `index`: a registration sent before went through after all.
+    async fn adopt(
+        &self,
+        lock: OutPoint,
+        keys: &BTreeMap<KeyID, IdentityPublicKey>,
+        index: u32,
+    ) -> Option<String> {
+        use dash_sdk::platform::Fetch;
+        let found = Identity::fetch(&self.sdk, identity_for(lock)).await;
+        let identity = found.ok()?.filter(|found| carries_keys(found, keys))?;
+        let id = b58(&identity.id());
+        self.record_claimed(identity, index).await;
+        Some(id)
+    }
+
     /// The library of wallet `wallet_id`, with the manager holding it.
     pub(crate) async fn open(
         session: &Arc<NetworkSession>,
@@ -4676,7 +4713,6 @@ impl RegistrationLib for PwLib {
         identity_index: u32,
         permit: &CallPermit,
     ) -> Result<String, PlatformError> {
-        use platform_wallet::wallet::asset_lock::AssetLockFunding;
         let identity_signer = permit.identity_signer(&[identity_index])?;
         // Uncounted, and no funding release recorded (E0-04 §2a.7): this
         // call builds no lock. The library resumes the tracked one, which
@@ -4697,22 +4733,22 @@ impl RegistrationLib for PwLib {
                 e => platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()),
             })
         };
-        let written = self
-            .wallet
-            .register_identity_with_funding(
-                AssetLockFunding::FromExistingAssetLock {
-                    out_point: outpoint,
-                    consume_invitation_voucher: false,
-                },
-                identity_index,
-                keys,
-                &identity_signer,
-                &funding_signer,
-                Some(&key_seed),
-                None,
-            )
-            .await?;
-        Ok(b58(&written.value.id()))
+        let manager = self.session.manager()?;
+        let signers = (&identity_signer, &funding_signer);
+        let registered = Box::pin(super::registration_sent::register(
+            (&manager, &self.wallet),
+            (outpoint, identity_index),
+            &keys,
+            signers,
+            &key_seed,
+        ));
+        match registered.await {
+            Ok(identity) => Ok(b58(&identity.id())),
+            Err(e) => match self.adopt(outpoint, &keys, identity_index).await {
+                Some(id) => Ok(id),
+                None => Err(e.into()),
+            },
+        }
     }
 
     async fn register_name(

@@ -102,12 +102,26 @@ fn options() -> crate::SessionOptions {
 /// An SDK that sends nothing and has the version mainnet and testnet run
 /// proved: the library reads it before it locks the coins of a Max.
 pub(crate) fn sdk_knowing_the_version() -> dash_sdk::Sdk {
+    let sdk = sdk_not_knowing_the_version();
+    learn_the_version(&sdk);
+    sdk
+}
+
+/// An SDK whose Platform does not answer yet; every clone of it hears of the
+/// version from [`learn_the_version`].
+pub(crate) fn sdk_not_knowing_the_version() -> dash_sdk::Sdk {
     let version = crate::platform::platform_moves::tests::running();
-    let sdk = dash_sdk::SdkBuilder::new_mock().with_version(version);
-    let sdk = sdk.build().unwrap();
+    dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Regtest)
+        .with_version(version)
+        .build()
+        .unwrap()
+}
+
+pub(crate) fn learn_the_version(sdk: &dash_sdk::Sdk) {
+    let version = crate::platform::platform_moves::tests::running();
     sdk.mock_verified_protocol_version(version.protocol_version)
         .unwrap();
-    sdk
 }
 
 pub(crate) fn fixture(encrypted: bool) -> Fixture {

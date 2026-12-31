@@ -108,6 +108,7 @@ pub(crate) mod registration_ledger;
 mod registration_look;
 pub(crate) mod registration_platform;
 mod registration_rows;
+pub(crate) mod registration_sent;
 mod registration_shielded;
 pub(crate) use registration_shielded::preserve_consumed_proofs;
 pub(crate) mod abandoned_payment;
