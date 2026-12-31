@@ -1312,6 +1312,12 @@
   z-index: var(--z-raised);
 }
 
+/* The card and the pad miss a short screen by a little: its rows, which take no taps, stand closer. */
+[data-layout="compact"] .confirm[data-facts-close] > [data-testid="pay-confirm-facts"] > .detail-row {
+  min-height: 40px;
+  padding-block: var(--dw-space-xs);
+}
+
 /* ------------------------------------------------------------------ the sent sheet (ResultSheet) */
 
 [data-layout="compact"] .result {
