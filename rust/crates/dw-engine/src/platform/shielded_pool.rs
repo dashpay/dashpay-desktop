@@ -2928,8 +2928,7 @@ pub(crate) async fn send(
     };
     // Before it waits for anything: one to the same person waits for this one.
     let _sends = super::open_sends::Sends::to(session, wallet, recipient.clone());
-    let lock = wallet_lock(session, wallet);
-    let _spending = lock.lock().await;
+    let _spending = super::earlier_payment::turn_to(session, wallet, &recipient).await?;
     confirm_unrecorded(session, wallet, options.confirm_unrecorded).await?;
     // Recovery deliberately stores no recipient. A previous transfer could pay
     // this identity even if it has since changed its published address.
@@ -2964,7 +2963,14 @@ pub(crate) async fn send(
     let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
     drop(payee);
     if spent.state == ShieldedSpendState::Done {
-        super::payee_paid(session, wallet, &accepted, &admitted.on_record()).await;
+        super::payee_paid(
+            session,
+            wallet,
+            &recipient,
+            &accepted,
+            &admitted.on_record(),
+        )
+        .await;
     }
     let To::Shielded(_, to) = to else {
         unreachable!("a send pays a shielded address")
@@ -3973,8 +3979,15 @@ pub(crate) async fn shield_from(
         .await;
     drop(claim);
     let shielded = finish_lock(session, wallet, lib, &lease, &signer, step, funded).await?;
-    if matches!(shielded.state, ShieldState::Applied { .. }) {
-        super::payee_paid(session, wallet, accepted, &past).await;
+    if matches!(shielded.state, ShieldState::Applied { .. })
+        && let Some(to) = recipient
+    {
+        let to = super::abandoned_payment::To {
+            identity: payee.map(|payee| payee.identity.clone()),
+            shielded: shielded_address(session.vault.network(), to).ok(),
+            ..Default::default()
+        };
+        super::payee_paid(session, wallet, &to, accepted, &past).await;
     }
     Ok(shielded)
 }
@@ -5337,15 +5350,19 @@ struct OrphanedDispatch {
     nullifiers: Vec<[u8; 32]>,
 }
 
+/// The dispatched spends of `wallets` that the library has lost, and whether
+/// something failed to read, so that some may be missing.
 async fn orphaned_dispatches(
     session: &NetworkSession,
     coordinator: &NetworkShieldedCoordinator,
     wallets: &BTreeSet<[u8; 32]>,
-) -> Vec<OrphanedDispatch> {
+) -> (Vec<OrphanedDispatch>, bool) {
     let mut candidates = Vec::new();
+    let mut unread = false;
     for &id in wallets {
         let wallet = WalletId(id);
         let Ok(artifacts) = session.leases.unarchived_shielded_artifacts(wallet).await else {
+            unread = true;
             continue;
         };
         for artifact in artifacts {
@@ -5359,22 +5376,24 @@ async fn orphaned_dispatches(
             let (Some(st_hash), Some(anchor)) = (artifact.st_hash, artifact.anchor) else {
                 continue;
             };
-            if !matches!(
-                holds_activity(
-                    &*coordinator.store().read().await,
-                    subwallet,
-                    &artifact.activity
-                ),
-                Ok(false)
-            ) || !matches!(
-                session.leases.shielded_drain_names(wallet, st_hash).await,
-                Ok(false)
-            ) {
+            let held = holds_activity(
+                &*coordinator.store().read().await,
+                subwallet,
+                &artifact.activity,
+            );
+            if !matches!(held, Ok(false)) {
+                unread |= held.is_err();
+                continue;
+            }
+            let named = session.leases.shielded_drain_names(wallet, st_hash).await;
+            if !matches!(named, Ok(false)) {
+                unread |= named.is_err();
                 continue;
             }
             let Some(recorded_at) =
                 super::shielded_release::presence(session, wallet, st_hash).await
             else {
+                unread = true;
                 continue;
             };
             candidates.push(OrphanedDispatch {
@@ -5392,21 +5411,20 @@ async fn orphaned_dispatches(
             });
         }
     }
-    candidates
+    (candidates, unread)
 }
 
 /// The dispatched spends of `wallet` that wait for a pass, but that
-/// [`release_orphaned_dispatches`] can't judge.
+/// [`release_orphaned_dispatches`] can't judge; `None` where they can't be read.
 pub(super) async fn undated_orphans(
     session: &NetworkSession,
     coordinator: &NetworkShieldedCoordinator,
     wallet: WalletId,
-) -> HashSet<[u8; 32]> {
-    let orphaned = orphaned_dispatches(session, coordinator, &BTreeSet::from([wallet.0])).await;
-    (orphaned.into_iter())
-        .filter(|o| o.recorded_at.is_none())
-        .map(|o| o.activity)
-        .collect()
+) -> Option<HashSet<[u8; 32]>> {
+    let wallets = BTreeSet::from([wallet.0]);
+    let (orphaned, unread) = orphaned_dispatches(session, coordinator, &wallets).await;
+    let undated = orphaned.into_iter().filter(|o| o.recorded_at.is_none());
+    (!unread).then(|| undated.map(|o| o.activity).collect())
 }
 
 async fn release_orphaned_dispatches(
@@ -10029,7 +10047,7 @@ async fn pass(
     let background = !matches!(trigger, PassTrigger::Forced);
     let preemptible =
         background && no_pending_redrives(&*coordinator.store().read().await, &wallets);
-    let orphaned = orphaned_dispatches(session, &coordinator, &wallets).await;
+    let (orphaned, _) = orphaned_dispatches(session, &coordinator, &wallets).await;
     let closable = settles_nothing(session, manager, &wallets, &orphaned).await;
     let Some(turn) = PassTurn::enter(session, preemptible, closable) else {
         return PassRun::Stopped;

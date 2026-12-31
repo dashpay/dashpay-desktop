@@ -8,20 +8,20 @@
 import { shieldPayee, TipChanged, TipPending, verifyTip, type TipRecipient } from "../../dashpay/tips";
 import type { Backend } from "../../api/backend";
 import { isAppError } from "../../api/backend";
-import type { AppError, AuthGrant, OutPoint, ShieldOutcome, SendRouteQuote, SendRouteSource, SendRouteView } from "../../api/generated/types";
+import type { AbandonedPayment, AppError, AuthGrant, OutPoint, ShieldOutcome, SendRouteQuote, SendRouteSource, SendRouteView } from "../../api/generated/types";
 import { t } from "../../i18n";
 import type { Chain, Unit } from "../../format/amount";
 import { failureText, Model } from "../../onboarding/model";
 import { moveErrorText } from "../../platform/move";
 import { withRestart, type SyncOff } from "./paymentSync";
 import { routeOpen, SHIELDED_CODES, type RefusalMasks } from "../../api/pending";
-import { shieldedErrorText } from "../../shielded/flow";
+import { refusedForEarlier, shieldedErrorText } from "../../shielded/flow";
 import { GrantModel, namedElsewhere, PAYMENT_PROMPT, type NamedRequest } from "../../tools/grant";
 import type { StepSummary } from "../../components/stepSummary";
 import { takenDuffs } from "../../components/ReviewSummary";
 import { sendErrorText } from "./model";
 
-export type SendRouteApi = Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">> & Pick<Backend, "authorizeSet" | "shieldPayment" | "sendRouteStart" | "sendRouteFinish" | "sendRouteCancel" | "sendRouteDismiss" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type SendRouteApi = Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">> & Pick<Backend, "abandonedPayments" | "authorizeSet" | "shieldPayment" | "sendRouteStart" | "sendRouteFinish" | "sendRouteCancel" | "sendRouteDismiss" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
 
 /** The least a step-2 grant leaves for its fee: the route's quoted fee is for a payment of a few
  * coins, and the Dash wallet may sign more. */
@@ -108,6 +108,7 @@ export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, sour
     return (e.code.startsWith("send.") ? sendErrorText(e, f.chain, f.unit)?.text : null) ?? moveErrorText(e, f.credits, undefined, undefined, f);
   }
   if (isAppError(e) && SHORT.includes(e.code)) return t("pay.route.refused.short");
+  if (refusedForEarlier(e)) return shieldedErrorText(e, f.credits, f.duffs);
   if (isAppError(e) && e.code === "vault.credential_required") return t("pay.route.refused.passphrase");
   return sendErrorText(e, f.chain, f.unit)?.text ?? t("pay.route.refused.failed");
 }
@@ -189,6 +190,9 @@ export class SendRouteFlow extends Model {
    * and kept out of the card until then. */
   forgetting: string | null = null;
   #forget: { view: SendRouteView; after: () => void } | null = null;
+  /** Finish waits for the user's answer about earlier payments to its recipient. */
+  asking: { view: SendRouteView; warns: AbandonedPayment[]; answer: (goes: boolean) => void } | null = null;
+  #hosts = 0;
   readonly grants: GrantModel;
 
   constructor(
@@ -276,9 +280,34 @@ export class SendRouteFlow extends Model {
   finish(v: SendRouteView, said?: StepSummary): Promise<SendRouteView | null> {
     const named = said ? namedElsewhere(said) : this.grants.pressed();
     return this.run("finish", v.id, async () => {
-      const got = await this.grants.withGrant({ kind: "payment", maxDuffs: finishCap(v), to: step2Of(v) }, this.walletId, (g: AuthGrant) => this.api.sendRouteFinish(this.walletId, v.id, g.id), undefined, undefined, named);
+      // One that arrived, or can't be read, is the engine's to say.
+      const warns = await this.api.abandonedPayments(this.walletId, [v.recipient], null).then((all) => all.filter((p) => !p.arrived && !v.acceptEarlier.includes(p.txid)), () => []);
+      if (warns.length > 0 && !(await this.#ask(v, warns))) return null;
+      const got = await this.grants.withGrant({ kind: "payment", maxDuffs: finishCap(v), to: step2Of(v) }, this.walletId, (g: AuthGrant) => this.api.sendRouteFinish(this.walletId, v.id, g.id, warns.map((p) => p.txid)), undefined, undefined, named);
       return got?.value ?? null;
     });
+  }
+
+  /** Something shows `asking` until the returned release runs. Once nothing does (another page or wallet, a lock), the
+   * answer is no. */
+  host(): () => void {
+    this.#hosts++;
+    return () => {
+      if (--this.#hosts === 0) this.asking?.answer(false);
+    };
+  }
+
+  async #ask(view: SendRouteView, warns: AbandonedPayment[]): Promise<boolean> {
+    if (this.#hosts === 0) return false;
+    try {
+      return await new Promise<boolean>((answer) => {
+        this.asking = { view, warns, answer };
+        this.changed();
+      });
+    } finally {
+      this.asking = null;
+      this.changed();
+    }
   }
 
   cancel(v: SendRouteView): Promise<SendRouteView | null> {

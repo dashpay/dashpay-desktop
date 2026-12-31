@@ -4326,7 +4326,7 @@ fn send_routes_over_ipc() {
     }
     demo.err(
         "send_route_finish",
-        json!({ "walletId": wallet, "id": "no-such-route", "grant": "no-grant" }),
+        json!({ "walletId": wallet, "id": "no-such-route", "grant": "no-grant", "acceptEarlier": [] }),
         "send.route_refused",
     );
     let refused = demo.call(

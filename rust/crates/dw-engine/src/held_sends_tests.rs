@@ -543,12 +543,15 @@ fn the_total_leaves_out_held_dash() {
             });
             stop[0].wait();
             its.is_held(held);
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while session.hub.rereads_running() > 0 && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let on_its_way = || session.hub.rereads_running() > 0 && !session.hub.reread_waits();
+            while on_its_way() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
+            let late = on_its_way();
             stop[1].wait();
             its.wallet.engine.block_on(reads).unwrap();
+            assert!(!late, "{case}: the reread neither waits nor ends");
             its.assert_total(held, &case);
         }
     }

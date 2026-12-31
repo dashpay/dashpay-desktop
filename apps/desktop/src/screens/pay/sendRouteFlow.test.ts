@@ -22,6 +22,7 @@ const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "
   state,
   arrivedDuffs: 0,
   step1Known: true,
+  acceptEarlier: [],
   auto: { kind: "off" },
 });
 const amount = (d: number) => `${d / 1e8} tDASH`;
@@ -162,6 +163,10 @@ describe("two-step payment words", () => {
     );
     expect(autoRefusalText(refusedAuto({ kind: "ready" }, "send.no_peers"), fmt)).toBe("Couldn't send automatically. No connection to the Dash network. The payment was not sent.");
     expect(autoRefusalText(refusedAuto({ kind: "ready" }, "vault.credential_required"), fmt)).toBe("Couldn't send automatically. Enter your passphrase to resume this payment.");
+    // Not said to be to this address: the wallet may not know whom it was to.
+    const said = "An earlier payment may still go through. Review this payment again before sending.";
+    expect(routeErrorText(appError("shielded.earlier_open"), "finish", fmt)).toBe(said);
+    expect(autoRefusalText(refusedAuto({ kind: "ready" }, "shielded.earlier_open"), fmt)).toBe(`Couldn't send automatically. ${said}`);
     expect(autoRefusalText(refusedAuto({ kind: "sent", txid: "a" }, "send.no_peers"), fmt)).toBeNull();
     expect(autoRefusalText({ ...view({ kind: "ready" }), auto: { kind: "armed" } }, fmt)).toBeNull();
   });
@@ -228,6 +233,11 @@ describe("SendRouteFlow", () => {
     expect(order).toEqual(["read", "pay"]);
     // The engine keeps who the payment pays beside its lock, so a payment that does not finish at once still names them.
     expect(shieldPayment).toHaveBeenCalledWith("wallet", recipient, 1000, expect.any(String), null, { identity: "alice", username: "alice", dash: null }, []);
+  });
+
+  it("knows of no earlier payment where the records can't be read", () => {
+    const refused = { code: "shielded.earlier_unchecked", message: "refused", data: { kind: "txid", txid: "0".repeat(64) } };
+    for (const call of ["start", "finish"] as const) expect(routeErrorText(refused, call, fmt, "core")).toBe("The app can't check right now whether an earlier payment may still go through, so this one wasn't sent. Review it again before sending.");
   });
 
   it("names the earlier payments the user was warned of, and says why the engine refused one", async () => {

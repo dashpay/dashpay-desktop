@@ -10482,23 +10482,79 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     assert_eq!(held(&payment), 1);
     f.session.spends.forget_wallet(&device);
 
+    // Whom it is to can't be stored: it is signed anew after another review.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    {
+        let mut held = draft.psbt_payment.lock().unwrap();
+        let asks = held.as_mut().unwrap().asks.as_mut().unwrap();
+        asks.to.identity = Some("someone".into());
+    }
+    let path = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let fault = crate::platform::abandoned_payment::RECIPIENT_FAULT;
+    for _ in 0..2 {
+        dw_appdb::fault::arm(&path, fault, dw_appdb::fault::Stage::Before);
+    }
+    let unstored = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+    assert!(
+        matches!(unstored, Err(EngineError::Storage(_))),
+        "{unstored:?}"
+    );
+    assert_eq!(held(&payment), 0);
+
     // An earlier try of it may have reached the network.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let third = abandoned(9_000);
-    let key = format!("sent:{}", dw_psbt::extract(&payment).unwrap().txid());
-    let mark = |to: Option<&'static str>| {
-        let (scope, key) = (device.to_string(), key.clone());
+    let mark = |payment: &dw_psbt::PartiallySignedTransaction, to: Option<&'static str>| {
+        let key = format!("sent:{}", dw_psbt::extract(payment).unwrap().txid());
+        let scope = device.to_string();
         let set = (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, to));
         f.engine.block_on(set).unwrap();
     };
-    mark(Some("1"));
+    mark(&payment, Some("1"));
     stops(&draft, payment.clone(), "shielded.earlier_open");
     assert_eq!(held(&payment), 1);
-    mark(None);
+    mark(&payment, None);
     f.session.spends.forget_wallet(&device);
 
-    let (draft, payment) = signed(&[first, second, third]).unwrap();
+    // That it is sent can't be stored: its coin goes back, unless an earlier
+    // try was, or what this one stored can't be taken back.
     *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Accepts));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let refuse = |change: &str, row: &str, of: WalletId| {
+        let when = format!("{row}.scope = '{of}' AND {row}.key LIKE 'sent%'");
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse_{change} BEFORE {change} ON settings_kv WHEN {when} \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+    };
+    // The wallet that signed it owns the coin too, and is marked with it.
+    let (marked, refused) = (device.min(software), device.max(software));
+    let unstored = |sent_before: bool, stays: bool| {
+        let (draft, payment) = signed(&[first, second, third]).unwrap();
+        if sent_before {
+            mark(&payment, Some("1"));
+        }
+        refuse("INSERT", "NEW", refused);
+        if stays {
+            refuse("DELETE", "OLD", marked);
+        }
+        let sent = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+        assert!(matches!(sent, Err(EngineError::Storage(_))), "{sent:?}");
+        db.execute_batch(
+            "DROP TRIGGER refuse_INSERT; DROP TRIGGER IF EXISTS refuse_DELETE; \
+             DELETE FROM settings_kv WHERE key LIKE 'sent%';",
+        )
+        .unwrap();
+        let kept = held(&payment);
+        f.session.spends.forget_wallet(&device);
+        kept
+    };
+    assert_eq!(unstored(false, false), 0);
+    assert_eq!(unstored(true, false), 1);
+    assert_eq!(unstored(false, true), 1);
+
+    let (draft, payment) = signed(&[first, second, third]).unwrap();
     f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
 }
 

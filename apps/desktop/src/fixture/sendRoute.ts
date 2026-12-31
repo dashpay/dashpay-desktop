@@ -119,6 +119,7 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
       arrivedDuffs: 0,
       step1Known: true,
       auto: { kind: "armed" },
+      acceptEarlier: acceptEarlier ?? [],
     };
     routes.unshift(view);
     const after = ctx.world.sendRoutePaysAfterMs === undefined ? PAYS_AFTER_MS : ctx.world.sendRoutePaysAfterMs;
@@ -129,7 +130,7 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
   send_routes: ({ walletId }: { walletId: string }, ctx: Ctx) => routesOf(ctx, walletId).map((route) =>
     route.auto.kind === "awaitingPassphrase" && !ctx.world.lock.deviceUnlocked
       ? { ...route, auto: { kind: "armed" as const } } : route),
-  send_route_finish: ({ walletId, id, grant }: { walletId: string; id: string; grant: string }, ctx: Ctx): SendRouteView => {
+  send_route_finish: ({ walletId, id, grant, acceptEarlier }: { walletId: string; id: string; grant: string; acceptEarlier: string[] }, ctx: Ctx): SendRouteView => {
     const v = routesOf(ctx, walletId).find((r) => r.id === id);
     if (!v) throw refused("notFound");
     if (v.state.kind !== "ready") throw refused(v.state.kind);
@@ -137,6 +138,7 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     if (g?.pays !== step2Terms(ctx, walletId, v.recipient, v.amountDuffs)) throw fail("send.grant_invalid", "grant invalid");
     const refusal = ctx.world.sendRouteFinishRefusal;
     if (refusal) throw refusal;
+    admitPayee(ctx.world, null, [...v.acceptEarlier, ...acceptEarlier], [v.recipient]);
     useGrant(ctx.world, grant);
     v.state = { kind: "sent", txid: STEP2_TXID };
     v.auto = { kind: "off" };
@@ -165,6 +167,14 @@ export function payRoute(ctx: Ctx, walletId: string, id: string): boolean {
   const routes = routesOf(ctx, walletId);
   const i = routes.findIndex((r) => r.id === id && open(r) && r.auto.kind === "armed");
   if (i < 0) return false;
+  // An earlier payment to them stops it as it stops Finish.
+  try {
+    admitPayee(ctx.world, null, routes[i].acceptEarlier, [routes[i].recipient]);
+  } catch (error) {
+    routes[i] = { ...routes[i], state: { kind: "ready" }, arrivedDuffs: routes[i].step1ExpectedDuffs, auto: { kind: "refused", error: error as AppError } };
+    ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [] });
+    return false;
+  }
   // A new record: a read handed out earlier keeps saying what it said.
   routes[i] = { ...routes[i], state: { kind: "sent", txid: STEP2_TXID }, auto: { kind: "off" } };
   ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [STEP2_TXID] });
@@ -189,5 +199,6 @@ export function seededRoute(source: SendRouteSource, state: SendRouteView["state
     step1Known: true,
     // As a relaunch finds it: nothing armed before the user unlocks.
     auto: { kind: "off" },
+    acceptEarlier: [],
   };
 }

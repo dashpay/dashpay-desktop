@@ -29,7 +29,7 @@ use super::shielded::{
 use super::shielded_pool::{self as pool, MEMO_BYTES, Quoting, ShieldedLib, Spent, To};
 use super::signers::LockedContactCrypto;
 use super::trust::Rule5;
-use super::{Payee, VaultContactCrypto, admit_under_lock, payee_paid};
+use super::{Payee, VaultContactCrypto, admit_under_lock, payee_paid, turn_to};
 use crate::{NetworkSession, WalletId};
 
 /// The wallet's shielded payout whose spend the library is building, and
@@ -118,17 +118,16 @@ pub(crate) async fn pay_gated(
         ..Default::default()
     };
     let _sends = super::open_sends::Sends::to(session, wallet, recipient);
-    let lock = pool::wallet_lock(session, wallet);
-    let _spending = lock.lock().await;
-    // A payment that ended while this one waited for the lock may hold
-    // the pair now: refused before the grant or an address.
-    session.check_payment_lock(wallet, &pair, None)?;
     let payee = Payee::contact(
         session,
         call.contact.trim(),
         call.payee.as_ref(),
         &call.accept_earlier,
     )?;
+    let _spending = turn_to(session, wallet, payee.to()).await?;
+    // A payment that ended while this one waited for the lock may hold
+    // the pair now: refused before the grant or an address.
+    session.check_payment_lock(wallet, &pair, None)?;
     pool::confirm_unrecorded(session, wallet, call.confirm_unrecorded).await?;
     let mut accepted = payee.accepted().to_vec();
     accepted.extend(
@@ -193,7 +192,14 @@ pub(crate) async fn pay_gated(
         .as_ref()
         .is_ok_and(|paid| paid.state == PayoutState::Sent)
     {
-        payee_paid(session, wallet, payee.accepted(), &admitted.on_record()).await;
+        payee_paid(
+            session,
+            wallet,
+            payee.to(),
+            payee.accepted(),
+            &admitted.on_record(),
+        )
+        .await;
     }
     settled
 }

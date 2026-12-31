@@ -43,13 +43,15 @@ function Row({ label, testId, children, address, className }: { label: string; t
 
 /** A payment the sheet started, from Send to its result: on its way, paid, or stopped. Sending and
  * sent share one footprint, so nothing moves when the payment lands; a stopped one says more. */
-function RouteProgressView({ progress, amount, recipient, recipientName, refused, starting, resuming, onResume, onClose, onDone }: {
+function RouteProgressView({ progress, amount, recipient, recipientName, refused, seen, starting, resuming, onResume, onClose, onDone }: {
   progress: RouteProgress;
   amount: string;
   recipient: string;
   recipientName?: string;
   /** Why Resume did not send it. */
   refused: string | null;
+  /** At its end: notes that the user read it. */
+  seen: ReactNode;
   /** Start still runs: the payment can't be left yet. */
   starting: boolean;
   resuming: boolean;
@@ -76,7 +78,7 @@ function RouteProgressView({ progress, amount, recipient, recipientName, refused
           <bdi dir="ltr">{amount}</bdi>
         </p>
         <p className="result-text pay-route-progress-text" data-testid="pay-route-progress-text">
-          {stopped ? stopped.text : t.rich(sent ? "pay.route.sheet.sentTo" : "pay.route.sheet.sendingTo", { recipient: to })}
+          {stopped ? <>{stopped.text}{!refused && seen}</> : t.rich(sent ? "pay.route.sheet.sentTo" : "pay.route.sheet.sendingTo", { recipient: to })}
         </p>
         <p className="pay-route-progress-note" data-testid="pay-route-progress-note">
           {progress.kind === "sending" && !starting ? t("pay.route.sheet.keepsGoing") : null}
@@ -85,6 +87,7 @@ function RouteProgressView({ progress, amount, recipient, recipientName, refused
       {refused && (
         <p className="form-problem" role="alert" data-testid="pay-route-refused">
           {refused}
+          {seen}
         </p>
       )}
       <div className="sheet-actions">
@@ -290,6 +293,7 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
           recipient={quote.recipient}
           recipientName={wallet?.name ?? (tip && tipName(tip))}
           refused={route && flow.error?.id === route.id ? routeErrorText(flow.error.error, flow.error.call, format) : null}
+          seen={<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error ? flow.error.error : route?.auto.kind === "refused" ? route.auto.error : null)} />}
           starting={route === null}
           resuming={flow.busy === "finish"}
           onResume={() => route && void resume(route)}

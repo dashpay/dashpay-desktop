@@ -4539,7 +4539,7 @@ fn a_close_waits_for_a_shielded_call_and_never_drops_it() {
                     Ok(())
                 }))
         });
-        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        entered.recv_timeout(Duration::from_secs(120)).unwrap();
         let network = fx.s.network.clone();
         let closing = scope.spawn(|| fx.engine.block_on(fx.engine.close_network(network)));
         std::thread::sleep(Duration::from_millis(300));

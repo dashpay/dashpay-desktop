@@ -3213,6 +3213,11 @@ mod tests {
         demo.ok("close_network", json!({}));
         demo.open();
         demo.ok("start_spv", json!({}));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while demo.ok("spv_state", json!({})) != "running" {
+            assert!(std::time::Instant::now() < until, "the sync doesn't run");
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Abandons `txid` once the sync runs.

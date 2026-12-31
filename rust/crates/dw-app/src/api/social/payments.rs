@@ -195,7 +195,7 @@ pub struct ContactPayArgs {
     pub note: Option<String>,
     /// Spend from a shielded account whose last scan is not on record.
     pub confirm_unrecorded: bool,
-    pub payee: crate::api::identity::shielded::KnownPayee,
+    pub payee: crate::api::identity::KnownPayee,
     /// The earlier payments to the contact that the user was warned of (their
     /// txids).
     pub accept_earlier: Vec<String>,

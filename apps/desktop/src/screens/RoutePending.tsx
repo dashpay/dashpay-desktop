@@ -4,13 +4,14 @@
 
 import { sendWords } from "../components/sendWords";
 import { summaryMark } from "../components/stepSummary";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../api/generated/types";
 import { isAppError } from "../api/backend";
 import { keys, useBackend, useKeyless, useLockStatus, useSendRoutes } from "../api/queries";
 import { device } from "../app/device";
 import { useCompact } from "../app/layout";
+import { useUi } from "../app/ui";
 import { AddressLine } from "../components/AddressLine";
 import { DashButton } from "../components/basics";
 import type { RowDecor } from "../components/history";
@@ -20,6 +21,8 @@ import { t, useT } from "../i18n";
 import { usePaymentSync } from "../api/queries";
 import { useModel } from "../onboarding/model";
 import { routeAttention, routeIdOf, routeLateAt, routeNeedsUser, type RouteAttention } from "../transfer/routePending";
+import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
+import { EarlierWarning } from "./pay/EarlierPayment";
 import { syncOffOf } from "./pay/paymentSync";
 import { routeOpen } from "../api/pending";
 import { autoRefusalText, finishCap, routeErrorText, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
@@ -172,11 +175,35 @@ export function RouteLines({ walletId, network }: { walletId: string; network: N
 export function RouteSheet({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const { flow, routes } = useRoutes(walletId);
   const v = flow.shown === null ? null : (routes?.find((r) => r.id === flow.shown) ?? null);
+  useEffect(() => flow.host(), [flow]);
   return (
     <>
       {v && <RouteSheetBody view={v} flow={flow} walletId={walletId} network={network} />}
+      {flow.asking && <RouteWarning asking={flow.asking} walletId={walletId} network={network} />}
       <GrantSheet grants={flow.grants} />
     </>
+  );
+}
+
+/** Before Finish: what may still go through to the recipient, abandoned since Start. */
+function RouteWarning({ asking: { warns, answer }, walletId, network }: { asking: NonNullable<SendRouteFlow["asking"]>; walletId: string; network: NetworkInfo }) {
+  const fmt = useFormats(network);
+  const hidden = useUi((s) => s.discreet);
+  const goes = useRef(false);
+  return (
+    <EarlierWarning
+      warns={warns.map((p) => ({ ...p, state: "warn" as const }))}
+      waits={false}
+      several={warns.every((p) => p.to !== null)}
+      to={null}
+      walletId={walletId}
+      network={network}
+      who={undefined}
+      amount={(duffs) => <bdi dir="ltr">{fmt.duffs(duffs)}</bdi>}
+      hidden={hidden}
+      onGo={() => (goes.current = true, answer(true))}
+      onClose={() => queueMicrotask(() => goes.current || answer(false))}
+    />
   );
 }
 
@@ -255,6 +282,7 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
       {refusal && (
         <p className="form-problem" role="alert" data-testid="route-sheet-refused">
           {refusal}
+          <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(own !== null ? flow.error?.error : v.auto.kind === "refused" ? v.auto.error : null)} />
         </p>
       )}
       </>)}

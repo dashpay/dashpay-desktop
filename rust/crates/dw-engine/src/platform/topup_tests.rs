@@ -485,6 +485,8 @@ enum FundScript {
     /// Tracked, then refused by the library for want of a peer
     /// (`TransactionBroadcast`), its row gone.
     Rejected,
+    /// The library keeps the lock's row (`TransactionBroadcastUnconfirmed`).
+    Kept,
     /// Failed before any signature (coin selection).
     NotSent,
     /// Signed, then lost untracked with an unknown outcome.
@@ -948,6 +950,9 @@ impl TopUpLib for Fake {
                     "no peers".into(),
                 )))
             }
+            FundScript::Kept => Err(fund_error(
+                PlatformWalletError::TransactionBroadcastUnconfirmed("kept".into()),
+            )),
             FundScript::NotSent
             | FundScript::LostUntracked
             | FundScript::RemovedBeforeSend
@@ -1404,6 +1409,30 @@ fn a_top_up_refused_for_want_of_a_peer_frees_its_coins() {
     f.top_up(&lib, DUFFS).unwrap();
     assert_eq!(f.status(&first), Some(DispatchState::Sent));
     assert_eq!(lib.counts(), (2, 1));
+}
+
+/// A top-up whose lock was not sent, but is kept to be sent again, waits for its
+/// proof like one that was: it is not made a second time, and is applied once.
+#[test]
+fn a_top_up_whose_lock_is_kept_waits_and_is_applied_once() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().fund_script = Some(FundScript::Kept);
+    let out = f.top_up(&lib, DUFFS).unwrap();
+    assert_eq!(out.state, TopUpState::ProofWaiting);
+    assert_eq!(f.pending(&lib).len(), 1);
+    assert!(matches!(
+        f.top_up(&lib, DUFFS),
+        Err(CreditsError::TopUpPending { txid }) if txid == out.txid
+    ));
+    assert_eq!(lib.counts(), (1, 0), "one lock");
+
+    lib.w().proof_arrives = true;
+    let resumed = f.resume(&lib, &out.txid).unwrap();
+    let balance = START_BALANCE + credited(DUFFS);
+    assert_eq!(resumed.state, applied(Some(credited(DUFFS)), balance));
+    assert!(f.pending(&lib).is_empty());
+    assert_eq!(lib.counts(), (1, 1));
 }
 
 /// DP1-10 D3: the steps that refuse a top-up are listed with their

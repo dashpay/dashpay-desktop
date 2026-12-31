@@ -102,7 +102,7 @@ describe("fixture two-step payment", () => {
     await expect(backend.sendRouteStart(W, "platform", PAYEE, 10_000_000, q.step1Credits, approval.id, again.id, false, [])).rejects.toEqual(refusal("open"));
     // Step 2 waits for step 1's funds.
     const spend = await backend.authorize({ kind: "spend", maxDuffs: 20_000_000 }, W, passphrase);
-    await expect(backend.sendRouteFinish(W, v.id, spend.id)).rejects.toEqual(refusal("moving"));
+    await expect(backend.sendRouteFinish(W, v.id, spend.id, [])).rejects.toEqual(refusal("moving"));
   });
 
   it("refuses a start whose step 1 now costs more than was confirmed", async () => {
@@ -120,10 +120,10 @@ describe("fixture two-step payment", () => {
     expect(v.state).toEqual({ kind: "ready" });
     await expect(backend.sendRouteDismiss(W, v.id)).rejects.toEqual(refusal("open"));
     const spend = await backend.authorize({ kind: "payment", maxDuffs: v.amountDuffs + ROUTE_STEP2_FEE, to: { kind: "address", address: v.recipient, amountDuffs: v.amountDuffs, receivedDuffs: null } }, W, passphrase);
-    const sent = await backend.sendRouteFinish(W, v.id, spend.id);
+    const sent = await backend.sendRouteFinish(W, v.id, spend.id, []);
     expect(sent.state.kind).toBe("sent");
     const second = await backend.authorize({ kind: "payment", maxDuffs: v.amountDuffs + ROUTE_STEP2_FEE, to: { kind: "address", address: v.recipient, amountDuffs: v.amountDuffs, receivedDuffs: null } }, W, passphrase);
-    await expect(backend.sendRouteFinish(W, v.id, second.id)).rejects.toEqual(refusal("sent"));
+    await expect(backend.sendRouteFinish(W, v.id, second.id, [])).rejects.toEqual(refusal("sent"));
     await expect(backend.sendRouteCancel(W, v.id)).rejects.toEqual(refusal("sent"));
     await backend.sendRouteDismiss(W, v.id);
     expect(await backend.sendRoutes(W)).toEqual([]);
