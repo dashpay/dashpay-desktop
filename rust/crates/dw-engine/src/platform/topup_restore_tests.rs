@@ -1125,14 +1125,10 @@ fn a_top_up_whose_lock_a_pass_takes_up_waits_and_is_sent_once() {
         ..options()
     });
     let stops = Arc::clone(&f.session.leases.stops);
-    let (table, held, wallet) = (
-        Arc::downgrade(&f.session.leases),
-        Arc::clone(&stops),
-        f.wallet,
-    );
+    let (table, wallet) = (Arc::downgrade(&f.session.leases), f.wallet);
     stops.stop_at_record(move |durable| {
         let leases = table.upgrade().unwrap();
-        let held = || !held.held.lock().unwrap().is_empty();
+        let held = || !leases.stops.held.lock().unwrap().is_empty();
         match durable {
             // It leaves the lock alone, and is asked for again by the record.
             false => a_whole_pass(&leases, wallet, held),
@@ -1170,9 +1166,15 @@ fn a_top_up_whose_lock_a_pass_takes_up_waits_and_is_sent_once() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let sent = [got(&peers[0]), got(&peers[1])];
-    assert!(sent.iter().all(|got| got.len() <= 1), "{sent:?}");
-    assert!(sent.concat().iter().all(|sent| *sent == txid), "{sent:?}");
+    // `Broadcast` alone doesn't say so: it stands for an unknown answer too.
+    assert!(eventually("a peer has the lock", || {
+        peers.iter().any(|peer| !got(peer).is_empty())
+    }));
+    assert_eq!(locks(&f), [(txid, AssetLockStatus::Broadcast)]);
     assert_eq!((f.waiting(), f.free()), (vec![ended.txid], 0));
     f.stopped();
+    // The other may get the same lock later, but neither gets it twice.
+    let sent = peers.each_ref().map(got);
+    assert!(sent.iter().all(|got| got.len() <= 1), "{sent:?}");
+    assert!(sent.concat().iter().all(|sent| *sent == txid), "{sent:?}");
 }

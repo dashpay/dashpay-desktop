@@ -431,28 +431,19 @@ impl Stops {
         state: Arc<tokio::sync::RwLock<M>>,
         resume: impl Future<Output = T>,
     ) -> T {
-        use std::task::Poll;
         self.taken.lock().unwrap().push(txid);
         let mut resume = std::pin::pin!(resume);
-        let mut noted = false;
-        std::future::poll_fn(move |cx| {
-            if let Poll::Ready(done) = resume.as_mut().poll(cx) {
-                return Poll::Ready(done);
+        let mut free = false;
+        let short = std::time::Duration::from_millis(5);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut resume => return done,
+                () = std::future::ready(()), if free => break,
+                () = tokio::time::sleep(short) => free = state.try_write().is_ok(),
             }
-            if noted {
-                return Poll::Pending;
-            }
-            if state.try_write().is_err() {
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            if let Poll::Ready(done) = resume.as_mut().poll(cx) {
-                return Poll::Ready(done);
-            }
-            noted = true;
-            self.held.lock().unwrap().push(txid);
-            Poll::Pending
-        })
-        .await
+        }
+        self.held.lock().unwrap().push(txid);
+        resume.await
     }
 }
