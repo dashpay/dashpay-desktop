@@ -2149,6 +2149,27 @@ fn mode_b_a_funding_permit_refuses_a_step_or_key_it_cannot_vouch_for() {
     ] {
         refused(&step, wrong, "is not the funding key");
     }
+    // So is a drain. The first shows that it is before its coins are read: there
+    // is no wallet to read them of.
+    for (step, wallet, detail) in [
+        (
+            "shield/0/funding",
+            WalletId([9; 32]),
+            "the coin fence is another wallet's",
+        ),
+        ("withdrawal/1/submit", f.wallet, "is not a funding step"),
+        ("shield/0/funding", f.wallet, "is no shield's funding key"),
+    ] {
+        let drained = f.engine.block_on(async {
+            let fence = s.coin_fences.acquire(wallet).await;
+            s.drain_call_permit(&l, "drain", 1_000_000, step.into(), own, fence)
+                .await
+        });
+        match drained {
+            Err(PlatformError::InvalidArgument { detail: d }) => assert!(d.contains(detail), "{d}"),
+            other => panic!("{step}: {other:?}"),
+        }
+    }
     let view = l.view().unwrap();
     assert!(!view.call_running && !view.funds_committed);
     assert!(view.budgets.iter().all(|b| b.spent == 0), "nothing charged");
