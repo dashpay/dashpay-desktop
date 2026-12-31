@@ -10,7 +10,6 @@
 use std::sync::Arc;
 
 use dashcore::Address;
-use dashcore::address::Payload;
 use dw_appdb::DpContactPayoutRow;
 use dw_appdb::dispatch::ArtifactStatus;
 use platform_wallet::wallet::shielded::ShieldedDispatchKind;
@@ -27,7 +26,6 @@ use super::shielded::{
     ShieldedActivity, ShieldedActivityKind, ShieldedDirection, ShieldedSpendState,
 };
 use super::shielded_pool::{self as pool, MEMO_BYTES, Quoting, ShieldedLib, Spent, To};
-use super::signers::LockedContactCrypto;
 use super::trust::Rule5;
 use super::{Payee, VaultContactCrypto, admit_under_lock, payee_paid, turn_to};
 use crate::{NetworkSession, WalletId};
@@ -481,6 +479,7 @@ impl NetworkSession {
         if (payments.reserved_checked(wallet, pair)).is_none_or(|(a, _)| a != address) {
             return Err(address_went_elsewhere());
         }
+        payments.give(wallet, pair, &address);
         Ok(address)
     }
 
@@ -492,19 +491,8 @@ impl NetworkSession {
         crypto: Option<VaultContactCrypto>,
     ) -> Result<Address, ContactError> {
         let platform_wallet = self.wallet(&wallet).await.map_err(PlatformError::from)?;
-        let dashpay = platform_wallet.identity().dashpay();
-        let reserved = match &crypto {
-            Some(c) => dashpay.reserve_payment_address(&pair.0, &pair.1, c).await,
-            None => (dashpay.reserve_payment_address(&pair.0, &pair.1, &LockedContactCrypto)).await,
-        }
-        .map_err(PlatformError::from)?;
-        if !matches!(reserved.payload(), Payload::PubkeyHash(_)) {
-            return Err(PlatformError::Internal {
-                detail: format!("the contact's payment address {reserved} is not P2PKH"),
-            }
-            .into());
-        }
-        Ok(reserved)
+        let next = self.next_contact_address(wallet, &platform_wallet, pair, crypto.as_ref());
+        Ok(next.await?)
     }
 
     /// Reads each withdrawal of `rows` by whose address it paid

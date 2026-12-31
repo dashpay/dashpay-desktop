@@ -1312,6 +1312,12 @@
   z-index: var(--z-raised);
 }
 
+/* The card and the pad miss a short screen by a little: its rows, which take no taps, stand closer. */
+[data-layout="compact"] .confirm[data-facts-close] > [data-testid="pay-confirm-facts"] > .detail-row {
+  min-height: 40px;
+  padding-block: var(--dw-space-xs);
+}
+
 /* ------------------------------------------------------------------ the sent sheet (ResultSheet) */
 
 [data-layout="compact"] .result {
@@ -2665,9 +2671,10 @@
 /* ------------------------------------------------------------------ words a person can act without */
 
 /* Send: From already shows the balance, so no "available" line; nothing chosen yet needs no
-   sentence over Review (its description keeps it for a screen reader). */
+   sentence over Review (its description keeps it for a screen reader). What a complete form waits for stays: it says
+   how to pay meanwhile. */
 [data-layout="compact"] .pay-amount-main .pay-available-line,
-[data-layout="compact"] .pay-footer [data-testid="pay-incomplete"] {
+[data-layout="compact"] .pay-footer [data-testid="pay-incomplete"]:not([data-waits]) {
   display: none;
 }
 

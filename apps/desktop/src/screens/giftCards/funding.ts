@@ -271,15 +271,16 @@ export async function sizeMove(api: Pick<Backend, "shieldedMoveQuote">, walletId
 }
 
 /** The move for a payment that needs `need(landing)` duffs when it lands as `landing` coins, each an input
- * whose fee it brings too: a larger move can take another transition. `null` where Shielded can't make it. */
-export async function sizeLanding(api: Pick<Backend, "shieldedMoveQuote">, walletId: string, need: (landing: number) => bigint): Promise<SizedMove | null> {
+ * whose fee it brings too: a larger move can take another transition. `null` where Shielded can't make it, which is
+ * `refused`'s to say of a quote that failed. */
+export async function sizeLanding(api: Pick<Backend, "shieldedMoveQuote">, walletId: string, need: (landing: number) => bigint, refused: (e: unknown) => null = () => null): Promise<SizedMove | null> {
   let landing = 1;
   let duffs = need(landing);
-  let move = await sizeMove(api, walletId, duffs).catch(() => null);
+  let move = await sizeMove(api, walletId, duffs).catch(refused);
   while (move && move.quote.transitions > landing) {
     landing = move.quote.transitions;
     const more = need(landing);
-    if (more > duffs) move = await sizeMove(api, walletId, (duffs = more)).catch(() => null);
+    if (more > duffs) move = await sizeMove(api, walletId, (duffs = more)).catch(refused);
   }
   return move;
 }

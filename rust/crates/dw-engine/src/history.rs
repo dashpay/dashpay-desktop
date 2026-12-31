@@ -1845,6 +1845,8 @@ pub(crate) struct WalletHistory {
     /// (`add_unrecorded_sends`) signed, which a later record of it may not
     /// name.
     pub marked: HashMap<Txid, BTreeSet<OutPoint>>,
+    /// The sent marks without a transaction that reads, since the start.
+    pub(crate) unread_sends: HashSet<Txid>,
     /// The coins abandons and drops gave back that wait for their rescan
     /// (`crate::rescan_hold`), from their marks at the open and as each
     /// gives one back; one released goes.
@@ -2576,7 +2578,10 @@ impl WalletHistory {
                 }
                 continue;
             }
-            let Some(tx) = &mark.tx else { continue };
+            let Some(tx) = &mark.tx else {
+                self.unread_sends.insert(*txid);
+                continue;
+            };
             if stored.contains(txid) {
                 continue;
             }

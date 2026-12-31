@@ -250,10 +250,25 @@ test("IOS-050 C8: an accept that went through with a payment that did not says b
   const review = page.getByTestId("pay-continue");
   await review.and(page.locator(":enabled")).waitFor();
   await review.click();
-  await expect(page.getByTestId("pay-confirm-send")).toHaveText("Send");
+  // Only the accept needed the Dash wallet: this one is paid as any other, from Shielded first.
+  await expect(page.getByTestId("pay-balance-confirm")).toContainText("from your Shielded balance");
+  await authorize(page, page.getByTestId("pay-balance-go"));
+  await expect(page.getByTestId("pay-balance-outcome-title")).toContainText(/sent/i);
+  expect(await world(page, (w) => w.leases.filter((l) => l.flow === "acceptAndPay"))).toHaveLength(1);
+});
+
+test("an accept whose payment may have gone through holds the next one until that is checked", async ({ page }) => {
+  await openPay(page);
+  await world(page, (w) => (w.send.broadcast = "unknown"));
+  await pickerRow(page, GRACE).click();
+  await fillAmount(page, "0.02");
   await send(page);
-  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
-  await expect(page.getByTestId("pay-result-note")).toHaveCount(0);
+  await expect(page.getByTestId("pay-result-unknown")).toBeVisible();
+  await page.getByTestId("pay-result-close").click();
+  const banner = page.getByTestId("pay-banner");
+  await expect(banner).toHaveAttribute("data-kind", "paymentLock");
+  await expect(banner).toContainText("A payment to this contact may have been sent.");
+  await expect(page.getByTestId("pay-amount")).toHaveCount(0);
 });
 
 test("an unfunded accept-and-pay offers a top-up and keeps the payment for review", async ({ page }) => {

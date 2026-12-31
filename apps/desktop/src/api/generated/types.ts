@@ -1280,9 +1280,9 @@ coreCompatSeed: boolean, };
 
 /**
  * What a Max quote adds: the coins it spends, and what stays in the Dash
- * wallet (CoinJoin coins, coins still arriving).
+ * wallet (CoinJoin coins, coins still arriving, locked and held ones).
  */
-export type CoreMax = { inputs: number, leftDuffs: number, arrivingDuffs: number, coinSet: string, mixedDuffs: number, };
+export type CoreMax = { inputs: number, leftDuffs: number, arrivingDuffs: number, heldDuffs: number, heldReason?: string, coinSet: string, mixedDuffs: number, };
 
 /**
  * Whether Dash Core can rebuild the wallet from its phrase.
@@ -2007,7 +2007,7 @@ broadcast: boolean,
  * The network's operations already running did not finish in
  * time; nothing else is named.
  */
-draining: boolean, } | { "kind": "updateBusy", reason: UpdateBusyReason, } | { "kind": "networkCloseRefused", reason: CloseRefusalReason, } | { "kind": "shieldedHold", reason: ShieldedHoldReason, } | { "kind": "networkSwitch", network: NetworkInfo, rolledBack: boolean, } | { "kind": "pinWrong", attemptsLeft: number | null, } | { "kind": "wrongPassphrase", failedAttempts: number, retryAfterSecs: number | null, } | { "kind": "rpc", rpcCode: number, rpcMessage: string, } | { "kind": "authorize", purpose: GrantPurposeSpec, walletId: string | null, } | { "kind": "duffs", needed: number | null, available: number, held?: number, heldReason?: string, } | { "kind": "connectFailure", failure: ConnectFailureName, } | { "kind": "connectNetwork", requested: ConnectNetworkName, } | { "kind": "signUnknownIdentity", identity: string, } | { "kind": "signWrongWallet" } & SignWrongWalletData | { "kind": "credits", needed: string, available: string, } | { "kind": "creditRange", min: string, max: string, } | { "kind": "creditMinimum", min: string, } | { "kind": "identityCredits", identity: string, needed: string, available: string, } | { "kind": "limit", duffs: number, } | { "kind": "maxMinimum", min: number, duffs: number, leftDuffs: number, arrivingDuffs: number, arrivingClears: boolean, arrivingBlock: "held" | "inputCap" | null, otherArrivingDuffs: number, } | { "kind": "fee", fee: number, available: number | null, } | { "kind": "spendCap", maxDuffs: number, outflow: number, } | { "kind": "recipient", index: number, } | { "kind": "budget", purpose: BudgetPurposeName, needed: string, remaining: string, } | { "kind": "needsGrant", purpose: BudgetPurposeName, } | { "kind": "revoked", cause: RevokeCauseName, } | { "kind": "artifact", artifact: string, } | { "kind": "link", url: string, } | { "kind": "txid", txid: string, } | { "kind": "finishReview" } & FinishReviewData | { "kind": "draft", draft: string, } | { "kind": "draftWait", draft: string, waitSecs: number | null, } | { "kind": "shieldedNotReady", reason: ShieldedCheckName, readyAt: number | null, } | { "kind": "usernameRules", rules: Array<UsernameRuleName>, } | { "kind": "ineligible", reason: EligibilityName, } | { "kind": "keysMissing", purpose: KeyPurposeName, } | { "kind": "profileTooLong", field: ProfileFieldName, length: number, max: number, } | { "kind": "profileConflict", current: DashPayProfile | null, } | { "kind": "feature", feature: string, } | { "kind": "governancePhase", phase: GovernanceSyncPhaseName, } | { "kind": "proposalHash", hash: string, } | { "kind": "proposalFields", fields: Array<ProposalFieldName>, } | { "kind": "contestLabel", label: string, } | { "kind": "contender", identity: string, } | { "kind": "masternodeKey", role: AttachedKeyRoleName, } | { "kind": "operationState", state: string, } | { "kind": "keyRole", role: string, } | { "kind": "operation", operation: string, } | { "kind": "sharedMessage", reason: string, share: number | null, } | { "kind": "sharedStage", stage: string, } | { "kind": "sharedFunding", reason: string, needed: number | null, } | { "kind": "sharedActorFee", fee: number, } | { "kind": "sharedSendNetwork", network: string, } | { "kind": "sharedUnsupported", sessionKind: SharedKindName, } | { "kind": "unsupported", feature: string, field: string | null, } | { "kind": "call", call: string, } | { "kind": "reason", reason: string, } | { "kind": "txAction", refusal: TxActionRefusalName, walletId: string | null, } | { "kind": "number", value: number, } | { "kind": "size", bytes: number, max: number, } | { "kind": "outpoint", txid: string, vout: number, } | { "kind": "wallet", walletId: string, } | { "kind": "keysNetwork", mainnet: boolean, } | { "kind": "feeRate", duffsPerKb: number, } | { "kind": "protocol", protocolVersion: number, activationVersion: number, } | { "kind": "poolNotes", notes: number, required: number, } | { "kind": "spendNotes", notes: number, max: number, most: string, } | { "kind": "stuckFunding", refusal: StuckFundingRefusalName, retryLater: boolean, } | { "kind": "storeRefused", screen: StoreScreen, folder: string, cause: string, } | { "kind": "notPrivate", folder: string, reason: NotPrivateReason, } | { "kind": "restore", state: RestoreStateName, cause: string, neededBytes: number | null, folder: string, } | { "kind": "retry", folder: string, } | { "kind": "storageInUse", retryable: boolean, } | { "kind": "io", retryable: boolean, };
+draining: boolean, } | { "kind": "updateBusy", reason: UpdateBusyReason, } | { "kind": "networkCloseRefused", reason: CloseRefusalReason, } | { "kind": "shieldedHold", reason: ShieldedHoldReason, } | { "kind": "networkSwitch", network: NetworkInfo, rolledBack: boolean, } | { "kind": "pinWrong", attemptsLeft: number | null, } | { "kind": "wrongPassphrase", failedAttempts: number, retryAfterSecs: number | null, } | { "kind": "rpc", rpcCode: number, rpcMessage: string, } | { "kind": "authorize", purpose: GrantPurposeSpec, walletId: string | null, } | { "kind": "duffs", needed: number | null, available: number, held?: number, heldReason?: string, } | { "kind": "connectFailure", failure: ConnectFailureName, } | { "kind": "connectNetwork", requested: ConnectNetworkName, } | { "kind": "signUnknownIdentity", identity: string, } | { "kind": "signWrongWallet" } & SignWrongWalletData | { "kind": "credits", needed: string, available: string, } | { "kind": "creditRange", min: string, max: string, } | { "kind": "creditMinimum", min: string, } | { "kind": "identityCredits", identity: string, needed: string, available: string, } | { "kind": "limit", duffs: number, } | { "kind": "maxMinimum", min: number, duffs: number, leftDuffs: number, arrivingDuffs: number, arrivingClears: boolean, arrivingBlock: "held" | "inputCap" | null, heldDuffs: number, heldReason?: string, otherArrivingDuffs: number, } | { "kind": "fee", fee: number, available: number | null, } | { "kind": "spendCap", maxDuffs: number, outflow: number, } | { "kind": "recipient", index: number, } | { "kind": "budget", purpose: BudgetPurposeName, needed: string, remaining: string, } | { "kind": "needsGrant", purpose: BudgetPurposeName, } | { "kind": "revoked", cause: RevokeCauseName, } | { "kind": "artifact", artifact: string, } | { "kind": "link", url: string, } | { "kind": "txid", txid: string, } | { "kind": "finishReview" } & FinishReviewData | { "kind": "draft", draft: string, } | { "kind": "draftWait", draft: string, waitSecs: number | null, } | { "kind": "shieldedNotReady", reason: ShieldedCheckName, readyAt: number | null, } | { "kind": "usernameRules", rules: Array<UsernameRuleName>, } | { "kind": "ineligible", reason: EligibilityName, } | { "kind": "keysMissing", purpose: KeyPurposeName, } | { "kind": "profileTooLong", field: ProfileFieldName, length: number, max: number, } | { "kind": "profileConflict", current: DashPayProfile | null, } | { "kind": "feature", feature: string, } | { "kind": "governancePhase", phase: GovernanceSyncPhaseName, } | { "kind": "proposalHash", hash: string, } | { "kind": "proposalFields", fields: Array<ProposalFieldName>, } | { "kind": "contestLabel", label: string, } | { "kind": "contender", identity: string, } | { "kind": "masternodeKey", role: AttachedKeyRoleName, } | { "kind": "operationState", state: string, } | { "kind": "keyRole", role: string, } | { "kind": "operation", operation: string, } | { "kind": "sharedMessage", reason: string, share: number | null, } | { "kind": "sharedStage", stage: string, } | { "kind": "sharedFunding", reason: string, needed: number | null, } | { "kind": "sharedActorFee", fee: number, } | { "kind": "sharedSendNetwork", network: string, } | { "kind": "sharedUnsupported", sessionKind: SharedKindName, } | { "kind": "unsupported", feature: string, field: string | null, } | { "kind": "call", call: string, } | { "kind": "reason", reason: string, } | { "kind": "txAction", refusal: TxActionRefusalName, walletId: string | null, } | { "kind": "number", value: number, } | { "kind": "size", bytes: number, max: number, } | { "kind": "outpoint", txid: string, vout: number, } | { "kind": "wallet", walletId: string, } | { "kind": "keysNetwork", mainnet: boolean, } | { "kind": "feeRate", duffsPerKb: number, } | { "kind": "protocol", protocolVersion: number, activationVersion: number, } | { "kind": "poolNotes", notes: number, required: number, } | { "kind": "spendNotes", notes: number, max: number, most: string, } | { "kind": "stuckFunding", refusal: StuckFundingRefusalName, retryLater: boolean, } | { "kind": "storeRefused", screen: StoreScreen, folder: string, cause: string, } | { "kind": "notPrivate", folder: string, reason: NotPrivateReason, } | { "kind": "restore", state: RestoreStateName, cause: string, neededBytes: number | null, folder: string, } | { "kind": "retry", folder: string, } | { "kind": "storageInUse", retryable: boolean, } | { "kind": "io", retryable: boolean, };
 
 /**
  * The journal kinds.
@@ -5937,6 +5937,12 @@ ready: boolean,
  */
 balance: string,
 /**
+ * Credits the wallet's own operations left or brought it that no pass
+ * has found yet (a payment's change); not in `balance`, and no figure to
+ * show. `null` while that is not known.
+ */
+unseen: string | null,
+/**
  * Credits of activity still pending, either direction.
  */
 pending: string,
@@ -6027,6 +6033,12 @@ account: ShieldedAccount | null,
  * ledger ready.
  */
 established: boolean,
+/**
+ * This device found Dash in the wallet's Shielded balance, or recorded
+ * an operation of it: before it is `established`, that balance is worth
+ * waiting for. `null` while the records can't be read.
+ */
+used: boolean | null,
 /**
  * A pass is running.
  */
@@ -7112,6 +7124,15 @@ timestamp: number | null, instantLocked: boolean, chainLocked: boolean,
  * Locked by the user (dash-qt "Lock unspent").
  */
 userLocked: boolean,
+/**
+ * Locked by dust protection, not by the user (`user_locked` is set too).
+ */
+dustLocked: boolean,
+/**
+ * Held for a masternode: its collateral, or a coin of a masternode transaction that isn't
+ * finished. Unlocking it in Coin selection does not free it.
+ */
+masternodeHeld: boolean,
 /**
  * Reserved by a prepared, not yet broadcast transaction.
  */

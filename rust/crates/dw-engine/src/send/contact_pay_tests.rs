@@ -14,7 +14,7 @@ use crate::platform::{ActivityFilter, PaymentSource};
 const MOVE: &str = "move-7-0";
 
 impl Fixture {
-    fn payout(
+    pub(super) fn payout(
         &self,
         to: u8,
         source: &str,
@@ -38,7 +38,7 @@ impl Fixture {
 
     /// Writes `row` as a payout's row; `None` when written, else the
     /// holder's txid or reference.
-    fn write_payout(&self, row: DpContactPayoutRow) -> Option<String> {
+    pub(super) fn write_payout(&self, row: DpContactPayoutRow) -> Option<String> {
         let w = self.wallet.to_string();
         (self.engine)
             .block_on(
@@ -76,7 +76,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn activity(&self, to: u8) -> Vec<String> {
+    pub(super) fn activity(&self, to: u8) -> Vec<String> {
         let dp = self.session.dashpay(self.wallet);
         let page = (self.engine)
             .block_on(dp.contact_activity(b58(ME), b58(to), None, ActivityFilter::All))
@@ -95,7 +95,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn write_artifact(&self, st_hash: [u8; 32]) {
+    pub(super) fn write_artifact(&self, st_hash: [u8; 32]) {
         let artifact = NewShieldedArtifact {
             source_account: 0,
             activity: [9; 32],
@@ -256,6 +256,29 @@ fn a_restart_clears_a_payout_with_no_source_record_and_returns_its_address() {
     assert!(f.lock(CAROL).is_none());
     let states: Vec<String> = f.payouts().into_iter().map(|(_, s)| s).collect();
     assert_eq!(states, ["not_sent"; 3]);
+}
+
+/// Once paid, that address is used, before the payment's record is there too:
+/// whether it was chosen again or paid as it was kept.
+#[test]
+fn a_returned_address_is_paid_once() {
+    for as_kept in [false, true] {
+        let f = fixture(false);
+        assert_eq!(f.write_payout(f.payout(BOB, "platform", MOVE, None)), None);
+        f.restart();
+        f.session.trust.set_trusted_only(as_kept);
+        for index in 0..2 {
+            f.credit(10 + index, 100_000_000);
+            let d = f.draft(BOB);
+            Seam::install(&d, Net::Accept);
+            let p = f.prepare(&d).unwrap();
+            let next = f.contact_address(BOB, index.into()).to_string();
+            assert_eq!(paid(&p), next, "as kept: {as_kept}");
+            let coins = p.summary().inputs.clone();
+            f.engine.block_on(d.broadcast(p)).unwrap();
+            coins.iter().for_each(|i| f.see_spent(i.outpoint));
+        }
+    }
 }
 
 /// A restored `.dwbackup` carries the payout rows but not their source

@@ -33,14 +33,15 @@ const free = () => !isHeld(WALLET_A, "yMoved");
 /** A Shielded balance of 1.25 DASH, and a move whose coin lands once `land` is called. */
 function world() {
   let landed = false;
-  const coin = { outpoint: { txid: "ab".repeat(32), vout: 0 }, address: "yMoved", amount: AMOUNT + FEE_ROOM, spendable: true, receivedUnconfirmed: false, confirmations: 1, instantLocked: true, chainLocked: false } as Utxo;
+  const coin = { outpoint: { txid: "ab".repeat(32), vout: 0 }, address: "yMoved", amount: AMOUNT + FEE_ROOM, spendable: true, dustLocked: false, receivedUnconfirmed: false, confirmations: 1, instantLocked: true, chainLocked: false } as Utxo;
   const kept: (PurchaseMove & Pick<PurchaseIntent, "provider" | "order">)[] = [];
   const answer = { view: { id: null, to: "core", address: "yMoved", credits: "1", feeCredits: "1", movedCredits: "0", leftCredits: "5", remainingCredits: "0", state: "done" }, balance: "1", stopped: null, unresolved: null, pendingReason: null, record: null };
   /** The engine keeps each move with the payment it was made for. */
   const keep = (credits: string, purchase: PurchaseIntent) => void kept.push({ ...purchase, id: "m", address: "yMoved", at: Math.floor(Date.now() / 1000), brings: Number(BigInt(credits) / 1000n), arriving: true, maybePaid: false });
   const b = {
     locale: "en",
-    shieldedStatus: async () => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000" }),
+    shieldedStatus: async () => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000", unseen: "0" }),
+    shieldedSyncInfo: async () => ({ active: true, established: true }),
     shieldedMoveQuote: async (_w: string, _to: string, credits: string) => ({ credits, feeCredits: "275000000", totalCredits: String(BigInt(credits) + 275_000_000n), expectedDuffs: Number(BigInt(credits) / 1000n), grant: { maxDuffs: 0, maxCredits: credits }, transitions: 1 }),
     shieldedMove: async (...args: Parameters<Backend["shieldedMove"]>) => (keep(args[2], args[6]!), answer),
     purchaseMoves: async (_w: string, provider: string, order: string) => kept.filter((m) => m.provider === provider && m.order === order).map((m) => ({ ...m, arriving: !landed })),

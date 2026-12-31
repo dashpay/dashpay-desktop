@@ -151,7 +151,7 @@ for (const [name, tab, field] of PAGES) {
     await page.getByTestId("tx-list").waitFor();
     await command(page, { kind: "lock" });
     await page.getByTestId("lock-screen").waitFor();
-    expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
+    await expect.poll(() => gone.evaluate((el) => (el as HTMLInputElement).value), { timeout: 2_000 }).toBe("");
     if (browserName === "chromium") expect(await pageHas(page, KEY), "the text in the page").toBe(false);
     await unlock(page);
     await command(page, { kind: "tools", tab });

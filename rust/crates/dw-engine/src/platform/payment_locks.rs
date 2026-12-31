@@ -242,6 +242,9 @@ pub(crate) struct PaymentLocks {
     /// Each pair's reserved address that no broadcast handed out (D21),
     /// and whether rule 5's re-check passed when it was kept (DP3-04 §4).
     reserved: Mutex<HashMap<(WalletId, Pair), (Address, bool)>>,
+    /// Each pair's addresses that a payment of this run was given: one may be
+    /// signed for each.
+    given: Mutex<HashMap<(WalletId, Pair), HashSet<Address>>>,
     /// Each pair's address its last broadcast took off `reserved`, with its
     /// flag there, for [`Self::give_back`].
     taken: Mutex<HashMap<(WalletId, Pair), (Address, bool)>>,
@@ -288,6 +291,7 @@ impl PaymentLocks {
         guard(&self.locks).remove(id);
         guard(&self.reserved).retain(|(w, _), _| w != id);
         guard(&self.taken).retain(|(w, _), _| w != id);
+        guard(&self.given).retain(|(w, _), _| w != id);
         guard(&self.payouts).remove(id);
     }
 
@@ -304,6 +308,7 @@ impl PaymentLocks {
         guard(&self.in_flight).clear();
         guard(&self.reserved).clear();
         guard(&self.taken).clear();
+        guard(&self.given).clear();
         guard(&self.payouts).clear();
         guard(&self.armed).clear();
     }
@@ -341,6 +346,17 @@ impl PaymentLocks {
         let taken = guard(&self.taken).remove(&(id, pair));
         let checked = taken.is_some_and(|(a, checked)| a == address && checked);
         self.keep(id, pair, address, checked);
+    }
+
+    /// A payment is given the pair's reserved `address`: from here on one to it
+    /// may be signed.
+    pub(crate) fn give(&self, id: WalletId, pair: Pair, address: &Address) {
+        (guard(&self.given).entry((id, pair)).or_default()).insert(address.clone());
+    }
+
+    /// The pair's addresses that a payment of this run was given.
+    pub(crate) fn given(&self, id: WalletId, pair: Pair) -> HashSet<Address> {
+        (guard(&self.given).get(&(id, pair)).cloned()).unwrap_or_default()
     }
 
     /// Orders a payout's lock change with every other (memory and row
@@ -506,7 +522,7 @@ impl PayoutEvidence {
 }
 
 /// A payout row's Core address on `network`.
-fn row_address(row: &DpContactPayoutRow, network: dashcore::Network) -> Option<Address> {
+pub(super) fn row_address(row: &DpContactPayoutRow, network: dashcore::Network) -> Option<Address> {
     (row.address.parse::<Address<_>>().ok()).and_then(|a| a.require_network(network).ok())
 }
 
@@ -724,6 +740,22 @@ impl NetworkSession {
                     .await
             }
             _ => PayoutEvidence::Unknown,
+        }
+    }
+
+    /// Whether nothing was signed for `row`, a payout that was not carried out:
+    /// not where that can't be told, as for a restored backup's.
+    pub(crate) async fn never_signed(&self, id: WalletId, row: &DpContactPayoutRow) -> bool {
+        match self.payout_evidence(id, row).await {
+            PayoutEvidence::NotSent { give_back } => give_back,
+            PayoutEvidence::Sent => false,
+            PayoutEvidence::Unknown => {
+                let scope = dw_appdb::local_scope(&id.to_string());
+                let key = move_key(&row.reference);
+                let read = self.appdb_op(move |db| db.setting(&scope, &key)).await;
+                let record = read.ok().flatten().filter(|_| row.source == "platform");
+                record.is_some_and(|r| super::platform_moves::ended_unsigned(&r))
+            }
         }
     }
 

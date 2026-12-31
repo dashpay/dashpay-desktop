@@ -28,7 +28,7 @@ const coin = (vout: number, coinjoinRounds: number | null): Utxo => ({
   assetLockSpendable: true,
   excluded: null,
   pendingUnproven: false,
-  receivedUnconfirmed: false,
+  dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
 });
 
 const rowsOf = (coins: Utxo[], why = notSelectable, selected: string[] = []) => {
@@ -73,7 +73,7 @@ describe("coin status (#1684)", () => {
     expect(listed.map((row) => row.includes("disabled"))).toEqual([true, false, true, true, false]);
     expect(listed[1]).toContain("4 mixing rounds");
     // Its row doesn't explain another status than the one it shows.
-    const waiting = [coin(0, 4), { ...coin(1, 4), pendingUnproven: true }].map((u) => ({ ...u, receivedUnconfirmed: true }));
+    const waiting = [coin(0, 4), { ...coin(1, 4), pendingUnproven: true }].map((u) => ({ ...u, dustLocked: false, receivedUnconfirmed: true }));
     for (const row of rowsOf(waiting, notPayable)) expect(row).not.toMatch(/waits for the payment|isn&#x27;t spendable/);
     expect(rowsOf(waiting)[0]).toContain("waits for the payment");
     expect(rowsOf(waiting)[1]).toContain("isn&#x27;t spendable");
@@ -90,7 +90,7 @@ describe("coin status (#1684)", () => {
     const restored = { ...coin(1, 4), coinjoinAccount: false, assetLockSpendable: false };
     const unknownRounds = { ...restored, outpoint: { ...plain.outpoint, vout: 2 }, coinjoinRounds: null };
     const change = { ...coin(3, null), confirmations: 0, isChange: true, assetLockSpendable: false };
-    const received = { ...coin(4, null), confirmations: 0, receivedUnconfirmed: true, assetLockSpendable: false };
+    const received = { ...coin(4, null), confirmations: 0, dustLocked: false, receivedUnconfirmed: true, assetLockSpendable: false };
     const locked = { ...coin(5, null), userLocked: true, spendable: false, assetLockSpendable: false };
     const coins = [plain, restored, unknownRounds, change, received, locked];
     const listed = rowsOf(coins, notShieldable);

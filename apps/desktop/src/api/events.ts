@@ -619,6 +619,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   // 0.1: a Platform-address move or a shielded call that ended moved the pools and Activity's rows.
   const stopMoves = onMoveSettled(readDashpayAgain);
   const stopShielded = onShieldedSettled((confirmed) => {
+    // What a pass is to find of the call is known once the status is read again, which can wait for a pass.
+    client.setQueriesData<ShieldedStatus | null>({ queryKey: keys.shieldedStatusAll }, (prev) => (prev && prev.active && prev.ready ? { ...prev, unseen: null } : prev));
     if (confirmed) {
       void client.cancelQueries({ queryKey: keys.shieldedStatus(confirmed.walletId) });
       client.setQueryData<ShieldedStatus | null>(keys.shieldedStatus(confirmed.walletId), (prev) =>

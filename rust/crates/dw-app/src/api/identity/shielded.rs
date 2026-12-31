@@ -39,6 +39,12 @@ pub struct ShieldedStatus {
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
     pub balance: u64,
+    /// Credits the wallet's own operations left or brought it that no pass
+    /// has found yet (a payment's change); not in `balance`, and no figure to
+    /// show. `null` while that is not known.
+    #[ts(type = "string | null")]
+    #[serde(with = "crate::dto::credits::option")]
+    pub unseen: Option<u64>,
     /// Credits of activity still pending, either direction.
     #[ts(type = "string")]
     #[serde(with = "crate::dto::credits")]
@@ -135,6 +141,10 @@ pub struct ShieldedSyncInfo {
     /// A pass scanned the account this session, or a status read found its
     /// ledger ready.
     pub established: bool,
+    /// This device found Dash in the wallet's Shielded balance, or recorded
+    /// an operation of it: before it is `established`, that balance is worth
+    /// waiting for. `null` while the records can't be read.
+    pub used: Option<bool>,
     /// A pass is running.
     pub syncing: bool,
     pub scan: Option<ShieldedScanProgress>,
@@ -155,6 +165,7 @@ impl From<engine::ShieldedSyncInfo> for ShieldedSyncInfo {
             active,
             account,
             established,
+            used,
             syncing,
             scan,
             last_pass_failed,
@@ -165,6 +176,7 @@ impl From<engine::ShieldedSyncInfo> for ShieldedSyncInfo {
             active,
             account: account.map(Into::into),
             established,
+            used,
             syncing,
             scan: scan.map(Into::into),
             last_pass_failed,
@@ -182,6 +194,7 @@ impl From<engine::ShieldedStatus> for ShieldedStatus {
             activation_version,
             ready,
             balance,
+            unseen,
             pending,
             pending_shields,
             unresolved_spends,
@@ -204,6 +217,7 @@ impl From<engine::ShieldedStatus> for ShieldedStatus {
             activation_version,
             ready,
             balance,
+            unseen,
             pending,
             pending_shields: pending_shields.into_iter().map(Into::into).collect(),
             unresolved_spends: unresolved_spends.into_iter().map(Into::into).collect(),
@@ -326,13 +340,17 @@ impl From<FundAmount> for engine::FundAmount {
 }
 
 /// What a Max quote adds: the coins it spends, and what stays in the Dash
-/// wallet (CoinJoin coins, coins still arriving).
+/// wallet (CoinJoin coins, coins still arriving, locked and held ones).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreMax {
     pub inputs: u32,
     pub left_duffs: u64,
     pub arriving_duffs: u64,
+    pub held_duffs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub held_reason: Option<String>,
     pub coin_set: String,
     pub mixed_duffs: u64,
 }
@@ -343,6 +361,8 @@ impl From<engine::CoreMax> for CoreMax {
             inputs,
             left_duffs,
             arriving_duffs,
+            held_duffs,
+            held_reason,
             coin_set,
             mixed_duffs,
         } = m;
@@ -350,6 +370,8 @@ impl From<engine::CoreMax> for CoreMax {
             inputs,
             left_duffs,
             arriving_duffs,
+            held_duffs,
+            held_reason: held_reason.map(|r| r.as_str().to_owned()),
             coin_set: hex::encode(coin_set),
             mixed_duffs,
         }
@@ -1460,6 +1482,8 @@ mod tests {
             inputs: 2,
             left_duffs: 0,
             arriving_duffs: 0,
+            held_duffs: 0,
+            held_reason: None,
             coin_set,
             mixed_duffs: 0,
         });
