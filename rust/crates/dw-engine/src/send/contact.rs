@@ -28,7 +28,6 @@ use crate::platform::lease::Lease;
 use crate::platform::money_gate::Point;
 use crate::platform::money_gate::{Refusal, Subject};
 use crate::platform::payment_locks::{ClaimRefused, InFlight, Locked, Pair, pair_of};
-use crate::platform::signers::LockedContactCrypto;
 use crate::platform::trust::Rule5;
 use crate::platform::{
     ChannelState, ContactError, Eligibility, FlowKind, PlatformError, Relation, VaultContactCrypto,
@@ -429,25 +428,4 @@ impl NetworkSession {
             e => ContactError::Platform(e).into(),
         })
     }
-}
-
-/// The library's next address of `pair`'s contact, whatever was paid before
-/// ([`NetworkSession::next_contact_address`]).
-pub(crate) async fn reserve_contact_address(
-    wallet: &PlatformWallet,
-    pair: Pair,
-    crypto: Option<&VaultContactCrypto>,
-) -> Result<Address, PlatformError> {
-    let dashpay = wallet.identity().dashpay();
-    let reserved = match crypto {
-        Some(c) => dashpay.reserve_payment_address(&pair.0, &pair.1, c).await,
-        None => (dashpay.reserve_payment_address(&pair.0, &pair.1, &LockedContactCrypto)).await,
-    }?;
-    // Every DIP-15 address is P2PKH: the planned output's length.
-    if !matches!(reserved.payload(), Payload::PubkeyHash(_)) {
-        return Err(PlatformError::Internal {
-            detail: format!("the contact's payment address {reserved} is not P2PKH"),
-        });
-    }
-    Ok(reserved)
 }

@@ -87,6 +87,9 @@ pub(crate) enum Point {
     Gated,
     /// After its plan, before its address is reserved.
     Planned,
+    /// Once the earlier payments to the contact are known, before an address is
+    /// chosen.
+    Known,
     /// After its address was reserved, before the re-check.
     Reserved,
 }

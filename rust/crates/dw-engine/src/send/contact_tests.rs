@@ -2830,6 +2830,7 @@ impl Fixture {
                 account_type,
                 account_xpub: xpub,
             }],
+            account_pool_resets: vec![account_type],
             account_address_pools: (pools.into_iter())
                 .filter(|pool| !pool.addresses().is_empty())
                 .map(|pool| AccountAddressPoolEntry {

@@ -73,7 +73,9 @@ impl Fixture {
         let (s, w) = (Arc::clone(&self.session), self.wallet);
         let address = self.with_wallet(move |wallet| async move {
             let pair = (id(ME), id(BOB));
-            s.next_contact_address(w, &wallet, pair, None).await
+            let crypto = s.background_crypto(w).await;
+            s.next_contact_address(w, &wallet, pair, crypto.as_ref())
+                .await
         });
         let xpub = self.bobs_paying_xpub().unwrap();
         self.index_from(xpub, &address.unwrap().to_string())
@@ -264,7 +266,9 @@ fn each_identitys_contact_has_its_own_addresses() {
         let (s, w) = (Arc::clone(&f.session), f.wallet);
         let address = f.with_wallet(move |wallet| async move {
             let pair = (id(me), id(them));
-            s.next_contact_address(w, &wallet, pair, None).await
+            let crypto = s.background_crypto(w).await;
+            s.next_contact_address(w, &wallet, pair, crypto.as_ref())
+                .await
         });
         f.index_from(contact_xpub(them), &address.unwrap().to_string())
     };
@@ -322,6 +326,99 @@ fn no_payment_goes_past_what_the_contacts_wallet_watches() {
     f.unconfirmed(&all(&open));
     f.abandons(&[&open[8]]);
     assert_eq!(f.offered(), 8, "it no longer counts as in a block");
+}
+
+/// Two payments that take an address at the same moment, one from the Dash
+/// wallet and one from the Platform balance, get two.
+#[test]
+fn two_payments_at_the_same_moment_take_two_addresses() {
+    let f = stored_fixture();
+    for round in 0..4 {
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let both = f.with_wallet(move |wallet| async move {
+            let pair = (id(ME), id(BOB));
+            let crypto = s.background_crypto(w).await;
+            let next = || s.next_contact_address(w, &wallet, pair, crypto.as_ref());
+            let (one, other) = tokio::join!(next(), next());
+            [one.unwrap(), other.unwrap()]
+        });
+        let mut both = both.map(|a| f.index_from(contact_xpub(BOB), &a.to_string()));
+        both.sort();
+        assert_eq!(both, [2 * round, 2 * round + 1]);
+    }
+}
+
+/// A payout that takes an address after a payment read what is known of the
+/// earlier ones, and before it chose, counts for it.
+#[test]
+fn a_payment_that_comes_in_between_counts() {
+    let f = stored_fixture();
+    f.credit(10, COIN);
+    let d = f.draft(BOB);
+    let held = f.prepare_held_at(&d, Point::Known, || assert_eq!(f.offered(), 0));
+    held.unwrap();
+    assert_eq!(f.reserved(BOB).unwrap(), address_at(contact_xpub(BOB), 1));
+}
+
+/// The app is killed again and again after an address was taken and before
+/// anything was paid: the next payment is still one that Bob's wallet watches,
+/// and that this one watches too.
+#[test]
+fn kills_before_the_payment_leave_no_gap() {
+    let mut f = stored_fixture();
+    let sent = f.paid_in_blocks(10, 2);
+    let watched = |f: &Fixture, address: &Address| {
+        let (manager, w) = (f.session.manager().unwrap(), f.wallet);
+        let script = address.script_pubkey();
+        use platform_wallet::key_wallet_manager::WalletInterface as _;
+        f.engine.block_on(async move {
+            let wm = manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            (wm.monitored_script_pubkeys_for(&w.0)).contains(&script)
+        })
+    };
+    for kill in 0..12 {
+        f.starts();
+        f.in_blocks(&all(&sent));
+        assert_eq!(f.offered(), 2, "kill {kill}");
+        assert!(watched(&f, &address_at(contact_xpub(BOB), 2)), "{kill}");
+    }
+    // The same at their new account.
+    f.stored(bobs_rotated_request(), contact_xpub(CAROL));
+    f.verify_contacts();
+    for kill in 0..3 {
+        assert_eq!(f.offered(), 0, "kill {kill}, at the new account");
+        assert!(watched(&f, &address_at(contact_xpub(CAROL), 0)), "{kill}");
+        f.starts();
+        f.in_blocks(&all(&sent));
+    }
+}
+
+/// Where the store takes no mark, no address is handed out, and the next one is
+/// the same.
+#[test]
+fn an_address_that_is_not_stored_is_not_taken() {
+    let f = stored_fixture();
+    let refuse = |sql: &str| {
+        let db = f.session.data_dir().join(crate::session::WALLET_DB_FILE);
+        (rusqlite::Connection::open(&db).unwrap())
+            .execute_batch(sql)
+            .unwrap();
+    };
+    refuse(
+        "CREATE TRIGGER no_marks BEFORE UPDATE ON core_address_pool \
+         BEGIN SELECT RAISE(ABORT, 'full'); END",
+    );
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    let refused = f.with_wallet(move |wallet| async move {
+        let crypto = s.background_crypto(w).await;
+        let pair = (id(ME), id(BOB));
+        s.next_contact_address(w, &wallet, pair, crypto.as_ref())
+            .await
+    });
+    assert_eq!(refused.unwrap_err().code(), "storage");
+    refuse("DROP TRIGGER no_marks");
+    assert_eq!(f.offered(), 0);
 }
 
 /// An address that no payment was given comes before a used one. One that a
@@ -928,7 +1025,11 @@ fn next_and_worked_off(f: &Fixture, ours: bool) -> (Result<Address, PlatformErro
             s.next_contact_address(w, &wallet, pair, Some(&crypto))
                 .await
         } else {
-            crate::send::reserve_contact_address(&wallet, pair, Some(&crypto)).await
+            let dashpay = wallet.identity().dashpay();
+            (dashpay
+                .reserve_payment_address(&pair.0, &pair.1, &crypto)
+                .await)
+                .map_err(Into::into)
         };
         (address, crypto.asked.load(Ordering::SeqCst))
     })
@@ -955,11 +1056,26 @@ fn a_new_address_works_the_changes_off_once() {
     }
 }
 
-/// Where the marks count, that comes before they are read too.
+/// Where the marks count, that comes before they are read.
 #[test]
 fn the_changes_come_first_where_the_marks_count() {
     assert_eq!(works_off(false, false, true), 0);
-    assert_eq!(works_off(true, false, true), 2);
+    assert_eq!(works_off(true, false, true), 1);
+    // Neither works here: the change is what refuses.
+    let f = fixture(false);
+    (f.session.hub.history).with_wallet(f.wallet, |h| h.loaded = false);
+    f.queue_for_bob(a_stuck_change());
+    let db = f.session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let away = "ALTER TABLE core_address_pool RENAME TO away";
+    (rusqlite::Connection::open(&db).unwrap())
+        .execute_batch(away)
+        .unwrap();
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    let refused = f.with_wallet(move |wallet| async move {
+        let pair = (id(ME), id(BOB));
+        s.next_contact_address(w, &wallet, pair, None).await
+    });
+    assert_eq!(refused.unwrap_err().code(), "platform.signer_unavailable");
 }
 
 /// Where the marks count and the contact has no account yet, no address is

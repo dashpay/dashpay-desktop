@@ -16,12 +16,16 @@ use std::time::Duration;
 use dashcore::{Address, ScriptBuf, Txid};
 use dw_appdb::DpContactPayoutRow;
 use key_wallet::ChildIndex;
+use key_wallet::account::AccountType;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use platform_wallet::PlatformWallet;
+use platform_wallet::changeset::{
+    AccountAddressPoolEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
+};
+use platform_wallet::{ContactRequest, PlatformWallet, PlatformWalletError};
 
 use super::VaultContactCrypto;
 use super::errors::PlatformError;
@@ -107,13 +111,12 @@ struct Known {
     whole: bool,
     /// Where it hasn't: the addresses the wallet's store has as used.
     marks: HashSet<ScriptBuf>,
-    /// The payments from the Platform and the Shielded balance that may have
-    /// gone out.
-    others: Vec<(ScriptBuf, Use)>,
     /// The addresses that payments of this run were given.
     given: Vec<ScriptBuf>,
     /// How many payouts to the contact don't say which address they paid.
     unknown: usize,
+    /// What the history's payments make of each address they pay.
+    payments: HashMap<ScriptBuf, Use>,
 }
 
 /// The contact's addresses by index, with what is known of each.
@@ -123,9 +126,8 @@ struct Addresses {
 }
 
 impl NetworkSession {
-    /// The address the next payment to `pair`'s contact goes to, taken from the
-    /// library, which stores it as used. The caller keeps it as the pair's
-    /// reserved one.
+    /// The address the next payment to `pair`'s contact goes to, stored as used.
+    /// The caller keeps it as the pair's reserved one.
     pub(crate) async fn next_contact_address(
         &self,
         id: WalletId,
@@ -148,41 +150,45 @@ impl NetworkSession {
         pair: Pair,
         crypto: Option<&VaultContactCrypto>,
     ) -> Result<Address, PlatformError> {
-        let mut known = self.known_of(id, pair).await?;
-        // What the contact changed can build their account anew. The library works
-        // it off before it hands out a new address; where the marks count, or one
-        // that was taken is chosen, that comes first.
-        let mut settled = !known.whole;
-        if settled {
-            settle_changes(wallet, crypto).await?;
-            known = self.known_of(id, pair).await?;
+        // What the contact changed can build their account anew.
+        settle_changes(wallet, crypto).await?;
+        let known = self.known_of(id, pair).await?;
+        #[cfg(test)]
+        (self.platform.money_gate)
+            .reached(super::money_gate::Point::Known)
+            .await;
+        let store = self.live()?.store;
+        let mut wm = wallet.wallet_manager().write().await;
+        let (keys, info) =
+            (wm.get_wallet_mut_and_info_mut(&id.0)).ok_or(PlatformError::WalletNotFound)?;
+        let me = info.identity_manager.managed_identity(&pair.0);
+        if (me.and_then(|me| me.dashpay().incoming_request(&pair.1)))
+            .is_some_and(ContactRequest::came_through_key_exchange)
+        {
+            return Err(no_core_address("their newest request gives none"));
         }
-        // An account built anew has nothing marked in it: then once more.
-        for _ in 0..3 {
-            let found = self.contact_uses(id, wallet, pair, &known, None).await?;
-            // Nothing says yet what was paid there.
-            if found.is_none() && !known.whole {
-                return Err(PlatformError::ContextUnavailable);
-            }
-            if let Some(found) = found {
-                mark_used(wallet, pair, &found).await?;
-                if let Some(Next::Again(index)) = choose(&found.uses) {
-                    if settled {
-                        return Ok(found.all[index].clone());
-                    }
-                    settle_changes(wallet, crypto).await?;
-                    settled = true;
-                    known = self.known_of(id, pair).await?;
-                    continue;
-                }
-            }
-            let address = crate::send::reserve_contact_address(wallet, pair, crypto).await?;
-            let found = self.contact_uses(id, wallet, pair, &known, Some(&address));
-            if found.await?.is_some_and(|found| found.is_free(&address)) {
-                return Ok(address);
-            }
-        }
-        Err(unread("no address of the contact's is free"))
+        let key = account_key(&pair);
+        let accounts = &mut info.core_wallet.accounts.dashpay_external_accounts;
+        let account = keys.accounts.dashpay_external_accounts.get(&key);
+        let (Some(account), Some(managed)) = (account, accounts.get_mut(&key)) else {
+            return Err(match known.whole {
+                true => no_core_address("the wallet has no account of theirs"),
+                // Nothing says yet what was paid there.
+                false => PlatformError::ContextUnavailable,
+            });
+        };
+        let payments = &self.platform.payments;
+        let mut marked = managed.clone();
+        let drawn = payments.drawn(id, pair);
+        let address = known.take_next(&mut marked, account.account_xpub, &drawn)?;
+        let changes = PlatformWalletChangeSet {
+            account_address_pools: pool_entries(&pair, &marked),
+            ..Default::default()
+        };
+        (store.store(id.0, changes)).map_err(|e| unread(e.to_string()))?;
+        *managed = marked;
+        payments.draw(id, pair, &address);
+        Ok(address)
     }
 
     /// Watches each contact's addresses as far as payments were given one: a
@@ -264,50 +270,64 @@ impl NetworkSession {
             }
         };
         let given = self.platform.payments.given(id, pair);
+        let mut payments = self.hub.history.read_wallet(&id, paid_scripts);
+        for (script, of) in &others {
+            count(&mut payments, script, *of);
+        }
         Ok(Known {
             whole,
             marks,
-            others,
             given: given.iter().map(Address::script_pubkey).collect(),
             unknown,
+            payments,
         })
     }
+}
 
-    /// The contact's addresses, as far as one was paid and [`LOOK`] further;
-    /// `None` where the wallet has no account of theirs. `fresh`: the one the
-    /// library has just handed out, which it marked for that alone.
-    async fn contact_uses(
+impl Known {
+    /// Takes the address to pay next in `contact`'s account, and marks there each
+    /// one that was used. The library is not asked: it goes by its own records
+    /// alone, which lack the payouts from the Platform and the Shielded balance.
+    fn take_next(
         &self,
-        id: WalletId,
-        wallet: &PlatformWallet,
-        pair: Pair,
-        known: &Known,
-        fresh: Option<&Address>,
-    ) -> Result<Option<Addresses>, PlatformError> {
-        let (mut pool, source) = {
-            let wm = wallet.wallet_manager().read().await;
-            let (keys, info) =
-                (wm.get_wallet_and_info(&id.0)).ok_or(PlatformError::WalletNotFound)?;
-            let key = account_key(&pair);
-            let accounts = &info.core_wallet.accounts.dashpay_external_accounts;
-            let account = keys.accounts.dashpay_external_accounts.get(&key);
-            let (Some(account), Some(managed)) = (account, accounts.get(&key)) else {
-                return Ok(None);
-            };
-            let pools = managed.managed_account_type().address_pools();
-            let Some(pool) = pools.first() else {
-                return Ok(None);
-            };
-            ((*pool).clone(), KeySource::Public(account.account_xpub))
+        contact: &mut ManagedCoreFundsAccount,
+        xpub: ExtendedPubKey,
+        drawn: &HashSet<Address>,
+    ) -> Result<Address, PlatformError> {
+        let Addresses { all, uses } = self.uses(contact, xpub, drawn)?;
+        let Some(Next::New(next) | Next::Again(next)) = choose(&uses) else {
+            return Err(unread("no address of the contact's is free"));
         };
+        let used = uses.iter().rposition(|of| *of != Use::Free);
+        derive_to(
+            contact,
+            xpub,
+            used.max(Some(next)).map_or(0, |last| last as u32 + 1),
+        )?;
+        for (index, address) in all.iter().enumerate() {
+            if index == next || uses[index] != Use::Free {
+                contact.mark_address_used(address);
+            }
+        }
+        Ok(all[next].clone())
+    }
+
+    /// `contact`'s addresses, as far as one was paid and [`LOOK`] further. The
+    /// account's own marks say nothing: it has those of earlier runs too, also
+    /// of an address that was only reserved.
+    fn uses(
+        &self,
+        contact: &ManagedCoreFundsAccount,
+        xpub: ExtendedPubKey,
+        drawn: &HashSet<Address>,
+    ) -> Result<Addresses, PlatformError> {
+        let pools = contact.managed_account_type().address_pools();
+        let mut pool = (*pools.first().ok_or_else(|| unread("no addresses"))?).clone();
+        let source = KeySource::Public(xpub);
         let taken: HashSet<u32> = (pool.addresses().values())
-            .filter(|a| a.is_used() && Some(&a.address) != fresh)
+            .filter(|a| drawn.contains(&a.address))
             .map(|a| a.index)
             .collect();
-        let mut payments = self.hub.history.read_wallet(&id, paid_scripts);
-        for (script, of) in &known.others {
-            count(&mut payments, script, *of);
-        }
         let mut indexes: HashMap<ScriptBuf, u32> = HashMap::new();
         let mut paid: BTreeMap<u32, Use> = BTreeMap::new();
         loop {
@@ -324,11 +344,11 @@ impl NetworkSession {
                 .map(|a| (a.address.script_pubkey(), a.index))
                 .collect();
             paid = (indexes.iter())
-                .filter_map(|(script, index)| Some((*index, *payments.get(script)?)))
+                .filter_map(|(script, index)| Some((*index, *self.payments.get(script)?)))
                 .collect();
             // What says by which payment one is used comes before these.
-            let given = known.given.iter().map(|s| (s, Use::Open(u64::MAX)));
-            let marks = known.marks.iter().map(|s| (s, Use::Marked));
+            let given = self.given.iter().map(|s| (s, Use::Open(u64::MAX)));
+            let marks = self.marks.iter().map(|s| (s, Use::Marked));
             for (script, of) in given.chain(marks) {
                 if let Some(index) = indexes.get(script) {
                     paid.entry(*index).or_insert(of);
@@ -338,7 +358,7 @@ impl NetworkSession {
         let use_of = |index: u32| match paid.get(&index) {
             Some(of) => *of,
             None if !taken.contains(&index) => Use::Free,
-            None if known.whole => Use::Taken,
+            None if self.whole => Use::Taken,
             None => Use::Marked,
         };
         let (all, uses): (Vec<Address>, Vec<Use>) = (pool.addresses().iter())
@@ -346,18 +366,10 @@ impl NetworkSession {
             .unzip();
         // The store has each address a payout took. Where it lacks one, that may
         // be any that looks free.
-        if known.unknown > uses.iter().filter(|of| **of == Use::Marked).count() {
+        if self.unknown > uses.iter().filter(|of| **of == Use::Marked).count() {
             return Err(unread("a payout to the contact does not read"));
         }
-        Ok(Some(Addresses { all, uses }))
-    }
-}
-
-impl Addresses {
-    /// Whether `address` is free, and one the contact's wallet watches.
-    fn is_free(&self, address: &Address) -> bool {
-        let index = self.all.iter().position(|a| a == address);
-        index.is_some_and(|i| i < reach(&self.uses) && self.uses[i] == Use::Free)
+        Ok(Addresses { all, uses })
     }
 }
 
@@ -423,31 +435,20 @@ async fn settle_changes(
     Ok(())
 }
 
-/// Marks each used address of `found` in the contact's account, so that the
-/// library hands out the first free one.
-async fn mark_used(
-    wallet: &PlatformWallet,
-    pair: Pair,
-    found: &Addresses,
-) -> Result<(), PlatformError> {
-    let mut wm = wallet.wallet_manager().write().await;
-    let (keys, info) = (wm.get_wallet_mut_and_info_mut(&wallet.wallet_id()))
-        .ok_or(PlatformError::WalletNotFound)?;
-    let key = account_key(&pair);
-    let accounts = &mut info.core_wallet.accounts.dashpay_external_accounts;
-    let account = keys.accounts.dashpay_external_accounts.get(&key);
-    let (Some(account), Some(managed)) = (account, accounts.get_mut(&key)) else {
-        return Err(PlatformError::ContextUnavailable);
+/// The addresses of `pair`'s contact as the wallet's store takes them.
+fn pool_entries(pair: &Pair, contact: &ManagedCoreFundsAccount) -> Vec<AccountAddressPoolEntry> {
+    let account_type = AccountType::DashpayExternalAccount {
+        index: ChildIndex::ZERO,
+        user_identity_id: pair.0.to_buffer(),
+        friend_identity_id: pair.1.to_buffer(),
     };
-    let last = found.uses.iter().rposition(|of| *of != Use::Free);
-    let count = last.map_or(0, |last| last as u32 + 1);
-    derive_to(managed, account.account_xpub, count)?;
-    for (address, of) in found.all.iter().zip(&found.uses) {
-        if *of != Use::Free {
-            managed.mark_address_used(address);
-        }
-    }
-    Ok(())
+    (contact.managed_account_type().address_pools().into_iter())
+        .map(|pool| AccountAddressPoolEntry {
+            account_type,
+            pool_type: pool.pool_type(),
+            addresses: pool.addresses().values().cloned().collect(),
+        })
+        .collect()
 }
 
 /// Derives a contact's first `count` addresses.
@@ -519,6 +520,11 @@ fn stored_marks(
     ];
     let rows = stmt.query_map(of, |row| Ok(ScriptBuf::from_bytes(row.get(0)?)))?;
     rows.collect()
+}
+
+fn no_core_address(why: &str) -> PlatformError {
+    PlatformWalletError::InvalidIdentityData(format!("no address to pay the contact at: {why}"))
+        .into()
 }
 
 fn unread(detail: impl Into<String>) -> PlatformError {

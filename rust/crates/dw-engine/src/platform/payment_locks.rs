@@ -245,6 +245,9 @@ pub(crate) struct PaymentLocks {
     /// Each pair's addresses that a payment of this run was given: one may be
     /// signed for each.
     given: Mutex<HashMap<(WalletId, Pair), HashSet<Address>>>,
+    /// Each pair's addresses taken in this run, whether a payment was given one
+    /// or not.
+    drawn: Mutex<HashMap<(WalletId, Pair), HashSet<Address>>>,
     /// Each pair's address its last broadcast took off `reserved`, with its
     /// flag there, for [`Self::give_back`].
     taken: Mutex<HashMap<(WalletId, Pair), (Address, bool)>>,
@@ -292,6 +295,7 @@ impl PaymentLocks {
         guard(&self.reserved).retain(|(w, _), _| w != id);
         guard(&self.taken).retain(|(w, _), _| w != id);
         guard(&self.given).retain(|(w, _), _| w != id);
+        guard(&self.drawn).retain(|(w, _), _| w != id);
         guard(&self.payouts).remove(id);
     }
 
@@ -309,6 +313,7 @@ impl PaymentLocks {
         guard(&self.reserved).clear();
         guard(&self.taken).clear();
         guard(&self.given).clear();
+        guard(&self.drawn).clear();
         guard(&self.payouts).clear();
         guard(&self.armed).clear();
     }
@@ -357,6 +362,16 @@ impl PaymentLocks {
     /// The pair's addresses that a payment of this run was given.
     pub(crate) fn given(&self, id: WalletId, pair: Pair) -> HashSet<Address> {
         (guard(&self.given).get(&(id, pair)).cloned()).unwrap_or_default()
+    }
+
+    /// The pair's `address` is taken, so that no other payment takes it as free.
+    pub(crate) fn draw(&self, id: WalletId, pair: Pair, address: &Address) {
+        (guard(&self.drawn).entry((id, pair)).or_default()).insert(address.clone());
+    }
+
+    /// The pair's addresses that were taken in this run.
+    pub(crate) fn drawn(&self, id: WalletId, pair: Pair) -> HashSet<Address> {
+        (guard(&self.drawn).get(&(id, pair)).cloned()).unwrap_or_default()
     }
 
     /// Orders a payout's lock change with every other (memory and row
