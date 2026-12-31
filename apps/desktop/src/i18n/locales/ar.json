@@ -5955,6 +5955,7 @@
   "pay.funds.any": "أي رصيد",
   "pay.funds.both": "من رصيدك المحمي ومحفظة Dash الخاصة بك.",
   "pay.funds.core": "من محفظة Dash الخاصة بك.",
+  "pay.funds.inMixed": "عملات Dash التي يمكنك إرسالها موجودة في رصيد «{mixed}». لإرسالها، اختر «{mixed}» في حقل «{from}».",
   "pay.funds.inPlatform": "{amount} في رصيد Platform",
   "pay.funds.most": "يمكنك الآن إرسال ما يصل إلى {amount}.",
   "pay.funds.mostRest": "يمكنك الآن إرسال ما يصل إلى {amount}. الباقي: {rest}.",

@@ -530,6 +530,9 @@ export const pay = {
     most: "You can send up to {amount} now.",
     /** The same, naming where the rest is. `rest`: a list such as "0.20 DASH pending · 1.00 DASH in Platform balance". */
     mostRest: "You can send up to {amount} now. The rest: {rest}.",
+    /** Max, where the balance picked has nothing to send and "Mixed" has. `mixed` and `from` are what the form calls them:
+     * the balance "Mixed" and the list "From". */
+    inMixed: "The Dash you can send is in {mixed}. To send it, choose {mixed} under {from}.",
     /** A part of that list, beside "0.20 DASH pending" and "2.22 DASH in CoinJoin". */
     inPlatform: "{amount} in Platform balance",
     /** Beside a picked balance that is too small: goes back to the wallet's own choice ("Any balance"). */

@@ -580,7 +580,9 @@ export function useMax(
     error = shortfall ?? t(asked > 0 ? "pay.error.exceedsBalance" : "common.noSpendable");
     line = shortfall ? pendingLine(pending, balance) : { line: t(asked > 0 ? "pay.amountLine.moreThanCanSend" : "pay.amountLine.noDash") };
   }
-  return { run, error, line, clearError, disabled: !fee || othersPending };
+  /** Refused because these coins hold nothing to send now, not even beside other recipients. */
+  const nothing = refusal !== null && !("cause" in refusal) && refusal.asked === 0;
+  return { run, error, line, clearError, nothing, disabled: !fee || othersPending };
 }
 
 /** The amount with Max, then Subtract fee (U-03), and the fiat toggle with the other unit under it

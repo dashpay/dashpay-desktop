@@ -5955,6 +5955,7 @@
   "pay.funds.any": "Herhangi bir bakiye",
   "pay.funds.both": "Korumalı bakiyenizden ve Dash cüzdanınızdan gelir.",
   "pay.funds.core": "Dash cüzdanınızdan gelir.",
+  "pay.funds.inMixed": "Gönderebileceğiniz Dash “{mixed}” bakiyesinde. Göndermek için “{from}” alanında “{mixed}” seçin.",
   "pay.funds.inPlatform": "{amount} Platform bakiyesinde",
   "pay.funds.most": "Şu anda en fazla {amount} gönderebilirsiniz.",
   "pay.funds.mostRest": "Şu anda en fazla {amount} gönderebilirsiniz. Kalanı: {rest}.",

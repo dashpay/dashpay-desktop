@@ -5955,6 +5955,7 @@
   "pay.funds.any": "Любой баланс",
   "pay.funds.both": "С экранированного баланса и из кошелька Dash.",
   "pay.funds.core": "Из кошелька Dash.",
+  "pay.funds.inMixed": "Dash, которые можно отправить, находятся на балансе «{mixed}». Чтобы отправить их, выберите «{mixed}» в поле «{from}».",
   "pay.funds.inPlatform": "{amount} на балансе Platform",
   "pay.funds.most": "Сейчас можно отправить не более {amount}.",
   "pay.funds.mostRest": "Сейчас можно отправить не более {amount}. Остальное: {rest}.",

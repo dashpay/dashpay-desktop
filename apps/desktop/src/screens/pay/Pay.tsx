@@ -1207,6 +1207,12 @@ export function Pay({
   const maxByShielded = fundsChoice === "shielded" || funds.maxFrom === "shielded";
   // The way that pays quotes its own Max, to the duff; left to the wallet with nobody to pay yet, the room for a fee stays.
   const maxQuoted = maxByShielded && way !== null && (choice === "shielded" || contact !== null || address !== null);
+  // Any balance and the Dash wallet leave out what is in Mixed: with nothing else to send, Max says that it is there, as
+  // long as it can be picked.
+  const mixedRow = rows.find((r) => r.source === "mixed");
+  const inMixed = !compact && (choice === "auto" || choice === "core") && advanced.coins === "any" && mixedRow?.reason === null && (mixedRow.duffs ?? 0) > 0
+    && (ownMax.nothing || (maxRefusal?.of === maxOf && "other" in maxRefusal && !maxRefusal.other))
+    ? t("pay.funds.inMixed", { mixed: sourceLabel("mixed"), from: t("pay.contact.from.title") }) : null;
   const sharedMax: typeof ownMax & { busy?: boolean; why?: string | null } = {
     run: async () => {
       setMaxRefusal(null);
@@ -1215,17 +1221,18 @@ export function Pay({
       if (!maxByShielded && funds.available === funds.own) return ownMax.run();
       fillMax(funds.available);
     },
-    error: shielded.maxError ?? maxProblem ?? ownMax.error,
+    error: shielded.maxError ?? inMixed ?? maxProblem ?? ownMax.error,
     line: shielded.maxError ? { line: t("pay.amountLine.maxRefused"), hint: shielded.maxError } : ownMax.line,
     clearError: () => {
       setMaxRefusal(null);
       ownMax.clearError();
     },
     disabled: ownMax.disabled || (maxQuoted ? shielded.max.disabled : funds.available === undefined),
+    nothing: ownMax.nothing,
     busy: shielded.max.busy,
     why: maxQuoted ? shielded.max.why : null,
   };
-  const max = shared ? sharedMax : ownMax;
+  const max = shared ? sharedMax : inMixed !== null ? { ...ownMax, error: inMixed } : ownMax;
   // Max to a Shielded address, left to the wallet: of the balance that holds more, as one of them pays.
   const [shieldMaxing, setShieldMaxing] = useState(false);
   const textNow = useRef(amount.text);

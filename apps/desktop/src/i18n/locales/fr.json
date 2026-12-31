@@ -5955,6 +5955,7 @@
   "pay.funds.any": "N’importe quel solde",
   "pay.funds.both": "Provient de votre solde blindé et de votre portefeuille Dash.",
   "pay.funds.core": "Provient de votre portefeuille Dash.",
+  "pay.funds.inMixed": "Les Dash que vous pouvez envoyer sont dans le solde « {mixed} ». Pour les envoyer, choisissez « {mixed} » sous « {from} ».",
   "pay.funds.inPlatform": "{amount} dans le solde Platform",
   "pay.funds.most": "Vous pouvez envoyer jusqu’à {amount} maintenant.",
   "pay.funds.mostRest": "Vous pouvez envoyer jusqu’à {amount} maintenant. Le reste : {rest}.",
