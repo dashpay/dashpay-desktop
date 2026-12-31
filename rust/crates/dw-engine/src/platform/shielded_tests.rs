@@ -66,6 +66,7 @@ use crate::{DashNetwork, ImportOptions, NetworkSession};
 mod earlier;
 #[cfg(unix)]
 mod kill9;
+mod known_payee;
 mod moves;
 mod paid_again;
 mod to_platform;
@@ -1171,6 +1172,18 @@ impl FakeShielded {
             .map_err(refused)
     }
 
+    /// Spend `n` went out: the library marks its notes spent, and the wallet's
+    /// store tells the journal.
+    async fn proves(&self, n: u8) {
+        if self.hooks.load(Ordering::SeqCst) {
+            let (session, wallet) = self.funder();
+            let spent = vec![[n.wrapping_add(100); 32]];
+            (session.leases)
+                .note_spent_nullifiers_off_thread(wallet, spent)
+                .await;
+        }
+    }
+
     /// The hook's steps for the next withdrawal, as `EngineDispatch`
     /// takes them: the payout's accept, the artifact, the payment's rescan.
     /// A refusal is
@@ -1633,10 +1646,13 @@ impl ShieldedLib for FakeShielded {
     ) -> Result<(), SpendError> {
         let to = to.to_bech32m_string(Network::Regtest);
         let keys = permit.shielded_account_keys(account)?;
+        let n = self.spent.lock().unwrap().len() as u8;
         if self.hooks.load(Ordering::SeqCst) {
             self.dispatch_transfer().await?;
         }
-        self.spend(keys, account, "transfer", to, credits, &memo)
+        self.spend(keys, account, "transfer", to, credits, &memo)?;
+        self.proves(n).await;
+        Ok(())
     }
 
     async fn withdraw(
@@ -1647,10 +1663,14 @@ impl ShieldedLib for FakeShielded {
         credits: u64,
     ) -> Result<(), SpendError> {
         let keys = permit.shielded_account_keys(account)?;
+        let refused_written = self.refused_written.load(Ordering::SeqCst) as u8;
+        let n = self.spent.lock().unwrap().len() as u8 + refused_written;
         if self.hooks.load(Ordering::SeqCst) {
             self.dispatch_withdrawal().await?;
         }
-        self.spend(keys, account, "withdraw", to.to_string(), credits, &[])
+        self.spend(keys, account, "withdraw", to.to_string(), credits, &[])?;
+        self.proves(n).await;
+        Ok(())
     }
 
     async fn receive_address(&self) -> Result<String, PlatformError> {
@@ -2995,6 +3015,7 @@ fn username_payee() -> crate::platform::ShieldPayee {
         identity: dpp::prelude::Identifier::new([0x42; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: Some("alice".into()),
+        dash: None,
     }
 }
 
@@ -9239,6 +9260,7 @@ fn alice() -> super::shielded::ShieldPayee {
         identity: dpp::prelude::Identifier::new([0x41; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: Some("a".repeat(60) + "-23"),
+        dash: None,
     }
 }
 

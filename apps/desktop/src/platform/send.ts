@@ -7,13 +7,15 @@
 import { verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
-import type { AuthGrant, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
+import type { AuthGrant, KnownPayee, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
 import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 import { failureText, Model } from "../onboarding/model";
 import { t } from "../i18n";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { invalidArgumentText, isHeldOp, isHeldSend, moveCanRetry, moveErrorText, onMoveSettledNotify, preflightText, stillHeld } from "./move";
 import { isAddressSendsOff } from "./mainnetOff";
+import { errorMessage } from "../api/errorText";
+import { refusedForEarlier } from "../shielded/flow";
 
 export type PlatformSendApi = Pick<Backend, "platformSend" | "platformSendQuote" | "authorize" | "authorizePlatformSend" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "dashpayTipAddresses">>;
 
@@ -229,6 +231,7 @@ export function sendErrorText(e: unknown, credits: (c: string) => string, activi
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (e instanceof TipPending) return t("dashpay.tips.spendPending");
   if (!isAppError(e)) return failureText(e);
+  if (refusedForEarlier(e)) return errorMessage(e);
   switch (e.code) {
     case "credits.rules_unsupported":
     case "credits.preflight_refused":
@@ -406,8 +409,9 @@ export class PlatformSendFlow extends Model {
   }
 
   /** Confirm & send: a grant issued for the quote's operation, then `platformSend` for it
-   * (one call at a time). The operation is single use, so any attempt that ran spends it. */
-  async send(quote: PlatformSendQuote, tip?: TipRecipient, fromMax = false): Promise<void> {
+   * (one call at a time). The operation is single use, so any attempt that ran spends it. `payee`: whom it pays, where
+   * that is known; `acceptEarlier`: the earlier payments to them that the user was warned of (txids). */
+  async send(quote: PlatformSendQuote, payee: KnownPayee | null, acceptEarlier: string[], tip?: TipRecipient, fromMax = false): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     if (this.running || this.isSpent(quote.operation)) return;
@@ -420,13 +424,13 @@ export class PlatformSendFlow extends Model {
     try {
       const got = await this.grants.withGrant({ kind: "platformSend", operation: quote.operation, credits: quote.credits }, this.walletId, async (g: AuthGrant) => {
         // A retry is the same payment, not one more.
-        if (tip) await verifyTip(this.api, this.walletId, quote.retryOf === null ? tip : { ...tip, chosen: false }, quote.to);
+        if (tip) await verifyTip(this.api, this.walletId, quote.retryOf === null ? tip : { ...tip, chosen: false, before: false }, quote.to);
         ran = true;
         this.retryOf = quote.retryOf;
         this.#spent.add(quote.operation);
         this.step = "running";
         this.changed();
-        return this.api.platformSend(this.walletId, quote.operation, g.id, tip ? { identity: tip.identity, username: tip.username } : null);
+        return this.api.platformSend(this.walletId, quote.operation, g.id, tip ? { identity: tip.identity, username: tip.username } : null, payee, acceptEarlier);
       }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;

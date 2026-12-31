@@ -16,7 +16,7 @@ mod names;
 mod platform_addresses;
 mod registration;
 pub(crate) mod send_route;
-mod shielded;
+pub(crate) mod shielded;
 mod startup;
 mod tokens;
 mod unfinished;
@@ -44,9 +44,9 @@ use self::registration::{
     FaucetLockKey, FinishReport, RegistrationQuote, RegistrationRequest, RegistrationStatus,
 };
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
-pub(crate) use self::shielded::FinishReviewData;
+pub(crate) use self::shielded::{FinishReviewData, PaidFrom};
 use self::shielded::{
-    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
+    EarlierPayment, FundAmount, KnownPayee, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress, ShieldedFundraising,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
     ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, ShieldedViewingKey, StuckShieldFunding,
@@ -60,7 +60,7 @@ use self::tokens::{
     TokenTransferState,
 };
 use self::unfinished::{LockFinish, LockKind, RecoverQuote, UnfinishedTransfers};
-use crate::api::send::BroadcastOutcome;
+use crate::api::send::{AbandonedPayment, BroadcastOutcome};
 use crate::api::social::PaymentSourceName;
 use crate::dto::OutPoint;
 use crate::dto::platform::{DispatchStateName, FlowKindName, Lease};
@@ -957,13 +957,14 @@ commands! {
         spend_grant: String,
         grant: String,
         confirm_unrecorded: bool,
+        accept_earlier: Vec<String>,
     ) -> SendRouteView {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&step1_credits)?;
         let _in_flight = state.broadcasting();
-        let args = (source, recipient, amount_duffs, credits);
+        let args = (source, recipient, amount_duffs, credits, accept_earlier);
         send_route::start(&session, &dashpay, wallet, args, spend_grant, grant, confirm_unrecorded).await
     }
 
@@ -1060,10 +1061,12 @@ commands! {
         operation: String,
         grant: String,
         tip: Option<TipBinding>,
+        payee: Option<KnownPayee>,
+        accept_earlier: Vec<String>,
     ) -> PlatformSendOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let _in_flight = state.broadcasting();
-        Ok(dashpay.platform_send(operation, grant, tip.map(Into::into)).await?.into())
+        Ok(dashpay.platform_send(operation, grant, tip.map(Into::into), payee.map(Into::into), accept_earlier).await?.into())
     }
 
     /// What adding `amount` of the Core balance to the wallet's Platform
@@ -1378,11 +1381,32 @@ commands! {
     fn earlier_payments(
         state,
         wallet_id: String,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
     ) -> Vec<EarlierPayment> {
         let dashpay = state.dashpay(&wallet_id).await?;
         let found = dashpay.earlier_payments(to, payee.map(Into::into)).await?;
+        Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// Whether a payment to `payee` at any address may go now, as each
+    /// command that pays them asks again: an error names the earlier payment
+    /// in its way. To ask before anything of it is moved or approved.
+    /// `acceptEarlier`: the earlier payments the user was warned of, by txid.
+    #[facade("DashPay::check_payee")]
+    fn check_payee(state, wallet_id: String, payee: KnownPayee, accept_earlier: Vec<String>) -> () {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.check_payee(payee.into(), accept_earlier).await?)
+    }
+
+    /// The abandoned payments that stand between the user and a new one to the
+    /// Dash addresses `to`, or to `payee` at any of theirs, whichever balance
+    /// pays (`TxEstimate.earlier` for the coins the Dash wallet picks).
+    /// It asks no network.
+    #[facade("DashPay::abandoned_payments")]
+    fn abandoned_payments(state, wallet_id: String, to: Vec<String>, payee: Option<KnownPayee>) -> Vec<AbandonedPayment> {
+        let dashpay = state.dashpay(&wallet_id).await?;
+        let found = dashpay.abandoned_payments(to, payee.map(Into::into)).await?;
         Ok(found.into_iter().map(Into::into).collect())
     }
 
@@ -1393,7 +1417,7 @@ commands! {
     fn earlier_warned(
         state,
         wallet_id: String,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
         txids: Vec<String>,
     ) -> () {

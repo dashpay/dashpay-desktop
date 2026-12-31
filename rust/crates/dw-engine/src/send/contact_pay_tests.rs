@@ -148,6 +148,8 @@ impl Fixture {
             Some("lunch".into()),
             grant.into(),
             false,
+            None,
+            Vec::new(),
         ));
         paid.expect_err("no source pays before its slice")
     }

@@ -525,7 +525,7 @@ fn a_draft_prepares_exactly_the_requests_outputs() {
     // request's back before it signs (and this empty wallet cannot pay).
     demo.ok(
         "draft_set_recipients",
-        json!({ "draft": draft, "recipients": [{ "address": REGTEST_B, "amount": 1_000_000, "subtractFeeFromAmount": true, "label": null, "message": null }] }),
+        json!({ "draft": draft, "recipients": [{ "address": REGTEST_B, "amount": 1_000_000, "subtractFeeFromAmount": true, "label": null, "message": null }], "payee": null, "acceptEarlier": [] }),
     );
     let e = demo.call("draft_prepare", json!({ "draft": draft, "grantId": "unused" })).unwrap_err();
     assert_eq!(e["code"], "send.amount_exceeds_balance", "{e}");

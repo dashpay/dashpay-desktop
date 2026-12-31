@@ -2126,6 +2126,17 @@ impl LeaseTable {
         self.with_j(|i, _| i.fence.journal == JournalState::NotLoaded)
     }
 
+    /// Tests: the journal is still being read, or can't be.
+    #[cfg(test)]
+    pub(crate) fn unread_journal(&self, loading: bool) {
+        self.with_j(|i, _| {
+            i.fence.journal = match loading {
+                true => JournalState::NotLoaded,
+                false => JournalState::Unavailable,
+            }
+        });
+    }
+
     /// [`Self::unresolved_lock_inputs`] of every wallet with a funding
     /// marker: what `broadcast_psbt`, which names no wallet, refuses.
     pub(crate) fn unresolved_lock_inputs_of_any(&self) -> HashSet<OutPoint> {

@@ -359,6 +359,26 @@ pub(crate) fn read(
         .collect())
 }
 
+/// The row this device kept of the spend `id` of `wallet`, whatever else of
+/// its rows doesn't read; `None` where it is missing or doesn't read itself.
+/// And whether its private details may open later, but don't now.
+pub(super) fn recorded(
+    db: &dw_appdb::AppDb,
+    vault: &Vault,
+    wallet: WalletId,
+    id: [u8; 32],
+) -> Result<(Option<ShieldedActivityEntry>, bool), dw_appdb::AppDbError> {
+    let (wallet, key) = (wallet.to_string(), key(&id));
+    let kept = db.setting_lossy(&dw_appdb::local_scope(&wallet), &key)?;
+    let stored = kept.and_then(|value| serde_json::from_str::<Stored>(&value).ok());
+    let sealed = stored.as_ref().and_then(|stored| stored.private.as_deref());
+    let unread = sealed.is_some_and(|sealed| {
+        super::shielded_metadata::try_open::<PrivateDetails>(vault, &wallet, &key, sealed).is_err()
+    });
+    let row = stored.and_then(|stored| stored.opened_entry(vault, &wallet, &key, id));
+    Ok((row, unread))
+}
+
 /// What Core's asset unlock takes from a withdrawal: its fixed size at the
 /// fee rate the engine's Shielded withdrawals ask for, the fee its payload
 /// names. Platform carves it out of the payout from asset unlock conversion

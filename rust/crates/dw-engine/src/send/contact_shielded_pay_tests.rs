@@ -31,11 +31,11 @@ fn code(e: &ContactError) -> &'static str {
 }
 
 impl Fixture {
-    fn hooked(&self) -> Arc<FakeShielded> {
+    pub(super) fn hooked(&self) -> Arc<FakeShielded> {
         Arc::new(FakeShielded::hooked_to(&self.session, self.wallet))
     }
 
-    fn credits_grant(&self) -> String {
+    pub(super) fn credits_grant(&self) -> String {
         self.grant(GrantPurpose::PlatformOp {
             max_duffs: 0,
             max_credits: SHIELDED,
@@ -51,6 +51,8 @@ impl Fixture {
             note: Some("lunch".into()),
             grant: grant.into(),
             confirm_unrecorded: confirm,
+            payee: None,
+            accept_earlier: Vec::new(),
         }
     }
 
@@ -65,7 +67,7 @@ impl Fixture {
         (self.session.rt).spawn(async move { shielded_payout::pay(&s, w, &*lib, call).await })
     }
 
-    fn shielded(
+    pub(super) fn shielded(
         &self,
         lib: &Arc<FakeShielded>,
         to: u8,
@@ -533,6 +535,8 @@ fn a_shielded_contact_payment_refuses_after_the_payee_while_spends_are_off() {
             call.note,
             call.grant,
             call.confirm_unrecorded,
+            call.payee,
+            call.accept_earlier,
         );
         let quoted = f.engine.block_on(quote).unwrap_err();
         (quoted, f.engine.block_on(pay).unwrap_err())
@@ -569,6 +573,8 @@ fn a_shielded_contact_payment_refuses_after_the_payee_while_spends_are_off() {
             call.note,
             call.grant,
             call.confirm_unrecorded,
+            call.payee,
+            call.accept_earlier,
         );
         let paid = (tokio::time::timeout(wait, pay).await).expect("the payment waits for no pass");
         (quoted, paid)
@@ -870,4 +876,30 @@ fn a_payout_whose_dispatch_was_not_recorded_is_not_sent_with_its_address_consume
     assert!(f.reserved(BOB).is_none(), "its address stays consumed");
     assert!(lib.withdrawn_to().is_empty(), "the library sent nothing");
     assert!(!f.dispatched(&rows[0].0));
+}
+
+/// While the wallet pays a contact, also before anything of it is recorded, a
+/// new payment to them by their username waits.
+#[test]
+fn a_payment_by_username_waits_for_the_one_to_the_contact() {
+    let f = fixture(false);
+    let lib = f.hooked();
+    let held = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
+    let held = f.engine.block_on(async move { held.lock_owned().await });
+    let call = f.call(BOB, credits(), &f.credits_grant(), false);
+    let paying = f.spawn_shielded(&lib, call);
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let new = f.session.rt.spawn(async move {
+        let to = crate::platform::abandoned_payment::To {
+            identity: Some(b58(BOB)),
+            ..Default::default()
+        };
+        crate::platform::after_sends(&s, w, &to).await
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!new.is_finished(), "it did not wait");
+    drop(held);
+    f.engine.block_on(paying).unwrap().unwrap();
+    f.engine.block_on(new).unwrap().unwrap();
 }

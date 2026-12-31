@@ -4206,7 +4206,7 @@ impl SendOps {
 
     /// Whether the quoted send `id` of `wallet` is a held send's retry;
     /// `false` for none.
-    fn retries(&self, id: &str, wallet: WalletId) -> bool {
+    pub(super) fn retries(&self, id: &str, wallet: WalletId) -> bool {
         self.with(id, wallet, |ops, at| Ok(ops[at].1.retry_of.is_some()))
             .unwrap_or(false)
     }

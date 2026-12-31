@@ -17,6 +17,7 @@ import { FiatLine, useFiat } from "../../fiat/rates";
 import { useDisplay } from "../../format/display";
 import { messageTable, useT } from "../../i18n";
 import { broadcastFailure, paysGiftOrder, type Outcome, type Sending } from "./model";
+import { ArrivalSeen } from "./ArrivalSeen";
 import type { DraftApi } from "./useDraft";
 
 const TITLE: Readonly<Record<Outcome["kind"], string>> = messageTable("pay.result.title", ["sent", "unknown", "failed"]);
@@ -55,10 +56,13 @@ export function ResultSheet({
   onDone,
   onReview,
   away = false,
+  walletId,
 }: {
   /** Who was paid, as the review named them (the phone's sent state says it under the amount). */
   to?: string | null;
   outcome: Outcome;
+  /** Whose payment it is, where an earlier one can be in its way. */
+  walletId?: string;
   network: NetworkInfo;
   /** Repeats an unknown payment's broadcast; `null` where it is never tried again. */
   draft: Pick<DraftApi, "broadcast" | "sentNote" | "giftOrder" | "giftOrderId"> | null;
@@ -146,6 +150,7 @@ export function ResultSheet({
         {outcome.kind === "failed" ? (
           <p className="result-text" role="alert" data-testid="pay-result-text">
             {outcome.review && !onReview ? `${outcome.text} ${t("pay.result.changedHint")}` : outcome.text}
+            {outcome.earlier && walletId && <ArrivalSeen walletId={walletId} txid={outcome.earlier.arrived} />}
           </p>
         ) : (
           <>

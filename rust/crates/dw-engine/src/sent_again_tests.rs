@@ -1,5 +1,8 @@
 //! A payment that is abandoned and then sent again waits as any other.
 
+#[path = "abandoned_payment_tests.rs"]
+mod abandoned_payment_tests;
+
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;

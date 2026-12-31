@@ -233,7 +233,7 @@ describe("fixture PSBT", () => {
 
   it("Create Unsigned makes a PSBT of the draft that the PSBT tab can read (QT-077)", async () => {
     const d = await cmd.newTxDraft(W);
-    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: 100_000_000, subtractFeeFromAmount: false, label: null, message: null }]);
+    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: 100_000_000, subtractFeeFromAmount: false, label: null, message: null }], null, []);
     const est = await cmd.draftEstimate(d);
     const psbt = await cmd.draftCreateUnsigned(d);
     const a = await cmd.analyzePsbt(W, psbt);

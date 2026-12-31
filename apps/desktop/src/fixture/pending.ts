@@ -4,7 +4,7 @@
 // here second). A test makes one "absent" by setting its field to `null`: the
 // handler then rejects as an unknown command does.
 
-import type { MovePurposeName, TipBinding, AppError, AuthGrant, CredentialSpec, FundAmount, PaymentSourceName, WithdrawAmount, MoveToCoreOutcome, MoveToCoreQuote, ChosenNetwork, NetworkChoiceView, NetworkInfo, NetworkSwitch, PlatformActivity, PlatformAddressBalance, PlatformAddressRow, PlatformCancelQuote, PendingPlatformFund, PlatformFundOutcome, PlatformFundQuote, PlatformSendOutcome, PlatformSendQuote, PlatformShieldOutcome, PlatformShieldQuote, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, RestoreStatus } from "../api/generated/types";
+import type { KnownPayee, MovePurposeName, TipBinding, AppError, AuthGrant, CredentialSpec, FundAmount, PaymentSourceName, WithdrawAmount, MoveToCoreOutcome, MoveToCoreQuote, ChosenNetwork, NetworkChoiceView, NetworkInfo, NetworkSwitch, PlatformActivity, PlatformAddressBalance, PlatformAddressRow, PlatformCancelQuote, PendingPlatformFund, PlatformFundOutcome, PlatformFundQuote, PlatformSendOutcome, PlatformSendQuote, PlatformShieldOutcome, PlatformShieldQuote, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, RestoreStatus } from "../api/generated/types";
 import type { CommandArgs } from "../api/generated/commands";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
@@ -13,7 +13,7 @@ import { classifyAddress, isAssetLockSpendable, moveCoreBalance } from "./send";
 import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
-import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
+import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPayee, gateUnrecorded, withConfirmed, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
 import { SEND_ROUTE_HANDLERS } from "./sendRoute";
 import { restarted } from "./registration";
 import { buildWorld, startOverInNewFolder, type World } from "./scenarios";
@@ -880,6 +880,8 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     refusePayoutOnMainnet(ctx.world, payment.source);
     if (grant === "") throw fail("invalid_argument", "empty grant");
     const c = payeeOfPayout(ctx.world, walletId, pair, payment.credits, payment.source);
+    if (payment.source === "shielded") gateUnrecorded(ctx, walletId, "contact_pay", payment.confirmUnrecorded);
+    admitPayee(ctx.world, payment.payee, withConfirmed(ctx.world, payment.acceptEarlier, payment.source === "shielded" && payment.confirmUnrecorded));
     const counterparty = { identity: contact, username: c.summary.username, displayName: c.summary.displayName, avatarUrl: c.profile?.avatarUrl ?? null };
     const out = payment.source === "shielded"
       ? shieldedPayout(ctx, walletId, payment.credits, grant, counterparty, payment.confirmUnrecorded)
@@ -984,12 +986,14 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     op.grant = grant.id;
     return grant;
   },
-  platform_send: ({ walletId, operation, grant, tip }: { tip: TipBinding | null; walletId: string; operation: string; grant: string }, ctx: Ctx): PlatformSendOutcome => {
+  platform_send: ({ walletId, operation, grant, tip, payee, acceptEarlier }: { tip: TipBinding | null; payee: KnownPayee | null; acceptEarlier: string[]; walletId: string; operation: string; grant: string }, ctx: Ctx): PlatformSendOutcome => {
     const { world } = ctx;
     wallet(world, walletId);
     const p = platformOf(world, "platform_send");
     const op = p.operations[operation];
     if (!op?.quote.retryOf) refuseSendsOff(world);
+    // A retry is the held payment itself.
+    if (!op?.quote.retryOf) admitPayee(world, payee, acceptEarlier);
     // An operation is the session's and single use: unknown or used is quoted again.
     if (!op || op.used) throw unknownOperation();
     // Only the grant issued for it pays it: any other is refused unused, and the operation stays.

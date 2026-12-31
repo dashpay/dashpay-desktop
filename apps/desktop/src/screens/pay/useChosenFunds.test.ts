@@ -18,6 +18,7 @@ import type { DraftApi, DraftSpec } from "./useDraft";
 const AMOUNT = 50_000_000;
 const SPEC: DraftSpec = {
   recipient: { address: "yMerchant", amount: AMOUNT, subtractFeeFromAmount: false, label: null, message: null },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "recommended", targetBlocks: 6 },

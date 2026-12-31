@@ -4986,7 +4986,7 @@ fn contact_key() -> key_wallet::bip32::ExtendedPrivKey {
 }
 
 /// The contact's address at `index`, of the account [`contact_key`] holds.
-fn contact_address(index: u32) -> Address {
+pub(super) fn contact_address(index: u32) -> Address {
     let xpub = key_wallet::bip32::ExtendedPubKey::from_priv(&contact_key());
     let child = xpub
         .derive_pub(&[key_wallet::bip32::ChildNumber::Normal { index }])
@@ -4999,7 +4999,7 @@ fn contact_address(index: u32) -> Address {
 
 /// Adds to wallet `id` its account for the contact of [`contact_key`], as
 /// an accepted contact request leaves it.
-fn add_contact_account(engine: &Engine, session: &NetworkSession, id: WalletId) {
+pub(super) fn add_contact_account(engine: &Engine, session: &NetworkSession, id: WalletId) {
     use key_wallet::account::AccountType;
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     let xpub = key_wallet::bip32::ExtendedPubKey::from_priv(&contact_key());

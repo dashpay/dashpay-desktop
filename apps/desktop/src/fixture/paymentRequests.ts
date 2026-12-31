@@ -186,7 +186,7 @@ export function paymentRequestHandlers(send: Handlers): Handlers {
       const handle = s.new_tx_draft({ walletId }, ctx);
       ctx.world.send.drafts[handle].instantSend = true;
       ctx.world.send.drafts[handle].smallChangeToFee = true;
-      s.draft_set_recipients({ draft: handle, recipients: o.template.outputs.map((x) => ({ ...x, subtractFeeFromAmount: false, label: null, message: null })) }, ctx);
+      s.draft_set_recipients({ draft: handle, recipients: o.template.outputs.map((x) => ({ ...x, subtractFeeFromAmount: false, label: null, message: null })), payee: null, acceptEarlier: [] }, ctx);
       state.drafts.set(handle, requestId);
       return handle;
     },

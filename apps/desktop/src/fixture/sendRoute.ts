@@ -13,6 +13,7 @@ import { paymentTerms } from "./send";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { pendingHandlers } from "./pending";
+import { admitPayee } from "./shielded";
 import { FIXTURE_NOW } from "./wallet";
 
 /** dw-engine `route_step2_fee`: the recommended fee for a 400-byte payment. */
@@ -82,10 +83,11 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
   send_route_quote: ({ walletId, source, recipient, amountDuffs }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number }, ctx: Ctx) =>
     quote(ctx, walletId, source, recipient, amountDuffs),
   send_route_start: (
-    { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean },
+    { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded, acceptEarlier }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: string[] },
     ctx: Ctx,
   ): SendRouteView => {
     refuseUnsynced(ctx.world, "payment");
+    admitPayee(ctx.world, null, acceptEarlier, [recipient]);
     const routes = routesOf(ctx, walletId);
     if (routes.some(open)) throw refused("open");
     const q = quote(ctx, walletId, source, recipient, amountDuffs);

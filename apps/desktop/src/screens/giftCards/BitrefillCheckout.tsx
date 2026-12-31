@@ -91,7 +91,7 @@ export function BitrefillCheckout({
     if (phase.kind === "confirm" && !payable && !inFlight) cancel();
   }, [phase.kind, payable, inFlight, cancel]);
   const spec = payable
-    ? draftSpec(invoiceRecipient(invoice, providerName("bitrefill"), t("giftCards.bitrefill.orderNote", { id: order.id })), DEFAULT_ADVANCED)
+    ? draftSpec(invoiceRecipient(invoice, providerName("bitrefill"), t("giftCards.bitrefill.orderNote", { id: order.id })), null, DEFAULT_ADVANCED)
     : null;
   const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
