@@ -774,9 +774,22 @@ fn a_payment_goes_out_with_whom_it_is_to() {
         wallet.goes(&new(&[OTHER], 1));
     });
 
+    // Its note stays where it can't be written once more.
+    let second = wallet.left(&to(2).past(&[&first]));
+    fails(1);
+    let session = wallet.session();
+    let (id, txid) = (wallet.id, second.txid());
+    let them = person(1).identity;
+    let again = keep_recipient(&session, id, txid, &them, FOREIGN);
+    wallet.engine.block_on(again).unwrap();
+    let theirs = |n| wallet.earlier(&new(&[OTHER], 1).payee(person(n)));
+    let txid = txid.to_string();
+    assert!(theirs(1).iter().any(|p| p.txid == txid && !p.unsure));
+    assert!(theirs(2).iter().all(|p| p.txid != txid));
+
     fails(2);
     let (draft, net) = (
-        wallet.draft(&to(1).past(&[&first])),
+        wallet.draft(&to(1).past(&[&first, &second])),
         wallet.net(Handed::Over),
     );
     *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
@@ -830,6 +843,47 @@ fn one_that_names_them_without_an_address_is_theirs() {
     for to in [FOREIGN, OTHER] {
         assert_eq!(wallet.refused(&new(&[to], 2), &first), OPEN, "{to}");
     }
+}
+
+/// "Send anyway" counts once the payment is out, also where the first try had no
+/// answer.
+#[test]
+fn a_payment_sent_at_the_second_try_went_past_the_question() {
+    let wallet = Wallet::new();
+    let first = wallet.left(&new(&[FOREIGN, OTHER], 0));
+    let draft = wallet.draft(&new(&[FOREIGN], 1).past(&[&first]));
+    let prepared = wallet
+        .engine
+        .block_on(draft.prepare(wallet.grant()))
+        .unwrap();
+    for ends in [Handed::Maybe, Handed::Over] {
+        *draft.broadcaster.lock().unwrap() = Some(wallet.net(ends) as _);
+        let sent = draft.broadcast(Arc::clone(&prepared));
+        assert_eq!(wallet.engine.block_on(sent).is_ok(), ends == Handed::Over);
+    }
+    assert_eq!(wallet.earlier(&new(&[FOREIGN], 2)), []);
+    let other = wallet.earlier(&new(&[OTHER], 2));
+    assert_eq!(other, [open(&first, Some(OTHER))]);
+}
+
+/// A payment that the wallet received and the user abandoned was none of
+/// theirs to whom else it pays.
+#[test]
+fn a_received_payment_asks_nothing_of_whom_else_it_pays() {
+    let wallet = Wallet::new();
+    let session = wallet.session();
+    let mine = fresh_address(&wallet.engine, &session, wallet.id);
+    let other: dashcore::Address<_> = OTHER.parse().unwrap();
+    let received = funding(9, &[mine, other.assume_checked()], PART);
+    mempool(&wallet.engine, &session, wallet.id, &received);
+    wait_stored(&session, wallet.id, &[received.txid()]);
+    wallet.abandon(&received);
+    let sent = wallet.left(&new(&[FOREIGN], 0));
+    also_restarted(&wallet, |when| {
+        assert_eq!(wallet.earlier(&new(&[OTHER], 1)), [], "{when}");
+        wallet.goes(&new(&[OTHER], 1));
+        assert_eq!(wallet.refused(&new(&[FOREIGN], 1), &sent), OPEN, "{when}");
+    });
 }
 
 /// An arrival is told whatever was noted of it.

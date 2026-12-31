@@ -10482,6 +10482,25 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     assert_eq!(held(&payment), 1);
     f.session.spends.forget_wallet(&device);
 
+    // Whom it is to can't be stored: it is signed anew after another review.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    {
+        let mut held = draft.psbt_payment.lock().unwrap();
+        let asks = held.as_mut().unwrap().asks.as_mut().unwrap();
+        asks.to.identity = Some("someone".into());
+    }
+    let path = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let fault = crate::platform::abandoned_payment::RECIPIENT_FAULT;
+    for _ in 0..2 {
+        dw_appdb::fault::arm(&path, fault, dw_appdb::fault::Stage::Before);
+    }
+    let unstored = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+    assert!(
+        matches!(unstored, Err(EngineError::Storage(_))),
+        "{unstored:?}"
+    );
+    assert_eq!(held(&payment), 0);
+
     // An earlier try of it may have reached the network.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let third = abandoned(9_000);

@@ -535,7 +535,7 @@ pub(super) struct DraftPayment {
     unsigned_txid: Txid,
     records: Vec<super::RecipientRecord>,
     policy: super::MetadataPolicy,
-    asks: Option<super::Asks>,
+    pub(super) asks: Option<super::Asks>,
 }
 
 impl TxDraft {
@@ -926,9 +926,10 @@ impl NetworkSession {
     }
 
     /// A `payment` from Send, not handed over, that failed with `e`. Where an
-    /// earlier payment stopped it, Send drops its signed copy, so what the
-    /// hardware wallet's signature holds for it goes back before the user
-    /// reviews it again; not where `txid` may have been sent before.
+    /// earlier payment stopped it, or the wallet's records can't be read or
+    /// written, Send drops its signed copy, so what the hardware wallet's
+    /// signature holds for it goes back before the user reviews it again; not
+    /// where `txid` may have been sent before.
     async fn stopped(
         &self,
         wallet: WalletId,
@@ -936,17 +937,30 @@ impl NetworkSession {
         txid: Txid,
         e: EngineError,
     ) -> EngineError {
-        use crate::platform::{ContactError::Shielded, ShieldedError::*};
-        let earlier = matches!(
+        use crate::platform::{ContactError as C, PlatformError as P, ShieldedError::*};
+        let drops = matches!(
             e,
-            EngineError::Contact(Shielded(
-                EarlierArrived { .. } | EarlierOpen { .. } | EarlierUnchecked { .. }
-            ))
+            EngineError::Storage(_)
+                | EngineError::Contact(
+                    C::Platform(P::Storage { .. })
+                        | C::Shielded(
+                            EarlierArrived { .. } | EarlierOpen { .. } | EarlierUnchecked { .. }
+                        )
+                )
         );
+        if !drops {
+            return e;
+        }
         let sent = self.appdb_op(move |db| crate::tx_actions::has_sent_mark(db, wallet, txid));
-        if earlier && matches!(sent.await, Ok(false)) {
-            self.spends.release(&wallet, payment);
-            self.hub.pump.mark_balances(wallet);
+        match sent.await {
+            Ok(false) => {
+                self.spends.release(&wallet, payment);
+                self.hub.pump.mark_balances(wallet);
+            }
+            Ok(true) => {}
+            Err(error) => {
+                tracing::warn!(%wallet, %txid, %error, "whether a payment was sent can't be read: its coins stay held");
+            }
         }
         e
     }
@@ -1007,14 +1021,17 @@ impl NetworkSession {
                             return Err(this.stopped(*id, payment, tx.txid(), e).await);
                         }
                     };
-                    this.keep_recipient(*id, tx.txid(), asks, &p.records)
-                        .await?;
+                    let kept = this.keep_recipient(*id, tx.txid(), asks, &p.records);
+                    if let Err(e) = kept.await {
+                        let payment = hardware::device_claim(&psbt);
+                        return Err(this.stopped(*id, payment, tx.txid(), e).await);
+                    }
                     Some((paying, past))
                 }
                 None => None,
             };
             let (paying, past) = paying.unzip();
-            let went = asks.map(|(id, asks, _)| (id, asks.accepted));
+            let went = asks.map(|(id, asks, _)| (id, asks));
             // Held inputs are read under the coin fence of each wallet that
             // owns an input, kept through the send (review P2b r7): a
             // funding call keeps its wallet's fence until its lock is
@@ -1206,10 +1223,10 @@ impl NetworkSession {
             };
             this.hub.note_announced(txid);
             if outcome.is_ok()
-                && let Some((wallet, accepted)) = went
+                && let Some((wallet, asks)) = went
             {
                 let past = past.unwrap_or_default();
-                crate::platform::payee_paid(&this, wallet, &accepted, &past).await;
+                crate::platform::payee_paid(&this, wallet, &asks.to, &asks.accepted, &past).await;
             }
             for m in marked {
                 if let Some(again) = m.again {

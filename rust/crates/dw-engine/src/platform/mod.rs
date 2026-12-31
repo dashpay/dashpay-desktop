@@ -114,12 +114,12 @@ pub(crate) mod abandoned_payment;
 pub use abandoned_payment::AbandonedPayment;
 mod earlier_payment;
 pub use earlier_payment::KnownPayee;
-#[cfg(test)]
-pub(crate) use earlier_payment::arrived_untold;
 pub(crate) use earlier_payment::{
     Admitted, Payee, admit_payee, admit_payee_past_locks, admit_under_lock,
-    forget_wallet as forget_earlier_payments, payee_paid,
+    forget_wallet as forget_earlier_payments, payee_paid, turn_to,
 };
+#[cfg(test)]
+pub(crate) use earlier_payment::{Makes, arrived_untold};
 #[cfg(test)]
 pub(crate) use open_sends::Sends;
 pub(crate) use open_sends::after_sends;

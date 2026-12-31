@@ -4257,17 +4257,20 @@ impl NetworkSession {
             if let Some(defeat) = defeat {
                 marks.push(defeat_mark(root, &defeat));
             }
-            // The user's own, not the app's of what can't confirm.
-            if dead_drop.is_none() && own.is_empty() && taken.is_none() {
-                use crate::platform::abandoned_payment::{TELL, ask_key};
-                marks.extend(txs.iter().map(|(t, _)| (ask_key(*t), Some(TELL.into()))));
-            }
             let planned_release = released.iter().copied().collect();
             marks.extend(
                 txs.iter()
                     .map(|(t, tx)| release_mark(*t, tx, &planned_release)),
             );
             let sent = self.sent_by(wallet, &planned, info).await?;
+            // The user's own, not the app's of what can't confirm.
+            if dead_drop.is_none() && own.is_empty() && taken.is_none() {
+                use crate::platform::abandoned_payment::{RECEIVED, TELL, ask_key};
+                marks.extend(txs.iter().map(|(t, _)| {
+                    let said = if sent.contains(t) { TELL } else { RECEIVED };
+                    (ask_key(*t), Some(said.into()))
+                }));
+            }
             // A drop of what can never confirm is recorded with the marks,
             // and its sent marks go in the same write: a stop before the
             // sweep leaves it for the open's sweep of marked payments and

@@ -2928,8 +2928,7 @@ pub(crate) async fn send(
     };
     // Before it waits for anything: one to the same person waits for this one.
     let _sends = super::open_sends::Sends::to(session, wallet, recipient.clone());
-    let lock = wallet_lock(session, wallet);
-    let _spending = lock.lock().await;
+    let _spending = super::earlier_payment::turn_to(session, wallet, &recipient).await?;
     confirm_unrecorded(session, wallet, options.confirm_unrecorded).await?;
     // Recovery deliberately stores no recipient. A previous transfer could pay
     // this identity even if it has since changed its published address.
@@ -2964,7 +2963,14 @@ pub(crate) async fn send(
     let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
     drop(payee);
     if spent.state == ShieldedSpendState::Done {
-        super::payee_paid(session, wallet, &accepted, &admitted.on_record()).await;
+        super::payee_paid(
+            session,
+            wallet,
+            &recipient,
+            &accepted,
+            &admitted.on_record(),
+        )
+        .await;
     }
     let To::Shielded(_, to) = to else {
         unreachable!("a send pays a shielded address")
@@ -3973,8 +3979,15 @@ pub(crate) async fn shield_from(
         .await;
     drop(claim);
     let shielded = finish_lock(session, wallet, lib, &lease, &signer, step, funded).await?;
-    if matches!(shielded.state, ShieldState::Applied { .. }) {
-        super::payee_paid(session, wallet, accepted, &past).await;
+    if matches!(shielded.state, ShieldState::Applied { .. })
+        && let Some(to) = recipient
+    {
+        let to = super::abandoned_payment::To {
+            identity: payee.map(|payee| payee.identity.clone()),
+            shielded: shielded_address(session.vault.network(), to).ok(),
+            ..Default::default()
+        };
+        super::payee_paid(session, wallet, &to, accepted, &past).await;
     }
     Ok(shielded)
 }

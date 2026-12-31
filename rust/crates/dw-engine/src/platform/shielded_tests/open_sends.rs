@@ -167,7 +167,7 @@ impl Hooked {
         let (session, wallet) = (Arc::clone(&self.f.session), self.f.wallet);
         let past = admitted.on_record();
         (self.f.engine).block_on(async move {
-            super::super::super::payee_paid(&session, wallet, &[], &past).await
+            super::super::super::payee_paid(&session, wallet, &Default::default(), &[], &past).await
         });
     }
 
