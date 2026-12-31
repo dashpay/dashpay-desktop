@@ -40,8 +40,8 @@ export async function openPending(page: Page, state: Pending, extra = "", openSe
 }
 
 /** Shielded is ready, with its balance, or with none. */
-export async function prepared(page: Page, state: Pending, holds = true) {
-  const now = { account: "bound", ready: true, scanning: false, ...(holds ? {} : { balance: "0" }) };
+export async function prepared(page: Page, state: Pending, holds = true, says: object = {}) {
+  const now = { account: "bound", ready: true, scanning: false, ...(holds ? {} : { balance: "0" }), ...says };
   await shielded(page, now);
   if (state === "waits for the wallet's own scan") await walletScan(page, false);
   if (state === "isn't read yet") await page.evaluate(() => window.__dwFixture!.release("shielded_status"));

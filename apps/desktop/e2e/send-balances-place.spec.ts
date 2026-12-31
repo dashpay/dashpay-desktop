@@ -50,6 +50,7 @@ for (const read of ["fails", "is closed"] as const)
     await watchRows(page);
     await page.getByTestId("pay-address").fill(USERNAME);
     await expect(page.getByTestId("shielded-missing")).toBeVisible();
+    await page.waitForTimeout(500);
     expect(await rowsSeen(page)).toHaveLength(1);
   });
 
@@ -60,6 +61,7 @@ test("the balances keep their place as Shielded empties while the form is open",
   await watchRows(page);
   await prepared(page, "isn't bound yet", false);
   await expect(from(page)).toHaveAttribute("data-source", "core");
+  await page.waitForTimeout(500);
   expect(await rowsSeen(page)).toHaveLength(1);
 });
 
@@ -100,4 +102,10 @@ test("opened with Shielded read and empty, Send lists no Any balance", async ({ 
   await page.getByTestId("shortcut-send").click();
   await expect(page.getByTestId("pay-from-core")).toBeVisible();
   await expect(any(page)).toHaveCount(0);
+});
+
+test("with all of Shielded held by an earlier payment, Any balance doesn't say that it is empty", async ({ page }) => {
+  await openPending(page, "isn't bound yet");
+  await prepared(page, "isn't bound yet", false, { held: [{ activityId: "h", transition: "1".repeat(64), credits: "30000000000" }], heldCredits: "30000000000" });
+  await expect(any(page).getByRole("radio")).toHaveAccessibleDescription("Shielded is not available.");
 });

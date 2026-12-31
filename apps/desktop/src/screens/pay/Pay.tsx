@@ -1522,10 +1522,12 @@ export function Pay({
   const anyOff = choice !== "auto" && !shieldedPays;
   const anyReason = !anyOff || shieldedToCome ? null
     : shieldedMissing ? t("pay.shieldedMissing.alone")
-    : shieldedRoute?.ready && !spendsOff ? t("dashpay.topUp.source.shieldedEmpty") : t("dashpay.topUp.source.shieldedAbsent");
+    : shieldedRoute?.ready && !spendsOff && !pools.shieldedHold ? t("dashpay.topUp.source.shieldedEmpty") : t("dashpay.topUp.source.shieldedAbsent");
+  // A window says why on the row's tooltip; a phone, which has none, in the figure's place.
+  const anySays = !anyOff ? null : shieldedToCome ? t("shell.sync.items.syncing") : compact ? anyReason : null;
   const anyRow: FromRow<SendChoice> = {
-    source: "auto", label: t("pay.funds.any"), balance: (anyOff && shieldedToCome) || discreet || anyDuffs === undefined ? null : shown.briefWithUnit(anyDuffs), duffs: anyDuffs, reason: anyReason,
-    ...(anyOff && { off: true, waits: shieldedToCome ? t("shell.sync.items.syncing") : undefined }),
+    source: "auto", label: t("pay.funds.any"), balance: anySays !== null || discreet || anyDuffs === undefined ? null : shown.briefWithUnit(anyDuffs), duffs: anyDuffs, reason: compact ? null : anyReason,
+    ...(anyOff && { off: true }), ...(anySays !== null && { waits: anySays }),
     ...(compact ? payerNames(paying) : paidByText(paying)), ...(leftToWallet && coinjoinPart && { freeable: coinjoinPart }),
   };
   const sendRows: FromRow<SendChoice>[] = choice === "auto" || ((shieldedPays || (usesShielded && anyPlace.current)) && !accepts) ? [anyRow, ...rows] : rows;
