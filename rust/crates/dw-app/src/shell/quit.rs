@@ -35,25 +35,20 @@ const WEBKIT_EXIT_LIMIT: Duration = Duration::from_secs(2);
 /// does not start.
 #[cfg(desktop)]
 pub fn end_if_stuck(limit: Duration) {
+    dw_desktop::process::end_within(limit + EXIT_GRACE);
     #[cfg(target_os = "linux")]
     {
         std::thread::Builder::new()
             .name("quit-limit".into())
             .spawn(move || {
-                std::thread::sleep(limit + EXIT_GRACE - WEBKIT_EXIT_LIMIT);
+                std::thread::sleep(limit + EXIT_GRACE - Duration::from_secs(3));
                 stop_webviews_for_exit();
-                // SAFETY: this is the same forced-exit path as dw-desktop's
-                // process bound, after the AppImage helpers were signalled.
-                unsafe { libc::_exit(dw_desktop::process::STUCK_EXIT) }
             })
             .map(|_| ())
             .unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "no thread to bound the quit");
             });
-        return;
     }
-    #[cfg(not(target_os = "linux"))]
-    dw_desktop::process::end_within(limit + EXIT_GRACE);
 }
 
 /// Locks the open wallet, then flushes and releases every wallet database,
@@ -154,7 +149,7 @@ fn mounted_appimage() -> bool {
             return false;
         };
         let fstype = after.split_whitespace().next().unwrap_or_default();
-        mountpoint == appdir && fstype.starts_with("fuse.")
+        mountpoint == appdir && (fstype == "fuse" || fstype.starts_with("fuse."))
     })
 }
 
@@ -208,11 +203,29 @@ fn descendant_helpers(
 
 #[cfg(target_os = "linux")]
 fn child_pids(parent: u32) -> Vec<u32> {
-    std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter_map(|pid| pid.parse().ok())
-        .collect()
+    let tasks = std::fs::read_dir(format!("/proc/{parent}/task"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().to_str().and_then(|pid| pid.parse().ok()))
+        .collect::<Vec<u32>>();
+    let tasks = if tasks.is_empty() {
+        vec![parent]
+    } else {
+        tasks
+    };
+    let mut children = std::collections::HashSet::new();
+    for task in tasks {
+        for child in std::fs::read_to_string(format!("/proc/{parent}/task/{task}/children"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|pid| pid.parse().ok())
+        {
+            children.insert(child);
+        }
+    }
+    children.into_iter().collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -225,6 +238,13 @@ fn is_webkit_helper(pid: u32) -> bool {
 #[cfg(target_os = "linux")]
 fn is_live_helper(root: u32, pid: u32) -> bool {
     webkit_helper_pids(root).contains(&pid)
+        && process_state(pid).is_some_and(|state| state != 'Z' && state != 'X')
+}
+
+#[cfg(target_os = "linux")]
+fn process_state(pid: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(") ")?.1.chars().next()
 }
 
 #[cfg(target_os = "linux")]
@@ -258,6 +278,10 @@ fn terminate_helper_pids(
     }
     for &pid in pids {
         signal(pid, libc::SIGKILL);
+    }
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline && pids.iter().any(|pid| is_live(*pid)) {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -395,5 +419,50 @@ mod tests {
             |pid, signal| signals.push((pid, signal)),
         );
         assert_eq!(signals, vec![(7, libc::SIGTERM), (7, libc::SIGKILL)]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_selection_reads_children_started_by_another_thread() {
+        let (pid_tx, pid_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let child = std::process::Command::new("sleep")
+                .arg("10")
+                .spawn()
+                .unwrap();
+            pid_tx.send(child.id()).unwrap();
+            release_rx.recv().unwrap();
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        let pid = pid_rx.recv().unwrap();
+        let found =
+            descendant_helpers(std::process::id(), child_pids, |candidate| candidate == pid);
+        assert!(found.contains(&pid));
+        release_tx.send(()).unwrap();
+        thread.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_killed_unwaited_helper_is_ended_while_it_is_a_zombie() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("10")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_state(pid) != Some('Z') {
+            assert!(
+                Instant::now() < deadline,
+                "the child was not observed as a zombie"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(process_state(pid), Some('Z'));
+        child.wait().unwrap();
     }
 }

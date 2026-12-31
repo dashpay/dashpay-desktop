@@ -642,6 +642,7 @@ fn run_desktop() {
             #[cfg(desktop)]
             shell::quit::end_if_stuck(shell::quit::ENGINE_LIMIT);
             shell::quit::hide_for_exit(handle);
+            #[cfg(target_os = "linux")]
             shell::webview_health::begin_exit();
             // First: neither the clipboard nor the claim, which may wait for others, holds it up.
             let limit = state.begin_quit();
