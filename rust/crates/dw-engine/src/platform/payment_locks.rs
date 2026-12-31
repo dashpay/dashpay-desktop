@@ -331,6 +331,10 @@ pub(crate) struct PayCall {
     pub(crate) note: Option<String>,
     pub(crate) grant: String,
     pub(crate) confirm_unrecorded: bool,
+    /// `contact` as the page knows them.
+    pub(crate) payee: Option<super::KnownPayee>,
+    /// The earlier payments to them that the user was warned of.
+    pub(crate) accept_earlier: Vec<String>,
 }
 
 /// The refusal of a payout's source before its slice lands (C5a, C5b);

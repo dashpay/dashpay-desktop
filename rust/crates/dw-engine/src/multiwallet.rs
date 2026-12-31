@@ -617,7 +617,10 @@ impl NetworkSession {
             // A history that did not load is not whole: no drop reads it as
             // such once the open is over.
             if history.is_err() {
-                (this.hub.history).with_wallet(id, |h| h.load_incomplete = true);
+                (this.hub.history).with_wallet(id, |h| {
+                    h.load_incomplete = true;
+                    h.abandoned_unread = true;
+                });
             }
             this.hub.note_opened(id);
             // The drops that waited for this open go now (#818, S1).

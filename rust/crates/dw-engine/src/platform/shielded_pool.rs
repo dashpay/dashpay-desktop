@@ -1072,9 +1072,7 @@ pub(crate) async fn marked_status(
                 pending.recipient = Some(to);
                 pending.recipient_user = payment_payee(session, wallet, txid).await;
                 pending.used = super::shield_used::is_used(session, wallet, txid).await;
-                if pending.used {
-                    pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
-                }
+                pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
                 // What Home says of it: "Not confirmed", or "Can't confirm".
                 if pending.used {
                     note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
@@ -1086,6 +1084,14 @@ pub(crate) async fn marked_status(
             Err(error) => {
                 tracing::warn!(%txid, %error, "shield payment recipient unavailable");
                 pending.recipient_unavailable = true;
+                pending.recipient_user = payment_payee(session, wallet, txid).await;
+                pending.used = super::shield_used::is_used(session, wallet, txid).await;
+                pending.said = super::earlier_payment::said_of(session, wallet, txid).await;
+                if pending.used {
+                    note_doubt(session, wallet, txid, Doubt::Unconfirmed).await;
+                } else if pending.consumption_unknown {
+                    note_doubt(session, wallet, txid, Doubt::Open).await;
+                }
             }
         }
     }
@@ -2258,14 +2264,17 @@ pub(super) async fn kept_payees(
     session
         .appdb_op(move |db| {
             // Up to 1.0.2 they were kept in the wallet's own settings.
-            let mut kept = db.settings_with_prefix(&dw_appdb::local_scope(&id), PAYEE_PREFIX)?;
-            kept.extend(db.settings_with_prefix(&dw_appdb::dispatch_scope(&id), PAYEE_PREFIX)?);
+            let read = |scope: &str| db.settings_with_prefix_lossy(scope, PAYEE_PREFIX);
+            let mut kept = read(&dw_appdb::local_scope(&id))?;
+            kept.extend(read(&dw_appdb::dispatch_scope(&id))?);
             let mut payees = KeptPayees {
                 all_opened: true,
                 ..KeptPayees::default()
             };
             for (key, value) in kept {
                 let activity = key[PAYEE_PREFIX.len()..].to_owned();
+                // One that is no text is there, and names nobody.
+                let value = value.unwrap_or_default();
                 match super::shielded_metadata::try_open::<ShieldPayee>(&vault, &id, &key, &value) {
                     Ok(Some(payee)) if payee.valid() => {
                         payees.named.insert(activity, payee.counterparty());
@@ -2280,6 +2289,48 @@ pub(super) async fn kept_payees(
         })
         .await
         .map_err(PlatformError::from)
+}
+
+/// Whom one send from the pool paid by username, as [`keep_payee`] kept it.
+pub(super) enum KeptPayee {
+    None,
+    Named(super::payments::Counterparty),
+    /// It paid one, but the record of whom never opens again.
+    Lost,
+    /// The same, but it may open later: the wallet is locked, or the system's
+    /// key store doesn't answer.
+    Unread,
+}
+
+/// [`KeptPayee`] of the send `activity`.
+pub(super) fn kept_payee_of(
+    db: &dw_appdb::AppDb,
+    vault: &dw_vault::Vault,
+    wallet: WalletId,
+    activity: [u8; 32],
+) -> Result<KeptPayee, dw_appdb::AppDbError> {
+    let (wallet, key) = (
+        wallet.to_string(),
+        format!("{PAYEE_PREFIX}{}", hex::encode(activity)),
+    );
+    // Up to 1.0.2 they were kept in the wallet's own settings.
+    for scope in [
+        dw_appdb::dispatch_scope(&wallet),
+        dw_appdb::local_scope(&wallet),
+    ] {
+        let Some((_, value)) = (db.settings_with_prefix_lossy(&scope, &key)?.into_iter()).next()
+        else {
+            continue;
+        };
+        let value = value.unwrap_or_default();
+        let kept = super::shielded_metadata::try_open::<ShieldPayee>(vault, &wallet, &key, &value);
+        return Ok(match kept {
+            Ok(Some(payee)) if payee.valid() => KeptPayee::Named(payee.counterparty()),
+            Ok(_) => KeptPayee::Lost,
+            Err(_) => KeptPayee::Unread,
+        });
+    }
+    Ok(KeptPayee::None)
 }
 
 /// Names the username each send of `rows` from the pool paid, where
@@ -2889,6 +2940,13 @@ pub(crate) async fn send(
     unhooked(lib).await?;
     let memo = memo_field(memo)?;
     let address = shielded_address(lib.network(), to)?;
+    let recipient = super::abandoned_payment::To {
+        identity: options.tip.as_ref().map(|payee| payee.identity.clone()),
+        shielded: Some(address),
+        ..Default::default()
+    };
+    // Before it waits for anything: one to the same person waits for this one.
+    let _sends = super::open_sends::Sends::to(session, wallet, recipient.clone());
     let lock = wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     confirm_unrecorded(session, wallet, options.confirm_unrecorded).await?;
@@ -2900,9 +2958,14 @@ pub(crate) async fn send(
     // Before the grant, so a refusal keeps it; `spend` quotes again under
     // the hold.
     send_quote(lib, to, credits).await?;
-    let accepted = super::shielded::accepted(&options.accept_earlier)?;
+    let mut accepted = super::abandoned_payment::accepted(&options.accept_earlier)?;
+    let lost =
+        super::open_sends::confirmed(session, wallet, &recipient, options.confirm_unrecorded)
+            .await?;
+    accepted.extend(lost);
     let payee = options.tip.as_ref();
-    super::earlier_payment::admit(session, wallet, lib, to, payee, &accepted, false).await?;
+    let admitted =
+        super::earlier_payment::admit(session, wallet, lib, to, payee, &accepted, false).await?;
     let _paying = match options.invoice {
         Some(invoice) => {
             if let Err(why) = super::shielded_invoice::payable(session, invoice).await {
@@ -2920,7 +2983,7 @@ pub(crate) async fn send(
     let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
     drop(payee);
     if spent.state == ShieldedSpendState::Done {
-        super::earlier_payment::went(session, wallet, &accepted).await;
+        super::payee_paid(session, wallet, &accepted, &admitted.on_record()).await;
     }
     let To::Shielded(_, to) = to else {
         unreachable!("a send pays a shielded address")
@@ -2964,6 +3027,14 @@ pub(crate) async fn unshield_fee(
 ) -> Result<(ShieldedSpendOutcome, u64), ShieldedError> {
     session.check_move(wallet, purpose).await?;
     unhooked(lib).await?;
+    let recipient = to.and_then(|to| core_address(lib.network(), to).ok());
+    let _sends = recipient.map(|address| {
+        let to = super::abandoned_payment::To {
+            addresses: vec![address],
+            ..Default::default()
+        };
+        super::open_sends::Sends::to(session, wallet, to)
+    });
     let lock = wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     confirm_unrecorded(session, wallet, confirmed).await?;
@@ -3429,7 +3500,7 @@ pub(super) struct PaymentScan {
     note_index: u64,
 }
 
-fn payment_step(value: &str) -> String {
+pub(super) fn payment_step(value: &str) -> String {
     use dashcore::hashes::sha256;
     format!(
         "shield/pay-{}/funding",
@@ -3470,7 +3541,7 @@ pub(super) async fn lock_recipient(
     };
     let key = step.clone();
     let value = session
-        .appdb_op(move |db| db.setting(&format!("shield-dispatch:{wallet}"), &key))
+        .appdb_op(move |db| db.setting_lossy(&format!("shield-dispatch:{wallet}"), &key))
         .await
         .map_err(PlatformError::from)?
         .filter(|value| payment_step(value) == step);
@@ -3745,6 +3816,8 @@ pub(crate) async fn shield_from(
     accepted: &[Txid],
 ) -> Result<ShieldOutcome, ShieldedError> {
     keyset_closed(lib)?;
+    // Before it waits for anything: one to the same person waits for this one.
+    let _makes = recipient.map(|to| super::earlier_payment::Makes::to(session, wallet, to, payee));
     open_for_funding(session, wallet, lib).await?;
     let lock = wallet_lock(session, wallet);
     let _shielding = lock.lock().await;
@@ -3781,9 +3854,12 @@ pub(crate) async fn shield_from(
     }
     let step = next_step(session, wallet)?;
     // Before the coins are held, as it may take a while.
-    if let Some(to) = recipient {
-        super::earlier_payment::admit(session, wallet, lib, to, payee, accepted, true).await?;
-    }
+    let admitted = match recipient {
+        Some(to) => {
+            super::earlier_payment::admit(session, wallet, lib, to, payee, accepted, true).await?
+        }
+        None => Default::default(),
+    };
     // Held from the coin read to the permit, which keeps it until the
     // library tracks the lock.
     let (plan, held) = match quoted {
@@ -3860,6 +3936,8 @@ pub(crate) async fn shield_from(
             step,
         )
     };
+    // Its record names whom it pays; its funding can wait for minutes.
+    let past = admitted.on_record();
     // Before the funding charges the budget (`topup.rs`).
     let signer = lease
         .uncounted_funding_signer()
@@ -3915,7 +3993,7 @@ pub(crate) async fn shield_from(
     drop(claim);
     let shielded = finish_lock(session, wallet, lib, &lease, &signer, step, funded).await?;
     if matches!(shielded.state, ShieldState::Applied { .. }) {
-        super::earlier_payment::went(session, wallet, accepted).await;
+        super::payee_paid(session, wallet, accepted, &past).await;
     }
     Ok(shielded)
 }
@@ -4240,7 +4318,8 @@ async fn resume_lock(
             }));
         }
         (read @ (SpentRead::Consumed | SpentRead::Remaining { .. }), false) => {
-            if let Ok(Some(_)) = payment_recipient(session, wallet, txid).await {
+            // One whose record can't be read now is a payment all the same.
+            if !matches!(payment_recipient(session, wallet, txid).await, Ok(None)) {
                 match read {
                     // The user is told that it isn't confirmed, whatever the
                     // check could read.
@@ -4252,6 +4331,12 @@ async fn resume_lock(
             }
             lib.mark_unknown(txid).await;
             return Ok(used_before(ShieldState::ConsumptionUnknown));
+        }
+        // The user said that it didn't arrive, and may have paid again.
+        (SpentRead::Unspent | SpentRead::Unread, false)
+            if super::earlier_payment::is_answered(session, wallet, txid).await? =>
+        {
+            return Err(PlatformError::Unavailable.into());
         }
         (SpentRead::Unspent | SpentRead::Unread, false) => {}
     }
@@ -5326,6 +5411,20 @@ async fn orphaned_dispatches(
         }
     }
     candidates
+}
+
+/// The dispatched spends of `wallet` that wait for a pass, but that
+/// [`release_orphaned_dispatches`] can't judge.
+pub(super) async fn undated_orphans(
+    session: &NetworkSession,
+    coordinator: &NetworkShieldedCoordinator,
+    wallet: WalletId,
+) -> HashSet<[u8; 32]> {
+    let orphaned = orphaned_dispatches(session, coordinator, &BTreeSet::from([wallet.0])).await;
+    (orphaned.into_iter())
+        .filter(|o| o.recorded_at.is_none())
+        .map(|o| o.activity)
+        .collect()
 }
 
 async fn release_orphaned_dispatches(
@@ -7975,7 +8074,7 @@ const FREED_UNKNOWN: SpendOutcome = (
 /// Whether open imported `artifact` carries a disposition: [`FREED_UNKNOWN`],
 /// or an unresolved one the 0.1 build wrote (its record dropped with no
 /// proof of the outcome). Its outcome is unknown for good.
-fn freed_unknown(artifact: &dw_appdb::dispatch::ShieldedArtifact) -> bool {
+pub(super) fn freed_unknown(artifact: &dw_appdb::dispatch::ShieldedArtifact) -> bool {
     imported(artifact) && artifact.disposition.is_some()
 }
 
@@ -10109,6 +10208,14 @@ async fn pass(
             {
                 tracing::warn!(error = %e, "unsent shielded spends were not settled after the pass");
             }
+        }
+    }
+    for &wallet in &wallets {
+        if wallet_scanned(&summary, WalletId(wallet)) {
+            let forgot = |anchor| {
+                (summary.evidence.as_ref()).is_some_and(|e| e.anchor_recorded_at(&anchor).is_none())
+            };
+            super::open_sends::note_stuck(session, &coordinator, WalletId(wallet), forgot).await;
         }
     }
     phases.releases_ms = lap.next();

@@ -52,13 +52,14 @@ use platform_wallet::wallet::platform_wallet::PlatformWallet;
 
 use self::plan::{ChangeRule, InputChoice, MAX_MONEY, Plan, PlanError, PlanOutput, dust_threshold};
 use crate::coins::{CoinFence, CoinSnapshot, now_secs};
-use crate::platform::Waiting;
+use crate::platform::abandoned_payment::{self, Past, To};
 use crate::platform::lease::fence::HandOff;
 use crate::platform::lease::{
     AdmitRequest, ArtifactId, ArtifactKind, DispatchScope, Lease, LeaseError, Outcome, Settlement,
     Verdict,
 };
 use crate::platform::payment_locks::Pair;
+use crate::platform::{AbandonedPayment, ContactError, Waiting};
 use crate::{EngineError, NetworkSession, WalletId};
 
 pub use self::approval::{PaymentPayee, PaymentTerms};
@@ -368,6 +369,9 @@ pub struct TxEstimate {
     pub waits_for_incoming: bool,
     /// As [`PreparedSummary::spends_fully_mixed`], for the review.
     pub spends_fully_mixed: bool,
+    /// The abandoned payments to its recipients that may still go through
+    /// beside it, or arrived and are to be told (`TxDraft::set_payee`).
+    pub earlier: Vec<AbandonedPayment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,7 +449,8 @@ pub(crate) enum SpendOwner {
     /// A payment a hardware wallet signed, by its unsigned txid
     /// ([`dw_psbt::unsigned_txid`]): held from the signature until the
     /// wallet sees the coin spent (this payment broadcast, here or
-    /// elsewhere, or a rival) or the session closes. Signing or
+    /// elsewhere, or a rival), an earlier payment stops this one, or the
+    /// session closes. Signing or
     /// broadcasting the same payment again is not held back by it.
     Device(dashcore::Txid),
 }
@@ -864,6 +869,13 @@ struct DraftState {
     /// Set by `set_contact_recipient`: the one recipient is this contact,
     /// its address a placeholder until `prepare` (DP3-01).
     contact: Option<Pair>,
+    /// Set by `set_payee`, and by `set_contact_recipient`: whom it pays, where
+    /// that is known. An earlier payment to them can stand in its way
+    /// (`earlier_payment.rs`).
+    payee: Option<crate::platform::KnownPayee>,
+    /// Set by `set_payee`, and by `set_contact_recipient`: earlier payments to
+    /// its recipient can stand in its way. `None`: an order's own address.
+    asks: Option<Asks>,
     /// Set by `set_data_output`: an `OP_RETURN` output with a value, after
     /// the recipients (a proposal's fee, MG-06 D1).
     data: Option<TxOut>,
@@ -885,6 +897,44 @@ struct DraftState {
     /// Set by `small_change_to_fee`: automatic change of at most
     /// [`SMALL_CHANGE`] is fee.
     small_change_to_fee: bool,
+}
+
+/// Whom a payment is to, for the abandoned payments that stand in its way
+/// (`platform/abandoned_payment.rs`), and the earlier ones of either kind that
+/// the user was warned of.
+#[derive(Debug, Clone, Default)]
+struct Asks {
+    to: To,
+    accepted: Vec<dashcore::Txid>,
+}
+
+impl NetworkSession {
+    /// Refuses a payment that spends `coins` while an abandoned one to its
+    /// recipients asks; else what it goes past.
+    async fn past_abandoned(
+        &self,
+        wallet: WalletId,
+        asks: &Asks,
+        coins: HashSet<OutPoint>,
+    ) -> Result<Past, EngineError> {
+        (abandoned_payment::admit(self, wallet, &asks.to, &asks.accepted, &coins).await)
+            .map_err(|e| ContactError::from(e).into())
+    }
+
+    /// Keeps the contact or username that the payment `txid` pays, about to be
+    /// sent: the first of its recipients, `records`. An error: not to be sent.
+    async fn keep_recipient(
+        &self,
+        wallet: WalletId,
+        txid: dashcore::Txid,
+        asks: &Asks,
+        records: &[RecipientRecord],
+    ) -> Result<(), EngineError> {
+        if let (Some(identity), Some((address, ..))) = (&asks.to.identity, records.first()) {
+            abandoned_payment::keep_recipient(self, wallet, txid, identity, address).await?;
+        }
+        Ok(())
+    }
 }
 
 static NEXT_DRAFT_ID: AtomicU64 = AtomicU64::new(1);
@@ -986,6 +1036,7 @@ struct Resolved {
     /// in strict Maya order (`VOUT0 vault / VOUT1 OP_RETURN / VOUT2 change→VIN0`).
     swap_memo: Option<Vec<u8>>,
     address_book: bool,
+    asks: Option<Asks>,
 }
 
 type RecipientRecord = (String, Option<String>, Option<String>);
@@ -1231,6 +1282,8 @@ impl NetworkSession {
                 fee: FeeRate::new(RECOMMENDED_FEE_PER_KB),
                 change: ChangeTarget::Auto,
                 contact: None,
+                payee: None,
+                asks: None,
                 data: None,
                 swap_memo: None,
                 instant_send: false,
@@ -1659,7 +1712,79 @@ impl TxDraft {
         let mut state = self.state();
         state.recipients = valid;
         state.contact = None;
+        state.payee = None;
+        state.asks = None;
         Ok(())
+    }
+
+    /// Whom the draft pays, where the host knows it: a username's Dash address
+    /// is only an address to the draft, a contact is known without. And the
+    /// earlier payments to its recipients that the user was warned of, by txid.
+    /// Of several recipients the payee is the first.
+    /// To call after the recipients are set, which forgets both. Not for an
+    /// order's own address.
+    pub fn set_payee(
+        &self,
+        payee: Option<crate::platform::KnownPayee>,
+        accept_earlier: Vec<String>,
+    ) -> Result<(), EngineError> {
+        let accepted = abandoned_payment::accepted(&accept_earlier).map_err(ContactError::from)?;
+        let to = match &payee {
+            Some(payee) => {
+                let payee = payee.parse(&self.session, &[]);
+                payee.map_err(ContactError::from)?.to().clone()
+            }
+            None => To::default(),
+        };
+        let mut state = self.state();
+        let named = payee.as_ref().map(|p| &p.identity);
+        if state.contact.is_some() && named != state.payee.as_ref().map(|p| &p.identity) {
+            return Err(EngineError::InvalidArgument(
+                "the draft pays another contact".into(),
+            ));
+        }
+        state.payee = payee;
+        state.asks = Some(Asks { to, accepted });
+        Ok(())
+    }
+
+    /// Refuses the draft while an earlier payment to whom it pays stands in its
+    /// way, but for an abandoned one ([`Self::past_abandoned`]); else what is
+    /// held until it is prepared.
+    async fn admit_payee(&self) -> Result<crate::platform::Admitted, EngineError> {
+        use crate::platform::admit_payee_past_locks;
+        let (payee, asks, paid) = {
+            let state = self.state();
+            let paid = state.recipients.iter().map(|r| r.address.clone()).collect();
+            (state.payee.clone(), state.asks.clone(), paid)
+        };
+        let payee = (payee
+            .map(|payee| payee.parse(&self.session, &[]))
+            .transpose())
+        .map_err(ContactError::from)?;
+        if asks.is_some() || payee.is_some() {
+            let mut to = (payee.as_ref()).map_or_else(To::default, |payee| payee.to().clone());
+            to.addresses.extend::<Vec<_>>(paid);
+            crate::platform::after_sends(&self.session, self.wallet_id, &to)
+                .await
+                .map_err(ContactError::from)?;
+        }
+        let Some(payee) = payee else {
+            return Ok(Default::default());
+        };
+        let payee = payee.past(asks.map_or_else(Vec::new, |a| a.accepted));
+        let admitted = admit_payee_past_locks(&self.session, self.wallet_id, payee).await;
+        Ok(admitted.map_err(ContactError::from)?)
+    }
+
+    /// Refuses `r` while an abandoned payment to its recipients asks, before
+    /// the grant is used. The broadcast asks again.
+    async fn past_abandoned(&self, r: &Resolved) -> Result<(), EngineError> {
+        let Some(asks) = &r.asks else { return Ok(()) };
+        (self.session)
+            .past_abandoned(self.wallet_id, asks, r.plan.coins())
+            .await
+            .map(drop)
     }
 
     /// Sets the coin source. Outpoints must be distinct; whether they are
@@ -1970,6 +2095,14 @@ impl TxDraft {
             return Err(EngineError::InvalidArgument(WAITS_FOR_INCOMING.into()));
         }
         let spends_fully_mixed = (plan.inputs.iter()).any(|u| fully_mixed.contains(&u.outpoint));
+        let asks = state.asks.map(|mut asks| {
+            // A contact's address is taken only when the payment is signed.
+            if state.contact.is_none() {
+                let paid = state.recipients.iter().map(|r| r.address.clone());
+                asks.to.addresses.splice(0..0, paid);
+            }
+            asks
+        });
         let resolved = Resolved {
             pooled,
             waits_for_incoming,
@@ -1985,6 +2118,7 @@ impl TxDraft {
             data: state.data,
             swap_memo: state.swap_memo,
             address_book: state.address_book,
+            asks,
         };
         resolved.dry_run()?;
         Ok(resolved)
@@ -1994,7 +2128,21 @@ impl TxDraft {
     /// reserved.
     pub async fn estimate(self: &Arc<Self>) -> Result<TxEstimate, EngineError> {
         let r = self.planned(None).await?;
+        let earlier = match r.asks.clone() {
+            Some(asks) => {
+                let (session, wallet) = (Arc::clone(&self.session), self.wallet_id);
+                let coins = r.plan.coins();
+                (self.session)
+                    .on_runtime(async move {
+                        let _op = session.enter().await?;
+                        abandoned_payment::standing(&session, wallet, &asks.to, &coins).await
+                    })
+                    .await?
+            }
+            None => Vec::new(),
+        };
         Ok(TxEstimate {
+            earlier,
             fee: r.plan.fee,
             size_bytes: r.plan.estimated_size as u32,
             input_count: r.plan.inputs.len() as u32,
@@ -2051,7 +2199,10 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                let prepared = this.prepare_inner(grant_id, invoice).await;
+                let prepared = match this.admit_payee().await {
+                    Ok(_admitted) => this.prepare_inner(grant_id, invoice).await,
+                    Err(e) => Err(e),
+                };
                 if prepared.is_err() {
                     this.waits_no_more();
                 }
@@ -2118,6 +2269,7 @@ impl TxDraft {
         let r = self.resolve(&fence).await?;
         r.check_address()?;
         self.check_named(named, &r)?;
+        self.past_abandoned(&r).await?;
         let wallet = session.wallet(&wallet_id).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
 
@@ -2171,6 +2323,7 @@ impl TxDraft {
         let r = self.resolve(&fence).await?;
         r.check_address()?;
         self.check_named(lease.payment(), &r)?;
+        self.past_abandoned(&r).await?;
         let wallet = self.session.wallet(&self.wallet_id).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
         let outflow = external_sent.saturating_add(r.plan.fee);
@@ -2422,6 +2575,7 @@ impl TxDraft {
                 charge.bind(artifact);
             }
             return Ok(Arc::new(PreparedTx {
+                asks: r.asks.clone(),
                 session: Arc::clone(session),
                 wallet_id,
                 draft_id: self.id,
@@ -2493,6 +2647,7 @@ impl TxDraft {
             charge.bind(artifact);
         }
         Ok(Arc::new(PreparedTx {
+            asks: r.asks.clone(),
             session: Arc::clone(session),
             wallet_id,
             draft_id: self.id,
@@ -2542,6 +2697,7 @@ impl TxDraft {
         let lease = charge.lease.clone();
         charge.bind(artifact);
         Arc::new(PreparedTx {
+            asks: None,
             session: Arc::clone(&self.session),
             wallet_id: self.wallet_id,
             draft_id: self.id,
@@ -2700,6 +2856,33 @@ impl TxDraft {
             Some(_) => Some(prepared.attempts.lock().await),
             None => None,
         };
+        // After an Abandon since it was prepared it is asked again: nothing is
+        // sent, and it is released. Held until its sent mark is stored.
+        let asks = (prepared.asks.as_ref()).filter(|_| *prepared.phase() == Phase::Pending);
+        let paying = match asks {
+            Some(asks) => {
+                let paying = self.session.paying(self.wallet_id).await;
+                let coins = (prepared.summary.inputs.iter())
+                    .map(|i| i.outpoint)
+                    .collect();
+                let past = (self.session).past_abandoned(self.wallet_id, asks, coins);
+                let past = match past.await {
+                    Ok(past) => past,
+                    Err(refused) => {
+                        let _ = prepared.give_up().await;
+                        return Err(refused);
+                    }
+                };
+                if let Ok(txid) = prepared.summary.txid.parse() {
+                    (self.session)
+                        .keep_recipient(self.wallet_id, txid, asks, &prepared.records)
+                        .await?;
+                }
+                Some((paying, past))
+            }
+            None => None,
+        };
+        let (paying, past) = paying.unzip();
         // A contact payment's first broadcast is under way until its
         // outcome settled the contact (`settle_contact`). Taken before the
         // mark is written, so an abandon of the draft meanwhile is refused.
@@ -2774,6 +2957,7 @@ impl TxDraft {
             }
             return Err(e);
         }
+        drop(paying);
         let (mut outcome, mut next) = match &prepared.lease {
             Some((lease, artifact)) => {
                 self.fenced(
@@ -2813,6 +2997,13 @@ impl TxDraft {
         // The contact settles before the phase leaves `Broadcasting`.
         self.settle_contact(&prepared, first, next).await;
         *prepared.phase() = next;
+        if next == Phase::Sent
+            && let Some(asks) = &prepared.asks
+        {
+            let past = past.unwrap_or_default();
+            let (session, accepted) = (&self.session, &asks.accepted);
+            crate::platform::payee_paid(session, self.wallet_id, accepted, &past).await;
+        }
         match next {
             Phase::Sent => drop(prepared.release_claim()),
             // Never sent: release key-wallet's reservation (owner-guarded, a
@@ -3083,23 +3274,30 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = session.enter().await?;
-                {
-                    let mut phase = prepared.phase();
-                    if let Some(e) = prepared.held_error() {
-                        return Err(e);
-                    }
-                    match *phase {
-                        Phase::Pending => *phase = Phase::Released,
-                        Phase::Released => return Ok(()),
-                        Phase::Broadcasting | Phase::Sent | Phase::Unknown => {
-                            return Err(SendFailure::PreparedTxSpent.into());
-                        }
-                    }
-                }
-                prepared.release().await;
-                Ok(())
+                prepared.give_up().await
             })
             .await
+    }
+}
+
+impl PreparedTx {
+    /// Releases the inputs of one that was never handed to the network.
+    async fn give_up(&self) -> Result<(), EngineError> {
+        {
+            let mut phase = self.phase();
+            if let Some(e) = self.held_error() {
+                return Err(e);
+            }
+            match *phase {
+                Phase::Pending => *phase = Phase::Released,
+                Phase::Released => return Ok(()),
+                Phase::Broadcasting | Phase::Sent | Phase::Unknown => {
+                    return Err(SendFailure::PreparedTxSpent.into());
+                }
+            }
+        }
+        self.release().await;
+        Ok(())
     }
 }
 
@@ -3460,6 +3658,8 @@ pub struct PreparedTx {
     lease: Option<(Lease, ArtifactId)>,
     /// A contact payment: its pair and the reserved address it pays.
     contact: Option<(Pair, Address)>,
+    /// The draft's, as it was planned.
+    asks: Option<Asks>,
     /// The wallet's inputs where the transaction spends other parties' too
     /// (a shared registration): the only coins its sent mark names, since a
     /// mark restores a claim on each coin it names at load (#170 case 17).
@@ -3673,11 +3873,6 @@ impl TxDraft {
     ) -> Result<(), EngineError> {
         let id = prepared.summary.txid.clone();
         let scope = self.wallet_id.to_string();
-        let prefixes = [
-            crate::tx_actions::SENT_PREFIX,
-            crate::tx_actions::SENT_TX_PREFIX,
-            crate::tx_actions::SENT_IN_PREFIX,
-        ];
         let is_own =
             |o: &OutPoint| (prepared.own_inputs.as_ref()).is_none_or(|own| own.contains(o));
         let mut own: Vec<_> = (prepared.summary.inputs.iter())
@@ -3726,7 +3921,7 @@ impl TxDraft {
                 } else {
                     match &*again.lock().unwrap() {
                         Some(again) => again.before.clone(),
-                        None => prefixes.map(|p| (format!("{p}{id}"), None)).into(),
+                        None => crate::tx_actions::unsent_writes(&id),
                     }
                 };
                 let writes = crate::tx_actions::as_settings(&writes);

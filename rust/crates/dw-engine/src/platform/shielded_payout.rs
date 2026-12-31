@@ -15,7 +15,6 @@ use dw_appdb::DpContactPayoutRow;
 use dw_appdb::dispatch::ArtifactStatus;
 use platform_wallet::wallet::shielded::ShieldedDispatchKind;
 
-use super::VaultContactCrypto;
 use super::errors::{ContactError, PlatformError, ShieldedError};
 use super::flows::FlowKind;
 use super::payment_locks::{ClaimRefused, Pair, PayCall, PayoutEvidence};
@@ -30,6 +29,7 @@ use super::shielded::{
 use super::shielded_pool::{self as pool, MEMO_BYTES, Quoting, ShieldedLib, Spent, To};
 use super::signers::LockedContactCrypto;
 use super::trust::Rule5;
+use super::{Payee, VaultContactCrypto, admit_under_lock, payee_paid};
 use crate::{NetworkSession, WalletId};
 
 /// The wallet's shielded payout whose spend the library is building, and
@@ -113,12 +113,29 @@ pub(crate) async fn pay_gated(
     // The source's gates (P3), as an unshield's: the hook, the wallet's
     // lock, an unrecorded spend, the withdrawal range.
     pool::unhooked(lib).await?;
+    let recipient = super::abandoned_payment::To {
+        identity: Some(call.contact.trim().to_owned()),
+        ..Default::default()
+    };
+    let _sends = super::open_sends::Sends::to(session, wallet, recipient);
     let lock = pool::wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     // A payment that ended while this one waited for the lock may hold
     // the pair now: refused before the grant or an address.
     session.check_payment_lock(wallet, &pair, None)?;
+    let payee = Payee::contact(
+        session,
+        call.contact.trim(),
+        call.payee.as_ref(),
+        &call.accept_earlier,
+    )?;
     pool::confirm_unrecorded(session, wallet, call.confirm_unrecorded).await?;
+    let mut accepted = payee.accepted().to_vec();
+    accepted.extend(
+        super::open_sends::confirmed(session, wallet, payee.to(), call.confirm_unrecorded).await?,
+    );
+    let payee = payee.past(accepted);
+    let admitted = admit_under_lock(session, wallet, lib, &payee).await?;
     pool::unshield_plan(lib, call.credits).await?;
     let quoting = (call.credits, Quoting::Withdraw(None));
     let flow = FlowKind::ContactPayFromBalance;
@@ -172,6 +189,12 @@ pub(crate) async fn pay_gated(
         .settle_payout_call(wallet, pair, (&reference, address), named, sent)
         .await;
     drop(in_flight);
+    if settled
+        .as_ref()
+        .is_ok_and(|paid| paid.state == PayoutState::Sent)
+    {
+        payee_paid(session, wallet, payee.accepted(), &admitted.on_record()).await;
+    }
     settled
 }
 

@@ -785,6 +785,8 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
   const shieldedLegs = useShieldedHistory(walletId, unnamed || shieldLock);
   const shieldedStatus = useShieldedStatus(walletId, false, unnamed || row?.purpose?.kind === "shieldPayment");
   const unconfirmed = shieldedStatus.data?.pendingShields.find((p) => p.txid === d.txid && p.used);
+  // One that nothing can finish asks too: only the answer ends it.
+  const asked = unconfirmed ?? shieldedStatus.data?.pendingShields.find((p) => p.txid === d.txid && (p.recipientUnavailable || p.said));
   const names = usePayoutNames(walletId, unnamed && row?.txType === "platformTransfer");
   const { row: named, settling } = detailRow(row, { shielded: shieldedLegs, status: shieldedStatus, names });
   // A Shield's figure is the add History pairs with it: it waits, as the name does, for Shielded's history and,
@@ -892,7 +894,7 @@ function Body({ d, network, walletId, onViewContact }: { d: TxDetails; network: 
               : droppedLine(d.status.dropped)}
           </p>
         )}
-        {unconfirmed && <EarlierAnswer walletId={walletId} payment={unconfirmed} amount={(duffs) => <AmountText text={discreet ? display.masked() : display.exact(duffs)} unitName={unit} glyph={false} />} />}
+        {asked && <EarlierAnswer walletId={walletId} payment={asked} amount={(duffs) => <AmountText text={discreet ? display.masked() : display.exact(duffs)} unitName={unit} glyph={false} />} />}
         <CoinLines walletId={walletId} txid={d.txid} />
         <ExplorerButton txid={d.txid} kind={network.kind} />
       </div>

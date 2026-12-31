@@ -92,8 +92,8 @@ pub struct SyncSnapshot {
     /// Seconds since the last progress, of the sync while it is not caught up
     /// or of `checking`; `None` while dash-spv rewrites the stored data.
     pub seconds_since_progress: Option<u64>,
-    /// Connected, the wallet's own part of the sync, or the block headers while
-    /// they are still to come, has not moved for
+    /// Connected, also with short breaks while the block headers are still to
+    /// come, those or else the wallet's own part of the sync has not moved for
     /// [`crate::standstill::STUCK_AFTER`]; for
     /// [`crate::standstill::STUCK_AFTER_OLDER`] while older filter headers are
     /// missing.
@@ -367,6 +367,8 @@ pub(crate) struct SyncTracker {
     /// The block headers that wait to be stored, less those missing below the
     /// first stored one.
     headers_waiting: i64,
+    /// Block headers were being downloaded when they were last reported with a peer.
+    headers_open: bool,
     /// Masternode and evonode counts of the synced list, with the
     /// masternode-phase height they were read at.
     masternode_counts: Option<(crate::MasternodeCount, crate::MasternodeCount)>,
@@ -396,6 +398,7 @@ impl Default for SyncTracker {
             stall_notified: false,
             standstill: Default::default(),
             headers_waiting: 0,
+            headers_open: false,
             masternode_counts: None,
             masternode_counts_height: None,
         }
@@ -501,6 +504,7 @@ impl SyncTracker {
             self.blocks_downloaded = 0;
             self.forget_scan();
             self.tip_time_height = None;
+            self.headers_open = false;
             self.standstill.started();
         } else {
             // The heights stay: they still describe the stored chain.
@@ -528,10 +532,14 @@ impl SyncTracker {
         if let Ok(headers) = progress.headers() {
             let waiting = i64::from(headers.buffered()) - i64::from(headers.missing_below());
             let more = waiting > std::mem::replace(&mut self.headers_waiting, waiting);
+            if headers.state() != SyncState::WaitingForConnections {
+                self.headers_open = headers.state() == SyncState::Syncing;
+            }
             // Once `Synced`, a higher tip is a new block.
-            let stored = matches!(headers.state(), SyncState::Syncing)
+            let stored = self.headers_open
                 && (self.readings.headers).is_some_and(|h| headers.tip_height() > h.current);
-            if more || stored {
+            let all_there = !self.headers_open && headers.missing_below() == 0;
+            if more || stored || all_there {
                 self.standstill.restart_headers();
             }
         }
@@ -664,8 +672,8 @@ impl SyncTracker {
                 let now = unix_now();
                 let before: Vec<SocketAddr> = self.peers.keys().copied().collect();
                 self.peers.retain(|a, _| addresses.contains(a));
-                if self.peers.is_empty() {
-                    self.standstill.restart_headers();
+                if !addresses.is_empty() {
+                    self.standstill.has_peer();
                 }
                 for a in addresses {
                     self.peers.entry(*a).or_insert(PeerEntry {
@@ -675,19 +683,14 @@ impl SyncTracker {
                 before != self.peers.keys().copied().collect::<Vec<_>>()
             }
             NetworkEvent::PeerConnected(address) => {
+                self.standstill.has_peer();
                 let fresh = !self.peers.contains_key(address);
                 self.peers.entry(*address).or_insert(PeerEntry {
                     connected_since: unix_now(),
                 });
                 fresh
             }
-            NetworkEvent::PeerDisconnected(address) => {
-                let known = self.peers.remove(address).is_some();
-                if self.peers.is_empty() {
-                    self.standstill.restart_headers();
-                }
-                known
-            }
+            NetworkEvent::PeerDisconnected(address) => self.peers.remove(address).is_some(),
         }
     }
 
@@ -883,11 +886,10 @@ impl SyncTracker {
         (self.headers_synced() && self.behind()).then_some(WaitsFor::Filters)
     }
 
-    /// Whether dash-spv downloads block headers. It stays `Synced` while it gets
-    /// those of new blocks, or older ones.
+    /// Whether dash-spv downloads block headers, or did and waits for a peer to go on.
+    /// It stays `Synced` while it gets those of new blocks, or older ones.
     fn headers_to_come(&self) -> bool {
-        (self.readings.headers)
-            .is_some_and(|h| matches!(h.state, SyncState::Syncing) || h.missing_below > 0)
+        (self.readings.headers).is_some_and(|h| self.headers_open || h.missing_below > 0)
     }
 
     /// [`SyncSnapshot::stuck`].
@@ -895,9 +897,8 @@ impl SyncTracker {
         self.running
             && !self.failed
             && !caught_up(&self.readings)
-            && !self.peers.is_empty()
             && (self.headers_to_come() && self.standstill.headers_are_stuck()
-                || self.behind() && self.standstill.is_stuck())
+                || !self.peers.is_empty() && self.behind() && self.standstill.is_stuck())
     }
 
     /// Whether the filter headers or the filters are at work and short of the
@@ -1686,32 +1687,215 @@ mod tests {
         }
     }
 
-    /// Also between two looks. As long as one stays, the others say nothing.
+    /// Also between two looks. The time without a peer does not count.
     #[test]
-    fn a_peer_that_came_back_has_ten_minutes_for_the_headers() {
-        const OTHER: &str = "10.0.0.2:9999";
-        let gone = |peer: &str| NetworkEvent::PeerDisconnected(peer.parse().unwrap());
-        for (way, anew) in [
-            ("back", true),
-            ("other", true),
-            ("event", true),
-            ("two", false),
-        ] {
-            let (mut t, mut now) = headers_hang(0);
-            assert!(!wait(&mut t, &mut now, 500));
-            match way {
-                "back" => connected(&mut t, &[]),
-                "other" => connected(&mut t, &[OTHER]),
-                "event" => _ = t.on_network_event(&gone(PEER)),
-                _ => {
-                    connected(&mut t, &[PEER, OTHER]);
-                    t.on_network_event(&gone(OTHER));
+    fn peers_that_come_and_go_leave_the_time_for_the_headers_going() {
+        let gone = NetworkEvent::PeerDisconnected(PEER.parse().unwrap());
+        for (without, anew) in [(0, false), (1, false), (29, false), (30, true), (300, true)] {
+            for (way, back) in [("list", PEER), ("event", PEER), ("list", OTHER)] {
+                let case = format!("{without} s, {way}, {back}");
+                let (mut t, mut now) = headers_hang(0);
+                assert!(!wait(&mut t, &mut now, 500), "{case}");
+                match way {
+                    "list" => connected(&mut t, &[]),
+                    _ => _ = t.on_network_event(&gone),
+                }
+                assert!(!wait(&mut t, &mut now, without), "{case}");
+                connected(&mut t, &[back]);
+                assert_eq!(wait(&mut t, &mut now, 100), !anew, "{case}");
+                assert_eq!(wait(&mut t, &mut now, 500), anew, "{case}");
+                assert!(t.snapshot().stuck, "{case}");
+            }
+        }
+    }
+
+    /// It is stuck after ten minutes with a peer, and stays so while that one is gone for
+    /// a moment.
+    #[test]
+    fn a_sync_whose_peer_keeps_leaving_is_stuck_and_stays_so() {
+        let (mut t, mut now) = headers_hang(0);
+        let mut with = 0;
+        let round = |t: &mut SyncTracker, now: &mut Now| {
+            let told = wait(t, now, 4);
+            connected(t, &[]);
+            let told = wait(t, now, 6) || told;
+            connected(t, &[PEER]);
+            told
+        };
+        while !t.snapshot().stuck {
+            assert!(with < 600, "ten minutes with a peer");
+            round(&mut t, &mut now);
+            with += 4;
+        }
+        assert_eq!(with, 600);
+        for _ in 0..20 {
+            assert!(!round(&mut t, &mut now), "nothing new to tell");
+            assert!(t.snapshot().stuck);
+        }
+        connected(&mut t, &[]);
+        assert!(!wait(&mut t, &mut now, 29));
+        assert!(t.snapshot().stuck);
+        assert!(wait(&mut t, &mut now, 1), "no peer for long");
+        assert!(!t.snapshot().stuck);
+    }
+
+    enum Report {
+        Peers(&'static [&'static str]),
+        Progress(Box<SyncProgress>),
+    }
+
+    const OTHER: &str = "10.0.0.2:9999";
+    const THIRD: &str = "10.0.0.3:9999";
+
+    /// Peers that come and go: which are there, how long and how long none is after
+    /// that, in milliseconds.
+    const ROUNDS: [(&[&str], u64, u64); 12] = [
+        (&[PEER], 12_300, 40),
+        (&[OTHER], 2_100, 6_500),
+        (&[PEER, OTHER], 21_700, 0),
+        (&[OTHER, THIRD], 900, 350),
+        (&[THIRD], 8_800, 4_200),
+        (&[PEER], 300, 15),
+        (&[PEER], 33_000, 1_700),
+        (&[PEER, OTHER, THIRD], 7_400, 0),
+        (&[THIRD], 1_600, 0),
+        (&[OTHER], 16_900, 9_300),
+        (&[PEER, THIRD], 4_600, 80),
+        (&[OTHER], 27_100, 2_900),
+    ];
+
+    /// What dash-spv reports in `rounds`: each time it asks for the headers anew, and none
+    /// come; a new block now and then only moves the target. And how long that takes.
+    fn reports(rounds: &[(&'static [&'static str], u64, u64)]) -> (Vec<(u64, Report)>, u64) {
+        let (mut at, mut reports) = (0, Vec::new());
+        for (n, (peers, with, without)) in rounds.iter().enumerate() {
+            let report = |state| {
+                let mut p = asks_for_headers(305, 0, 0);
+                p.update_headers(headers(state, 305, 9_000 + n as u32 / 5));
+                Report::Progress(Box::new(p))
+            };
+            reports.push((at, Report::Peers(peers)));
+            reports.push((at, report(SyncState::WaitingForConnections)));
+            reports.push((at + 10, report(SyncState::Syncing)));
+            at += with;
+            if *without > 0 {
+                reports.push((at, Report::Peers(&[])));
+                reports.push((at + 1, report(SyncState::Syncing)));
+                reports.push((at + 12, report(SyncState::WaitingForConnections)));
+                at += without;
+            }
+        }
+        (reports, at)
+    }
+
+    /// Plays `reports`, which take `length`, again and again, with a look each second.
+    /// Returns the seconds until it is stuck, and how many of the looks found a peer.
+    fn play((reports, length): &(Vec<(u64, Report)>, u64)) -> (u64, u64) {
+        let mut t = running();
+        let start = Now::read();
+        let (mut second, mut with, mut stuck) = (0, 0, None);
+        for round in 0..20 {
+            for (at, report) in reports {
+                while second * 1_000 <= round * length + at {
+                    let passed = Duration::from_secs(second);
+                    t.look_for_a_standstill(Now {
+                        steady: start.steady + passed,
+                        wall: start.wall + passed,
+                    });
+                    second += 1;
+                    if stuck.is_none() {
+                        with += u64::from(t.peer_count() > 0);
+                        stuck = t.snapshot().stuck.then_some(second);
+                    }
+                }
+                match report {
+                    Report::Peers(peers) => connected(&mut t, peers),
+                    Report::Progress(p) => _ = t.on_progress(p),
+                }
+                if stuck.is_some() {
+                    assert!(t.snapshot().stuck, "it stays so: second {second}");
                 }
             }
-            connected(&mut t, &[PEER, OTHER]);
-            assert_eq!(wait(&mut t, &mut now, 100), !anew, "{way}");
-            assert_eq!(wait(&mut t, &mut now, 500), anew, "{way}");
-            assert!(t.snapshot().stuck, "{way}");
+        }
+        (stuck.expect("it is never stuck"), with)
+    }
+
+    #[test]
+    fn a_sync_with_peers_that_come_and_go_is_stuck_after_ten_minutes_with_one() {
+        let (all, with) = play(&reports(&ROUNDS));
+        assert!((600..=605).contains(&with), "{with}");
+        assert!((700..=800).contains(&all), "{all}");
+        let longer = ROUNDS.map(|(peers, with, without)| (peers, with, without * 3));
+        let (all, with) = play(&reports(&longer));
+        assert!((600..=605).contains(&with), "{with}");
+        assert!((900..=1_100).contains(&all), "{all}");
+    }
+
+    /// A client that was started again has asked for no headers yet.
+    #[test]
+    fn a_new_start_that_still_connects_does_not_wait_for_headers() {
+        let (mut t, mut now) = headers_hang(0);
+        t.set_running(false);
+        t.set_running(true);
+        connected(&mut t, &[PEER]);
+        let mut p = asks_for_headers(305, 0, 0);
+        p.update_headers(headers(SyncState::WaitingForConnections, 305, 9_000));
+        t.on_progress(&p);
+        assert!(!wait(&mut t, &mut now, 5_000));
+        t.on_progress(&asks_for_headers(305, 0, 0));
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    /// Headers that are all there end the time for them, also between two looks.
+    #[test]
+    fn headers_that_were_all_there_in_between_have_ten_minutes_again() {
+        let (mut t, mut now) = headers_hang(0);
+        assert!(!wait(&mut t, &mut now, 500));
+        t.on_progress(&short_of(305));
+        t.on_progress(&asks_for_headers(305, 0, 0));
+        assert!(!wait(&mut t, &mut now, 599));
+        assert!(wait(&mut t, &mut now, 1));
+    }
+
+    /// Its peers keep leaving, and yet headers come: while one is there, or with its
+    /// leaving, whether that is told first or the headers are.
+    #[test]
+    fn a_sync_that_moves_is_never_stuck_though_its_peers_keep_leaving() {
+        for (way, state) in [
+            ("there", SyncState::Syncing),
+            ("headers first", SyncState::Syncing),
+            ("leaves first", SyncState::Syncing),
+            ("leaves first", SyncState::WaitingForConnections),
+        ] {
+            let (mut t, mut now) = headers_hang(0);
+            for step in 1..500 {
+                let case = format!("{way}, {state:?}: {step}");
+                let mut p = asks_for_headers(305, 0, 0);
+                p.update_headers(headers(state, 305 + step / 20 * 100, 90_000));
+                assert!(!wait(&mut t, &mut now, 10), "{case}");
+                if way == "there" {
+                    t.on_progress(&p);
+                }
+                assert!(!wait(&mut t, &mut now, 10), "{case}");
+                if way == "headers first" {
+                    t.on_progress(&p);
+                }
+                t.on_network_event(&NetworkEvent::PeerDisconnected(PEER.parse().unwrap()));
+                connected(&mut t, &[]);
+                if way == "leaves first" {
+                    t.on_progress(&p);
+                }
+                p.update_headers(headers(
+                    SyncState::WaitingForConnections,
+                    305 + step / 20 * 100,
+                    90_000,
+                ));
+                t.on_progress(&p);
+                assert!(!wait(&mut t, &mut now, 5), "{case}");
+                connected(&mut t, &[PEER]);
+                assert!(!t.snapshot().stuck, "{case}");
+            }
         }
     }
 

@@ -893,6 +893,8 @@ pub(crate) struct SessionHub {
     /// Tests: the next history load's read of the fork marks fails.
     #[cfg(test)]
     pub(crate) fail_forks_read: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(crate) fail_abandoned_read: std::sync::atomic::AtomicBool,
     /// Tests: the next history load's read of the store's put-back claims
     /// fails.
     #[cfg(test)]
@@ -1046,6 +1048,10 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next truncation between its heights and the rest.
     #[cfg(test)]
     pub(crate) pause_truncation: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    /// Tests: holds the next [`Self::publish_core_balance`] or [`Self::take_core`].
+    #[cfg(test)]
+    pub(crate) pause_balance_write:
+        Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     /// Held through each fork truncation's application
     /// ([`Self::apply_truncation`]), and through a check for one
     /// ([`Self::detect_truncation`]): a check waits for the heights and
@@ -1066,8 +1072,9 @@ pub(crate) struct SessionHub {
     /// The wallets unloaded or removed, and not added again: an event of
     /// one is stale, from before. Held through each event's application
     /// and through a wallet's unload, removal and admission, so an event
-    /// is applied wholly before the wallet leaves or not at all; taken
-    /// before every other lock of the hub's.
+    /// is applied wholly before the wallet leaves or not at all, and
+    /// through each reading of a wallet's balances from the manager; taken
+    /// after the manager's lock and before every other lock of the hub's.
     unloaded: Mutex<HashSet<WalletId>>,
     /// Wallets with a Remove Unconfirmed batch, or a single Abandon, whose
     /// rescan is not made yet.
@@ -1374,6 +1381,8 @@ impl SessionHub {
             #[cfg(test)]
             fail_forks_read: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
+            fail_abandoned_read: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
             fail_restored_read: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             record_read_fault: Mutex::new(None),
@@ -1449,6 +1458,8 @@ impl SessionHub {
             pause_held_report: Mutex::new(None),
             #[cfg(test)]
             pause_truncation: Mutex::new(None),
+            #[cfg(test)]
+            pause_balance_write: Mutex::new(None),
             truncating: Mutex::new(()),
             rescan_cancels: std::sync::atomic::AtomicU64::new(0),
             truncations: std::sync::atomic::AtomicU64::new(0),
@@ -2320,9 +2331,12 @@ impl SessionHub {
     /// changed its coins), read from `core` under the manager's lock with
     /// the excluded coins' share, and announces them when they differ.
     pub(crate) fn publish_core_balance(&self, id: WalletId, core: &ManagedWalletInfo) {
+        let _reading = lock(&self.unloaded);
         let excluded = self.excluded_share(id, core);
         let held = self.restore_held_in(id, core, &excluded);
         let (balance, accounts) = (core.balance(), core.account_balances());
+        #[cfg(test)]
+        self.balance_write_pause();
         self.publish_balances(id, &balance, &accounts, Some(excluded), Some(held));
     }
 
@@ -2901,6 +2915,35 @@ impl SessionHub {
         let (balance, accounts) = (core.balance(), core.account_balances());
         if self.write_balances(id, &balance, &accounts, Some(excluded), Some(held)) {
             self.pump.mark_balances(id);
+        }
+    }
+
+    /// Takes the balances, with the excluded coins' share, and the scan heights of `core`,
+    /// read from the manager under its lock.
+    pub(crate) fn take_core(&self, id: WalletId, core: &ManagedWalletInfo) {
+        let _reading = lock(&self.unloaded);
+        let excluded = self.excluded_share(id, core);
+        let waiting = excluded.waiting();
+        let read = WalletState {
+            birth_height: core.birth_height(),
+            synced_height: core.synced_height(),
+            processed_height: core.last_processed_height(),
+            balance: core.balance(),
+            accounts: core.account_balances(),
+            excluded,
+            ..WalletState::default()
+        };
+        #[cfg(test)]
+        self.balance_write_pause();
+        self.update_wallet_state(id, |s| s.take_core(read));
+        self.release_settled(id, waiting);
+    }
+
+    #[cfg(test)]
+    fn balance_write_pause(&self) {
+        if let Some((reached, release)) = lock(&self.pause_balance_write).take() {
+            reached.wait();
+            release.wait();
         }
     }
 

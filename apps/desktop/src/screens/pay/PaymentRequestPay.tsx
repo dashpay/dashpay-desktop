@@ -169,7 +169,7 @@ export function useRequestDraft(
 /** The request's outputs as the confirm sheet's recipients, in its order. */
 export function requestSpec(request: Bip70Request): DraftSpec | null {
   const [first, ...rest] = request.outputs.map((o) => ({ address: o.address, amount: o.amount, subtractFeeFromAmount: false, label: null, message: null }));
-  return first ? draftSpec(first, DEFAULT_ADVANCED, rest) : null;
+  return first ? draftSpec(first, null, DEFAULT_ADVANCED, rest) : null;
 }
 
 /** What the page shows for the request, before any sheet. */

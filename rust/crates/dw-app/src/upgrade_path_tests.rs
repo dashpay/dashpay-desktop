@@ -1523,7 +1523,7 @@ fn spend_every_recorded_coin(
         );
         ok(
             "draft_set_recipients",
-            json!({ "draft": draft, "recipients": [{ "address": to, "amount": total, "subtractFeeFromAmount": true, "label": null, "message": null }] }),
+            json!({ "draft": draft, "recipients": [{ "address": to, "amount": total, "subtractFeeFromAmount": true, "label": null, "message": null }], "payee": null, "acceptEarlier": [] }),
         );
         let review = ok("draft_estimate", json!({ "draft": draft }));
         let grant = ok(

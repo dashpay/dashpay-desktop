@@ -96,7 +96,7 @@ describe("on the fixture backend", () => {
       expect(quote.retryOf).toBe("ps-held");
       const grant = await backend.authorizePlatformSend(W, quote.operation, passphrase);
       p.preCheck = k.preCheck;
-      const sent = await refusal(backend.platformSend(W, quote.operation, grant.id));
+      const sent = await refusal(backend.platformSend(W, quote.operation, grant.id, null, null, []));
       expect(sent).toMatchObject({ code: k.code, data: null });
       const activity = await backend.platformActivity(W);
       expect(activity?.find((a) => a.id === "ps-held")).toMatchObject({ kind: "send", mayLand: true });

@@ -3348,6 +3348,9 @@ mod shielded_pay;
 #[path = "contact_payout_tests.rs"]
 mod payout;
 
+#[path = "earlier_payee_tests.rs"]
+mod earlier_payee;
+
 mod kill9;
 
 impl Fixture {

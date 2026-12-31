@@ -25,7 +25,7 @@ import type { StepSummary } from "../../components/stepSummary";
 import { platformHoldText } from "../../api/platformHold";
 import type { CoinChoice } from "./model";
 import { nextMove, pairNote, pairRoute, type SendDest } from "./sendMatrix";
-import { kindFrom, publishedKinds, type Published } from "../../dashpay/tips";
+import { kindFrom, knownContact, publishedKinds, type Published } from "../../dashpay/tips";
 import { routeOf } from "../../transfer/model";
 
 export type PaySource = PaymentSourceName | "mixed";
@@ -397,9 +397,9 @@ export class ContactPayFlow extends Model {
     this.changed();
   }
 
-  /** `confirmUnrecorded`: the user chose to send although a Shielded payment from before a restart may
-   * still go through. */
-  async pay(quote: ContactPayQuoteInfo, note: string | null, confirmUnrecorded = false, said?: StepSummary): Promise<void> {
+  /** `acceptEarlier`: the earlier payments to the contact that the user was warned of (txids). `confirmUnrecorded`: they
+   * chose to send although a Shielded payment from before a restart may still go through. */
+  async pay(quote: ContactPayQuoteInfo, note: string | null, acceptEarlier: string[], confirmUnrecorded = false, said?: StepSummary): Promise<void> {
     // What the press that starts this named (or the words its caller passed), taken before anything
     // else is awaited.
     const named = said ? namedElsewhere(said) : this.grants.pressed();
@@ -422,7 +422,7 @@ export class ContactPayFlow extends Model {
         this.changed();
         if (listed) known = await listed;
         ran = true;
-        const pay = () => this.api.contactPay(this.walletId, this.identity, this.contact, { credits: quote.credits, source: quote.source, note, confirmUnrecorded }, g.id);
+        const pay = () => this.api.contactPay(this.walletId, this.identity, this.contact, { credits: quote.credits, source: quote.source, note, confirmUnrecorded, payee: knownContact(this.contact), acceptEarlier }, g.id);
         return shielded ? outsideShieldedSpend(this.walletId, pay) : pay();
       }, undefined, undefined, named);
       if (got) {

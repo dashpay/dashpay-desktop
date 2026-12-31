@@ -24,6 +24,29 @@ overdue: boolean,
 code: string | null, };
 
 /**
+ * An abandoned payment to a recipient of a new one.
+ */
+export type AbandonedPayment = { txid: string,
+/**
+ * What it pays them, `null` where that is not known.
+ */
+duffs: number | null,
+/**
+ * The recipient's address that it pays; `null` where it is to another one
+ * of the contact's or username's.
+ */
+to: string | null,
+/**
+ * It confirmed after all: the new one waits until the user saw that
+ * (`answerEarlierPayment`).
+ */
+arrived: boolean, from: PaidFrom,
+/**
+ * The wallet's records don't say that it was to them.
+ */
+unsure: boolean, };
+
+/**
  * An account-level extended public key (IOS-111).
  */
 export type AccountXpub = {
@@ -1103,7 +1126,12 @@ export type ContactPayArgs = { credits: string, source: PaymentSourceName, note:
 /**
  * Spend from a shielded account whose last scan is not on record.
  */
-confirmUnrecorded: boolean, };
+confirmUnrecorded: boolean, payee: KnownPayee,
+/**
+ * The earlier payments to the contact that the user was warned of (their
+ * txids).
+ */
+acceptEarlier: Array<string>, };
 
 /**
  * `contactPay`'s answer.
@@ -1916,7 +1944,16 @@ export type EarlierPayment = { txid: string,
 /**
  * What its recipient gets, `null` where that is not known.
  */
-duffs: number | null, state: EarlierState, };
+duffs: number | null, state: EarlierState, from: PaidFrom,
+/**
+ * The wallet's records don't say that it was to them: it may have been to
+ * somebody else.
+ */
+unsure: boolean,
+/**
+ * One of `abandonedPayments`, which says what became of it since.
+ */
+abandoned: boolean, };
 
 /**
  * What an earlier payment asks before a new one.
@@ -2684,6 +2721,25 @@ publicKey: string | null, nodeId: string | null, };
 export type KeyPurposeName = "authentication" | "encryption" | "decryption" | "transfer" | "system" | "voting" | "owner";
 
 export type KeyTypeName = "ecdsaSecp256k1" | "bls12381" | "ecdsaHash160" | "bip13ScriptHash" | "eddsaHash160" | "ecdsaP384" | "postQuantum";
+
+/**
+ * Whom a payment to a Dash or Platform address is to, where the page knows
+ * it: a username's identity or a contact's. An earlier payment to their
+ * Shielded address can stand in its way, as before one to that address.
+ */
+export type KnownPayee = {
+/**
+ * Base58 identity id.
+ */
+identity: string,
+/**
+ * The Shielded address they publish, where it was read.
+ */
+shielded: string | null,
+/**
+ * The Dash address they publish, where it was read.
+ */
+dash: string | null, };
 
 /**
  * `LabelsFailure`: an address-book rule was violated.
@@ -3561,6 +3617,11 @@ txid: string, vout: number, };
  * Which owner key signs a ProUpRegTx.
  */
 export type OwnerKeySource = { "kind": "keychain", index: number, } | { "kind": "attached" };
+
+/**
+ * The balance that an earlier payment was made from.
+ */
+export type PaidFrom = "dash" | "shielded";
 
 /**
  * What this device paid a payment's recipient after it.
@@ -5512,7 +5573,11 @@ export type ShieldPayee = {
 /**
  * Base58 identity id.
  */
-identity: string, username: string | null, };
+identity: string, username: string | null,
+/**
+ * The Dash address they publish, where it was read.
+ */
+dash: string | null, };
 
 /**
  * What moving duffs of the Core balance into the pool costs and buys.
@@ -6552,7 +6617,12 @@ waitsForIncoming: boolean,
 /**
  * It would spend a fully mixed CoinJoin denomination.
  */
-spendsFullyMixed: boolean, };
+spendsFullyMixed: boolean,
+/**
+ * The abandoned payments to its recipients that may still go through
+ * beside it, or arrived and are to be told (`acceptEarlier`).
+ */
+earlier: Array<AbandonedPayment>, };
 
 /**
  * The price a transaction was first seen at (rates-engine §6).

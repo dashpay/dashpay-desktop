@@ -9,7 +9,8 @@ const BTC = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 const coin = 234_567_891;
 const toggle = (page: Page) => page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
 
-async function privatePage(page: Page, figures: string[]) {
+/** None of `figures` is anywhere in the page: not shown, not in a field, not in what a screen reader is given. */
+export async function privatePage(page: Page, figures: string[]) {
   const leaks = await page.evaluate((figures) => {
     const values = [document.body.textContent, ...[...document.querySelectorAll("*")].flatMap((el) => [
       ...(el instanceof HTMLInputElement ? [el.value] : []),

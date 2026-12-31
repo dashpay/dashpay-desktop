@@ -41,6 +41,8 @@ interface Payment {
   signal: AbortSignal;
   stage: (s: TrezorStage) => void;
   broadcasting: (sent: Sending) => void;
+  /** What `e` says where an earlier payment stopped this one before it was handed over; else `null`. */
+  stopped: (e: unknown) => Outcome | null;
 }
 
 function refusalText(error: unknown): string | null {
@@ -65,7 +67,7 @@ function refusalText(error: unknown): string | null {
 }
 
 /** A string keeps the review open for a fresh attempt. After handoff only a network outcome is possible. */
-export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, signal, stage, broadcasting }: Payment): Promise<Outcome | string> {
+export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, signal, stage, broadcasting, stopped }: Payment): Promise<Outcome | string> {
   let payment: UnsignedPayment;
   let signed: string;
   let tx: string;
@@ -107,6 +109,11 @@ export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, 
       return { kind: "sent", ...sent, txid };
     }
   } catch (e) {
+    const outcome = stopped(e);
+    if (outcome) {
+      SESSION_BROADCASTS.set(tx, null);
+      return outcome;
+    }
     const text = refusalText(e);
     if (text !== null) {
       SESSION_BROADCASTS.set(tx, null);

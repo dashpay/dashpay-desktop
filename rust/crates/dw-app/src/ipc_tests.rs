@@ -784,7 +784,7 @@ fn a_command_of_every_facade_over_ipc() {
             "subtractFeeFromAmount": false,
             "label": null,
             "message": null,
-        }] }),
+        }], "payee": null, "acceptEarlier": [] }),
     );
     // An empty wallet cannot fund it: an engine code, not a panic.
     assert_app_error(
@@ -2066,7 +2066,7 @@ fn the_last_prepared_handle_goes_to_one_prepare() {
             "subtractFeeFromAmount": false,
             "label": null,
             "message": null,
-        }] }),
+        }], "payee": null, "acceptEarlier": [] }),
     );
     let grant = || {
         demo.ok(
@@ -3064,7 +3064,7 @@ fn a_switch_refuses_while_a_platform_send_runs() {
     let (held, release) = dw_engine::test_support::hold_platform_send(&session);
     drop(session);
     let key = demo.app.invoke_key().to_string();
-    let args = json!({ "walletId": wallet, "operation": "op", "grant": "g" });
+    let args = json!({ "walletId": wallet, "operation": "op", "grant": "g", "tip": null, "payee": null, "acceptEarlier": [] });
     let (webview, key) = (&demo.webview, &key);
     let e = std::thread::scope(|s| {
         let sending = s.spawn(move || invoke(webview, key, "platform_send", args));
@@ -3568,7 +3568,7 @@ fn every_broadcast_command_counts_while_it_runs() {
         ),
         (
             "platform_send",
-            json!({ "walletId": wallet, "operation": "op", "grant": "g" }),
+            json!({ "walletId": wallet, "operation": "op", "grant": "g", "tip": null, "payee": null, "acceptEarlier": [] }),
         ),
     ];
     let taken = || (demo.state().broadcasts_taken).load(std::sync::atomic::Ordering::SeqCst);
@@ -4342,7 +4342,7 @@ fn send_routes_over_ipc() {
     for source in ["platform", "shielded"] {
         let refused = demo.err(
             "send_route_start",
-            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false }),
+            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false, "acceptEarlier": [] }),
             "platform.sync_not_ready",
         );
         assert_eq!(

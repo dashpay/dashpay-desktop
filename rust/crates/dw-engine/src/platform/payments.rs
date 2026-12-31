@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::contacts::ContactSummary;
 use super::dashpay::DashPay;
+use super::earlier_payment::KnownPayee;
 use super::errors::{ContactError, PlatformError};
 use super::flows::GrantRequest;
 use super::shielded_payout;
@@ -229,6 +230,8 @@ impl DashPay {
         note: Option<String>,
         grant: String,
         confirm_unrecorded: bool,
+        payee: Option<KnownPayee>,
+        accept_earlier: Vec<String>,
     ) -> Result<ContactPayOutcome, ContactError> {
         let (session, id) = (Arc::clone(&self.session), self.wallet_id());
         let call = super::payment_locks::PayCall {
@@ -239,6 +242,8 @@ impl DashPay {
             note,
             grant,
             confirm_unrecorded,
+            payee,
+            accept_earlier,
         };
         if source == PaymentSource::Shielded {
             self.session.refuse_platform_funds(self.wallet_id)?;

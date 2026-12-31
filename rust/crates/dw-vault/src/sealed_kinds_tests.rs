@@ -84,6 +84,13 @@ const SEALS: &[(&str, &str, After)] = &[
         "keep_payee",
         Named(SHIELDED),
     ),
+    // Whom a payment to a contact or username was: Send asks with it about an
+    // abandoned one, and none of those comes back.
+    (
+        "dw-engine/src/platform/abandoned_payment.rs",
+        "keep_recipient",
+        New,
+    ),
     // The amount and fee an unfinished Shielded payment shows until it settles.
     (
         "dw-engine/src/platform/shielded_pool.rs",

@@ -71,7 +71,7 @@ const lock = (over: Partial<LockStatus> = {}): LockStatus => ({
 });
 const PAYEE = "yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd";
 const recipient = recipientOf({ address: PAYEE, amount: 50_000_000, subtractFee: false, label: "  Alice ", message: " " });
-const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 10, totalSent: 50_000_000, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 10, totalSent: 50_000_000, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
 const confirmed = confirmedOf(recipient, estimate, { kind: "auto" });
 
 const summary = (over: Partial<PreparedTxSummary> = {}): PreparedTxSummary => ({
@@ -880,7 +880,7 @@ describe("a payment to several recipients (QT-052)", () => {
   const bob = recipientOf({ address: BOB, amount: 20_000_000, subtractFee: false, label: "Bob", message: "" });
   const carol = recipientOf({ address: CAROL, amount: 5_000_000, subtractFee: true, label: "", message: "" });
   // Alice 50 000 000, Bob 20 000 000, Carol 5 000 000 less the 300 fee.
-  const est = { fee: 300, sizeBytes: 300, inputCount: 1, change: 10, totalSent: 74_999_700, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+  const est = { fee: 300, sizeBytes: 300, inputCount: 1, change: 10, totalSent: 74_999_700, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
   const many = confirmedOf(recipient, est, { kind: "auto" }, [bob, carol]);
   const outputs = [
     { address: PAYEE, amount: 50_000_000, isChange: false, label: null, isMine: false },

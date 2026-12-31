@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::context::LazyTrustedContext;
-use crate::events::{SessionHub, SessionPump, WalletName, WalletState};
+use crate::events::{SessionHub, SessionPump, WalletName};
 use crate::fsutil::{create_owned_dir, create_owned_file};
 use crate::gate::{OpGate, OpGuard, WalletLifecycle};
 use crate::platform::trust::{self, SharedContext, TrustProvider};
@@ -606,6 +606,9 @@ pub struct NetworkSession {
         Mutex<std::collections::HashMap<WalletId, Arc<tokio::sync::RwLock<()>>>>,
     /// The payments being handed to their sellers (`crate::seller_posts`).
     pub(crate) seller_posts: crate::seller_posts::SellerPosts,
+    /// Per wallet, orders an Abandon the user asked for with their payments
+    /// (`platform/abandoned_payment.rs`).
+    pub(crate) pay_gates: Mutex<std::collections::HashMap<WalletId, Arc<tokio::sync::RwLock<()>>>>,
     /// An asset-lock resume fences only Repair of that funding transaction.
     asset_lock_gates: Mutex<AssetLockGates>,
     /// Other crates' tests: the next write of that setting fails.
@@ -1308,6 +1311,7 @@ impl NetworkSession {
             payment_auth: tokio::sync::Mutex::new(()),
             abandon_gates: Mutex::default(),
             seller_posts: Default::default(),
+            pay_gates: Mutex::default(),
             asset_lock_gates: Mutex::default(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
@@ -1552,21 +1556,9 @@ impl NetworkSession {
         if let Some(cl) = &core.metadata.last_applied_chain_lock {
             self.hub.note_chainlock(cl.block_height, cl.block_hash);
         }
-        let excluded = self.hub.excluded_share(id, core);
-        let synced = core.synced_height();
-        let waiting = excluded.waiting();
-        let read = WalletState {
-            birth_height: core.birth_height(),
-            synced_height: synced,
-            processed_height: core.last_processed_height(),
-            balance: core.balance(),
-            accounts: core.account_balances(),
-            excluded,
-            ..WalletState::default()
-        };
-        self.hub.update_wallet_state(id, |s| s.take_core(read));
-        self.hub.release_settled(id, waiting);
-        let released = self.hub.settle_rescan_holds(id, Some(synced));
+        self.hub.detect_truncation(id, core);
+        self.hub.take_core(id, core);
+        let released = (self.hub).settle_rescan_holds(id, Some(core.synced_height()));
         self.forget_released_holds(id, released).await;
         drop(wm);
     }

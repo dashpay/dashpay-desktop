@@ -4,8 +4,8 @@
 import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
-import type { GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import { type UseQueryResult, onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
+import type { KnownPayee, GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
 import type { Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
@@ -80,8 +80,9 @@ export const keys = {
   shieldedMost: (walletId: string, kind: string) => ["dashpay", "shielded", "most", walletId, kind] as const,
   shieldedMoves: (walletId: string) => ["dashpay", "shielded", "moves", walletId] as const,
   // Not under "dashpay": a look may ask the network, which not every signal must repeat.
+  abandonedPaymentsOf: (walletId: string) => ["abandonedPayments", walletId] as const,
   earlierPaymentsOf: (walletId: string) => ["earlierPayments", walletId] as const,
-  earlierPayments: (walletId: string, to: string, identity: string | null, open: string) => ["earlierPayments", walletId, to, identity, open] as const,
+  earlierPayments: (walletId: string, to: string, identity: string | null, dash: string | null, open: string) => ["earlierPayments", walletId, to, identity, dash, open] as const,
   unfinishedTransfers: (walletId: string) => ["dashpay", "unfinished", walletId] as const,
   unfinishedTransfersAll: ["dashpay", "unfinished"] as const,
   shieldedQuote: (walletId: string, request: string) => ["shieldedQuote", walletId, request] as const,
@@ -609,23 +610,53 @@ export function useShieldedStatus(walletId: string, pollWhileSyncing = false, en
 export const openPayments = (status: ShieldedStatus | null | undefined): string =>
   (status?.pendingShields ?? []).map((p) => `${p.txid}:${p.used}:${p.consumptionUnknown}:${p.said?.at}:${p.said?.arrived}`).join();
 
-/** The Dash wallet's earlier payments to the person at `to` that stand between them and a new one; none
- * while `to` is `null`. Looked at again when one of the wallet's open payments comes, goes or changes. */
+/** The Dash wallet's earlier payments to the person at `to`, or to `payee` alone, that stand between them and a new
+ * one; none while both are `null`. Looked at again when one of the wallet's open payments comes, goes or changes.
+ * Only an answer says that there is none (`isAnswered`). */
 export function useEarlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null) {
   const b = useBackend();
-  const status = useShieldedStatus(walletId, false, to !== null);
-  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, openPayments(status.data));
+  const someone = to !== null || payee !== null;
+  const status = useShieldedStatus(walletId, false, someone);
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, payee?.dash ?? null, status.data !== undefined && status.isError ? "unread" : `${openPayments(status.data)};${openSends(status.data)}`);
   return useQuery({
     queryKey: key,
     // What the same person's look said before, while the next one runs.
     placeholderData: (last, of) => (of && key.slice(0, -1).every((part, i) => part === of.queryKey[i]) ? last : undefined),
-    queryFn: () => earlierPaymentsInTime(b, walletId, to!, payee),
-    enabled: to !== null && status.data?.active === true,
+    queryFn: () => earlierPaymentsInTime(b, walletId, to, payee),
+    // It waits for no status: the engine answers from its own records.
+    enabled: someone && status.data !== null,
     retry: false,
     gcTime: 0,
     staleTime: 0,
   });
 }
+
+/** The payments from the wallet's Shielded balance that are open: one that comes or settles has the look made again. */
+const openSends = (status: ShieldedStatus | null | undefined): string =>
+  status ? [...new Set([...status.unresolvedSpends, ...status.heldSpends, ...status.unrecordedSpends].map((s) => s.activityId))].sort().join() : "";
+
+/** The abandoned payments, and the open ones from the Shielded balance, that stand between the user and a new one to the
+ * Dash addresses `to`, or to `payee`. */
+export function useAbandonedPayments(walletId: string, to: readonly string[], payee: KnownPayee | null) {
+  const b = useBackend();
+  const enabled = to.length > 0 || payee !== null;
+  const status = useShieldedStatus(walletId, false, enabled);
+  const key = [...keys.abandonedPaymentsOf(walletId), to, payee, openSends(status.data)] as const;
+  return useQuery({
+    queryKey: key,
+    // What the same look said before, while the next one runs. It waits for no status either (`useEarlierPayments`).
+    placeholderData: (last, of) => (of && JSON.stringify(key.slice(0, -1)) === JSON.stringify(of.queryKey.slice(0, -1)) ? last : undefined),
+    queryFn: () => b.abandonedPayments(walletId, [...to], payee),
+    enabled,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+  });
+}
+
+/** Whether what `read` holds is its last look's answer: not once that failed, nor while one runs, also again. */
+export const isAnswered = (read: Pick<UseQueryResult, "isSuccess" | "isFetching" | "isPlaceholderData">): boolean =>
+  read.isSuccess && !read.isFetching && !read.isPlaceholderData;
 
 /** The latest Shielded sync read of each kind and wallet, with when it was taken (ms): a read answered
  * after a move may have been taken before it. Kept beside the query data, which TanStack shares. */

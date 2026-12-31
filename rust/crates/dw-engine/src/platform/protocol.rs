@@ -246,6 +246,15 @@ impl NetworkSession {
         Ok(self.manager()?.sdk_arc().protocol_version_number())
     }
 
+    /// The rules Platform runs, as far as that is known without asking it:
+    /// what this session proved, or what a public network runs at least.
+    pub(crate) fn known_rules(&self) -> Option<&'static PlatformVersion> {
+        match self.platform.protocol.observed() {
+            Some(proved) => platform_version(proved).ok(),
+            None => public_network_version(&self.network),
+        }
+    }
+
     /// The network's protocol version after one proven read of Platform's
     /// current epoch; the version learned so far when that read fails, and
     /// clamped to at most `PlatformVersion::latest()` so an upgraded network
