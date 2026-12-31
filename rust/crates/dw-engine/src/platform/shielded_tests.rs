@@ -63,11 +63,11 @@ use super::unfinished_locks::SpentRead;
 use super::withdrawal::{Rules, expected_duffs};
 use crate::{DashNetwork, ImportOptions, NetworkSession};
 
+mod archive_fee;
 mod earlier;
 #[cfg(unix)]
 mod kill9;
 mod known_payee;
-mod archive_fee;
 mod moves;
 mod paid_again;
 mod to_platform;
