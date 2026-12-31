@@ -72,7 +72,7 @@ async function recordPicks(page: Page) {
     (window as unknown as { __picks: string[] }).__picks = log;
     const say = (what: string) => log.push(`${Math.round(performance.now())} ${what}`);
     const name = (t: EventTarget | null) => {
-      const el = t instanceof HTMLElement ? t : null;
+      const el = t instanceof Element ? t : null;
       return `${el?.tagName.toLowerCase()} in ${el?.closest<HTMLElement>("[data-testid]")?.dataset.testid}`;
     };
     for (const type of ["pointerdown", "pointerup", "pointercancel", "touchstart", "touchend", "touchcancel", "click", "change"])
