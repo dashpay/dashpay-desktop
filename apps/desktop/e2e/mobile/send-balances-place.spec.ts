@@ -12,7 +12,7 @@ for (const state of PENDING)
     const find = await enterHeld(page);
     await page.getByTestId("pay-from-fold").tap();
     const any = page.getByTestId("pay-from-auto");
-    if (state === "isn't read yet") await expect(any.getByRole("radio")).toBeChecked();
+    if (state === "isn't read yet" || state === "isn't bound yet") await expect(any.getByRole("radio")).toBeChecked();
     else {
       await expect(any).toContainText("Syncing…");
       await expect(any.getByRole("radio")).toBeDisabled();

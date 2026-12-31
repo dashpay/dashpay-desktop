@@ -646,12 +646,10 @@ export function Pay({
   // wallet's: they pick it.
   const plainCoins = isPlain(advanced);
   const nobody = contact === null && targetWalletId === null && found === null && address === null;
-  // A username, or a name that may be one, is entered and not found yet: nothing can be paid, and the form ticks no other
-  // balance than it does for them.
-  const lookedUp = nobody && external === null && ["name", "userLink"].includes(parseRecipientInput(entry.text).kind);
-  // To a username with a Shielded address it is waited for, as it decides which one of theirs is paid, and so while one
-  // is looked up; to a Shielded address too, as an earlier payment may still go through.
-  const shieldedCanPay = useShieldedPays(walletId, usesShielded && external === null, lookedUp || (found !== null && published?.shielded !== null) || address?.route === "shielded");
+  // To a username with a Shielded address it is waited for, as it decides which one of theirs is paid; to a Shielded
+  // address too, as an earlier payment may still go through. So it is while nobody is entered or found yet: nothing can be
+  // paid, and the form ticks no balance that a username would take back.
+  const shieldedCanPay = useShieldedPays(walletId, usesShielded && external === null, (nobody && external === null) || (found !== null && published?.shielded !== null) || address?.route === "shielded");
   const shieldedPays = found !== null && published?.shielded !== null && shieldedMissing ? undefined : shieldedCanPay;
   // A Platform address, and an accept with its payment, are paid from one balance alone.
   const onlyOne = platform || accepts;

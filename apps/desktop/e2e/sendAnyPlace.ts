@@ -28,7 +28,7 @@ const walletScan = (page: Page, behind: boolean) => page.evaluate((behind) => {
   f.emit({ kind: "sync", network: f.world.launch.network.dirName, status: f.world.sync });
 }, behind);
 
-/** Send, on the Dash wallet because Shielded is still being prepared. */
+/** Send, opened while Shielded is still being prepared. */
 export async function openPending(page: Page, state: Pending, extra = "", openSend = async () => page.getByTestId("shortcut-send").click(), start = async (options: string) => {
   await page.goto(fixtureUrl("dashpay-registered", "light", options));
   await page.getByTestId("shortcut-send").waitFor();
@@ -38,7 +38,11 @@ export async function openPending(page: Page, state: Pending, extra = "", openSe
   if (SAYS[state]) await shielded(page, { ...SAYS[state], ...says });
   if (state === "waits for the wallet's own scan") await walletScan(page, true);
   await openSend();
-  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core", { timeout: 10_000 });
+  // Until it is known what Shielded says of itself, only an address or a contact brings the Dash wallet.
+  const unknown = (state === "isn't read yet" || state === "isn't bound yet") && !extra.includes("fail=");
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", unknown ? "auto" : "core");
+  // Past the three seconds after which the form goes on without an answer.
+  if (state === "isn't read yet") await page.waitForTimeout(3_600);
 }
 
 /** Shielded is ready, with its balance, or with none. */

@@ -8,6 +8,8 @@ import { PAYEE } from "./wallet";
 // no balance moves away under a click.
 const from = (page: Page) => page.getByTestId("pay-from");
 const any = (page: Page) => page.getByTestId("pay-from-auto");
+/** The form has Shielded's answer: its own row has a figure. */
+const read = (page: Page) => expect(page.getByTestId("pay-from-shielded")).toContainText(/\d tDASH/);
 
 for (const state of PENDING)
   for (const source of ["core", "platform"] as const)
@@ -36,6 +38,7 @@ for (const state of PENDING)
         if (to === USERNAME) await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
         await page.waitForTimeout(500);
         await prepared(page, state, holds);
+        await read(page);
         if (holds) await expect(from(page)).toHaveAttribute("data-source", "auto");
         else await expect(any(page).getByRole("radio")).toBeDisabled();
         await expect(any(page)).not.toContainText("Syncing…");
@@ -69,6 +72,8 @@ test("the balances keep their place as Shielded empties while the form is open",
 for (const state of PENDING)
   test(`Any balance says that it waits, and can't be picked before: Shielded ${state}`, async ({ page }) => {
     await openPending(page, state);
+    await page.getByTestId("pay-address").fill(PAYEE);
+    await expect(from(page)).toHaveAttribute("data-source", "core");
     await expect(any(page)).toContainText("Syncing…");
     await expect(any(page).getByRole("radio")).toBeDisabled();
     await any(page).click({ force: true });
@@ -98,7 +103,7 @@ for (const to of [USERNAME, PAYEE])
 test("opened with Shielded read and empty, Send lists no Any balance", async ({ page }) => {
   await openPending(page, "isn't bound yet");
   await prepared(page, "isn't bound yet", false);
-  await expect(any(page)).not.toContainText("Syncing…");
+  await expect(any(page).getByRole("radio")).toBeDisabled();
   await page.getByTestId("sidebar-home").click();
   await page.getByTestId("shortcut-send").click();
   await expect(page.getByTestId("pay-from-core")).toBeVisible();
@@ -170,8 +175,11 @@ test("after a Shielded pass that failed, Any balance doesn't say that it syncs",
 for (const state of ["isn't bound yet", null] as const)
   test(`a contact paid with Accept and pay moves no balance either: Shielded ${state ?? "can pay"}`, async ({ page }) => {
     await openPending(page, "isn't bound yet");
-    if (!state) await prepared(page, "isn't bound yet");
-    await expect(from(page)).toHaveAttribute("data-source", state ? "core" : "auto");
+    if (!state) {
+      await prepared(page, "isn't bound yet");
+      await read(page);
+    }
+    await expect(from(page)).toHaveAttribute("data-source", "auto");
     await watchRows(page);
     await page.getByTestId("pay-contacts").click();
     await page.getByTestId("pay-picker-row").filter({ hasText: "Grace Hopper" }).click();
@@ -290,4 +298,75 @@ for (const ends of ["fails", "is given up"] as const)
     await expect(from(page)).toHaveAttribute("data-source", "core");
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  });
+
+// Nobody is entered, so nothing can be paid: the form ticks no other balance by itself, as while a username is looked up.
+const openUnread = async (page: Page) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light", LATE));
+  await page.getByTestId("shortcut-send").waitFor();
+  await dashWalletHolds(page, 500_000_000);
+  await page.getByTestId("shortcut-send").click();
+  await expect(from(page)).toHaveAttribute("data-source", "auto");
+  await ticked(page);
+  await watchRows(page);
+};
+
+test("the form left empty for longer than three seconds: the ticked balance doesn't change, and no row moves", async ({ page }) => {
+  await openUnread(page);
+  await page.waitForTimeout(3_600);
+  await page.getByTestId("pay-address").pressSequentially("mal", { delay: 50 });
+  await page.waitForTimeout(500);
+  expect(await tickedSeen(page)).toEqual(["pay-from-auto"]);
+  expect(await rowsSeen(page)).toHaveLength(1);
+});
+
+for (const to of [PAYEE, CONTACT])
+  test(`${to === PAYEE ? "an address" : "a contact"} entered after the three seconds brings the Dash wallet at once`, async ({ page }) => {
+    await openUnread(page);
+    await page.waitForTimeout(3_600);
+    await page.getByTestId("pay-address").fill(to);
+    await expect(from(page)).toHaveAttribute("data-source", "core", { timeout: 1_500 });
+    await page.getByTestId("pay-amount").fill("0.0125");
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    expect(await tickedSeen(page)).toEqual(["pay-from-auto", "pay-from-core"]);
+    expect(await rowsSeen(page)).toHaveLength(1);
+  });
+
+for (const how of ["an amount", "Max"] as const)
+  for (const answered of [false, true])
+    test(`${how} entered before anybody, then an address${answered ? ", Shielded read in between" : ""}: the figures belong to the balance ticked`, async ({ page }) => {
+      await openUnread(page);
+      await page.waitForTimeout(3_600);
+      const amount = page.getByTestId("pay-amount");
+      if (how === "Max") await page.getByTestId("pay-max").click();
+      else await amount.fill("0.0125");
+      await expect(amount).toHaveValue(how === "Max" ? /^\d/ : "0.0125");
+      if (answered) await prepared(page, "isn't read yet");
+      await page.getByTestId("pay-address").fill(PAYEE);
+      await expect(from(page)).toHaveAttribute("data-source", answered ? "auto" : "core");
+      await expect(page.getByTestId("pay-address-form")).toContainText(`Available: ${answered ? "6.24" : "5.00"} tDASH`);
+      await expect(page.getByTestId("pay-continue")).toBeEnabled();
+      // What Max filled in is never changed afterwards; pressed again, it is of the balance ticked now.
+      await expect(amount).toHaveValue(how === "Max" ? "5.00" : "0.0125");
+      if (how === "Max") {
+        await page.getByTestId("pay-max").click();
+        await expect(amount).toHaveValue(answered ? /^6\.2/ : "5.00");
+        await expect(page.getByTestId("pay-continue")).toBeEnabled();
+      }
+      await page.getByTestId("pay-continue").click();
+      await expect(page.getByRole("dialog")).toContainText(how === "Max" ? (answered ? /6\.2/ : /Total\s*5\.00/) : "0.0125");
+    });
+
+for (const text of ["foo:bar", "0".repeat(30)])
+  test(`text that nobody can be paid at is as an empty field, and the form still says what is wrong with it: ${text}`, async ({ page }) => {
+    await openUnread(page);
+    await page.waitForTimeout(3_600);
+    await page.getByTestId("pay-address").fill(text);
+    await page.getByTestId("pay-amount").fill("0.0125");
+    await expect(page.getByTestId("pay-address-form")).toContainText("The recipient address is not valid. Please recheck.");
+    await expect(page.getByTestId("pay-incomplete")).toHaveText("Choose a recipient first.");
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await page.waitForTimeout(500);
+    expect(await tickedSeen(page)).toEqual(["pay-from-auto"]);
+    expect(await rowsSeen(page)).toHaveLength(1);
   });
