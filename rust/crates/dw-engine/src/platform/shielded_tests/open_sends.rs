@@ -853,7 +853,8 @@ impl Hooked {
                 utxo.is_confirmed = true;
                 let mut state = wallet.state_mut().await;
                 let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
-                (accounts.get_mut(&0).unwrap().utxos).insert(coin, utxo);
+                let account = accounts.get_mut(&key_wallet::ChildIndex::ZERO).unwrap();
+                account.utxos.insert(coin, utxo);
                 crate::events::set_checkpoint(&mut state.core_wallet, 1000);
                 Ok(prev)
             }));
