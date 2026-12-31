@@ -887,6 +887,32 @@ fn a_received_payment_asks_nothing_of_whom_else_it_pays() {
     });
 }
 
+/// A payment of this wallet made on another device, seen by its change before
+/// the wallet knows the coins it spent, is asked about as its own are.
+#[test]
+fn a_payment_from_another_device_is_asked_about() {
+    let wallet = Wallet::new();
+    let session = wallet.session();
+    let change = wallet.engine.block_on(async {
+        let of = session.wallet(&wallet.id).await.unwrap();
+        of.core().next_change_address_for_account(0).await.unwrap()
+    });
+    let other: dashcore::Address<_> = OTHER.parse().unwrap();
+    let sent = funding(9, &[other.assume_checked(), change], PART);
+    mempool(&wallet.engine, &session, wallet.id, &sent);
+    wait_stored(&session, wallet.id, &[sent.txid()]);
+    let extras = session.tx_detail_extras(wallet.id, sent.txid());
+    let extras = wallet.engine.block_on(extras).unwrap();
+    assert_eq!((extras.total_debit, extras.can_abandon), (None, true));
+    wallet.abandon(&sent);
+    drop(session);
+    also_restarted(&wallet, |when| {
+        assert_eq!(wallet.refused(&new(&[OTHER], 1), &sent), OPEN, "{when}");
+        wallet.goes(&new(&[FOREIGN], 1));
+        wallet.goes(&new(&[OTHER], 1).past(&[&sent]));
+    });
+}
+
 /// An arrival is told whatever was noted of it.
 #[test]
 fn an_arrival_is_told_whatever_was_noted() {

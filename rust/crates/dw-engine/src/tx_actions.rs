@@ -3248,6 +3248,18 @@ fn plan_drop(
     })
 }
 
+/// Whether `tx` pays one of the wallet's change addresses, which it gives to
+/// nobody.
+fn pays_change(
+    tx: &Transaction,
+    owned: &HashMap<dashcore::ScriptBuf, crate::history::Owned>,
+) -> bool {
+    (tx.output.iter()).any(|o| {
+        (owned.get(&o.script_pubkey))
+            .is_some_and(|w| w.chain == crate::history::AddressChain::Change)
+    })
+}
+
 fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
     let (credit, debit, from_me) = amounts(entry, view);
     let all_from_me = from_me > 0 && from_me == entry.tx.input.len();
@@ -3281,10 +3293,7 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
         debit_unknown: debit == 0
             && from_me < entry.tx.input.len()
             && !entry.tx.is_coin_base()
-            && (entry.tx.output.iter()).any(|o| {
-                (view.owned.get(&o.script_pubkey))
-                    .is_some_and(|w| w.chain == crate::history::AddressChain::Change)
-            }),
+            && pays_change(&entry.tx, view.owned),
         matures_in: status.matures_in,
         abandon_marked: false,
         platform_funding: false,
@@ -4266,8 +4275,12 @@ impl NetworkSession {
             // The user's own, not the app's of what can't confirm.
             if dead_drop.is_none() && own.is_empty() && taken.is_none() {
                 use crate::platform::abandoned_payment::{RECEIVED, TELL, ask_key};
-                marks.extend(txs.iter().map(|(t, _)| {
-                    let said = if sent.contains(t) { TELL } else { RECEIVED };
+                // Change of the wallet's makes it the user's, made on another
+                // device, before the coins it spent are known.
+                let owned = crate::history_ops::owned_scripts(info);
+                marks.extend(txs.iter().map(|(t, tx)| {
+                    let ours = sent.contains(t) || pays_change(tx, &owned);
+                    let said = if ours { TELL } else { RECEIVED };
                     (ask_key(*t), Some(said.into()))
                 }));
             }
