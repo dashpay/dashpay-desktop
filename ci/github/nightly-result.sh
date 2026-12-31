@@ -50,13 +50,14 @@ if ! newer=$(gh api "repos/$GH_REPO/actions/workflows/nightly.yml/runs?branch=ma
 fi
 for run in $newer; do
   # GitHub lists the report job once the suites are done.
-  if ! ran=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" \
-    --jq '[.jobs[] | select(.conclusion != "skipped") | .name] | contains(["Regtest suites (T1)", "Report the nightly'"'"'s result"])') ||
-    { [[ $ran == true ]] && ! red_jobs "$run"; }; then
+  ran=
+  if ! names=$(gh api --paginate "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" \
+    --jq '.jobs[] | select(.conclusion != "skipped") | .name') ||
+    { grep -qxF "Regtest suites (T1)" <<<"$names" && grep -qxF "Report the nightly's result" <<<"$names" && ran=1 && ! red_jobs "$run"; }; then
     echo "the newer nightly run $run could not be read: the issue is left as it is" >&2
     exit 1
   fi
-  if [[ $ran == true && ( -n $red || -z $cancelled ) ]]; then
+  if [[ -n $ran && ( -n $red || -z $cancelled ) ]]; then
     echo "run $run is newer: nothing reported for this one"
     exit 0
   fi
