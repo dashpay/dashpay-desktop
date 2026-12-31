@@ -3361,7 +3361,7 @@ pub struct EarlierPayment {
     pub state: EarlierState,
     pub from: PaidFrom,
     pub unsure: bool,
-    pub abandoned: bool, // one of abandoned_payments, which says what became of it since
+    pub abandoned: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaidFrom {
