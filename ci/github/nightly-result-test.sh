@@ -14,8 +14,9 @@ echo "$3" >> "$F/messages"
 EOF
 cat > "$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# gh api [--paginate] PATH --jq FILTER, over the JSON files in $F.
-[[ $2 != --paginate ]] || shift
+# gh api [--paginate] PATH --jq FILTER, over the JSON files in $F. FILE.2 is a second page, for --paginate only.
+page2=
+[[ $2 != --paginate ]] || { page2=1; shift; }
 case $2 in
   */check-runs/*) f=${2#*/check-runs/}; f=notes-${f%%/*} ;;
   "repos/o/r/actions/workflows/nightly.yml/runs?branch=main&per_page=100") f=runs ;;
@@ -24,7 +25,8 @@ case $2 in
   *) exit 1 ;;
 esac
 [[ -f $F/$f ]] || exit 1
-jq -r "$4" "$F/$f"
+[[ -n $page2 && -f $F/$f.2 ]] && page2=$F/$f.2 || page2=
+jq -r "$4" "$F/$f" ${page2:+"$page2"}
 EOF
 chmod +x "$work/bin/gh" "$work/ci/nightly-issue.sh"
 export PATH="$work/bin:$PATH" F=$work/f GH_REPO=o/r RUN=7 ATTEMPT=1 RUN_URL=https://x/runs/7 GITHUB_SHA=0123456789abcdef
@@ -107,10 +109,20 @@ start; job a failure; run 8 schedule cancelled success "$hand"; run 9 schedule s
 expect "several such newer ones together do not silence this night" "failed [a]" "failure"
 start; job a failure; run 8 schedule success success; run 9 schedule skipped skipped
 expect "one that counts, behind one that does not, does" "" "failure"
+start; job a failure; run 8 schedule success success
+jq '.jobs |= .[1:]' "$F/jobs-8" > "$F/jobs-8.2"; jq '.jobs |= .[:1]' "$F/jobs-8" > "$F/j"; mv "$F/j" "$F/jobs-8"
+expect "one that counts does so too when its report job is on the second page" "" "failure"
 start; job a failure; run 8 pull_request success success
 expect "a pull request's run does not" "failed [a]" "failure"
 start; job a failure; rm "$F/runs"
 expect "when the runs cannot be read, the issue is left as it is" "error" "failure"
 start; job a failure; run 8 schedule success success; rm "$F/jobs-8"
 expect "and so when the jobs of a newer one cannot" "error" "failure"
+
+# Renamed in nightly.yml, a job this looks for would no longer be found, and no newer night would count.
+for name in "Regtest suites (T1)" "Report the nightly's result"; do
+  if ! grep -qF "\"$name\"" "$here/nightly-result.sh" || ! grep -qxF "    name: $name" "$here/../../.github/workflows/nightly.yml"; then
+    echo "FAIL: nightly-result.sh and nightly.yml do not both name the job $name"; fail=1
+  fi
+done
 exit "$fail"
