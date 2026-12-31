@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use dashcore::{Address, ScriptBuf, Txid};
 use dw_appdb::DpContactPayoutRow;
+use key_wallet::ChildIndex;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
@@ -400,7 +401,7 @@ fn paid_scripts(h: &WalletHistory) -> HashMap<ScriptBuf, Use> {
 
 fn account_key(pair: &Pair) -> DashpayAccountKey {
     DashpayAccountKey {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: pair.0.to_buffer(),
         friend_identity_id: pair.1.to_buffer(),
     }
@@ -479,7 +480,7 @@ fn stored_reach(
     let of = rusqlite::params![wallet.0.as_slice(), crate::store_repair::CONTACT_POOL];
     let rows = stmt.query_map(of, |row| {
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: row.get(0)?,
             friend_identity_id: row.get(1)?,
         };

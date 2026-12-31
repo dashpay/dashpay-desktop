@@ -238,7 +238,7 @@ fn each_identitys_contact_has_its_own_addresses() {
     let add = |f: &Fixture| {
         let xpub = contact_xpub(CAROL);
         let account_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: key_wallet::ChildIndex::ZERO,
             user_identity_id: [OTHER_ME; 32],
             friend_identity_id: [CAROL; 32],
         };

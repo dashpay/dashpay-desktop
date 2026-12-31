@@ -747,7 +747,7 @@ fn max_leaves_a_held_coin_and_moves_the_others() {
     for route in [Route::Shield, Route::Fund] {
         for hold in Hold::ALL {
             let case = format!("{route:?} {hold:?}");
-            let w = wallet_fixture(false);
+            let w = wallet_fixture();
             let free = vec![w.credit(0x81, COIN), w.credit(0x82, COIN / 2)];
             let kept = w.credit(0x83, DUST);
             hold.set(&w, kept);
@@ -772,7 +772,7 @@ fn max_with_a_contacts_coin_leaves_a_held_one() {
     for contacts in [false, true] {
         for hold in Hold::ALL {
             let case = format!("the contact's {contacts}, {hold:?}");
-            let w = wallet_fixture(false);
+            let w = wallet_fixture();
             let value = |kept| if kept { DUST } else { COIN / 2 };
             let own = w.credit(0x81, value(!contacts));
             let contact = credit_contact(&w, 0x92, value(contacts));
@@ -882,7 +882,7 @@ fn a_held_coin_refuses_max_where_the_history_was_read_in_part() {
 #[test]
 fn everything_held_is_no_max() {
     for hold in Hold::ALL {
-        let w = wallet_fixture(false);
+        let w = wallet_fixture();
         let coin = w.credit(0x81, DUST);
         hold.set(&w, coin);
         let refused = max_plan(&w, Route::Fund).unwrap_err();
@@ -901,7 +901,7 @@ fn everything_held_is_no_max() {
 fn a_coin_of_a_masternodes_size_stays_for_an_amount_and_max_alike() {
     for size in [1_000 * COIN, 4_000 * COIN] {
         for route in [Route::Shield, Route::Fund] {
-            let w = wallet_fixture(false);
+            let w = wallet_fixture();
             let kept = w.credit(0x81, size);
             w.session.hub.history.hold_funding(w.wallet, kept.txid);
             let free = w.credit(0x82, COIN);
@@ -912,7 +912,7 @@ fn a_coin_of_a_masternodes_size_stays_for_an_amount_and_max_alike() {
             assert_eq!(spent, [free]);
             assert!(is_held(&w, kept));
 
-            let w = wallet_fixture(false);
+            let w = wallet_fixture();
             let kept = w.credit(0x81, size);
             w.session.hub.history.hold_funding(w.wallet, kept.txid);
             w.credit(0x82, COIN);

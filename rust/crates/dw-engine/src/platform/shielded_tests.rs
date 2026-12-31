@@ -4582,6 +4582,7 @@ fn a_payment_of_a_note_spent_before_ends_as_not_sent_and_holds_nothing() {
     lib.proved_at.store(MISSED, Ordering::SeqCst);
     let credits = Rules::at(version(LATEST)).unwrap().min.max(NOTE / 2);
     lib.fail_with(PlatformWalletError::ShieldedSpendUnconfirmed {
+        refusal: None,
         operation: "transfer",
         reason: "the nullifier is already spent".into(),
     });
