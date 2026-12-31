@@ -5400,7 +5400,11 @@ pub(crate) fn hooked(
 }
 
 /// Sets the engine's dispatch hook on `coordinator` unless it has one (the
-/// library takes one only). The caller holds `shielded_passes` to write.
+/// library takes one only), and keeps the library from failing a pending
+/// spend at the end of a pass because it finds nothing of it: it would take
+/// the notes its host stored for the proof, and this host stores none. A
+/// spend read as failed frees its notes and asks for a second payment. The
+/// caller holds `shielded_passes` to write.
 fn set_dispatch(
     session: &Arc<NetworkSession>,
     coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -5409,6 +5413,7 @@ fn set_dispatch(
     if std::ptr::eq(set.as_ptr(), Arc::as_ptr(coordinator)) {
         return Ok(());
     }
+    coordinator.set_host_judges_pending_spends(true);
     let hook = Arc::new(EngineDispatch::new(session, coordinator));
     coordinator.set_shielded_dispatch(hook).map_err(|e| {
         tracing::error!(error = %e, "the shielded dispatch hook was not set");
@@ -8845,92 +8850,6 @@ pub(crate) async fn note_store_spent_marks(
     }
 }
 
-/// An open spend's history row as a pass begins, and whether the library then
-/// held a record or a note of it.
-pub(super) struct PendingSpend {
-    subwallet: SubwalletId,
-    row: ShieldedActivityEntry,
-    held: bool,
-}
-
-/// The pending spends of `wallets`' accounts, for [`undo_unproved_failures`].
-pub(super) async fn pending_spends(
-    coordinator: &NetworkShieldedCoordinator,
-    wallets: &BTreeSet<[u8; 32]>,
-) -> Result<Vec<PendingSpend>, PlatformError> {
-    let mut accounts: BTreeSet<SubwalletId> = (coordinator.registered_subwallets().await)
-        .into_iter()
-        .filter(|s| wallets.contains(&s.wallet_id))
-        .collect();
-    accounts.extend((wallets.iter()).map(|w| SubwalletId::new(*w, SHIELDED_ACCOUNT)));
-    let store = coordinator.store().read().await;
-    let mut pending = Vec::new();
-    for subwallet in accounts {
-        let rows = store
-            .get_activity(subwallet, 0, usize::MAX)
-            .map_err(store_error)?;
-        for row in rows {
-            if row.status == Status::Pending && !row.spent_nullifiers.is_empty() {
-                pending.push(PendingSpend {
-                    subwallet,
-                    held: holds_activity(&*store, subwallet, &row.id).map_err(store_error)?,
-                    row,
-                });
-            }
-        }
-    }
-    Ok(pending)
-}
-
-/// Puts back each of `pending` the pass failed without a proof. The library
-/// ends a pass by failing every pending spend it holds nothing of once it
-/// finds no output of it, and takes the notes its host stored for that proof.
-/// This host stores none, and its rows of a rebuilt spend may name no output:
-/// - a spend the library held nothing of before the pass may have executed in
-///   a block the answering node does not have yet;
-/// - one whose record the pass dropped as it found a note of it spent, with
-///   no output known, may be the very spend that took the note.
-///
-/// Read as failed, either would free its notes and ask for a second payment.
-pub(super) async fn undo_unproved_failures(
-    coordinator: &NetworkShieldedCoordinator,
-    pending: Vec<PendingSpend>,
-) {
-    if pending.is_empty() {
-        return;
-    }
-    let mut store = coordinator.store().write().await;
-    for PendingSpend {
-        subwallet,
-        row,
-        held,
-    } in pending
-    {
-        let undone = (|| {
-            let now = store.get_activity_by_entry_id(subwallet, &row.id)?;
-            let Some(now) = now.filter(|now| now.status == Status::Failed) else {
-                return Ok(());
-            };
-            let proved = held
-                && (!now.note_cmxs.is_empty()
-                    || !(store.get_all_notes(subwallet)?.iter())
-                        .any(|n| n.is_spent && row.spent_nullifiers.contains(&n.nullifier)));
-            if proved {
-                return Ok(());
-            }
-            let status = Status::Pending;
-            store.save_activity(subwallet, &ShieldedActivityEntry { status, ..now })
-        })();
-        if let Err(e) = undone {
-            tracing::warn!(
-                wallet_id = %WalletId(subwallet.wallet_id),
-                error = %store_error(e),
-                "a shielded spend the pass failed without a proof could not be put back"
-            );
-        }
-    }
-}
-
 /// Whether the library holds a record or a reserved note of `activity`.
 fn holds_activity<S: ShieldedStore>(
     store: &S,
@@ -10077,13 +9996,6 @@ async fn pass(
         return PassRun::Ran(None);
     }
     prepare_drained_pass(session, &coordinator, !orphaned.is_empty()).await;
-    let pending = match pending_spends(&coordinator, &wallets).await {
-        Ok(pending) => pending,
-        Err(e) => {
-            tracing::warn!(error = %e, "the pending shielded spends could not be read; the sync pass is held back");
-            return PassRun::Stopped;
-        }
-    };
     // Again with no await until `sync_now` takes its slot: a stop moves the
     // epoch before its quiesce, which waits for a pass in the slot.
     if !runs(session) {
@@ -10119,7 +10031,6 @@ async fn pass(
         })
         .await;
     drop(turn);
-    undo_unproved_failures(&coordinator, pending).await;
     end_unreported_scan(session, manager);
     phases.library_sync_ms = lap.next();
     if summary.error_count() > 0 {
