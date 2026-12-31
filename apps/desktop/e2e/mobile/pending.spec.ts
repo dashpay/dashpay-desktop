@@ -94,7 +94,7 @@ test.describe("a two-step payment is one pending payment", () => {
     await expect(page.getByTestId("pay-routes")).toHaveCount(0);
     await expect(page.locator("main")).not.toContainText(/two-step|unfinished/i);
     const row = page.locator('[data-txid="route:route-1"]');
-    await expect(row).toContainText("Pending");
+    await expect(row).toContainText("Not sent");
     await row.tap();
     await settle(page);
     await expect(page.getByTestId("route-sheet").getByTestId("route-sheet-finish")).toBeVisible();
