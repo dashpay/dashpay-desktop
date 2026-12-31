@@ -73,6 +73,7 @@ impl Drop for Turn<'_> {
 /// Registers the identity of the asset lock `lock` at `index` with `keys`. One
 /// a node refuses, or that got no answer for long, is given up; if signing it
 /// again helps, that is done here with the same keys ([`Again`]).
+#[expect(clippy::result_large_err, reason = "the library's own error")]
 pub(crate) async fn register<S, F>(
     (manager, wallet, turns): (&Manager, &PlatformWallet, &Registering),
     (lock, index): (OutPoint, u32),
@@ -187,6 +188,7 @@ impl Tries {
 }
 
 /// Gives up on what `e` leaves behind, and says whether to sign again.
+#[expect(clippy::result_large_err, reason = "the library's own error")]
 fn give_up(
     manager: &Manager,
     wallet: &PlatformWallet,

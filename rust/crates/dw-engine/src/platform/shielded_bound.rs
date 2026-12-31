@@ -131,6 +131,7 @@ fn priced(
 /// Its own preview prices an unshield to the largest kind of Platform address,
 /// from protocol version 16 on. The wallet pays its P2PKH ones: at the
 /// preview's fee a Max would leave the difference behind.
+#[expect(clippy::result_large_err, reason = "the library's own error")]
 pub(super) fn select<'a>(
     notes: &'a [ShieldedNote],
     credits: u64,
