@@ -637,6 +637,7 @@ pub struct NetworkSession {
     /// timeout (60 s), and SPV's stop waits for the write lock
     /// (rs-platform-wallet spv/runtime.rs:321-330, :446).
     pub(crate) resends: Mutex<Vec<tokio::task::AbortHandle>>,
+    pub(crate) hand_over: crate::hand_over::HandOver,
     /// SPV was started and not stopped since (`spv_watch`).
     pub(crate) spv_wanted: std::sync::atomic::AtomicBool,
     /// Test seam: the sync loop counts as ended.
@@ -1333,6 +1334,7 @@ impl NetworkSession {
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
             resends: Mutex::new(Vec::new()),
+            hand_over: Default::default(),
             spv_wanted: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             spv_ended: std::sync::atomic::AtomicBool::new(false),
