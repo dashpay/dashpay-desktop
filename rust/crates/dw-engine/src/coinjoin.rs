@@ -1052,6 +1052,8 @@ pub(crate) struct MixView {
     pub balances: CoinJoinBalances,
     pub total: u64,
     pub average_rounds: f32,
+    /// The coins held for a masternode ([`crate::coins::CoinSnapshot`]).
+    pub masternode_held: HashSet<OutPoint>,
 }
 
 impl MixView {
@@ -1299,6 +1301,7 @@ fn compute_balances<'a>(
         balances: CoinJoinBalances::default(),
         total: 0,
         average_rounds: 0.0,
+        masternode_held: HashSet::new(),
     };
     let anonymizable = anonymizable_balance(&view.coins, network, true);
     let denoms: Vec<&MixViewCoin> = view.coins.iter().filter(|c| c.denominated()).collect();
@@ -1757,6 +1760,7 @@ impl NetworkSession {
             }
             (txs, used)
         };
+        let masternode_held = snapshot.masternode_held;
         let mut calc = RoundsCalculator::new(txs.as_ref());
         let mut view_coin = |coin: WalletCoin| {
             let path = paths.get(&coin.utxo.address).cloned();
@@ -1798,6 +1802,7 @@ impl NetworkSession {
             balances,
             total,
             average_rounds,
+            masternode_held,
         })
     }
 
@@ -5931,6 +5936,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         };
         let network = dashcore::Network::Testnet;
         assert_eq!(view.funding_inputs(network, true), expected);
@@ -6139,6 +6145,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         };
         assert_eq!(view.denom_counts()[2], 3);
         assert_eq!(view.unconfirmed_denominated(), d);
@@ -6271,6 +6278,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         };
         let got = fully_mixed_candidates(&view);
         assert_eq!(got.len(), 1);
@@ -6297,6 +6305,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         }
     }
 

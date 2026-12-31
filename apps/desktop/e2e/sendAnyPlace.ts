@@ -10,6 +10,8 @@ export const CONTACT = `dashpay://user?id=${IDENTITY.bob}&username=bob`;
 /** What Shielded says while the app still prepares it. */
 export const PENDING = ["isn't read yet", "isn't bound yet", "waits for its first scan", "is in its first scan", "waits for the wallet's own scan"] as const;
 export type Pending = (typeof PENDING)[number];
+/** The payment is left to the wallet then: Shielded's balance is read, or may still turn out to pay. */
+export const LEFT: readonly Pending[] = ["isn't read yet", "isn't bound yet", "waits for the wallet's own scan"];
 const SAYS: Partial<Record<Pending, object>> = { "isn't bound yet": { account: "binding", ready: false }, "waits for its first scan": { scanning: false, ready: false }, "is in its first scan": { scanning: true, ready: false } };
 
 export const shielded = (page: Page, set: object) => page.evaluate((set) => {
@@ -38,9 +40,9 @@ export async function openPending(page: Page, state: Pending, extra = "", openSe
   if (SAYS[state]) await shielded(page, { ...SAYS[state], ...says });
   if (state === "waits for the wallet's own scan") await walletScan(page, true);
   await openSend();
-  // Until it is known what Shielded says of itself, only an address or a contact brings the Dash wallet.
-  const unknown = (state === "isn't read yet" || state === "isn't bound yet") && !extra.includes("fail=");
-  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", unknown ? "auto" : "core");
+  // Until it is known what Shielded says of itself, only an address or a contact brings the Dash wallet. A balance it
+  // has read is waited for.
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", LEFT.includes(state) && !extra.includes("fail=") ? "auto" : "core");
   // Past the three seconds after which the form goes on without an answer.
   if (state === "isn't read yet" && pastWait) await page.waitForTimeout(3_600);
 }

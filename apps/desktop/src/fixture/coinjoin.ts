@@ -201,6 +201,9 @@ const isHeldCoinJoinCoin = (world: World, u: Utxo) =>
 export const coinJoinAccount = (w: FixtureWallet, world?: World) =>
   w.coins.filter((u) => u.coinjoinRounds !== null && (!world || !isRestoredBip44(world, u)));
 
+/** The account's coins that a move to Shielded takes: one that dust protection locked stays without a word. */
+export const coinJoinMovable = (w: FixtureWallet, world?: World) => coinJoinAccount(w, world).filter((u) => !u.dustLocked);
+
 /** The wallet mixes or winds a session down (`coinjoin.mixing_active`, `shielded.mixing_active`). */
 export const mixerBusy = (world: World, walletId: string) => (world.coinjoin.mixers[walletId]?.state ?? "idle") !== "idle";
 

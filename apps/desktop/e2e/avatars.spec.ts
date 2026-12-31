@@ -83,6 +83,9 @@ for (const who of ["mallory", "bob"] as const)
 
 test("D44 a payment from the Dash wallet to the username of someone who is no contact shows initials", async ({ page }) => {
   const errors = await open(page);
+  // Home has read its history: the payment has to bring it a new row.
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("shielded_history"))).toBe(true);
+  await expect(page.locator(".tx-row").first()).toBeVisible();
   // Mallory takes payments in Shielded only, and this wallet has nothing there.
   await page.evaluate((id) => {
     const f = window.__dwFixture!;

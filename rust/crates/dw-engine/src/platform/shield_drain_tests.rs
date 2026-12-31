@@ -871,6 +871,13 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
     let mut excluded = mixed(10, true, cj);
     excluded.coin.reserved = true;
     excluded.coin.excluded = Some(crate::ExclusionReason::PendingUnproven);
+    // Dust protection's: not in the list at all, confirmed or not.
+    let mut dust = mixed(11, false, cj);
+    dust.coin.user_locked = true;
+    dust.coin.dust_locked = true;
+    let mut dust_arriving = dust.clone();
+    dust_arriving.coin.utxo.outpoint.txid = Txid::from_byte_array([12; 32]);
+    dust_arriving.coin.utxo.is_confirmed = false;
     let mut coinbase = mixed(8, true, cj);
     coinbase.coin.utxo.is_coinbase = true;
     coinbase.coin.utxo.height = 150;
@@ -894,10 +901,13 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
             coinbase,
             mature,
             excluded,
+            dust,
+            dust_arriving,
         ],
         balances: CoinJoinBalances::default(),
         total: 0,
         average_rounds: 0.0,
+        masternode_held: HashSet::new(),
     };
     let coins = drain::drain_coins_of(view, dashcore::Network::Testnet);
     let reasons: Vec<(u8, MaxHeldReason)> = coins

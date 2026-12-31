@@ -236,6 +236,18 @@ pub(crate) struct PlatformRuntime {
     /// Unix seconds a periodic pass last proved the shielded pool unchanged
     /// and skipped its scan; `0` before one did.
     pub(crate) shielded_checked_at: AtomicU64,
+    /// The newest block time a proof of the shielded pool's size had, in Unix
+    /// seconds: the clock of Platform's chain, which this computer's own says
+    /// nothing of. `0` before one.
+    pub(crate) shielded_proved_at: AtomicU64,
+    /// [`Self::shielded_proved_at`] as the last scan of every bound wallet
+    /// began, or as the pool was last proved unchanged.
+    pub(crate) shielded_scan_began: AtomicU64,
+    /// When an operation that went through was first seen without its notes, by
+    /// wallet and activity, on the same clock.
+    pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
+    /// A pass has scanned a wallet.
+    pub(crate) shielded_scanned: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the
     /// sync reads say syncing from an ask on, before its pass starts.
     pub(crate) shielded_refreshes: ShieldedRefreshes,
@@ -295,6 +307,10 @@ pub(crate) struct PlatformRuntime {
     /// How many shielded passes reached the library's pass.
     #[cfg(test)]
     pub(crate) passes_run: std::sync::atomic::AtomicUsize,
+    /// The times the wallets' own notes were looked for
+    /// ([`super::shielded_pool::look_for_own_notes`]).
+    #[cfg(test)]
+    pub(crate) own_note_looks: std::sync::atomic::AtomicUsize,
     /// The phases of the last pass that reached the library's pass.
     #[cfg(test)]
     pub(crate) last_pass_phases: Mutex<Option<super::shielded_pool::PassPhases>>,
@@ -779,6 +795,10 @@ impl PlatformRuntime {
             shielded_drain: std::sync::OnceLock::new(),
             drained_held: Mutex::default(),
             shielded_checked_at: AtomicU64::new(0),
+            shielded_proved_at: AtomicU64::new(0),
+            shielded_scan_began: AtomicU64::new(0),
+            shielded_missed: Mutex::default(),
+            shielded_scanned: AtomicBool::new(false),
             shielded_refreshes: ShieldedRefreshes::default(),
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
@@ -811,6 +831,8 @@ impl PlatformRuntime {
             admitting: Mutex::new(None),
             #[cfg(test)]
             passes_run: Default::default(),
+            #[cfg(test)]
+            own_note_looks: Default::default(),
             #[cfg(test)]
             last_pass_phases: Default::default(),
             #[cfg(test)]

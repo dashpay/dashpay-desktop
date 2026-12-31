@@ -5,7 +5,7 @@ import { dashWalletHolds, pick } from "./sendFunds";
 import { PAYEE } from "./wallet";
 
 // A restored wallet's first scan can hold back what the app knows of its Shielded balance. An address and a contact are
-// paid from the Dash wallet after three seconds without an answer; a username, a Shielded address and a picked Shielded
+// paid from the Dash wallet after three seconds, until there is an answer; a username, a Shielded address and a picked Shielded
 // balance wait for it, and the form says so.
 const user = (name: "bob" | "mallory") => `dashpay://user?id=${IDENTITY[name]}&username=${name}`;
 const WHO = { "an address": PAYEE, "a contact": user("bob"), "a username": user("mallory"), "a Shielded address": "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2" };
@@ -77,14 +77,14 @@ for (const who of Object.keys(WHO) as Who[]) {
     await expect(page.getByTestId("pay-from-shielded")).toContainText("Syncing…");
   });
 
-  test(`${who}, an answer after five seconds, with an amount typed: ${steps ? "the Dash wallet still pays" : "Shielded pays"}`, async ({ page }) => {
+  test(`${who}, an answer after five seconds, with an amount typed: Shielded pays`, async ({ page }) => {
     await enter(page, who);
     await pass(page, 5_000);
     await page.clock.resume();
     await (steps ? pays(page, "core") : waits(page));
     await answer(page);
     await expect(page.getByTestId("pay-from-shielded")).not.toContainText("Syncing…");
-    await pays(page, steps ? "core" : "auto");
+    await pays(page, "auto");
   });
 
   test(`${who}, Shielded picked: it is waited for, and the Dash wallet doesn't step in`, async ({ page }) => {
@@ -138,7 +138,7 @@ test("an answer behind the open review changes nothing of it", async ({ page }) 
   await page.waitForTimeout(700);
   expect(await dialog.innerText()).toBe(said);
   await page.keyboard.press("Escape");
-  await pays(page, "core");
+  await pays(page, "auto");
 });
 
 test("three seconds answer nothing about payments under way to the address: Review waits until those are read", async ({ page }) => {

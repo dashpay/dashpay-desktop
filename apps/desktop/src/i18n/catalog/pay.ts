@@ -204,6 +204,16 @@ export const pay = {
     /** The same where the Dash wallet can't pay them either. */
     alone: "Your Shielded balance couldn't be checked.",
   },
+  /** Above Review, while a payment whose balance was left to the wallet waits for the Shielded balance. {balance} and
+   * {from} are what the form calls them: "Dash wallet" and "From". Never show an amount here. */
+  shieldedComes: {
+    /** After the app started, also while it is offline. */
+    start: "Your Shielded balance is still syncing. To pay without it, choose {balance} under {from}.",
+    /** After a payment from it, once that has taken a while. */
+    back: "Your Shielded balance is still updating after your last payment. To pay without it, choose {balance} under {from}.",
+    /** It can't be read. */
+    unread: "Your Shielded balance couldn't be checked. To pay without it, choose {balance} under {from}.",
+  },
   /** An earlier payment from the Dash wallet to the same person's Shielded address, with no result yet. */
   earlier: {
     /** While the network is asked about it. */

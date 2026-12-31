@@ -3137,7 +3137,7 @@ mod tests {
         // With no hold, the status omits last_pass_failure_reason.
         (
             "shielded status",
-            r#"{"ok":true,"result":{"active":true,"protocol_version":14,"activation_version":12,"ready":false,"balance":0,"pending":0,"pending_shields":[],"unresolved_spends":[],"held_spends":[],"held":0,"unrecorded_spends":[],"synced_index":null,"last_sync_at":null,"syncing":false,"prover_ready":false,"spends_available":false,"account":"bound","scan":null,"last_pass_failed":false}}"#,
+            r#"{"ok":true,"result":{"active":true,"protocol_version":14,"activation_version":12,"ready":false,"balance":0,"unseen":0,"pending":0,"pending_shields":[],"unresolved_spends":[],"held_spends":[],"held":0,"unrecorded_spends":[],"synced_index":null,"last_sync_at":null,"syncing":false,"prover_ready":false,"spends_available":false,"account":"bound","scan":null,"last_pass_failed":false}}"#,
         ),
         ("shielded sync", NO_PLATFORM),
         // This build cannot spend from Shielded: no receive address is
@@ -3459,7 +3459,7 @@ mod tests {
         let status = |failed: bool, reason: Option<&str>| -> ShieldedStatus {
             serde_json::from_value(json!({
                 "active": true, "protocol_version": 14, "activation_version": 12, "ready": false,
-                "balance": 0, "pending": 0, "pending_shields": [], "unresolved_spends": [],
+                "balance": 0, "unseen": 0, "pending": 0, "pending_shields": [], "unresolved_spends": [],
                 "held_spends": [], "held": 0, "unrecorded_spends": [], "synced_index": null,
                 "last_sync_at": null, "syncing": false, "prover_ready": false,
                 "spends_available": false, "account": "bound", "scan": null,

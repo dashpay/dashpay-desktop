@@ -328,7 +328,8 @@ pub(crate) async fn drain(
 }
 
 /// The coins of CoinJoin account 0 in `view` ([`NetworkSession::mix_view`]),
-/// every one the library's drain would take. One the wallet cannot place
+/// every one the library's drain would take; one that dust protection locked
+/// stays, and the permit locks it for the build. One the wallet cannot place
 /// on the account's address paths reads held: the drain signer could not
 /// sign it, so the plan refuses rather than leave it out. An immature
 /// coinbase output reads unconfirmed: the library's drain skips it, and
@@ -339,7 +340,7 @@ pub(super) fn drain_coins_of(
 ) -> Vec<DrainCoin> {
     let height = view.height;
     (view.coins.into_iter())
-        .filter(|c| c.coin.coinjoin_account)
+        .filter(|c| c.coin.coinjoin_account && !c.coin.dust_locked)
         .map(|c| {
             let path = c
                 .path
@@ -349,8 +350,6 @@ pub(super) fn drain_coins_of(
                 Some(MaxHeldReason::Unavailable)
             } else if c.coin.reserved || c.coin.unresolved_lock {
                 Some(MaxHeldReason::Reserved)
-            } else if c.coin.dust_locked {
-                Some(MaxHeldReason::Dust)
             } else if c.coin.user_locked {
                 Some(MaxHeldReason::UserLocked)
             } else if path.is_none() {

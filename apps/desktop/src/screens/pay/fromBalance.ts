@@ -187,7 +187,8 @@ export function fromRows(i: FromInputs): FromRow[] {
   const pool = (source: "shielded" | "platform", reading: PoolReading): FromRow => {
     const duffs = typeof reading === "number" ? reading : reading === "absent" ? 0 : undefined;
     const most = source === "shielded" && !i.discreet && duffs !== undefined ? (i.shieldedMost ?? null) : null;
-    const balance = most !== null && duffs !== undefined ? ofBalance(i.amount, most, duffs) : shown(duffs);
+    // A figure read before the balance fell says nothing about it.
+    const balance = most !== null && duffs !== undefined && most < duffs ? ofBalance(i.amount, most, duffs) : shown(duffs);
     const waits = source === "shielded" && i.shieldedSyncs ? t("shell.sync.items.syncing") : undefined;
     return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), waits, next: routed(source).next };
   };

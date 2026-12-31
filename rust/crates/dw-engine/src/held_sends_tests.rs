@@ -678,6 +678,21 @@ fn an_amount_of_the_free_dash_moves_to_shielded_and_platform() {
     }
 }
 
+/// Max goes there with the Dash that is free too, and spends no coin that a payment on its way
+/// uses.
+#[test]
+fn max_of_the_free_dash_moves_to_shielded_and_platform() {
+    use crate::platform::shielded_tests::core_max_lib_tests::{Route, max_spends};
+    for route in [Route::Shield, Route::Fund] {
+        for started_again in [false, true] {
+            let (wallet, ..) = two_on_their_way(started_again);
+            let spent = max_spends(&wallet.engine, &wallet.session(), wallet.id, route);
+            let case = format!("{route:?}, started again {started_again}");
+            assert_eq!(spent, Ok(vec![wallet.coins[2]]), "{case}");
+        }
+    }
+}
+
 #[test]
 fn dash_of_a_payment_on_its_way_is_never_counted() {
     held_until_it_is_abandoned(false);

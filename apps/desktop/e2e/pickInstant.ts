@@ -13,10 +13,14 @@ export interface Moment {
   enter?: (page: Page) => Promise<unknown>;
   /** Shielded can pay from the start. */
   ready?: true;
-  event: "found" | "ready" | "empty" | "late";
+  event: "found" | "ready" | "empty" | "scanned" | "late";
 }
 
 const enter = (text: string) => (page: Page) => page.getByTestId("pay-address").fill(text);
+const withAmount = async (page: Page) => {
+  await enter(PAYEE)(page);
+  await page.getByTestId("pay-amount").fill("0.0125");
+};
 
 export const MOMENTS: Moment[] = [
   { name: "a username is found while Shielded is bound", state: "isn't bound yet", enter: enterHeld, event: "found" },
@@ -24,6 +28,8 @@ export const MOMENTS: Moment[] = [
   { name: "a contact's username is found while Shielded is bound", state: "isn't bound yet", enter: (page) => enterHeld(page, CONTACT), event: "found" },
   { name: "Shielded gets ready with nobody entered", state: "is in its first scan", event: "ready" },
   { name: "Shielded gets ready for an address", state: "is in its first scan", enter: enter(PAYEE), event: "ready" },
+  { name: "Shielded gets ready for an address with an amount", state: "is in its first scan", enter: withAmount, event: "ready" },
+  { name: "the wallet's own scan ends for an address with an amount", state: "waits for the wallet's own scan", enter: withAmount, event: "scanned" },
   { name: "Shielded gets ready for a username", state: "isn't bound yet", enter: enter(USERNAME), event: "ready" },
   { name: "Shielded turns out empty with nobody entered", state: "isn't bound yet", event: "empty" },
   { name: "Shielded turns out empty for a username", state: "isn't bound yet", enter: enter(USERNAME), event: "empty" },
@@ -86,7 +92,10 @@ export async function expectPickStays(page: Page, { state, enter, event, ready }
         else seen.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
       }
       if (event === "found") w.__find();
-      else if (event !== "late") {
+      else if (event === "scanned") {
+        delete f.world.wallets[0].scanHeight;
+        f.emit({ kind: "sync", network: f.world.launch.network.dirName, status: f.world.sync });
+      } else if (event !== "late") {
         Object.assign(f.world.pending.shielded!, { account: "bound", ready: true, scanning: false, ...(event === "empty" && { balance: "0" }) });
         f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
       }
