@@ -228,7 +228,6 @@ impl NetworkSession {
         txid: Txid,
         coins: BTreeSet<OutPoint>,
     ) -> Result<InUse, EngineError> {
-        use platform_wallet::changeset::PlatformWalletPersistence;
         let (marks, read) = (self.appdb_op(move |db| {
             let (mut marks, read) = crate::tx_actions::read_sent(db, id);
             // One of a payment that is over can be left.
@@ -275,7 +274,6 @@ impl NetworkSession {
         // others the history knows better whether they are in a block.
         let persister = Arc::clone(&self.live()?.persister);
         let stored = tokio::task::spawn_blocking(move || {
-            persister.flush(id.0).map_err(|e| e.to_string())?;
             (persister.block_spent_outpoints(&id.0)).map_err(|e| e.to_string())
         });
         match stored.await? {

@@ -6010,7 +6010,7 @@ fn a_stored_payment_without_change_is_known_after_a_second_scan() {
         let pause = Arc::new(crate::coins::TestPause::default());
         let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
         *session.hub.pause_spend_claims.lock().unwrap() = Some(Arc::clone(&pause));
-        replaced_above_unsettled(&engine, &session, id, TIP);
+        replaced_above_unsettled(&engine, &session, TIP);
         assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
         let spend = match its_own {
             true => p.clone(),
@@ -6020,7 +6020,7 @@ fn a_stored_payment_without_change_is_known_after_a_second_scan() {
         let again = txs.clone();
         let next = super::block_with(txs.clone()).block_hash();
         header_chain(&session, &[(TIP + 1, next)]);
-        unsettled(&engine, &session, id, move |wm| {
+        unsettled(&engine, &session, move |wm| {
             Box::pin(async move {
                 let block = super::block_with(txs);
                 let ids = std::collections::BTreeSet::from([id.0]);
@@ -6097,7 +6097,7 @@ fn a_stored_payment_without_change_is_known_whenever_its_coin_is_claimed() {
         let pause = Arc::new(crate::coins::TestPause::default());
         let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
         *session.hub.pause_spend_claims.lock().unwrap() = Some(Arc::clone(&pause));
-        replaced_above_unsettled(&engine, &session, id, TIP);
+        replaced_above_unsettled(&engine, &session, TIP);
         assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
         let claims = |at: &str| {
             if at == when {
@@ -6112,7 +6112,7 @@ fn a_stored_payment_without_change_is_known_whenever_its_coin_is_claimed() {
         // As dash-spv scans a batch: a wallet rewound meanwhile stays behind.
         let (_, scanned) = state(&session);
         let block = super::block_with(txs.clone());
-        unsettled(&engine, &session, id, move |wm| {
+        unsettled(&engine, &session, move |wm| {
             Box::pin(async move {
                 let ids = std::collections::BTreeSet::from([id.0]);
                 wm.process_block_for_wallets(&block, block.block_hash(), TIP + 1, &ids)
@@ -6121,7 +6121,7 @@ fn a_stored_payment_without_change_is_known_whenever_its_coin_is_claimed() {
         });
         claims("before it counts");
         if state(&session).1 == scanned {
-            unsettled(&engine, &session, id, move |wm| {
+            unsettled(&engine, &session, move |wm| {
                 Box::pin(async move { wm.update_wallet_synced_height(&id.0, TIP + 1) })
             });
         }
@@ -6212,7 +6212,7 @@ fn abandoning_a_pending_payment_that_a_scanned_block_has_shows_it_as_confirmed()
 }
 
 /// [`super::deliver`] that does not wait for what the events started.
-fn unsettled<F>(engine: &Engine, session: &NetworkSession, id: WalletId, op: F)
+fn unsettled<F>(engine: &Engine, session: &NetworkSession, op: F)
 where
     F: for<'a> FnOnce(
             &'a mut platform_wallet::key_wallet_manager::WalletManager<
@@ -6223,7 +6223,6 @@ where
         + 'static,
 {
     use dash_spv::EventHandler;
-    use platform_wallet::changeset::PlatformWalletPersistence;
     let manager = session.manager().unwrap();
     let events: Vec<platform_wallet::events::WalletEvent> = engine.block_on(async move {
         let wm = manager.wallet_manager_arc();
@@ -6235,11 +6234,10 @@ where
     for event in &events {
         session.hub.on_wallet_event(event);
     }
-    session.live().unwrap().persister.flush(id.0).unwrap();
 }
 
-fn replaced_above_unsettled(engine: &Engine, session: &NetworkSession, id: WalletId, height: u32) {
-    unsettled(engine, session, id, move |wm| {
+fn replaced_above_unsettled(engine: &Engine, session: &NetworkSession, height: u32) {
+    unsettled(engine, session, move |wm| {
         Box::pin(async move {
             use platform_wallet::key_wallet_manager::WalletInterface;
             wm.truncate_above(height).unwrap();

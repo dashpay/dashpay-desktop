@@ -1028,7 +1028,6 @@ fn a_psbt_of_a_coin_spent_in_a_block_is_refused_while_the_block_stands() {
 /// history knows as spent is still refused.
 #[test]
 fn a_psbt_goes_on_where_the_store_cannot_say_which_coins_blocks_spent() {
-    use platform_wallet::changeset::PlatformWalletPersistence;
     for spent in [false, true] {
         let (_dir, engine, session, id, paid) = funded_wallet_and_funding();
         let coin = OutPoint::new(paid.txid(), 0);
@@ -1042,7 +1041,6 @@ fn a_psbt_goes_on_where_the_store_cannot_say_which_coins_blocks_spent() {
             wait_stored(&session, id, &[other.txid()]);
         }
         let persister = Arc::clone(&session.live().unwrap().persister);
-        persister.flush(id.0).unwrap();
         let db = session.data_dir().join(crate::session::WALLET_DB_FILE);
         (rusqlite::Connection::open(db).unwrap())
             .execute_batch("ALTER TABLE core_block_spends RENAME TO away")
