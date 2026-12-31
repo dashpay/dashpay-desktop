@@ -1190,6 +1190,22 @@ pub(crate) async fn sync(
     status(lib).await
 }
 
+/// Before a balance is shown: marks the wallet's notes as found
+/// ([`had_notes`]), which the pass that found them does only as it ends.
+/// Writes only where the wallet has no mark. One that can't be written is
+/// remembered for this session.
+async fn keep_found(session: &NetworkSession, wallet: WalletId, lib: &impl ShieldedLib) {
+    let kept = match lib.rest_clock().await {
+        Ok(clock) if !clock.seen.is_empty() => return,
+        Ok(_) => (observe_rest(lib, false, crate::events::unix_now()).await).map(drop),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = kept {
+        session.hub.note_shielded_unmarked(wallet);
+        tracing::warn!(%wallet, %error, "the shielded notes found were not marked");
+    }
+}
+
 /// `status` with the wallet's marked spends (DEC-1057), active network or
 /// not: they gate its sends either way.
 pub(crate) async fn marked_status(
@@ -1199,6 +1215,9 @@ pub(crate) async fn marked_status(
     mut status: ShieldedStatus,
 ) -> Result<ShieldedStatus, ShieldedError> {
     use super::earlier_payment::{Doubt, GLANCE, note_doubt, payments};
+    if status.ready && status.balance > 0 {
+        keep_found(session, wallet, lib).await;
+    }
     // Unread here, a finish reads them itself, and refuses. Only a payment to
     // someone has any.
     let to_someone = (session.leases.shield_payment_txids(wallet)).is_some_and(|txids| {
@@ -1355,6 +1374,17 @@ pub(crate) fn read_rest_clock(
         }
     }
     Ok(clock)
+}
+
+/// Whether a pass on this device ever found a note of `wallet`: each is in
+/// its [`RestClock`]. Reads no time, so a corrupt one counts too.
+pub(crate) fn had_notes(
+    db: &dw_appdb::AppDb,
+    wallet: WalletId,
+) -> Result<bool, dw_appdb::AppDbError> {
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let rows = db.settings_with_prefix(&scope, REST_PREFIX)?;
+    Ok(rows.iter().any(|(key, _)| key != REST_SCANNED))
 }
 
 /// Adds each of `seen` the clock lacks to `wallet`'s [`RestClock`] at `at`
@@ -6576,10 +6606,18 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
     info
 }
 
-/// [`ShieldedSyncInfo::used`]: a kept row, or a dispatched spend whose row no
-/// read of the history has kept yet.
+/// [`ShieldedSyncInfo::used`]: a kept row, a note a pass found, or a
+/// dispatched spend whose row no read of the history has kept yet.
 async fn used(session: &NetworkSession, wallet: WalletId) -> Option<bool> {
-    let kept = (session.appdb_op(move |db| super::shielded_kept::any(db, wallet))).await;
+    if session.hub.shielded_unmarked(wallet) {
+        return Some(true);
+    }
+    let recorded = move |db: &dw_appdb::AppDb| {
+        Ok::<_, dw_appdb::AppDbError>(
+            super::shielded_kept::any(db, wallet)? || had_notes(db, wallet)?,
+        )
+    };
+    let kept = session.appdb_op(recorded).await;
     match kept {
         Ok(true) => return Some(true),
         Ok(false) => {}
@@ -10135,10 +10173,11 @@ async fn note_given_up(session: &Arc<NetworkSession>, wallets: &BTreeSet<[u8; 32
 /// not have had their block yet. The periodic pass follows as ever.
 const NOTES_LOOKS: [u64; 3] = [3, 5, 10];
 
-/// After a move's refresh, or the first pass of a start: looks for the notes of the wallets' own operations
-/// again while no pass has found them ([`ShieldedStatus::unseen`]). A look
-/// reads Platform's proved note count and scans only where it has grown, one
-/// look at a time ([`NetworkSession::shielded_receive_check`]).
+/// After a move's refresh, or the first pass of a start: looks for the notes
+/// of the wallets' own operations again while no pass has found them
+/// ([`ShieldedStatus::unseen`]). A look reads Platform's proved note count and
+/// scans only where it has grown, one look at a time
+/// ([`NetworkSession::shielded_receive_check`]).
 pub(super) async fn look_for_own_notes(session: std::sync::Weak<NetworkSession>, epoch: u64) {
     #[cfg(test)]
     if let Some(session) = session.upgrade() {

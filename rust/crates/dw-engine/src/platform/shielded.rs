@@ -169,10 +169,10 @@ pub struct ShieldedSyncInfo {
     /// The account's ledger is established: a pass scanned it this session,
     /// or a status read found it ready.
     pub established: bool,
-    /// This device recorded an operation of the wallet's Shielded balance
-    /// that didn't fail, in this session or an earlier one: before the
-    /// account is established, its balance is worth waiting for. `None`
-    /// while the records can't be read.
+    /// This device found Dash in the wallet's Shielded balance, or recorded
+    /// an operation of it that didn't fail, in this session or an earlier
+    /// one: before the account is established, its balance is worth waiting
+    /// for. `None` while the records can't be read.
     pub used: Option<bool>,
     /// A pass is running.
     pub syncing: bool,

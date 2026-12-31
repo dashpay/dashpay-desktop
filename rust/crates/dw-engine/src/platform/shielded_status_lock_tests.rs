@@ -172,6 +172,112 @@ fn a_first_scan_leaves_readable_whether_shielded_was_used() {
     assert_eq!(used(), Some(true));
 }
 
+/// A wallet that only ever received to its Shielded balance, or was restored
+/// here with Dash in it, has no operation of its own: the note a pass found
+/// says that it is used, at once and also once it is spent. That a pass found
+/// none doesn't. Marks that can't be read say neither.
+#[test]
+fn a_note_a_pass_found_says_that_shielded_is_used() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    let used = || info(&engine, &session, wallet).used;
+    let observe = || {
+        engine.block_on(async {
+            let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+            pool::observe_rest(&lib, true, crate::events::unix_now())
+                .await
+                .unwrap();
+        });
+    };
+    observe();
+    assert_eq!(used(), Some(false), "a pass found nothing");
+    let note = platform_wallet::wallet::shielded::ShieldedNote {
+        position: 1,
+        cmx: [7; 32],
+        nullifier: [8; 32],
+        block_height: 9,
+        is_spent: false,
+        value: 5_000_000_000,
+        note_data: vec![0; 115],
+    };
+    let id = subwallet(wallet);
+    hold_store(&engine, &session).save_note(id, &note).unwrap();
+    observe();
+    assert_eq!(used(), Some(true));
+    assert!(
+        hold_store(&engine, &session)
+            .mark_spent(id, &note.nullifier)
+            .unwrap()
+    );
+    observe();
+    {
+        let _guard = hold_store(&engine, &session);
+        assert_eq!(used(), Some(true), "while a pass holds the store");
+    }
+    let appdb = session.live().unwrap().appdb;
+    assert!(!pool::had_notes(&appdb, WalletId([9; 32])).unwrap());
+    assert!(pool::had_notes(&appdb, wallet).unwrap());
+    appdb.delete_wallet(&wallet.to_string()).unwrap();
+    assert!(!pool::had_notes(&appdb, wallet).unwrap(), "removed");
+    rusqlite::Connection::open(session.data_dir().join("app.sqlite"))
+        .unwrap()
+        .execute_batch("ALTER TABLE settings_kv RENAME TO gone")
+        .unwrap();
+    assert_eq!(used(), None);
+}
+
+/// A balance is never shown before the note behind it is marked: a close
+/// right after leaves the next start to wait for it. Once marked, a status
+/// writes no more. A mark that can't be written holds no balance back, and
+/// the wallet counts as used for the session.
+#[test]
+fn a_balance_shown_marks_its_notes_first() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    let find = |n: u8| {
+        let note = platform_wallet::wallet::shielded::ShieldedNote {
+            position: u64::from(n),
+            cmx: [n; 32],
+            nullifier: [n + 100; 32],
+            block_height: 9,
+            is_spent: false,
+            value: 5_000_000_000,
+            note_data: vec![0; 115],
+        };
+        let mut store = hold_store(&engine, &session);
+        store.save_note(subwallet(wallet), &note).unwrap();
+        (store.set_last_synced_note_index(subwallet(wallet), 9)).unwrap();
+    };
+    let shown = || {
+        let status = engine.block_on(session.dashpay(wallet).shielded_status());
+        let status = status.unwrap();
+        (status.ready, status.balance)
+    };
+    let used = || info(&engine, &session, wallet).used;
+    let appdb = session.live().unwrap().appdb;
+    let marks = || pool::read_rest_clock(&appdb, wallet).unwrap().seen.len();
+    let sql = |sql: &str| {
+        let db = rusqlite::Connection::open(session.data_dir().join("app.sqlite"));
+        db.unwrap().execute_batch(sql).unwrap();
+    };
+    sql("CREATE TRIGGER full BEFORE INSERT ON settings_kv \
+         WHEN NEW.key LIKE 'shielded.rest.%' \
+         BEGIN SELECT RAISE(FAIL, 'injected'); END;");
+    find(1);
+    assert_eq!(used(), Some(false));
+    assert_eq!(shown(), (true, 5_000_000_000));
+    assert_eq!((marks(), used()), (0, Some(true)), "not written");
+
+    sql("DROP TRIGGER full;");
+    assert_eq!(shown(), (true, 5_000_000_000));
+    assert_eq!((marks(), used()), (1, Some(true)));
+    find(2);
+    assert_eq!(shown(), (true, 10_000_000_000));
+    assert_eq!(marks(), 1, "a later note is the pass's to mark");
+}
+
 /// Two wallets on the network's one coordinator, one established and the
 /// other's last pass failed, the next pass holding the store: each
 /// wallet's sync read and address are its own, whichever is read first.

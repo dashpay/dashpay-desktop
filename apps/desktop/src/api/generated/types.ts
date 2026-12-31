@@ -6031,9 +6031,9 @@ account: ShieldedAccount | null,
  */
 established: boolean,
 /**
- * This device recorded an operation of the wallet's Shielded balance:
- * before it is `established`, that balance is worth waiting for. `null`
- * while the records can't be read.
+ * This device found Dash in the wallet's Shielded balance, or recorded
+ * an operation of it: before it is `established`, that balance is worth
+ * waiting for. `null` while the records can't be read.
  */
 used: boolean | null,
 /**
