@@ -249,6 +249,8 @@ export const activity = {
     resend: "Resend",
     abandoned: "The transaction was abandoned.",
     resent: "The transaction was sent to the network again.",
+    /** After Resend. It says nothing of the first time, which may have worked. */
+    notResent: "Couldn't send the transaction again. Try again in a moment.",
     sentToContact: "Sent to contact",
     receivedFromContact: "Received from contact",
     viewContact: "View contact",

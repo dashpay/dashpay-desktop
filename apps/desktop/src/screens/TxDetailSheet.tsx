@@ -444,6 +444,9 @@ export function actionOffer(applies: boolean, walletRestored: boolean | undefine
   return walletRestored ? "gated" : "offer";
 }
 
+/** Resend reached no peer, the sync stopped first, or something else was being sent for too long. */
+const NOT_RESENT = ["no_peers", "spv_not_running", "send.route_refused"] as const;
+
 /** What a failed Abandon or Resend says: the engine's message, but the steps of a `rescanFirst`
  * refusal, why a `settledDescendant`, `platformFunding`, `withSeller` or `changed` one wasn't abandoned, which open wallet (of `wallets`)
  * a `recordUnreadable` one names, and that an Abandon refused while the wallet catches up can be
@@ -452,6 +455,7 @@ export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: r
   const unreadable = unreadableWallet(e);
   if (unreadable !== undefined) return recordUnreadableText(unreadable, wallets);
   if (what === "abandon" && hasCode(e, "rescan_in_progress")) return t("activity.abandon.catchingUp");
+  if (what === "resend" && NOT_RESENT.some((code) => hasCode(e, code))) return t("activity.detail.notResent");
   if (isAppError(e) && e.data?.kind === "txAction") {
     if (e.data.refusal === "rescanFirst") return t("activity.abandon.rescanFirst");
     if (e.data.refusal === "settledDescendant") return t("activity.abandon.settledChild");
@@ -504,7 +508,7 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
   const [confirming, setConfirming] = useState<"abandon" | "sweep" | null>(null);
   const [note, setNote] = useState<{ text: string; problem: boolean } | null>(null);
   const noteLine = useRef<HTMLParagraphElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"abandon" | "resend" | null>(null);
   const x = extras.data;
   // It comes in under the buttons, often below the sheet's edge.
   useEffect(() => {
@@ -528,7 +532,7 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
   // After an abandon the actions go, but its note stays.
   if (!x || (!can && !gated && !note)) return null;
   const run = async (what: "abandon" | "resend") => {
-    setBusy(true);
+    setBusy(what);
     setNote(null);
     const restartingSweep = what === "resend" && x.abandoned;
     try {
@@ -549,7 +553,7 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
       const pending = restartingSweep && hasCode(e, "send.broadcast_unknown");
       setNote({ text: pending ? t("activity.abandon.sweepResendUnknown") : actionProblem(e, what, wallets), problem: !pending });
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   const hint = abandonHint(x);
@@ -572,10 +576,10 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
             {t("activity.abandon.sweepResendQuestion")}
           </p>
           <div className="sheet-actions">
-            <DashButton variant="tintedGray" size="large" disabled={busy} onClick={() => setConfirming(null)}>
+            <DashButton variant="tintedGray" size="large" disabled={busy !== null} onClick={() => setConfirming(null)}>
               {t("activity.abandon.sweepResendCancel")}
             </DashButton>
-            <DashButton variant="tintedBlue" size="large" data-testid="tx-sweep-resend-confirm" disabled={busy} onClick={() => void run("resend")}>
+            <DashButton variant="tintedBlue" size="large" data-testid="tx-sweep-resend-confirm" disabled={busy !== null} onClick={() => void run("resend")}>
               {t("activity.abandon.sweepResendConfirm")}
             </DashButton>
           </div>
@@ -591,10 +595,10 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
             {abandonQuestion(x)}
           </p>
           <div className="sheet-actions">
-            <DashButton variant="tintedGray" size="large" disabled={busy} onClick={() => setConfirming(null)}>
+            <DashButton variant="tintedGray" size="large" disabled={busy !== null} onClick={() => setConfirming(null)}>
               {t("activity.detail.keep")}
             </DashButton>
-            <DashButton variant="plainRed" size="large" data-testid="tx-abandon-confirm" disabled={busy} aria-busy={busy} onClick={() => void run("abandon")}>
+            <DashButton variant="plainRed" size="large" data-testid="tx-abandon-confirm" disabled={busy !== null} aria-busy={busy !== null} onClick={() => void run("abandon")}>
               {busy && <span className="spinner" aria-hidden="true" />}
               {t("activity.detail.abandon")}
             </DashButton>
@@ -604,12 +608,12 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
         can && (
           <div className="sheet-actions">
             {shown(resend) && (
-              <DashButton variant="tintedBlue" size="large" data-testid="tx-resend" disabled={busy || resend === "waiting"} onClick={() => (x.abandoned ? setConfirming("sweep") : void run("resend"))}>
-                {t("activity.detail.resend")}
+              <DashButton variant="tintedBlue" size="large" data-testid="tx-resend" disabled={busy !== null || resend === "waiting"} onClick={() => (x.abandoned ? setConfirming("sweep") : void run("resend"))}>
+                {t(busy === "resend" ? "pay.route.card.finishing" : "activity.detail.resend")}
               </DashButton>
             )}
             {shown(abandon) && (
-              <DashButton variant="plainRed" size="large" data-testid="tx-abandon" disabled={busy || abandon === "waiting"} onClick={() => setConfirming("abandon")}>
+              <DashButton variant="plainRed" size="large" data-testid="tx-abandon" disabled={busy !== null || abandon === "waiting"} onClick={() => setConfirming("abandon")}>
                 {t("activity.detail.abandon")}
               </DashButton>
             )}

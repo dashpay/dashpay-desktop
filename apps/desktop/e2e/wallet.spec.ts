@@ -1176,8 +1176,26 @@ test.describe("Activity", () => {
     await page.getByTestId("tx-label-save").click();
     await expect(page.getByTestId("tx-detail").getByText("Lunch").first()).toBeVisible();
 
-    await page.getByTestId("tx-resend").click();
-    await expect(page.getByTestId("tx-action-note")).toBeVisible();
+    const resend = page.getByTestId("tx-resend");
+    const note = page.getByTestId("tx-action-note");
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("resend_transaction"));
+    await resend.click();
+    await expect(resend).toHaveText("Sending…");
+    await expect(resend).toBeDisabled();
+    await expect(page.getByTestId("tx-abandon")).toBeDisabled();
+    await expect(note).toHaveCount(0);
+    await release.evaluate((answer) => answer());
+    await expect(note).toHaveText("The transaction was sent to the network again.");
+    await expect(resend).toHaveText("Resend");
+    for (const code of ["no_peers", "spv_not_running", "send.route_refused"] as const) {
+      await page.evaluate((code) => window.__dwFixture!.fail("resend_transaction", { code, message: "fixture", data: null }), code);
+      await resend.click();
+      await expect(note, code).toHaveText("Couldn't send the transaction again. Try again in a moment.");
+      await expect(resend).toBeEnabled();
+      await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", null));
+      await resend.click();
+      await expect(note).toHaveText("The transaction was sent to the network again.");
+    }
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-detail-actions").locator(".tx-actions-question")).toHaveText(
       "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",

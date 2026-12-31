@@ -90,6 +90,12 @@ describe("the abandon confirmation", () => {
   });
 });
 
+describe("a refused resend", () => {
+  it.each(["no_peers", "spv_not_running", "send.route_refused"])("says that it couldn't send it again (%s)", (code) => {
+    expect(actionProblem({ code, message: "engine text", data: null }, "resend")).toBe("Couldn't send the transaction again. Try again in a moment.");
+  });
+});
+
 describe("a refused abandon", () => {
   const refused = (refusal: string, message: string) => ({ code: "tx_action_refused", message, data: { kind: "txAction", refusal } });
 
