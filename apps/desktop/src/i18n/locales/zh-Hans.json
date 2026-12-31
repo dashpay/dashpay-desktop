@@ -2298,7 +2298,7 @@
   "errors.explore.gone": "目录中没有此地点。",
   "errors.explore.unreadable": "无法读取目录。",
   "errors.fundingHeld.denomination": "另有 {amount} 已锁定或暂留中。已混币资金单独存放，不用于此操作。",
-  "errors.fundingHeld.dust": "另有 {amount} 已锁定或暂留中。小额币为安全起见保持锁定；您可以在选币中解锁这些币。",
+  "errors.fundingHeld.dust": "另有 {amount} 已锁定或暂留中。小额币保持锁定，以保护您的隐私。如需继续，请向此钱包添加更多 Dash。",
   "errors.fundingHeld.masternode": "另有 {amount} 已锁定或暂留中，其中一部分用于主节点。",
   "errors.fundingHeld.reserved": "另有 {amount} 已锁定或暂留中，其中一部分用于尚未完成的事项。请完成该事项或稍候，然后重试。",
   "errors.fundingHeld.unavailable": "另有 {amount} 暂不可用。请稍后重试。",

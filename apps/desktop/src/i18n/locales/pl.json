@@ -2298,7 +2298,7 @@
   "errors.explore.gone": "Tego miejsca nie ma w katalogu.",
   "errors.explore.unreadable": "Nie udało się odczytać katalogu.",
   "errors.fundingHeld.denomination": "Dodatkowo zablokowane lub wstrzymane: {amount}. Zmiksowane monety są trzymane osobno.",
-  "errors.fundingHeld.dust": "Dodatkowo zablokowane lub wstrzymane: {amount}. Drobne monety pozostają zablokowane dla ochrony; można je odblokować w sekcji Wybór monet.",
+  "errors.fundingHeld.dust": "Dodatkowo zablokowane lub wstrzymane: {amount}. Drobne monety pozostają zablokowane, aby chronić Twoją prywatność. Aby kontynuować, dodaj więcej monet Dash do tego portfela.",
   "errors.fundingHeld.masternode": "Dodatkowo zablokowane lub wstrzymane: {amount}, częściowo dla masternoda.",
   "errors.fundingHeld.reserved": "Dodatkowo zablokowane lub wstrzymane: {amount}, częściowo na coś niedokończonego. Dokończ to lub poczekaj i spróbuj ponownie.",
   "errors.fundingHeld.unavailable": "Dodatkowo jeszcze niedostępne: {amount}. Spróbuj ponownie później.",

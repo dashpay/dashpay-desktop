@@ -2298,7 +2298,7 @@
   "errors.explore.gone": "f9d921bbd6",
   "errors.explore.unreadable": "bb2307dabb",
   "errors.fundingHeld.denomination": "4ae51fb77e",
-  "errors.fundingHeld.dust": "6f2cf46dc9",
+  "errors.fundingHeld.dust": "2afb187d0a",
   "errors.fundingHeld.masternode": "6ea9e2bfb9",
   "errors.fundingHeld.reserved": "65f13f06a7",
   "errors.fundingHeld.unavailable": "d67bcbb1d8",

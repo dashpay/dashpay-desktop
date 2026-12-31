@@ -32,6 +32,9 @@ it("explains the held amount and its primary reason without leaking it in discre
     expect(sentence).toContain("Another 123 ");
     expect(heldText(123, reason, String, "#.##")).toBe(sentence?.replace("123", "#.##"));
   }
+  // Spending such coins together with others links the wallet's addresses.
+  expect(heldText(123, "dust", String)).toMatch(/stay locked to protect your privacy\. To go on, add more Dash/);
+  expect(heldText(123, "dust", String)).not.toMatch(/unlock/i);
   expect(heldText(123, "unknown", String)).toBeNull();
   expect(heldText(0, "dust", String)).toBeNull();
 });

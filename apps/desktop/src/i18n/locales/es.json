@@ -2298,7 +2298,7 @@
   "errors.explore.gone": "Este lugar no está en el directorio.",
   "errors.explore.unreadable": "No se pudo leer el directorio.",
   "errors.fundingHeld.denomination": "Importe adicional bloqueado o retenido: {amount}. Las monedas mezcladas se guardan aparte de esto.",
-  "errors.fundingHeld.dust": "Importe adicional bloqueado o retenido: {amount}. Las monedas pequeñas se mantienen bloqueadas como protección; puedes desbloquearlas en Selección de monedas.",
+  "errors.fundingHeld.dust": "Importe adicional bloqueado o retenido: {amount}. Las monedas pequeñas se mantienen bloqueadas para proteger tu privacidad. Para continuar, añade más Dash a esta billetera.",
   "errors.fundingHeld.masternode": "Importe adicional bloqueado o retenido: {amount}, en parte para un masternode.",
   "errors.fundingHeld.reserved": "Importe adicional bloqueado o retenido: {amount}, en parte para algo sin terminar. Termínalo o espera, y vuelve a intentarlo.",
   "errors.fundingHeld.unavailable": "Importe adicional aún no disponible: {amount}. Inténtalo más tarde.",

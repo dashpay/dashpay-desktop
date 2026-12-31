@@ -2298,7 +2298,7 @@
   "errors.explore.gone": "Este local não está no diretório.",
   "errors.explore.unreadable": "Não foi possível ler o diretório.",
   "errors.fundingHeld.denomination": "Valor adicional bloqueado ou retido: {amount}. As moedas misturadas são mantidas separadas disto.",
-  "errors.fundingHeld.dust": "Valor adicional bloqueado ou retido: {amount}. Moedas pequenas ficam bloqueadas por proteção; você pode desbloqueá-las em Seleção de moedas.",
+  "errors.fundingHeld.dust": "Valor adicional bloqueado ou retido: {amount}. Moedas pequenas ficam bloqueadas para proteger sua privacidade. Para continuar, adicione mais Dash a esta carteira.",
   "errors.fundingHeld.masternode": "Valor adicional bloqueado ou retido: {amount}, parte para um masternode.",
   "errors.fundingHeld.reserved": "Valor adicional bloqueado ou retido: {amount}, parte para algo não concluído. Conclua ou aguarde e tente novamente.",
   "errors.fundingHeld.unavailable": "Valor adicional ainda não disponível: {amount}. Tente novamente mais tarde.",
