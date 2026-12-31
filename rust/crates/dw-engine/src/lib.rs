@@ -36,6 +36,7 @@ pub mod csv_export;
 #[path = "../tests/common/device_auth.rs"]
 mod device_auth;
 mod dex_rows;
+mod dropped_locks;
 mod engine;
 mod error;
 mod events;

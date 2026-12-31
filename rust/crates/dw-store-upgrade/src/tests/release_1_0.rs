@@ -508,6 +508,33 @@ fn a_failed_open_of_a_file_just_converted_offers_its_backup() {
     );
 }
 
+/// The app repairs a converted file before upstream migrates it, and the start
+/// stops there, more than once. The release's backup stays this wallet's; one
+/// more change that nobody noted retires it.
+#[test]
+fn a_repair_of_a_converted_file_leaves_the_releases_backup_its_own() {
+    for f in [store("v1.0.1"), fixture("v0.2.0")] {
+        let (backup, _) = convert_only(&f, now()).unwrap();
+        let change = |noted: bool| {
+            let mut conn = rusqlite::Connection::open(f.wallet()).unwrap();
+            let tx = conn.transaction().unwrap();
+            tx.execute("UPDATE core_utxos SET value = value + 1", [])
+                .unwrap();
+            if noted {
+                crate::note_repair(&f.net, &tx).unwrap();
+                assert_eq!(crate::snapshot::of_live(&f.net, &backup), Some(true));
+            }
+            tx.commit().unwrap();
+            crate::snapshot::of_live(&f.net, &backup)
+        };
+        assert_eq!(change(true), Some(true));
+        assert_eq!(change(true), Some(true));
+        let kept = take_snapshot(&f.net, later(30)).unwrap();
+        assert_eq!(kept.dir(), backup.dir());
+        assert_eq!(change(false), Some(false));
+    }
+}
+
 /// A copy of a converted file is one no released build opens: under the name
 /// of a before-upgrade backup it still doesn't count as one.
 #[test]

@@ -1821,8 +1821,11 @@ mod deep_envelope_tests {
         }
         let missing = || PlatformWalletError::WalletNotFound(String::new());
         for wrapped in [refused(missing()), dispatched(refused(missing()))] {
-            let read = EngineError::from(wrapped);
-            assert!(matches!(read, EngineError::WalletNotFound(_)), "{read:?}");
+            let read = crate::EngineError::from(wrapped);
+            assert!(
+                matches!(read, crate::EngineError::WalletNotFound(_)),
+                "{read:?}"
+            );
         }
     }
 

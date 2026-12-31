@@ -1709,7 +1709,8 @@ fn settled_in_store(
 /// Replays the original release set subject to newer spend evidence.
 /// Only marked payments are swept; one mined or InstantSend-locked since
 /// (a height-only row, a record in a block or locked, a stored lock) counts
-/// again and is left. So is one only an unverified lock settles (#859),
+/// again and is left. So is one whose lock the upgrade of a 1.0 store
+/// dropped ([`crate::dropped_locks`], as unverified ones before, #859),
 /// and one built on a payment left that way (#1210): its marks go, so it
 /// loads pending with Abandon offered again, unless a drop's verdict or a
 /// stored block's spend says it can never confirm. So is one another
@@ -1750,7 +1751,10 @@ pub(crate) fn finish_marked_abandons(
                 Some((txid, copy))
             })
             .collect();
+        // Those whose lock the upgrade of a 1.0 store dropped.
+        let lock_dropped = crate::dropped_locks::noted(appdb, wallet)?;
         if marks.is_empty() {
+            crate::dropped_locks::forget(appdb, wallet, &lock_dropped)?;
             continue;
         }
         #[cfg(test)]
@@ -1782,14 +1786,15 @@ pub(crate) fn finish_marked_abandons(
         // The marked payments left as settled, each with its copy and
         // whether only a lock settles it (#1210).
         let mut settled: Vec<(Txid, Option<Transaction>, bool)> = Vec::new();
-        // Of those, the ones only an unverified lock settles (#859).
+        // Of those, the ones only a lock settles that the upgrade dropped:
+        // like the unverified ones of older stores (#859).
         let mut unverified = BTreeSet::new();
         for (t, copy) in marks {
             if persisted.recordless.contains(&t) && !persisted.unconfirmed.contains(&t) {
                 settled.push((t, copy, false));
                 continue;
             }
-            if locked.verified.contains(&t) || locked.unverified.contains(&t) {
+            if locked.verified.contains(&t) || lock_dropped.contains(&t) {
                 if !locked.verified.contains(&t) {
                     unverified.insert(t);
                 }
@@ -1858,6 +1863,7 @@ pub(crate) fn finish_marked_abandons(
             marked.retain(|t| !spared.contains(t));
         }
         if pending.is_empty() && unverified.is_empty() {
+            crate::dropped_locks::forget(appdb, wallet, &lock_dropped)?;
             continue;
         }
         let (mut spent_by_others, mut mined_spends) = (HashSet::new(), HashMap::new());
@@ -1939,7 +1945,7 @@ pub(crate) fn finish_marked_abandons(
         let claims = |t: &Txid| {
             persisted.records.contains(t) || sent_marks().is_some_and(|s| s.contains_key(t))
         };
-        // An unverified lock may be a valid one stored before V023: its
+        // A dropped lock may be a valid one: its
         // payment is never swept, and loads pending with Abandon offered
         // again, unless a drop's verdict or a block's spend says it can
         // never confirm (#859). What descends from a settled payment may
@@ -2010,6 +2016,7 @@ pub(crate) fn finish_marked_abandons(
             tracing::info!(%wallet, unmarked = unmark.len(), held = keep.len(), "kept abandoned payments that may still settle");
         }
         let Some(&root) = pending.keys().next() else {
+            crate::dropped_locks::forget(appdb, wallet, &lock_dropped)?;
             continue;
         };
         let scope = wallet.to_string();
@@ -2084,6 +2091,7 @@ pub(crate) fn finish_marked_abandons(
         persister
             .store(wallet.0, changeset)
             .map_err(|e| storage(&e))?;
+        crate::dropped_locks::forget(appdb, wallet, &lock_dropped)?;
     }
     Ok(holds)
 }

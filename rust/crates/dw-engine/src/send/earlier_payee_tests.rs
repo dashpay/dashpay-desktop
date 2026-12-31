@@ -146,7 +146,7 @@ fn a_person_never_paid_is_answered_for_in_any_state() {
     let mut xpub =
         ExtendedPubKey::from_priv(&ExtendedPrivKey::new_master(network, &[7; 64]).unwrap());
     xpub.depth = 3;
-    xpub.child_number = ChildNumber::Hardened { index: 0 };
+    xpub.child_number = ChildNumber::Hardened(key_wallet::ChildIndex::ZERO);
     let watched = f
         .engine
         .block_on((f.session).import_watch_only(xpub.to_string(), Default::default()))

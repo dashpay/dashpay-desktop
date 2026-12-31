@@ -16,7 +16,9 @@
 //! signature as it runs, so its `Ok(false)` alone keeps the claim (S1). It
 //! is kept when anything of its tree is settled in any wallet of the file,
 //! or may be (a lock row of any kind, a sweep's named winner), or when that
-//! can't be told (S2), and when it is mined or locked (S6).
+//! can't be told (S2), and when it is mined or locked (S6). The upgrade of a
+//! 1.0 store drops its lock rows once this ran; what a row kept then is
+//! judged without it at the next start, but for a claim put back with one.
 //!
 //! The store's schema is read only at the versions this build was checked
 //! against ([`KNOWN_SCHEMA`]); any other repairs nothing. The repair runs in
@@ -493,6 +495,7 @@ pub(crate) fn repair(network_dir: &Path, appdb: &AppDb) -> Result<Outcome, Engin
     }
     apply(&tx, &drops).map_err(storage)?;
     stage(appdb, &drops, &restores)?;
+    dw_store_upgrade::note_repair(network_dir, &tx).map_err(storage)?;
     #[cfg(test)]
     if stop_here(network_dir, Stop::BeforeCommit) {
         return Err(storage("test: stopped before the commit"));
