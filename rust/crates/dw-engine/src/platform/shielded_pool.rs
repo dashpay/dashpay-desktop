@@ -7029,6 +7029,7 @@ impl ShieldedLib for PwShielded {
                 &CachedOrchardProver::new(),
             )
             .await
+            .map(drop)
             .map_err(|e| SpendError::Library(Box::new(e)))
     }
 
@@ -7089,6 +7090,7 @@ impl ShieldedLib for PwShielded {
                 &CachedOrchardProver::new(),
             )
             .await
+            .map(drop)
             .map_err(|e| SpendError::Library(Box::new(e)))
     }
 
@@ -7562,7 +7564,8 @@ impl ShieldedLib for PwShielded {
                 Some(APPLY_CHAIN_LOCK_WAIT),
                 None,
             )
-            .await;
+            .await
+            .map(drop);
         if applied.is_ok()
             && let Some((before, credits)) = before
             && let Err(error) = self.keep_payment(outpoint.txid, raw, credits, before).await

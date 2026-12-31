@@ -1322,6 +1322,8 @@ fn wallet_leaf(e: platform_wallet::PlatformWalletError) -> PlatformError {
         | Pw::ShieldedSpendUnconfirmed { .. }
         | Pw::ShieldedBroadcastMaybeDelivered(_)
         | Pw::MasternodeWithdrawalUnconfirmed { .. }
+        // It may have left before the wallet saw the lock that beat it.
+        | Pw::TransactionSuperseded { .. }
         | Pw::TransactionBroadcastUnconfirmed(_)) => {
             tracing::info!("a broadcast's outcome is unconfirmed: {e}");
             PlatformError::BroadcastUnknown {
@@ -1728,6 +1730,10 @@ mod mapping_tests {
                 reason: reason(),
             },
             PlatformWalletError::TransactionBroadcastUnconfirmed(reason()),
+            PlatformWalletError::TransactionSuperseded {
+                txid: dashcore::Txid::from_byte_array([1; 32]),
+                by: dashcore::Txid::from_byte_array([2; 32]),
+            },
         ];
         let unknown = PlatformError::BroadcastUnknown {
             artifact: String::new(),

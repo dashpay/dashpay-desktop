@@ -1079,7 +1079,7 @@ impl FundLib for PwFund {
                 None,
             )
             .await?;
-        let after = (changes.addresses.iter())
+        let after = (changes.value.addresses.iter())
             .find(|e| PlatformAddress::P2pkh(e.address.to_bytes()) == to)
             .map(|e| e.funds.balance);
         Ok(after.map(|a| a.saturating_sub(before)))
@@ -1121,7 +1121,7 @@ impl FundLib for PwFund {
                 None,
             )
             .await?;
-        let after = (changes.addresses.iter())
+        let after = (changes.value.addresses.iter())
             .find(|e| PlatformAddress::P2pkh(e.address.to_bytes()) == to)
             .map(|e| e.funds.balance);
         Ok(after.map(|a| a.saturating_sub(before)))

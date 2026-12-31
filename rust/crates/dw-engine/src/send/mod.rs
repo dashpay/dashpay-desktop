@@ -3326,6 +3326,13 @@ pub(crate) fn broadcast_result(
         Err(PlatformWalletError::TransactionBroadcastUnconfirmed(reason)) => {
             Err(SendFailure::BroadcastUnknown { reason }.into())
         }
+        // It may have left before the wallet saw the lock that beat it.
+        Err(e @ PlatformWalletError::TransactionSuperseded { .. }) => {
+            Err(SendFailure::BroadcastUnknown {
+                reason: e.to_string(),
+            }
+            .into())
+        }
         Err(other) if !first => Err(SendFailure::BroadcastUnknown {
             reason: format!("not sent this time: {other}"),
         }
@@ -4231,6 +4238,23 @@ mod tests {
             assert!(reason_means_no_peers(old), "{old}");
         }
         assert!(!reason_means_no_peers("bad-txns-inputs-missingorspent"));
+    }
+
+    /// The wallet can learn of the lock that beat a payment after its first
+    /// send left.
+    #[test]
+    fn a_payment_the_library_calls_beaten_has_an_unknown_outcome() {
+        for first in [true, false] {
+            let sent = broadcast_result(
+                Err(PlatformWalletError::TransactionSuperseded {
+                    txid: dashcore::Txid::from_byte_array([1; 32]),
+                    by: dashcore::Txid::from_byte_array([2; 32]),
+                }),
+                first,
+            );
+            assert_eq!(attempt_outcome(&sent), Outcome::MaybeSent);
+            assert_eq!(settle(first, &sent), Phase::Unknown);
+        }
     }
 
     #[test]
