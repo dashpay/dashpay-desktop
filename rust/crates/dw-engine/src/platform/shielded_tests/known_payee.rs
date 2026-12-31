@@ -427,8 +427,7 @@ fn a_payment_that_is_only_started_counts() {
         &fx,
         &To {
             payee: KnownPayee {
-                identity: dpp::prelude::Identifier::new([0x42; 32])
-                    .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
+                identity: bob(),
                 ..known(false, &[]).payee
             },
             accept_earlier: Vec::new(),
@@ -543,4 +542,70 @@ fn an_abandoned_payment_stands_in_the_way_from_either_balance() {
         pay(&fx, &lib, by, true, &[OutPoint::new(left, 0)]).unwrap();
         assert_eq!(standing(&fx, &lib, true), [], "{by:?}: it went past");
     }
+}
+
+/// A payment by username from the Shielded balance waits for one from the Dash
+/// wallet to them that was started first, and somebody else's doesn't.
+#[test]
+fn a_send_waits_for_the_one_started_before() {
+    let fx = Fixture::new(0);
+    let to = |identity: String| abandoned_payment::To {
+        identity: Some(identity),
+        ..Default::default()
+    };
+    let started = earlier::Makes::to(&fx.s, fx.wallet, "", Some(&alice()));
+    let turn = |to: abandoned_payment::To| {
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        (fx.s.rt).spawn(async move { earlier::turn_to(&s, wallet, &to).await.map(drop) })
+    };
+    fx.engine.block_on(turn(to(bob()))).unwrap().unwrap();
+    let waits = turn(to(alice().identity));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!waits.is_finished(), "it did not wait");
+    drop(started);
+    fx.engine.block_on(waits).unwrap().unwrap();
+}
+
+/// "Send anyway" counts for the person who is paid: an arrival at somebody else
+/// is told all the same, and nothing is noted for them.
+#[test]
+fn send_anyway_counts_for_the_person_paid() {
+    let fx = Fixture::new(0);
+    let lib = real_rows(&fx);
+    let at = no_result(&fx, &lib, true, SpentRead::Unspent);
+    let went = |identity: String| {
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        fx.engine.block_on(async move {
+            let to = abandoned_payment::To {
+                identity: Some(identity),
+                ..Default::default()
+            };
+            let past = Default::default();
+            super::super::payee_paid(&s, wallet, &to, &[at.txid], &past).await
+        });
+    };
+    assert_eq!(tells(&fx), [at.txid]);
+    went(bob());
+    assert_eq!(tells(&fx), [at.txid], "it was not to them");
+    went(alice().identity);
+    assert_eq!(tells(&fx), []);
+
+    let to_bob = To {
+        payee: KnownPayee {
+            identity: bob(),
+            ..known(false, &[]).payee
+        },
+        ..known(false, &[at])
+    };
+    let (s, wallet, looks) = (Arc::clone(&fx.s), fx.wallet, Arc::clone(&lib));
+    let payee = parsed(&fx, &to_bob);
+    let until = Instant::now() + LOOK;
+    let goes = async move { earlier::admit_held(&s, wallet, &*looks, &payee, until).await };
+    drop(fx.engine.block_on(goes).unwrap());
+    assert_eq!(tells(&fx), []);
+}
+
+fn bob() -> String {
+    dpp::prelude::Identifier::new([0x42; 32])
+        .to_string(dpp::platform_value::string_encoding::Encoding::Base58)
 }

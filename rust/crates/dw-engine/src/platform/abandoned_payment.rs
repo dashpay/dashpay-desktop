@@ -58,6 +58,9 @@ pub(crate) fn recipient_key(txid: &str) -> String {
 
 /// What an Abandon writes under [`ask_key`], with its own marks.
 pub(crate) const TELL: &str = "tell";
+/// The same for one the wallet didn't send: a new payment has nothing to do
+/// with whom else it pays.
+pub(crate) const RECEIVED: &str = "received";
 const SEEN: &str = "seen";
 
 /// What was said of an abandoned payment, as [`ask_key`] keeps it: words, and
@@ -68,6 +71,8 @@ struct Said {
     tells: bool,
     /// The user saw that it arrived.
     seen: bool,
+    /// The wallet didn't send it ([`RECEIVED`]).
+    received: bool,
     /// The outputs whose recipient another payment went out to, past the
     /// question: nothing more is said to those.
     past: BTreeSet<u32>,
@@ -80,6 +85,7 @@ impl Said {
             match word {
                 TELL => said.tells = true,
                 SEEN => said.seen = true,
+                RECEIVED => said.received = true,
                 "" => {}
                 vout => match vout.parse() {
                     Ok(vout) => drop(said.past.insert(vout)),
@@ -98,6 +104,9 @@ impl Said {
         }
         if self.seen {
             words.push(SEEN.to_owned());
+        }
+        if self.received {
+            words.push(RECEIVED.to_owned());
         }
         words.extend(self.past.iter().map(ToString::to_string));
         words.join(" ")
@@ -154,6 +163,9 @@ pub struct AbandonedPayment {
     pub from: PaidFrom,
     /// The wallet's records don't say that it was to them.
     pub unsure: bool,
+    /// The records of the open payments from the Shielded balance can't be read:
+    /// this stands for whatever they say.
+    pub unread: bool,
 }
 
 /// Whom a payment to a contact or username was to.
@@ -175,6 +187,17 @@ struct Found {
     arrived: bool,
     line: HashSet<Txid>,
     coins: HashSet<OutPoint>,
+}
+
+/// What the records say of outputs that may be to the recipient of a new payment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// They paid them.
+    Paid,
+    /// The payment was to them, but not which of the outputs.
+    Them,
+    /// It was to somebody.
+    Nobody,
 }
 
 /// An abandoned payment of the history's; `open`: it is in no block, and not
@@ -300,10 +323,8 @@ async fn found(
         let scope = wallet.to_string();
         // One that is no text is there all the same.
         let read = |key: &str| -> Result<Option<String>, dw_appdb::AppDbError> {
-            let rows = db.settings_with_prefix_lossy(&scope, key)?;
-            Ok((rows.into_iter())
-                .find(|(found, _)| found == key)
-                .map(|(_, value)| value.unwrap_or_else(|| SOMEBODY.into())))
+            let kept = db.setting_kept(&scope, key)?;
+            Ok(kept.map(|value| value.unwrap_or_else(|| SOMEBODY.into())))
         };
         (txids.into_iter())
             .map(|txid| {
@@ -319,6 +340,9 @@ async fn found(
     let mut found = Vec::new();
     for (a, (ask, recipient)) in all.into_iter().zip(kept) {
         let said = Said::read(ask.as_deref());
+        if said.received && recipient.is_none() {
+            continue;
+        }
         let tells = !said.seen && (said.tells || accepted.contains(&a.txid));
         if !a.open && !tells {
             continue;
@@ -331,7 +355,7 @@ async fn found(
             });
             theirs.map(|(vout, _)| vout).collect()
         };
-        let mut push = |vouts: Vec<u32>, to: Option<&Address>, known: bool, unsure: bool| {
+        let mut push = |vouts: Vec<u32>, to: Option<&Address>, known: Known| {
             if vouts.is_empty() {
                 return;
             }
@@ -341,9 +365,9 @@ async fn found(
             found.push(Found {
                 txid: a.txid,
                 vouts,
-                duffs: known.then_some(duffs),
+                duffs: (known == Known::Paid).then_some(duffs),
                 to: to.cloned(),
-                unsure,
+                unsure: known == Known::Nobody,
                 arrived: !a.open,
                 line: a.line.clone(),
                 coins: a.coins.clone(),
@@ -355,7 +379,7 @@ async fn found(
             let script = address.script_pubkey();
             let vouts = paid(&|s| *s == script);
             if asked.insert(script) {
-                push(vouts, Some(address), true, false);
+                push(vouts, Some(address), Known::Paid);
             }
         }
         let Some(identity) = to.identity.as_deref() else {
@@ -369,7 +393,7 @@ async fn found(
         let elsewhere =
             |is: &dyn Fn(&ScriptBuf) -> bool| paid(&|script| !asked.contains(script) && is(script));
         let Some(sealed) = recipient else {
-            push(elsewhere(&theirs), None, true, false);
+            push(elsewhere(&theirs), None, Known::Paid);
             continue;
         };
         match open(session, wallet, a.txid, &sealed) {
@@ -378,11 +402,12 @@ async fn found(
                     .map(|address| address.assume_checked().script_pubkey());
                 let read = script.is_ok();
                 let paid = |s: &ScriptBuf| script.as_ref().map_or(true, |script| script == s);
-                push(elsewhere(&paid), None, read, false);
+                let known = if read { Known::Paid } else { Known::Them };
+                push(elsewhere(&paid), None, known);
             }
             Some(_) => {}
             // It was to some contact or username: it may be them.
-            None => push(elsewhere(&|_| true), None, false, true),
+            None => push(elsewhere(&|_| true), None, Known::Nobody),
         }
     }
     for (txid, (_, recipient)) in lone.into_iter().zip(of_lone) {
@@ -468,7 +493,10 @@ pub(crate) async fn admit(
     })?;
     if let Some(open) = sends.iter().find(|open| !accepted.contains(&open.id)) {
         let txid = open.id.to_string();
-        return Err(ShieldedError::EarlierOpen { txid });
+        return Err(match open.is_unread() {
+            true => ShieldedError::EarlierUnchecked { txid },
+            false => ShieldedError::EarlierOpen { txid },
+        });
     }
     // Not one that wasn't asked about, as they share a coin. Nor one that may
     // have been to somebody else, who is still to be asked about it.
@@ -501,8 +529,10 @@ pub(crate) async fn standing(
             to: f.to.map(|a| a.to_string()),
             arrived: f.arrived,
             from: PaidFrom::Dash,
+            unread: false,
         })
         .chain(sends.into_iter().map(|open| AbandonedPayment {
+            unread: open.is_unread(),
             txid: open.id.to_string(),
             duffs: open.duffs,
             to: open.to.map(|a| a.to_string()),
@@ -592,7 +622,7 @@ async fn keep_said(
 
 /// Keeps whom the payment `txid` to `address` is to, before it is sent, sealed
 /// as the wallet's other private details are, or else that it is to one of the
-/// contacts or usernames ([`SOMEBODY`]). An error where neither is stored: it
+/// contacts or usernames ([`SOMEBODY`]). An error where no note is stored: it
 /// must not be sent then.
 pub(crate) async fn keep_recipient(
     session: &NetworkSession,
@@ -617,7 +647,11 @@ pub(crate) async fn keep_recipient(
             let sealed = shielded_metadata::seal(&vault, &scope, &key, &recipient);
             sealed.and_then(|sealed| store(&sealed)).or_else(|error| {
                 tracing::warn!(%txid, %error, "whom a payment is to was not kept");
-                store(SOMEBODY)
+                // A note from an earlier try of it says more.
+                match db.setting_kept(&scope, &key)? {
+                    Some(_) => Ok(()),
+                    None => store(SOMEBODY),
+                }
             })
         })
         .await

@@ -527,7 +527,7 @@ pub(crate) async fn pay(
         call.payee.as_ref(),
         &call.accept_earlier,
     )?;
-    let accepted = payee.accepted().to_vec();
+    let (to, accepted) = (payee.to().clone(), payee.accepted().to_vec());
     let admitted = admit_payee(session, wallet_id, payee).await?;
     // Before the move lock, as "Add from Dash wallet" takes them: no Core
     // payment to the contact reserves while this one does.
@@ -575,7 +575,7 @@ pub(crate) async fn pay(
         let _ = session.end_flow(call.grant.clone());
     }
     if ran.is_ok() && leg.state == PayoutState::Sent {
-        payee_paid(session, wallet_id, &accepted, &admitted.on_record()).await;
+        payee_paid(session, wallet_id, &to, &accepted, &admitted.on_record()).await;
     }
     match ran {
         Ok((record, _)) => Ok(ContactPayOutcome {

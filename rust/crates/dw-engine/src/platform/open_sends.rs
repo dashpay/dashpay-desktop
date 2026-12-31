@@ -57,6 +57,16 @@ pub(super) struct OpenSend {
     pub(super) ends: bool,
 }
 
+/// The id that stands for the open payments whose records can't be read: the user
+/// is warned once, whatever they are.
+const UNREAD: [u8; 32] = [0; 32];
+
+impl OpenSend {
+    pub(super) fn is_unread(&self) -> bool {
+        self.id == Txid::from_byte_array(UNREAD)
+    }
+}
+
 /// What the records say an open payment paid.
 enum Paid {
     Nothing,
@@ -77,11 +87,19 @@ pub(super) async fn to_them(
     let mut open = match open(session, wallet).await {
         Ok(open) if open.is_empty() => return Ok(Vec::new()),
         Ok(open) => open,
+        // Without its secret a wallet has no Shielded balance to pay from.
+        Err(_) if !session.vault().has_wallet_secret(&wallet.0) => return Ok(Vec::new()),
         // A payment to a known person needs the journal, as any to a Shielded
         // address does.
         Err(error) if to.identity.is_none() && to.shielded.is_none() => {
             tracing::warn!(%wallet, %error, "the open payments could not be read");
-            return Ok(Vec::new());
+            return Ok(vec![OpenSend {
+                id: Txid::from_byte_array(UNREAD),
+                sure: false,
+                duffs: None,
+                to: None,
+                ends: false,
+            }]);
         }
         Err(error) => return Err(error),
     };
@@ -303,25 +321,36 @@ pub(super) async fn note_stuck(
     wallet: WalletId,
     forgot: impl Fn([u8; 32]) -> bool,
 ) {
-    let open = open(session, wallet).await.unwrap_or_default();
+    // What was found before stands where the records can't be read now.
+    let unread = |error: &dyn std::fmt::Display| {
+        tracing::warn!(%wallet, %error, "which open payments stay open could not be read");
+    };
+    let open = match open(session, wallet).await {
+        Ok(open) => open,
+        Err(error) => return unread(&error),
+    };
     let mut stays = HashSet::new();
     if !open.is_empty() {
-        // None where the journal can't say: those may still settle.
         let kept = (session.leases).shielded_drained_release_candidates().await;
-        let kept = kept.unwrap_or_default();
-        let unread = |hash| {
+        let kept = match kept {
+            Ok(kept) => kept,
+            Err(error) => return unread(&error),
+        };
+        let undecided = |hash| {
             (kept.iter()).any(|c| {
                 (c.wallet, c.st_hash) == (wallet.0, hash) && (c.flagged || c.anchor.is_none())
             })
         };
-        let lost = pool::undated_orphans(session, coordinator, wallet).await;
+        let Some(lost) = pool::undated_orphans(session, coordinator, wallet).await else {
+            return unread(&"what the library still has");
+        };
         // A node that answers may be behind, and not know of a new one yet.
         let old = crate::events::unix_now().saturating_sub(LAGS_BEHIND.as_secs());
         let stuck = |o: &Open| match o.st_hash {
             None => true,
             Some(hash) => {
                 o.unknown
-                    || unread(hash)
+                    || undecided(hash)
                     || lost.contains(&o.id) && o.at < old && o.anchor.is_some_and(&forgot)
             }
         };

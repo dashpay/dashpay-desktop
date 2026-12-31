@@ -6,6 +6,9 @@ import { flatten } from "../i18n/core";
 import { isAppError } from "./backend";
 import type { ErrorCode } from "./generated/types";
 
+/** Stands for the open payments from the Shielded balance where their records can't be read (`AbandonedPayment.unread`). */
+export const UNREAD_PAYMENTS = "0".repeat(64);
+
 /** An error the app raises itself, `message` its own words in the user's language: shown as it is. */
 export class Said extends Error {}
 
@@ -401,6 +404,7 @@ function say(e: unknown, fallback: string | undefined, quote: boolean): string {
   if (e instanceof Said) return e.message;
   if (!isAppError(e)) return fallback ?? t("errors.unknown");
   if (e.code === "invalid_argument") return detailText(e.message, quote && e.data?.kind === "reason" ? e.data.reason : null) ?? fallback ?? t("errors.notAccepted");
+  if (e.code === "shielded.earlier_unchecked" && e.data?.kind === "txid" && e.data.txid === UNREAD_PAYMENTS) return t("pay.earlier.unread.refused");
   const key = errorKey(e.code);
   return key === null ? (fallback ?? t("errors.general", { code: e.code })) : t(key as "errors.notAccepted");
 }
