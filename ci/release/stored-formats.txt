@@ -165,7 +165,7 @@ rust/crates/dw-engine/src/platform/registration_rows.rs type:Phase
 # NOT covered: rows of app.sqlite that are plain text, whose format is only in the code that reads and writes them. Look at a
 # change there yourself. In dw-engine/src: replay_record.rs (ReplayRecord), rescan_hold.rs (RescanHold), history.rs
 # (DropOrigin, SpendNote, SweptBy), tx_actions.rs (parse_inputs), coinjoin.rs (BeatenAt, SweepOut, the settings),
-# fork_marks.rs (ForkMark), platform/contest_watch.rs (Seen), platform/payment_locks.rs (Locked)
+# fork_marks.rs (ForkMark), platform/contest_watch.rs (Seen)
 
 # Left out on purpose, because their types change often and no money or key is in them: settings.json, where a file that
 # cannot be read gives the default settings, auto-lock included (settings.rs, read), and network.json, where the app asks for the network again
