@@ -3718,16 +3718,9 @@ impl NetworkSession {
                     });
                     !matches!(marked.await, Ok(false))
                 });
-            let txid_s = txid.to_string();
-            let id = wallet.to_string();
-            let locks = this.appdb_op(move |db| db.locks(&id)).await?;
-            let dust_locked_outputs = locks
-                .into_iter()
-                .filter(|row| {
-                    row.txid == txid_s && row.reason == LockReason::Dust && row.is_locked()
-                })
-                .filter(|row| (row.vout as usize) < entry.tx.output.len())
-                .map(|row| OutPoint::new(txid, row.vout))
+            let dust_locked_outputs = (this.locked_coins(wallet).await?.into_iter())
+                .filter(|(o, reason)| o.txid == txid && *reason == LockReason::Dust)
+                .map(|(o, _)| o)
                 .collect();
             let withheld_outputs = {
                 let wm = live.manager.wallet_manager_arc();

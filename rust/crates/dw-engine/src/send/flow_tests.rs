@@ -2549,7 +2549,7 @@ fn dust_locks_are_applied_only_under_the_fence() {
     let fence = f.engine.block_on(f.session.coin_fence(f.wallet)).unwrap();
     let snapshot = f.engine.block_on(f.session.fenced_coins(&fence)).unwrap();
     let mut held: Vec<_> = snapshot
-        .held_funding_coins()
+        .funding_held_coins()
         .map(|h| (h.outpoint, h.hold))
         .collect();
     held.sort();
@@ -2995,7 +2995,7 @@ fn a_coin_our_unconfirmed_transaction_spends_is_held() {
         let fence = f.session.coin_fence(f.wallet).await.unwrap();
         let snapshot = f.session.fenced_coins(&fence).await.unwrap();
         snapshot
-            .held_funding_coins()
+            .funding_held_coins()
             .map(|h| h.outpoint)
             .collect::<Vec<_>>()
     });
@@ -5896,18 +5896,19 @@ impl Fixture {
             .unwrap();
     }
 
-    /// What an asset-lock funding's policy check finds held
-    /// (`held_funding_coins`; any refuses it with `CoinsLocked`).
-    fn funding_holds(&self) -> Vec<(OutPoint, crate::coins::CoinHold)> {
+    fn funding_snapshot(&self) -> crate::coins::CoinSnapshot {
         let fence = self
             .engine
             .block_on(self.session.coin_fence(self.wallet))
             .unwrap();
-        let snapshot = self
-            .engine
+        self.engine
             .block_on(self.session.fenced_coins(&fence))
-            .unwrap();
-        (snapshot.held_funding_coins())
+            .unwrap()
+    }
+
+    fn funding_holds(&self) -> Vec<(OutPoint, crate::coins::CoinHold)> {
+        self.funding_snapshot()
+            .held_funding_coins()
             .map(|h| (h.outpoint, h.hold))
             .collect()
     }
@@ -6033,8 +6034,7 @@ fn a_record_holding_another_transaction_keeps_a_recordless_collateral_sized_coin
 /// written before platform-wallet stopped persisting those, with no record
 /// of its own in key-wallet, no masternode list and no lock: after a
 /// reopen the history shows nothing of it, yet its own collateral (1000
-/// and 4000 DASH) is locked, so a payment cannot spend it and an
-/// asset-lock funding refuses it.
+/// and 4000 DASH) has a lock row and stays out of funding.
 #[test]
 fn a_contacts_stored_registration_locks_its_collateral_after_a_reopen() {
     use crate::masternodes::provider_fixtures::{null, registration};
@@ -6071,9 +6071,20 @@ fn a_contacts_stored_registration_locks_its_collateral_after_a_reopen() {
             (f.session.hub.history).read(&f.wallet, |txs| !txs.contains_key(&reg.txid())),
             "{what}: not in the history"
         );
+        let snapshot = f.funding_snapshot();
         assert_eq!(
-            f.funding_holds(),
-            vec![(coin.outpoint, crate::coins::CoinHold::UserLock)],
+            snapshot
+                .funding_held_coins()
+                .map(|c| (c.outpoint, c.hold))
+                .collect::<Vec<_>>(),
+            vec![(coin.outpoint, crate::coins::CoinHold::Masternode)],
+            "{what}"
+        );
+        assert_eq!(
+            f.engine
+                .block_on(f.session.locked_outpoints(f.wallet))
+                .unwrap(),
+            vec![coin.outpoint],
             "{what}"
         );
         let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);

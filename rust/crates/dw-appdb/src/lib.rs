@@ -666,7 +666,8 @@ pub struct LockRow {
 }
 
 impl LockRow {
-    /// Whether the outpoint is currently excluded from coin selection.
+    /// Whether the lock is not released. A dust lock holds its coin only while
+    /// the engine's limit says so.
     pub fn is_locked(&self) -> bool {
         self.released_at.is_none()
     }

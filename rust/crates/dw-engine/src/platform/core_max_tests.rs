@@ -604,6 +604,7 @@ fn core_max_leaves_other_accounts() {
         excluded: Default::default(),
         in_round: Vec::new(),
         masternode_held: Default::default(),
+        masternode_operation_held: Default::default(),
     };
     let path = |p: &str| Some(DerivationPath::from_str(p).unwrap());
     let account: std::collections::HashMap<OutPoint, Option<DerivationPath>> = [
@@ -704,6 +705,7 @@ fn coins_of_reports_the_hold_that_blocks_max() {
                 } else {
                     Default::default()
                 },
+                masternode_operation_held: Default::default(),
             },
             &account,
             &Default::default(),
@@ -907,6 +909,7 @@ fn coins_of_priority_chooses_the_highest_priority_reason_for_each_pair() {
                 excluded: Default::default(),
                 in_round: Vec::new(),
                 masternode_held,
+                masternode_operation_held: Default::default(),
             },
             &account,
             &Default::default(),
@@ -1095,6 +1098,7 @@ fn mixed_read_takes_the_coins_a_mixed_move_takes() {
             excluded: Default::default(),
             in_round: Vec::new(),
             masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
         }
     };
     let at = |n: u8, p: &str| {

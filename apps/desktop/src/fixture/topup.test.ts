@@ -50,6 +50,16 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
     expect(await code(cmd.creditsTopUpQuote(W, A, 1e15))).toBe("credits.funding_insufficient");
   });
 
+  it("uses free coins when another funding coin is locked", async () => {
+    const { world } = install("dashpay-registered");
+    const locked = world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const quote = await cmd.creditsTopUpQuote(W, A, 5_000_000);
+    expect(quote.totalDuffs).toBe(5_002_260);
+    await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", quote.totalDuffs));
+    expect(locked.userLocked).toBe(true);
+  });
+
   it("a pending lock refuses the next top-up; Finish applies it and Credits arrived needs a proof", async () => {
     install("dashpay-top-up-pending");
     const [row] = await cmd.creditsPendingTopUps(W);

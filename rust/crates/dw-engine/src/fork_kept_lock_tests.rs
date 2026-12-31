@@ -2368,7 +2368,7 @@ fn an_asset_lock_funding_fence_locks_fork_kept_lock_coins() {
             );
             assert!(!snapshot.coins.iter().any(|c| c.utxo.outpoint == a));
             session
-                .exclude_denominations_under_fence(&fence, &snapshot)
+                .exclude_funding_under_fence(&fence, &snapshot)
                 .await?;
 
             let wallet = session.wallet(&id).await?;

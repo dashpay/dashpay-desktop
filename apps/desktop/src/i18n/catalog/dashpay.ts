@@ -147,7 +147,6 @@ export const dashpay = {
     fundingShort: "Not enough Dash to pay for the username.",
     fundingNeeded: "Not enough Dash to pay for the username: {needed} needed.",
     fundingNeededAvailable: "Not enough Dash to pay for the username: {needed} needed, {available} available.",
-    coinsLocked: "The coins to pay with are held by another payment.",
     islockTimeout: "The network did not confirm the payment in time.",
     notSynced: "The wallet had not finished syncing.",
     grantExceeded: "The fee went above what you approved.",
@@ -660,7 +659,6 @@ export const dashpay = {
     /** Why a start, a resume or a name was refused. `wait` is a time ("5 minutes"). None but `contestOpen` says
      * that nothing was paid: an earlier press may have. */
     startError: {
-      coinsLocked: "The coins to pay with are held by another payment. Try again once it ends.",
       notSynced: "Wait until the wallet has finished syncing, then try again.",
       fundingUnknownLater: "This wallet can't yet tell when the earlier registration's payment was sent. Try again later.",
       /** Names no age: after a device clock that was ahead was corrected, only the wait is known. */
@@ -1004,7 +1002,6 @@ export const dashpay = {
       neededAvailable: "Not enough Dash: {needed} needed, {available} available.",
       belowMin: "The smallest top-up is {min}.",
       below: "The amount is below the smallest top-up.",
-      coinsLocked: "The coins to pay with are held by another payment.",
       maybeSent: "The payment may have been sent. Open Tools ▸ Repair to settle it; you can top up again once it has.",
       willBeSent: "The payment is still being sent. Try again in a minute.",
       context: "Still syncing. Try again shortly.",

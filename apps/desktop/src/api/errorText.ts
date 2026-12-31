@@ -3,6 +3,8 @@
 import { t, type Key } from "../i18n";
 import { en } from "../i18n/en";
 import { flatten } from "../i18n/core";
+import { type Chain, masked, unitName } from "../format/amount";
+import type { Display } from "../format/display";
 import { isAppError } from "./backend";
 import type { ErrorCode } from "./generated/types";
 
@@ -110,6 +112,7 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "rates.invalid_currency": null,
   "registration.funding_insufficient": "errors.notEnough",
   "registration.coins_locked": "errors.coinsLocked",
+  "registration.coins_changed": "errors.changed",
   "registration.not_synced": "errors.stillSyncing",
   "registration.quote_changed": "errors.changed",
   "registration.refunded": "errors.registration.payment_consumed",
@@ -179,6 +182,28 @@ export function errorKey(code: ErrorCode): Key | null {
   if (same !== undefined) return same;
   for (const key of [`errors.${code}`, `masternodes.myMasternodes.errors.${code.replace(/^masternodes\./, "")}`, `onboarding.failure.${code}`]) if (keys.has(key)) return key as Key;
   return null;
+}
+
+export type FundingDisplay = Pick<Display, "chain" | "masked">;
+
+export function fundingMask(discreet: boolean, display?: FundingDisplay): string | undefined {
+  return discreet ? display?.masked() ?? masked() : undefined;
+}
+
+export function fundingSetAside(chain: Chain = "main"): string {
+  return t("errors.fundingSetAside", { unit: unitName("DASH", chain) });
+}
+
+type HeldReason = keyof typeof en.errors.fundingHeld;
+
+export function heldText(held: number | null | undefined, heldReason: string | null | undefined, amount: (duffs: number) => string, mask?: string): string | null {
+  if (held == null || held <= 0 || !heldReason || !Object.hasOwn(en.errors.fundingHeld, heldReason)) return null;
+  return t(`errors.fundingHeld.${heldReason as HeldReason}`, { amount: mask ?? amount(held) });
+}
+
+export function heldFundingText(e: unknown, amount: (duffs: number) => string, mask?: string): string | null {
+  if (!isAppError(e) || e.data?.kind !== "duffs") return null;
+  return heldText(e.data.held, e.data.heldReason, amount, mask);
 }
 
 /** The engine's own English a person can act on, and what the app says for it: `invalid_argument` carries every such

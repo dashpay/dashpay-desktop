@@ -12,6 +12,7 @@ import { coreMaxRefusal, fundAmount, type RefusalMasks } from "../api/pending";
 import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
+import { fundingSetAside, heldFundingText } from "../api/errorText";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { quietResume, type QuietFinish } from "../shielded/flow";
 import { Preparing } from "../transfer/preparing";
@@ -236,11 +237,12 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
     case "credits.below_minimum":
       return d?.kind === "limit" ? t("transfer.fund.error.belowMinimum", { amount: duffs(d.duffs) }) : t("transfer.fund.error.tooSmall");
     case "credits.funding_insufficient":
-      return d?.kind === "duffs" && d.needed !== null
-        ? t("transfer.fund.error.insufficient", { needed: masks.needed ?? duffs(d.needed), available: masks.balance ?? duffs(d.available) })
-        : t("transfer.fund.error.insufficientShort");
+      if (d?.kind !== "duffs" || d.needed === null) return t("transfer.fund.error.insufficientShort");
+      const base = t("transfer.fund.error.insufficient", { needed: masks.needed ?? duffs(d.needed), available: masks.balance ?? duffs(d.available) });
+      const held = heldFundingText(e, duffs, masks.balance);
+      return held === null ? base : `${base} ${held}`;
     case "credits.coins_locked":
-      return t("transfer.fund.error.coinsLocked");
+      return fundingSetAside(masks.chain);
     case "credits.too_many_inputs":
       return t("transfer.fund.error.tooManyInputs");
     case "credits.fund_pending":

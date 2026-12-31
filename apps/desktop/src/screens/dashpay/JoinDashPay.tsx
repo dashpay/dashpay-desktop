@@ -418,6 +418,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
       contestEndsAt: contest?.endsAt ?? null,
       date: inputs.date,
       amount: inputs.amount,
+      display: inputs.display,
       discreet: inputs.discreet,
       temporary: temporaryOutcome(row, namesRead),
     });

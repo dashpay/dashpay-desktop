@@ -395,6 +395,14 @@ pub struct RegistrationFailure {
     #[ts(type = "string | null")]
     #[serde(with = "crate::dto::credits::option")]
     pub available: Option<u64>,
+    #[ts(type = "string | null")]
+    #[ts(optional)]
+    #[serde(with = "crate::dto::credits::option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<u64>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_reason: Option<String>,
 }
 
 impl From<engine::RegistrationFailure> for RegistrationFailure {
@@ -405,6 +413,8 @@ impl From<engine::RegistrationFailure> for RegistrationFailure {
             retryable,
             needed,
             available,
+            held,
+            held_reason,
         } = f;
         RegistrationFailure {
             phase: phase.into(),
@@ -412,6 +422,8 @@ impl From<engine::RegistrationFailure> for RegistrationFailure {
             retryable,
             needed,
             available,
+            held,
+            held_reason: held_reason.map(|r| r.as_str().to_owned()),
         }
     }
 }
@@ -684,6 +696,8 @@ mod tests {
             retryable: false,
             needed: Some(u64::MAX),
             available: None,
+            held: None,
+            held_reason: None,
         });
         assert_eq!(
             serde_json::to_value(&f).unwrap(),
