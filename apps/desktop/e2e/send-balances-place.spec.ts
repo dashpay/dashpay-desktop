@@ -370,3 +370,19 @@ for (const text of ["foo:bar", "0".repeat(30)])
     expect(await tickedSeen(page)).toEqual(["pay-from-auto"]);
     expect(await rowsSeen(page)).toHaveLength(1);
   });
+
+for (const source of ["core", "platform"] as const)
+  test(`what Max filled in before a username stays as a balance is picked for them, while Shielded is still being bound: ${source}`, async ({ page }) => {
+    await openPending(page, "isn't bound yet");
+    await page.getByTestId("pay-max").click();
+    const amount = page.getByTestId("pay-amount");
+    await expect(amount).not.toHaveValue("");
+    const filled = await amount.inputValue();
+    await page.getByTestId("pay-address").fill(USERNAME);
+    await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
+    await expect(from(page)).toHaveAttribute("data-source", "auto");
+    await page.getByTestId(`pay-from-${source}`).click();
+    await expect(from(page)).toHaveAttribute("data-source", source);
+    await page.waitForTimeout(500);
+    await expect(amount).toHaveValue(filled);
+  });

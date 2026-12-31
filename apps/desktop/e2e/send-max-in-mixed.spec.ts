@@ -106,3 +106,32 @@ for (const shielded of ["is being bound", "isn't read"] as const) {
     await expect(page.getByTestId("pay-from-mixed")).toHaveAttribute("data-blocked", "true");
   });
 }
+
+// Around the moment the address is read the form starts on Mixed by itself. A balance picked before, while or after it
+// does stays picked: `turns` of the browser's queue lie between the drawn address and the pick.
+for (const source of ["core", "platform", "shielded"] as const)
+  test(`a balance picked in the instant the address is read stays picked, though the form was about to start on Mixed: ${source}`, async ({ page }) => {
+    test.slow();
+    for (let turns = 0; turns < 8; turns++) {
+      await open(page, "is being bound");
+      await expect(from(page)).toHaveAttribute("data-source", "auto");
+      await page.evaluate(({ source, turns }) => {
+        const pick = (left: number) => {
+          if (left === 0) return document.querySelector<HTMLInputElement>(`[data-testid="pay-from-${source}"] input`)!.click();
+          const next = new MessageChannel();
+          next.port1.onmessage = () => pick(left - 1);
+          next.port2.postMessage(null);
+        };
+        const seen = new MutationObserver(() => {
+          if (!document.querySelector('[data-testid="pay-recipient-chip"]')) return;
+          seen.disconnect();
+          pick(turns);
+        });
+        seen.observe(document.body, { subtree: true, childList: true });
+      }, { source, turns });
+      await page.getByTestId("pay-address").fill(PAYEE);
+      await expect(from(page), `${turns} turns after the address`).toHaveAttribute("data-source", source);
+      await page.waitForTimeout(300);
+      await expect(from(page), `${turns} turns after the address`).toHaveAttribute("data-source", source);
+    }
+  });

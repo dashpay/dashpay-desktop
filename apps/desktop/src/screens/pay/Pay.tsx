@@ -423,6 +423,8 @@ export function Pay({
     ui.set({ payContact: null, payWallet: { walletId, targetWalletId: picked.walletId }, payCoins: null });
     goToAmount();
   };
+  /** Whom the balances are picked for (`sourceKey`), also before a username just found is drawn. */
+  const pickedForNow = useRef("");
   const pickUser = (hit: FoundHit, input?: string) => {
     if (owner.kind !== "identity") return;
     if (input !== undefined) {
@@ -431,6 +433,7 @@ export function Pay({
     }
     const theirs = (input !== undefined && pickedFor(input)) || explicitSource?.before ? explicitSource!.source : null;
     const payee = payeeOf(publicly(hit));
+    const who = hit.relation === "contact" ? payee.contact : `user:${hit.identity}`;
     if (hit.relation === "contact") {
       pickContact({ payee });
     } else {
@@ -444,7 +447,8 @@ export function Pay({
       focusAmountFirst.current = true;
       goToAmount();
     }
-    if (theirs) setExplicitSource({ key: `${hit.relation === "contact" ? payee.contact : `user:${hit.identity}`}|`, source: theirs, before: explicitSource?.before, for: entryNow.current.revision });
+    if (theirs) setExplicitSource({ key: `${who}|`, source: theirs, before: explicitSource?.before, for: entryNow.current.revision });
+    pickedForNow.current = who;
   };
   const fillRequest = (s: Scanned) => {
     if (s.amount !== null && (amountOrigin.current === "none" || amountOrigin.current === "link")) setAmountFrom("link", fieldAmount(shown, s.amount));
@@ -635,6 +639,7 @@ export function Pay({
   const core = walletBalance ? corePools(walletBalance, coinjoin, plainSpendable, paymentPending.spendable) : null;
   const recipientPool = platform ? "platform" : shieldedTo ? "shielded" : undefined;
   const sourceKey = contact ?? (targetWalletId ? `wallet:${targetWalletId}` : found ? `user:${found.identity}` : "address");
+  pickedForNow.current = sourceKey;
   // Every source can be picked for every kind of address. A pick holds for the kind of address it was made for (but
   // for `carried`): a Platform address starts on its own balance until another is picked.
   const pickKey = `${sourceKey}|${recipientPool ?? ""}`;
@@ -666,14 +671,18 @@ export function Pay({
     : started === null ? (autoStart === false ? recipientPool ?? dashSide : "auto")
     : started.source === "auto" ? (onlyOne ? recipientPool ?? dashSide : plainCoins ? "auto" : dashSide)
     : started.source === "mixed" || started.source === "core" ? dashSide : started.source;
+  // A balance picked once this was drawn: what the form would choose by itself comes too late then.
+  const picks = useRef(0);
+  const picksDrawn = picks.current;
   const selectSource = (next: SendChoice, byUser = true) => {
     if (sheets.held) return;
+    if (byUser) picks.current++;
     keepHeight();
     if (next === "auto") {
       setExplicitSource(null);
       // Where one balance alone can pay, that one is what the form starts on.
       setStartedOn(onlyOne ? null : { key: pickKey, choice: { source: "auto", by: "user" } });
-      if (!plainCoins) setAdvanced(DEFAULT_ADVANCED);
+      setAdvanced((a) => (isPlain(a) ? a : DEFAULT_ADVANCED));
       return;
     }
     // To a username each balance pays the address of its own kind: picking one that they publish pays that one.
@@ -683,16 +692,18 @@ export function Pay({
       setUserKind(null);
       if (amountOrigin.current === "coreMax") setAmountFrom("none", "");
     }
-    const kind = tip && payable && !unread ? kindFrom(next, payable) : null;
+    const kind = found && payable && !unread ? kindFrom(next, payable) : null;
     if (found && kind !== null && kind !== tip?.kind) {
       setUserKind({ identity: found.identity, kind });
-      if (kind !== "shielded") setMemo("");
-      if (amountOrigin.current === "coreMax") setAmountFrom("none", "");
+      // What was filled for another address of theirs doesn't carry over; before the first one there is none.
+      if (tip && kind !== "shielded") setMemo("");
+      if (tip && amountOrigin.current === "coreMax") setAmountFrom("none", "");
     }
-    const key = kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
-    setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: byUser && nobody && next !== "platform", for: byUser ? entry.revision : null });
-    if (next === "mixed") setAdvanced({ ...advanced, coins: "mixed" });
-    if (next === "core" && advanced.coins === "mixed") setAdvanced({ ...advanced, coins: "any" });
+    const key = pickedForNow.current !== sourceKey ? `${pickedForNow.current}|` : kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
+    setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: byUser && nobody && next !== "platform", for: byUser ? entryNow.current.revision : null });
+    // Of what is chosen by now: the form's own start on Mixed may not be drawn yet.
+    if (next === "mixed") setAdvanced((a) => ({ ...a, coins: "mixed" }));
+    if (next === "core") setAdvanced((a) => (a.coins === "mixed" ? { ...a, coins: "any" } : a));
   };
   // Its button goes as it is pressed: the focus goes to the choice it made.
   const backToAny = () => {
@@ -767,7 +778,7 @@ export function Pay({
   const byCoins = !addressPicked && coinsPick !== null && tip?.kind === "core";
   const pickedTip = useMemo(() => tip && { ...tip, chosen: !addressPicked && !byCoins, before: (addressPicked && !pickedForThem) || byCoins }, [tip, addressPicked, pickedForThem, byCoins]);
   useEffect(() => {
-    if (!found || !payable) return;
+    if (!found || !payable || picks.current !== picksDrawn) return;
     // Before this wallet's Shielded is read, only another balance picked for them says where they are paid.
     const byHand = addressPicked ? explicit : coinsPick;
     if (!shieldedRead && published?.shielded !== null && (byHand === null || byHand === "shielded" || kindFrom(byHand, payable) === null)) {
@@ -820,7 +831,7 @@ export function Pay({
     setUserKind({ identity: found.identity, kind });
   });
   useEffect(() => {
-    if (trezor || sheets.held) return;
+    if (trezor || sheets.held || picks.current !== picksDrawn) return;
     // A start on another balance is made again while nothing is entered, once Shielded can pay; one left to the wallet,
     // once it can't.
     if (started !== null && (started.by !== "user" || (!nobody && shieldedUnread)) && (started.source === "auto" ? shieldedPays === false : autoStart === true && explicit === null && amount.text === "")) return setStartedOn(null);

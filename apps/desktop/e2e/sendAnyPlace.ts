@@ -32,7 +32,7 @@ const walletScan = (page: Page, behind: boolean) => page.evaluate((behind) => {
 export async function openPending(page: Page, state: Pending, extra = "", openSend = async () => page.getByTestId("shortcut-send").click(), start = async (options: string) => {
   await page.goto(fixtureUrl("dashpay-registered", "light", options));
   await page.getByTestId("shortcut-send").waitFor();
-}, says: object = {}) {
+}, says: object = {}, pastWait = true) {
   await start(`${state === "isn't read yet" ? "&hold=shielded_status" : ""}${extra}`);
   await dashWalletHolds(page, 500_000_000);
   if (SAYS[state]) await shielded(page, { ...SAYS[state], ...says });
@@ -42,7 +42,7 @@ export async function openPending(page: Page, state: Pending, extra = "", openSe
   const unknown = (state === "isn't read yet" || state === "isn't bound yet") && !extra.includes("fail=");
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", unknown ? "auto" : "core");
   // Past the three seconds after which the form goes on without an answer.
-  if (state === "isn't read yet") await page.waitForTimeout(3_600);
+  if (state === "isn't read yet" && pastWait) await page.waitForTimeout(3_600);
 }
 
 /** Shielded is ready, with its balance, or with none. */
