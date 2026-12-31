@@ -335,6 +335,7 @@ send() {
   "$ax" chosen "$pid" '^Dash wallet' 20 || { echo "the Dash wallet isn't the balance chosen under From; nothing sent"; return 1; }
   "$ax" press "$pid" '^Review$' 120 AXButton || { echo "Review never enabled"; return 1; }
   "$ax" wait "$pid" '^Confirm payment$' 60 || return 1
+  local begin; begin=$(date +%s)
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
   if "$ax" wait "$pid" '^Enter your passphrase to send this payment\.$' 5 >/dev/null 2>&1; then
     "$ax" set "$pid" secure:0 "$pass" || return 1
@@ -343,6 +344,7 @@ send() {
   local r
   r=$("$ax" wait "$pid" '^(Payment sent|Payment not sent|Payment status unknown)$' 180) || return 1
   [[ "$r" == "Payment sent"* ]] || { echo "result: $r"; return 1; }
+  echo "$begin $(date +%s)" >"$out/.sent-at"
   "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
   "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
   echo "0.01 tDASH sent to own address $to: Payment sent"
@@ -405,12 +407,23 @@ send_shielded() {
   echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s; Shielded held $held"
 }
 activity() {
+  local begin end t times="" row=""
+  read -r begin end <"$out/.sent-at" || { echo "no time kept of this run's payment"; return 1; }
+  # The test wallet has payments to itself of other runs today, so the newest one must be of these minutes: runs take turns,
+  # and the row says when the wallet saw the payment, or its block's time.
+  for ((t = begin - 60; t < end + 240; t += 60)); do times+="|$(LC_ALL=C date -r "$t" '+%l:%M.%p' | tr -d ' ')"; done
   "$ax" press "$pid" '^Activity$' 30 || return 1
-  sleep 3
-  "$ax" texts "$pid" '.' | grep -i -E 'tDASH|sent|received|internal|yourself|today' | head -n 12
-  "$ax" buttons "$pid" 'tDASH' | head -n 6
-  "$ax" wait "$pid" '^Today$' 30 >/dev/null || { echo "no payment today in Activity"; return 1; }
-  echo "Activity lists today's payment"
+  for _ in $(seq 30); do
+    row=$("$ax" buttons "$pid" '^Sent to yourself ' | head -n 1 | grep -E "^Sent to yourself (${times#|})")
+    [[ -z "$row" ]] || break
+    sleep 2
+  done
+  if [[ -z "$row" ]]; then
+    echo "this run's payment isn't in Activity after 60 s (looked for Sent to yourself at ${times#|}); it lists:"
+    "$ax" buttons "$pid" 'tDASH' | head -n 6
+    return 1
+  fi
+  echo "Activity lists this run's payment: $row"
 }
 shielded_receive() {
   "$ax" press "$pid" '^Receive$' 30 || return 1
