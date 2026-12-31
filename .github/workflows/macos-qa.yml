@@ -220,7 +220,7 @@ jobs:
         if: always()
         run: |
           { echo "## macOS: $TAG (installed, $KIND files)"; echo; echo '```'; cat "$OUT/macos.txt" "$OUT/verify.txt" "$OUT/install.txt" 2>/dev/null || true; echo '```'; echo; cat "$OUT/flow/summary.md" 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
-          rm -rf "$OUT"/flow/.receive-address "$OUT"/flow/.n "$OUT"/flow/.result
+          rm -rf "$OUT"/flow/.receive-address "$OUT"/flow/.sent-at "$OUT"/flow/.n "$OUT"/flow/.result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

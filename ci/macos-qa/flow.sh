@@ -419,8 +419,8 @@ activity() {
     sleep 2
   done
   if [[ -z "$row" ]]; then
-    echo "this run's payment isn't in Activity after 60 s (looked for Sent to yourself at ${times#|}); it lists:"
     "$ax" buttons "$pid" 'tDASH' | head -n 6
+    echo "this run's payment isn't in Activity after 60 s (looked for Sent to yourself at ${times#|})"
     return 1
   fi
   echo "Activity lists this run's payment: $row"
