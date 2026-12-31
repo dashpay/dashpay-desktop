@@ -38,7 +38,7 @@ pub(super) fn wallet_keys() -> OrchardKeySet {
     OrchardKeySet::from_seed(&seed[..], dashcore::Network::Regtest, 0).unwrap()
 }
 
-fn text(address: PaymentAddress) -> String {
+pub(super) fn text(address: PaymentAddress) -> String {
     dpp::address_funds::OrchardAddress::from_raw_bytes(&address.to_raw_address_bytes())
         .unwrap()
         .to_bech32m_string(dashcore::Network::Regtest)
@@ -101,7 +101,7 @@ pub(super) fn payment_with(to: PaymentAddress, seed: u64) -> (ShieldedEncryptedN
 }
 
 /// A pool of `payment` alone, whose one-leaf tree's root Platform records.
-fn pool_sdk(payment: ShieldedEncryptedNote) -> dash_sdk::Sdk {
+pub(super) fn pool_sdk(payment: ShieldedEncryptedNote) -> dash_sdk::Sdk {
     pool_sdk_of(vec![payment])
 }
 

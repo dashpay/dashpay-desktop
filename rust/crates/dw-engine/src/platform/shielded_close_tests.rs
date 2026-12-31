@@ -1889,6 +1889,9 @@ mod fundraising_tests;
 #[path = "shielded_quit_tests.rs"]
 mod quit_tests;
 
+#[path = "shielded_hook_wait_tests.rs"]
+mod hook_wait_tests;
+
 #[path = "shielded_scan_cut_tests.rs"]
 mod scan_cut_tests;
 
