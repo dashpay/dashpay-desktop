@@ -50,9 +50,9 @@ export async function prepared(page: Page, state: Pending, holds = true, says: o
 }
 
 /** The username is entered, and found once what this returns is called. */
-export async function enterHeld(page: Page): Promise<() => Promise<void>> {
+export async function enterHeld(page: Page, who = USERNAME): Promise<() => Promise<void>> {
   await page.evaluate(() => void ((window as unknown as { __find: () => void }).__find = window.__dwFixture!.hold("dashpay_verify_scanned", undefined, true)));
-  await page.getByTestId("pay-address").fill(USERNAME);
+  await page.getByTestId("pay-address").fill(who);
   return () => page.evaluate(() => (window as unknown as { __find: () => void }).__find());
 }
 

@@ -105,10 +105,10 @@ test("opened with Shielded read and empty, Send lists no Any balance", async ({ 
   await expect(any(page)).toHaveCount(0);
 });
 
-test("with all of Shielded held by an earlier payment, Any balance doesn't say that it is empty", async ({ page }) => {
+test("with all of Shielded held by an earlier payment, Any balance says so, not that it is empty", async ({ page }) => {
   await openPending(page, "isn't bound yet");
   await prepared(page, "isn't bound yet", false, { held: [{ activityId: "h", transition: "1".repeat(64), credits: "30000000000" }], heldCredits: "30000000000" });
-  await expect(any(page).getByRole("radio")).toHaveAccessibleDescription("Shielded is not available.");
+  await expect(any(page).getByRole("radio")).toHaveAccessibleDescription(/^Part of your Shielded balance is held by an earlier payment/);
 });
 
 // Off, the row says why, and "Syncing…" only while something is still to come.
@@ -255,3 +255,39 @@ test("a name typed letter by letter ticks no other balance either, and an addres
   await page.getByTestId("pay-address").fill(PAYEE);
   await expect(from(page)).toHaveAttribute("data-source", "core");
 });
+
+test("a contact found between the press on a balance and its release, after the three seconds: the click counts", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light", LATE));
+  await page.getByTestId("shortcut-send").waitFor();
+  await page.getByTestId("shortcut-send").click();
+  const find = await enterHeld(page, CONTACT);
+  await page.waitForTimeout(3_600);
+  await expect(from(page)).toHaveAttribute("data-source", "auto");
+  const platform = page.getByTestId("pay-from-platform");
+  const box = (await platform.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await find();
+  await expect(from(page)).toHaveAttribute("data-source", "core");
+  await page.mouse.up();
+  await expect(from(page)).toHaveAttribute("data-source", "platform");
+  expect((await platform.boundingBox())!.y).toBe(box.y);
+});
+
+for (const ends of ["fails", "is given up"] as const)
+  test(`a lookup that ${ends} after the three seconds leaves the form usable: an address goes to the Dash wallet`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", "light", `${LATE}${ends === "fails" ? "&fail=dashpay_verify_scanned:feature" : ""}`));
+    await page.getByTestId("shortcut-send").waitFor();
+    await dashWalletHolds(page, 500_000_000);
+    await page.getByTestId("shortcut-send").click();
+    if (ends === "fails") await page.getByTestId("pay-address").fill(USERNAME);
+    else await enterHeld(page);
+    await page.waitForTimeout(3_600);
+    await expect(from(page)).toHaveAttribute("data-source", "auto");
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await page.getByTestId("pay-address").fill(PAYEE);
+    await page.getByTestId("pay-amount").fill("0.0125");
+    await expect(from(page)).toHaveAttribute("data-source", "core");
+    await page.getByTestId("pay-continue").click();
+    await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  });
