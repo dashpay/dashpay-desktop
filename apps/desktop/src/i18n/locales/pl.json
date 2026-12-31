@@ -5963,6 +5963,7 @@
   "pay.funds.any": "Dowolne saldo",
   "pay.funds.both": "Pochodzi z salda osłoniętego i portfela Dash.",
   "pay.funds.core": "Pochodzi z portfela Dash.",
+  "pay.funds.inMixed": "Dash, które możesz wysłać, są na saldzie „{mixed}”. Aby je wysłać, wybierz „{mixed}” w polu „{from}”.",
   "pay.funds.inPlatform": "Na saldzie Platform: {amount}",
   "pay.funds.most": "Teraz możesz wysłać maksymalnie {amount}.",
   "pay.funds.mostRest": "Teraz możesz wysłać maksymalnie {amount}. Reszta środków – {rest}.",

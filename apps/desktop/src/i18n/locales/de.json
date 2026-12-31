@@ -5963,6 +5963,7 @@
   "pay.funds.any": "Beliebiges Guthaben",
   "pay.funds.both": "Aus deinem abgeschirmten Guthaben und deiner Dash-Wallet.",
   "pay.funds.core": "Aus deiner Dash-Wallet.",
+  "pay.funds.inMixed": "Die Dash, die du senden kannst, sind im Guthaben „{mixed}“. Um sie zu senden, wähle „{mixed}“ unter „{from}“.",
   "pay.funds.inPlatform": "{amount} im Platform-Guthaben",
   "pay.funds.most": "Du kannst jetzt bis zu {amount} senden.",
   "pay.funds.mostRest": "Du kannst jetzt bis zu {amount} senden. Der Rest: {rest}.",

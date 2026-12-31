@@ -5141,7 +5141,7 @@ select.verbatim,
   font-variant-numeric: tabular-nums;
 }
 
-.pay-from-row[data-blocked] .pay-from-name {
+.pay-from-row:is([data-blocked], [data-disabled]) .pay-from-name {
   color: var(--dw-role-text-secondary);
 }
 

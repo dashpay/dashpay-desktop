@@ -5963,6 +5963,7 @@
   "pay.funds.any": "Qualquer saldo",
   "pay.funds.both": "Sai do seu saldo blindado e da sua carteira Dash.",
   "pay.funds.core": "Sai da sua carteira Dash.",
+  "pay.funds.inMixed": "O Dash que você pode enviar está no saldo “{mixed}”. Para enviá-lo, escolha “{mixed}” em “{from}”.",
   "pay.funds.inPlatform": "{amount} no saldo da Platform",
   "pay.funds.most": "Agora você pode enviar até {amount}.",
   "pay.funds.mostRest": "Agora você pode enviar até {amount}. O restante: {rest}.",

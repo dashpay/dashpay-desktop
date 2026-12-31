@@ -5963,6 +5963,7 @@
   "pay.funds.any": "어느 잔액이든",
   "pay.funds.both": "보호 잔액과 Dash 지갑에서 나갑니다.",
   "pay.funds.core": "Dash 지갑에서 나갑니다.",
+  "pay.funds.inMixed": "보낼 수 있는 Dash는 “{mixed}” 잔액에 있습니다. 보내려면 “{from}”에서 “{mixed}”을 선택하세요.",
   "pay.funds.inPlatform": "Platform 잔액에 {amount}",
   "pay.funds.most": "지금은 최대 {amount}까지 보낼 수 있습니다.",
   "pay.funds.mostRest": "지금은 최대 {amount}까지 보낼 수 있습니다. 나머지: {rest}.",

@@ -104,8 +104,10 @@ export interface FromRow<S extends string = PaySource> {
   duffs?: number;
   /** Said in the balance's place while it is unread. */
   waits?: string;
-  /** Why this source cannot pay now; `null` when it can. Every row stays selectable: a picked row
-   * with a reason holds Review and says it. */
+  /** Listed, but not to be picked yet. */
+  off?: boolean;
+  /** Why this source cannot pay now; `null` when it can. It stays selectable all the same: a
+   * picked row with a reason holds Review and says it. */
   reason: string | null;
   detail?: string;
   /** A phone's row takes a second line for a long `detail` instead of cutting it. */

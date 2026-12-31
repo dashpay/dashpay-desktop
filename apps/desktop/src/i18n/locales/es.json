@@ -5963,6 +5963,7 @@
   "pay.funds.any": "Cualquier saldo",
   "pay.funds.both": "Sale de tu saldo blindado y de tu billetera Dash.",
   "pay.funds.core": "Sale de tu billetera Dash.",
+  "pay.funds.inMixed": "El Dash que puedes enviar está en el saldo “{mixed}”. Para enviarlo, elige “{mixed}” en “{from}”.",
   "pay.funds.inPlatform": "{amount} en saldo de Platform",
   "pay.funds.most": "Ahora puedes enviar hasta {amount}.",
   "pay.funds.mostRest": "Ahora puedes enviar hasta {amount}. El resto: {rest}.",

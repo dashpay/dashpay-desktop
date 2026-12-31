@@ -5963,6 +5963,7 @@
   "pay.funds.any": "いずれかの残高",
   "pay.funds.both": "シールド残高とDashウォレットから支払われます。",
   "pay.funds.core": "Dashウォレットから支払われます。",
+  "pay.funds.inMixed": "送金できるDashは「{mixed}」の残高にあります。送金するには、「{from}」で「{mixed}」を選んでください。",
   "pay.funds.inPlatform": "{amount}はPlatform残高内",
   "pay.funds.most": "現在送金できるのは最大{amount}です。",
   "pay.funds.mostRest": "現在送金できるのは最大{amount}です。残り：{rest}。",

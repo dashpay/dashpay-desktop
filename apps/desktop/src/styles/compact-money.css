@@ -952,6 +952,11 @@
   align-content: center;
 }
 
+/* Why a balance is off stands in its figure's place: words wrap, a figure stays one line. */
+[data-layout="compact"] .fold-sheet .pay-from-row[data-disabled] .pay-from-balance {
+  white-space: normal;
+}
+
 /* The dot sits on the middle of its card, beside both lines (B2-22). */
 [data-layout="compact"] .fold-sheet .pay-from-row input {
   grid-row: 1 / span 2;

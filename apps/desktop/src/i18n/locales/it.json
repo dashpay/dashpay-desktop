@@ -5963,6 +5963,7 @@
   "pay.funds.any": "Qualsiasi saldo",
   "pay.funds.both": "Proviene dal saldo schermato e dal portafoglio Dash.",
   "pay.funds.core": "Proviene dal tuo portafoglio Dash.",
+  "pay.funds.inMixed": "I Dash che puoi inviare sono nel saldo «{mixed}». Per inviarli, scegli «{mixed}» in «{from}».",
   "pay.funds.inPlatform": "{amount} nel saldo Platform",
   "pay.funds.most": "Ora puoi inviare fino a {amount}.",
   "pay.funds.mostRest": "Ora puoi inviare fino a {amount}. Gli altri fondi: {rest}.",

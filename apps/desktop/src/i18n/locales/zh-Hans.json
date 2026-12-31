@@ -5963,6 +5963,7 @@
   "pay.funds.any": "任意余额",
   "pay.funds.both": "来自您的屏蔽余额和 Dash 钱包。",
   "pay.funds.core": "来自您的 Dash 钱包。",
+  "pay.funds.inMixed": "您可发送的 Dash 在“{mixed}”余额中。要发送，请在“{from}”中选择“{mixed}”。",
   "pay.funds.inPlatform": "{amount} 在 Platform 余额中",
   "pay.funds.most": "您现在最多可以发送 {amount}。",
   "pay.funds.mostRest": "您现在最多可以发送 {amount}。其余部分：{rest}。",
