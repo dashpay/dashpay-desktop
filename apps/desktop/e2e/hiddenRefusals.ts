@@ -112,7 +112,9 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         await expect(field).toHaveValue(mask);
         const core = route === "coreToPlatform";
         const reads = () => page.evaluate((core) => window.__dwFixture!.calls.filter((c) => c === (core ? "utxos" : "platform_addresses")).length, core);
+        const quotes = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "platform_shield_quote").length);
         const before = await reads();
+        const quoted = await quotes();
         await page.evaluate((core) => {
           const f = window.__dwFixture!;
           const wallet = f.world.wallets[0];
@@ -132,7 +134,11 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         await expect.poll(reads).toBeGreaterThan(before);
         if (phone) await expect(page.getByTestId("transfer-max")).toHaveAttribute("aria-pressed", "false");
         await expect(field).toHaveValue(mask);
-        if (!core) await fail(page, "platform_shield_quote", "platform.insufficient_credits", { kind: "credits", needed: "40000000000", available: "39999000000" });
+        if (!core) {
+          // The form's own quote of the new amount is not the one to be refused.
+          await expect.poll(quotes).toBeGreaterThan(quoted);
+          await fail(page, "platform_shield_quote", "platform.insufficient_credits", { kind: "credits", needed: "40000000000", available: "39999000000" });
+        }
         await page.getByTestId("transfer-continue").click();
         const words = (n: string, a: string) => `Not enough ${core ? "Dash in your wallet" : "on Platform"}: ${n} needed with the fee, ${a} available.`;
         const need = core ? "30.19697695" : "0.40";

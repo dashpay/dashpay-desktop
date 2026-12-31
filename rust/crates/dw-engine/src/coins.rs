@@ -212,7 +212,8 @@ pub(crate) struct WalletCoin {
     pub own_unconfirmed: bool,
     /// Locked by the user or by dust protection (`dust_locked` says which).
     pub user_locked: bool,
-    /// The lock is dust protection's (QT-075), not the user's.
+    /// Dust protection (QT-075) keeps the coin out, whether or not the user
+    /// locked it too.
     pub dust_locked: bool,
     pub reserved: bool,
     /// Reserved only by an active CoinJoin mixing session (`SpendOwner::Mixing`).
@@ -1081,6 +1082,49 @@ pub(crate) fn read_coins(info: &ManagedWalletInfo) -> CoinSnapshot {
     }
 }
 
+/// A coin as `app.sqlite` names it ([`lock_key`]).
+type CoinKey = (String, u32);
+
+/// Each coin dust protection may lock, by its value: small, received from
+/// someone else.
+fn dust_candidates(coins: &[WalletCoin]) -> Vec<(u64, CoinKey)> {
+    (coins.iter())
+        .filter(|c| c.foreign_incoming && !c.is_change && !c.utxo.is_coinbase)
+        .map(|c| (c.utxo.value(), lock_key(&c.utxo.outpoint)))
+        .collect()
+}
+
+/// Dust protection's limit in duffs; `None` while it is off.
+fn dust_limit(db: &AppDb) -> Result<Option<u64>, AppDbError> {
+    parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?)
+}
+
+/// `candidates` at or below the limit set now, none with dust protection off.
+fn dust_now(db: &AppDb, candidates: Vec<(u64, CoinKey)>) -> Result<HashSet<CoinKey>, AppDbError> {
+    let limit = dust_limit(db)?;
+    Ok((candidates.into_iter())
+        .filter(|(value, _)| limit.is_some_and(|most| *value <= most))
+        .map(|(_, coin)| coin)
+        .collect())
+}
+
+/// The locks of `wallet` that hold a coin, oldest first. A dust lock holds one
+/// only while it is `dust`; a coin the user locked too is dust all the same.
+fn standing_locks(
+    db: &AppDb,
+    wallet: &str,
+    dust: &HashSet<CoinKey>,
+) -> Result<Vec<(CoinKey, LockReason)>, AppDbError> {
+    Ok((db.locks(wallet)?.into_iter())
+        .filter(|row| row.is_locked())
+        .map(|row| ((row.txid, row.vout), row.reason))
+        .filter_map(|(coin, reason)| match dust.contains(&coin) {
+            true => Some((coin, LockReason::Dust)),
+            false => (reason != LockReason::Dust).then_some((coin, reason)),
+        })
+        .collect())
+}
+
 fn parse_threshold(value: Option<String>) -> Result<Option<u64>, AppDbError> {
     value
         .map(|v| {
@@ -1606,15 +1650,7 @@ impl NetworkSession {
             }
         }
         let id = wallet_id.to_string();
-        let dust_candidates: Vec<(u64, String, u32)> = snapshot
-            .coins
-            .iter()
-            .filter(|c| c.foreign_incoming && !c.is_change && !c.utxo.is_coinbase)
-            .map(|c| {
-                let (txid, vout) = lock_key(&c.utxo.outpoint);
-                (c.utxo.value(), txid, vout)
-            })
-            .collect();
+        let candidates = dust_candidates(&snapshot.coins);
         let sweep_scope = dw_appdb::local_scope(&id);
         let coinjoin_outpoints: Vec<_> = self.hub.history.read(&wallet_id, |txs| {
             let mut origins = HashMap::new();
@@ -1642,22 +1678,13 @@ impl NetworkSession {
             .collect();
         let (locked, sweep_outs, handoffs, returning, spend_unconfirmed_change, row_held) = self
             .appdb_op(move |db| {
-                if let Some(threshold) =
-                    parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?)?
-                {
-                    let now = now_secs();
-                    for (value, txid, vout) in &dust_candidates {
-                        if *value <= threshold {
-                            db.lock_dust(&id, txid, *vout, now)?;
-                        }
-                    }
+                let dust = dust_now(db, candidates)?;
+                let now = now_secs();
+                for (txid, vout) in &dust {
+                    db.lock_dust(&id, txid, *vout, now)?;
                 }
-                let locked: HashMap<(String, u32), LockReason> = db
-                    .locks(&id)?
-                    .into_iter()
-                    .filter(|row| row.is_locked())
-                    .map(|row| ((row.txid, row.vout), row.reason))
-                    .collect();
+                let locked: HashMap<(String, u32), LockReason> =
+                    standing_locks(db, &id, &dust)?.into_iter().collect();
                 let sweep_outs = crate::coinjoin::SweepRows::read(db, &sweep_scope)?;
                 let handoffs =
                     crate::coinjoin::read_handoffs(db, &sweep_scope, &coinjoin_outpoints)?;
@@ -2158,19 +2185,32 @@ impl NetworkSession {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
-            this.wallet(&wallet_id).await?;
-            let id = wallet_id.to_string();
-            let rows = this.appdb_op(move |db| db.locks(&id)).await?;
-            rows.into_iter()
-                .filter(|r| r.is_locked())
-                .map(|r| {
-                    Txid::from_str(&r.txid)
-                        .map(|txid| OutPoint::new(txid, r.vout))
-                        .map_err(|_| EngineError::Storage(format!("bad lock txid {:?}", r.txid)))
-                })
-                .collect()
+            let locks = this.locked_coins(wallet_id).await?;
+            Ok(locks.into_iter().map(|(coin, _)| coin).collect())
         })
         .await
+    }
+
+    /// The coins a lock holds now, oldest first, and whose it is.
+    pub(crate) async fn locked_coins(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(OutPoint, LockReason)>, EngineError> {
+        let wallet = self.wallet(&wallet_id).await?;
+        let candidates = {
+            let state = crate::wallet_read::info_of(&wallet).await?;
+            dust_candidates(&read_coins(&state.core_wallet).coins)
+        };
+        let id = wallet_id.to_string();
+        let locks = self
+            .appdb_op(move |db| standing_locks(db, &id, &dust_now(db, candidates)?))
+            .await?;
+        (locks.into_iter())
+            .map(|((txid, vout), reason)| match Txid::from_str(&txid) {
+                Ok(txid) => Ok((OutPoint::new(txid, vout), reason)),
+                Err(_) => Err(EngineError::Storage(format!("bad lock txid {txid:?}"))),
+            })
+            .collect()
     }
 
     /// "Spend unconfirmed funds" (QT-065, owner ruling 2026-12-12): whether
@@ -2228,14 +2268,14 @@ impl NetworkSession {
         self.on_runtime(async move {
             let _op = this.enter().await?;
             this.manager()?;
-            this.appdb_op(|db| parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?))
-                .await
+            this.appdb_op(dust_limit).await
         })
         .await
     }
 
     /// Turns dust protection on (1…1,000,000 duffs) or off. Coins are locked
-    /// the next time the wallet's coins are read.
+    /// the next time the wallet's coins are read; off, or below a coin's
+    /// value, no lock it made holds that coin.
     pub async fn set_dust_protection(
         self: &Arc<Self>,
         threshold: Option<u64>,

@@ -111,7 +111,7 @@ export function payFromFreeCoins(test: typeof Test, phone: boolean) {
         await page.getByTestId("transfer-amount").fill("0.1");
         await page.evaluate((short) => {
           window.__dwFixture!.fail("platform_fund_quote", short
-            ? { code: "credits.funding_insufficient", message: "", data: { kind: "duffs", needed: 10_001_000, available: 5_000_000, held: 12_345_678, heldReason: "dust" } }
+            ? { code: "credits.funding_insufficient", message: "", data: { kind: "duffs", needed: 10_001_000, available: 5_000_000, held: 12_345_678, heldReason: "reserved" } }
             : { code: "credits.coins_locked", message: "", data: null });
         }, held);
         await page.getByTestId("transfer-continue").click();

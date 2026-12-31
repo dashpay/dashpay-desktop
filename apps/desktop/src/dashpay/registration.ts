@@ -9,6 +9,7 @@ import { type FundingDisplay, fundingMask, fundingSetAside, errorMessage, heldFu
 import { hasCode, isAppError } from "../api/backend";
 import { FLOW_NAME } from "../api/lockReport";
 import { creditsToDuffs, creditsToDuffsUp } from "../api/pending";
+import { stoppedText } from "../api/stoppedText";
 import type { NameAvailability, FinishReport, LockKind, NameOutcome, RegistrationQuote, RegistrationStatus, UsernameCheck, UsernameRuleName } from "../api/generated/types";
 import { waitText } from "../onboarding/model";
 import { messageTable, t } from "../i18n";
@@ -440,7 +441,7 @@ export function nameFailureText(code: string, paid: ReturnType<typeof paidBy> = 
     case "platform.grant_exceeded":
       return t("dashpay.registration.nameFailure.credits");
     default:
-      return t("dashpay.failure.stoppedWith", { code });
+      return stoppedText("dashpay.failure.stoppedWith", code);
   }
 }
 

@@ -5575,10 +5575,10 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     assert_eq!(inputs, vec![coin]);
 }
 
-/// Credits `value` to the wallet's next BIP44 receive address: put
-/// straight in the account, or through key-wallet's own processing of a
-/// ChainLocked block (which keeps only the txid of its record). No event
-/// reaches the history.
+/// Credits `value` to the wallet's next BIP44 receive address, a coin of its
+/// own each time: put straight in the account, or through key-wallet's own
+/// processing of a ChainLocked block (which keeps only the txid of its
+/// record). No event reaches the history.
 async fn credit_unseen(
     f: &Fixture,
     wallet: &platform_wallet::PlatformWallet,
@@ -5598,15 +5598,17 @@ async fn credit_unseen(
         script_pubkey: address.script_pubkey(),
     };
     if !chain_locked {
-        let outpoint = OutPoint::new(Txid::from_byte_array([0xea; 32]), 0);
-        let mut utxo = key_wallet::Utxo::new(outpoint, output, address, 1, false);
-        utxo.is_confirmed = true;
         let mut state = wallet.state_mut().await;
-        (state.core_wallet.accounts.standard_bip44_accounts)
+        let utxos = &mut (state.core_wallet.accounts.standard_bip44_accounts)
             .get_mut(&0)
             .unwrap()
-            .utxos
-            .insert(outpoint, utxo);
+            .utxos;
+        let txid = Txid::from_byte_array([0xea; 32]);
+        let vout = utxos.keys().filter(|o| o.txid == txid).count();
+        let outpoint = OutPoint::new(txid, vout as u32);
+        let mut utxo = key_wallet::Utxo::new(outpoint, output, address, 1, false);
+        utxo.is_confirmed = true;
+        utxos.insert(outpoint, utxo);
         return outpoint;
     }
     let tx = dashcore::Transaction {

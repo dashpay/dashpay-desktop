@@ -4041,7 +4041,8 @@ available}` and so on); a binding forwards them as parameters, as m1's review ru
   Core Max's `credits.coins_locked` and `shielded.coins_locked` carry `data.reason` with the held-coin kind
   (`userLocked`, `dust`, `masternode`, `reserved`, `denomination` or `unavailable`). The funding
   codes `registration.coins_locked`, `credits.coins_locked` and `shielded.coins_locked` follow the funding
-  policy under registration costs. A shortfall reports the held amount and its primary reason when known.
+  policy under registration costs. A shortfall reports the held amount and its primary reason when known,
+  without the coins that dust protection keeps out.
   `credits.top_up_pending{txid}` is an earlier top-up of the identity not
   applied yet: the host offers `resume_top_up(txid)`, never a second funding; when its `PendingTopUp` is
   `consumption_unknown`, or a resume answered `ConsumptionUnknown`, also "My credits arrived" (`resolve_top_up(txid)`).

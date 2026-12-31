@@ -30,7 +30,6 @@ export const errors = {
   /** After a funding shortfall. {amount} is the total held for all reasons, with its unit, or the mask for a hidden balance. Coin selection is the name in Tools. */
   fundingHeld: {
     userLocked: "Another {amount} is locked or held. You can unlock coins in Coin selection.",
-    dust: "Another {amount} is locked or held. Small coins stay locked to protect your privacy. To go on, add more Dash to this wallet.",
     masternode: "Another {amount} is locked or held, some of it for a masternode.",
     reserved: "Another {amount} is locked or held, some of it for something unfinished. Finish it or wait, then try again.",
     denomination: "Another {amount} is locked or held. Mixed coins are kept apart from this.",

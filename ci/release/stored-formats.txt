@@ -58,6 +58,9 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 # app.sqlite (earlier_payment.rs: marked:, sending:, used:, tell:), and those of abandoned payments in the settings
 # (abandoned_payment.rs: abandoned-ask:). An older app doesn't read one that it doesn't know, and leaves it. A newer one reads
 # records without it as they are
+# Nor is what is kept beside the record of a two-step payment there (send/route_more.rs: send-route-more:). The record stays
+# as 1.0.0 to 1.0.2 write it, so that they show the payment as they always did: they can cancel it until its second step was
+# handed over, and dismiss it. They leave the entry
 
 # Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
 rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder

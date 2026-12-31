@@ -3718,16 +3718,9 @@ impl NetworkSession {
                     });
                     !matches!(marked.await, Ok(false))
                 });
-            let txid_s = txid.to_string();
-            let id = wallet.to_string();
-            let locks = this.appdb_op(move |db| db.locks(&id)).await?;
-            let dust_locked_outputs = locks
-                .into_iter()
-                .filter(|row| {
-                    row.txid == txid_s && row.reason == LockReason::Dust && row.is_locked()
-                })
-                .filter(|row| (row.vout as usize) < entry.tx.output.len())
-                .map(|row| OutPoint::new(txid, row.vout))
+            let dust_locked_outputs = (this.locked_coins(wallet).await?.into_iter())
+                .filter(|(o, reason)| o.txid == txid && *reason == LockReason::Dust)
+                .map(|(o, _)| o)
                 .collect();
             let withheld_outputs = {
                 let wm = live.manager.wallet_manager_arc();
@@ -7099,7 +7092,7 @@ impl NetworkSession {
                     Err(e) => return Err(e),
                 }
                 match self
-                    .resend_transaction_inner(wallet, txid, Some(generation), false)
+                    .resend_transaction_inner(wallet, txid, Some(generation), false, None)
                     .await
                 {
                     Ok(()) => {
@@ -7123,7 +7116,7 @@ impl NetworkSession {
         wallet: WalletId,
         txid: Txid,
     ) -> Result<(), EngineError> {
-        self.resend_stored(wallet, txid, None).await
+        self.resend_stored(wallet, txid, None, None).await
     }
 
     /// Resends the same stored transaction only for its original payment order.
@@ -7133,7 +7126,20 @@ impl NetworkSession {
         txid: Txid,
         invoice: [u8; 32],
     ) -> Result<(), EngineError> {
-        self.resend_stored(wallet, txid, Some(invoice)).await
+        self.resend_stored(wallet, txid, Some(invoice), None).await
+    }
+
+    /// [`Self::resend_invoice_transaction`], which tells `answer` whether
+    /// the network took it; dropped untold when nobody will know.
+    pub(crate) async fn resend_invoice_answered(
+        self: &Arc<Self>,
+        wallet: WalletId,
+        txid: Txid,
+        invoice: [u8; 32],
+        answer: tokio::sync::oneshot::Sender<bool>,
+    ) -> Result<(), EngineError> {
+        self.resend_stored(wallet, txid, Some(invoice), Some(answer))
+            .await
     }
 
     async fn resend_stored(
@@ -7141,6 +7147,7 @@ impl NetworkSession {
         wallet: WalletId,
         txid: Txid,
         invoice: Option<[u8; 32]>,
+        answer: Option<tokio::sync::oneshot::Sender<bool>>,
     ) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
@@ -7158,7 +7165,7 @@ impl NetworkSession {
                     "Check the gift card order in Spend & buy before paying it again.".into(),
                 ));
             }
-            this.resend_transaction_inner(wallet, txid, None, invoice.is_some())
+            this.resend_transaction_inner(wallet, txid, None, invoice.is_some(), answer)
                 .await
         })
         .await
@@ -7170,6 +7177,7 @@ impl NetworkSession {
         txid: Txid,
         replay_generation: Option<u64>,
         invoice: bool,
+        answer: Option<tokio::sync::oneshot::Sender<bool>>,
     ) -> Result<(), EngineError> {
         self.refuse_tx_action_while_restored()?;
         let manager = self.manager()?;
@@ -7237,9 +7245,15 @@ impl NetworkSession {
             #[cfg(test)]
             if let Some(wire) = wire {
                 wire.lock().unwrap().push(transaction.txid());
+                if let Some(answer) = answer {
+                    let _ = answer.send(true);
+                }
                 return Ok(transaction.txid());
             }
             let outcome = handle.core().broadcast_transaction(&transaction).await;
+            if let Some(answer) = answer {
+                let _ = answer.send(outcome.is_ok());
+            }
             match &outcome {
                 Ok(_) => tracing::info!(%txid, "resent transaction accepted"),
                 Err(e) => {

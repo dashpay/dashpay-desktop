@@ -263,6 +263,7 @@ export class IpcBackend implements Backend {
   sendRouteStart = cmd.sendRouteStart;
   sendRoutes = cmd.sendRoutes;
   sendRouteFinish = cmd.sendRouteFinish;
+  sendRouteResume = cmd.sendRouteResume;
   sendRouteCancel = cmd.sendRouteCancel;
   sendRouteDismiss = cmd.sendRouteDismiss;
   platformFund: Backend["platformFund"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.platformFund(walletId, amount, grant, progressId ?? null));

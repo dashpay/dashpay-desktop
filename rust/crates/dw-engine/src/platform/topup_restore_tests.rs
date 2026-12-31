@@ -8,22 +8,27 @@ use std::time::{Duration, Instant};
 
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::bls_sig_utils::BLSSignature;
+use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSignature};
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use dpp::identity::Identity;
 use dpp::identity::v0::IdentityV0;
+use dw_vault::SignerError;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::{Mnemonic, Network, Wallet};
+use key_wallet::{ExtendedPubKeySigner, Mnemonic, Network, Signer, SignerMethod, Utxo, Wallet};
 use platform_wallet::changeset::{
     AssetLockChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::key_wallet_manager::WalletInterface;
 use platform_wallet::manager::startup::{WalletStartupOutcome, WalletStartupStatus};
-use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
+use platform_wallet::{
+    AssetLockFundingType, AssetLockStatus, PlatformWalletError, TrackedAssetLock,
+};
 
 use super::errors::PlatformError;
 use super::flows::FlowKind;
@@ -214,6 +219,12 @@ impl Fixture {
             s.dashpay_startup(&self.wallet)
                 .is_ok_and(|s| ends.contains(&s.startup))
         }));
+    }
+
+    /// SPV's start is over.
+    fn sync_started(&self) {
+        let leases = &self.session.leases;
+        assert!(eventually("the start's pass", || leases.passes_ended()));
     }
 
     /// The scan finds a coin of the wallet, then the lock transaction that
@@ -476,6 +487,7 @@ fn a_seventh_top_up_of_an_identity_finds_a_key() {
         mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
         f.bring_up(3);
         assert!(eventually("the account", || f.has_account(3)));
+        f.sync_started();
         for used in 1..=5 {
             let funded = f.fund(3, earlier);
             assert!(not_sent(&funded), "top-up {used}: {funded:?}");
@@ -516,6 +528,48 @@ fn a_seventh_top_up_of_an_identity_finds_a_key() {
     }
 }
 
+/// A signer that notes the key its top-up pays.
+struct Paying<'a, S> {
+    inner: &'a S,
+    key: std::sync::Mutex<Option<DerivationPath>>,
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<Error = SignerError>> Signer for Paying<'_, S> {
+    type Error = SignerError;
+
+    fn supported_methods(&self) -> &[SignerMethod] {
+        self.inner.supported_methods()
+    }
+
+    async fn sign_ecdsa(
+        &self,
+        path: &DerivationPath,
+        sighash: [u8; 32],
+    ) -> Result<(EcdsaSignature, EcdsaPublicKey), SignerError> {
+        self.inner.sign_ecdsa(path, sighash).await
+    }
+
+    async fn public_key(&self, path: &DerivationPath) -> Result<EcdsaPublicKey, SignerError> {
+        *self.key.lock().unwrap() = Some(path.clone());
+        self.inner.public_key(path).await
+    }
+
+    async fn approve_inputs(&self, tx: &Transaction, inputs: &[Utxo]) -> Result<(), SignerError> {
+        self.inner.approve_inputs(tx, inputs).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<S: ExtendedPubKeySigner + Signer<Error = SignerError>> ExtendedPubKeySigner for Paying<'_, S> {
+    async fn extended_public_key(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<ExtendedPubKey, SignerError> {
+        self.inner.extended_public_key(path).await
+    }
+}
+
 /// The library picks a key and marks it under one lock, so two top-ups at
 /// once that both need a new key get one each. In the app the second waits
 /// for the first one's permit already; here they run without one.
@@ -526,6 +580,7 @@ fn two_top_ups_at_once_take_two_keys() {
     mined(&f.engine, &f.session, f.wallet, COIN_AT, coins);
     f.bring_up(3);
     assert!(eventually("the account", || f.has_account(3)));
+    f.sync_started();
     for _ in 0..5 {
         assert!(not_sent(&f.fund(3, true)));
     }
@@ -534,22 +589,36 @@ fn two_top_ups_at_once_take_two_keys() {
     let signer = lease.uncounted_funding_signer().unwrap();
     let (engine, session, id) = (&f.engine, &f.session, f.wallet);
     let start = std::sync::Barrier::new(2);
-    let refused = || {
+    let key_paid = || {
         start.wait();
         engine.block_on(async {
-            restored_locks::add_keys(session, id, 3).await.unwrap();
-            let top_up = AssetLockFundingType::IdentityTopUp;
-            (lib.wallet.asset_locks())
-                .create_funded_asset_lock_proof(DUFFS, 0, top_up, 3, &signer)
-                .await
-                .is_err()
+            for _ in 0..100 {
+                let signer = Paying {
+                    inner: &signer,
+                    key: Default::default(),
+                };
+                restored_locks::add_keys(session, id, 3).await.unwrap();
+                let top_up = AssetLockFundingType::IdentityTopUp;
+                let ended = (lib.wallet.asset_locks())
+                    .create_funded_asset_lock_proof(DUFFS, 0, top_up, 3, &signer)
+                    .await;
+                match ended.unwrap_err() {
+                    PlatformWalletError::TransactionBroadcast(_) => {
+                        return signer.key.into_inner().unwrap().unwrap();
+                    }
+                    // It tries again.
+                    PlatformWalletError::InputMidBroadcast { .. } => {}
+                    e => panic!("{e:?}"),
+                }
+            }
+            panic!("no try got through");
         })
     };
     let (a, b) = std::thread::scope(|t| {
-        let other = t.spawn(refused);
-        (refused(), other.join().unwrap())
+        let other = t.spawn(key_paid);
+        (key_paid(), other.join().unwrap())
     });
-    assert!(a && b, "no peer");
+    assert_ne!(a, b);
     drop(lib);
     let used = f.keys(3).iter().filter(|used| **used).count();
     assert_eq!(used, 7);

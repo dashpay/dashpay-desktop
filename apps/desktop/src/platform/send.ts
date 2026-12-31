@@ -260,6 +260,8 @@ export function sendErrorText(e: unknown, credits: (c: string) => string, activi
       return SEND_COPY.quoteChanged;
     case "platform.trust_mismatch":
       return t("pay.platform.trustMismatch");
+    case "platform.grant_invalid":
+      return t("pay.error.grantInvalid");
     case "invalid_argument":
       return invalidArgumentText(e);
     default:

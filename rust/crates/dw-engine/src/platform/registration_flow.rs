@@ -4206,12 +4206,16 @@ pub(super) fn dashpay_contract() -> Result<Arc<dpp::prelude::DataContract>, Plat
     Ok(Arc::clone(CONTRACT.get_or_init(|| Arc::new(contract))))
 }
 
-/// What a funding may spend of the engine's coin view.
+/// What a funding may spend of the engine's coin view. A coin that dust
+/// protection keeps out is no part of it: neither free nor held.
 fn spendable_of(snapshot: &crate::coins::CoinSnapshot) -> Spendable {
     let policy = snapshot.funding_policy();
-    let held_reason = policy
-        .held
-        .iter()
+    let dust: HashSet<OutPoint> = (snapshot.coins.iter())
+        .filter(|c| c.dust_locked)
+        .map(|c| c.utxo.outpoint)
+        .collect();
+    let held = || policy.held.iter().filter(|c| !dust.contains(&c.outpoint));
+    let held_reason = held()
         .map(|c| match c.hold {
             crate::coins::CoinHold::UserLock => MaxHeldReason::UserLocked,
             crate::coins::CoinHold::DustLock => MaxHeldReason::Dust,
@@ -4225,7 +4229,7 @@ fn spendable_of(snapshot: &crate::coins::CoinSnapshot) -> Spendable {
         .min_by_key(|reason| reason.priority());
     Spendable {
         protected: policy.refused.len(),
-        held_duffs: policy.held.iter().map(|c| c.value).sum(),
+        held_duffs: held().map(|c| c.value).sum(),
         held_reason,
         inputs: snapshot.coins.iter().filter(|c| c.send_account).count(),
         duffs: policy.values.into_iter().fold(0, u64::saturating_add),

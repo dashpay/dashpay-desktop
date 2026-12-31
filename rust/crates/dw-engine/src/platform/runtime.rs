@@ -210,7 +210,7 @@ pub(crate) struct PlatformRuntime {
     pub(super) tasks: Mutex<HashMap<WalletId, AbortHandle>>,
     /// The loops were started and not stopped since; read by passes that
     /// were scheduled earlier.
-    pub(super) loops_on: Arc<AtomicBool>,
+    pub(crate) loops_on: Arc<AtomicBool>,
     /// Held to read by each shielded pass from its admission to its end; to
     /// write by the drain of a lock, a revocation or the close
     /// (`shielded_pool::guarded_pass`, 0.1 E1), and by every change to the

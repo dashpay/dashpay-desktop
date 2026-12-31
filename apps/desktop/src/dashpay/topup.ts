@@ -6,6 +6,7 @@
 import { type FundingDisplay, fundingMask, fundingSetAside, errorMessage, heldFundingText } from "../api/errorText";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
+import { stoppedText } from "../api/stoppedText";
 import { RESCAN_TEXT } from "../app/rescan";
 import type { AuthGrant, CostTable, GrantRequest, PendingTopUp, PlatformActivity, PlatformAddressBalance, ShieldedSpendQuote, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, UnshieldToPlatformOutcome, WithdrawAmount } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
@@ -212,7 +213,7 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
       return errorMessage(e, t("dashpay.topUp.error.stoppedWith", { code: e.code }));
     }
     default:
-      return t("dashpay.topUp.error.stoppedWith", { code: e.code });
+      return stoppedText("dashpay.topUp.error.stoppedWith", e.code);
   }
 }
 

@@ -990,14 +990,28 @@ commands! {
         send_route::finish(&session, &dashpay, wallet, &id, grant, accept_earlier).await
     }
 
-    /// Cancels an unfinished two-step payment: step 2 never runs, and what
-    /// step 1 moved stays in the Dash wallet.
-    #[facade("NetworkSession::route_cancel")]
-    fn send_route_cancel(state, wallet_id: String, id: String) -> SendRouteView {
+    /// Hands the transaction of a two-step payment whose state is `unknown`
+    /// to the network again: the same one, so the recipient can't be paid
+    /// twice. It reads `sending` until the answer.
+    #[facade("NetworkSession::route_resume")]
+    fn send_route_resume(state, wallet_id: String, id: String) -> SendRouteView {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
         let dashpay = state.dashpay(&wallet_id).await?;
-        send_route::cancel(&session, &dashpay, wallet, &id).await
+        let _in_flight = state.broadcasting();
+        send_route::resume(&session, &dashpay, wallet, &id).await
+    }
+
+    /// Cancels an unfinished two-step payment: step 2 never runs, and what
+    /// step 1 moved stays in the Dash wallet. One whose state is `unknown` is
+    /// abandoned, as `abandonTransaction` does, when `unanswered` is the
+    /// transaction that state named as the user was asked; refused otherwise.
+    #[facade("NetworkSession::route_cancel")]
+    fn send_route_cancel(state, wallet_id: String, id: String, unanswered: Option<String>) -> SendRouteView {
+        let wallet = parse_wallet_id(&wallet_id)?;
+        let session = state.session().await?;
+        let dashpay = state.dashpay(&wallet_id).await?;
+        send_route::cancel(&session, &dashpay, wallet, &id, unanswered).await
     }
 
     /// Forgets a two-step payment that ended.

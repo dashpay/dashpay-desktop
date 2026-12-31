@@ -278,7 +278,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   const fmt = useFormats(network);
   const clear = useFormats(network, "exact", true);
   const status = useShieldedStatus(walletId);
-  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
+  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data), false, false, false, { chain: fmt.shown.chain, balance: fmt.mask });
   const syncing = shieldedWaitText(status.data);
   const keyless = useKeyless(walletId);
   const [details, setDetails] = useState(false);
@@ -444,7 +444,7 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
   const reviewed = (locks: UnfinishedLock[], go: () => void) => (locks.some((l) => l.recoveryPlan) ? setReview(locks) : go());
   const status = useShieldedStatus(walletId);
-  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
+  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data), false, false, false, { chain: fmt.shown.chain, balance: fmt.mask });
   useEffect(() => model.settle(restored), [model, restored]);
   const move = moveFor(backend, walletId);
   const transfer = transferFor(backend, walletId);
@@ -584,7 +584,7 @@ export function PendingTransfersSheet({ model, walletId, network, onClose }: { m
   const fmt = useFormats(network);
   const clear = useFormats(network, "exact", true);
   const status = useShieldedStatus(walletId);
-  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
+  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data), false, false, false, { chain: fmt.shown.chain, balance: fmt.mask });
   const prefs = useUi((s) => s.prefs);
   const recoverOff = !isExperimentalEnabled(prefs, network, "shieldedRemainderRecover");
   const rows = sheetRows(query.isSuccess ? withoutPendingShields(query.data, status.data?.pendingShields) : null, model.results);

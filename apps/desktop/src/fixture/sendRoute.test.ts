@@ -124,7 +124,7 @@ describe("fixture two-step payment", () => {
     expect(sent.state.kind).toBe("sent");
     const second = await backend.authorize({ kind: "payment", maxDuffs: v.amountDuffs + ROUTE_STEP2_FEE, to: { kind: "address", address: v.recipient, amountDuffs: v.amountDuffs, receivedDuffs: null } }, W, passphrase);
     await expect(backend.sendRouteFinish(W, v.id, second.id, [])).rejects.toEqual(refusal("sent"));
-    await expect(backend.sendRouteCancel(W, v.id)).rejects.toEqual(refusal("sent"));
+    await expect(backend.sendRouteCancel(W, v.id, null)).rejects.toEqual(refusal("sent"));
     await backend.sendRouteDismiss(W, v.id);
     expect(await backend.sendRoutes(W)).toEqual([]);
   });
@@ -132,7 +132,21 @@ describe("fixture two-step payment", () => {
   it("cancels a route whose funds moved: they stay in the Dash wallet", async () => {
     install("two-step-moving");
     const [v] = (await backend.sendRoutes(W))!;
-    expect(await backend.sendRouteCancel(W, v.id)).toMatchObject({ state: { kind: "cancelled", moved: true } });
+    expect(await backend.sendRouteCancel(W, v.id, null)).toMatchObject({ state: { kind: "cancelled", moved: true } });
+  });
+});
+
+describe("fixture payment without an answer", () => {
+  it("is cancelled only for the transaction the user was asked about, and resumed to sent", async () => {
+    install("two-step-unknown");
+    const [v] = (await backend.sendRoutes(W))!;
+    if (v.state.kind !== "unknown") throw new Error(v.state.kind);
+    await expect(backend.sendRouteCancel(W, v.id, null)).rejects.toEqual(refusal("unsure"));
+    expect((await backend.sendRoutes(W))![0].state.kind).toBe("unknown");
+    expect((await backend.sendRouteResume(W, v.id)).state.kind).toBe("sending");
+    await vi.waitFor(async () => expect((await backend.sendRoutes(W))![0].state.kind).toBe("sent"));
+    install("two-step-unknown");
+    expect(await backend.sendRouteCancel(W, v.id, v.state.txid)).toMatchObject({ state: { kind: "cancelled", moved: true } });
   });
 });
 
