@@ -444,10 +444,23 @@ class Flow:
                 app.click("pay-tabs-address")
             app.type("pay-address", address)
             app.type("pay-amount", "0.001")
+            # What Shielded holds, read off its tile: "0.19 of 0.49 tDASH" while a part of it waits, or "0.49 tDASH".
+            # It grows while Shielded is still read, so too little is said only after a while.
+            held = ""
+
+            def enough():
+                nonlocal held
+                held = app.text("pay-from-shielded-balance").strip()
+                return re.match(r"\d[\d.]* ", held) and float(held.split()[0]) >= 0.005
+
+            try:
+                until("enough Shielded balance", 300, enough)
+            except TimedOut:
+                raise Failed(f"too little Shielded balance in the test wallet after 300 s: {held or 'none shown'}; nothing sent") from None
             app.click("pay-continue", 120)
             until("a confirmation", 60, lambda: app.has("pay-route-confirm") or app.has("pay-confirm"))
             if not app.has("pay-route-confirm"):
-                raise Failed("Send offered another balance than Shielded; nothing sent")
+                raise Failed(f"Send offered another balance than Shielded, which holds {held}; nothing sent")
             source = app.text("pay-route-confirm-from").strip()
             if source != "Shielded balance":
                 raise Failed(f"the confirmation says From {source!r}; nothing sent")
@@ -466,15 +479,25 @@ class Flow:
             if app.has("grant-sheet-field"):
                 app.type("grant-sheet-field", PASS)
                 app.click("grant-sheet-submit")
+            shown = []
+
+            def over():
+                now = " / ".join(said().split("\n"))
+                if not shown or shown[-1] != now:
+                    shown.append(now)
+                    print(f"  after {time.monotonic() - begin:.0f} s the app shows: {now}", flush=True)
+                return state() == "sent" or app.has("pay-route-refused")
+
             try:
-                until("the payment's result", 900, lambda: state() == "sent" or app.has("pay-route-refused"), every=2)
+                until("the payment's result", 900, over, every=2)
             except TimedOut as e:
                 raise Failed(f"{e}; the app says: {said()[:300]}") from None
             if state() != "sent":
                 raise Failed(said()[:300])
+            took = time.monotonic() - begin
             app.click("pay-route-done")
             app.gone("pay-route-progress")
-            return f"0.001 tDASH from Shielded balance to the wallet's own address, fee {fee}: sent after {time.monotonic() - begin:.0f} s"
+            return f"0.001 tDASH from Shielded balance to the wallet's own address, fee {fee}: sent after {took:.0f} s; Shielded held {held}"
 
         def updates():
             self.about(app)

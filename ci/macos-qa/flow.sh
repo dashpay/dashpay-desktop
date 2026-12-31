@@ -349,17 +349,27 @@ send() {
 }
 # As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there.
 send_shielded() {
-  local to from r; to=$(cat "$out/.receive-address")
+  local to from r held; to=$(cat "$out/.receive-address")
   home || return 1
   "$ax" press "$pid" '^Send$' 30 || return 1
   "$ax" press "$pid" '^Send to an address' 10 >/dev/null 2>&1 || true
   "$ax" set "$pid" 'field:Dash address|^Send to' "$to" || return 1
   "$ax" set "$pid" 'field:^Amount' 0.001 || return 1
+  # What Shielded holds, read off its choice under From: "0.19 of 0.49 tDASH" while a part of it waits, or "0.49 tDASH".
+  # It grows while Shielded is still read, so too little is said only after a while.
+  local enough=0
+  for _ in $(seq 60); do
+    held=$("$ax" texts "$pid" '.' | awk 'last == "Shielded balance" && /^[0-9.]+ .*tDASH$/ { print; exit } { last = $0 }')
+    if [[ -n "$held" ]] && awk -v h="${held%% *}" 'BEGIN { exit !(h >= 0.005) }'; then enough=1; break; fi
+    alive || return 1
+    sleep 5
+  done
+  ((enough)) || { echo "too little Shielded balance in the test wallet after 5 minutes: ${held:-none shown}; nothing sent"; return 1; }
   "$ax" press "$pid" '^Review$' 120 AXButton || { echo "Review never enabled"; return 1; }
   "$ax" wait "$pid" '^Confirm payment$' 60 || return 1
   # The text after "From" in the confirmation, not the one on the page under it.
   from=$("$ax" texts "$pid" '.' | awk '$0 == "Confirm payment" { seen = 1; label = 0; got = ""; next } !seen || got != "" { next } $0 == "From" { label = 1; next } label { got = $0 } END { print got }')
-  [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance; nothing sent"; return 1; }
+  [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance, which holds $held; nothing sent"; return 1; }
   local t0=$SECONDS
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
   if "$ax" wait "$pid" '^Enter your passphrase to authorize this payment\.$' 5 >/dev/null 2>&1; then
@@ -370,7 +380,7 @@ send_shielded() {
   [[ "$r" == "Payment sent"* ]] || { echo "result: $r"; return 1; }
   "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
   "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
-  echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s"
+  echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s; Shielded held $held"
 }
 activity() {
   "$ax" press "$pid" '^Activity$' 30 || return 1
