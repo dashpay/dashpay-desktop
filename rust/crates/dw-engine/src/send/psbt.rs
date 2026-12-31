@@ -804,6 +804,32 @@ impl NetworkSession {
         self.broadcast_psbt_inner(psbt, None).await
     }
 
+    /// A `payment` from Send, not handed over, that failed with `e`. Where an
+    /// earlier payment stopped it, Send drops its signed copy, so what the
+    /// hardware wallet's signature holds for it goes back before the user
+    /// reviews it again; not where `txid` may have been sent before.
+    async fn stopped(
+        &self,
+        wallet: WalletId,
+        payment: super::SpendOwner,
+        txid: Txid,
+        e: EngineError,
+    ) -> EngineError {
+        use crate::platform::{ContactError::Shielded, ShieldedError::*};
+        let earlier = matches!(
+            e,
+            EngineError::Contact(Shielded(
+                EarlierArrived { .. } | EarlierOpen { .. } | EarlierUnchecked { .. }
+            ))
+        );
+        let sent = self.appdb_op(move |db| crate::tx_actions::has_sent_mark(db, wallet, txid));
+        if earlier && matches!(sent.await, Ok(false)) {
+            self.spends.release(&wallet, payment);
+            self.hub.pump.mark_balances(wallet);
+        }
+        e
+    }
+
     async fn broadcast_psbt_inner(
         self: &Arc<Self>,
         mut psbt: PartiallySignedTransaction,
@@ -851,7 +877,13 @@ impl NetworkSession {
                 Some((id, asks, p)) => {
                     let paying = this.paying(*id).await;
                     let coins = tx.input.iter().map(|i| i.previous_output).collect();
-                    let past = this.past_abandoned(*id, asks, coins).await?;
+                    let past = match this.past_abandoned(*id, asks, coins).await {
+                        Ok(past) => past,
+                        Err(e) => {
+                            let payment = hardware::device_claim(&psbt);
+                            return Err(this.stopped(*id, payment, tx.txid(), e).await);
+                        }
+                    };
                     this.keep_recipient(*id, tx.txid(), asks, &p.records)
                         .await?;
                     Some((paying, past))

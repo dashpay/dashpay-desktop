@@ -22,7 +22,7 @@ pub(crate) mod uri;
 
 use std::sync::Arc;
 
-use dw_engine::platform::{ContactError, ShieldedError};
+use dw_engine::platform::{ContactError, PlatformError, ShieldedError};
 use dw_engine::{EngineError, PreparedTx, PsbtFailure, SendFailure, TxDraft};
 
 use self::coins::{CoinSelectionSummary, FeePolicy, OutPoint, SummaryRecipient, Utxo, UtxoFilter};
@@ -139,6 +139,7 @@ fn draft_psbt_error(error: EngineError) -> AppError {
         EngineError::Psbt(PsbtFailure::Invalid(_) | PsbtFailure::FeeRateTooHigh { .. } | PsbtFailure::FeeUnknown)
         | EngineError::Send(SendFailure::OutpointUnavailable(_))
         | EngineError::Storage(_)
+        | EngineError::Contact(ContactError::Platform(PlatformError::Storage { .. }))
         | EngineError::WalletNotFound(_)
         | EngineError::Restored
         | EngineError::NetworkNotOpen(_) => AppError::from(error).with(ErrorData::NotDispatched),
@@ -516,6 +517,7 @@ fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
         EngineError::Psbt(PsbtFailure::FeeRateTooHigh { duffs_per_kb: 10_000_001 }),
         EngineError::Psbt(PsbtFailure::FeeUnknown),
         EngineError::Storage("sent mark".into()),
+        EngineError::Contact(ContactError::Platform(PlatformError::Storage { detail: "abandoned".into() })),
         EngineError::WalletNotFound("payer".into()),
         EngineError::Restored,
         EngineError::NetworkNotOpen("testnet".into()),
