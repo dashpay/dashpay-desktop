@@ -9,10 +9,26 @@
 # waited for its turn, so a job that never started goes with the others. A night with no other red job reports nothing:
 # it proved nothing either, so it closes no issue. If the jobs or their notes cannot be read, a cancelled job counts as
 # red.
+#
+# An older night, rerun or still running beside a newer one, must not open, update or close the issue of the newer one. A
+# newer scheduled run of the same UTC day is not such a one: `decide` skips it because of this night.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source="GitHub Actions"
 what="The nightly run of $(date -u +%F) at ${GITHUB_SHA:0:8}"
+
+if ! latest=$(gh api "repos/$GH_REPO/actions/workflows/nightly.yml/runs?branch=main&per_page=100" \
+  --jq "[.workflow_runs[] | select(.event == \"schedule\" or .event == \"workflow_dispatch\")] | sort_by(.created_at, .id) | reverse
+    | (map(select(.id == $RUN))[0].created_at // \"\") as \$mine
+    | map(select(.id == $RUN or .event != \"schedule\" or .created_at[:10] != \$mine[:10] or .created_at < \$mine))[0].id") ||
+  [[ ! $latest =~ ^[0-9]+$ ]]; then
+  echo "the latest nightly run could not be read: the issue is left as it is" >&2
+  exit 1
+fi
+if [[ $latest != "$RUN" ]]; then
+  echo "run $latest is newer: nothing reported for this one"
+  exit 0
+fi
 
 if [[ " $RESULTS " != *" failure "* && " $RESULTS " != *" cancelled "* ]]; then
   "$here/nightly-issue.sh" green "$source" "$what passed: $RUN_URL"
