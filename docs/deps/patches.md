@@ -21,10 +21,10 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Closest upstream | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `5ababe452b` | Platform 5.1.3 desktop port with the existing integration topics and selected 5.1.3 fixes | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
-| 5 crates from a fork of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` rev `edb9359951` | `dev@385d0d05e6` (2026-12-02) plus 24 commits; lockfile version `0.47.0` | 16 commits tied to upstream PRs #1509–#1523, two for opt-in filter retention, one for #1707, one for late block reports, #1545 and #1544 from `dev`, one for the order in which the first filter batch is stored, and #1711 from `dev` (§2) | #1509, #1512, #1519, #1544, #1545 and #1711 have merged upstream, #1602, #1707 and #1713 are open. The others were declined or closed: the app has to move to upstream's design or keep them for good (§2). Next pin bump moves to a `dev` revision (own funds-path PR) |
+| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `fc18136c75` | Platform 5.1.3 desktop port with the existing integration topics and selected 5.1.3 fixes | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
+| 5 crates from a fork of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` rev `22f5d46835` | `dev@385d0d05e6` (2026-12-02) plus 25 commits; lockfile version `0.47.0` | 16 commits tied to upstream PRs #1509–#1523, two for opt-in filter retention, one for #1707, one for late block reports, #1545 and #1544 from `dev`, one for the order in which the first filter batch is stored, and #1711 from `dev` (§2) | #1509, #1512, #1519, #1544, #1545 and #1711 have merged upstream, #1602, #1707 and #1713 are open. The others were declined or closed: the app has to move to upstream's design or keep them for good (§2). Next pin bump moves to a `dev` revision (own funds-path PR) |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.0.0` | The tag is the current upstream release; platform pins the same tag | None — not a fork | Follow platform's grovedb pin; use crates.io if grovedb publishes 7.x there (§3) |
-| `tools/drive-disconnect-fee-probe` | fork platform rev `5ababe452b` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
+| `tools/drive-disconnect-fee-probe` | fork platform rev `fc18136c75` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
 | `tools/trust-spike/pin` and `tools/trust-spike/dev` | upstream platform `bc41f1bc23`, upstream rust-dashcore `40268cc040` and `c19973abb0` | All three are plain upstream commits | None — no forks | Frozen research probes; keep for reproducibility, delete only with the research report (§5) |
 | 5 transitive git sources in `rust/Cargo.lock` | via the platform and rust-dashcore pins | Upstream `dashpay/*` repos | None of ours | They follow the two fork pins; nothing to drop here directly (§6) |
 
@@ -43,7 +43,7 @@ repin, not before.
 ### Where it is pinned
 
 All eight lines are in `rust/Cargo.toml` (`[workspace.dependencies]`), at rev
-`5ababe452b872a34b1a0fd09fada7c51eb6c69bc` of
+`fc18136c7520dec346e6b9e81ad9d9d1548131f2` of
 `https://github.com/PastaPastaPasta/platform`:
 
 | Crate | Line |
@@ -133,7 +133,7 @@ the rest on funds paths.
 
 #1030 also still applies in updated form: `v5.1.1` targets rust-dashcore
 `v0.46.1`, while this pin builds the merged platform code against the
-rust-dashcore fork at `edb9359951` (a `dev`-line `0.47.0`), a combination
+rust-dashcore fork at `22f5d46835` (a `dev`-line `0.47.0`), a combination
 upstream has never built. Current `v5.2-dev` pins rust-dashcore
 `61757e8d6d`, so the next repin should target the rust-dashcore
 rev its platform base actually pins, and run the platform crates' own test
@@ -157,7 +157,7 @@ suites against it, as #1030 asks.
 
 ### Where it is pinned
 
-Rev `edb93599519c2a254c776af722c060f5a6c91a14` of
+Rev `22f5d46835d85a45f89f75326ca4ffeb2dc2211c` of
 `https://github.com/PastaPastaPasta/rust-dashcore`, repeated in four files so
 each crate resolves the same source with its own feature set:
 
@@ -173,7 +173,7 @@ rust-dashcore source would duplicate every dashcore type in the graph.
 
 ### Closest upstream, and how far behind
 
-The fork is upstream `dev` at `385d0d05e6` (2026-12-02, #1421) plus the 24
+The fork is upstream `dev` at `385d0d05e6` (2026-12-02, #1421) plus the 25
 commits below. The lockfile records the crates as version `0.47.0`, i.e. the
 unreleased dev line past `v0.46.1`. The latest upstream release is
 `v0.46.1` (2026-11-23) on the `master` line, which has diverged from `dev`:
@@ -207,6 +207,7 @@ upstream PR topic, plus four test/fix follow-ups that ride with their topics
 | [`01c0726b`](https://github.com/PastaPastaPasta/rust-dashcore/commit/01c0726bf52d008884f3288f6cf2fa1d5d4d461f), [`c10b786a`](https://github.com/PastaPastaPasta/rust-dashcore/commit/c10b786a1c8f5e4081ebf8d4ea5ae6dcd9191dd9) | dash-spv: the sync data is saved in ascending order, and a gap in the stored block headers is found when the storage opens (#1545, #1544), both unchanged. Without them, a sync that is cut off can stay stuck | **Merged upstream** as [#1545](https://github.com/dashpay/rust-dashcore/pull/1545) and [#1544](https://github.com/dashpay/rust-dashcore/pull/1544); drop at the next repin |
 | [`e54c11e3`](https://github.com/PastaPastaPasta/rust-dashcore/commit/e54c11e3083cfe9edaaf8c1d5b9d0bc3d3ab01a2) | dash-spv: the first filter batch is stored in ascending order. The step of `8cc45924` that saves the lowest filter file before older history is stored below it could otherwise save a file of that batch half filled | Desktop integration only: goes with `8cc45924` |
 | [`edb93599`](https://github.com/PastaPastaPasta/rust-dashcore/commit/edb93599519c2a254c776af722c060f5a6c91a14) | key-wallet: derive public child keys without computing an unused public key (#1711) | **Merged upstream** 2026-12-23 as `5bf5966` ([#1711](https://github.com/dashpay/rust-dashcore/pull/1711)); drops at the next pin bump past it |
+| `22f5d468` | dash-spv: a merged upstream change, with one argument this fork's header pipeline still takes | drops at the next pin bump past it |
 
 One known gap is deliberately **not** carried by this fork: #1177 item 2
 (key-wallet's `truncate_above` restoring ancestor inputs of InstantSend-
@@ -310,7 +311,7 @@ Candidates considered for immediate removal, and why each stays:
 - **Platform fork rev `ee2ffd000b`** — not an ancestor of any upstream
   branch or tag; 92 non-merge commits are fork-only. Moving it is a
   funds-path repin (§1 plan), not a tidy-up.
-- **rust-dashcore fork rev `edb9359951`** — same: 24 fork-only commits,
+- **rust-dashcore fork rev `22f5d46835`** — same: 25 fork-only commits,
   and it must stay identical to the platform fork's pin. That #1509 merged
   upstream today makes the *next* bump able to drop one topic; it does not
   make today's rev replaceable by an upstream rev with identical content
