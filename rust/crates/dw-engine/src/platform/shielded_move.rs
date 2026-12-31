@@ -486,10 +486,13 @@ fn limits(to: ShieldedMoveTo, version: &PlatformVersion) -> Result<Limits, Shiel
                 max: rules.max,
             }
         }
-        ShieldedMoveTo::Platform => Limits {
-            min: 1,
-            max: i64::MAX as u64,
-        },
+        ShieldedMoveTo::Platform => {
+            pool::pays_platform(version)?;
+            Limits {
+                min: 1,
+                max: i64::MAX as u64,
+            }
+        }
     })
 }
 

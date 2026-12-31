@@ -366,12 +366,26 @@ fn refused_starts_take_no_fallback() {
 /// grant is redeemed. A named row is not refused: it settles by evidence.
 #[test]
 fn switched_off_a_shielded_registration_is_refused_before_anything_is_written() {
+    refused_before_anything_is_written(|w| w.shielded_registration_off = true);
+}
+
+/// Where Platform credits no P2PKH address, the create could name no own
+/// address for its refund.
+#[test]
+fn a_shielded_registration_is_refused_where_its_fallback_cannot_be_credited() {
+    use crate::platform::platform_moves::tests::no_p2pkh_receivers;
+    refused_before_anything_is_written(|w| {
+        w.protocol_version = Some(no_p2pkh_receivers().protocol_version)
+    });
+}
+
+fn refused_before_anything_is_written(turn_off: impl Fn(&mut World)) {
     let f = fixture(false);
     let lib = f.fake();
     lib.w().shielded = ready();
     let quote = (f.engine.block_on(registration::quote(&*lib, &shielded(0)))).unwrap();
     let denomination = quote.readiness.unwrap().denomination.unwrap();
-    lib.w().shielded_registration_off = true;
+    turn_off(&mut lib.w());
     lib.w().names_offline = true;
     let off = RegistrationError::Platform(PlatformError::FeatureOff {
         feature: "shielded_registration".into(),

@@ -602,7 +602,7 @@ async fn plan<L: RegistrationLib>(
         registration_platform::require_enabled_lib(lib)?;
     }
     if let RegistrationFunding::Shielded { .. } = &req.funding {
-        registration_shielded::require_enabled_lib(lib)?;
+        registration_shielded::require_offered(lib).await?;
     }
     let mut credits = if req.identity_only {
         0
@@ -1857,7 +1857,7 @@ pub(crate) async fn resume<L: RegistrationLib + 'static>(
     if let Funding::Shielded { identity: None, .. } = funding
         && phase.unfunded()
     {
-        registration_shielded::require_enabled_lib(lib.as_ref())?;
+        registration_shielded::require_offered(lib.as_ref()).await?;
     }
     let credits_only = matches!(
         funding,

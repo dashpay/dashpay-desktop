@@ -14,7 +14,7 @@ fn me() -> String {
 }
 
 fn limits() -> Limits {
-    Limits::top_up_at(PlatformVersion::latest())
+    Limits::top_up_at(running())
 }
 
 impl World {
@@ -97,7 +97,7 @@ fn credits(credits: u64) -> WithdrawAmount {
 /// ordered before it.
 #[test]
 fn the_reserve_a_shielded_top_up_moves_pays_its_quote() {
-    let version = PlatformVersion::latest();
+    let version = running();
     let table = credit_costs::cost_table(version.protocol_version).unwrap();
     let reserve = table.platform_top_up_reserve;
     let l = limits();
@@ -140,7 +140,7 @@ fn the_reserve_a_shielded_top_up_moves_pays_its_quote() {
 /// pays its amount and the fee, whatever smaller balances the first holds.
 #[test]
 fn the_reserve_a_shielded_top_up_moves_pays_past_a_hundred_addresses() {
-    let version = PlatformVersion::latest();
+    let version = running();
     let table = credit_costs::cost_table(version.protocol_version).unwrap();
     let reserve = table.platform_top_up_reserve;
     let least = table.top_up_min_duffs * table.credits_per_duff;
@@ -313,7 +313,7 @@ fn top_up_from_platform_refusal_keeps_the_grant() {
         w.top_up_quote(&me(), credits(DASH)).unwrap_err().code(),
         "platform.feature_off"
     );
-    *w.net.version.lock().unwrap() = PlatformVersion::latest();
+    *w.net.version.lock().unwrap() = running();
     // Rule 5 on the address read.
     let platform = FakePlatform::new(Proof::Verified);
     gate_session(&w.f.s, TrustMode::Enforcing, Arc::clone(&platform));
@@ -495,14 +495,7 @@ fn top_up_from_platform_unknown_holds_the_next_move() {
     held(w.send_quote(credits(DASH), &to).unwrap_err().code());
     held(
         w.call(|net, s, wallet, id| async move {
-            shield_quote(
-                &*net,
-                &s,
-                &wallet,
-                id,
-                (PlatformVersion::latest(), WithdrawAmount::All),
-            )
-            .await
+            shield_quote(&*net, &s, &wallet, id, (running(), WithdrawAmount::All)).await
         })
         .unwrap_err()
         .code(),
@@ -678,7 +671,7 @@ fn a_node_error_holds_the_top_up_and_only_the_pre_check_refuses_it() {
     assert_eq!(w.sent(), 0, "nothing signed");
     assert!(w.moves().is_empty(), "nothing recorded");
     assert!(w.f.unused(&grant), "nothing redeemed");
-    *w.net.version.lock().unwrap() = PlatformVersion::latest();
+    *w.net.version.lock().unwrap() = running();
     let out = w.top_up(credits(DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
 }
@@ -693,7 +686,7 @@ fn a_top_up_its_exit_cannot_pay_is_refused() {
     let a = w.address(0);
     let balance = l.keep(1) + 2 * l.min;
     w.net.fund(a, balance);
-    let exit = Limits::at(PlatformVersion::latest()).unwrap();
+    let exit = Limits::at(running()).unwrap();
     assert!(plan(&[(a, balance)].into(), WithdrawAmount::All, &exit).is_err());
     let refused = w.top_up_quote(&me(), credits(l.min)).unwrap_err();
     assert_eq!(refused.code(), "platform.insufficient_credits");
@@ -1676,8 +1669,20 @@ fn a_version_rise_inside_the_top_up_builds_at_the_planned_version() {
     let out = w.top_up(credits(DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
     assert_eq!(w.net.version().protocol_version, raised().protocol_version);
-    let latest = PlatformVersion::latest().protocol_version;
+    let latest = running().protocol_version;
     assert_eq!(*w.net.built_at.lock().unwrap(), vec![latest]);
     assert_eq!(w.sent(), 1);
+    assert_eq!(w.net.topped_up.load(Ordering::SeqCst), DASH);
+}
+
+/// A top-up from the Platform balance credits an identity, so it stays open
+/// where Platform credits no P2PKH address.
+#[test]
+fn a_top_up_goes_through_where_no_p2pkh_address_is_credited() {
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.net.version.lock().unwrap() = no_p2pkh_receivers();
+    let out = w.top_up(credits(DASH)).unwrap();
+    assert_eq!(out.state, PlatformActivityState::Done);
     assert_eq!(w.net.topped_up.load(Ordering::SeqCst), DASH);
 }
