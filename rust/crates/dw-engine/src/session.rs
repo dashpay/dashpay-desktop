@@ -19,6 +19,7 @@ use dw_appdb::{APP_DB_FILE, APP_DB_LOCK_FILE, AppDb};
 use dw_vault::{VAULT_DIR, Vault, VaultConfig};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::PlatformWalletManager;
+use platform_wallet::spv::HeaderLookup;
 use platform_wallet_storage::SqlitePersister;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::{Error as PemError, PemObject};
@@ -1415,6 +1416,7 @@ impl NetworkSession {
         session.attach_scanned_blocks();
         session.attach_balance_reread();
         session.attach_replaced_claims();
+        session.attach_payout_blocks();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
         session.attach_lock_rerun();
@@ -1436,12 +1438,12 @@ impl NetworkSession {
         // Only a header the SPV store holds is evidence for a sweep record:
         // absent, unreadable or no SPV, its chunk stays pending.
         let spv = Arc::downgrade(&manager.spv_arc());
-        session.hub.attach_headers(Arc::new(move |height| {
+        session.hub.attach_header_source(Arc::new(move |height| {
             let spv = spv.clone();
             Box::pin(async move {
-                match spv.upgrade()?.header_hash_at(height).await {
-                    platform_wallet::spv::HeaderLookup::Found(hash) => Some(hash),
-                    _ => None,
+                match spv.upgrade() {
+                    Some(spv) => spv.header_hash_at(height).await,
+                    None => HeaderLookup::NoSource,
                 }
             })
         }));

@@ -1113,6 +1113,7 @@ impl NetworkSession {
             return;
         }
 
+        self.watch_given_addresses(manager, id).await;
         let mut startup = DashPayStartup::new(StartupStatus::NotRun, false);
         startup.startup = match ended {
             Ended::Done(Ok(outcome)) => {
@@ -1478,7 +1479,8 @@ impl NetworkSession {
         }
     }
 
-    async fn reconcile_rescan(&self, manager: &Manager, id: WalletId) {
+    pub(crate) async fn reconcile_rescan(&self, manager: &Manager, id: WalletId) {
+        self.watch_given_addresses(manager, id).await;
         let Some(wallet) = manager.get_wallet(&id.0).await else {
             return;
         };

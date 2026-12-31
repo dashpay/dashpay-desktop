@@ -372,10 +372,18 @@ impl NetworkSession {
             // Kept while rule 5 did not apply: not paid once it does.
             Some((address, false)) if rule == Rule5::Enforce => {
                 payments.drop_reserved(wallet_id, pair, &address);
-                (reserve(wallet, pair, crypto).await?, true)
+                (
+                    self.new_contact_address(wallet_id, wallet, pair, crypto)
+                        .await?,
+                    true,
+                )
             }
             Some((address, _)) => (address, false),
-            None => (reserve(wallet, pair, crypto).await?, true),
+            None => (
+                self.new_contact_address(wallet_id, wallet, pair, crypto)
+                    .await?,
+                true,
+            ),
         };
         #[cfg(test)]
         session.platform.money_gate.reached(Point::Reserved).await;
@@ -402,31 +410,44 @@ impl NetworkSession {
         {
             return Err(SendFailure::PreparedTxSpent.into());
         }
+        payments.give(wallet_id, pair, &address);
         Ok(address)
+    }
+
+    /// A new address of `pair`'s contact (D7).
+    async fn new_contact_address(
+        &self,
+        id: WalletId,
+        wallet: &PlatformWallet,
+        pair: Pair,
+        crypto: Option<VaultContactCrypto>,
+    ) -> Result<Address, EngineError> {
+        let next = self.next_contact_address(id, wallet, pair, crypto.as_ref());
+        next.await.map_err(|e| match e {
+            // Crypto queued since the check, with no key to drain it (D6).
+            PlatformError::SignerUnavailable => SendFailure::VaultLocked.into(),
+            e => ContactError::Platform(e).into(),
+        })
     }
 }
 
-/// A new address of `pair`'s contact from the library (D7).
-async fn reserve(
+/// The library's next address of `pair`'s contact, whatever was paid before
+/// ([`NetworkSession::next_contact_address`]).
+pub(crate) async fn reserve_contact_address(
     wallet: &PlatformWallet,
     pair: Pair,
-    crypto: Option<VaultContactCrypto>,
-) -> Result<Address, EngineError> {
+    crypto: Option<&VaultContactCrypto>,
+) -> Result<Address, PlatformError> {
     let dashpay = wallet.identity().dashpay();
-    let reserved = match &crypto {
+    let reserved = match crypto {
         Some(c) => dashpay.reserve_payment_address(&pair.0, &pair.1, c).await,
         None => (dashpay.reserve_payment_address(&pair.0, &pair.1, &LockedContactCrypto)).await,
-    }
-    .map_err(|e| match PlatformError::from(e) {
-        // Crypto queued since the check, with no key to drain it (D6).
-        PlatformError::SignerUnavailable => EngineError::from(SendFailure::VaultLocked),
-        e => ContactError::Platform(e).into(),
-    })?;
+    }?;
     // Every DIP-15 address is P2PKH: the planned output's length.
     if !matches!(reserved.payload(), Payload::PubkeyHash(_)) {
-        return Err(EngineError::Internal(format!(
-            "the contact's payment address {reserved} is not P2PKH"
-        )));
+        return Err(PlatformError::Internal {
+            detail: format!("the contact's payment address {reserved} is not P2PKH"),
+        });
     }
     Ok(reserved)
 }
