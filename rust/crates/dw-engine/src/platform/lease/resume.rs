@@ -353,6 +353,12 @@ impl LeaseTable {
         })
     }
 
+    /// Whether the passes SPV's start asked for have ended, and none runs (tests).
+    #[cfg(test)]
+    pub(crate) fn passes_ended(&self) -> bool {
+        self.with_j(|i, _| i.mode_b.passes.next > 0 && i.mode_b.passes.running.is_empty())
+    }
+
     /// Whether a pass of `wallet` runs now (tests).
     #[cfg(test)]
     pub(crate) fn pass_running(&self, wallet: WalletId) -> bool {
