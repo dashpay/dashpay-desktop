@@ -121,6 +121,7 @@ use futures_util::future::try_join_all;
 use key_wallet::PlatformP2PKHAddress;
 use key_wallet::bip32::DerivationPath;
 use platform_wallet::error::promote_address_nonce_error_or_sdk;
+use platform_wallet::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
 use platform_wallet::{PlatformWallet, PlatformWalletError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -5783,7 +5784,29 @@ pub(crate) async fn receive_address(
 ) -> Result<PlatformReceiveAddress, PlatformError> {
     // It ships with the send: below address funds, nothing could spend it.
     address_sends_open_for(session, network)?;
-    sends_active(net.sends_version().await)?;
+    let version = net.sends_version().await;
+    sends_active(version)?;
+    let p2pqkh_since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+    if version.protocol_version >= p2pqkh_since {
+        let address = wallet
+            .platform()
+            .p2pqkh_receive_address(ACCOUNT, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .map_err(PlatformError::from)?;
+        let index = wallet
+            .platform()
+            .p2pqkh_addresses()
+            .into_iter()
+            .find(|record| record.address() == address)
+            .map(|record| record.slot.address_index)
+            .ok_or_else(|| PlatformError::Internal {
+                detail: "the P2PQKH receive address is not in the address book".into(),
+            })?;
+        return Ok(PlatformReceiveAddress {
+            address: bech32m(&address, network),
+            index,
+        });
+    }
     next_receive_address(session, wallet, network).await
 }
 

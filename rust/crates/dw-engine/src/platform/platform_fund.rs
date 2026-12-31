@@ -1047,10 +1047,24 @@ impl FundLib for PwFund {
     }
 
     async fn receive_address(&self) -> Result<PlatformAddress, PlatformError> {
-        let (session, wallet) = (&self.pw.session, &self.pw.wallet);
-        Ok(super::platform_moves::next_receive(session, wallet)
-            .await?
-            .0)
+        let session = &self.pw.session;
+        let manager = session.manager()?;
+        let net = super::platform_moves::SdkMoves {
+            sdk: manager.sdk_arc(),
+            wallet: Arc::clone(&self.pw.wallet),
+        };
+        let received = super::platform_moves::receive_address(
+            &net,
+            session,
+            &self.pw.wallet,
+            session.vault.network(),
+        )
+        .await?;
+        PlatformAddress::from_bech32m_string(&received.address).map_err(|_| {
+            PlatformError::InvalidArgument {
+                detail: "the Platform receive address could not be decoded".into(),
+            }
+        })
     }
 
     async fn apply<S>(
@@ -1078,9 +1092,20 @@ impl FundLib for PwFund {
                 None,
             )
             .await?;
-        let after = (changes.value.addresses.iter())
+        let after = changes
+            .value
+            .addresses
+            .iter()
             .find(|e| PlatformAddress::P2pkh(e.address.to_bytes()) == to)
-            .map(|e| e.funds.balance);
+            .map(|e| e.funds.balance)
+            .or_else(|| {
+                changes
+                    .value
+                    .p2pqkh_addresses
+                    .iter()
+                    .find(|e| e.address() == to)
+                    .and_then(|e| e.funds.map(|funds| funds.balance))
+            });
         Ok(after.map(|a| a.saturating_sub(before)))
     }
 

@@ -2404,6 +2404,18 @@ fn the_receive_address_is_the_lowest_unused_and_stable() {
     assert_eq!((next.index, &next.address), (1, &by_index[&1]));
 }
 
+/// Once protocol 16 is proved, Receive uses the wallet's stored P2PQKH book
+/// instead of handing out an address Platform no longer credits.
+#[test]
+fn receive_uses_p2pqkh_after_protocol_16() {
+    let w = World::with_platform();
+    w.net.set_version(no_p2pkh_receivers());
+    let received = w.receive_address();
+    let address = parse(&received.address).expect("Platform address");
+    assert!(matches!(address, PlatformAddress::P2pqkh(_)));
+    assert_eq!(received.index, 0);
+}
+
 /// C-funding F13 (mobile parity, on the condition that it is never handed
 /// out again): the fallback a Shielded-funded registration fixed is
 /// published beside its identity, so the receive address skips it. The
