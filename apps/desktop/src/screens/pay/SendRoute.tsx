@@ -278,6 +278,7 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
     }
     if (view === "unknown") setResult("unknown");
     else if ("txid" in view) {
+      void client.invalidateQueries({ queryKey: keys.dashpayAll });
       void client.invalidateQueries({ queryKey: keys.shieldedStatus(walletId) });
       setResult(view.state.kind === "applied" ? "sent" : "pending");
     } else setStarted(view);
