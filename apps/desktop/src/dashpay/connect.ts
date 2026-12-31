@@ -15,6 +15,7 @@ import { Model } from "../onboarding/model";
 import { GrantModel } from "../tools/grant";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { dashText, parseDash } from "../masternodes/shared";
+import { LinkWait } from "./linkWait";
 import { platformAmount } from "./profile";
 
 export type ConnectApi = Pick<
@@ -124,7 +125,7 @@ export function connectErrorText(e: unknown, network: string, balance: (duffs: n
   if (!isAppError(e)) return t("dashpay.connect.err.check");
   if (e.code === "signer.no_secret") return t("home.keysFirst");
   if (e.code === "platform.restored") return t("dashpay.connect.err.platformRestored");
-  if (e.code === "platform.unavailable") return t("dashpay.connect.err.platformUnavailable");
+  if (e.code === "platform.unavailable" || e.code === "platform.context_unavailable") return t("dashpay.connect.err.platformUnavailable");
   if (e.code === "connect.network" && e.data?.kind === "connectNetwork")
     return t("dashpay.connect.err.network", { requested: networkName(e.data.requested), current: networkName(network) });
   if (e.code === "connect.failed") return failedText(e.data);
@@ -136,7 +137,7 @@ export function connectErrorText(e: unknown, network: string, balance: (duffs: n
 }
 
 /** A Platform error that may pass: a read of the request that failed with one keeps the sheet. */
-const temporary = (e: unknown) => hasCode(e, "platform.timeout") || hasCode(e, "platform.unavailable");
+const temporary = (e: unknown) => hasCode(e, "platform.timeout") || hasCode(e, "platform.unavailable") || hasCode(e, "platform.context_unavailable");
 
 /** A `connect.*` refusal answered the request, except a credit shortfall: the sheet stays open. An
  * approval that finished after its WalletConnect request expired ends it too. */
@@ -359,6 +360,10 @@ export function recordConnectProgress(event: ConnectProgressEvent) {
 
 export class ConnectFlow extends Model {
   phase: ConnectPhase = "loading";
+  /** The first read waits until the network can verify Platform's answers. */
+  waitingForNetwork = false;
+  /** The first read failed though the network was ready; the user can start it again. */
+  retryableLoad = false;
   steps: ConnectStepsState = pendingSteps();
   sheet: ConnectSheet | null = null;
   identity: string | null = null;
@@ -399,6 +404,7 @@ export class ConnectFlow extends Model {
   /** Try again reads the request first: a quote read other group facts again, or that read failed. */
   #refresh = false;
   #closed = false;
+  readonly #wait = new LinkWait(() => void this.load());
 
   constructor(
     private readonly api: ConnectApi,
@@ -416,11 +422,30 @@ export class ConnectFlow extends Model {
     return this.#closed;
   }
 
+  /** Whether Platform's answers can be verified. Only the first read waits for it. */
+  setNetworkReady(ready: boolean) {
+    if (this.#closed) return;
+    this.#wait.setReady(ready);
+    if (ready || this.phase !== "loading" || this.sheet !== null || this.waitingForNetwork) return;
+    this.waitingForNetwork = true;
+    this.changed();
+  }
+
+  /** The sheet is gone (the wallet was locked): its reads and quotes end, the request stays. */
+  stop() {
+    if (!this.#closed) this.#stop();
+  }
+
   /** Reads the sheet; a sheet read again keeps what the user picked where it still applies. */
   async load(): Promise<void> {
+    const ready = this.#wait.ready;
+    this.#wait.clear();
     const n = ++this.#loads;
     const again = this.sheet !== null;
     this.phase = "loading";
+    this.waitingForNetwork = !again && !ready;
+    this.retryableLoad = false;
+    this.error = null;
     this.quote = null;
     this.changed();
     try {
@@ -446,7 +471,12 @@ export class ConnectFlow extends Model {
       void this.requote();
     } catch (e) {
       if (n !== this.#loads || this.#closed) return;
-      if (!again || !temporary(e)) return this.#fail(e);
+      if (!temporary(e)) return this.#fail(e);
+      if (!again && !(ready && this.#wait.ready)) return this.#wait.repeat();
+      if (!again) {
+        this.retryableLoad = true;
+        return this.#fail(e);
+      }
       clearTimeout(this.#typing);
       this.#quotes++;
       this.quoting = false;
@@ -455,6 +485,12 @@ export class ConnectFlow extends Model {
       this.phase = "sheet";
       this.changed();
     }
+  }
+
+  /** Try again after a first read that failed. */
+  retryLoad() {
+    if (this.phase !== "refused" || !this.retryableLoad || this.busy) return;
+    void this.load();
   }
 
   /** The choice may still change: the sheet is open, no approval of it is outstanding, and it needs
@@ -788,6 +824,7 @@ export class ConnectFlow extends Model {
   /** No quote or read still outstanding answers. */
   #stop() {
     clearTimeout(this.#typing);
+    this.#wait.clear();
     this.#quotes++;
     this.#loads++;
     this.quoting = false;

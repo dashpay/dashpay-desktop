@@ -734,10 +734,10 @@ fn unreadable_payment_claims(
 }
 
 /// Of `unsettled`, the payments whose coins are to be held: those whose coins the load does not
-/// claim. With `claims` it claims those of the ones `h` lists, but of a locked one only when it
-/// read everything, and of the ones whose record did not read. Whether a payment is over is
-/// judged when the holds are read, but for what `block_spends` says of one that `h` does not
-/// list.
+/// claim. With `claims` it claims those of the ones `h` lists, but not of one that loses a coin
+/// to another payment for now, of a locked one only when it read everything, and of the ones
+/// whose record did not read. Whether a payment is over is judged when the holds are read, but
+/// for what `block_spends` says of one that `h` does not list.
 fn to_hold(
     h: &crate::history::WalletHistory,
     unsettled: OnTheirWay,
@@ -745,17 +745,28 @@ fn to_hold(
     block_spends: &[platform_wallet::changeset::BlockSpend],
 ) -> Vec<(Txid, HeldSend)> {
     let locked = |e: &TxEntry| h.load_incomplete && crate::history::instant_locked(e);
-    let claimed = |t: &Txid| {
-        h.unreadable_records.contains(t) || (h.txs.get(t)).is_some_and(|e| claims && !locked(e))
+    let beaten = |t: &Txid, coins: &BTreeSet<OutPoint>| {
+        (h.txs.iter())
+            .filter(|(other, e)| *other != t && e.network_has())
+            .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
     };
+    let claimed = |t: &Txid, coins: &BTreeSet<OutPoint>| {
+        let listed = |e: &TxEntry| claims && !locked(e) && !beaten(t, coins);
+        h.unreadable_records.contains(t) || h.txs.get(t).is_some_and(listed)
+    };
+    // What `h` says of one that it lists goes first.
+    let spends: Vec<_> = (block_spends.iter())
+        .filter(|s| !h.txs.contains_key(&s.spender_txid))
+        .cloned()
+        .collect();
     (unsettled.into_iter())
-        .filter(|(t, _)| !claimed(t) && !h.swept.contains(t))
+        .filter(|(t, coins)| !claimed(t, coins) && !h.swept.contains(t))
         .map(|(t, coins)| {
             let mut held = HeldSend {
                 coins,
                 ..Default::default()
             };
-            held.beaten = held.beaten_by(&t, block_spends);
+            held.beaten = held.beaten_by(&t, &spends);
             (t, held)
         })
         .collect()
@@ -3294,6 +3305,34 @@ mod replaced_claims_tests {
         assert_eq!(beaten(coin(2), other), Some(3));
         assert_eq!(beaten(coin(3), other), None, "a coin of no concern");
         assert_eq!(beaten(coin(2), its), None, "held until the scan is there");
+    }
+
+    /// The Dash of a listed payment is held after a load that claims, where another one of its
+    /// coins comes first for now.
+    #[test]
+    fn dash_of_a_payment_beside_another_one_is_held() {
+        let its = payment(&[coin(1), coin(2)]);
+        let id = its.tx.txid();
+        let sent: OnTheirWay = vec![(id, BTreeSet::from([coin(1), coin(2)]))];
+        let other = payment(&[coin(2)]);
+        let rival = other.tx.txid();
+        let mut h = crate::history::WalletHistory::default();
+        h.txs.extend([(id, its), (rival, other)]);
+        let spend = platform_wallet::changeset::BlockSpend {
+            outpoint: coin(2),
+            height: 9,
+            block_hash: dashcore::BlockHash::from_byte_array([9; 32]),
+            spender_txid: rival,
+        };
+        let held = |h: &_| to_hold(h, sent.clone(), true, std::slice::from_ref(&spend));
+        assert!(held(&h).is_empty(), "the load claims it");
+        h.txs.get_mut(&rival).unwrap().instant_locked = true;
+        let one = held(&h);
+        assert_eq!((one.len(), one[0].0, one[0].1.beaten), (1, id, None));
+        assert!(h.is_over(&id, &sent[0].1), "not while the lock is certain");
+        h.fork_unverified.insert(rival);
+        assert_eq!(held(&h), one);
+        assert!(!h.is_over(&id, &sent[0].1));
     }
 
     /// A payment of the wallet's `coins`.

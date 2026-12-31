@@ -395,6 +395,11 @@ pub struct HistoryFilterRequest {
     pub date_to: Option<u64>,
     /// Matches address, label and txid; blank is no filter.
     pub text: Option<String>,
+    /// Transactions `text` matches by something the history doesn't hold,
+    /// such as the store of the gift card one paid for.
+    #[serde(default)]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub text_txids: Vec<String>,
     /// Smallest absolute amount, duffs.
     #[serde(default)]
     #[ts(optional)]
@@ -414,6 +419,7 @@ impl HistoryFilterRequest {
             date_from,
             date_to,
             text,
+            text_txids,
             min_amount,
             watch_only,
         } = self;
@@ -424,6 +430,7 @@ impl HistoryFilterRequest {
             date_from,
             date_to,
             text: text.filter(|t| !t.trim().is_empty()),
+            text_txids,
             min_amount,
             watch_only: watch_only.into(),
         }
@@ -439,6 +446,7 @@ impl From<HistoryFilter> for HistoryFilterRequest {
             date_from,
             date_to,
             text,
+            text_txids,
             min_amount,
             watch_only,
         } = f;
@@ -449,6 +457,7 @@ impl From<HistoryFilter> for HistoryFilterRequest {
             date_from,
             date_to,
             text,
+            text_txids,
             min_amount,
             watch_only: watch_only.into(),
         }
@@ -665,7 +674,11 @@ mod tests {
         let q = r.into_query();
         assert_eq!(q.filter.categories, [TxCategory::Sent]);
         assert_eq!(q.filter.text, None, "blank text is no filter");
-        assert!(q.filter.types.is_empty() && q.filter.statuses.is_empty());
+        assert!(
+            q.filter.types.is_empty()
+                && q.filter.statuses.is_empty()
+                && q.filter.text_txids.is_empty()
+        );
         assert_eq!(q.filter.watch_only, WatchOnlyFilter::All);
         assert_eq!((q.sort, q.limit), (HistorySort::NewestFirst, 50));
     }
@@ -680,6 +693,7 @@ mod tests {
                 date_from: Some(10),
                 date_to: Some(20),
                 text: Some("Coffee".into()),
+                text_txids: vec!["ab".repeat(32)],
                 min_amount: Some(1_000),
                 watch_only: WatchOnlyFilter::No,
             },
@@ -692,6 +706,7 @@ mod tests {
         assert_eq!(json["types"][0], "dustReceive");
         assert_eq!(json["statuses"][1], "conflicted");
         assert_eq!(json["dateFrom"], 10);
+        assert_eq!(json["textTxids"][0], "ab".repeat(32));
         assert_eq!(json["minAmount"], 1_000);
         assert_eq!(json["watchOnly"], "no");
         assert_eq!(json["sort"], "amountAscending");

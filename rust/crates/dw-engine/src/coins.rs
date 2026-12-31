@@ -607,6 +607,9 @@ pub(crate) struct CoinFences {
     /// its ownership read.
     #[cfg(test)]
     pub(crate) pause_ownership: std::sync::Mutex<Option<Arc<TestPause>>>,
+    /// Tests: holds the next PSBT broadcast between its two reads of what holds its coins.
+    #[cfg(test)]
+    pub(crate) pause_psbt_check: std::sync::Mutex<Option<Arc<TestPause>>>,
     /// Tests: holds the next masternode row write after its reservation,
     /// its fence held: a shared session's (`start_shared`, `join_shared`,
     /// MG-04b D63) or a ProTx operation's (`save_operation`, BL-352).

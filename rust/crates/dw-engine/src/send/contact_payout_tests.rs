@@ -978,6 +978,38 @@ fn lock_order_contact_pay() {
     assert_eq!(paying.unwrap().unwrap().state, PayoutState::Sent);
 }
 
+/// #3242: "Check again" settles a payment on the activity's read, so a
+/// close waits for that read even once the payment's record is settled.
+#[test]
+fn a_close_waits_for_the_check_of_a_payment() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    assert_eq!(out.state, PayoutState::Sent);
+    net.block_next_read();
+    let (n, id) = (Arc::clone(&net), f.wallet);
+    let (s, reference) = (Arc::clone(&f.session), out.reference.clone());
+    let checking = f.session.rt.spawn(async move {
+        let _op = s.enter().await.unwrap();
+        let w = s.wallet(&id).await.unwrap();
+        let pair = (super::id(ME), super::id(BOB));
+        contact_payout::resolve_with(&*n, &s, &w, id, pair, &reference).await
+    });
+    f.engine.block_on(net.read_entered.notified());
+    let s = Arc::clone(&f.session);
+    let mut closing = f.session.rt.spawn(async move { s.close().await });
+    let (early, checked, closed) = f.engine.block_on(async {
+        let early = tokio::time::timeout(Duration::from_secs(3), &mut closing).await;
+        net.read_release.notify_one();
+        let checked = checking.await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(30), closing).await;
+        (early, checked, closed)
+    });
+    assert!(early.is_err(), "the close ran past the read");
+    assert_eq!(checked.unwrap(), LockResolution::Sent);
+    closed.expect("the close ends once the check has").unwrap();
+}
+
 /// A double submit: two payouts to one contact at once sign once while
 /// the first's outcome is unknown; the other is refused with its grant
 /// kept.

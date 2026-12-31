@@ -3,7 +3,7 @@ import { refusedWhileLocked, subscribeWalletGate, walletGateClosed } from "../..
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../../app/rescanHold";
 import { ui } from "../../app/ui";
 import { t } from "../../i18n";
-import { psbtErrorText, SESSION_BROADCASTS } from "../../tools/psbt";
+import { psbtErrorText, psbtSignErrorText, SESSION_BROADCASTS } from "../../tools/psbt";
 import { psbtKeepsOutputs, unsignedKeepsPromise, type Confirmed, type Outcome, type Sending } from "./model";
 import type { UnsignedPayment } from "./useDraft";
 
@@ -61,7 +61,7 @@ function refusalText(error: unknown): string | null {
     default:
       if (error.data?.kind !== "notDispatched") return null;
       if (error.code === "storage") return t("pay.error.storage");
-      if (error.code === "psbt.invalid") return t("pay.error.outpointUnavailable");
+      if (error.code === "psbt.invalid" || error.code === "psbt.coin_held") return t("pay.error.outpointUnavailable");
       return psbtErrorText(error);
   }
 }
@@ -94,7 +94,7 @@ export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, 
     finalized = after.finalizedTxid;
     if (SESSION_BROADCASTS.get(tx)) return t("pay.confirm.trezor.earlier");
   } catch (e) {
-    return signal.aborted ? t("onboarding.hardware.errors.cancelled") : psbtErrorText(e);
+    return signal.aborted ? t("onboarding.hardware.errors.cancelled") : psbtSignErrorText(e);
   } finally {
     void api.revokeGrant(grantId).catch(() => null);
   }

@@ -121,6 +121,18 @@ export function settleSync(prev: Settled, s: SyncStatus, now: number, windowMs: 
   return { status: s, settled: NOT_SETTLED };
 }
 
+/** Blocks left from which a catch-up is long, as the phone's shell has it (dw-app `shell::awake`): about nine days. */
+export const LONG_CATCH_UP_BLOCKS = 5_000;
+
+/** How long a long catch-up runs before Home and the sync sheet ask to stay: a fast one is over by then. */
+export const LONG_CATCH_UP_MS = 5_000;
+
+/** Whether what is left of the chain makes this a long catch-up. The masternode list is left out: it reads 0 at the start
+ * of an ordinary sync too, and comes in a few steps, not block by block. */
+export const longCatchUp = (s: SyncStatus): boolean =>
+  isSyncing(s) &&
+  s.phases.some((p) => p.phase !== "masternodes" && !p.done && p.currentHeight !== null && p.targetHeight !== null && p.targetHeight - p.currentHeight >= LONG_CATCH_UP_BLOCKS);
+
 /** SPV is running and not caught up yet. */
 export const isSyncing = (s: SyncStatus) => s.running && !s.caughtUp;
 

@@ -10726,7 +10726,7 @@ fn trezor_signature_holds_its_coin_from_another_payment() {
     };
     sign_on_device(first.clone(), Some(signed.clone())).unwrap();
     match psbt_failure(sign_on_device(second, None)) {
-        PsbtFailure::Invalid(why) => assert!(
+        PsbtFailure::CoinHeld(why) => assert!(
             why.contains(&coin.to_string()) && why.contains("hardware wallet"),
             "{why}"
         ),
@@ -11348,13 +11348,13 @@ fn psbt_sign_and_broadcast_refuse_reserved_input() {
 
     fn assert_reserved_refused<T: std::fmt::Debug>(r: Result<T, EngineError>, coin: OutPoint) {
         match r {
-            Err(EngineError::Psbt(PsbtFailure::Invalid(d))) => {
+            Err(EngineError::Psbt(PsbtFailure::CoinHeld(d))) => {
                 assert!(
                     d.contains(&coin.to_string()) && d.contains("held") && d.contains("Activity"),
                     "expected reserved refusal naming coin and way out, got: {d}"
                 );
             }
-            other => panic!("expected PsbtFailure::Invalid for reserved coin, got: {other:?}"),
+            other => panic!("expected PsbtFailure::CoinHeld for reserved coin, got: {other:?}"),
         }
     }
 
@@ -11524,7 +11524,7 @@ fn trezor_psbt_refuses_a_coin_held_for_a_masternode() {
         "payment".into(),
     ));
     match psbt_failure(result) {
-        PsbtFailure::Invalid(why) => assert!(
+        PsbtFailure::CoinHeld(why) => assert!(
             why.contains(&coin.to_string()) && why.contains("masternode"),
             "{why}"
         ),
