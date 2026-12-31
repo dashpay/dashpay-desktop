@@ -64,7 +64,7 @@ use platform_wallet::{
 use secp256k1::PublicKey;
 use zeroize::Zeroizing;
 
-use super::keys_policy::{self, KeySpec, key_path};
+use super::keys_policy::{self, KeySpec};
 use super::lease::{FundingRelease, SignatureCount};
 use crate::EngineError;
 
@@ -83,8 +83,8 @@ fn require_scope(signer: &VaultSigner, scope: SignerScope) -> Result<(), EngineE
 ///
 /// A key is found by its DIP-13 slot: `m/9'/coin'/5'/0'/0'/identity'/key'`,
 /// with the key index equal to the key id (platform-wallet keeps them equal,
-/// `identity_ops.rs:513-518`) and the identity index one of the wallet's
-/// identities this signer was built for. The key derived there must be the
+/// `identity_ops.rs:513-518`), or 0 for a MASTER key, and the identity index
+/// one of the wallet's identities this signer was built for. The key derived there must be the
 /// on-chain key (its compressed public key or HASH160) before anything is
 /// signed, the check `dash_sdk_sign_with_mnemonic_resolver_and_path` makes
 /// with `expected_key_data`. ECDSA keys only, as the resolver
@@ -162,7 +162,7 @@ impl VaultIdentitySigner {
         keys_policy::unique_specs(specs)?;
         let mut keys = BTreeMap::new();
         for spec in specs {
-            let path = key_path(self.signer.network(), identity_index, spec.id)?;
+            let path = keys_policy::spec_path(self.signer.network(), identity_index, spec)?;
             let public_key = self.signer.public_key(&path).await?;
             keys.insert(spec.id, keys_policy::spec_key(spec, &public_key));
         }
@@ -179,9 +179,11 @@ impl VaultIdentitySigner {
         self
     }
 
-    /// The slot `keys_policy` derives the key at.
-    fn slot(&self, identity_index: u32, key: &IdentityPublicKey) -> Option<DerivationPath> {
-        key_path(self.signer.network(), identity_index, key.id()).ok()
+    /// The slots `keys_policy` may have derived the key at, in each of the
+    /// identities.
+    fn slots(&self, key: &IdentityPublicKey) -> impl Iterator<Item = DerivationPath> {
+        let network = self.signer.network();
+        (self.identity_indices.iter()).flat_map(move |&i| keys_policy::key_paths(network, i, key))
     }
 
     fn supported(key: &IdentityPublicKey) -> bool {
@@ -223,10 +225,7 @@ impl Signer<IdentityPublicKey> for VaultIdentitySigner {
             },
             None => None,
         };
-        for &identity_index in &self.identity_indices {
-            let Some(path) = self.slot(identity_index, key) else {
-                continue;
-            };
+        for path in self.slots(key) {
             match self
                 .signer
                 .sign_identity(&path, key.data().as_slice(), data)
@@ -237,7 +236,7 @@ impl Signer<IdentityPublicKey> for VaultIdentitySigner {
                     }
                     return Ok(signature.to_vec().into());
                 }
-                // Not this identity's key: try the next identity.
+                // Not the key of this slot: try the next.
                 Err(SignerError::KeyMismatch(_)) => continue,
                 Err(e) => {
                     if let Some(count) = &self.count {
@@ -273,21 +272,19 @@ impl Signer<IdentityPublicKey> for VaultIdentitySigner {
         Self::supported(key)
             && self.allowed(key)
             && !self.count.as_ref().is_some_and(|c| c.closed())
-            && self.identity_indices.iter().any(|&i| {
-                self.slot(i, key).is_some_and(|path| {
-                    match self
-                        .signer
-                        .identity_key_matches(&path, key.data().as_slice())
-                    {
-                        Ok(matches) => matches,
-                        Err(e) => {
-                            if let Some(count) = &self.count {
-                                count.observe_err(&e);
-                            }
-                            false
+            && self.slots(key).any(|path| {
+                match self
+                    .signer
+                    .identity_key_matches(&path, key.data().as_slice())
+                {
+                    Ok(matches) => matches,
+                    Err(e) => {
+                        if let Some(count) = &self.count {
+                            count.observe_err(&e);
                         }
+                        false
                     }
-                })
+                }
             })
     }
 }

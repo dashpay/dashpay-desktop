@@ -140,6 +140,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::sync_now` | dw-engine/src/platform/startup.rs | `dashpay_sync_now` |
 | `DashPay::sync_platform_addresses` | dw-engine/src/platform/platform_addresses.rs | `platform_addresses_sync` |
 | `DashPay::sync_status` | dw-engine/src/platform/startup.rs | `dashpay_sync_status` |
+| `DashPay::take_over_identity` | dw-engine/src/platform/takeover.rs | `take_over_identity` |
+| `DashPay::takeover_check` | dw-engine/src/platform/takeover.rs | `takeover_check` |
 | `DashPay::tip_addresses` | dw-engine/src/platform/tips.rs | `dashpay_tip_addresses` |
 | `DashPay::token_balances` | dw-engine/src/platform/tokens.rs | `token_balances` |
 | `DashPay::token_history` | dw-engine/src/platform/tokens.rs | `token_history` |

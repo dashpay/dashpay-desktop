@@ -815,9 +815,13 @@ A phone that sleeps suspends the app, and a scan of the whole chain (about
 - **Auto-Lock** counts time away from the app, and a screen that never sleeps
   sends nobody away. The renderer hears `ShellEvent::Awake` and locks the wallet
   after the Auto-Lock time without a touch, 60 s at least
-  (`app/vaultLockGuard.ts`). The sync goes on behind the lock screen. The sync
-  sheet says "Keep DashPay open until this finishes." meanwhile
-  (`app/screenAwake.ts`).
+  (`app/vaultLockGuard.ts`). The sync goes on behind the lock screen.
+- **What the person is told.** Once a long catch-up has run for 5 s, Home (a notice under the
+  shortcuts, `KeepOnScreenNotice.tsx`) and the sync sheet say to keep DashPay on the screen, as
+  syncing stops when they leave the app. They say so to its end, on mobile data and with the
+  screen allowed to sleep too: the sync stops there all the same. Not while the sync is stuck
+  or there is no connection. The renderer decides by the blocks left (`longCatchUp`), without
+  the masternode list.
 - **The wallet's date.** A phone asks "When did you first use this wallet?" beside
   the recovery phrase; a date spares the blocks before it.
 

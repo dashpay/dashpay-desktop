@@ -7,7 +7,7 @@ use dw_psbt::PartiallySignedTransaction as Psbt;
 use dw_vault::{GrantKind, VaultError};
 use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPubKey};
 
-use super::{PsbtFailure, check_held_inputs, ownership};
+use super::{PsbtFailure, check_held_inputs, coins_of, ownership};
 use crate::coins::{CoinFence, own_funds_address_info};
 use crate::multiwallet::watch_only_wallet_id;
 use crate::send::SpendOwner;
@@ -347,13 +347,14 @@ impl NetworkSession {
         if let Some(input) =
             (psbt.unsigned_tx.input.iter()).find(|i| device_held.contains(&i.previous_output))
         {
-            return Err(PsbtFailure::Invalid(format!(
+            return Err(PsbtFailure::CoinHeld(format!(
                 "input {} is held: another payment signed on the hardware wallet spends it (broadcast that payment, or restart the app to release it)",
                 input.previous_output
             ))
             .into());
         }
-        check_held_inputs(&psbt.unsigned_tx, &snapshot, &excluded, &unresolved)?;
+        let coins = coins_of(&psbt.unsigned_tx);
+        check_held_inputs(&coins, &snapshot, &excluded, &unresolved)?;
         for (index, input) in psbt.unsigned_tx.input.iter().enumerate() {
             let spent = dw_psbt::spent_output(psbt, index).ok_or(PsbtFailure::FeeUnknown)?;
             if !snapshot.coins.iter().any(|coin| {

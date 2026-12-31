@@ -3,7 +3,8 @@
 // this: the surface marks the row as its removal starts (`markRemoved`) and unmarks it if the removal fails,
 // so a row that goes while marked (its removal went through, and the list re-read) collapses, and one that
 // goes for any other reason (a refresh, a sync, another device) goes in one frame, as before. A mark is used
-// up when its row leaves the data, whichever way it leaves.
+// up when its row leaves the data, whichever way it leaves. One notice marks itself, as it goes when the sync it
+// speaks of ends (screens/KeepOnScreenNotice.tsx).
 //
 // The row stays mounted in its place for its exit (`useClosing`): inert and hidden from assistive tech from
 // its first closing frame, ended at once by lock, leaving the app and a sheet opening (`giveWay`), and not

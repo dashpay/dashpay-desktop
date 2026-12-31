@@ -95,7 +95,7 @@ fn psbt_never_spends_a_coin_a_shared_session_reserves() {
     assert_eq!(f.locked(0), HashSet::from([coin]));
 
     match sign_spending(&f, 0, &prev) {
-        Err(EngineError::Psbt(PsbtFailure::Invalid(why))) => assert!(
+        Err(EngineError::Psbt(PsbtFailure::CoinHeld(why))) => assert!(
             why.contains(&coin.to_string()) && why.contains("masternode"),
             "{why}"
         ),

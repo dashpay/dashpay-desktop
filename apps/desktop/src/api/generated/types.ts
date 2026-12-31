@@ -2401,6 +2401,11 @@ dateTo?: number,
  */
 text: string | null,
 /**
+ * Transactions `text` matches by something the history doesn't hold,
+ * such as the store of the gift card one paid for.
+ */
+textTxids?: Array<string>,
+/**
  * Smallest absolute amount, duffs.
  */
 minAmount?: number, watchOnly?: WatchOnlyFilterName, };
@@ -2434,6 +2439,11 @@ dateTo?: number,
  * Matches address, label and txid; blank is no filter.
  */
 text: string | null,
+/**
+ * Transactions `text` matches by something the history doesn't hold,
+ * such as the store of the gift card one paid for.
+ */
+textTxids?: Array<string>,
 /**
  * Smallest absolute amount, duffs.
  */
@@ -4479,7 +4489,7 @@ unsignedTxid: string, finalizedTxid: string | null, };
 /**
  * `PsbtFailure`: a PSBT could not be read, signed or sent.
  */
-export type PsbtCode = "psbt.invalid" | "psbt.too_large" | "psbt.not_complete" | "psbt.fee_rate_too_high" | "psbt.absurd_fee" | "psbt.fee_unknown" | "psbt.watch_only" | "psbt.grant_exceeded" | "psbt.no_peers" | "psbt.broadcast_rejected" | "psbt.broadcast_unknown";
+export type PsbtCode = "psbt.invalid" | "psbt.coin_held" | "psbt.coin_spent" | "psbt.coin_in_use" | "psbt.coin_in_use_no_abandon" | "psbt.too_large" | "psbt.not_complete" | "psbt.fee_rate_too_high" | "psbt.absurd_fee" | "psbt.fee_unknown" | "psbt.watch_only" | "psbt.grant_exceeded" | "psbt.no_peers" | "psbt.broadcast_rejected" | "psbt.broadcast_unknown";
 
 /**
  * One output line of the PSBT Operations dialog (" * Sends %1 to %2").
@@ -6239,6 +6249,19 @@ paused: boolean,
  * It will wait, once a payment or another step on its way has ended.
  */
 waitsLater: boolean, };
+
+/**
+ * What a pasted private key can do to bring its identity into the wallet.
+ */
+export type TakeoverCheck = { "kind": "notAKey" } | { "kind": "wrongNetwork" } | { "kind": "noIdentity" } | { "kind": "alreadyHere", identity: string, } | { "kind": "leftWallet", identity: string, } | { "kind": "notMaster", identity: string, } | { "kind": "keyOff", identity: string, } | { "kind": "tooManyKeys", identity: string, } | { "kind": "ready", identity: string, names: Array<string>,
+/**
+ * Credits.
+ */
+balance: string,
+/**
+ * The most the move costs, in credits, from `balance`.
+ */
+maxFee: string, hasContacts: boolean, };
 
 /**
  * How a transaction counts for taxes, as the user chose it: money that is

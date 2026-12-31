@@ -9,7 +9,7 @@ import type { ErrorCode } from "./generated/types";
 /** An error the app raises itself, `message` its own words in the user's language: shown as it is. */
 export class Said extends Error {}
 
-type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | `pay.earlier.${string}` | `pay.finish.${string}`);
+type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | `pay.earlier.${string}` | `pay.finish.${string}` | `tools.psbt.errors.${string}`);
 
 /** Codes that say what another code says, and those with nothing for a person to act on (`null`: the general
  * sentence, with the code). Every other code has a text of its own; errorWords.test.ts holds the list whole. */
@@ -95,6 +95,10 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "platform.not_implemented": "errors.notAvailable",
   "psbt.too_large": "errors.app.file_too_large",
   "psbt.fee_rate_too_high": "errors.psbt.absurd_fee",
+  "psbt.coin_held": "tools.psbt.errors.coinHeld",
+  "psbt.coin_spent": "tools.psbt.errors.coinSpent",
+  "psbt.coin_in_use": "tools.psbt.errors.coinInUse",
+  "psbt.coin_in_use_no_abandon": "tools.psbt.errors.coinInUseNoAbandon",
   "psbt.watch_only": "errors.watchOnly",
   "psbt.grant_exceeded": "errors.aboveApproved",
   "psbt.no_peers": "errors.noPeers",

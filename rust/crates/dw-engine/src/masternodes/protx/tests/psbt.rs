@@ -36,7 +36,7 @@ fn spending(prev: &Transaction, vout: u32) -> dw_psbt::PartiallySignedTransactio
 /// masternode.
 fn assert_masternode_held<T: std::fmt::Debug>(result: Result<T, EngineError>, coin: OutPoint) {
     match result {
-        Err(EngineError::Psbt(PsbtFailure::Invalid(why))) => assert!(
+        Err(EngineError::Psbt(PsbtFailure::CoinHeld(why))) => assert!(
             why.contains(&coin.to_string()) && why.contains("masternode"),
             "{why}"
         ),

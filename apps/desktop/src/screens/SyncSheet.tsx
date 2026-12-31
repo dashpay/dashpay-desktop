@@ -5,11 +5,10 @@
 
 import { useEffect, useState } from "react";
 import { device } from "../app/device";
-import { useScreenAwake } from "../app/screenAwake";
 import { useCompact } from "../app/layout";
 import { CHECK_STUCK_SECS, ENGINE_STALL_SECS } from "../api/generated/commands";
 import type { ScanStatus, SyncPhaseStatus, SyncStatus } from "../api/generated/types";
-import { useBackend, useSyncStatus } from "../api/queries";
+import { useBackend, useKeepOnScreen, useSyncStatus } from "../api/queries";
 import { useSyncItems } from "../api/syncItems";
 import { DashButton } from "../components/basics";
 import { DetailRow } from "../components/detail";
@@ -129,7 +128,7 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
   const compact = useCompact();
   // A phone (not a narrow window): Tools ▸ Information there carries the phases.
   const phone = device.info.mobile;
-  const awake = useScreenAwake();
+  const keepOnScreen = useKeepOnScreen();
   const model = useModel(historyGapModel(useBackend()));
   useSyncedEnds(model, sync?.caughtUp ?? false);
   return (
@@ -143,7 +142,7 @@ export function SyncSheet({ walletId, onClose }: { walletId: string | null; onCl
         </p>
       )}
       {/* The long look's own text asks for the same. */}
-      {awake && !notes?.long && (
+      {keepOnScreen && !notes?.long && (
         <p className="sheet-text mg-muted" data-testid="sync-sheet-keep-open">
           {t("shell.sync.keepOpen")}
         </p>

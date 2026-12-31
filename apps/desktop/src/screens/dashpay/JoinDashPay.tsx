@@ -48,6 +48,7 @@ import { DashPayCard, defaultCardAction, moveToDashWallet } from "./DashPayCard"
 import { chooseName, identityCardAction } from "./MyProfile";
 import { RegistrationScreen, WizardSteps } from "./Registration";
 import { ShareSheet, useCanShareUsername } from "./ShareSheet";
+import { TakeoverSheet } from "./Takeover";
 
 const JOIN_ICONS = {
   usernames: <path d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm0-4v6a2.5 2.5 0 0 0 5 0v-2a9 9 0 1 0-4 7.5" />,
@@ -237,7 +238,8 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
   const finishes = shortfall?.kind === "finish";
   // Enough is there or on its way: Create username waits for it, and keeps the focus meanwhile.
   const waitsForDash = shortfall !== null && !receives && !finishes && !moves;
-  const [sheet, setSheet] = useState<"faq" | "invitation" | null>(null);
+  const [sheet, setSheet] = useState<"faq" | "invitation" | "takeover" | null>(null);
+  const takeover = useRef<HTMLButtonElement>(null);
   const primary = () => {
     if (waitsForDash) return;
     if (finishes) return shieldedWait.finish();
@@ -481,6 +483,17 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
               </DashButton>
             </ActionBar>
             {joining && !compact && (
+              <div className="old-identity-offer" data-testid="join-takeover-offer">
+                <div className="old-identity-offer-text">
+                  <strong>{tr("dashpay.takeover.offer.title")}</strong>
+                  <span className="field-hint">{tr("dashpay.takeover.offer.text")}</span>
+                </div>
+                <DashButton ref={takeover} variant="tintedBlue" size="small" data-testid="join-takeover" aria-haspopup="dialog" onClick={() => setSheet("takeover")}>
+                  {tr("dashpay.takeover.offer.action")}
+                </DashButton>
+              </div>
+            )}
+            {joining && !compact && (
               <details className="join-advanced">
                 <summary data-testid="join-advanced">{tr("dashpay.identityOnly.advanced")}</summary>
                 <p className="join-line">{tr("dashpay.identityOnly.hint")}</p>
@@ -501,6 +514,11 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
       </div>
       {/* A phone's About and Advanced are two rows of one group (the shared grouped row). */}
       <div className="join-links ph-group">
+        {joining && compact && model.kind === "join" && (
+          <ActionOnPhone ref={takeover} variant="tintedBlue" icon="person" data-testid="join-takeover" aria-haspopup="dialog" onClick={() => setSheet("takeover")}>
+            {tr("dashpay.takeover.offer.title")}
+          </ActionOnPhone>
+        )}
         <ActionOnPhone variant="tintedBlue" size="small" icon="info" data-testid="join-faq" onClick={() => setSheet("faq")}>
           {JOIN_COPY.faqLink}
         </ActionOnPhone>
@@ -516,6 +534,7 @@ export function JoinDashPayPage({ walletId, network }: { walletId: string; netwo
       {!compact && showReadiness && readiness && <ShieldedReadinessCard readiness={readiness} />}
       {sheet === "faq" && <DashPayFaqSheet onClose={() => setSheet(null)} />}
       {sheet === "invitation" && <InvitationPasteSheet onClose={() => setSheet(null)} />}
+      {sheet === "takeover" && <TakeoverSheet walletId={walletId} network={network} returnFocus={() => takeover.current} onClose={() => setSheet(null)} />}
     </Page>
   );
 }

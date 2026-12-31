@@ -25,7 +25,7 @@ same word: `glossary/<language>.md` says which, with the language's form of addr
 | Withdraw | no | The wallet's own move from Platform to its Dash wallet. |
 | Platform balance | no | Dash held at the wallet's Platform addresses (Home's Platform tile and Send's "From" source). Never used for an identity's balance. |
 | contact | no | Another DashPay user that you and they have both accepted. |
-| High, Critical, Master | yes | In "Move a username here", the levels of an old identity's key, as the tool that exported it writes them. This wallet's own keys (Settings) have translated levels. |
+| High, Critical, Master | yes | In "Move a username here" and "Bring your username here", the levels of an old identity's key, as the tool that exported it writes them. This wallet's own keys (Settings) have translated levels. |
 | recovery phrase | no | The 12 or 24 words that restore a wallet. Never "seed", "mnemonic" or "backup words". |
 | passphrase | no | What unlocks this app's wallet file. Not a PIN, not the recovery phrase. |
 | proposal | no | A governance request for funds from the budget, voted on by masternodes. |

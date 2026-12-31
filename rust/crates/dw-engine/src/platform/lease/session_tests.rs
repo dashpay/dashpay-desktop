@@ -4029,7 +4029,7 @@ fn mode_b_a_psbt_spending_an_unresolved_locks_input_is_refused() {
     let spend = || f.grant(GrantPurpose::Spend { max_duffs: COIN }, Credential::None);
     fn held<T: std::fmt::Debug>(r: Result<T, EngineError>, a: OutPoint) {
         match r {
-            Err(EngineError::Psbt(crate::PsbtFailure::Invalid(d))) => {
+            Err(EngineError::Psbt(crate::PsbtFailure::CoinHeld(d))) => {
                 assert!(d.contains(&a.to_string()) && d.contains("held"), "{d}")
             }
             other => panic!("{other:?}"),
@@ -4116,7 +4116,7 @@ fn mode_b_a_hold_recorded_during_a_psbt_broadcasts_peer_wait_refuses_it() {
     f.record_lock(&permit, 71, &[a]);
     assert_eq!(permit.finish(false), FlowOutcome::MaybeSent);
     match f.engine.block_on(broadcast).unwrap() {
-        Err(EngineError::Psbt(crate::PsbtFailure::Invalid(d))) => {
+        Err(EngineError::Psbt(crate::PsbtFailure::CoinHeld(d))) => {
             assert!(d.contains(&a.to_string()) && d.contains("held"), "{d}")
         }
         other => panic!("{other:?}"),

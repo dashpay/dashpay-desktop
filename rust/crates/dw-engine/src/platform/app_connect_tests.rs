@@ -181,6 +181,8 @@ pub(crate) struct FakeConnect {
     /// Simulate an SDK cache refresh failure while direct identity fetches
     /// (`refresh` / `identity`) still succeed (`r4712172979`).
     fail_cache_refresh: AtomicBool,
+    /// No answer of Platform can be verified: contract and response reads fail.
+    unread: Mutex<Option<PlatformError>>,
 }
 
 impl FakeConnect {
@@ -265,6 +267,7 @@ impl FakeConnect {
             transfers_sent: Mutex::default(),
             address_credits: Mutex::default(),
             fail_cache_refresh: AtomicBool::new(false),
+            unread: Mutex::default(),
         }
     }
 
@@ -333,6 +336,9 @@ impl ConnectNet for FakeConnect {
 
     async fn contract(&self, id: Identifier) -> Result<Option<ContractFacts>, PlatformError> {
         self.read("contract");
+        if let Some(e) = self.unread.lock().unwrap().clone() {
+            return Err(e);
+        }
         Ok(self.contracts.lock().unwrap().get(&id).cloned())
     }
 
@@ -397,6 +403,9 @@ impl ConnectNet for FakeConnect {
         owner: Identifier,
     ) -> Result<bool, PlatformError> {
         self.read("response");
+        if let Some(e) = self.unread.lock().unwrap().clone() {
+            return Err(e);
+        }
         Ok(self
             .responses
             .lock()
@@ -1661,6 +1670,41 @@ fn block_time_enforces_expiry_and_checks_future_skew_without_a_wallet_clock() {
         check_age(&request, behind, Some(behind)),
         Err(ConnectError::Stale)
     );
+}
+
+/// Without an answer from Platform the wallet clock ends an old request, but
+/// not a fresh one, nor one this wallet submitted an approval of.
+#[test]
+fn an_old_request_ends_while_platform_cannot_be_read() {
+    for e in [
+        PlatformError::Timeout,
+        PlatformError::Unavailable,
+        PlatformError::ContextUnavailable,
+    ] {
+        let f = Fixture::new();
+        let l = devnet(request());
+        let clock = |now| *f.net.wallet_now.lock().unwrap() = now;
+        let reads = |e| *f.net.unread.lock().unwrap() = e;
+        let old = Some(NOW + 11 * 60 * 1000);
+        let unread = Err(ConnectError::Platform(e.clone()));
+
+        reads(Some(e.clone()));
+        assert_eq!(f.sheet(&l), unread);
+        clock(old);
+        assert_eq!(f.sheet(&l), Err(ConnectError::Stale));
+        clock(None);
+        assert_eq!(f.sheet(&l), unread);
+
+        clock(Some(NOW));
+        reads(None);
+        let grant = f.quoted_grant(&l, &Fixture::choice());
+        f.approve(&l, &Fixture::choice(), &grant).unwrap();
+        clock(old);
+        reads(Some(e));
+        assert_eq!(f.sheet(&l), unread);
+        reads(None);
+        assert_eq!(f.sheet(&l), Err(ConnectError::Answered));
+    }
 }
 
 /// #887: the request must also be fresh by the wallet clock, so a block

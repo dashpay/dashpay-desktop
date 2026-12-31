@@ -35,9 +35,41 @@ export type ActivityRow = TxRow & {
   arrived?: number;
   /** `arrived` is Platform's estimate of the credit, not its exact figure. */
   arrivedEstimated?: true;
+  /** An own lock's: what arrived is still being read, or no record says it. Its row shows no amount. */
+  arrivalGap?: ArrivalGap;
   /** A Shielded add's: the Core asset lock that paid for it, when Shielded's own records link them. */
   coreTxid?: string;
 };
+
+export type ArrivalGap = "reading" | "unknown";
+
+/** Which reads of the records that say what arrived have not answered yet, the locks still on their way, and the new
+ * ones for which the reads are being made once more. */
+export interface ArrivalReads {
+  platform: boolean;
+  shielded: boolean;
+  onTheWay: (txid: string) => boolean;
+  waits: (txid: string) => boolean;
+}
+
+const ARRIVALS_READ: ArrivalReads = { platform: false, shielded: false, onTheWay: () => false, waits: () => false };
+
+/** Not settled on the network yet: a lock this new may be made after the reads that would name it on its way. */
+export const isNewLock = (row: TxRow): boolean => row.txType === "assetLock" && (row.status.kind === "unconfirmed" || row.status.kind === "confirming");
+
+/** Whether what `row` brought to the wallet's other balance can't be told: `reading` until the reads that may say
+ * it answer, and while a new lock waits for a read begun after it was listed; `unknown` when they answered without
+ * it. The amount sent is never shown in its place. None for a lock known to be on its way, one that failed, and an
+ * identity's top-up, whose credit no record here holds. */
+export function arrivalGap(row: ActivityRow, reads: ArrivalReads): ArrivalGap | undefined {
+  if (row.txType !== "assetLock" || row.amount >= 0 || row.arrived !== undefined) return undefined;
+  if (isProblem(row.status) || row.status.dropped || row.platformFund?.state === "pending" || reads.onTheWay(row.txid)) return undefined;
+  const waits = isNewLock(row) && reads.waits(row.txid);
+  if (row.purpose?.kind === "shield") return reads.shielded || waits ? "reading" : "unknown";
+  if (row.purpose?.kind === "platformTopUp" && row.ownMove) return reads.platform || waits ? "reading" : "unknown";
+  // Nothing names it yet: a read still out may name it an own move.
+  return !row.purpose && (reads.platform || reads.shielded) ? "reading" : undefined;
+}
 
 /** A row's figure, in `fmt`'s amounts, and the duffs its value is read at: the same rule for the list
  * and the table. A row worth less than one duff reads "< " one duff (its value "< $0.01"), never a zero
@@ -609,8 +641,8 @@ function payoutPairs(coreRows: readonly TxRow[], extra: ActivityRow[]): Pair[] {
 /** Core `rows` with Platform and Shielded's own records: each own lock with what it added (`sources`, every
  * record, so a view that lists none of them still shows the figure the list does), and the records `extra`
  * lists that no Core row already stands for. `competing`: the wallet's Shield locks, paired as one set;
- * `pairUnlinked` false while they are not all read. */
-export function activityList(rows: ActivityRow[], more: boolean, extra: ActivityRow[], filter?: SourceFilter, pairing: { sources?: ActivityRow[]; competing?: readonly TxRow[]; pairUnlinked?: boolean } = {}) {
+ * `pairUnlinked` false while they are not all read. `reads`: what an own lock without that figure waits for. */
+export function activityList(rows: ActivityRow[], more: boolean, extra: ActivityRow[], filter?: SourceFilter, pairing: { sources?: ActivityRow[]; competing?: readonly TxRow[]; pairUnlinked?: boolean; reads?: ArrivalReads } = {}) {
   const sources = pairing.sources ?? extra;
   const paired = pairPlatformFunds(rows, sources);
   const shields = dedupeCoreShields(rows, sources, pairing.competing, pairing.pairUnlinked);
@@ -623,13 +655,15 @@ export function activityList(rows: ActivityRow[], more: boolean, extra: Activity
   const oldest = more ? (rows.at(-1)?.timestamp ?? null) : null;
   const shown = oldest === null ? extraShown : extraShown.filter((row) => at(row) >= oldest);
   // Stable: on a tie the Core row stays first.
-  const core = shields.arrived.size === 0 ? paired.core : paired.core.map((row, idx) => (shields.arrived.has(idx) ? { ...row, arrived: shields.arrived.get(idx) } : row));
+  const named = shields.arrived.size === 0 ? paired.core : paired.core.map((row, idx) => (shields.arrived.has(idx) ? { ...row, arrived: shields.arrived.get(idx) } : row));
+  const gaps = named.map((row) => arrivalGap(row, pairing.reads ?? ARRIVALS_READ));
+  const core = gaps.some(Boolean) ? named.map((row, idx) => (gaps[idx] ? { ...row, arrivalGap: gaps[idx] } : row)) : named;
   const merged = shown.length === 0 ? core : [...core, ...shown].sort(newestFirst);
   return { rows: merged, extraShown };
 }
 
-export function mergeActivity(rows: ActivityRow[], more: boolean, extra: ActivityRow[], competing?: readonly TxRow[], pairUnlinked?: boolean): ActivityRow[] {
-  return activityList(rows, more, extra, undefined, { competing, pairUnlinked }).rows;
+export function mergeActivity(rows: ActivityRow[], more: boolean, extra: ActivityRow[], competing?: readonly TxRow[], pairUnlinked?: boolean, reads?: ArrivalReads): ActivityRow[] {
+  return activityList(rows, more, extra, undefined, { competing, pairUnlinked, reads }).rows;
 }
 
 const decorateSource = (row: ActivityRow): RowDecor => {
@@ -746,6 +780,7 @@ export function decorateActivityRow(
     if (pendingShields.has(row.txid)) return { title: row.purpose?.kind === "shieldPayment" ? t("pay.route.sentToShielded") : t("transfer.status.toShielded"), note: TxTitle.chipPending };
     if (pendingFunds.has(row.txid)) return { title: t("transfer.status.toPlatform"), note: TxTitle.chipPending };
   }
+  if (row.arrivalGap) return row.arrivalGap === "reading" ? { readsAmount: true } : { note: SourceRowText.amountUnknown, hideAmount: true };
   // An own move carries no pool chip: "Shield", "Top Up" and "Unshield" say where the money went.
   if (row.txType === "assetLock" && row.purpose?.kind === "shield") {
     return {};
