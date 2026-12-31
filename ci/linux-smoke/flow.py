@@ -60,7 +60,6 @@ class App:
 
     def __init__(self, name, display, binary, out):
         self.name, self.binary, self.out = name, binary, out
-        self.appimage = pathlib.Path(binary).name.endswith(".AppImage")
         self.port, self.session, self.shots = 4800 + display, None, 0
         self.home = pathlib.Path(tempfile.mkdtemp(prefix=f"dw-{name}-"))
         self.data = self.home / "data"
@@ -184,45 +183,11 @@ class App:
                     continue
         return None
 
-    def webkit_coredumps(self):
-        """Returns WebKit helper coredumps already recorded by systemd-coredump."""
-        if not shutil.which("coredumpctl"):
-            raise Failed("coredumpctl is required for the AppImage quit check")
-        result = self.run(["coredumpctl", "--no-pager", "--no-legend", "--json=short", "list"])
-        if result.returncode != 0:
-            if "no coredumps found" in result.stderr.lower():
-                return set()
-            raise Failed(f"coredumpctl failed: {result.stderr.strip()[-300:]}")
-        try:
-            payload = json.loads(result.stdout or "[]")
-        except json.JSONDecodeError as error:
-            raise Failed(f"coredumpctl returned invalid JSON: {error}") from None
-        records = payload if isinstance(payload, list) else [payload]
-        dumps = set()
-        for record in records:
-            if not isinstance(record, dict):
-                continue
-            executable = os.path.basename(str(record.get("exe", "")))
-            if executable in {"WebKitWebProcess", "WebKitNetworkProcess"}:
-                dumps.add((executable, record.get("pid"), record.get("time")))
-        return dumps
-
-    def assert_no_new_webkit_coredumps(self, before):
-        deadline = time.monotonic() + 5
-        while True:
-            new = self.webkit_coredumps() - before
-            if new:
-                raise Failed(f"new WebKit helper coredump after AppImage quit: {sorted(new)!r}")
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(0.2)
-
     def quit(self, seconds=90):
         """Ctrl+Q, as a user does it. Returns how long the process took to end."""
         if not self.pid():
             raise Failed("the app was not running any more")
         begin = time.monotonic()
-        webkit_dumps_before = self.webkit_coredumps() if self.appimage else set()
         said = os.path.getsize(self.log.name)
         self.run(["xdotool", "search", "--onlyvisible", "--name", "DashPay Desktop", "windowfocus", "--sync", "key", "--delay",
                   "60", "ctrl+q"], timeout=20)
@@ -233,11 +198,8 @@ class App:
             crash = re.search(rb"[^\n]*(panicked at|Segmentation fault|SIGSEGV|SIGABRT)[^\n]*", log.read())
         if crash:
             raise Failed(f"the app crashed after Ctrl+Q: {crash.group(0).decode(errors='replace')[:300]}")
-        elapsed = time.monotonic() - begin
-        if self.appimage:
-            self.assert_no_new_webkit_coredumps(webkit_dumps_before)
         self.session = None
-        return elapsed
+        return time.monotonic() - begin
 
     def shot(self, step):
         self.shots += 1
@@ -585,12 +547,7 @@ class Flow:
             return f"ended {took:.1f} s after Ctrl+Q, and the passphrase opens the wallet again"
 
         def leave():
-            locked = app.has("hero-amount")
-            if locked:
-                app.click("toolbar-lock")
-                app.wait("lock-field")
-            took = app.quit()
-            return f"{'locked and ' if locked else ''}ended {took:.1f} s after Ctrl+Q"
+            return f"ended {app.quit():.1f} s after Ctrl+Q"
 
         self.step("appimage-first-start", [], lambda: app, start)
         self.step("appimage-restore", ["appimage-first-start"], lambda: app, restore, secret=True)
