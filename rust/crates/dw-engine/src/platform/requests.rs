@@ -36,7 +36,7 @@ use super::balances::now_ms;
 use super::contacts::{Eligibility, RequestOutcome};
 use super::contacts_model::identifier;
 use super::errors::{ContactError, IdentityError, PlatformError};
-use super::flows::{BudgetPurpose, CONTACT_REQUEST_CREDITS, FlowKind, KEY_UPDATE_CREDITS};
+use super::flows::{BudgetPurpose, FlowKind};
 use super::identity::KeyPurpose;
 use super::identity_writes::identity_locks;
 use super::journal::request_ref;
@@ -665,7 +665,7 @@ pub(super) async fn send(
         session,
         (own.index()?, &own.identity),
         (wallet_id, &grant),
-        (flows, CONTACT_REQUEST_CREDITS, "send_request"),
+        (flows, session.contact_request_credits(), "send_request"),
         ready,
     )
     .await?;
@@ -737,7 +737,7 @@ pub(super) async fn accept(
         session,
         (own.index()?, &own.identity),
         (pair.wallet, &grant),
-        (&flows, CONTACT_REQUEST_CREDITS, "accept_request"),
+        (&flows, session.contact_request_credits(), "accept_request"),
         || Ok(()),
     )
     .await?;
@@ -782,8 +782,8 @@ pub(super) async fn set_ignored(
 /// Logs what the key upgrade cost: the proved balance before minus after.
 /// A difference that is negative or above the quote is not this write's
 /// fee alone (something else moved the balance) and is logged as such.
-fn note_charge(identity: &Identifier, before: u64, after: u64) {
-    let (action, quote, identity) = ("enable_dashpay_keys", KEY_UPDATE_CREDITS, b58(identity));
+fn note_charge(identity: &Identifier, quote: u64, before: u64, after: u64) {
+    let (action, identity) = ("enable_dashpay_keys", b58(identity));
     match before.checked_sub(after) {
         Some(charged) if charged <= quote => {
             tracing::info!(
@@ -838,17 +838,18 @@ pub(super) async fn enable_keys(
     }
     let index = own.index()?;
     let before = current.balance();
-    cover(before, KEY_UPDATE_CREDITS)?;
+    let quote = session.key_update_credits();
+    cover(before, quote)?;
     let lease = write_lease(
         session,
         wallet_id,
         &grant,
-        (&[FlowKind::EnableDashPayKeys], KEY_UPDATE_CREDITS),
+        (&[FlowKind::EnableDashPayKeys], quote),
         (index, &current),
         || Ok(()),
     )
     .await?;
-    let permit = write_permit(&lease, "enable_dashpay_keys", KEY_UPDATE_CREDITS)?;
+    let permit = write_permit(&lease, "enable_dashpay_keys", quote)?;
     let keys = (permit.identity_signer(&[index]))
         .map_err(PlatformError::from)?
         .derive_public_keys(index, &specs)
@@ -874,7 +875,7 @@ pub(super) async fn enable_keys(
         tracing::info!("the key upgrade landed despite: {e}");
     }
     match after {
-        Ok(after) => note_charge(&identity, before, after.balance()),
+        Ok(after) => note_charge(&identity, quote, before, after.balance()),
         Err(e) => tracing::info!("keys added; the refresh after failed: {e}"),
     }
     Ok(())

@@ -21,9 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::contest_watch::watch_of;
 use super::dashpay::DashPay;
 use super::errors::{IdentityError, InvitationError, NameError, PlatformError, RegistrationError};
-use super::flows::{
-    BudgetPurpose, CONTACT_REQUEST_CREDITS, FlowKind, GrantRequest, LeaseStateView,
-};
+use super::flows::{BudgetPurpose, FlowKind, GrantRequest, LeaseStateView};
 use super::invitations::InvitationStatus;
 use super::keys_policy::registration_specs;
 use super::lease::{Lease, LeaseError};
@@ -955,7 +953,7 @@ async fn invitation_plan<L: RegistrationLib>(
     }
     let mut credits = credits.saturating_add(flow::IDENTITY_CREATE_CREDITS);
     if inviter.is_some() {
-        credits = credits.saturating_add(CONTACT_REQUEST_CREDITS);
+        credits = credits.saturating_add(lib.contact_request_credits());
     }
     let credits_held = funding_duffs.saturating_mul(flow::CREDITS_PER_DUFF);
     if credits_held < credits {
@@ -1106,7 +1104,7 @@ pub(crate) async fn resume_grant<L: RegistrationLib>(
         credits = credits.saturating_add(flow::PROFILE_CREDITS);
     }
     if inviter.is_some() && phase < Phase::Done {
-        credits = credits.saturating_add(CONTACT_REQUEST_CREDITS);
+        credits = credits.saturating_add(lib.contact_request_credits());
     }
     Ok(GrantRequest {
         max_duffs: 0,

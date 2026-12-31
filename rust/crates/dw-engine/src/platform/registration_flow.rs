@@ -444,6 +444,10 @@ pub(crate) trait RegistrationLib: Send + Sync {
     ) -> impl Future<Output = Result<Lookup, PlatformError>> + Send;
     /// What `register_name`'s grant asks for `label`, in credits.
     fn name_credits(&self, label: &str) -> impl Future<Output = Result<u64, NameError>> + Send;
+    /// What a contact request may cost ([`NetworkSession::contact_request_credits`]).
+    fn contact_request_credits(&self) -> u64 {
+        super::flows::CONTACT_REQUEST_CREDITS
+    }
     /// The network's rules, after one proven read of its protocol version
     /// (`protocol.rs`): the contested lock follows them.
     fn platform_version(&self) -> impl Future<Output = &'static PlatformVersion> + Send;
@@ -4938,6 +4942,10 @@ impl RegistrationLib for PwLib {
 
     async fn name_lookup(&self, check: &UsernameCheck) -> Result<Lookup, PlatformError> {
         names::lookup(&self.sdk, check).await
+    }
+
+    fn contact_request_credits(&self) -> u64 {
+        self.session.contact_request_credits()
     }
 
     async fn name_credits(&self, label: &str) -> Result<u64, NameError> {

@@ -446,9 +446,27 @@ fn engine(e: EngineError) -> PlatformError {
 /// | `EnableDashPayKeys` (identity update adding 2 keys) | 3.5 KiB | 100 000 000 |
 ///
 /// None of them funds from Core, so `max_duffs` is 0.
+///
+/// A network whose own price is higher is asked for that
+/// ([`NetworkSession::contact_request_credits`]).
 pub(super) const CONTACT_REQUEST_CREDITS: u64 = 150_000_000;
 pub(super) const DOCUMENT_10K_CREDITS: u64 = 300_000_000;
 pub(super) const KEY_UPDATE_CREDITS: u64 = 100_000_000;
+
+impl NetworkSession {
+    /// [`CONTACT_REQUEST_CREDITS`], or the network's price where that is higher:
+    /// from protocol version 16 it also charges for the transaction's bytes.
+    pub(super) fn contact_request_credits(&self) -> u64 {
+        let price = self.cost_table().map_or(0, |t| t.contact_request);
+        price.max(CONTACT_REQUEST_CREDITS)
+    }
+
+    /// [`KEY_UPDATE_CREDITS`], or the network's price where that is higher.
+    pub(super) fn key_update_credits(&self) -> u64 {
+        let price = self.cost_table().map_or(0, |t| t.enable_dashpay_keys);
+        price.max(KEY_UPDATE_CREDITS)
+    }
+}
 
 impl DashPay {
     /// `RegisterName` is quoted (DP1-03, `register_name_grant`); the other
@@ -472,9 +490,11 @@ impl DashPay {
                     },
                 });
             }
-            GrantAction::SendRequest | GrantAction::AcceptRequest => CONTACT_REQUEST_CREDITS,
+            GrantAction::SendRequest | GrantAction::AcceptRequest => {
+                self.session.contact_request_credits()
+            }
             GrantAction::UpdateProfile | GrantAction::PublishPrivateDetails => DOCUMENT_10K_CREDITS,
-            GrantAction::EnableDashPayKeys => KEY_UPDATE_CREDITS,
+            GrantAction::EnableDashPayKeys => self.session.key_update_credits(),
             GrantAction::MarketplaceWrite => DOCUMENT_10K_CREDITS,
             GrantAction::MarketplacePurchase { price } => {
                 super::marketplace::purchase_credits(price)?

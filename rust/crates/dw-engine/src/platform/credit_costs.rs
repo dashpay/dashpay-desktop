@@ -540,15 +540,18 @@ mod tests {
     }
 
     /// The grants a write asks for (`flows.rs`) cover what the network
-    /// charges for it, at every version the SDK may meet.
+    /// charges for it, at every version the SDK may meet. From version 16 on a
+    /// contact request and a key upgrade ask for the table's own price.
     #[test]
     fn the_grant_bounds_cover_the_table() {
         for v in known_versions() {
             let t = cost_table(v).unwrap();
-            assert!(t.contact_request <= CONTACT_REQUEST_CREDITS, "{v}: {t:?}");
+            if v < 16 {
+                assert!(t.contact_request <= CONTACT_REQUEST_CREDITS, "{v}: {t:?}");
+                assert!(t.enable_dashpay_keys <= KEY_UPDATE_CREDITS, "{v}: {t:?}");
+            }
             assert!(t.profile_update <= DOCUMENT_10K_CREDITS, "{v}: {t:?}");
             assert!(t.contact_info <= DOCUMENT_10K_CREDITS, "{v}: {t:?}");
-            assert!(t.enable_dashpay_keys <= KEY_UPDATE_CREDITS, "{v}: {t:?}");
         }
     }
 
