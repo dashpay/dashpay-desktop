@@ -3014,3 +3014,200 @@ fn step2_asks_about_a_payment_abandoned_since_start() {
     );
     f.sent_tx(&record.id);
 }
+
+/// What the wallet kept of a withdrawal from the Shielded balance: whom it
+/// paid, or nothing.
+type Kept<'a> = Option<&'a str>;
+
+/// Neither the wallet's nor [`FOREIGN`].
+const OTHER: &str = "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns";
+
+impl Fixture {
+    /// A payment whose first step moves from the Shielded balance, started past
+    /// the earlier payments `accepted`; and the address that step pays.
+    fn starts(&self, accepted: &[[u8; 32]]) -> Result<(RouteRecord, String), EngineError> {
+        let own = self.own_address();
+        let accepted = accepted
+            .iter()
+            .map(|id| dashcore::Txid::from_byte_array(*id));
+        let plan = RoutePlan {
+            source: RouteSource::Shielded,
+            accept_earlier: accepted.map(|id| id.to_string()).collect(),
+            ..plan(&own)
+        };
+        let begun =
+            (self.engine).block_on(self.session.route_begin(self.wallet, plan, &HashMap::new()));
+        let (record, _running) = begun?;
+        self.note(&record.id, RouteStep1::Sent { reference: None });
+        Ok((record, own))
+    }
+
+    /// What the first step moved came, and the automatic step 2 pays, or stops
+    /// and leaves the payment to Finish; `why` it stopped.
+    fn pays_itself(&self, (record, own): &(RouteRecord, String)) -> Result<(), &'static str> {
+        self.accept_auto();
+        self.credit_at(own, 40, EXPECTED, true);
+        let id = record.id.as_str();
+        let outcome = self.auto();
+        assert_eq!(outcome.len(), 1);
+        if sent(&outcome, id) {
+            return Ok(());
+        }
+        assert_eq!(self.bound(id), None);
+        assert!(self.auto().is_empty(), "it waits for Finish");
+        let view = self.view(id, Step1Evidence::Unknown);
+        assert_eq!(view.state, RouteState::Ready);
+        let RouteAuto::Refused(reason) = view.auto else {
+            panic!("{:?}", view.auto)
+        };
+        match reason.error() {
+            EngineError::Contact(e) => Err(e.code()),
+            e => panic!("{e:?}"),
+        }
+    }
+
+    /// Withdrawal `n` is open in the dispatch journal.
+    fn withdraws(&self, n: u8, kept: Kept<'_>) -> [u8; 32] {
+        use dw_appdb::dispatch::{ArtifactKind, ArtifactOrigin, NewShieldedArtifact};
+        use platform_wallet::wallet::shielded as lib;
+
+        let activity = [n; 32];
+        if let Some(to) = kept {
+            let to = crate::send::l1_address(to, dashcore::Network::Regtest).unwrap();
+            let row = lib::ShieldedActivityEntry {
+                id: activity,
+                kind: lib::ShieldedActivityKind::Withdrawal,
+                direction: lib::ShieldedDirection::Out,
+                amount: EXPECTED * 1_000,
+                fee: Some(7),
+                counterparty: Some(to.script_pubkey().to_bytes()),
+                memo: None,
+                block_height: None,
+                status: lib::ShieldedActivityStatus::Pending,
+                created_at_ms: 1,
+                min_note_position: None,
+                note_cmxs: Vec::new(),
+                spent_nullifiers: Vec::new(),
+            };
+            let (vault, wallet) = (self.session.vault().clone(), self.wallet);
+            let kept = self
+                .session
+                .appdb_op(move |db| crate::platform::shielded_kept::stage(db, &vault, wallet, row));
+            self.engine.block_on(kept).unwrap();
+        }
+        let artifact = NewShieldedArtifact {
+            source_account: 0,
+            activity,
+            origin: ArtifactOrigin::Dispatched,
+            st_hash: Some([n ^ 0x80; 32]),
+            kind: Some(ArtifactKind::Withdraw),
+            anchor: Some([0xa0; 32]),
+            identity_id: None,
+            selected: vec![[n; 32]],
+            published: vec![[n; 32]],
+        };
+        let leases = &self.session.leases;
+        let recorded = leases.record_shielded_artifact(self.wallet, artifact);
+        assert_eq!(self.engine.block_on(recorded), Ok(true));
+        activity
+    }
+
+    /// Finish asks about `open` alone, and pays once the user went past it.
+    fn finishes_past(&self, (record, _): &(RouteRecord, String), open: [u8; 32]) {
+        let open = dashcore::Txid::from_byte_array(open).to_string();
+        let dashpay = self.session.dashpay(self.wallet);
+        let asked = dashpay.abandoned_payments(vec![FOREIGN.into()], None);
+        let asked = self.engine.block_on(asked).unwrap();
+        let asked: Vec<_> = asked.into_iter().map(|p| p.txid).collect();
+        assert_eq!(asked, std::slice::from_ref(&open));
+        let grant = self.payment_grant(FOREIGN, AMOUNT, route_finish_cap(record));
+        let finish = (self.session).route_finish(self.wallet, &record.id, grant, vec![open]);
+        let paid = self.engine.block_on(finish).unwrap();
+        assert!(matches!(paid.state, RouteState::Sent { .. }), "{paid:?}");
+        self.sent_tx(&record.id);
+    }
+
+    /// Withdrawal `n` went through.
+    fn settles(&self, n: u8) {
+        use dw_appdb::dispatch::ArtifactStatus::Executed;
+        let hash = [n ^ 0x80; 32];
+        let leases = &self.session.leases;
+        let settled = leases.settle_shielded_artifact(self.wallet, hash, Executed, None, false);
+        self.engine.block_on(settled).unwrap();
+    }
+}
+
+const ASKS: Result<(), &str> = Err("shielded.earlier_open");
+
+/// Step 2 pays on its own while the withdrawal that was step 1 is still open
+/// in the records.
+#[test]
+fn an_automatic_step2_goes_past_its_own_first_step() {
+    let f = fixture(false);
+    let payment = f.starts(&[]).unwrap();
+    f.withdraws(1, Some(&payment.1));
+    assert_eq!(f.pays_itself(&payment), Ok(()));
+}
+
+/// Where they don't say whom step 1 paid, step 2 stops once: Finish asks, and
+/// pays past that.
+#[test]
+fn a_first_step_without_its_address_is_asked_about_once() {
+    let f = fixture(false);
+    let payment = f.starts(&[]).unwrap();
+    let step1 = f.withdraws(1, None);
+    assert_eq!(f.pays_itself(&payment), ASKS);
+    f.finishes_past(&payment, step1);
+}
+
+/// Any other withdrawal that may have been to the recipient still stops it.
+#[test]
+fn an_automatic_step2_stops_for_another_withdrawal() {
+    for (other, stops) in [(Some(FOREIGN), true), (None, true), (Some(OTHER), false)] {
+        for settled in [false, true] {
+            let f = fixture(false);
+            let payment = f.starts(&[]).unwrap();
+            f.withdraws(1, Some(&payment.1));
+            if settled {
+                f.settles(1);
+            }
+            f.withdraws(2, other);
+            let expected = if stops { ASKS } else { Ok(()) };
+            let case = format!("{other:?}, settled: {settled}");
+            assert_eq!(f.pays_itself(&payment), expected, "{case}");
+        }
+    }
+}
+
+/// One that the user went past at Start isn't asked about again; one that came
+/// since is.
+#[test]
+fn an_automatic_step2_goes_past_what_start_did() {
+    for since in [false, true] {
+        let f = fixture(false);
+        let before = f.withdraws(1, None);
+        assert!(f.starts(&[]).is_err());
+        let payment = f.starts(&[before]).unwrap();
+        f.withdraws(2, Some(&payment.1));
+        if since {
+            f.withdraws(3, None);
+        }
+        let expected = if since { ASKS } else { Ok(()) };
+        assert_eq!(f.pays_itself(&payment), expected, "since: {since}");
+    }
+}
+
+/// Where the records can't be read, the automatic step 2 stops and says so.
+/// Finish pays, once the user went past that.
+#[test]
+fn an_automatic_step2_waits_for_finish_without_the_records() {
+    let f = fixture(false);
+    let payment = f.starts(&[]).unwrap();
+    let path = (f.session.data_dir()).join(dw_appdb::dispatch::DISPATCH_DB_FILE);
+    (rusqlite::Connection::open(path).unwrap())
+        .execute("ALTER TABLE shielded_artifact RENAME TO gone", [])
+        .unwrap();
+    let paid = f.pays_itself(&payment);
+    assert_eq!(paid, Err("shielded.earlier_unchecked"));
+    f.finishes_past(&payment, [0; 32]);
+}
