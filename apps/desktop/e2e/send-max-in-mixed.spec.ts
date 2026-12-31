@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixtureUrl } from "./helpers";
+import { prepared } from "./sendAnyPlace";
 import { pick } from "./sendFunds";
 import { PAYEE } from "./wallet";
 
@@ -51,6 +52,7 @@ for (const shielded of ["is being bound", "isn't read"] as const) {
     await expect(form(page)).not.toContainText(NONE);
     await pick(page, "mixed");
     await expect(form(page)).not.toContainText(SAYS);
+    await expect(form(page)).not.toContainText(NONE);
     await max(page).click();
     await expect(amount(page)).toHaveValue(/^30\.19/);
     await page.getByTestId("pay-address").fill(PAYEE);
@@ -69,6 +71,21 @@ for (const shielded of ["is being bound", "isn't read"] as const) {
     await expect(form(page)).toContainText(SAYS);
     await expect(form(page)).not.toContainText("still confirming");
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
+  });
+
+  test(`the sentence goes once Shielded can pay, and Max is of what Any balance holds then: Shielded ${shielded}`, async ({ page }) => {
+    await open(page, shielded);
+    await max(page).click();
+    await expect(form(page)).toContainText(SAYS);
+    await prepared(page, shielded === "isn't read" ? "isn't read yet" : "isn't bound yet");
+    await expect(page.getByTestId("pay-from-auto-balance")).toHaveText(/^1\.2/);
+    await expect(form(page)).not.toContainText(SAYS);
+    await expect(form(page)).not.toContainText(NONE);
+    await expect(from(page)).toHaveAttribute("data-source", "auto");
+    await max(page).click();
+    await expect(amount(page)).toHaveValue(/^1\.2/);
+    await expect(form(page)).not.toContainText(SAYS);
+    await expect(form(page)).not.toContainText(NONE);
   });
 
   test(`where Mixed can't be picked to pay either, Max doesn't send anybody there: Shielded ${shielded}`, async ({ page }) => {

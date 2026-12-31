@@ -1191,6 +1191,7 @@ export function Pay({
     revision,
     () => addressNow.current?.route !== "platform" && ["core", "mixed", "auto"].includes(choiceNow.current),
     (most) => plainOffer(most, advanced.coins, core?.core, coinjoin?.state) ?? most,
+    JSON.stringify([choice, funds.available]),
   );
   // Max of the wallet's own choice, or of Shielded: the most that one balance, or both together, can send.
   const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | null>(null);
@@ -1216,6 +1217,7 @@ export function Pay({
   const sharedMax: typeof ownMax & { busy?: boolean; why?: string | null } = {
     run: async () => {
       setMaxRefusal(null);
+      ownMax.clearError();
       if (maxQuoted) return shielded.max.run();
       if (funds.available === undefined) return;
       if (!maxByShielded && funds.available === funds.own) return ownMax.run();
