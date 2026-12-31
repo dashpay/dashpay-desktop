@@ -23,6 +23,7 @@ use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::document::Document;
+use dpp::fee::fee_result::FeeResult;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
@@ -466,6 +467,7 @@ fn fee_bound_covers_a_shield_into_a_new_pool_with_16_inputs() {
         let drive = funded(16, version);
         let action = ShieldTransitionAction::V0(ShieldTransitionActionV0 {
             inputs_with_remaining_balance: remaining(&plan),
+            input_public_keys_to_store: BTreeMap::new(),
             shield_amount: plan.credits(),
             notes: (1..=shielded_pool::MIN_ACTIONS)
                 .map(|i| ShieldedActionNote {
@@ -612,12 +614,14 @@ fn fee_bound_covers_dashpay_to_core() {
             output_script: Some(withdrawal::p2pkh_probe()),
             ..Default::default()
         };
+        let mut read = FeeResult::default();
         let mut action =
             IdentityCreditWithdrawalTransitionActionV0::try_from_identity_credit_withdrawal_v1(
                 &drive,
                 None,
                 &transition,
                 &BlockInfo::default(),
+                &mut read,
                 version,
             )
             .unwrap()
@@ -639,7 +643,8 @@ fn fee_bound_covers_dashpay_to_core() {
             .processing
             .perform_network_threshold_signing;
         let action = IdentityCreditWithdrawalTransitionAction::V0(action);
-        let metered = action_fee(&drive, action, version) + validation + signing;
+        let metered =
+            action_fee(&drive, action, version) + validation + signing + read.total_base_fee();
         within_grant(
             "DashPay to Core",
             version,

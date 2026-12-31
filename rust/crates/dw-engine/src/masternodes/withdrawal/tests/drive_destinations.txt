@@ -4,7 +4,7 @@
 # try_from_identity_credit_withdrawal_v1` at dashpay/platform v5.2-dev
 # 19f2fbc0b290c16db3538010b61ebaa9e850c937, each identity stored with
 # `add_new_identity` first. The pinned Drive gives the same answers for
-# protocol 15 (`drive_answers.rs`, the `fee-meter` feature).
+# both (`drive_answers.rs`, the `fee-meter` feature).
 #
 # Keys: `4`, `0-6`; then `s` BIP13_SCRIPT_HASH, `k` ECDSA_SECP256K1, else
 # ECDSA_HASH160; then `!` disabled. Answers: the script's kind and the key
