@@ -54,6 +54,11 @@ const UPGRADED_FROM_HEADER: &str = "dw-store-upgrade upgraded from";
 /// ([`upgrade_copy_present`]); one copied in never is.
 pub const PART_UPGRADED_BY: &str = "PART-UPGRADED-BY";
 const PART_UPGRADED_BY_HEADER: &str = "dw-store-upgrade part-upgraded copy";
+/// Written in `upgrade-backups/` by [`note_repair`]: the wallet data before
+/// and after a repair of a converted file that upstream has yet to migrate,
+/// each as its [`fingerprint`].
+pub(crate) const REPAIRED: &str = "REPAIRED";
+const REPAIRED_HEADER: &str = "dw-store-upgrade repaired wallet";
 const MARKER_HEADER: &str = "dw-store-upgrade snapshot";
 const MARKER_FORMAT: u32 = 1;
 
@@ -573,8 +578,58 @@ pub(crate) fn record_lineage(
     let wallets =
         wallet_ids(wallet).map_err(StoreUpgradeError::sqlite("read the wallet ids", true))?;
     write_lineage(network_dir, Some((snapshot, &wallets)))?;
-    fsx::remove_durable(&backups_dir(network_dir).join(PART_UPGRADED_BY)).map_err(
-        StoreUpgradeError::io("remove an earlier part-upgraded copy record", true),
+    for earlier in [PART_UPGRADED_BY, REPAIRED] {
+        fsx::remove_durable(&backups_dir(network_dir).join(earlier)).map_err(
+            StoreUpgradeError::io("remove an earlier upgrade's record", true),
+        )?;
+    }
+    Ok(())
+}
+
+/// Before the app's own repair of a converted `wallet.sqlite` commits, inside
+/// its transaction (`repaired` holds it): record what the data was and will
+/// be, so that the snapshot the file is upgraded from still counts as its
+/// backup ([`reusable`]). Nothing to do for a file in any other state.
+pub fn note_repair(network_dir: &Path, repaired: &Connection) -> Result<()> {
+    let read = StoreUpgradeError::sqlite("read the repaired wallet", true);
+    if !upgrade_state(repaired).map_err(&read)?.between {
+        return Ok(());
+    }
+    let after = fingerprint(repaired).map_err(&read)?;
+    let mut before = open_live(&network_dir.join(STORE_FILES[0]))
+        .and_then(|stored| fingerprint(&stored))
+        .map_err(&read)?;
+    let write = StoreUpgradeError::io("record a repair of the wallet", true);
+    if let Some((from, to)) = recorded_repair(network_dir).map_err(&write)?
+        && to == before
+    {
+        before = from;
+    }
+    let text = format!("{REPAIRED_HEADER}\nformat 1\nfrom {before}\nto {after}\n");
+    fsx::write_durable(&backups_dir(network_dir).join(REPAIRED), text.as_bytes()).map_err(&write)
+}
+
+/// The data [`REPAIRED`] says a repair found and left; `None` with no record
+/// or one that doesn't parse.
+fn recorded_repair(network_dir: &Path) -> io::Result<Option<(String, String)>> {
+    let text = match fs::read_to_string(backups_dir(network_dir).join(REPAIRED)) {
+        Ok(text) => text,
+        Err(e) => {
+            return match snapshot_fault(REPAIRED)(e) {
+                SnapshotFault::Defect(_) => Ok(None),
+                SnapshotFault::Io(e) => Err(e),
+            };
+        }
+    };
+    let mut lines = text.lines();
+    Ok(
+        (lines.next() == Some(REPAIRED_HEADER) && lines.next() == Some("format 1"))
+            .then(|| {
+                let from = lines.next()?.strip_prefix("from ")?;
+                let to = lines.next()?.strip_prefix("to ")?;
+                (lines.next().is_none()).then(|| (from.to_string(), to.to_string()))
+            })
+            .flatten(),
     )
 }
 
@@ -1015,6 +1070,8 @@ pub(crate) struct LiveState {
     fingerprint: String,
     /// `wallet.sqlite`'s own part of `fingerprint`.
     wallet_fingerprint: String,
+    /// What it was before the app's own repair ([`note_repair`]).
+    repaired_from: Option<String>,
     between: bool,
     migrated: bool,
 }
@@ -1070,10 +1127,19 @@ pub(crate) fn live_state<C: Borrow<Connection>>(
         };
         h.update(format!("{name}={digest}\n").as_bytes());
     }
+    let repair = recorded_repair(dir).map_err(|e| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            Some(format!("read {REPAIRED}: {e}")),
+        )
+    })?;
     Ok(LiveState {
         refinery_max,
         fork_versions,
         fingerprint: hex(&h.finalize()),
+        repaired_from: repair
+            .filter(|(_, to)| *to == wallet_fingerprint)
+            .map(|(from, _)| from),
         wallet_fingerprint,
         between,
         migrated,
@@ -1208,13 +1274,14 @@ pub(crate) fn reusable(info: &SnapshotInfo, live: &LiveState) -> rusqlite::Resul
 /// changed (a start that stopped before the persister opened), but a snapshot
 /// taken now would hold the converted file, which no released build opens.
 /// Only the true pre-upgrade snapshot will do: verified, the same fork
-/// versions, its `wallet.sqlite` the live one apart from the conversion, and
-/// itself [`released`]. A `part-upgraded` copy is matched on the wallet alone.
+/// versions, its `wallet.sqlite` the live one apart from the conversion and
+/// the app's own repair ([`note_repair`]), and itself [`released`]. A
+/// `part-upgraded` copy is matched on the wallet alone.
 fn reusable_between(info: &SnapshotInfo, live: &LiveState) -> rusqlite::Result<bool> {
+    let kept = fingerprint(&sql::open_immutable(&info.dir.join(STORE_FILES[0]))?)?;
     Ok(info.fork_versions == live.fork_versions
         && (!restorable(info) || released(info)?)
-        && fingerprint(&sql::open_immutable(&info.dir.join(STORE_FILES[0]))?)?
-            == live.wallet_fingerprint)
+        && (kept == live.wallet_fingerprint || live.repaired_from.as_ref() == Some(&kept)))
 }
 
 /// Whether `info` is of `network_dir`'s data before the upgrade
@@ -1449,6 +1516,7 @@ pub fn take_snapshot(network_dir: &Path, now: SystemTime) -> Result<SnapshotInfo
         fork_versions: BTreeSet::new(),
         fingerprint: "-".into(),
         wallet_fingerprint: "-".into(),
+        repaired_from: None,
         between: false,
         migrated: false,
     });
