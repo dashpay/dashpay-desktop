@@ -2192,6 +2192,54 @@ mod idle_tests {
         session.hub.forget_shielded_failures();
     }
 
+    /// A wallet whose Shielded balance isn't set up has no notes to look for,
+    /// and the look doesn't set it up.
+    #[test]
+    fn a_look_for_own_notes_leaves_a_wallet_without_shielded_alone() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = unbound_launch(&engine);
+        let bound = || {
+            engine.block_on(async {
+                let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+                lib.is_bound().await
+            })
+        };
+        assert!(!bound());
+        assert!(!engine.block_on(pool::notes_missing(&session)));
+        assert!(!bound());
+    }
+
+    /// While notes are missing the looks go on, but none starts once the
+    /// session closes.
+    #[test]
+    fn a_look_for_own_notes_ends_with_the_session() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        scanned(&engine, &session, wallet, 3, 3);
+        let row = ShieldedActivityEntry {
+            id: [9; 32],
+            kind: ShieldedActivityKind::Shield,
+            direction: ShieldedDirection::SelfTransfer,
+            amount: 500,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: crate::events::unix_now() * 1_000,
+            min_note_position: None,
+            note_cmxs: vec![[9; 32]],
+            spent_nullifiers: vec![],
+        };
+        let appdb = session.live().unwrap().appdb;
+        crate::platform::shielded_kept::write(&appdb, session.vault(), wallet, &[row]).unwrap();
+        assert!(engine.block_on(pool::notes_missing(&session)));
+        engine.block_on(async { drop(session.gate.close().await) });
+        assert!(!engine.block_on(pool::notes_missing(&session)));
+    }
+
     /// The pages read the status again once the scan first has a block time:
     /// it can end the wait for an old operation's notes.
     #[test]

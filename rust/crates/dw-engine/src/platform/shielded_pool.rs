@@ -4668,6 +4668,10 @@ pub(crate) struct PwShielded {
 }
 
 impl PwShielded {
+    pub(super) async fn is_bound(&self) -> bool {
+        self.pw.wallet.is_shielded_bound().await
+    }
+
     async fn scan(&self, trigger: PassTrigger) -> PassOutcome {
         let run = pass(&self.pw.session, &self.manager, trigger, &|_| true).await;
         pass_outcome(run, self.pw.wallet_id)
@@ -10168,7 +10172,7 @@ pub(super) async fn look_while<F: Future<Output = bool>>(missing: impl Fn() -> F
 
 /// Whether an own operation of a bound wallet still waits for its notes, or
 /// that isn't known. Not once a close has started.
-async fn notes_missing(session: &Arc<NetworkSession>) -> bool {
+pub(super) async fn notes_missing(session: &Arc<NetworkSession>) -> bool {
     let Ok(_op) = session.enter().await else {
         return false;
     };
@@ -10178,7 +10182,7 @@ async fn notes_missing(session: &Arc<NetworkSession>) -> bool {
     for id in manager.wallet_ids().await {
         let unseen = async {
             let lib = PwShielded::open(session, WalletId(id)).await?;
-            if !lib.pw.wallet.is_shielded_bound().await {
+            if !lib.is_bound().await {
                 return Ok(Some(0));
             }
             Ok::<_, ShieldedError>(status(&lib).await?.unseen)
