@@ -22,6 +22,7 @@ const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "
   state,
   arrivedDuffs: 0,
   step1Known: true,
+  acceptEarlier: [],
   auto: { kind: "off" },
 });
 const amount = (d: number) => `${d / 1e8} tDASH`;

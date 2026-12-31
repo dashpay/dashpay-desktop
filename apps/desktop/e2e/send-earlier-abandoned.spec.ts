@@ -88,6 +88,19 @@ for (const [source, amount] of [["auto", "0.01"], ["shielded", "0.01"], ["auto",
     await expect.poll(async () => (await made(page, PAID)).length).toBeGreaterThan(0);
   });
 
+test("one that arrives while a payment from Shielded is on its way is said in its sheet once, and Resume pays", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => void (window.__dwFixture!.world.sendRoutePaysAfterMs = 1_500));
+  await toAddress(page, "0.01", "shielded");
+  await reviews(page);
+  await authorize(page, page.getByTestId("pay-route-go"));
+  await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sending");
+  await page.evaluate(({ txid, to }) => void (window.__dwFixture!.world.send.abandoned = [{ txid, duffs: 50_000_000, to, arrived: true }]), { txid: TXID, to: PAYEE });
+  await expect(page.getByTestId("pay-route-progress-text")).toHaveText("Couldn't send automatically. Your earlier payment arrived after all, so this one wasn't sent.");
+  await authorize(page, page.getByTestId("pay-route-resume"));
+  await expect(page.getByTestId("pay-route-progress")).toHaveAttribute("data-state", "sent");
+});
+
 test("one abandoned behind the review stops a payment both balances make before anything moves", async ({ page }) => {
   await open(page, 100_000_000);
   await toAddress(page, "2", "auto");

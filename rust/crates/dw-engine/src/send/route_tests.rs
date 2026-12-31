@@ -2949,3 +2949,68 @@ fn a_route_starts_past_the_question_about_an_abandoned_payment() {
     f.finish(&record.id).unwrap();
     assert_eq!(asks(), 0);
 }
+
+/// The automatic step 2 stops for a payment abandoned since Start, says why, and
+/// leaves the payment to Finish.
+#[test]
+fn an_automatic_step2_stops_for_a_payment_abandoned_since_start() {
+    let f = fixture(false);
+    let (record, _) = f.ready_route();
+    f.broadcast_refusing("never handed over");
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+    (f.engine).block_on(async move {
+        crate::platform::abandoned_payment::left(&s, w, "", &to, AMOUNT).await
+    });
+    let outcome = f.auto();
+    assert_eq!(outcome.len(), 1);
+    assert!(outcome[0].2.is_err());
+    assert_eq!(f.bound(&record.id), None);
+    let view = f.view(&record.id, Step1Evidence::Unknown);
+    assert_eq!(view.state, RouteState::Ready);
+    let RouteAuto::Refused(reason) = view.auto else {
+        panic!("{:?}", view.auto)
+    };
+    assert!(
+        matches!(reason.error(), EngineError::Contact(e) if e.code() == "shielded.earlier_open"),
+        "{reason:?}"
+    );
+    assert!(f.auto().is_empty(), "it waits for Finish");
+}
+
+/// One abandoned after Start is asked about before step 2 pays, and the route
+/// waits for the answer.
+#[test]
+fn step2_asks_about_a_payment_abandoned_since_start() {
+    let f = fixture(false);
+    let (record, running) = f.begin(&f.own_address()).unwrap();
+    f.note(&record.id, RouteStep1::Sent { reference: None });
+    drop(running);
+    f.credit_at(&record.own_address, 40, EXPECTED, true);
+    let (s, w) = (Arc::clone(&f.session), f.wallet);
+    let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+    let left = (f.engine).block_on(async move {
+        crate::platform::abandoned_payment::left(&s, w, "", &to, AMOUNT).await
+    });
+    *f.session.route_auto.broadcaster.lock().unwrap() = Some(Arc::new(AcceptBroadcast));
+    let finish = |accepted: Vec<String>| {
+        let grant = f.payment_grant(FOREIGN, AMOUNT, route_finish_cap(&record));
+        let finish = f
+            .session
+            .route_finish(f.wallet, &record.id, grant.clone(), accepted);
+        (f.engine.block_on(finish), grant)
+    };
+    let (refused, grant) = finish(Vec::new());
+    assert!(
+        matches!(&refused, Err(EngineError::Contact(e)) if e.code() == "shielded.earlier_open"),
+        "{refused:?}"
+    );
+    assert!(f.session.vault().grant_was_asked(&grant).is_ok());
+    let paid = finish(vec![left.to_string()]).0.unwrap();
+    assert!(
+        matches!(paid.state, RouteState::Sent { .. }),
+        "{:?}",
+        paid.state
+    );
+    f.sent_tx(&record.id);
+}

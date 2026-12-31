@@ -32,7 +32,7 @@ use self::draft::{
     PsbtAnalysis, Recipient, TxEstimate,
 };
 use self::uri::{AddressClass, QrMatrix, UriParse};
-use super::identity::shielded::KnownPayee;
+use super::identity::KnownPayee;
 use crate::error::{AppError, ErrorData};
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};

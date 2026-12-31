@@ -5166,7 +5166,11 @@ step1Known: boolean,
 /**
  * Whether step 2 runs on its own.
  */
-auto: SendRouteAuto, };
+auto: SendRouteAuto,
+/**
+ * The earlier payments to them that the user was warned of at Start.
+ */
+acceptEarlier: Array<string>, };
 
 /**
  * Thousands separators (dash-qt `SeparatorStyle`), U+2009 thin spaces.
