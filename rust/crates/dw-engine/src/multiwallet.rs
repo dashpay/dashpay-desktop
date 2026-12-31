@@ -953,7 +953,7 @@ impl NetworkSession {
             }
             let account_type = AccountType::Standard {
                 index: key_wallet::ChildIndex::new(account)
-                    .map_err(|e| EngineError::InvalidArgument(e.to_string()))?,
+                    .map_err(|_| EngineError::InvalidArgument(format!("BIP44 account {account} is not derived")))?,
                 standard_account_type: StandardAccountType::BIP44Account,
             };
             let default_name = this.next_default_name();
