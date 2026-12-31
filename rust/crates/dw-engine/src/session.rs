@@ -1504,7 +1504,6 @@ impl NetworkSession {
         for id in manager.list_wallet_ids_blocking() {
             session.refresh_wallet_state(&manager, WalletId(id)).await;
             session.load_identity_choices(WalletId(id)).await;
-            session.load_payment_locks(WalletId(id)).await;
             // Each pass fetches the contacts' profiles (DP4-01 D12).
             session
                 .expire_contact_profiles(&manager, WalletId(id))
@@ -1532,6 +1531,11 @@ impl NetworkSession {
                     validated: true,
                 },
             );
+        }
+        // With the history and those locks: they say what became of the
+        // locked payments.
+        for id in manager.list_wallet_ids_blocking() {
+            session.load_payment_locks(WalletId(id)).await;
         }
         session.clean_export_staging().await;
         session.start_pump(&manager, appdb);
