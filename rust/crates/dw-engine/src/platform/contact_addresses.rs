@@ -25,7 +25,7 @@ use platform_wallet::PlatformWallet;
 use super::VaultContactCrypto;
 use super::errors::PlatformError;
 use super::payment_locks::{Pair, pair_of};
-use super::payout_blocks::{noted, sent_since};
+use super::payout_blocks::noted;
 use super::signers::LockedContactCrypto;
 use crate::history::WalletHistory;
 use crate::session::Manager;
@@ -36,10 +36,6 @@ use crate::{NetworkSession, WalletId};
 const AHEAD: usize = 10;
 /// How far past the last paid address another paid one is looked for.
 const LOOK: u32 = 50;
-/// How long after it was signed, and after it was first seen as sent, a payout
-/// whose block nothing noted counts as in one, by the time of the chain's tip:
-/// far longer than Platform's daily limit can hold a withdrawal back.
-const LONG_AGO: u64 = 30 * 24 * 60 * 60;
 
 /// What is known of one address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +45,7 @@ enum Use {
     /// Taken in this run and refused before a payment was given it, so that
     /// nothing was signed for it.
     Taken,
-    /// Each payment to it was abandoned.
+    /// Each payment to it was abandoned, or signed and proved not carried out.
     Abandoned,
     /// A payment to it that is in no block, first seen then.
     Open(u64),
@@ -222,47 +218,38 @@ impl NetworkSession {
     async fn known_of(&self, id: WalletId, pair: Pair) -> Result<Known, PlatformError> {
         let mut whole = (self.hub.history).read_wallet(&id, has_every_payment);
         let scope = id.to_string();
-        let tip = self.hub.tracker().last_tip_time();
+        // A payout whose contact doesn't read may be to this one.
+        let theirs = move |row: &DpContactPayoutRow| {
+            pair_of(&row.identity, &row.contact).map_or(true, |to| to == pair)
+        };
         let (rows, noted) = self
-            .appdb_op({
-                let scope = scope.clone();
-                move |db| Ok((db.dp_contact_payouts(&scope)?, noted(db, &scope)?))
+            .appdb_op(move |db| {
+                let mut rows = db.dp_contact_payouts(&scope)?;
+                rows.retain(theirs);
+                let mut noted = noted(db, &scope)?;
+                noted.retain(|reference, _| rows.iter().any(|r| r.reference == *reference));
+                Ok((rows, noted))
             })
             .await
             .map_err(|e| unread(e.to_string()))?;
         let in_blocks = self.still_in_blocks(noted).await;
-        let open: Vec<String> = (rows.iter())
-            .filter(|row| row.state == "sent" && !in_blocks.contains(&row.reference))
-            .map(|row| row.reference.clone())
-            .collect();
-        let seen = self
-            .appdb_op(move |db| sent_since(db, &scope, open, tip))
-            .await
-            .map_err(|e| unread(e.to_string()))?;
-        let long_ago = |row: &DpContactPayoutRow| {
-            let since = seen.get(&row.reference).map(|seen| row.since.max(*seen));
-            (tip.zip(since)).is_some_and(|(tip, since)| tip >= since.saturating_add(LONG_AGO))
-        };
         let network = self.network.core_network();
         let (mut others, mut unknown) = (Vec::new(), 0);
         for row in rows {
             let of = match row.state.as_str() {
-                "not_sent" => continue,
+                "not_sent" if self.never_signed(id, &row).await => continue,
+                "not_sent" => Use::Abandoned,
                 _ if in_blocks.contains(&row.reference) => Use::InBlock,
-                "sent" if long_ago(&row) => Use::InBlock,
                 _ => Use::Open(row.since),
             };
-            let to = pair_of(&row.identity, &row.contact);
-            if to.as_ref().is_ok_and(|to| *to != pair) {
-                continue;
-            }
             // An address is one contact's only. One that doesn't read may be any
             // of theirs.
             match super::payment_locks::row_address(&row, network) {
                 Some(address) => others.push((address.script_pubkey(), of)),
+                None if row.state == "not_sent" => {}
                 None => {
                     whole = false;
-                    unknown += usize::from(to.is_ok());
+                    unknown += usize::from(pair_of(&row.identity, &row.contact).is_ok());
                 }
             }
         }
@@ -316,6 +303,10 @@ impl NetworkSession {
             .filter(|a| a.is_used() && Some(&a.address) != fresh)
             .map(|a| a.index)
             .collect();
+        let mut payments = self.hub.history.read_wallet(&id, paid_scripts);
+        for (script, of) in &known.others {
+            count(&mut payments, script, *of);
+        }
         let mut indexes: HashMap<ScriptBuf, u32> = HashMap::new();
         let mut paid: BTreeMap<u32, Use> = BTreeMap::new();
         loop {
@@ -331,12 +322,9 @@ impl NetworkSession {
             indexes = (pool.addresses().values())
                 .map(|a| (a.address.script_pubkey(), a.index))
                 .collect();
-            paid = self.hub.history.read_wallet(&id, |h| paid_in(h, &indexes));
-            for (script, of) in &known.others {
-                if let Some(index) = indexes.get(script) {
-                    count(&mut paid, *index, *of);
-                }
-            }
+            paid = (indexes.iter())
+                .filter_map(|(script, index)| Some((*index, *payments.get(script)?)))
+                .collect();
             // What says by which payment one is used comes before these.
             let given = known.given.iter().map(|s| (s, Use::Open(u64::MAX)));
             let marks = known.marks.iter().map(|s| (s, Use::Marked));
@@ -372,10 +360,10 @@ impl Addresses {
     }
 }
 
-/// Counts a payment to the address at `index`: of several, one in a block, else
-/// the oldest open one.
-fn count(paid: &mut BTreeMap<u32, Use>, index: u32, of: Use) {
-    let known = paid.entry(index).or_insert(of);
+/// Counts a payment to an address: of several, one in a block, else the oldest
+/// open one.
+fn count(payments: &mut HashMap<ScriptBuf, Use>, address: &ScriptBuf, of: Use) {
+    let known = payments.entry(address.clone()).or_insert(of);
     *known = match (*known, of) {
         (Use::InBlock, _) | (_, Use::InBlock) => Use::InBlock,
         (Use::Open(a), Use::Open(b)) => Use::Open(a.min(b)),
@@ -393,10 +381,10 @@ fn has_every_payment(h: &WalletHistory) -> bool {
     h.loaded && !h.load_incomplete && !h.unread_sends.iter().any(unread)
 }
 
-/// The history's payments to the addresses `indexes` has. One that can never
-/// confirm counts too.
-fn paid_in(h: &WalletHistory, indexes: &HashMap<ScriptBuf, u32>) -> BTreeMap<u32, Use> {
-    let mut paid = BTreeMap::new();
+/// What the history's payments make of each address they pay. One that can
+/// never confirm counts too.
+fn paid_scripts(h: &WalletHistory) -> HashMap<ScriptBuf, Use> {
+    let mut paid = HashMap::new();
     for e in h.txs.values() {
         let of = match (e.context.block_info(), e.is_abandoned()) {
             (Some(_), _) => Use::InBlock,
@@ -404,9 +392,7 @@ fn paid_in(h: &WalletHistory, indexes: &HashMap<ScriptBuf, u32>) -> BTreeMap<u32
             _ => Use::Open(e.first_seen.unwrap_or_default()),
         };
         for output in &e.tx.output {
-            if let Some(index) = indexes.get(&output.script_pubkey) {
-                count(&mut paid, *index, of);
-            }
+            count(&mut paid, &output.script_pubkey, of);
         }
     }
     paid

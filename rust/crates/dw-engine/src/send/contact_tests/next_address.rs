@@ -3,6 +3,7 @@
 
 use dashcore::BlockHash;
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+use platform_wallet::spv::HeaderLookup;
 
 use super::*;
 use crate::history::TxEntry;
@@ -480,10 +481,6 @@ impl Fixture {
         (self.activity(BOB), history, balance)
     }
 
-    fn tip_at(&self, time: Option<u64>) {
-        self.session.hub.tracker().set_tip_time(500, time);
-    }
-
     /// The header chain has `hash` at `height`.
     fn header_at(&self, height: u32, hash: BlockHash) {
         (self.session.hub).attach_headers(Arc::new(move |h| {
@@ -493,7 +490,6 @@ impl Fixture {
 }
 
 const NOW: u64 = 1_800_000_000;
-const MONTH: u64 = 30 * 24 * 60 * 60;
 
 /// Payouts that no block has yet keep the app within what the contact's wallet
 /// watches, also after a start. Once a block has one, the addresses go on from
@@ -503,7 +499,8 @@ fn payouts_go_no_further_ahead_until_a_block_has_them() {
     let mut f = stored_fixture();
     f.paid_out(0..10, NOW);
     for start in 0..2 {
-        f.tip_at(Some(NOW + 600));
+        // However long ago they were made.
+        (f.session.hub.tracker()).set_tip_time(500, Some(NOW + 400 * 24 * 60 * 60));
         assert_eq!(f.offered(), 0, "start {start}: the oldest again");
         f.starts();
     }
@@ -517,14 +514,12 @@ fn payouts_go_no_further_ahead_until_a_block_has_them() {
     let index = |to: &String| f.index_from(contact_xpub(BOB), to);
     assert!(paid_to.iter().map(index).all(|index| index < 10));
     f.starts();
-    f.tip_at(Some(NOW + 600));
     assert!(f.offered() < 10);
 
     let hash = f.block_pays(150, 3);
     for start in 0..2 {
         assert_eq!(f.offered(), 10, "start {start}");
         f.starts();
-        f.tip_at(Some(NOW + 600));
     }
     // A second one pays the same address, and the chain has another in its
     // place: the first still counts.
@@ -545,7 +540,6 @@ fn payouts_go_no_further_ahead_until_a_block_has_them() {
 fn a_payouts_block_counts_after_a_start() {
     let mut f = stored_fixture();
     f.paid_out(0..10, NOW);
-    f.tip_at(Some(NOW + 600));
     f.block_pays(150, 9);
     let (net, _) = f.funded(payout::DASH);
     let grant = f.op_grant(payout::DASH);
@@ -555,7 +549,6 @@ fn a_payouts_block_counts_after_a_start() {
     assert!(f.payout_addresses().contains(&tenth.to_string()));
 
     f.starts();
-    f.tip_at(Some(NOW + 600));
     assert!(f.bobs_pool_holds(tenth.clone()));
     // His account is built again after a start.
     f.stored(request(BOB, ME, 2_000_000), contact_xpub(BOB));
@@ -568,56 +561,192 @@ fn a_payouts_block_counts_after_a_start() {
     f.paid_out(11..20, NOW);
     assert!(f.offered() < 20, "its block isn't there yet");
     f.starts();
-    f.tip_at(Some(NOW + 600));
     let shown = f.shown();
     f.block_pays(160, 10);
     assert_eq!(f.shown(), shown, "the payout is all that is shown");
     assert_eq!(f.offered(), 20);
 }
 
-/// So does, after as long, one in whose block's place the chain has another.
+/// Ten payouts and no block known for any: the next payment goes to the oldest
+/// one's address, and once a block has it the one after goes to a new one. So
+/// it is from each balance, also with a start in between.
 #[test]
-fn a_payout_counts_long_after_the_chain_has_another_block() {
-    let f = stored_fixture();
-    f.paid_out(0..10, NOW);
-    f.tip_at(Some(NOW + 600));
-    (0..10).for_each(|n| {
-        f.block_pays(150 + n, n);
-    });
-    f.header_at(159, BlockHash::from_byte_array([7; 32]));
-    f.paid_out(10..19, NOW + 2 * MONTH);
-    for (tip, next) in [
-        (NOW + 600, false),
-        (NOW + MONTH, false),
-        (NOW + 600 + MONTH, true),
-    ] {
-        f.tip_at(Some(tip));
-        assert_eq!(f.offered() == 19, next, "{tip}");
+fn a_payment_to_a_used_address_leads_on_to_new_ones() {
+    for (dash, start) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("from the Dash wallet: {dash}, a start in between: {start}");
+        let mut f = stored_fixture();
+        f.paid_out(0..10, NOW);
+        let sent = if dash {
+            let sent = f.pays_bob(10, Net::Accept);
+            f.unconfirmed(&[&sent]);
+            assert_eq!(sent.index, 0, "{case}");
+            Some(sent)
+        } else {
+            let (net, _) = f.funded(payout::DASH);
+            let grant = f.op_grant(payout::DASH);
+            f.paid(&net, BOB, payout::PAY, &grant).unwrap();
+            let first = f.contact_address(BOB, 0).to_string();
+            let to_first = f.payout_addresses().iter().filter(|a| **a == first).count();
+            assert_eq!(to_first, 2, "{case}");
+            None
+        };
+        if start {
+            f.starts();
+        }
+        if let Some(sent) = &sent {
+            f.unconfirmed(&[sent]);
+        }
+        assert!(f.offered() < 10, "{case}: in no block yet");
+        if start {
+            f.starts();
+        }
+        match &sent {
+            Some(sent) => f.in_blocks(&[sent]),
+            None => {
+                f.block_pays(150, 0);
+            }
+        }
+        assert_eq!(f.offered(), 10, "{case}");
+        if start {
+            f.starts();
+            if let Some(sent) = &sent {
+                f.in_blocks(&[sent]);
+            }
+            assert_eq!(f.offered(), 10, "{case}");
+        }
     }
 }
 
-/// Payouts from long ago count as in a block though nothing noted theirs; not
-/// before, not while the chain's time isn't known, and whatever this computer's
-/// clock said when they were made.
+/// A payout's block counts only while the chain has it. Where the header can't
+/// be read now, as at a start before the headers are there, it stays as it was.
 #[test]
-fn payouts_from_long_ago_let_the_addresses_go_on() {
-    for (since, last_open) in [
-        (NOW, NOW + MONTH - 1),
-        (1, NOW + MONTH - 1),
-        (NOW + MONTH, NOW + 2 * MONTH - 1),
+fn a_payouts_block_counts_while_the_chain_has_it() {
+    let mut f = stored_fixture();
+    f.paid_out(0..10, NOW);
+    let hash = f.block_pays(150, 3);
+    let chain = |f: &Fixture, header: HeaderLookup| {
+        (f.session.hub).attach_header_source(Arc::new(move |_| {
+            let header = header.clone();
+            Box::pin(async move { header })
+        }));
+    };
+    for (header, counts) in [
+        (HeaderLookup::Found(hash), true),
+        (HeaderLookup::Absent, false),
+        (HeaderLookup::Unreadable("not now".into()), true),
+        (HeaderLookup::NoSource, true),
+        (
+            HeaderLookup::Found(BlockHash::from_byte_array([7; 32])),
+            false,
+        ),
+    ] {
+        f.starts();
+        assert_eq!(f.offered(), 10, "a start, before the headers are there");
+        f.starts();
+        chain(&f, header.clone());
+        assert_eq!(f.offered() == 10, counts, "{header:?}");
+        assert!(counts || f.offered() < 10, "{header:?}");
+    }
+}
+
+/// What says of a payout that was not carried out whether it was signed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Signed {
+    Yes,
+    No,
+    /// Its record doesn't read.
+    Unread,
+    /// It came with a backup.
+    Restored,
+}
+
+impl Fixture {
+    /// A payout to Bob at `index` that ended not carried out.
+    fn not_carried_out(&self, index: u32, source: &str, signed: Signed) {
+        let (w, reference) = (self.wallet.to_string(), format!("payout-{index}"));
+        let shielded = source == "shielded";
+        let hash = (shielded && signed != Signed::No).then_some([8; 32]);
+        let row = dw_appdb::DpContactPayoutRow {
+            address: self.contact_address(BOB, index).to_string(),
+            ..self.payout(BOB, source, &reference, hash)
+        };
+        assert_eq!(self.write_payout(row), None);
+        if let Some(hash) = hash {
+            self.write_artifact(hash);
+            let status = dw_appdb::dispatch::ArtifactStatus::NotExecuted;
+            let (leases, wallet) = (Arc::clone(&self.session.leases), self.wallet);
+            let settled = self.engine.block_on(async move {
+                (leases.settle_shielded_artifact(wallet, hash, status, None, false)).await
+            });
+            assert!(settled.is_ok());
+        }
+        let scope = dw_appdb::local_scope(&w);
+        let key = crate::platform::payment_locks::move_key(&reference);
+        let record = match signed {
+            Signed::Unread => "x".to_owned(),
+            _ => serde_json::json!({
+                "id": reference, "inputs": [], "credits": 1, "fee_credits": 1,
+                "expected_duffs": 1, "to": "", "at": 1, "state": "failed",
+                "signed": signed != Signed::No,
+            })
+            .to_string(),
+        };
+        let done = self.session.appdb_op(move |db| {
+            if !shielded {
+                db.set_setting(&scope, &key, Some(&record))?;
+            }
+            if signed == Signed::Restored {
+                db.set_setting(&scope, &dw_appdb::dp_payout_marker(&reference), None)?;
+            }
+            db.settle_dp_contact_payout(&w, &reference, "not_sent")
+        });
+        assert!(self.engine.block_on(done).unwrap());
+    }
+}
+
+/// Payouts that were signed and proved not carried out keep their addresses
+/// used, also after a start, and none of them counts as in a block: ten in a
+/// row lead to one address used again.
+#[test]
+fn payouts_not_carried_out_keep_their_addresses() {
+    let mut f = stored_fixture();
+    f.not_carried_out(0, "shielded", Signed::Yes);
+    (1..10).for_each(|index| f.not_carried_out(index, "platform", Signed::Yes));
+    for start in 0..2 {
+        assert_eq!(f.offered(), 0, "start {start}");
+        f.starts();
+    }
+    let scope = dw_appdb::local_scope(&f.wallet.to_string());
+    let block = format!("150:{}", BlockHash::from_byte_array([7; 32]));
+    let noted = (f.session)
+        .appdb_op(move |db| db.set_setting(&scope, "payout_block:payout-3", Some(&block)));
+    f.engine.block_on(noted).unwrap();
+    assert!(f.offered() < 10, "with a block noted for one");
+}
+
+/// One that nothing was signed for gives its address back; where that can't be
+/// told, it stays used. One whose address doesn't read is in nobody's way.
+#[test]
+fn a_payout_not_carried_out_gives_its_address_back_if_nothing_was_signed() {
+    for (source, signed, next) in [
+        ("platform", Signed::No, 0),
+        ("shielded", Signed::No, 0),
+        ("platform", Signed::Yes, 1),
+        ("shielded", Signed::Yes, 1),
+        ("platform", Signed::Unread, 1),
+        ("platform", Signed::Restored, 1),
+        ("shielded", Signed::Restored, 1),
     ] {
         let mut f = stored_fixture();
-        f.paid_out(0..10, since);
-        for (tip, next) in [
-            (None, 0),
-            (Some(NOW), 0),
-            (Some(last_open), 0),
-            (Some(last_open + 1), 10),
-        ] {
-            f.tip_at(tip);
-            assert_eq!(f.offered(), next, "made at {since}, {tip:?}");
+        f.not_carried_out(0, source, signed);
+        for start in 0..2 {
+            assert_eq!(f.offered(), next, "{source}, {signed:?}, start {start}");
             f.starts();
         }
+        let damaged = "UPDATE dp_contact_payout SET address = 'x'";
+        assert_eq!(f.sqlite().execute(damaged, []).unwrap(), 1);
+        f.starts();
+        assert_eq!(f.offered(), 0, "{source}, {signed:?}, its address unread");
     }
 }
 
@@ -626,14 +755,12 @@ fn payouts_from_long_ago_let_the_addresses_go_on() {
 fn payouts_and_payments_share_what_is_watched() {
     let mut f = stored_fixture();
     f.paid_out(0..5, NOW);
-    f.tip_at(Some(NOW + 600));
     let sent: Vec<Sent> = (0..5).map(|n| f.pays_bob(10 + n, Net::Accept)).collect();
     assert_eq!(indexes(&sent), [5, 6, 7, 8, 9]);
     for start in 0..2 {
         f.unconfirmed(&all(&sent));
         assert!(f.offered() < 10, "start {start}: none is in a block");
         f.starts();
-        f.tip_at(Some(NOW + 600));
     }
     f.unconfirmed(&all(&sent));
     f.in_blocks(&[&sent[0]]);

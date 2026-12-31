@@ -743,6 +743,22 @@ impl NetworkSession {
         }
     }
 
+    /// Whether nothing was signed for `row`, a payout that was not carried out:
+    /// not where that can't be told, as for a restored backup's.
+    pub(crate) async fn never_signed(&self, id: WalletId, row: &DpContactPayoutRow) -> bool {
+        match self.payout_evidence(id, row).await {
+            PayoutEvidence::NotSent { give_back } => give_back,
+            PayoutEvidence::Sent => false,
+            PayoutEvidence::Unknown => {
+                let scope = dw_appdb::local_scope(&id.to_string());
+                let key = move_key(&row.reference);
+                let read = self.appdb_op(move |db| db.setting(&scope, &key)).await;
+                let record = read.ok().flatten().filter(|_| row.source == "platform");
+                record.is_some_and(|r| super::platform_moves::ended_unsigned(&r))
+            }
+        }
+    }
+
     /// The pair's lock, or its first broadcast under way, refused as
     /// `contact.payment_locked{txid}` unless it is `txid`'s own.
     pub(crate) fn check_payment_lock(

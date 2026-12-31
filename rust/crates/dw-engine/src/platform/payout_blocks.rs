@@ -2,13 +2,15 @@
 //! balance. The scan watches the contacts' addresses, but the history keeps no
 //! record that pays only them: the block is noted on the payout when it comes.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
 use dashcore::{BlockHash, ScriptBuf};
 use dw_appdb::{AppDb, AppDbError, local_scope};
 use platform_wallet::events::WalletEvent;
+use platform_wallet::spv::HeaderLookup;
 
 use super::payment_locks::row_address;
 use crate::{NetworkSession, WalletId};
@@ -16,9 +18,6 @@ use crate::{NetworkSession, WalletId};
 /// Setting (scope [`local_scope`]): the block of the payout this names, as
 /// `height:hash`.
 const BLOCK_PREFIX: &str = "payout_block:";
-/// Setting (scope [`local_scope`]): the time of the chain's tip when the payout
-/// this names was first looked at as sent and in no block.
-const SEEN_PREFIX: &str = "payout_seen:";
 
 /// An output to a contact, in a block.
 pub(crate) type PaidInBlock = (ScriptBuf, u32, BlockHash);
@@ -55,33 +54,6 @@ pub(super) fn noted(
             Some((key.strip_prefix(BLOCK_PREFIX)?.to_owned(), block))
         })
         .collect())
-}
-
-/// The chain's time since which each payout of `open`, sent and in no block, is
-/// known as such: noted now, at `tip`, for one that is new to it.
-pub(super) fn sent_since(
-    db: &AppDb,
-    wallet: &str,
-    open: Vec<String>,
-    tip: Option<u64>,
-) -> Result<HashMap<String, u64>, AppDbError> {
-    let scope = local_scope(wallet);
-    let known: HashMap<String, String> = db
-        .settings_with_prefix(&scope, SEEN_PREFIX)?
-        .into_iter()
-        .collect();
-    let mut since = HashMap::new();
-    for reference in open {
-        let key = format!("{SEEN_PREFIX}{reference}");
-        let seen = known.get(&key).and_then(|at| at.parse().ok());
-        if let (None, Some(tip)) = (seen, tip) {
-            db.set_setting(&scope, &key, Some(&tip.to_string()))?;
-        }
-        if let Some(at) = seen.or(tip) {
-            since.insert(reference, at);
-        }
-    }
-    Ok(since)
 }
 
 impl NetworkSession {
@@ -131,7 +103,9 @@ impl NetworkSession {
             if blocks.is_empty() {
                 return Ok(());
             }
-            let stays = self.noted_where(noted, |now, hash| now == Some(hash)).await;
+            let stays = self
+                .noted_where(noted, |now, hash| *now == HeaderLookup::Found(hash))
+                .await;
             self.appdb_op(move |db| {
                 for (reference, block) in blocks {
                     if !stays.contains(&reference) {
@@ -149,26 +123,34 @@ impl NetworkSession {
     }
 
     /// Those of `noted` whose block the header chain has, or whose header
-    /// isn't read yet.
+    /// can't be read now.
     pub(super) async fn still_in_blocks(
         &self,
         noted: HashMap<String, (u32, BlockHash)>,
     ) -> HashSet<String> {
-        self.noted_where(noted, |now, hash| now.is_none_or(|now| now == hash))
-            .await
+        self.noted_where(noted, |now, hash| match now {
+            HeaderLookup::Found(now) => *now == hash,
+            HeaderLookup::Absent => false,
+            HeaderLookup::Unreadable(_) | HeaderLookup::NoSource => true,
+        })
+        .await
     }
 
-    /// Those of `noted` of which `keep` says so, asked with the header the
+    /// Those of `noted` of which `keep` says so, asked with what the header
     /// chain has at that height and the block noted.
     async fn noted_where(
         &self,
         noted: HashMap<String, (u32, BlockHash)>,
-        keep: impl Fn(Option<&BlockHash>, &BlockHash) -> bool,
+        keep: impl Fn(&HeaderLookup, BlockHash) -> bool,
     ) -> HashSet<String> {
-        let heights: BTreeSet<u32> = noted.values().map(|(height, _)| *height).collect();
-        let headers = self.hub.header_hashes(heights).await;
+        let mut headers = HashMap::new();
+        for height in noted.values().map(|(height, _)| *height) {
+            if let Entry::Vacant(header) = headers.entry(height) {
+                header.insert(self.hub.header_at(height).await);
+            }
+        }
         (noted.into_iter())
-            .filter(|(_, (height, hash))| keep(headers.get(height), hash))
+            .filter(|(_, (height, hash))| keep(&headers[height], *hash))
             .map(|(reference, _)| reference)
             .collect()
     }
