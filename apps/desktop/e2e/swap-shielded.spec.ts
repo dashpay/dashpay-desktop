@@ -269,7 +269,7 @@ test("a swap takes from Shielded only once a restored wallet's first scan is don
   await sell(page, "light", 20_000_000);
   await scanBehind(page, 2_000);
   await page.getByTestId("dex-sell-amount").fill("0.5");
-  await expect(page.getByTestId("dex-sell-step1").locator(".field-error")).toHaveText(SYNCING);
+  await expect(page.getByTestId("dex-sell-step1").locator(".field-error")).toHaveText(AT_START);
   await expect(page.getByTestId("dex-sell-next-dest")).toBeDisabled();
   await expect(page.getByTestId("pay-from-shielded")).toHaveAttribute("data-blocked");
   await expect(page.getByTestId("pay-from-shielded-reason")).toHaveText(SYNCING);
@@ -278,18 +278,29 @@ test("a swap takes from Shielded only once a restored wallet's first scan is don
   await expect(page.getByTestId("dex-sell-step1").getByText(SYNCING)).toHaveCount(1);
   await expect(page.getByTestId("dex-sell-next-dest")).toBeDisabled();
   await expect(page.getByTestId("dex-sell-external-available")).toHaveCount(0);
-  await pick(page, "auto");
-  // The Dash wallet still pays what it holds.
+  // Picked, the Dash wallet pays what it holds.
+  await pick(page, "core");
   await page.getByTestId("dex-sell-amount").fill("0.1");
   await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
-  await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Dash wallet.");
-  await page.getByTestId("dex-sell-amount").fill("0.5");
+  await pick(page, "auto");
+  await expect(page.getByTestId("dex-sell-step1").locator(".field-error")).toHaveText(AT_START);
   await expect(page.getByTestId("dex-sell-next-dest")).toBeDisabled();
+  await page.getByTestId("dex-sell-amount").fill("0.5");
   await scanBehind(page, 0);
   await expect(page.getByTestId("dex-sell-next-dest")).toBeEnabled();
   await expect(page.getByTestId("dex-sell-step1").locator(".field-error")).toHaveCount(0);
   await expect(page.getByTestId("pay-from-shielded")).not.toHaveAttribute("data-blocked");
   await toReview(page);
+});
+
+test("with too little in Shielded, the Dash wallet pays a swap during a restored wallet's first scan", async ({ page }) => {
+  await sell(page, "light", 60_000_000);
+  await shieldedIs(page, { balance: "10000000000" });
+  await scanBehind(page, 2_000);
+  await page.getByTestId("dex-sell-amount").fill("0.5");
+  await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Dash wallet.");
+  await toReview(page);
+  await expect(page.getByTestId("dex-sell-from")).toContainText("Dash wallet");
 });
 
 test("Send says the same of an outside address while a restored wallet's first scan runs", async ({ page }) => {
@@ -302,7 +313,7 @@ test("Send says the same of an outside address while a restored wallet's first s
   await page.getByTestId("pay-amount").fill("0.5");
   const next = page.getByTestId("pay-continue-dex");
   await expect(next).toBeDisabled();
-  await expect(page.getByText(SYNCING).first()).toBeVisible();
+  await expect(page.getByText(AT_START).first()).toBeVisible();
   await pick(page, "shielded");
   await expect(page.getByTestId("pay-from-shielded-reason")).toHaveText(SYNCING);
   await expect(page.getByText("Amount exceeds your spendable balance.")).toHaveCount(0);
@@ -320,7 +331,7 @@ test("a payment request waits for a restored wallet's first scan, then is paid f
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "openUri" }));
   await page.getByTestId("open-uri-input").fill("dash:?r=https://shop.example/pr/1042");
   await page.getByTestId("open-uri-open").click();
-  await expect(page.getByTestId("pay-request").locator(".form-problem")).toHaveText(SYNCING);
+  await expect(page.getByTestId("pay-request").locator(".form-problem")).toHaveText(AT_START);
   await expect(page.getByTestId("pay-request-review")).toBeDisabled();
   await scanBehind(page, 0);
   await expect(page.getByTestId("pay-request-review")).toBeEnabled();
@@ -1065,8 +1076,14 @@ for (const [what, { is, then, says }] of Object.entries(COMES)) {
     await sell(page, "light", 60_000_000);
     await shieldedIs(page, is);
     await page.getByTestId("dex-sell-amount").fill("0.5");
+    if (says === AT_START) {
+      await expect(page.getByTestId("dex-sell-step1").locator(".field-error")).toHaveText(says);
+      await expect(page.getByTestId("dex-sell-next-dest")).toBeDisabled();
+      await shieldedIs(page, then);
+    }
     await page.getByTestId("dex-sell-next-dest").click();
     await page.getByTestId("dex-sell-address").fill(BTC);
+    if (says === AT_START) await shieldedIs(page, is);
     await page.getByTestId("dex-sell-next-review").click();
     await expect(page.getByTestId("dex-sell-flow")).toContainText(says);
     await expect(page.getByTestId("dex-sell-confirm")).toBeDisabled();

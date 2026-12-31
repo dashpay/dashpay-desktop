@@ -19,7 +19,7 @@ import {
 } from "../giftCards/funding";
 import { sourceLabel, type FromRow } from "./fromBalance";
 import { PayFundingRefused, subtractsFee, type PayFunding } from "./model";
-import { refuseAtStart, refuseWhileBack, saysNo, ShieldedComes, useAskAgain, useShieldedComing } from "./shieldedComes";
+import { paysAll, refuseAtStart, refuseWhileBack, saysNo, ShieldedComes, shieldedWaitWords, useAskAgain, useShieldedComing } from "./shieldedComes";
 import { asideCovers, CUT, estimateAlone, leftOf, runAlone, type Left } from "./shieldedAlone";
 import type { DraftApi, DraftSpec } from "./useDraft";
 
@@ -52,6 +52,10 @@ export interface PayFunds {
   offered: boolean;
   /** Changes with what is still to come to Shielded: an estimate made before says nothing after. */
   comes?: string;
+  /** Why a payment of `duffs` left to the wallet waits for Shielded, in words; `null` where it doesn't. */
+  starts?(duffs: number): string | null;
+  /** What is known of the balances without Shielded's turn. */
+  asRead?: PayFunds;
   /** Whether `duffs` is more than the choice pays. Never while Shielded is still being read, or while Dash an
    * earlier move brought covers it. */
   short(duffs: number): boolean;
@@ -95,6 +99,9 @@ export const tileSays = (funds: PayFunds, problem: string | null): boolean => !!
 /** Why the choice does not pay `duffs` (`short`), in words where they are not the form's own: Shielded, which holds
  * enough, waits for the wallet's first scan; or what is still confirming in the Dash wallet (`pending`) would do. */
 export function fundsRefusal(funds: PayFunds, duffs: number, pending: number, format: (duffs: number) => string): { why: "syncing" | "confirming"; text: string } | { why: "short"; text: null } {
+  const starts = funds.starts?.(duffs) ?? null;
+  if (starts !== null) return { why: "syncing", text: starts };
+  if (funds.asRead) return fundsRefusal(funds.asRead, duffs, pending, format);
   const { choice, joined, waiting = 0, own = 0 } = funds;
   const held = choice === "core" ? 0 : choice === "shielded" ? waiting : joined ? own + waiting : waiting;
   if (waiting > 0 && duffs <= held) return { why: "syncing", text: t("errors.stillSyncing") };
@@ -130,20 +137,33 @@ export function usePayFunds(walletId: string, choice: FundsChoice, own: number |
   const most = useShieldedMost(walletId, "core", wanted && known && spendsFrom(status ?? null));
   useAskAgain(most, wanted && known);
   const unread = most.isError;
-  const reach = known && !unread ? read : undefined;
+  const reach = unread ? undefined : read;
   const limits = useShieldedLimits(walletId, reach, own);
   const waiting = useShieldedWaiting(walletId, wanted);
   const moved = useMoved(walletId, wanted);
   const offered = wanted && (!known || (!!status?.active && !shieldedSpendsOff(status)));
-  const funds = payFunds(
-    // A choice made while Shielded was offered does not outlive it.
-    { choice: offered ? choice : "auto", own, reach, limits, offered, waiting, joined },
-    {
-      alone: (duffs) => asideCovers(walletId, moved.alone, duffs, limits?.alone),
-      joined: (duffs) => comingCovers(moved.coming, { needed: BigInt(duffs), available: BigInt(own ?? 0), quoted: false }),
-    },
-  );
-  return { ...funds, left: moved.left, comes: JSON.stringify(coming ?? null) };
+  const comes = JSON.stringify(coming ?? null);
+  const covered = {
+    alone: (duffs: number) => asideCovers(walletId, moved.alone, duffs, limits?.alone),
+    joined: (duffs: number) => comingCovers(moved.coming, { needed: BigInt(duffs), available: BigInt(own ?? 0), quoted: false }),
+  };
+  // A choice made while Shielded was offered does not outlive it.
+  const given = { choice: offered ? choice : "auto", own, offered, waiting, joined } as const;
+  const asRead = { ...payFunds({ ...given, reach, limits }, covered), left: moved.left, comes };
+  if (known) return asRead;
+  const unknown = { ...payFunds({ ...given, reach: undefined, limits: undefined }, covered), left: moved.left, comes };
+  const start = coming!.start as "start" | "unread";
+  // Before the wallet's own scan is done, what Shielded holds is known, and so is what is too much for it.
+  const turn = (duffs: number) => !status?.ready || paysAll(status, duffs);
+  const after = status?.ready ? asRead : unknown;
+  return {
+    ...unknown,
+    ...(status?.ready && { asRead }),
+    starts: (duffs) => (given.choice === "auto" && duffs > 0 && turn(duffs) ? shieldedWaitWords(start) : null),
+    short: (duffs) => (given.choice === "auto" && duffs > 0 && turn(duffs)) || after.short(duffs),
+    from: (duffs) => (given.choice === "auto" && turn(duffs) ? null : after.from(duffs)),
+    fromAny: (duffs) => (turn(duffs) ? null : after.fromAny(duffs)),
+  };
 }
 
 const FROM_TEXT: Record<PaidFrom, () => string> = {
@@ -293,7 +313,7 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
           return { refusal: e };
         });
         if (choice === "core") return own as TxEstimate;
-        const had = choice === "auto" ? await refuseAtStart(b, walletId) : null;
+        const had = choice === "auto" ? await refuseAtStart(b, walletId, sumOf(spec)) : null;
         const subtracts = fundableAmount(spec) === null;
         const byShielded = (s: DraftSpec) => estimateAlone(b, walletId, s, keepsChange, had !== null ? saysNo : undefined);
         const alone = await (subtracts ? lessFee(spec, byShielded, () => shieldedAdds(b, walletId, true)) : byShielded(spec)).catch((e: unknown) => {

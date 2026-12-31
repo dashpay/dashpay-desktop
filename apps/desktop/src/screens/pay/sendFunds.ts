@@ -31,7 +31,7 @@ const STATUS_WAIT_MS = 3_000;
  * that is being read: nothing is shown or reviewed as another balance's meanwhile. Not where it is off, empty or still
  * scanned, or before the wallet's own first scan is done, or when no answer comes, unless `patient`. The first look at a
  * balance this device used is waited for. */
-export function useShieldedPays(walletId: string, wanted: boolean, coming: ShieldedComing | undefined, patient = false): boolean | undefined {
+export function useShieldedPays(walletId: string, wanted: boolean, coming: ShieldedComing | undefined, patient = false, direct = false): boolean | undefined {
   const status = useShieldedStatus(walletId, false, wanted);
   const scanned = useWalletScanned(walletId, wanted);
   const waits = wanted && status.data === undefined && !status.isError;
@@ -48,7 +48,7 @@ export function useShieldedPays(walletId: string, wanted: boolean, coming: Shiel
   if (!spendsFrom(status.data)) return false;
   // Empty until its change is back: the payment itself waits for that (payFunds.ts).
   if (creditsToDuffs(status.data.balance) === 0 && coming.back === 0) return false;
-  return scanned;
+  return direct || scanned;
 }
 
 /** How Shielded pays without a payment signed here; `null` where it doesn't. */

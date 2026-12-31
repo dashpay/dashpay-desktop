@@ -20,6 +20,9 @@ const SYNCS = "Your Shielded balance is still syncing. To pay without it, choose
 const RUNS = "Another Shielded move is running.";
 const UNSEEN = "Your last Shielded move has an update. Open it before you send from Shielded again.";
 
+// A move of one transition is an ordinary unshield in the fixture.
+const QUOTES = ["send_route_quote", "unshield_quote", "contact_pay_quote", "shielded_send_quote"] as const;
+
 type Shielded = { balance: string; ready: boolean; used?: boolean | null; refreshUntil?: number; unseenCredits?: string; unseenUnread?: boolean; lastPassFailed?: boolean };
 /** Changes the fixture's Shielded balance and says so, as the engine does. */
 const shielded = (page: Page, over: Partial<Record<keyof Shielded, string | number | boolean | null>>) =>
@@ -145,6 +148,69 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await release.evaluate((go) => go());
     await waits(page);
   });
+
+  /** Holds the next answer to the form's quote, as the engine gives it now. */
+  const holdQuote = (page: Page, refused: boolean) =>
+    page.evaluateHandle((refused) => {
+      const f = window.__dwFixture!;
+      if (refused) f.fail("shielded_send_quote", { code: "shielded.insufficient_funds", message: "", data: { kind: "credits", needed: "50000000000", available: "0" } });
+      return f.hold("shielded_send_quote");
+    }, refused);
+  const asked = (page: Page) => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shielded_send_quote").length);
+
+  test("a refusal that comes after the balance has changed is no answer: Shielded is asked again, and pays", async ({ page }) => {
+    await open(page, "a Shielded address");
+    await paid(page, 0.25);
+    const release = await holdQuote(page, true);
+    await send(page, "a Shielded address", "0.2");
+    await expect.poll(() => asked(page)).toBeGreaterThan(0);
+    await page.evaluate(() => window.__dwFixture!.fail("shielded_send_quote", null));
+    await found(page);
+    await page.waitForTimeout(500);
+    await release.evaluate((go) => go());
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+    await reviews(page, "Shielded");
+  });
+
+  test("a yes that comes after the balance fell is no answer either: the Dash wallet pays", async ({ page }) => {
+    await open(page, "a Shielded address");
+    const release = await holdQuote(page, false);
+    await send(page, "a Shielded address", "0.5");
+    await expect.poll(() => asked(page)).toBeGreaterThan(0);
+    await shielded(page, { balance: "50000100000" });
+    await page.waitForTimeout(500);
+    await release.evaluate((go) => go());
+    await reviews(page, "Dash wallet");
+  });
+
+  test("an open review asks again once the balance fell, and doesn't send what it can't pay", async ({ page }) => {
+    await open(page, "a Shielded address");
+    await send(page, "a Shielded address", "0.5");
+    await reviews(page, "Shielded");
+    await expect(page.getByTestId("shielded-go")).toBeEnabled();
+    await shielded(page, { balance: "50000100000" });
+    await expect(page.getByTestId("shielded-go")).toBeDisabled();
+    await expect(page.getByTestId("shielded-quote-error")).toBeVisible();
+  });
+
+  for (const to of ["a Dash address", "a Shielded address"] as const)
+    test(`a check of a payment to ${to} that a long refresh holds back says so`, async ({ page }) => {
+      await open(page, to);
+      const release = await page.evaluateHandle((names) => {
+        const f = window.__dwFixture!;
+        const held = [...names, "shielded_status" as const].map((name) => f.hold(name, undefined, true));
+        return () => held.forEach((go) => go());
+      }, QUOTES);
+      await shielded(page, {});
+      await send(page, to, "0.5");
+      await waits(page, "Checking the payment…");
+      await waits(page, SYNCS);
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+      await release.evaluate((go) => go());
+      await expect(says(page)).not.toContainText(SYNCS);
+      await reviews(page, "Shielded");
+    });
 
   test("a refresh that takes long or fails decides nothing, and says how to pay without it", async ({ page }) => {
     await open(page, "a Dash address");
@@ -281,29 +347,99 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       await reviews(page, "Shielded");
     });
 
-  test("a start where the wallet's own scan of the Dash chain ends last waits for it", async ({ page }) => {
+  for (const to of Object.keys(TO) as To[])
+    test(`Send opened to ${to} as soon as Home shows the balance kept from before the start waits for it`, async ({ page }) => {
+      await open(page, to);
+      const home = page.getByTestId("breakdown-shielded");
+      await expect(home).toContainText("1.25");
+      await page.addInitScript(() => {
+        let fixture: typeof window.__dwFixture;
+        Object.defineProperty(window, "__dwFixture", {
+          configurable: true,
+          get: () => fixture,
+          set: (made: typeof window.__dwFixture) => {
+            fixture = made;
+            Object.assign(made!.world.pending.shielded!, { ready: false, used: true, balance: "125000000000" });
+            made!.hold("shielded_status", undefined, true);
+          },
+        });
+      });
+      await page.reload();
+      await expect(home).toContainText("1.25");
+      await send(page, to, "0.5");
+      await waits(page, SYNCS);
+      await page.waitForTimeout(3_500);
+      await waits(page, SYNCS);
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+    });
+
+  for (const used of [true, false])
+    test(`a start where the wallet's own scan of the Dash chain ends last waits for it, ${used ? "a use" : "no use"} of Shielded recorded`, async ({ page }) => {
+      await open(page, "a Dash address");
+      await shielded(page, { used });
+      const behind = (blocks: number) =>
+        page.evaluate((blocks) => {
+          const { world, emit } = window.__dwFixture!;
+          world.wallets[0].scanHeight = world.sync.tipHeight! - blocks;
+          emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+        }, blocks);
+      await behind(20);
+      await send(page, "a Dash address", "0.5");
+      await waits(page, SYNCS);
+      await page.waitForTimeout(3_500);
+      await waits(page, SYNCS);
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+      await behind(0);
+      await reviews(page, "Shielded");
+    });
+
+  const quotes = (page: Page, fail: boolean) =>
+    page.evaluate(([names, fail]) => names.forEach((name) => window.__dwFixture!.fail(name, fail ? { code: "platform.unavailable", message: "", data: null } : null)), [QUOTES, fail] as const);
+  test("during that scan the Dash wallet pays at once what is too much for Shielded, and less waits again", async ({ page }) => {
     await open(page, "a Dash address");
+    await shielded(page, { used: true, balance: "20000000000" });
+    await page.evaluate(() => {
+      const { world, emit } = window.__dwFixture!;
+      world.wallets[0].scanHeight = world.sync.tipHeight! - 2_000;
+      emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+    });
+    await send(page, "a Dash address", "0.1");
+    await waits(page, SYNCS);
+    await page.getByTestId("pay-amount").fill("0.5");
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+    await expect(review(page)).toBeEnabled();
+    await page.getByTestId("pay-amount").fill("0.1");
+    await waits(page, SYNCS);
+    // Picked, Shielded goes on to its review, which says what it waits for.
+    if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
+    await page.getByTestId("pay-from-shielded").click();
+    await expect(review(page)).toBeEnabled();
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "shielded");
+  });
+
+  test("during that scan Shielded pays a Shielded address at once", async ({ page }) => {
+    await open(page, "a Shielded address");
     await shielded(page, { used: true });
-    const behind = (blocks: number) =>
-      page.evaluate((blocks) => {
-        const { world, emit } = window.__dwFixture!;
-        world.wallets[0].scanHeight = world.sync.tipHeight! - blocks;
-        emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
-      }, blocks);
-    await behind(20);
-    await send(page, "a Dash address", "0.5");
-    await waits(page, SYNCS);
-    await page.waitForTimeout(3_500);
-    await waits(page, SYNCS);
-    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
-    await behind(0);
+    await page.evaluate(() => {
+      const { world, emit } = window.__dwFixture!;
+      world.wallets[0].scanHeight = world.sync.tipHeight! - 2_000;
+      emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+    });
+    await send(page, "a Shielded address", "0.5");
+    await expect(review(page)).toBeEnabled();
     await reviews(page, "Shielded");
   });
 
-  // A move of one transition is an ordinary unshield in the fixture.
-  const QUOTES = ["send_route_quote", "unshield_quote", "contact_pay_quote", "shielded_send_quote"] as const;
-  const quotes = (page: Page, fail: boolean) =>
-    page.evaluate(([names, fail]) => names.forEach((name) => window.__dwFixture!.fail(name, fail ? { code: "platform.unavailable", message: "", data: null } : null)), [QUOTES, fail] as const);
+  test("a balance emptied before the start is waited for only until it is read", async ({ page }) => {
+    await open(page, "a Dash address");
+    await shielded(page, { ready: false, used: true, balance: "0" });
+    await send(page, "a Dash address", "0.5");
+    await waits(page, SYNCS);
+    await shielded(page, { ready: true });
+    await expect(review(page)).toBeEnabled();
+    await reviews(page, "0.50");
+  });
+
   for (const to of ["a Dash address", "a username"] as const) {
     test(`a payment to ${to} whose Shielded quote fails says so, asks again by itself, and the Dash wallet picked pays`, async ({ page }) => {
       await open(page, to);
@@ -356,13 +492,15 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
   });
 
-  test("someone who never used Shielded waits for nothing where its quote fails", async ({ page }) => {
-    await open(page, "a Dash address");
-    await shielded(page, { used: false });
-    await quotes(page, true);
-    await send(page, "a Dash address", "0.5");
-    await reviews(page, "Dash wallet");
-  });
+  for (const [holds, balance] of [["has Dash", "125000000000"], ["has none", "0"]] as const)
+    test(`someone whose Shielded balance ${holds}, with no use of it recorded, ${balance === "0" ? "waits for nothing" : "waits too"} where its quote fails`, async ({ page }) => {
+      await open(page, "a Dash address");
+      await shielded(page, { used: false, balance });
+      await quotes(page, true);
+      await send(page, "a Dash address", "0.5");
+      if (balance !== "0") await waits(page, UNREAD);
+      else await reviews(page, "0.50");
+    });
 
   test("someone whose Shielded balance is used up waits for nothing after a start", async ({ page }) => {
     await open(page, "a Dash address");

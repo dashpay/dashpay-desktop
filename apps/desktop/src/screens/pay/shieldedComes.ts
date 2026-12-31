@@ -1,6 +1,6 @@
 // What decides between the balances isn't all known: Shielded's change from the wallet's last payment isn't found yet,
 // or at a start the first look at it, this wallet's own scan of the Dash chain or a quote isn't done, or couldn't be
-// read. For someone who used Shielded, a payment whose balance was left to the wallet waits for it, until
+// read. For someone who has had Dash in Shielded, a payment whose balance was left to the wallet waits for it, until
 // Shielded answers, its time is up or another balance is picked.
 
 import { useEffect, useState } from "react";
@@ -23,15 +23,19 @@ export interface ShieldedComing {
 }
 const NOTHING: ShieldedComing = { start: false, back: 0 };
 
-/** Whether its balance is worth waiting for: not for someone who never used Shielded on this device. */
-const worthIt = (info: ShieldedSyncInfo): boolean => info.active && info.spendsAvailable && info.account !== "watchOnly" && info.used !== false;
+const canPay = (info: ShieldedSyncInfo): boolean => info.active && info.spendsAvailable && info.account !== "watchOnly";
+/** Whether its balance is worth waiting for: not where this device never found any, and what is `read` of it neither. */
+const worthIt = (info: ShieldedSyncInfo, read: ShieldedStatus | null | undefined): boolean =>
+  canPay(info) && (info.used !== false || (!!read?.ready && !paysNothing(read)));
 
 export const comesBack = (status: ShieldedStatus | null): number =>
   !spendsFrom(status) ? 0 : status.unseen === null ? Infinity : creditsToDuffs(status.unseen);
 
 /** No payment from Shielded costs less than this in fees, in duffs: a balance with no more pays nothing. */
 const PAYS_NOTHING = 100_000;
-const paysNothing = (status: ShieldedStatus): boolean => creditsToDuffs(status.balance) + comesBack(status) <= PAYS_NOTHING;
+const paysNothing = (status: ShieldedStatus): boolean => !paysAll(status, 0);
+/** Whether what Shielded holds, or is still to get back, may pay `duffs`; `null`: any amount. */
+export const paysAll = (status: ShieldedStatus, duffs: number | null): boolean => creditsToDuffs(status.balance) + comesBack(status) > PAYS_NOTHING + (duffs ?? 0);
 
 /** Asks a read that failed again by itself, while it is `wanted`. */
 export function useAskAgain({ isError, errorUpdateCount, refetch }: { isError: boolean; errorUpdateCount: number; refetch: () => unknown }, wanted: boolean) {
@@ -42,18 +46,21 @@ export function useAskAgain({ isError, errorUpdateCount, refetch }: { isError: b
   }, [wanted, isError, errorUpdateCount, refetch]);
 }
 
-export function useShieldedComing(walletId: string, wanted: boolean): ShieldedComing | undefined {
+/** `duffs`: the payment, once known: too much for Shielded, it doesn't wait for its turn. `direct`: it stays in Shielded,
+ * so it needs nothing of the wallet's scan of the Dash chain. */
+export function useShieldedComing(walletId: string, wanted: boolean, { duffs = null, direct = false }: { duffs?: number | null; direct?: boolean } = {}): ShieldedComing | undefined {
   const status = useShieldedStatus(walletId, false, wanted);
   const info = useShieldedSyncInfo(walletId, wanted);
-  // No Dash leaves Shielded for a payment before this wallet's own scan has reached the tip.
+  // Until this wallet's own scan has reached the tip, Dash that leaves Shielded for a payment may not show in it
+  // (walletScanned.ts).
   const scanned = useWalletScanned(walletId, wanted);
   useAskAgain(status, wanted);
   if (!wanted) return NOTHING;
   const back = comesBack(status.data ?? null);
-  if (status.data?.ready && (scanned === true || !spendsFrom(status.data) || paysNothing(status.data))) return { start: false, back };
+  if (status.data?.ready && (scanned === true || direct || !spendsFrom(status.data) || !paysAll(status.data, duffs))) return { start: false, back };
   // A read asked again after it failed says so until it answers.
   if (info.data === undefined) return info.errorUpdatedAt > 0 ? { start: "unread", back } : undefined;
-  if (info.data === null || !worthIt(info.data)) return { start: false, back };
+  if (info.data === null || !worthIt(info.data, status.data)) return { start: false, back };
   // Until the balance itself is read: the engine can have it before the status answers.
   return { start: status.isError || (status.data === undefined && status.errorUpdatedAt > 0) ? "unread" : "start", back };
 }
@@ -62,6 +69,8 @@ export function useShieldedComing(walletId: string, wanted: boolean): ShieldedCo
 export type ShieldedWait = "start" | "unread" | "back" | "backLong";
 /** How long a refresh usually takes: one that takes longer also says how to pay without it. */
 export const REFRESH_LIMIT_MS = 10_000;
+/** How long a check of the payment usually takes: one held back by a refresh for longer says so. */
+export const CHECK_LIMIT_MS = 3_000;
 
 export function shieldedWaitWords(wait: ShieldedWait): string {
   const way = { balance: sourceLabel("core"), from: t("pay.contact.from.title") };
@@ -73,14 +82,14 @@ export function shieldedWaitWords(wait: ShieldedWait): string {
   }
 }
 
-/** Whether `waits` has been so for longer than a refresh usually takes. */
-export function useLongWait(waits: boolean): boolean {
+/** Whether `waits` has been so for longer than `ms`. */
+export function useLongWait(waits: boolean, ms = REFRESH_LIMIT_MS): boolean {
   const [long, setLong] = useState(false);
   useEffect(() => {
     if (!waits) return setLong(false);
-    const timer = setTimeout(() => setLong(true), REFRESH_LIMIT_MS);
+    const timer = setTimeout(() => setLong(true), ms);
     return () => clearTimeout(timer);
-  }, [waits]);
+  }, [waits, ms]);
   return waits && long;
 }
 
@@ -94,17 +103,21 @@ export class ShieldedComes extends PayFundingUnread {
 type ComesApi = Pick<Backend, "shieldedStatus" | "shieldedSyncInfo" | "syncStatus" | "walletScanHeight">;
 
 /** Throws until it is known whether Shielded can pay. The engine's own state is asked first, as the first look at the
- * balance holds the status back. What Shielded holds then, in duffs, for someone who used it: only then its quote is
- * waited for too. `null` for anyone else. */
-export async function refuseAtStart(api: ComesApi, walletId: string): Promise<number | null> {
+ * balance holds the status back. What Shielded holds then, in duffs, for someone who has any: only then its quote is
+ * waited for too. `null` for anyone else, and before the wallet's own scan is done where `duffs` is too much for Shielded. */
+export async function refuseAtStart(api: ComesApi, walletId: string, duffs: number): Promise<number | null> {
   const info = await api.shieldedSyncInfo(walletId).catch(() => undefined);
-  if (info === null || (info && !worthIt(info))) return null;
+  if (info === null || (info && !canPay(info)) || (info?.used === false && !info.established)) return null;
   if (info && !info.established) throw new ShieldedComes("start");
   const status = await api.shieldedStatus(walletId).catch(() => undefined);
+  if (info?.used === false && !status?.ready) return null;
   if (status === undefined) throw new ShieldedComes("unread");
   if (status !== null && !status.ready) throw new ShieldedComes(info ? "start" : "unread");
   if (!spendsFrom(status) || paysNothing(status)) return null;
-  if (!(await readScanned(api, walletId))) throw new ShieldedComes("start");
+  if (!(await readScanned(api, walletId))) {
+    if (!paysAll(status, duffs)) return null;
+    throw new ShieldedComes("start");
+  }
   return creditsToDuffs(status.balance);
 }
 

@@ -17,14 +17,14 @@ const api = (s: ShieldedStatus | null | Error, i: ShieldedSyncInfo | null | Erro
 const waits = async (asked: Promise<unknown>) => asked.then(() => null, (e: unknown) => (e instanceof ShieldedComes ? e.wait : Promise.reject(e)));
 
 describe("the start", () => {
-  const start = (i: ShieldedSyncInfo | null | Error, s: ShieldedStatus | Error = status({ ready: false }), scanned = true) => {
+  const start = (i: ShieldedSyncInfo | null | Error, s: ShieldedStatus | Error = status({ ready: false }), scanned = true, duffs = 50_000) => {
     const wallet = `w${++wallets}`;
-    return waits(refuseAtStart(api(s, i, scanned), wallet).then((held) => (got = held)));
+    return waits(refuseAtStart(api(s, i, scanned), wallet, duffs).then((held) => (got = held)));
   };
   let got: number | null | undefined;
   let wallets = 0;
 
-  it("waits only for a balance this device used, until it is read once", async () => {
+  it("waits only for a balance this device knows of, until it is read once", async () => {
     expect(await start(info({}))).toBe("start");
     expect(await start(info({ used: null }))).toBe("start");
     for (const none of [info({ used: false }), info({ active: false }), info({ account: "watchOnly" }), info({ spendsAvailable: false }), null])
@@ -42,13 +42,31 @@ describe("the start", () => {
 
   it("is not over before the wallet's own scan of the Dash chain has reached the tip", async () => {
     expect(await start(info({ established: true }), status({ balance: "200000000" }), false)).toBe("start");
-    expect(await start(info({ established: true, used: false }), status({}), false)).toBeNull();
+  });
+
+  it("waits for a balance read here, also where no use of it is recorded yet", async () => {
+    const seen = info({ established: true, used: false });
+    expect(await start(seen, status({ balance: "200000000" }), false)).toBe("start");
+    expect(await start(seen, status({ balance: "200000000" }))).toBeNull();
+    expect(got).toBe(200_000);
+    for (const none of [status({}), status({ balance: "100000000" }), status({ ready: false, balance: "200000000" }), new Error("unread")]) {
+      expect(await start(seen, none, false)).toBeNull();
+      expect(got).toBeNull();
+    }
+  });
+
+  it("doesn't wait for that scan with more than Shielded holds, what comes back and the least fee counted", async () => {
+    const holds = status({ balance: "200000000", unseen: "50000000" });
+    expect(await start(info({ established: true }), holds, false, 149_999)).toBe("start");
+    expect(await start(info({ established: true }), holds, false, 150_000)).toBeNull();
+    expect(got).toBeNull();
+    expect(await start(info({}), holds, false, 150_000)).toBe("start");
   });
 
   it("is over at once where Shielded holds less than a payment's fee and nothing comes back", async () => {
     for (const balance of ["0", "100000000"]) expect(await start(info({ established: true }), status({ balance }), false)).toBeNull();
     expect(got).toBeNull();
-    expect(await start(info({ established: true }), status({ balance: "100001000" }), false)).toBe("start");
+    expect(await start(info({ established: true }), status({ balance: "100001000" }), false, 0)).toBe("start");
     expect(await start(info({ established: true }), status({ unseen: "200000000" }), false)).toBe("start");
     expect(await start(info({ established: true }), status({ unseen: null }), false)).toBe("start");
   });

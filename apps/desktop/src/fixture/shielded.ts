@@ -61,8 +61,8 @@ export interface ShieldedWorld {
   unseenCredits?: string;
   /** The status can't say what is still to come. */
   unseenUnread?: boolean;
-  /** Whether this device recorded a Shielded operation; `null`: that can't be read. Unset: it recorded none, as after a
-   * restore from the recovery phrase. */
+  /** Whether this device found Dash in the balance or recorded an operation of it; `null`: that can't be read. Unset: it
+   * didn't, as just after a restore from the recovery phrase. */
   used?: boolean | null;
   /** Where the viewing key stands; unset: bound. Not bound, nothing scans and no address reads. */
   account?: ShieldedAccount;

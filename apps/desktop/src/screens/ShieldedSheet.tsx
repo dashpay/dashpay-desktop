@@ -145,7 +145,7 @@ export function slowText(steps: number): string {
 
 function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hideNeeded: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
-  const quote = useShieldedQuote(walletId, flow.request);
+  const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const masked = useFormats(network);
