@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { accountTpub } from "./bip32.ts";
 import { Dashd, freePort, paysTo, type RawTx } from "./dashd.ts";
+import { snapshotText } from "./upgrade-snapshot.ts";
 import { ownedProbe, processGroup, ssListing } from "./listeners.ts";
 import { type Coin, outpointProblem, type TxOut } from "./outpoint.ts";
 import { APP, CHAIN, driverGone, driverReady, env, poll, spawnDriver, stopDriver, WebDriver } from "./driver.ts";
@@ -423,7 +424,7 @@ async function main() {
     ...(pending ? { pending: { ...PENDING, ...pending, calls: portable(pendingCalls) } } : {}),
     calls: portable(calls),
   };
-  writeFileSync(join(stage, "expected.json"), `${JSON.stringify(expected, null, 2)}\n`);
+  writeFileSync(join(stage, "expected.json"), snapshotText(expected));
   if (present(OUT)) throw new Error(`${OUT} appeared during the run; the capture is not kept`);
   renameSync(stage, OUT);
   staging = undefined;
