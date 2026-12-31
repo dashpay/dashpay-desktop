@@ -244,3 +244,27 @@ fn the_quote_again_under_the_hold_refuses_seven_notes() {
         );
     }
 }
+
+/// What the library itself refuses at the spend reads as the quote's refusal
+/// does: too many notes, and a balance another spend holds.
+#[test]
+fn the_librarys_own_refusals_keep_their_codes() {
+    use platform_wallet::PlatformWalletError as E;
+    let many = pool::spend_error(E::ShieldedSpendTooManyNotes { needed: 7, max: 6 });
+    let want = ShieldedError::TooManyNotes {
+        notes: 7,
+        max: 6,
+        most: 0,
+    };
+    assert_eq!(many, want);
+    let held = pool::spend_error(E::ShieldedBalanceHeld {
+        available: 5,
+        held: 9,
+        required: Some(8),
+    });
+    let want = ShieldedError::InsufficientFunds {
+        needed: 8,
+        available: 5,
+    };
+    assert_eq!(held, want);
+}

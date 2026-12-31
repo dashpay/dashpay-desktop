@@ -16,6 +16,7 @@ use dpp::version::feature_initial_protocol_versions::ADDRESS_FUNDS_INITIAL_PROTO
 
 use super::super::flows::FlowKind;
 use super::super::journal_tests::id;
+use super::super::platform_moves::tests::{no_p2pkh_receivers, running};
 use super::super::withdrawal::document_id;
 use super::super::withdrawal::tests::{Answer, DASH, FEE, ME, World, nonce_of, restart};
 use super::*;
@@ -29,7 +30,7 @@ fn versions() -> impl Iterator<Item = &'static PlatformVersion> {
 }
 
 fn rules() -> TransferRules {
-    TransferRules::at(PlatformVersion::latest()).unwrap()
+    TransferRules::at(running()).unwrap()
 }
 
 fn me() -> String {
@@ -80,6 +81,32 @@ impl World {
     }
 }
 
+/// An address Platform credits at `version`.
+fn credited(version: &PlatformVersion) -> PlatformAddress {
+    match credits_own_addresses(version) {
+        true => PlatformAddress::P2pkh([1; 20]),
+        false => PlatformAddress::P2pqkh([1; 32]),
+    }
+}
+
+/// Where Platform credits no P2PKH address, an identity's credits go to no own
+/// one: refused at the quote and at the transfer, with nothing signed and the
+/// grant kept.
+#[test]
+fn no_transfer_pays_an_address_platform_does_not_credit() {
+    let ask = WithdrawAmount::Credits { credits: DASH };
+    let w = World::new(10 * DASH);
+    let to = w.own();
+    w.net.runs(no_p2pkh_receivers());
+    let quoted = w.transfer_quote(ask).unwrap_err();
+    assert_eq!(quoted, CreditsError::PreflightRefused);
+    let grant = w.f.grant(4 * DASH);
+    let refused = w.transfer_to(&to, ask, &grant).unwrap_err();
+    assert_eq!(refused, CreditsError::PreflightRefused);
+    assert!(w.f.unused(&grant));
+    assert!(w.net.sent().is_empty(), "nothing signed");
+}
+
 fn hash(t: &StateTransition) -> String {
     hex::encode(t.transaction_id().unwrap())
 }
@@ -112,7 +139,7 @@ fn max_leaves_the_reserve() {
             let max = r.credits(balance, WithdrawAmount::All).unwrap();
             assert_eq!(max, balance - r.fee);
             let t = IdentityCreditTransferToAddressesTransitionV0 {
-                recipient_addresses: BTreeMap::from([(PlatformAddress::P2pkh([1; 20]), max)]),
+                recipient_addresses: BTreeMap::from([(credited(v), max)]),
                 ..Default::default()
             };
             assert!(t.validate_structure(v).is_valid());
@@ -221,7 +248,7 @@ fn the_transfer_is_dpps_own_construction() {
             &signer,
             None,
             5,
-            PlatformVersion::latest(),
+            running(),
             None,
         )
         .await

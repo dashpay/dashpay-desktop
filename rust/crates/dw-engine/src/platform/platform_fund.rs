@@ -243,6 +243,16 @@ pub(crate) async fn gate(lib: &impl FundLib) -> Result<&'static PlatformVersion,
     Ok(rules)
 }
 
+/// [`gate`] for a new fund: `credits.preflight_refused` once Platform no
+/// longer credits the wallet's own addresses, before any coin is locked.
+async fn pays_gate(lib: &impl FundLib) -> Result<&'static PlatformVersion, CreditsError> {
+    let rules = gate(lib).await?;
+    if !platform_moves::credits_own_addresses(rules) {
+        return Err(CreditsError::PreflightRefused);
+    }
+    Ok(rules)
+}
+
 /// Platform's fee estimate for an apply: dpp's minimum fee for no input and
 /// one output.
 pub(crate) fn fee_credits(rules: &PlatformVersion) -> u64 {
@@ -327,7 +337,7 @@ async fn plan(
     lib: &impl FundLib,
     duffs: u64,
 ) -> Result<PlatformFundQuote, CreditsError> {
-    let rules = gate(lib).await?;
+    let rules = pays_gate(lib).await?;
     let fee = fee_credits(rules);
     let min = minimum_duffs(rules);
     if duffs < min {
@@ -397,7 +407,7 @@ async fn max_gate(
     wallet: WalletId,
     lib: &impl FundLib,
 ) -> Result<(&'static PlatformVersion, PlatformAddress), CreditsError> {
-    let rules = gate(lib).await?;
+    let rules = pays_gate(lib).await?;
     no_open_fund(session, wallet, lib).await?;
     Ok((rules, lib.receive_address().await?))
 }

@@ -513,3 +513,37 @@ fn an_unshield_for_a_top_up_names_it_to_the_hook() {
     }
     assert_eq!(lib.probed.lock().unwrap().as_slice(), [true, true]);
 }
+
+/// Where Platform credits no P2PKH address, an unshield to the wallet's own
+/// one is refused at each quote and at the spend, before a note is reserved or
+/// a grant redeemed; one to the Dash wallet still goes.
+#[test]
+fn no_unshield_pays_an_address_platform_does_not_credit() {
+    use crate::platform::platform_moves::tests::no_p2pkh_receivers;
+    use crate::platform::shielded_move::{self as moves, ShieldedMoveTo};
+
+    let fx = Fixture::new(0);
+    let version = no_p2pkh_receivers().protocol_version;
+    let lib = Arc::new(FakeShielded::at(version, version));
+    let quoted = run(&fx, &lib, |_, lib| async move {
+        let to = platform_text(own_platform(2));
+        [
+            pool::unshield_to_platform_quote(&*lib, NOTE, None).await,
+            pool::unshield_to_platform_quote(&*lib, NOTE, Some(&to)).await,
+            moves::move_quote(&*lib, ShieldedMoveTo::Platform, NOTE, 5).await,
+        ]
+    });
+    for quote in quoted {
+        assert_eq!(quote.unwrap_err(), ShieldedError::SpendRefused);
+    }
+    let grant = fx.grant(10 * NOTE);
+    let refused = unshield(&fx, &lib, NOTE, None, &grant, false);
+    assert_eq!(refused.unwrap_err(), ShieldedError::SpendRefused);
+    assert!(fx.unused(&grant), "the grant kept");
+    assert!(lib.spent().is_empty(), "nothing reached the library");
+
+    let to_core = run(&fx, &lib, |_, lib| async move {
+        moves::move_quote(&*lib, ShieldedMoveTo::Core, NOTE, 5).await
+    });
+    assert_eq!(to_core.unwrap().credits, NOTE);
+}

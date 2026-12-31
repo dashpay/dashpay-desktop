@@ -385,7 +385,6 @@ impl NetworkSession {
             let outpoints = outpoints.into_iter().collect();
             let address = wallet.core().next_receive_address_for_account(0).await?;
             let draft = this.new_draft(wallet_id, exempt, coinjoin)?;
-            // As the lock it replaces pays (`fees::ASSET_LOCK_FEE_PER_KB`).
             draft.set_fee(FeeMode::PerKb(MIN_FEE_PER_KB))?;
             draft.set_source(CoinSource::Outpoints(outpoints))?;
             draft.set_recipients(vec![Recipient {

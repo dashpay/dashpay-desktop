@@ -43,7 +43,9 @@ use platform_wallet::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityS
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::shielded_pool::{SpendOutcome, keep_import_row, keep_settled_import_row, spend_outcome};
+use super::shielded_pool::{
+    self as pool, SpendOutcome, keep_import_row, keep_settled_import_row, spend_outcome,
+};
 
 /// The commitment tree the 0.1 build held: its spend's anchor is a root of
 /// it, so no larger.
@@ -295,7 +297,7 @@ async fn an_imported_record_that_never_executed_is_released_by_the_prune() {
         let coordinator = open(path.clone(), network(pool, &[]).await).await;
         assert_eq!(held(&coordinator, &path).await, IMPORTED, "pool {pool}");
 
-        coordinator.sync(true, &CancellationToken::new()).await;
+        pass(&coordinator).await;
         let want = if released {
             Held {
                 record: false,
@@ -322,7 +324,7 @@ async fn an_imported_record_that_executed_is_marked_spent_by_the_scan() {
     let coordinator = open(path.clone(), network(TREE - 1, &[NULLIFIER]).await).await;
     assert_eq!(held(&coordinator, &path).await, IMPORTED);
 
-    coordinator.sync(true, &CancellationToken::new()).await;
+    pass(&coordinator).await;
     assert_eq!(
         held(&coordinator, &path).await,
         Held {
@@ -438,7 +440,7 @@ async fn a_released_import_reads_failed_and_settles_not_executed() {
             "pool {pool}"
         );
 
-        coordinator.sync(true, &CancellationToken::new()).await;
+        pass(&coordinator).await;
         let (rows, outcome) = read(&coordinator).await;
         if !released {
             assert_eq!(rows, [row(ShieldedActivityStatus::Pending)], "pool {pool}");
@@ -538,6 +540,15 @@ fn transfer(n: u8) -> Vec<u8> {
     )
 }
 
+/// The library's pass as the engine runs it.
+async fn pass(coordinator: &NetworkShieldedCoordinator) {
+    let pending = pool::pending_spends(coordinator, &[WALLET].into())
+        .await
+        .unwrap();
+    coordinator.sync(true, &CancellationToken::new()).await;
+    pool::undo_unproved_failures(coordinator, pending).await;
+}
+
 async fn import_and_scan(
     path: PathBuf,
     original: &[u8],
@@ -585,7 +596,7 @@ async fn import_and_scan(
             },
         )
         .unwrap();
-    coordinator.sync(true, &CancellationToken::new()).await;
+    pass(&coordinator).await;
     (coordinator, artifact)
 }
 
@@ -633,7 +644,7 @@ async fn a_restart_before_the_outcome_keeps_one_row() {
     );
     assert_eq!(held(&coordinator, &path).await, IMPORTED);
 
-    coordinator.sync(true, &CancellationToken::new()).await;
+    pass(&coordinator).await;
     assert_eq!(
         read(&coordinator).await,
         (
@@ -673,7 +684,7 @@ async fn a_freed_import_with_a_pending_row_waits() {
             .mark_spent(subwallet(), &NULLIFIER)
             .unwrap()
     );
-    coordinator.sync(true, &CancellationToken::new()).await;
+    pass(&coordinator).await;
     assert!(held(&coordinator, &path).await.spent);
     let unknown = vec![row(ShieldedActivityStatus::Unknown)];
     assert_eq!(read(&coordinator).await, (unknown.clone(), Some(FREED)));
@@ -876,7 +887,7 @@ async fn a_settled_imports_row_is_kept_after_a_restart() {
         {
             let coordinator = open(path.clone(), network(pool, spent).await).await;
             assert!(keep(&coordinator, &artifact(OPEN)).await, "{settled:?}");
-            coordinator.sync(true, &CancellationToken::new()).await;
+            pass(&coordinator).await;
             if settled == ArtifactStatus::Executed {
                 // The library has proved an output of this transition.
                 let mut store = coordinator.store().write().await;

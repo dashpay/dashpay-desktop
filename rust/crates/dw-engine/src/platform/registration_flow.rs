@@ -231,11 +231,12 @@ impl LockInfo {
 
 /// A registration lock's identity index, when it is the one the lock was
 /// funded for. The library's reconstruction from the chain (a restore, a
-/// lost row) cannot recover a registration lock's index and reports 0
-/// (`asset_lock/sync/reconstruction.rs` `funding_family`) with a status past
-/// `Built`; only the live pipeline tracks a `Built` row, with the index it
-/// was given. So a `Built` lock's index is known, and so is a non-zero one;
-/// a 0 past `Built` may be either (Sol r1 R1-01).
+/// lost row) cannot recover a registration lock's index: it records
+/// `UNKNOWN_REGISTRATION_SLOT`, and releases up to 1.0.3 recorded 0. Both
+/// read 0 here, with a status past `Built`; only the live pipeline tracks a
+/// `Built` row, with the index it was given. So a `Built` lock's index is
+/// known, and so is a non-zero one; a 0 past `Built` may be either (Sol r1
+/// R1-01).
 pub(crate) fn known_index(status: LockStatus, identity_index: u32) -> Option<u32> {
     (status == LockStatus::Built || identity_index != 0).then_some(identity_index)
 }
@@ -3281,7 +3282,7 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
         };
         let lease = self.lease();
         if identity.is_none() {
-            if let Err(error) = super::registration_shielded::require_enabled_lib(self.lib) {
+            if let Err(error) = super::registration_shielded::require_offered(self.lib).await {
                 return Ok(self.failed(&error));
             }
             if let Some(wait) = self.lib.claim_hold() {
@@ -4108,8 +4109,15 @@ pub(super) fn fund_error(e: platform_wallet::PlatformWalletError) -> FundError {
         // The failures before the lock is built and tracked.
         e @ (E::AssetLockTransaction(_)
         | E::AssetLockInsufficientFunds { .. }
+        | E::AssetLockFundsAwaitingFinality { .. }
         | E::InputMidBroadcast { .. }
+        | E::RefusedBeforeDispatch { .. }
         | E::TransactionBuild(_)) => FundError::NotSent(e.into()),
+        // Signed, then dropped with its row and its inputs freed, as a lock
+        // the broadcaster refused.
+        E::AssetLockAbandonedBeforeSend { reason, .. } => {
+            FundError::Rejected(PlatformError::Storage { detail: reason })
+        }
         // Raised once the lock is signed (its wallet left before tracking,
         // or over the asset lock's input cap): the step stays `MaybeSent`,
         // which Repair settles, so neither reads as not sent. The input cap
@@ -4341,7 +4349,10 @@ impl RegistrationLib for PwLib {
                 LockInfo {
                     outpoint: l.out_point,
                     registration: l.funding_type == AssetLockFundingType::IdentityRegistration,
-                    identity_index: l.identity_index,
+                    identity_index: match l.identity_index {
+                        platform_wallet::UNKNOWN_REGISTRATION_SLOT => 0,
+                        index => index,
+                    },
                     account: l.account_index,
                     amount: l.amount,
                     status: match credit_costs::makes_no_identity(&l, least) {
@@ -4619,6 +4630,10 @@ impl RegistrationLib for PwLib {
                 // lock stays tracked; the network is waited for.
                 platform_wallet::PlatformWalletError::TransactionBroadcastUnconfirmed(_) => {
                     FundError::Failed(PlatformError::Unavailable)
+                }
+                // Says nothing of the lock's earlier sends.
+                e @ platform_wallet::PlatformWalletError::RefusedBeforeDispatch { .. } => {
+                    FundError::Failed(e.into())
                 }
                 e => fund_error(e),
             })

@@ -49,6 +49,21 @@ pub(crate) fn require_enabled_lib(
     Ok(())
 }
 
+/// [`require_enabled_lib`], and refused alike where Platform credits no P2PKH
+/// address: a create names the wallet's own one to refund what it takes if it
+/// cannot make the identity.
+pub(crate) async fn require_offered(
+    lib: &impl super::registration_flow::RegistrationLib,
+) -> Result<(), PlatformError> {
+    require_enabled_lib(lib)?;
+    if !super::platform_moves::credits_own_addresses(lib.platform_version().await) {
+        return Err(PlatformError::FeatureOff {
+            feature: FEATURE.into(),
+        });
+    }
+    Ok(())
+}
+
 /// One funding step of a Shielded-funded row: its draft and claim, the
 /// identity slot, what its quote fixed, and the identity a create of it
 /// named, if any.

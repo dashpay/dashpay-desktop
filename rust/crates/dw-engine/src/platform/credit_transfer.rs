@@ -47,8 +47,8 @@ use super::identity_writes::identity_locks;
 use super::money_gate::Subject;
 use super::platform_addresses::RecipientProblem;
 use super::platform_moves::{
-    IDENTITY_TO_PLATFORM_ADDRESSES, address_sends_open_for, bech32m, next_receive_address, parse,
-    pool, recipient, sends_active,
+    IDENTITY_TO_PLATFORM_ADDRESSES, address_sends_open_for, bech32m, credits_own_addresses,
+    next_receive_address, parse, pool, recipient, sends_active,
 };
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
@@ -127,7 +127,11 @@ async fn plan(
 ) -> Result<(u64, TransferRules, u64), CreditsError> {
     let balance =
         (net.balance(id).await?).ok_or(PlatformError::Identity(IdentityError::NotFound))?;
-    let rules = TransferRules::at(net.version())?;
+    let version = net.version();
+    let rules = TransferRules::at(version)?;
+    if !credits_own_addresses(version) {
+        return Err(CreditsError::PreflightRefused);
+    }
     Ok((rules.credits(balance, amount)?, rules, balance))
 }
 

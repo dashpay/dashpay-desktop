@@ -376,7 +376,7 @@ fn a_move_that_executes_beside_its_cancel_is_done() {
 
 /// A version whose withdrawal minimum is above every held move's amount.
 fn raised_withdrawal_minimum() -> &'static PlatformVersion {
-    let mut v = PlatformVersion::latest().clone();
+    let mut v = running().clone();
     v.system_limits.min_withdrawal_amount = 100 * DASH;
     Box::leak(Box::new(v))
 }
@@ -1189,8 +1189,8 @@ fn a_pair_waiting_on_its_document_shows_no_outgoing_row() {
 /// grant kept. An exact retry of a held send is not checked.
 #[test]
 fn a_new_send_with_no_possible_exit_is_refused() {
-    let exit = Limits::at(PlatformVersion::latest()).unwrap();
-    let send = Limits::transfer_at(PlatformVersion::latest());
+    let exit = Limits::at(running()).unwrap();
+    let send = Limits::transfer_at(running());
     let w = World::new();
     let a = w.address(0);
     let balance = exit.min + exit.keep(1) - 1;
@@ -1216,7 +1216,7 @@ fn a_new_send_with_no_possible_exit_is_refused() {
     assert!(w.moves().is_empty(), "nothing written");
     assert_eq!(w.sent_count(), 0);
     // A held send's exact retry still re-signs.
-    *w.net.version.lock().unwrap() = PlatformVersion::latest();
+    *w.net.version.lock().unwrap() = running();
     let held = w.held_send(one(), &to);
     *w.net.version.lock().unwrap() = raised_withdrawal_minimum();
     let q = w.retry_quote(one(), &to, Some(&held.id)).unwrap();
@@ -1354,3 +1354,41 @@ fn held_withdrawal(w: &World) -> MoveRecord {
 
 #[path = "platform_held_cancel_exit_tests.rs"]
 mod cancel_exit;
+
+/// Where Platform credits no P2PKH address, nothing pays one: a send to
+/// someone else's, the whole balance included, and the cancel of a held move,
+/// which pays an own one, are refused before anything is signed, recorded or
+/// redeemed. A move to the Dash wallet and a top-up, which credit none, go
+/// through, and so does a held move's own re-send.
+#[test]
+fn no_move_credits_a_p2pkh_address_once_platform_refuses_them() {
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    let (them, to) = w.theirs(9);
+    *w.net.version.lock().unwrap() = no_p2pkh_receivers();
+    for amount in [one(), WithdrawAmount::All] {
+        let quote = w.send_quote(amount, &to).unwrap();
+        let grant = w.f.grant(20 * DASH);
+        let refused = w.confirm(&quote.operation, &grant).unwrap_err();
+        assert_eq!(refused, CreditsError::PreflightRefused, "{amount:?}");
+        assert!(w.f.unused(&grant), "{amount:?}");
+    }
+    assert_eq!(w.sent_count(), 0, "nothing signed");
+    assert!(w.moves().is_empty(), "nothing recorded");
+    assert_eq!(w.net.credits(them), 0);
+
+    let moved = w
+        .move_to(one(), &w.to.clone(), &w.f.grant(3 * DASH))
+        .unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+
+    let held = w.held_move(one());
+    let sent = w.sent_count();
+    let q = w.cancel_quote_of(&held.id).unwrap();
+    let grant = w.f.grant(q.credits);
+    let refused = w.cancel_as(&held.id, &q.to, &grant).unwrap_err();
+    assert_eq!(refused, CreditsError::PreflightRefused);
+    assert!(w.f.unused(&grant));
+    assert_eq!(w.sent_count(), sent, "no cancel signed");
+    assert!(w.record(&held.id).holds(), "the move still holds");
+}

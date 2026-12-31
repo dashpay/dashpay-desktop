@@ -802,7 +802,7 @@ impl Fake {
     }
 
     /// The library's check of a lock before it registers from it
-    /// (`asset_lock/orchestration.rs` `authorize_existing_asset_lock`):
+    /// (`asset_lock/orchestration.rs` `refuse_a_lock_another_registration_holds`):
     /// tracked, not consumed, a registration's, and at `index`.
     /// `the_double_refuses_what_the_library_refuses` holds it to that.
     fn library_takes(&self, outpoint: OutPoint, index: u32) -> Result<(), PlatformError> {
@@ -817,15 +817,19 @@ impl Fake {
         if lock.registration && lock.identity_index == index {
             return Ok(());
         }
-        let actual = match lock.registration {
-            true => Type::IdentityRegistration,
-            false => Type::IdentityTopUp,
-        };
+        if lock.registration {
+            return Err(E::AssetLockRegistrationSlotMismatch {
+                out_point: outpoint,
+                recorded_identity_index: lock.identity_index,
+                requested_identity_index: index,
+            }
+            .into());
+        }
         Err(E::AssetLockFundingMismatch {
             out_point: outpoint,
             expected_funding_type: Type::IdentityRegistration,
             expected_identity_index: index,
-            actual_funding_type: actual,
+            actual_funding_type: Type::IdentityTopUp,
             actual_identity_index: lock.identity_index,
         }
         .into())
@@ -2655,6 +2659,42 @@ fn fund_error_maps_the_refusals_after_a_signature_to_failed() {
             other => panic!("not Failed: {other:?}"),
         }
     }
+}
+
+/// A refusal the library gives before it builds a lock is not sent, with the
+/// code of its cause; a lock it signed and dropped because its row could not
+/// be stored is one the broadcaster refused.
+#[test]
+fn fund_error_maps_the_librarys_refusals_before_a_send() {
+    use platform_wallet::PlatformWalletError as E;
+    let offline = || {
+        E::Sdk(dash_sdk::Error::StaleNode(
+            dash_sdk::error::StaleNodeError::Time {
+                expected_timestamp_ms: 2,
+                received_timestamp_ms: 1,
+                tolerance_ms: 0,
+            },
+        ))
+    };
+    let refused = E::RefusedBeforeDispatch {
+        source: Box::new(offline()),
+    };
+    assert_eq!(
+        flow::fund_error(refused),
+        FundError::NotSent(PlatformError::Unavailable)
+    );
+    let waiting = E::AssetLockFundsAwaitingFinality { waiting: 1 };
+    assert!(matches!(flow::fund_error(waiting), FundError::NotSent(_)));
+    let unstored = E::AssetLockAbandonedBeforeSend {
+        out_point: OutPoint::null(),
+        reason: "disk full".into(),
+        retryable: false,
+    };
+    let detail = "disk full".into();
+    assert_eq!(
+        flow::fund_error(unstored),
+        FundError::Rejected(PlatformError::Storage { detail })
+    );
 }
 
 /// The dispatch state of `draft`'s funding step, if it has one.
@@ -5413,9 +5453,9 @@ fn small_coins(f: &Fixture, wallet: &platform_wallet::PlatformWallet, value: u64
     })
 }
 
-/// 0.1.x row 62: 51 coins of 60,000 duffs. The fewest that reach the
-/// 3,000,000-duff lock are 50, so the early check passes; the fee needs
-/// the 51st. Through the real build, the capped signer refuses the
+/// 0.1.x row 62: 51 coins of 74,500 duffs. The fewest that reach the
+/// 3,000,000-duff lock are 41, so the early check passes; the fee needs
+/// every one. Through the real build, the capped signer refuses the
 /// selection when the builder shows it, before any signature: nothing is
 /// released, so the call ends `Cancelled` with its Funding charge
 /// refunded, the fence keeps no ended call of it, no lock is tracked, no
@@ -5428,8 +5468,7 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     use super::lease::FlowOutcome;
     let f = fixture(false);
     let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
-    assert_eq!(flow::LOCK_DUFFS, 50 * 60_000);
-    let coins = small_coins(&f, &wallet, 60_000);
+    let coins = small_coins(&f, &wallet, 74_500);
     let lib = f.pw_lib(&wallet);
     let lease = f.lease();
     let draft = prepared(&f, 1);

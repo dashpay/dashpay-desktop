@@ -51,9 +51,10 @@ pub(crate) fn child(row: &str) -> Option<Child> {
     })
 }
 
-/// An engine on `root` with its regtest session open offline (without
-/// Platform if `no_platform`) and its vault, encrypted with `pass` (made if
-/// there is none: the parent unlocks the child's), unlocked.
+/// An engine on `root` with its regtest session open offline, on an SDK that
+/// knows the network's protocol version (without Platform if `no_platform`),
+/// and its vault, encrypted with `pass` (made if there is none: the parent
+/// unlocks the child's), unlocked.
 pub(crate) fn engine_at(
     root: &Path,
     pass: &'static [u8],
@@ -73,16 +74,20 @@ pub(crate) fn engine_at(
     )
     .unwrap();
     let session = engine
-        .block_on(engine.open_network(
-            DashNetwork::Regtest,
-            crate::SessionOptions {
-                dapi_addresses: vec!["http://127.0.0.1:1".into()],
-                quorum_url: Some("http://127.0.0.1:1".into()),
-                spv_peers: vec!["127.0.0.1:1".into()],
-                no_platform,
-                ..Default::default()
-            },
-        ))
+        .block_on(
+            engine.open_network(
+                DashNetwork::Regtest,
+                crate::SessionOptions {
+                    dapi_addresses: vec!["http://127.0.0.1:1".into()],
+                    quorum_url: Some("http://127.0.0.1:1".into()),
+                    spv_peers: vec!["127.0.0.1:1".into()],
+                    no_platform,
+                    sdk: (!no_platform)
+                        .then(crate::platform::lease::session_tests::sdk_knowing_the_version),
+                    ..Default::default()
+                },
+            ),
+        )
         .unwrap();
     match engine.block_on(session.vault_op(move |v| v.create(Some(pass)))) {
         Ok(_) => {}

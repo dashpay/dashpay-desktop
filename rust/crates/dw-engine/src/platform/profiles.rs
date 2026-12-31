@@ -73,7 +73,7 @@ const AVATAR: [&str; 3] = [AVATAR_URL, AVATAR_HASH, AVATAR_FINGERPRINT];
 /// The longest avatar URL the library caches (its `MAX_AVATAR_URL_LEN`).
 const MAX_AVATAR_URL_LEN: usize = 2048;
 /// A check time no clock comes near, in the range the wallet store holds.
-const PROFILE_EXPIRED_MS: u64 = i64::MAX as u64;
+pub(super) const PROFILE_EXPIRED_MS: u64 = i64::MAX as u64;
 
 /// The limits if the contract lacked them (D3): DIP-15's.
 pub(super) const BUILT_IN_LIMITS: ProfileLimits = ProfileLimits {

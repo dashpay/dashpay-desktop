@@ -27,8 +27,8 @@ use super::profile::{
     AvatarChange, Profile, ProfileBaseline, ProfileEdit, ProfileField, ProfileLimits,
 };
 use super::profiles::{
-    BUILT_IN_LIMITS, ProfileDocument, ProfileProperties, bundled_schema, check_contract,
-    contract_limits, limits, merged, normalized, remember, schema_of, update,
+    BUILT_IN_LIMITS, PROFILE_EXPIRED_MS, ProfileDocument, ProfileProperties, bundled_schema,
+    check_contract, contract_limits, limits, merged, normalized, remember, schema_of, update,
 };
 use super::registration_flow::b58;
 use super::requests::tests::{Fixture, keys, wait_until};
@@ -1161,7 +1161,7 @@ fn a_pass_that_checked_contact_profiles_expires_them() {
         m.set_dashpay_profile(None, persister);
     });
     wait_until("the expiry", Duration::from_secs(10), || {
-        f.checked_at(ERIN) == 0
+        f.checked_at(ERIN) == PROFILE_EXPIRED_MS
     });
 }
 
@@ -1351,7 +1351,7 @@ fn every_shipped_dashpay_contract_passes_the_guard() {
     }
     assert_eq!(
         dashpay.into_iter().collect::<Vec<_>>(),
-        [1, 2, 3],
+        [1, 2, 3, 4],
         "every version seen"
     );
 }

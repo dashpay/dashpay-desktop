@@ -11,6 +11,18 @@ use super::*;
 
 const DASH: u64 = 100_000_000_000;
 
+/// The rules mainnet and testnet run.
+pub(crate) fn running() -> &'static PlatformVersion {
+    super::super::protocol::public_network_version(&crate::DashNetwork::Mainnet).unwrap()
+}
+
+/// The first rules that credit no P2PKH address.
+pub(crate) fn no_p2pkh_receivers() -> &'static PlatformVersion {
+    let rules = PlatformVersion::get(running().protocol_version + 1).unwrap();
+    assert!(credits_own_addresses(running()) && !credits_own_addresses(rules));
+    rules
+}
+
 fn snap(entries: &[(&str, u64)]) -> Snapshot {
     entries.iter().map(|(a, c)| ((*a).to_owned(), *c)).collect()
 }
@@ -344,7 +356,7 @@ fn balances(entries: &[(u8, u64)]) -> BTreeMap<PlatformAddress, u64> {
 #[test]
 fn the_fee_is_dpps_estimate() {
     use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
-    let v = PlatformVersion::latest();
+    let v = running();
     let l = Limits::at(v).unwrap();
     for n in 1..=3 {
         assert_eq!(
@@ -564,8 +576,8 @@ impl FakeMoves {
             height: AtomicU64::new(100),
             acts: Mutex::default(),
             // Below the estimate, as Platform's actual fee is.
-            fee: AtomicU64::new(Limits::at(PlatformVersion::latest()).unwrap().fee(1) / 2),
-            version: Mutex::new(PlatformVersion::latest()),
+            fee: AtomicU64::new(Limits::at(running()).unwrap().fee(1) / 2),
+            version: Mutex::new(running()),
             sent: Mutex::default(),
             unverified: AtomicBool::new(false),
             published_tip: Mutex::default(),
@@ -1287,7 +1299,7 @@ fn the_smoke_order_reads_the_funding_before_the_move() {
     let out = w.move_all(&w.f.grant(3 * DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
     // The estimate's surplus stays, and is not incoming.
-    let estimate = Limits::at(PlatformVersion::latest()).unwrap().fee(1);
+    let estimate = Limits::at(running()).unwrap().fee(1);
     assert_eq!(w.net.credits(a), estimate - w.net.fee());
     let done = PlatformActivityState::Done;
     let activity = w.activity();
@@ -1311,7 +1323,7 @@ fn restored_wallet_move_all_before_first_read_records_only_the_move() {
     w.net.fund(a, 3 * DASH);
     let out = w.move_all(&w.f.grant(3 * DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
-    let estimate = Limits::at(PlatformVersion::latest()).unwrap().fee(1);
+    let estimate = Limits::at(running()).unwrap().fee(1);
     assert_eq!(w.net.credits(a), estimate - w.net.fee());
     let activity = w.activity();
     assert_eq!(activity.len(), 1, "{activity:?}");
@@ -2943,7 +2955,7 @@ fn a_core_shielded_own_or_malformed_recipient_is_refused() {
 #[test]
 fn the_send_fee_is_dpps_transfer_estimate() {
     use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
-    let v = PlatformVersion::latest();
+    let v = running();
     let l = Limits::transfer_at(v);
     for n in 1..=3 {
         assert_eq!(
@@ -2961,7 +2973,7 @@ fn the_send_fee_is_dpps_transfer_estimate() {
 /// the band; the fee source keeps the band.
 #[test]
 fn a_send_is_refused_only_when_the_amount_and_band_do_not_fit() {
-    let l = Limits::transfer_at(PlatformVersion::latest());
+    let l = Limits::transfer_at(running());
     let amount = 2 * l.min;
     let fits = balances(&[(1, amount + l.keep(1))]);
     let p = transfer_plan(&fits, WithdrawAmount::Credits { credits: amount }, &l).unwrap();
@@ -2988,7 +3000,7 @@ fn a_send_is_refused_only_when_the_amount_and_band_do_not_fit() {
 /// remainder is left on them, and the output carries the band.
 #[test]
 fn max_leaves_nothing_on_its_inputs_and_covers_the_fee() {
-    let l = Limits::transfer_at(PlatformVersion::latest());
+    let l = Limits::transfer_at(running());
     let b = balances(&[(1, 5 * DASH), (2, 2 * DASH), (3, l.min_input - 1)]);
     let p = transfer_plan(&b, WithdrawAmount::All, &l).unwrap();
     assert_eq!(p.inputs, balances(&[(1, 5 * DASH), (2, 2 * DASH)]));
@@ -3043,7 +3055,7 @@ fn a_send_pays_the_recipient_and_shows_as_a_send() {
     let (them, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
     let quote = w.send_quote(one, &to).unwrap();
-    let l = Limits::transfer_at(PlatformVersion::latest());
+    let l = Limits::transfer_at(running());
     // The grant covers the transfer's fee bound, not the 2 DASH left on
     // `a` (#2276).
     assert_eq!(
@@ -3529,7 +3541,7 @@ fn the_quote_refuses_beside_a_hold() {
 /// remainder; a fee above three times the estimate is taken within it.
 #[test]
 fn the_grant_covers_the_transfer_fee_bound() {
-    let l = Limits::transfer_at(PlatformVersion::latest());
+    let l = Limits::transfer_at(running());
     assert!(
         l.fee_bound(1) > TRANSFER_FEE_BAND * l.fee(1),
         "the bound is above the band"
@@ -3593,7 +3605,7 @@ fn the_grant_covers_the_transfer_fee_bound() {
 /// gross debit.
 #[test]
 fn a_deposit_after_signing_stays_within_the_grant() {
-    let limits = Limits::transfer_at(PlatformVersion::latest());
+    let limits = Limits::transfer_at(running());
     let estimate = limits.fee(1);
     let w = World::new();
     let a = w.address(0);
@@ -3635,7 +3647,7 @@ fn a_deposit_after_signing_stays_within_the_grant() {
 /// the grant unused, and a new quote names the new source and pays.
 #[test]
 fn a_deposit_elsewhere_after_the_quote_refuses_the_reviewed_send() {
-    let estimate = Limits::transfer_at(PlatformVersion::latest()).fee(1);
+    let estimate = Limits::transfer_at(running()).fee(1);
     let w = World::new();
     // Platform meters the estimate, which the new fee source covers.
     w.net.fee.store(estimate, Ordering::SeqCst);
@@ -3645,7 +3657,7 @@ fn a_deposit_elsewhere_after_the_quote_refuses_the_reviewed_send() {
     let one = WithdrawAmount::Credits { credits: DASH };
     let quote = w.send_quote(one, &to).unwrap();
     assert_eq!(quote.fee_source, Some(a.to_bech32m_string(w.network())));
-    let bound = Limits::transfer_at(PlatformVersion::latest()).fee_bound(1);
+    let bound = Limits::transfer_at(running()).fee_bound(1);
     assert_eq!(quote.credits, DASH + bound);
     w.net.fund(b, DASH + 3 * estimate);
     let grant = w.f.grant(quote.credits);
@@ -3667,7 +3679,7 @@ fn a_deposit_elsewhere_after_the_quote_refuses_the_reviewed_send() {
 /// (#2276): the send goes under the quote's own grant.
 #[test]
 fn a_deposit_to_the_quoted_fee_source_keeps_the_reviewed_fee() {
-    let estimate = Limits::transfer_at(PlatformVersion::latest()).fee(1);
+    let estimate = Limits::transfer_at(running()).fee(1);
     let one = WithdrawAmount::Credits { credits: DASH };
     let w = World::new();
     let a = w.address(0);
@@ -3691,7 +3703,7 @@ fn a_deposit_to_the_quoted_fee_source_keeps_the_reviewed_fee() {
 /// proof shows its nonces.
 #[test]
 fn an_answered_send_that_executed_nothing_reads_pending() {
-    let limits = Limits::transfer_at(PlatformVersion::latest());
+    let limits = Limits::transfer_at(running());
     let (estimate, bound) = (limits.fee(1), limits.fee_bound(1));
     let w = World::new();
     let a = w.address(0);
@@ -3811,7 +3823,7 @@ fn a_consensus_error_to_a_sends_retry_keeps_its_hold() {
 /// A fixture version whose structure check refuses every fee strategy,
 /// which no plan reads: every plan is one Platform would refuse.
 pub(crate) fn no_fee_steps() -> &'static PlatformVersion {
-    let mut v = PlatformVersion::latest().clone();
+    let mut v = running().clone();
     v.dpp.state_transitions.max_address_fee_strategies = 0;
     Box::leak(Box::new(v))
 }
@@ -3860,10 +3872,10 @@ fn a_pre_check_refusal_names_a_rules_change_only_past_every_known_version() {
     assert!(matches!(other, CreditsError::Platform(_)), "{other:?}");
 }
 
-/// The latest version, one protocol version higher.
+/// The networks' rules, one protocol version above every one this build knows.
 fn raised() -> &'static PlatformVersion {
-    let mut v = PlatformVersion::latest().clone();
-    v.protocol_version += 1;
+    let mut v = running().clone();
+    v.protocol_version = PlatformVersion::latest().protocol_version + 1;
     Box::leak(Box::new(v))
 }
 
@@ -3887,7 +3899,7 @@ fn a_plan_the_structure_check_refuses_signs_nothing() {
         w.f.unused(&move_grant) && w.f.unused(&send_grant),
         "nothing redeemed"
     );
-    *w.net.version.lock().unwrap() = PlatformVersion::latest();
+    *w.net.version.lock().unwrap() = running();
     let out = w.send(one, &to, &w.f.grant(20 * DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
     assert_eq!(w.net.credits(them), DASH);
@@ -3950,7 +3962,7 @@ fn a_version_rise_inside_the_call_builds_at_the_planned_version() {
         };
         assert_eq!(state, PlatformActivityState::Done, "kind {kind}");
         assert_eq!(w.net.version().protocol_version, raised().protocol_version);
-        let latest = PlatformVersion::latest().protocol_version;
+        let latest = running().protocol_version;
         assert_eq!(*w.net.built_at.lock().unwrap(), vec![latest], "kind {kind}");
         assert_eq!(w.net.sent().len(), 1);
         if kind == 1 {
@@ -4004,7 +4016,7 @@ fn a_metered_fee_above_the_estimate_stays_within_the_grant() {
     }
     let four = WithdrawAmount::Credits { credits: 4 * DASH };
     let q = w.quote(four).unwrap();
-    let version = PlatformVersion::latest();
+    let version = running();
     let limits = Limits::at(version).unwrap();
     let estimate = limits.fee(4);
     assert_eq!(q.fee_credits, estimate);
@@ -4045,7 +4057,7 @@ fn a_retry_the_structure_check_refuses_signs_nothing() {
     assert!(w.f.unused(&grant), "nothing redeemed");
     assert_eq!(w.moves().len(), 1, "nothing recorded");
     assert!(w.moves()[0].holds());
-    *w.net.version.lock().unwrap() = PlatformVersion::latest();
+    *w.net.version.lock().unwrap() = running();
     let quote = w.send_quote(one, &to).unwrap();
     let out = w.confirm(&quote.operation, &w.f.grant(20 * DASH)).unwrap();
     assert_eq!(out.state, PlatformActivityState::Done);
@@ -4070,7 +4082,7 @@ fn a_deposit_that_hides_the_fee_marks_the_debit_estimated() {
         .confirm(&quote.operation, &w.f.grant(quote.credits))
         .unwrap();
     assert_eq!(out.id, held.id);
-    let estimate = Limits::transfer_at(PlatformVersion::latest()).fee(1);
+    let estimate = Limits::transfer_at(running()).fee(1);
     assert_eq!(
         (out.estimated, out.fee_credits, out.credits),
         (true, None, DASH + estimate)
@@ -4103,7 +4115,7 @@ fn the_move_quote_beside_a_held_send_is_its_exit() {
         .copied()
         .unwrap();
     assert!(q.credits <= w.net.credits(input), "its one input only");
-    let exit = Limits::at(PlatformVersion::latest()).unwrap();
+    let exit = Limits::at(running()).unwrap();
     assert_eq!(q.fee_credits, exit.fee(1));
     w.lands(0);
     let q = w.quote(WithdrawAmount::All).unwrap();
@@ -5797,7 +5809,7 @@ fn incoming_landed_marks_survive_a_restart() {
 /// a transition whose fee source cannot pay the fee it meters.
 #[test]
 fn the_fee_source_keeps_the_fee_bound() {
-    let v = PlatformVersion::latest();
+    let v = running();
     let kept = |b: &BTreeMap<PlatformAddress, u64>, p: &Plan| {
         b[&p.fee_source] - p.inputs.get(&p.fee_source).copied().unwrap_or(0)
     };

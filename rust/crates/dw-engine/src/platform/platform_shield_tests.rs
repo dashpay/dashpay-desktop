@@ -7,7 +7,7 @@ use crate::platform::{ShieldedError, ShieldedSyncWait};
 impl World {
     fn shield_quote(&self, amount: WithdrawAmount) -> Result<PlatformShieldQuote, CreditsError> {
         self.call(move |net, s, w, id| async move {
-            shield_quote(&*net, &s, &w, id, (PlatformVersion::latest(), amount)).await
+            shield_quote(&*net, &s, &w, id, (running(), amount)).await
         })
     }
 
@@ -17,11 +17,11 @@ impl World {
 }
 
 fn reserve() -> u64 {
-    platform_wallet::shield_fee_reserve_credits(PlatformVersion::latest()).unwrap()
+    platform_wallet::shield_fee_reserve_credits(running()).unwrap()
 }
 
 fn pool_fee() -> u64 {
-    shielded_pool::platform_shield_fee(PlatformVersion::latest()).unwrap()
+    shielded_pool::platform_shield_fee(running()).unwrap()
 }
 
 /// The quote plans on the proved balances: input 0 is the first address in
@@ -454,7 +454,7 @@ fn the_platform_shield_is_gated_by_protocol_version_only() {
     };
     let at = |v: u32| shield_open(PlatformVersion::get(v).unwrap()).map_err(|e| e.code());
     assert_eq!(at(POOL), Ok(()));
-    assert_eq!(at(PlatformVersion::latest().protocol_version), Ok(()));
+    assert_eq!(at(running().protocol_version), Ok(()));
     assert_eq!(at(POOL - 1), Err("shielded.not_active"));
     assert_eq!(at(FUNDS - 1), Err("platform.feature_off"));
 

@@ -27,12 +27,17 @@ pub(super) async fn refusal(
     }
 }
 
-/// The errors of the library's `authorize_existing_asset_lock`.
+/// The errors of the library's `refuse_a_lock_another_registration_holds`.
 fn refuses(e: &PlatformError) -> bool {
     let text = format!("{e:?}").to_lowercase();
-    ["is ineligible for", "cannot be reused", "not tracked"]
-        .iter()
-        .any(|why| text.contains(why))
+    [
+        "is ineligible for",
+        "cannot be reused",
+        "not tracked",
+        "funds the registration of identity slot",
+    ]
+    .iter()
+    .any(|why| text.contains(why))
 }
 
 impl Fixture {

@@ -20,7 +20,7 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Upstream it contains | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2`, rev `7b348b9a8f` | `v5.2-dev` at `ff10d89da0` (2026-12-30) | 10 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
+| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2`, rev `0a5913350f` | `v5.2-dev` at `ff10d89da0` (2026-12-30) | 11 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
 | 5 crates of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` branch `desktop/0.48`, rev `dd6a3bb18e` | `dev` at `334d23f789` (version `0.48.0`, not tagged) | 6 topics (§2) | Merge #1602 and #1768, settle the other four |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.1.0` | The tag Platform pins too | None, not a fork | Follow Platform's grovedb pin (§3) |
 | `tools/drive-disconnect-fee-probe` | The app's Platform pin | Same as the app | None of its own | Manual tool with a CI pin check (§4) |
@@ -34,9 +34,9 @@ There are no Cargo `[patch]` sections and no pnpm patches in the tree.
 `rust/Cargo.toml` takes `platform-wallet`, `platform-wallet-storage`,
 `dash-sdk`, `dpp`, `dash-context-provider`, `drive`,
 `rs-sdk-trusted-context-provider` and `platform-encryption` at rev
-`7b348b9a8f8d4942917e41d1724656bb1253f5b7`. None of them is published on
+`0a5913350f71d0d80e71d2550a5520010b6c151e`. None of them is published on
 crates.io in this form. The branch is `v5.2-dev` with the
-topics on top, so `git log ff10d89da0..7b348b9a8f` is the whole difference:
+topics on top, so `git log ff10d89da0..0a5913350f` is the whole difference:
 
 | Topic | Commit | Upstream status |
 |---|---|---|
@@ -50,6 +50,7 @@ topics on top, so `git log ff10d89da0..7b348b9a8f` is the whole difference:
 | Add a deleted wallet again in the same session | `eeac7d3817` | Open PR [#8197](https://github.com/dashpay/platform/pull/8197) |
 | Ignore a stored InstantSend lock that names another transaction | `222aad34bb` | Not filed |
 | Let a host spend coins it picked before they are final | `a9b4665eab` | To be filed |
+| Let a host that journals its Shielded spends judge the pending ones | `0a5913350f` | To be filed |
 | Take rust-dashcore from the desktop branch | `440e078759`, `f53ba8ab8f` | Integration only |
 
 The storage topics keep three tables of their own: `core_block_spends`,

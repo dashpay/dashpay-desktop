@@ -33,6 +33,7 @@ use dash_spv::error::NetworkResult;
 use dash_spv::network::{Inbound, MessageType, NetworkEvent, NetworkManager, RequestKey};
 use dash_spv::test_utils::{MockNetworkManager, test_socket_address};
 use dash_spv::{ClientConfig, DashSpvClient, MempoolStrategy, SyncEvent};
+use dashcore::blockdata::constants::genesis_block;
 use dashcore::bls_sig_utils::BLSSignature;
 use dashcore::network::message::NetworkMessage;
 use dashcore::{InstantLock, Transaction, Txid};
@@ -139,12 +140,13 @@ impl LockEvents {
     }
 }
 
-/// A well-formed lock for `tx` that no quorum the client holds can
-/// validate.
+/// A well-formed lock for `tx`, of a cycle in the client's chain, that no
+/// quorum the client holds can validate.
 fn unvalidatable_lock(tx: &Transaction) -> InstantLock {
     InstantLock {
         inputs: vec![tx.input[0].previous_output],
         txid: tx.txid(),
+        cyclehash: genesis_block(dashcore::Network::Regtest).block_hash(),
         signature: BLSSignature::from([0x11; 96]),
         ..InstantLock::default()
     }

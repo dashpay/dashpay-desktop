@@ -11,7 +11,7 @@ use super::*;
 /// a held cancel's exact re-send is refused for good, and no held
 /// withdrawal or payout of these tests has a cancel.
 fn raised_transfer_minimum() -> &'static PlatformVersion {
-    let mut v = PlatformVersion::latest().clone();
+    let mut v = running().clone();
     v.dpp.state_transitions.address_funds.min_output_amount = 100 * DASH;
     Box::leak(Box::new(v))
 }
@@ -460,7 +460,7 @@ fn an_exit_of_a_held_cancel_follows_its_terms_only() {
 /// the held record no longer holds, the contact unpaid.
 #[test]
 fn a_held_item_too_small_to_cancel_is_exited() {
-    let v = PlatformVersion::latest();
+    let v = running();
     let (exit, send) = (Limits::at(v).unwrap(), Limits::transfer_at(v));
     let small = send.min + send.keep(1) - 1;
     assert!(small >= exit.min, "a withdrawal of it plans");
@@ -540,7 +540,7 @@ fn a_move_beside_a_cancellable_held_item_is_unchanged() {
 /// nothing signed and the grant kept. Quoted again, each goes through.
 #[test]
 fn a_move_whose_held_item_gained_or_lost_its_cancel_is_refused() {
-    let latest = PlatformVersion::latest();
+    let latest = running();
     let raised = raised_transfer_minimum();
     for (quoted_at, confirmed_at) in [(raised, latest), (latest, raised)] {
         for payout in [false, true] {
@@ -587,7 +587,7 @@ fn an_exit_the_restore_hold_refused_goes_through_once_the_hold_clears() {
     for too_small in [false, true] {
         let w = World::new();
         let held = if too_small {
-            let send = Limits::transfer_at(PlatformVersion::latest());
+            let send = Limits::transfer_at(running());
             w.net.fund(w.address(0), 5 * DASH);
             let credits = send.min + send.keep(1) - 1;
             w.held_move(WithdrawAmount::Credits { credits }).id
@@ -628,7 +628,7 @@ fn the_exit_of_a_held_cancel_passes_the_mainnet_flag() {
         let w = World::on(crate::DashNetwork::Mainnet);
         let mut moved = held_withdrawal(&w);
         let named = if too_small {
-            let send = Limits::transfer_at(PlatformVersion::latest());
+            let send = Limits::transfer_at(running());
             moved.inputs[0].credits = send.min + send.keep(1) - 1;
             w.store(&[moved.clone()]);
             moved.id.clone()

@@ -486,10 +486,13 @@ fn limits(to: ShieldedMoveTo, version: &PlatformVersion) -> Result<Limits, Shiel
                 max: rules.max,
             }
         }
-        ShieldedMoveTo::Platform => Limits {
-            min: 1,
-            max: i64::MAX as u64,
-        },
+        ShieldedMoveTo::Platform => {
+            pool::pays_platform(version)?;
+            Limits {
+                min: 1,
+                max: i64::MAX as u64,
+            }
+        }
     })
 }
 
@@ -726,8 +729,8 @@ fn plan(
 }
 
 /// The library's selection of `credits` from `pool` as `account`'s
-/// transition, and the total of its notes; `None` when the notes do not
-/// cover it.
+/// transition, and the total of its notes; `None` when the notes one
+/// transition carries do not cover it.
 fn transition(
     pool: &[&ShieldedNote],
     account: u32,
@@ -750,7 +753,8 @@ fn transition(
         ))),
         Err(
             PlatformWalletError::ShieldedInsufficientBalance { .. }
-            | PlatformWalletError::ShieldedNoUnspentNotes,
+            | PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedSpendTooManyNotes { .. },
         ) => Ok(None),
         Err(e) => Err(PlatformError::from(e).into()),
     }

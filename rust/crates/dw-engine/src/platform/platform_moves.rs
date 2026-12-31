@@ -4278,6 +4278,14 @@ pub(super) fn sends_active(version: &PlatformVersion) -> Result<(), PlatformErro
     Ok(())
 }
 
+/// Whether Platform at `version` credits the wallet's own Platform addresses,
+/// which are all P2PKH: from protocol version 16 it credits none, and those
+/// that hold credits stay spendable.
+pub(super) fn credits_own_addresses(version: &PlatformVersion) -> bool {
+    let own = PlatformAddress::P2pkh([0; 20]);
+    dpp::address_funds::validate_credited_address_types([&own], version).is_valid()
+}
+
 /// `DashPay::move_to_core_quote`.
 pub(crate) async fn quote(
     net: &impl MoveNet,

@@ -20,30 +20,30 @@ publish = false
 # `shielded`: the Orchard pool (halo2, orchard, the commitment tree), on since
 # 0.1 ships shielded funds (RELEASE-PLAN §1; cost in docs/research/shielded-cost.md).
 # It turns on `dash-sdk/shielded` and `dpp/shielded-client` too.
-platform-wallet = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7", features = ["bls", "eddsa", "shielded"] }
+platform-wallet = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e", features = ["bls", "eddsa", "shielded"] }
 # `sqlite` = SqlitePersister, `secrets` = vault/keyring primitives (WS-03),
 # `shielded` = the persister's shielded tables.
-platform-wallet-storage = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7", default-features = false, features = ["sqlite", "secrets", "shielded"] }
+platform-wallet-storage = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e", default-features = false, features = ["sqlite", "secrets", "shielded"] }
 # Default features kept, as platform-wallet-ffi (the iOS build) does.
-dash-sdk = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7", features = ["wallet", "dashpay-contract", "dpns-contract"] }
+dash-sdk = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e", features = ["wallet", "dashpay-contract", "dpns-contract"] }
 # `ed25519-dalek`: platform-wallet's masternode locator imports `dpp::ed25519_dalek`
 # but its manifest does not enable the feature (the platform workspace gets it by
 # feature unification).
-dpp = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7", features = ["ed25519-dalek"] }
-dash-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7" }
+dpp = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e", features = ["ed25519-dalek"] }
+dash-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e" }
 # Drive's document cost estimator (`drive::drive::document::cost`, the one
 # wasm-sdk exposes), for the credits cost table (DP1-06). `verify` is the
 # feature dash-sdk already builds it with.
-drive = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7", default-features = false, features = ["verify"] }
+drive = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e", default-features = false, features = ["verify"] }
 # `dpns-contract`: the provider serves the DPNS contract that the contested-name
 # vote-state proofs need (DP1-03), as rs-sdk-ffi (the iOS build) enables it;
 # `dashpay-contract`: the DashPay contract that a broadcast contactRequest's
 # proof is verified against (DP2-02); `withdrawals-contract`: the withdrawals
 # contract a Shielded withdrawal's execution proof is checked against (#1715).
-rs-sdk-trusted-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7", features = ["dpns-contract", "dashpay-contract", "withdrawals-contract"] }
+rs-sdk-trusted-context-provider = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e", features = ["dpns-contract", "dashpay-contract", "withdrawals-contract"] }
 # DIP-15 DashPay crypto (ECDH, account reference, contactInfo AES) for the
 # vault's Platform signers; the same functions platform-wallet calls.
-platform-encryption = { git = "https://github.com/PastaPastaPasta/platform", rev = "7b348b9a8f8d4942917e41d1724656bb1253f5b7" }
+platform-encryption = { git = "https://github.com/PastaPastaPasta/platform", rev = "0a5913350f71d0d80e71d2550a5520010b6c151e" }
 
 # ---- rust-dashcore: EXACTLY the revision platform pins (platform Cargo.toml) ----
 # A different revision would duplicate every dashcore type in the graph.

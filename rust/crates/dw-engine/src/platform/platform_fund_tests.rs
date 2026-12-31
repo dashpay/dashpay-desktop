@@ -17,7 +17,6 @@ use std::time::Duration;
 use dashcore::{Network, OutPoint, ScriptBuf, Txid};
 use dpp::address_funds::PlatformAddress;
 use dpp::state_transition::address_funding_from_asset_lock_transition::calculate_address_funding_from_asset_lock_min_required_fee;
-use dpp::version::PlatformVersion;
 use dw_appdb::dispatch::TopUpSettled;
 use key_wallet::bip32::DerivationPath;
 use platform_wallet::{
@@ -32,7 +31,10 @@ use super::lease::{CallPermit, FlowOutcome, FundingKey, Lease, StoredLock};
 use super::platform_addresses::{PlatformActivity, PlatformActivityKind, PlatformActivityState};
 use super::platform_addresses::{PlatformFundOutcome, PlatformFundQuote, PlatformFundState};
 use super::platform_fund::{self as fund, FundLib};
-use super::platform_moves::{self, tests::World};
+use super::platform_moves::{
+    self,
+    tests::{World, no_p2pkh_receivers, running},
+};
 use super::registration::RegistrationWait;
 use super::registration_flow::{FundError, Spendable, fund_error};
 use super::registration_tests::PartialBringUp;
@@ -207,7 +209,7 @@ impl FakeFund {
         Self {
             session: Arc::clone(session),
             wallet,
-            version: PlatformVersion::latest().protocol_version,
+            version: running().protocol_version,
             network: Network::Testnet,
             platform_reads: AtomicU32::new(0),
             tracked: Mutex::default(),
@@ -730,7 +732,7 @@ fn pending_of(fx: &Fixture, lib: &Arc<FakeFund>) -> Vec<(String, bool, bool)> {
 }
 
 fn fee() -> u64 {
-    calculate_address_funding_from_asset_lock_min_required_fee(0, 1, PlatformVersion::latest())
+    calculate_address_funding_from_asset_lock_min_required_fee(0, 1, running())
 }
 
 /// What Drive charges to apply a zero-input, one-output address funding from
@@ -744,6 +746,7 @@ fn single_output_asset_lock_funding_fee() {
     use dpp::block::block_info::BlockInfo;
     use dpp::identity::KeyType;
     use dpp::platform_value::Bytes36;
+    use dpp::version::PlatformVersion;
     use drive::util::batch::drive_op_batch::AddressFundsOperationType;
     use drive::util::batch::{DriveOperation, SystemOperationType};
     use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
@@ -920,7 +923,7 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
         "credits.coins_locked"
     );
     assert_eq!(
-        with(|l| l.coins = vec![20_000; 60]).unwrap_err(),
+        with(|l| l.coins = vec![20_700; 60]).unwrap_err(),
         CreditsError::TooManyInputs {
             inputs: 51,
             max: 50
@@ -3617,7 +3620,7 @@ fn finish_all_with_only_a_shielded_lock_does_not_wait_on_the_bring_up() {
     let at = restored_lock(&engine, &s, wallet, shielded, grant(1));
     engine.block_on(async {
         let lease = s
-            .begin_lease(wallet, FlowKind::Shield, &[grant(1_001_000)])
+            .begin_lease(wallet, FlowKind::Shield, &[grant(1_100_000)])
             .await
             .unwrap();
         super::shielded_tests::record_deposit(&s, wallet, &lease, at).await;
@@ -3930,3 +3933,35 @@ fn fund_and_resume_report_queued_and_activity_upgrades_with_sent_evidence() {
 mod kill9;
 
 pub(in crate::platform) mod unsent;
+
+/// "Add from Dash wallet" pays an own P2PKH address: where Platform credits
+/// none, an amount and a Max are refused at the quote and at the fund, before
+/// a coin is locked or a grant redeemed.
+#[test]
+fn no_fund_locks_a_coin_for_an_address_platform_does_not_credit() {
+    let fx = Fixture::new(0);
+    let mut lib = FakeFund::new(&fx);
+    lib.version = no_p2pkh_receivers().protocol_version;
+    let lib = Arc::new(lib);
+    let wallet = fx.wallet;
+    for max in [false, true] {
+        let amount = move |fund: bool| match (max, fund) {
+            (false, _) => FundAmount::Duffs { duffs: 1_000_000 },
+            (true, false) => FundAmount::All,
+            (true, true) => FundAmount::QuotedAll { coin_set: [0; 32] },
+        };
+        let quoted = run(&fx, &lib, move |s, lib| async move {
+            fund::quote(&s, wallet, &*lib, amount(false)).await
+        });
+        assert_eq!(quoted.unwrap_err(), CreditsError::PreflightRefused);
+        let grant = grant(&fx, 10_000_000_000, 0);
+        let g = grant.clone();
+        let funded = run(&fx, &lib, move |s, lib| async move {
+            fund::fund(&s, wallet, &*lib, amount(true), &g).await
+        });
+        assert_eq!(funded.unwrap_err(), CreditsError::PreflightRefused);
+        assert!(fx.unused(&grant), "max {max}");
+    }
+    assert_eq!(lib.funds.load(Ordering::SeqCst), 0, "no lock built");
+    assert!(lib.tracked.lock().unwrap().is_empty());
+}

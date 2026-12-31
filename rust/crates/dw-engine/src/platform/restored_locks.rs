@@ -10,13 +10,11 @@
 //!   answers without a prompt: when a bring-up or a discovery found them, at
 //!   the unlock after it, and when pending top-ups are listed. The account
 //!   is added without key-wallet's rewind of the scan to the wallet's birth.
-//!   A second scan would find nothing: at the pinned key-wallet a top-up
-//!   account is compared with a transaction's ordinary outputs only, never
-//!   with a lock's credit outputs (`account_checker.rs`
-//!   `check_indexed_keys_accounts`). None is needed either: the account
-//!   holds no coins, and a lock paying it spends the wallet's own, so the
-//!   scan stored the lock's transaction already. For the same reason the scan
-//!   adds the account no keys: [`add_keys`] does, before each top-up.
+//!   No second scan is needed: the account holds no coins, and a lock paying
+//!   it spends the wallet's own, so the scan stored the lock's transaction
+//!   already. A scan that runs again for another reason tracks the locks of
+//!   the accounts there are, also finished ones. No scan adds the key a
+//!   top-up needs before it is sent: [`add_keys`] does, before each top-up.
 //! - **Locks.** [`track_found`] reads those transactions: each asset lock in
 //!   a ChainLocked block whose credit output pays one of those accounts, and
 //!   that neither the library nor its store knows, is tracked
@@ -320,7 +318,7 @@ fn add_account(
     stored
 }
 
-fn pool_entries(
+pub(super) fn pool_entries(
     index: ChildIndex,
     account: &ManagedCoreKeysAccount,
 ) -> Vec<AccountAddressPoolEntry> {
