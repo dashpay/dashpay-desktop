@@ -55,8 +55,8 @@ const UPGRADED_FROM_HEADER: &str = "dw-store-upgrade upgraded from";
 pub const PART_UPGRADED_BY: &str = "PART-UPGRADED-BY";
 const PART_UPGRADED_BY_HEADER: &str = "dw-store-upgrade part-upgraded copy";
 /// Written in `upgrade-backups/` by [`note_repair`]: the wallet data before
-/// and after a repair of a converted file that upstream has yet to migrate,
-/// each as its [`fingerprint`].
+/// and after each repair of a converted file that upstream has yet to
+/// migrate, as its [`fingerprint`]s.
 pub(crate) const REPAIRED: &str = "REPAIRED";
 const REPAIRED_HEADER: &str = "dw-store-upgrade repaired wallet";
 const MARKER_HEADER: &str = "dw-store-upgrade snapshot";
@@ -596,41 +596,36 @@ pub fn note_repair(network_dir: &Path, repaired: &Connection) -> Result<()> {
         return Ok(());
     }
     let after = fingerprint(repaired).map_err(&read)?;
-    let mut before = open_live(&network_dir.join(STORE_FILES[0]))
+    let before = open_live(&network_dir.join(STORE_FILES[0]))
         .and_then(|stored| fingerprint(&stored))
         .map_err(&read)?;
     let write = StoreUpgradeError::io("record a repair of the wallet", true);
-    if let Some((from, to)) = recorded_repair(network_dir).map_err(&write)?
-        && to == before
-    {
-        before = from;
+    let mut states = recorded_repairs(network_dir).map_err(&write)?;
+    if !states.contains(&before) {
+        states = vec![before];
     }
-    let text = format!("{REPAIRED_HEADER}\nformat 1\nfrom {before}\nto {after}\n");
+    states.push(after);
+    let text = format!("{REPAIRED_HEADER}\nformat 1\n{}\n", states.join("\n"));
     fsx::write_durable(&backups_dir(network_dir).join(REPAIRED), text.as_bytes()).map_err(&write)
 }
 
-/// The data [`REPAIRED`] says a repair found and left; `None` with no record
-/// or one that doesn't parse.
-fn recorded_repair(network_dir: &Path) -> io::Result<Option<(String, String)>> {
+/// The states [`REPAIRED`] records, the one before the first repair first:
+/// any later one can be the file's, as a repair can stop before its commit.
+/// Empty with no record or one that doesn't parse.
+fn recorded_repairs(network_dir: &Path) -> io::Result<Vec<String>> {
     let text = match fs::read_to_string(backups_dir(network_dir).join(REPAIRED)) {
         Ok(text) => text,
         Err(e) => {
             return match snapshot_fault(REPAIRED)(e) {
-                SnapshotFault::Defect(_) => Ok(None),
+                SnapshotFault::Defect(_) => Ok(Vec::new()),
                 SnapshotFault::Io(e) => Err(e),
             };
         }
     };
-    let mut lines = text.lines();
-    Ok(
-        (lines.next() == Some(REPAIRED_HEADER) && lines.next() == Some("format 1"))
-            .then(|| {
-                let from = lines.next()?.strip_prefix("from ")?;
-                let to = lines.next()?.strip_prefix("to ")?;
-                (lines.next().is_none()).then(|| (from.to_string(), to.to_string()))
-            })
-            .flatten(),
-    )
+    let states = (text.strip_prefix(&format!("{REPAIRED_HEADER}\nformat 1\n")))
+        .map(|states| states.lines().map(str::to_string).collect::<Vec<_>>())
+        .filter(|states| states.iter().all(|s| s.len() == 64));
+    Ok(states.unwrap_or_default())
 }
 
 /// The `wallets.wallet_id` set, as upper-case hex.
@@ -1127,7 +1122,7 @@ pub(crate) fn live_state<C: Borrow<Connection>>(
         };
         h.update(format!("{name}={digest}\n").as_bytes());
     }
-    let repair = recorded_repair(dir).map_err(|e| {
+    let repairs = recorded_repairs(dir).map_err(|e| {
         rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
             Some(format!("read {REPAIRED}: {e}")),
@@ -1137,9 +1132,7 @@ pub(crate) fn live_state<C: Borrow<Connection>>(
         refinery_max,
         fork_versions,
         fingerprint: hex(&h.finalize()),
-        repaired_from: repair
-            .filter(|(_, to)| *to == wallet_fingerprint)
-            .map(|(from, _)| from),
+        repaired_from: (repairs.contains(&wallet_fingerprint)).then(|| repairs[0].clone()),
         wallet_fingerprint,
         between,
         migrated,
