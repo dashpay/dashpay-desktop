@@ -430,14 +430,18 @@ fn beside<T: Send>(
 ) {
     let ended = Notify::new();
     std::thread::scope(|t| {
-        let made = t.spawn(|| {
+        // The app registers on the engine's own threads.
+        let thread =
+            std::thread::Builder::new().stack_size(crate::engine::ENGINE_THREAD_STACK_SIZE);
+        let run = || {
             reg.fx.engine.block_on(async {
                 tokio::select! {
                     made = registration => Some(made),
                     () = ended.notified() => None,
                 }
             })
-        });
+        };
+        let made = thread.spawn_scoped(t, run).unwrap();
         let _ends = Ends(&ended);
         let made = std::cell::RefCell::new(Some(made));
         let over = || made.borrow().as_ref().is_none_or(|m| m.is_finished());

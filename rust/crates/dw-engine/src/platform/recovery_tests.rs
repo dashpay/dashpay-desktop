@@ -3631,7 +3631,8 @@ async fn fund_once(
 ) -> Result<super::PlatformFundOutcome, super::CreditsError> {
     let lib = super::platform_fund::PwFund::open(s, id).await.unwrap();
     let amount = super::FundAmount::Duffs { duffs: 100_000 };
-    super::platform_fund::fund(s, id, &lib, amount, "no grant").await
+    // Boxed: a test's thread has a quarter of the stack the engine's threads have.
+    Box::pin(super::platform_fund::fund(s, id, &lib, amount, "no grant")).await
 }
 
 /// #585: after a restart, the first shield or Platform transfer of a wallet
