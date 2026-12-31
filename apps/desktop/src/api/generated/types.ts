@@ -6510,7 +6510,7 @@ export type TrezorPrompt = { "kind": "pin", promptId: string, } | { "kind": "pas
 /**
  * Why `abandon_transaction` or `resend_transaction` refused (QT-105).
  */
-export type TxActionRefusalName = "confirmed" | "instantLocked" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored" | "withSeller" | "changed";
+export type TxActionRefusalName = "confirmed" | "instantLocked" | "lockAwaited" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored" | "withSeller" | "changed";
 
 /**
  * iOS history filter categories (IOS-028).
@@ -6572,6 +6572,12 @@ withheldOutputs: Array<OutPoint>,
  * before it comes back.
  */
 checkingSpentCoins: boolean,
+/**
+ * It can't be abandoned because the network had locked it before the
+ * update to this version, which waits for that lock again
+ * (`activity.abandon.lockAwaited`).
+ */
+lockAwaited: boolean,
 /**
  * UNIX seconds the engine last announced it (send or resend).
  */

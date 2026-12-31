@@ -516,6 +516,29 @@ function withAbandonChecking(w: World): World {
   return w;
 }
 
+/** The txid of `withLockAwaited`'s payment. */
+export const LOCK_AWAITED_TXID = "e9".repeat(32);
+
+/** Adds to the first wallet a payment InstantSend had locked before the update to this version: unconfirmed until
+ * the app hears of its lock again, and Abandon isn't offered. */
+function withLockAwaited(w: World): World {
+  const wallet = w.wallets[0];
+  const sent = wallet.rows.find((r) => r.category === "sent")!;
+  const newest = Math.max(...wallet.rows.map((r) => r.timestamp ?? 0));
+  const row: TxRow = {
+    ...sent,
+    txid: LOCK_AWAITED_TXID,
+    recordIndex: 0,
+    timestamp: newest + 600,
+    blockHeight: null,
+    label: null,
+    status: { kind: "unconfirmed", confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null },
+  };
+  wallet.rows = [row, ...wallet.rows];
+  w.send.lockAwaited = [LOCK_AWAITED_TXID];
+  return w;
+}
+
 function base(theme: ThemeName | null, variant: HistoryVariant = "default", plainWords = false): World {
   const main = wallet(variant, plainWords);
   return {
@@ -1275,6 +1298,9 @@ const SCENARIOS = {
   /** A payment the user abandoned while the engine's rescan checks a coin it spent (Q100 E2): its
    * details say so until the check ends. */
   "abandon-checking": (t) => withAbandonChecking(base(t)),
+  /** A payment InstantSend had locked before the update, whose lock the app waits to hear of again: its
+   * details say why Abandon isn't there. */
+  "lock-awaited": (t) => withLockAwaited(base(t)),
   /** An InstantSend-locked payment a ChainLocked spend beat, sent before a restart: Abandon is
    * offered, and refused until the wallet restarts and rescans. */
   "abandon-rescan-first": (t) => {

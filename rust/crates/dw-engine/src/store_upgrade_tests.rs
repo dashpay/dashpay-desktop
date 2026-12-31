@@ -765,8 +765,7 @@ fn folder_with_a_locked_payment(
 /// A payment that was InstantSend-locked and in no block when its 1.0 folder
 /// was upgraded offline: its lock is not carried over, so it is unconfirmed
 /// again, still sent, its coin neither offered nor given back, on every
-/// offline start. Once connected it can be abandoned like any unconfirmed
-/// payment until its lock comes again.
+/// offline start. It can't be abandoned, before its lock comes again or after.
 #[test]
 fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() {
     use platform_wallet::key_wallet_manager::WalletEvent;
@@ -822,8 +821,32 @@ fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() 
             .unwrap()
             .abandon
     };
-    assert_eq!(abandon(), None, "connected, before its lock comes again");
+    let refusal = |r| Some(ActivityRefusal::Tx(r));
+    let waits = || {
+        engine
+            .block_on(session.tx_detail_extras(wallet, txid))
+            .unwrap()
+            .lock_awaited
+    };
+    assert_eq!(
+        abandon(),
+        refusal(TxActionRefusal::LockAwaited),
+        "connected, before its lock comes again"
+    );
+    assert!(waits());
     let manager = session.manager().unwrap();
+    let refused = engine.block_on({
+        let (s, m) = (session.clone(), manager.clone());
+        async move { s.abandon_inner(&m, wallet, txid).await }
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::TxActionRefused(TxActionRefusal::InstantLocked))
+        ),
+        "{refused:?}"
+    );
+    assert!(waits_for_its_lock(&session, wallet));
     let (balance, account_balances) = engine.block_on(async move {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let wm = manager.wallet_manager_arc();
@@ -840,11 +863,70 @@ fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() 
     });
     assert_eq!(
         abandon(),
-        Some(ActivityRefusal::Tx(TxActionRefusal::InstantLocked)),
+        refusal(TxActionRefusal::InstantLocked),
         "its lock came again"
     );
+    assert!(!waits());
     drop(session);
     engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// Whether the settings still name [`LOCKED`] as waiting for its lock.
+fn waits_for_its_lock(session: &crate::session::NetworkSession, wallet: crate::WalletId) -> bool {
+    let db = Arc::clone(&session.live().unwrap().appdb);
+    let txid: dashcore::Txid = LOCKED.parse().unwrap();
+    crate::dropped_locks::awaited(&db, wallet)
+        .unwrap()
+        .contains(&txid)
+}
+
+/// The payments that wait for their lock again are those with a verified one
+/// that no ChainLocked block has.
+#[test]
+fn only_a_verified_lock_on_an_unsettled_payment_is_waited_for() {
+    let wallet: crate::WalletId = LOCKED_IN.parse().unwrap();
+    let txid: dashcore::Txid = LOCKED.parse().unwrap();
+    let mark = |net: &Path| {
+        let app = rusqlite::Connection::open(net.join("app.sqlite")).unwrap();
+        app.execute(
+            "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, '')",
+            [
+                wallet.to_string(),
+                format!("{}{txid}", crate::fork_marks::FORK_MARK_PREFIX),
+            ],
+        )
+        .unwrap();
+    };
+    for (name, verified, height, forked, waits) in [
+        ("out of a block", true, None, false, true),
+        ("unverified", false, None, false, false),
+        ("above the ChainLock", true, Some(101), false, true),
+        ("under the ChainLock", true, Some(100), false, false),
+        ("in a replaced block", true, Some(100), true, true),
+    ] {
+        let (_tmp, root, ..) = folder_with_a_locked_payment(verified);
+        let net = root.join("regtest");
+        let conn = rusqlite::Connection::open(net.join("wallet.sqlite")).unwrap();
+        conn.execute(
+            "UPDATE core_transactions SET height = ?3 WHERE wallet_id = ?1 AND txid = ?2",
+            rusqlite::params![wallet.0.as_slice(), txid.as_byte_array().as_slice(), height],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_sync_state (wallet_id, chainlock_height) VALUES (?1, 100) \
+             ON CONFLICT (wallet_id) DO UPDATE SET chainlock_height = 100",
+            [wallet.0.as_slice()],
+        )
+        .unwrap();
+        drop(conn);
+        if forked {
+            mark(&net);
+        }
+        let app = dw_appdb::AppDb::open(&net.join("app.sqlite")).unwrap();
+        crate::dropped_locks::note(&net, &app).unwrap();
+        let awaited = crate::dropped_locks::awaited(&app, wallet).unwrap();
+        assert_eq!(awaited.contains(&txid), waits, "{name}");
+    }
 }
 
 /// The library failing to open the store it was just upgraded for: the
@@ -909,9 +991,11 @@ fn a_failed_open_right_after_the_upgrade_offers_the_backup() {
 /// A payment abandoned in 1.0 that the network locked afterwards, in no block
 /// when the folder was upgraded: the lock goes with the upgrade, but the load
 /// doesn't finish the abandon. The payment stays sent, its coins are not
-/// offered, and it can be abandoned again.
+/// offered, and it can be abandoned again only when the lock was unverified.
 #[test]
 fn an_abandoned_payment_the_network_locked_stays_sent_through_the_upgrade() {
+    use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
+
     for verified in [true, false] {
         let wallet: crate::WalletId = LOCKED_IN.parse().unwrap();
         let (_tmp, root, sent, lock) = folder_with_a_locked_payment(verified);
@@ -977,7 +1061,9 @@ fn an_abandoned_payment_the_network_locked_stays_sent_through_the_upgrade() {
             let exits = (engine.block_on(session.activity_exits(wallet, txid, true, 1)))
                 .unwrap()
                 .unwrap();
-            assert_eq!(exits.abandon, None, "{case}: Abandon is offered");
+            let locked = ActivityRefusal::Tx(TxActionRefusal::LockAwaited);
+            assert_eq!(exits.abandon, verified.then_some(locked), "{case}");
+            assert_eq!(waits_for_its_lock(&session, wallet), verified, "{case}");
         }
         drop(session);
         engine.block_on(engine.shutdown()).unwrap();

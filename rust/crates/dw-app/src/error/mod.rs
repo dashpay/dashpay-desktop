@@ -979,6 +979,9 @@ impl From<dw_engine::platform::lease::StuckFundingRefusal> for StuckFundingRefus
 pub enum TxActionRefusalName {
     Confirmed,
     InstantLocked,
+    /// The network had locked it before the update to this version, which
+    /// waits for that lock again.
+    LockAwaited,
     AlreadyAbandoned,
     Coinbase,
     InMempool,
@@ -1012,6 +1015,7 @@ impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
         match r {
             R::Confirmed => Self::Confirmed,
             R::InstantLocked => Self::InstantLocked,
+            R::LockAwaited => Self::LockAwaited,
             R::AlreadyAbandoned => Self::AlreadyAbandoned,
             R::Coinbase => Self::Coinbase,
             R::InMempool => Self::InMempool,

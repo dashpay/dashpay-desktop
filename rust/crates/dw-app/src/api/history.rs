@@ -62,6 +62,10 @@ pub struct TxDetailExtrasInfo {
     /// Abandoned, with a coin it spent still being checked by a rescan
     /// before it comes back.
     pub checking_spent_coins: bool,
+    /// It can't be abandoned because the network had locked it before the
+    /// update to this version, which waits for that lock again
+    /// (`activity.abandon.lockAwaited`).
+    pub lock_awaited: bool,
     /// UNIX seconds the engine last announced it (send or resend).
     pub last_announced_at: Option<u64>,
     /// A restore holds it: it was pending in the wallet data from before
@@ -86,6 +90,7 @@ impl From<TxDetailExtras> for TxDetailExtrasInfo {
             dust_locked_outputs,
             withheld_outputs,
             checking_spent_coins,
+            lock_awaited,
             last_announced_at,
             restore_held,
         } = x;
@@ -104,6 +109,7 @@ impl From<TxDetailExtras> for TxDetailExtrasInfo {
             dust_locked_outputs: dust_locked_outputs.into_iter().map(Into::into).collect(),
             withheld_outputs: withheld_outputs.into_iter().map(Into::into).collect(),
             checking_spent_coins,
+            lock_awaited,
             last_announced_at,
             restore_held,
         }

@@ -46,6 +46,10 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 pub enum TxActionRefusal {
     Confirmed,
     InstantLocked,
+    /// It was InstantSend-locked before the upgrade of a 1.0 store dropped the
+    /// lock ([`crate::dropped_locks`]): until the lock is back or a block has
+    /// it, it reads as unconfirmed, though the network has it.
+    LockAwaited,
     AlreadyAbandoned,
     Coinbase,
     /// The network still mines it: an asset unlock within its expiry
@@ -125,6 +129,8 @@ pub struct TxDetailExtras {
     /// It is abandoned and a coin it spent, given back, still waits for
     /// the rescan that checks it (Q100 E2, `crate::rescan_hold`).
     pub checking_spent_coins: bool,
+    /// Why Abandon isn't offered: [`TxActionRefusal::LockAwaited`].
+    pub lock_awaited: bool,
     pub last_announced_at: Option<u64>,
     /// A restore hold exists for it (`restore_gate`).
     pub restore_held: bool,
@@ -2102,6 +2108,8 @@ struct Facts {
     depth: u32,
     chain_locked: bool,
     instant_locked: bool,
+    /// [`crate::history::awaits_its_lock`].
+    lock_awaited: bool,
     uncertain_fork: bool,
     /// [`crate::history::WalletHistory::claims_are_over`].
     claims_over: bool,
@@ -2669,6 +2677,11 @@ fn add_wallet(
             .get(t)
             .is_none_or(|entry| h.knows_instant_lock(t, entry))
         {
+            known.entry(*t).or_default().settled = true;
+        }
+    }
+    for t in &h.locks_awaited {
+        if (h.txs.get(t)).is_some_and(|e| crate::history::awaits_its_lock(&h.locks_awaited, t, e)) {
             known.entry(*t).or_default().settled = true;
         }
     }
@@ -3272,16 +3285,18 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
     let all_from_me = from_me > 0 && from_me == entry.tx.input.len();
     let (status, _) = status_of(entry, view, all_from_me);
     let instant_locked = status.instant_locked && !view.lock_unverified.contains(&entry.tx.txid());
+    let lock_awaited = crate::history::awaits_its_lock(view.locks_awaited, &entry.tx.txid(), entry);
     let depth = depth_of(entry, view.tip);
     Facts {
         depth,
         chain_locked: status.chain_locked,
         instant_locked,
+        lock_awaited,
         uncertain_fork: false,
         claims_over: false,
         in_a_stored_block: false,
         awaits_its_scan: false,
-        chainlock_beaten: instant_locked
+        chainlock_beaten: (instant_locked || lock_awaited)
             && depth == 0
             && !proof.blocked.contains(&entry.tx.txid())
             && (chainlock_beaten(
@@ -3330,6 +3345,8 @@ impl Facts {
             Some(TxActionRefusal::Confirmed)
         } else if self.instant_locked && !self.chainlock_beaten {
             Some(TxActionRefusal::InstantLocked)
+        } else if self.lock_awaited && !self.chainlock_beaten {
+            Some(TxActionRefusal::LockAwaited)
         } else if self.uncertain_fork {
             Some(TxActionRefusal::RescanFirst)
         } else if self.settled_descendant {
@@ -3485,7 +3502,7 @@ impl NetworkSession {
         }
         // The exception's evidence on the inputs, as the abandon checks it:
         // not offered when it would refuse as locked.
-        if named && !f.instant_locked && offers_abandon(&f) {
+        if named && !f.instant_locked && !f.lock_awaited && offers_abandon(&f) {
             let wm = manager.wallet_manager_arc();
             let wm = wm.read().await;
             let infos = wm.get_all_wallet_infos().iter();
@@ -3770,6 +3787,7 @@ impl NetworkSession {
                     let held = this.hub.rescan_held(&wallet);
                     (entry.tx.input.iter()).any(|i| held.contains(&i.previous_output))
                 },
+                lock_awaited: f.abandon_refusal() == Some(TxActionRefusal::LockAwaited),
                 last_announced_at: this.hub.announced_at(&txid),
                 restore_held: (this.hub.history)
                     .read_wallet(&wallet, |h| h.restore_holds_in_effect().contains_key(&txid)),
@@ -6327,11 +6345,14 @@ impl NetworkSession {
     }
 
     /// [`Self::chain_proof`] when `root` is InstantSend-locked, in the
-    /// history, the session's verified locks or by key-wallet's locks:
+    /// history (or waits there for its lock again), the session's verified locks or by key-wallet's locks:
     /// only then does the exception read it.
     async fn root_proof(&self, manager: &Manager, wallet: WalletId, root: Txid) -> ChainProof {
         let locked = match self.hub.history.read_wallet(&wallet, |h| {
-            h.txs.get(&root).map(|e| h.knows_instant_lock(&root, e))
+            h.txs.get(&root).map(|e| {
+                h.knows_instant_lock(&root, e)
+                    || crate::history::awaits_its_lock(&h.locks_awaited, &root, e)
+            })
         }) {
             None => false,
             Some(true) => true,
@@ -8220,6 +8241,7 @@ mod tests {
             depth: 0,
             chain_locked: false,
             instant_locked: false,
+            lock_awaited: false,
             uncertain_fork: false,
             claims_over: false,
             in_a_stored_block: false,
@@ -8799,6 +8821,20 @@ mod tests {
             ..is
         };
         assert_eq!(beaten.abandon_refusal(), None);
+        let awaited = Facts {
+            lock_awaited: true,
+            ..f()
+        };
+        assert_eq!(
+            awaited.abandon_refusal(),
+            Some(TxActionRefusal::LockAwaited)
+        );
+        assert_eq!(awaited.resend_refusal(), None);
+        let awaited_beaten = Facts {
+            chainlock_beaten: true,
+            ..awaited
+        };
+        assert_eq!(awaited_beaten.abandon_refusal(), None);
         let under_settled = Facts {
             settled_descendant: true,
             ..f()
@@ -8883,6 +8919,7 @@ mod tests {
             payees: &payees,
             drops: &crate::history::NO_DROPS,
             lock_unverified: &crate::history::NO_UNVERIFIED,
+            locks_awaited: &crate::history::NO_UNVERIFIED,
         };
         assert_eq!(
             facts(&entry, &view, &ChainProof::default()).abandon_refusal(),
@@ -8938,6 +8975,15 @@ mod tests {
             assert!(under.contains(&p));
             assert!(!mined.contains(&p));
         }
+        b.locks_awaited.insert(c.txid());
+        let settles = |b: &WalletHistory| {
+            let mut known = HashMap::new();
+            add_wallet(&mut known, b, &core, false);
+            walk_known(&known).0.contains(&p)
+        };
+        assert!(settles(&b), "C waits for its lock again");
+        b.txs.get_mut(&c.txid()).unwrap().abandoned = true;
+        assert!(!settles(&b), "C is abandoned");
     }
 
     #[test]

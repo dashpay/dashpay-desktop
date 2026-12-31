@@ -600,6 +600,7 @@ impl ViewParts {
             funding: &self.funding,
             history: &history.txs,
             lock_unverified: &history.fork_unverified,
+            locks_awaited: &history.locks_awaited,
             tip: self.tip,
             chainlock_height: self.chainlock_height,
             network,
@@ -902,6 +903,8 @@ struct LoadedHistory {
     fork_locked: StoredLocks,
     /// The marks and their locks read.
     forks_read: bool,
+    /// [`crate::dropped_locks::awaited`]; `None` when it did not read.
+    locks_awaited: Option<BTreeSet<Txid>>,
     /// The wallet's coins processed blocks spent, and the saved headers at those of the
     /// payments no record has in that block.
     block_spends: Vec<platform_wallet::changeset::BlockSpend>,
@@ -1106,6 +1109,9 @@ impl NetworkSession {
                             }
                         }
                     };
+                    let locks_awaited = crate::dropped_locks::awaited(&appdb, wallet)
+                        .inspect_err(|e| tracing::warn!(%wallet, error = %e, "could not read the payments that wait for their lock: none out of a block can be abandoned"))
+                        .ok();
                     let block_spends: Vec<_> = match persister.block_spent_outpoints(&wallet.0) {
                         Ok(spends) => spends.into_values().collect(),
                         Err(e) => {
@@ -1213,6 +1219,7 @@ impl NetworkSession {
                         fork_marks,
                         fork_locked,
                         forks_read,
+                        locks_awaited,
                         block_spends,
                         spend_headers,
                         sent,
@@ -1285,6 +1292,7 @@ impl NetworkSession {
             mut fork_marks,
             fork_locked,
             forks_read,
+            locks_awaited,
             block_spends,
             spend_headers,
             sent,
@@ -1343,89 +1351,108 @@ impl NetworkSession {
                 None => HashSet::new(),
             };
             let seen: HashMap<String, u64> = seen.into_iter().collect();
-            let (stale_forks, held) = self.hub.history.with_wallet_records(wallet, |h, locks| {
-                h.set_loaded_coins(loaded_coins);
-                h.load_incomplete = !complete;
-                let first_load = !h.loaded;
-                h.loaded = true;
-                h.unreadable_records = unreadable;
-                h.unread_holds = unread_holds;
-                h.listing_gap = listing_gap;
-                h.marks_unread = marks_unread;
-                h.abandoned_unread = abandoned_unread;
-                h.abandoned_uncopied = abandoned_uncopied;
-                h.put_back_unread = put_back.is_none();
-                h.put_back = put_back.unwrap_or_default();
-                h.lock_parents = lock_parents;
-                h.lock_inputs = lock_inputs;
-                for r in &records {
-                    if !h.awaiting_after_fork(&r.txid) {
+            let (stale_forks, held, locks_over) =
+                self.hub.history.with_wallet_records(wallet, |h, locks| {
+                    h.set_loaded_coins(loaded_coins);
+                    h.load_incomplete = !complete;
+                    let first_load = !h.loaded;
+                    h.loaded = true;
+                    h.unreadable_records = unreadable;
+                    h.unread_holds = unread_holds;
+                    h.listing_gap = listing_gap;
+                    h.marks_unread = marks_unread;
+                    h.abandoned_unread = abandoned_unread;
+                    h.abandoned_uncopied = abandoned_uncopied;
+                    h.put_back_unread = put_back.is_none();
+                    h.put_back = put_back.unwrap_or_default();
+                    h.lock_parents = lock_parents;
+                    h.lock_inputs = lock_inputs;
+                    for r in &records {
+                        if !h.awaiting_after_fork(&r.txid) {
+                            h.upsert_with_locks(r, None, locks);
+                        }
+                    }
+                    let held: HashSet<Txid> = in_memory.iter().map(|r| r.txid).collect();
+                    h.apply_pre_load_forks(&records, &held, locks.overflow);
+                    for r in &in_memory {
                         h.upsert_with_locks(r, None, locks);
                     }
-                }
-                let held: HashSet<Txid> = in_memory.iter().map(|r| r.txid).collect();
-                h.apply_pre_load_forks(&records, &held, locks.overflow);
-                for r in &in_memory {
-                    h.upsert_with_locks(r, None, locks);
-                }
-                h.session_held.extend(in_memory.iter().map(|r| r.txid));
-                h.mark_abandoned(&abandoned);
-                h.defeats = defeats;
-                h.defeats_swept = defeats_swept;
-                h.fill_dropped_inputs(&drop_inputs);
-                for (coin, hold) in rescan_holds {
-                    h.rescan_holds.entry(coin).or_insert(hold);
-                }
-                for (t, cause) in &dropped {
-                    (h.drops).insert(*t, crate::history::DropInfo::new(*cause));
-                }
-                h.restore_holds_unread = restore_holds.as_ref().is_none_or(|(_, pending)| *pending);
-                if let Some((holds, _)) = &restore_holds {
-                    h.restore_holds = holds.clone();
-                }
-                if complete {
-                    h.add_unrecorded_sends(&sent, &settled, self.network.core_network());
-                    for txid in sent.keys() {
-                        h.remember_if_buffered(txid, locks);
+                    h.session_held.extend(in_memory.iter().map(|r| r.txid));
+                    h.mark_abandoned(&abandoned);
+                    h.defeats = defeats;
+                    h.defeats_swept = defeats_swept;
+                    h.fill_dropped_inputs(&drop_inputs);
+                    for (coin, hold) in rescan_holds {
+                        h.rescan_holds.entry(coin).or_insert(hold);
                     }
-                }
-                // What this session's first load finds spent by an unmined
-                // transaction: a lock on it may have been heard before the
-                // open, and is gone with that session.
-                if first_load {
-                    let carried: Vec<OutPoint> = (h.txs.values())
-                        .filter(|e| e.context.block_info().is_none())
-                        .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
-                        .collect();
-                    h.carried_spends.extend(carried);
-                }
-                for t in &beaten_locks {
-                    if let Some(e) = h.txs.get_mut(t) {
-                        e.instant_locked = true;
+                    for (t, cause) in &dropped {
+                        (h.drops).insert(*t, crate::history::DropInfo::new(*cause));
                     }
-                }
-                // Stored apart from the records, which can still say mempool.
-                for t in info
-                    .into_iter()
-                    .flat_map(|i| i.core_wallet.instant_send_locks())
-                {
-                    h.set_instant_locked(t);
-                }
-                for (txid, entry) in h.txs.iter_mut() {
-                    if let Some(t) = seen.get(&txid.to_string()) {
-                        entry.first_seen = Some(*t);
+                    h.restore_holds_unread =
+                        restore_holds.as_ref().is_none_or(|(_, pending)| *pending);
+                    if let Some((holds, _)) = &restore_holds {
+                        h.restore_holds = holds.clone();
                     }
-                }
-                if !forks_read {
+                    if complete {
+                        h.add_unrecorded_sends(&sent, &settled, self.network.core_network());
+                        for txid in sent.keys() {
+                            h.remember_if_buffered(txid, locks);
+                        }
+                    }
+                    // What this session's first load finds spent by an unmined
+                    // transaction: a lock on it may have been heard before the
+                    // open, and is gone with that session.
+                    if first_load {
+                        let carried: Vec<OutPoint> = (h.txs.values())
+                            .filter(|e| e.context.block_info().is_none())
+                            .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
+                            .collect();
+                        h.carried_spends.extend(carried);
+                    }
+                    for t in &beaten_locks {
+                        if let Some(e) = h.txs.get_mut(t) {
+                            e.instant_locked = true;
+                        }
+                    }
+                    // Stored apart from the records, which can still say mempool.
+                    for t in info
+                        .into_iter()
+                        .flat_map(|i| i.core_wallet.instant_send_locks())
+                    {
+                        h.set_instant_locked(t);
+                    }
+                    for (txid, entry) in h.txs.iter_mut() {
+                        if let Some(t) = seen.get(&txid.to_string()) {
+                            entry.first_seen = Some(*t);
+                        }
+                    }
                     let chainlock = (info
                         .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref()))
                     .map(|c| c.block_height);
-                    fork_marks.extend(crate::fork_marks::unread_marks(&h.txs, chainlock));
-                }
-                let stale = h.replaced_by_forks(fork_marks, &fork_locked);
-                h.load_block_spends(&block_spends);
-                (stale, to_hold(h, unsettled, claims, &block_spends))
-            });
+                    if !forks_read {
+                        fork_marks.extend(crate::fork_marks::unread_marks(&h.txs, chainlock));
+                    }
+                    let stale = h.replaced_by_forks(fork_marks, &fork_locked);
+                    h.load_block_spends(&block_spends);
+                    let locks_over = h.load_locks_awaited(locks_awaited, chainlock, |t| {
+                        info.is_some_and(|i| i.core_wallet.instant_send_locks().contains(t))
+                    });
+                    (
+                        stale,
+                        to_hold(h, unsettled, claims, &block_spends),
+                        locks_over,
+                    )
+                });
+            if !locks_over.is_empty() {
+                let appdb = Arc::clone(&live.appdb);
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) =
+                        crate::dropped_locks::forget_awaited(&appdb, wallet, &locks_over)
+                    {
+                        tracing::warn!(%wallet, error = %e, "could not forget the locks that came back");
+                    }
+                });
+            }
             for (txid, send) in held {
                 self.hub.hold_sent(wallet, txid, send);
             }

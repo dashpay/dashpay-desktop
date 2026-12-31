@@ -880,7 +880,9 @@ impl NetworkSession {
                     txid: txid.to_string(),
                 }),
                 Some(ActivityRefusal::SpvNotRunning) => spv_held = true,
-                Some(ActivityRefusal::Tx(TxActionRefusal::InstantLocked)) => {
+                Some(ActivityRefusal::Tx(
+                    TxActionRefusal::InstantLocked | TxActionRefusal::LockAwaited,
+                )) => {
                     locked.get_or_insert(txid);
                 }
                 Some(_) => {}

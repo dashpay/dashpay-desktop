@@ -107,6 +107,12 @@ describe("a refused abandon", () => {
     expect(actionProblem({ code: "rescan_in_progress", message: "a rescan is in progress", data: null }, "resend")).toBe("The wallet is catching up with the network. Try again once it has finished.");
   });
 
+  it("says why a payment locked before the update can't be abandoned, and that this ends, from the catalog", () => {
+    expect(actionProblem(refused("lockAwaited", "engine text"), "abandon")).toBe(
+      "This can't be abandoned: the network had confirmed it before DashPay Desktop was updated. It shows as confirmed again by itself once the app hears that from the network.",
+    );
+  });
+
   it("says why a payment with a locked or confirmed later payment can't be abandoned, from the catalog", () => {
     expect(actionProblem(refused("settledDescendant", "engine text"), "abandon")).toBe(
       "This can't be abandoned: a later transaction that depends on it has already confirmed.",

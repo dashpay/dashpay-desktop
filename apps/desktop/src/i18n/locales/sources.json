@@ -1,6 +1,7 @@
 {
   "activity.abandon.catchingUp": "a2a2ff51b9",
   "activity.abandon.checkingSpentCoins": "937621979f",
+  "activity.abandon.lockAwaited": "c2b89e33bb",
   "activity.abandon.notSpending": "9cb8b4e9de",
   "activity.abandon.platformFunding": "e26a2a71c8",
   "activity.abandon.recordUnreadable": "0a1a4092e0",

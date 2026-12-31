@@ -156,6 +156,8 @@ export interface SendWorld {
   /** Abandoned payments a coin of which the engine's rescan is still checking before giving it
    * back (`checkingSpentCoins`). */
   checkingSpentCoins: string[];
+  /** Unconfirmed payments InstantSend had locked before the update: Abandon isn't offered (`lockAwaited`). */
+  lockAwaited: string[];
   /** The wallet is catching up after a chain fork: Abandon and Remove Unconfirmed are refused with
    * `rescan_in_progress`. */
   catchingUp: boolean;
@@ -189,6 +191,7 @@ export const newSendWorld = (): SendWorld => ({
   debitUnknown: [],
   abandonedSweepChunks: [],
   checkingSpentCoins: [],
+  lockAwaited: [],
   catchingUp: false,
   restoreHeld: [],
   rescanHold: false,
@@ -1154,12 +1157,13 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
         inMempool: null,
         abandoned: row.status.kind === "abandoned",
         canAbandon:
-          (abandonRefusal(row, world.send.unlocksExpired) === null && !world.send.settledChildHidden.includes(txid) && !world.send.platformFundingHidden.includes(txid)) ||
+          (abandonRefusal(row, world.send.unlocksExpired) === null && !world.send.lockAwaited.includes(txid) && !world.send.settledChildHidden.includes(txid) && !world.send.platformFundingHidden.includes(txid)) ||
           world.send.rescanFirst.includes(txid),
         canResend: resendRefusal(row) === null || (row.status.kind === "abandoned" && world.send.abandonedSweepChunks.includes(txid)),
         dustLockedOutputs: [],
         withheldOutputs: withheldCoins(wallet(world, walletId).coins, txid).map((u) => u.outpoint),
         checkingSpentCoins: world.send.checkingSpentCoins.includes(txid),
+        lockAwaited: world.send.lockAwaited.includes(txid),
         lastAnnouncedAt: world.send.announced[txid] ?? null,
         restoreHeld: world.send.restoreHeld.includes(txid),
       };
@@ -1172,6 +1176,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       if (ctx.world.restored) throw refused("restored");
       if (ctx.world.send.rescanFirst.includes(txid)) throw refused("rescanFirst");
       if (ctx.world.send.recordUnreadable.includes(txid)) throw refused("recordUnreadable", walletId);
+      if (ctx.world.send.lockAwaited.includes(txid)) throw refused("lockAwaited");
       if (ctx.world.send.settledChild.includes(txid) || ctx.world.send.settledChildHidden.includes(txid)) throw refused("settledDescendant");
       if (ctx.world.send.platformFunding.includes(txid) || ctx.world.send.platformFundingHidden.includes(txid)) throw refused("platformFunding");
       if (ctx.world.send.withSeller.includes(txid)) throw refused("withSeller");

@@ -1710,6 +1710,12 @@ fn p2pkh_signer(script: &dashcore::Script) -> Option<ScriptBuf> {
     Some(ScriptBuf::new_p2pkh(&key.pubkey_hash()))
 }
 
+/// Whether `txid` is one of `awaited` ([`WalletHistory::locks_awaited`]) that
+/// is still out of a block and not abandoned.
+pub(crate) fn awaits_its_lock(awaited: &BTreeSet<Txid>, txid: &Txid, entry: &TxEntry) -> bool {
+    awaited.contains(txid) && !entry.is_abandoned() && entry.context.block_info().is_none()
+}
+
 /// Whether the history knows an InstantSend lock of `e`: its flag or its
 /// context.
 pub(crate) fn instant_locked(e: &TxEntry) -> bool {
@@ -1899,6 +1905,10 @@ pub(crate) struct WalletHistory {
     /// unverified stored lock row (#1311): they count as locked, but list
     /// without a lock and offer Abandon, as on the sweep path (#859).
     pub(crate) fork_unverified: BTreeSet<Txid>,
+    /// Payments whose verified lock the upgrade of a 1.0 store dropped
+    /// ([`crate::dropped_locks`]): they list without a lock, but the network
+    /// has them, so out of a block they can't be abandoned.
+    pub(crate) locks_awaited: BTreeSet<Txid>,
     /// Coins forks this session restored or found unspent. A verified lock
     /// arriving after the fork can identify a restored coin in this set.
     detected_fork_coins: HashSet<OutPoint>,
@@ -2013,9 +2023,11 @@ impl WalletHistory {
 
     /// [`Self::knows_instant_lock`] for Abandon: a record locked only by
     /// an unverified stored row ([`Self::fork_unverified`]) can be
-    /// abandoned unless this session verified its lock.
+    /// abandoned unless this session verified its lock. One that waits for
+    /// its lock again ([`Self::locks_awaited`]) can't.
     pub(crate) fn lock_refuses_abandon(&self, txid: &Txid, entry: &TxEntry) -> bool {
         (instant_locked(entry) && !self.fork_unverified.contains(txid))
+            || awaits_its_lock(&self.locks_awaited, txid, entry)
             || (!entry.abandoned && self.session_locks.contains(txid))
     }
 
@@ -2846,6 +2858,29 @@ impl WalletHistory {
         stale
     }
 
+    /// Fills [`Self::locks_awaited`] at a load with `awaited`, or with every
+    /// payment out of a block when they did not read. Returns those that are
+    /// over: a lock is back (`locked`), or a ChainLocked block has it.
+    pub(crate) fn load_locks_awaited(
+        &mut self,
+        awaited: Option<BTreeSet<Txid>>,
+        chainlock: Option<u32>,
+        locked: impl Fn(&Txid) -> bool,
+    ) -> BTreeSet<Txid> {
+        let Some(awaited) = awaited else {
+            self.locks_awaited = (self.txs.iter())
+                .filter(|(_, e)| e.context.block_info().is_none())
+                .map(|(t, _)| *t)
+                .collect();
+            return BTreeSet::new();
+        };
+        let (over, waiting) = awaited.into_iter().partition(|t| {
+            locked(t) || (self.txs.get(t)).is_some_and(|e| chain_locked(&e.context, chainlock))
+        });
+        self.locks_awaited = waiting;
+        over
+    }
+
     /// The records a load or the synced headers took out of their block, with that
     /// block's height and hash, while still out of a block.
     pub(crate) fn fork_demoted_blocks(&self) -> Vec<(Txid, u32, dashcore::BlockHash)> {
@@ -3596,6 +3631,8 @@ pub(crate) struct ChainView<'a> {
     pub payees: &'a Payees,
     /// The transactions this app dropped, resolved ([`drop_states`]).
     pub drops: &'a Drops,
+    /// [`WalletHistory::locks_awaited`].
+    pub locks_awaited: &'a BTreeSet<Txid>,
     /// [`WalletHistory::fork_unverified`]: listed without a lock, and
     /// Abandon is offered.
     pub lock_unverified: &'a BTreeSet<Txid>,
@@ -5066,6 +5103,7 @@ mod tests {
                 funding: &crate::history::NO_FUNDING,
                 drops: &crate::history::NO_DROPS,
                 lock_unverified: &crate::history::NO_UNVERIFIED,
+                locks_awaited: &crate::history::NO_UNVERIFIED,
             }
         }
 

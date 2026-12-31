@@ -168,6 +168,7 @@ impl Pure {
             payees: &self.payees,
             drops: &crate::history::NO_DROPS,
             lock_unverified: &crate::history::NO_UNVERIFIED,
+            locks_awaited: &crate::history::NO_UNVERIFIED,
         }
     }
 

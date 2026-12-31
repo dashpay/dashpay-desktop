@@ -445,7 +445,7 @@ export function actionOffer(applies: boolean, walletRestored: boolean | undefine
 }
 
 /** What a failed Abandon or Resend says: the engine's message, but the steps of a `rescanFirst`
- * refusal, why a `settledDescendant`, `platformFunding`, `withSeller` or `changed` one wasn't abandoned, which open wallet (of `wallets`)
+ * refusal, why a `lockAwaited`, `settledDescendant`, `platformFunding`, `withSeller` or `changed` one wasn't abandoned, which open wallet (of `wallets`)
  * a `recordUnreadable` one names, and that an Abandon refused while the wallet catches up can be
  * tried once it has, from the catalog. */
 export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: readonly WalletSummary[] = []): string {
@@ -454,6 +454,7 @@ export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: r
   if (what === "abandon" && hasCode(e, "rescan_in_progress")) return t("activity.abandon.catchingUp");
   if (isAppError(e) && e.data?.kind === "txAction") {
     if (e.data.refusal === "rescanFirst") return t("activity.abandon.rescanFirst");
+    if (e.data.refusal === "lockAwaited") return t("activity.abandon.lockAwaited");
     if (e.data.refusal === "settledDescendant") return t("activity.abandon.settledChild");
     if (e.data.refusal === "platformFunding") return t("activity.abandon.platformFunding");
     if (e.data.refusal === "restored") return t("activity.abandon.restoredGate");
@@ -488,10 +489,23 @@ export function CheckingSpentCoinsLine({ x }: { x: Pick<TxDetailExtrasInfo, "aba
   );
 }
 
+/** Why an unconfirmed payment has no Abandon while the update waits to hear of its InstantSend lock again. */
+export function LockAwaitedLine({ x }: { x: Pick<TxDetailExtrasInfo, "lockAwaited"> | undefined }) {
+  if (!x?.lockAwaited) return null;
+  return (
+    <p className="tx-detail-dropped" data-testid="tx-detail-lock-awaited">
+      {t("activity.abandon.lockAwaited")}
+    </p>
+  );
+}
+
 function CoinLines({ walletId, txid }: { walletId: string; txid: string }) {
   const x = useTxDetailExtras(walletId, txid).data;
   return (
-    <CheckingSpentCoinsLine x={x} />
+    <>
+      <CheckingSpentCoinsLine x={x} />
+      <LockAwaitedLine x={x} />
+    </>
   );
 }
 

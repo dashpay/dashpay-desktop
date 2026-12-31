@@ -12,6 +12,8 @@ const PENDING = en.coins.pendingUnproven;
 const HINT = en.activity.abandon.unprovenParentHint;
 const CHECKING_TXID = "e8".repeat(32);
 const CHECKING = en.activity.abandon.checkingSpentCoins;
+const LOCK_AWAITED_TXID = "e9".repeat(32);
+const LOCK_AWAITED = en.activity.abandon.lockAwaited;
 
 async function shot(page: Page, name: string, theme: Theme) {
   const dir = process.env.DW_PU_SHOTS;
@@ -71,6 +73,21 @@ test.describe("A withheld coin", () => {
       await expect(page.getByTestId("tx-detail-checking-spent-coins")).toHaveText(CHECKING);
       expect(await seriousAxeViolations(page)).toEqual([]);
       await shot(page, "tx-detail-checking", theme);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  for (const theme of FUNCTIONAL_THEMES) {
+    test(`a payment locked before the update says why it can't be abandoned (${theme})`, async ({ page }) => {
+      const errors = trackPageErrors(page);
+      await page.goto(fixtureUrl("lock-awaited", theme));
+      await page.getByTestId("sidebar-activity").click();
+      await page.getByTestId("tx-list").waitFor();
+      await page.locator(`button.tx-row[data-txid="${LOCK_AWAITED_TXID}"]`).click();
+      await expect(page.getByTestId("tx-detail-lock-awaited")).toHaveText(LOCK_AWAITED);
+      await expect(page.getByTestId("tx-abandon")).toHaveCount(0);
+      expect(await seriousAxeViolations(page)).toEqual([]);
+      await shot(page, "tx-detail-lock-awaited", theme);
       expect(errors).toEqual([]);
     });
   }
