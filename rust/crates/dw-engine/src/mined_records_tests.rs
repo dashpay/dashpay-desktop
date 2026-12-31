@@ -12,6 +12,7 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use platform_wallet::AssetLockStatus;
 use platform_wallet::changeset::PlatformWalletPersistence;
 
+use super::own_spend_balance_tests::stored_unspent;
 use super::own_spend_disk_tests::{
     COIN, FUNDED_AT, TIP, chain_lock, coins, eventually, foreign, fresh_address, funding,
     header_chain, spendable_for, start_offline_spv, wait_stored,
@@ -208,7 +209,10 @@ impl Fx {
         let fx = Self::with([1, 0], pays).lose_their_blocks();
         relay(&fx.engine, &fx.session, fx.id, &fx.locks[0]);
         let fx = fx.reopen();
-        assert!(fx.holds_the_change());
+        let change = OutPoint::new(fx.locks[0].txid(), 1);
+        assert!(stored_unspent(&fx.session, fx.id, change));
+        // The load keeps what an unfinished asset lock spends.
+        assert_eq!(fx.holds_the_change(), pays);
         fx
     }
 
@@ -609,7 +613,11 @@ fn a_repair_a_busy_store_keeps_is_an_error() {
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(fx.put_back().is_err());
     other.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(fx.put_back().unwrap(), 0, "the first repair is written");
+    assert_eq!(
+        fx.put_back().unwrap(),
+        2,
+        "a refused write left nothing behind"
+    );
     fx.reopen().assert_in_their_blocks("put back");
 }
 

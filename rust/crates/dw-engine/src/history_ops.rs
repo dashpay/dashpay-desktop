@@ -15,6 +15,7 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::managed_account::managed_core_funds_account::ManagedCoreFundsAccount;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
+use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::PlatformWalletInfo;
 use platform_wallet::changeset::PlatformWalletPersistence;
@@ -1254,11 +1255,19 @@ impl NetworkSession {
         } in loaded
         {
             let info = wm.get_wallet_info(&wallet.0);
+            // The load applies a tracked asset lock again from its row, always out of a
+            // block: a stored record that names one says more.
+            let in_blocks: HashSet<Txid> = (records.iter())
+                .filter(|r| r.context.block_info().is_some())
+                .map(|r| r.txid)
+                .collect();
+            let replayed = |r: &TransactionRecord| {
+                matches!(r.context, TransactionContext::Mempool) && in_blocks.contains(&r.txid)
+            };
             let in_memory: Vec<TransactionRecord> = info
                 .map(|info| {
-                    info.core_wallet
-                        .transaction_history()
-                        .into_iter()
+                    (info.core_wallet.transaction_history().into_iter())
+                        .filter(|r| !replayed(r))
                         .cloned()
                         .collect()
                 })

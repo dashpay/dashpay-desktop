@@ -1847,8 +1847,7 @@ pub(crate) struct WalletHistory {
     pub rescan_holds: BTreeMap<OutPoint, crate::rescan_hold::RescanHold>,
     /// Transactions key-wallet held this session: its records when the
     /// history was filled at open and each one its events named since.
-    /// Records only read from storage are not among them (platform-wallet
-    /// rebuilds no records at load).
+    /// Records only read from storage are not among them.
     pub session_held: HashSet<Txid>,
     /// Verified locks whose transaction or one of its inputs belongs to
     /// this wallet, or whose input is an output of a transaction the

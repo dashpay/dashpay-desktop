@@ -1441,7 +1441,7 @@ fn held(engine: &Engine, session: &NetworkSession, id: WalletId) -> BTreeSet<Out
 /// Whether wallet.sqlite holds `outpoint` as an unspent coin of `id`. The
 /// store keys a coin by its outpoint in bincode varint: the txid's length,
 /// the txid, then the vout (one byte below 251).
-fn stored_unspent(session: &NetworkSession, id: WalletId, outpoint: OutPoint) -> bool {
+pub(super) fn stored_unspent(session: &NetworkSession, id: WalletId, outpoint: OutPoint) -> bool {
     stored_spent(session, id, outpoint) == Some(false)
 }
 

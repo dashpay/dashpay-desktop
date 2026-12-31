@@ -1,6 +1,7 @@
 //! Payments in a block keep it through a start (#3061).
 //!
-//! No load gives key-wallet the records of the store back, so a payment that is
+//! No load gives key-wallet the stored records back (an unfinished asset lock
+//! comes back from its own row, out of any block), so a payment that is
 //! handed to dash-spv again after a start counts as new there, and unconfirmed:
 //! its record takes the place of the stored one, which had its block, and its
 //! change is withheld from the next start on. The library sends every asset
@@ -254,8 +255,11 @@ impl NetworkSession {
         wallet: &platform_wallet::PlatformWallet,
         txid: Txid,
     ) -> Result<(), EngineError> {
+        // One out of a block can be the copy the load made of the lock's row.
         let known = |info: &platform_wallet::PlatformWalletInfo| {
-            (info.core_wallet.accounts.all_accounts().into_iter()).any(|a| a.has_transaction(&txid))
+            (info.core_wallet.accounts.all_accounts().iter())
+                .filter_map(|a| a.transactions().get(&txid))
+                .any(|r| !matches!(r.context, TransactionContext::Mempool))
         };
         let id = WalletId(wallet.wallet_id());
         loop {
@@ -288,6 +292,9 @@ impl NetworkSession {
                 return Ok(());
             }
             let mut accounts = info.core_wallet.accounts.all_accounts_mut();
+            for account in &mut accounts {
+                account.transactions_mut().remove(&txid);
+            }
             // Any account's record makes the payment a known one.
             let own = (accounts.iter())
                 .position(|a| a.managed_account_type().to_account_type() == record.account_type);
