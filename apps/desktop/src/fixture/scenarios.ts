@@ -3286,6 +3286,14 @@ const SCENARIOS = {
   "protocol-equal": (t): World => ({ ...base(t, "default", true), protocolCompatibility: { networkVersion: 15, supportedVersion: 15 } }),
   /** Platform runs a newer protocol version (`16` > `15`): Home shows the advisory banner. */
   "protocol-upgraded": (t): World => ({ ...base(t, "default", true), protocolCompatibility: { networkVersion: 16, supportedVersion: 15 } }),
+  /** Protocol 16 is active while this fixture still has the pre-P2PQKH build. Every operation
+   * that would credit a legacy own address is refused before signing. */
+  "protocol16-refusals": (t): World => {
+    const world = base(t, "default", true);
+    world.protocolCompatibility = { networkVersion: 16, supportedVersion: 15 };
+    if (world.pending.platform) world.pending.platform.preCheck = "rulesUnsupported";
+    return world;
+  },
 } satisfies Record<string, (theme: ThemeName | null) => World>;
 
 export type ScenarioName = keyof typeof SCENARIOS;

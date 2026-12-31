@@ -32,7 +32,8 @@ const KINDS = [
 ] as const;
 type Kind = (typeof KINDS)[number]["kind"];
 
-const shots = process.env.DW_SHOTS_DIR;
+const shots = process.env.DW_SHOTS_DIR ?? process.env.DW_ROUTE_SHOTS;
+const refusalThemes = shots ? (["light", "dark"] as const) : FUNCTIONAL_THEMES;
 
 async function shot(page: Page, theme: Theme, state: string) {
   if (!shots) return;
@@ -61,7 +62,22 @@ const platformState = (page: Page) =>
 const stillHeld = (page: Page, id: string) =>
   page.evaluate((i) => window.__dwFixture!.world.pending.platform!.activity.some((a) => a.id === i && a.mayLand), id);
 
-for (const theme of FUNCTIONAL_THEMES) {
+for (const theme of refusalThemes) {
+  test(`protocol 16 uses the upgraded-network refusal copy before any Platform operation (${theme})`, async ({ page }) => {
+    const errors = await open(page, "protocol16-refusals", theme);
+    await expect(page.getByTestId("protocol-advisory-banner")).toBeVisible();
+    await moveFromPlatform(page);
+    const before = await platformState(page);
+    await authorize(page, page.getByTestId("platform-move-go"));
+    await expect(page.getByTestId("platform-move-refusal")).toHaveText(KINDS[1].line);
+    expect(await platformState(page)).toBe(before);
+    await shot(page, theme, "protocol16-move-refusal");
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const theme of refusalThemes) {
   for (const { kind, line, retry, topUp } of KINDS) {
     test(`a move to the Dash wallet the pre-check refuses: ${kind} (${theme})`, async ({ page }) => {
       const errors = await open(page, "funded", theme);
