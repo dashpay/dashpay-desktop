@@ -18,6 +18,7 @@ cat > "$work/bin/gh" <<'EOF'
 [[ $2 != --paginate ]] || shift
 case $2 in
   */check-runs/*) f=${2#*/check-runs/}; f=notes-${f%%/*} ;;
+  "repos/o/r/actions/workflows/nightly.yml/runs?branch=main&per_page=100") f=runs ;;
   *) f=jobs ;;
 esac
 [[ -f $F/$f ]] || exit 1
@@ -26,7 +27,11 @@ EOF
 chmod +x "$work/bin/gh" "$work/ci/nightly-issue.sh"
 export PATH="$work/bin:$PATH" F=$work/f GH_REPO=o/r RUN=7 ATTEMPT=1 RUN_URL=https://x/runs/7 GITHUB_SHA=0123456789abcdef
 
-start() { rm -rf "$F"; mkdir "$F"; echo '{"jobs": []}' > "$F/jobs"; : > "$F/calls"; : > "$F/messages"; n=0; }
+run() { # run ID EVENT TIME: a run on main, in December
+  jq --argjson id "$1" --arg e "$2" --arg t "2026-12-$3:00Z" '.workflow_runs += [{id: $id, event: $e, created_at: $t}]' "$F/runs" > "$F/r"
+  mv "$F/r" "$F/runs"
+}
+start() { rm -rf "$F"; mkdir "$F"; echo '{"jobs": []}' > "$F/jobs"; echo '{"workflow_runs": []}' > "$F/runs"; run 7 workflow_dispatch 24T05:45; : > "$F/calls"; : > "$F/messages"; n=0; }
 job() { # job NAME CONCLUSION [NOTE]: a job of the night and what GitHub noted on it; the note "none" is one that never started
   n=$((n + 1))
   jq --argjson id "$n" --arg n "$1" --arg c "$2" '.jobs += [{id: $id, name: $n, conclusion: $c, html_url: "u", steps: [{}]}]' "$F/jobs" > "$F/j"
@@ -70,4 +75,19 @@ expect "jobs that cannot be listed are reported so" "failed " "failure"
 if grep -q "could not be listed" "$F/messages"; then echo "ok: in words"; else echo "FAIL: in words"; fail=1; fi
 start; job a success
 expect "a red result without a red job is still reported" "failed " "cancelled"
+
+start; job a failure; run 6 schedule 23T05:17; run 8 schedule 24T13:00
+expect "a late scheduled run of the same day does not silence the night it gave way to" "failed [a]" "failure"
+start; job a success; run 8 schedule 24T13:00
+expect "nor keep its green from closing the issue" "green " "success"
+start; job a failure; run 8 schedule 25T05:17
+expect "the next night does" "" "failure"
+start; job a failure; run 8 workflow_dispatch 24T13:00
+expect "and so does a newer one started by hand" "" "failure"
+start; job a failure; run 8 pull_request 25T05:17
+expect "a pull request's run does not" "failed [a]" "failure"
+start; job a failure; echo '{"workflow_runs": []}' > "$F/runs"; run 8 schedule 24T13:00
+expect "a night too old to be in the list reports nothing" "" "failure"
+start; job a failure; rm "$F/runs"
+expect "when the runs cannot be read, the issue is left as it is" "error" "failure"
 exit "$fail"

@@ -11,6 +11,7 @@ import { authorize, dashArrived, fixtureUrl, sendFromDash } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
 import { OLD_IDENTITY_STEPS } from "./oldIdentity";
+import { PAYMENT_QUESTIONS } from "./paymentQuestions";
 import { TAKEOVER_STEPS } from "./takeoverSteps";
 import { askToSign, SIGN_STATES } from "./signSheets";
 import { WAIT_STATES } from "./searchWaits";
@@ -125,6 +126,7 @@ const STATES: Record<string, State> = {
   },
   ...Object.fromEntries(Object.entries({ ...EARLIER_STATES, ...FINISH_STATES, ...WAIT_STATES }).map(([name, go]): [string, State] => [name, { scenario: "dashpay-registered", go }])),
   ...NAME_STATES,
+  ...PAYMENT_QUESTIONS,
   ...Object.fromEntries(
     Object.entries(OLD_IDENTITY_STEPS).map(([step, go]): [string, State] => [
       `sheet-old-identity-${step}`,

@@ -639,15 +639,17 @@ So, trimming only (no new runners):
 GitHub runs `schedule` triggers only from the repository's default branch, which is `main`. To start a run by
 hand: `gh workflow run nightly.yml --ref main`. A first job, `decide` (`ci/github/nightly-decide.sh`), skips the eleven
 jobs below when this very commit already passed all of them and no newer run of it failed, was cancelled or is unfinished;
-if it cannot read the earlier runs, they run. A re-run, or a dispatch with `-f force=true`, always runs them. The stable
+if it cannot read the earlier runs, they run. It skips them in a scheduled run too when another nightly on `main`, scheduled or
+started by hand, began that UTC day, was not cancelled and did not skip them itself: GitHub sometimes starts the schedule
+hours late, and a run started by hand in the meantime takes its place. A run started by hand is never skipped for that. A re-run, or a dispatch with `-f force=true`, always runs them. The stable
 gate passes over a run that skipped them and judges the one behind it. The nightly's overall status is all eleven jobs' (regtest,
 release-check, fee bounds, fuzz, kill -9, WebKit/visual Playwright, phone UI, Tauri E2E against dashd, deep-links, macOS and Windows).
 
-A scheduled run ends with the job "Report the nightly's result" (not in the table: it tests nothing). If one of
+A run on `main`, scheduled or started by hand, ends with the job "Report the nightly's result" (not in the table: it tests nothing). If one of
 those eleven jobs failed or ran out of time, it opens the issue "Nightly failure: GitHub Actions", labelled
 `nightly-failure`, or adds a comment to the open one; if all eleven passed, or were skipped because the commit
-had passed, it closes it (`ci/github/nightly-result.sh`). A night cancelled by hand before anything failed reports nothing. A run started by hand reports nothing, and neither does a night
-that is no longer the latest scheduled run. If a night cannot read which scheduled run is the latest, it
+had passed, it closes it (`ci/github/nightly-result.sh`). A night cancelled by hand before anything failed reports nothing. A run on another branch or a tag reports nothing, and neither does a night
+that is no longer the latest, or a scheduled run skipped because `main` had its nightly that day. If a night cannot read which run is the latest, it
 fails and leaves the issue as it is. The job can fail on its own (the checkout, or the issue API), which also
 turns the run red: then the eleven jobs' results say whether the night passed.
 

@@ -836,6 +836,7 @@ export function QuestionSheet({
   title,
   text,
   confirm,
+  back,
   testId,
   confirmTestId,
   onConfirm,
@@ -846,6 +847,8 @@ export function QuestionSheet({
   title: string;
   text: string;
   confirm: string;
+  /** The button that goes back, where Cancel could be taken for `confirm`. */
+  back?: string;
   testId: string;
   confirmTestId: string;
   onConfirm: () => void;
@@ -863,7 +866,7 @@ export function QuestionSheet({
       <p className="sheet-text">{text}</p>
       <div className="sheet-actions">
         <DashButton variant="tintedGray" data-autofocus={!(compact && cancelIsClose) || undefined} data-dismiss={cancelIsClose || undefined} data-testid={`${testId}-cancel`} onClick={onClose}>
-          {t("common.cancel")}
+          {back ?? t("common.cancel")}
         </DashButton>
         <DashButton
           variant="filledBlue"

@@ -218,15 +218,16 @@ function RouteWarning({ asking: { warns, answer }, walletId, network }: { asking
   );
 }
 
-/** Before a payment without an answer is cancelled, or put away once its transaction is gone (`gone`): Activity's
- * question before an Abandon. */
+/** Before a payment without an answer is cancelled, or put away once its transaction is gone (`gone`): what Activity
+ * says before an Abandon. */
 export function UnknownAsk({ gone = false, onClose, onConfirm }: { gone?: boolean; onClose: () => void; onConfirm: () => void }) {
   const tr = useT();
   return (
     <QuestionSheet
-      title={tr("pay.route.cancelAsk.title")}
-      text={tr("activity.abandon.spending")}
+      title={tr(gone ? "pay.route.cancelAsk.dismissTitle" : "pay.route.cancelAsk.title")}
+      text={tr("pay.route.cancelAsk.mayGo")}
       confirm={tr(gone ? "pay.route.card.dismiss" : "pay.route.cancelAsk.confirm")}
+      back={tr("pay.route.cancelAsk.keep")}
       testId="pay-route-cancel-ask"
       destructive
       confirmTestId="pay-route-cancel-yes"
@@ -342,6 +343,7 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
           title={tr("pay.route.cancelAsk.title")}
           text={tr("pay.route.cancelAsk.text")}
           confirm={tr("pay.route.cancelAsk.confirm")}
+          back={tr("pay.route.cancelAsk.keep")}
           testId="pay-route-cancel-ask"
           destructive
           confirmTestId="pay-route-cancel-yes"
