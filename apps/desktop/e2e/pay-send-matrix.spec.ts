@@ -530,18 +530,19 @@ for (const theme of FUNCTIONAL_THEMES) {
       expect(await asked()).toBe(open);
     });
 
-  test(`SEND-MATRIX from any coins, a held one refuses a payment to a Shielded address until it is free or spent (${theme})`, async ({ page }) => {
+  test(`SEND-MATRIX from any coins, a payment to a Shielded address leaves held ones out and is refused only while the free ones don't cover it (${theme})`, async ({ page }) => {
     const calls = (name: string) => page.evaluate((name) => window.__dwFixture!.calls.filter((c) => c === name).length, name);
-    type Change = "reserve" | "spend" | "arrive" | "lock" | "unlock" | "confirm";
+    type Change = "reserve" | "lock others" | "unlock others" | "spend" | "arrive alone" | "confirm" | "lock" | "unlock";
     const change = (what: Change) =>
       page.evaluate((what) => {
         const f = window.__dwFixture!;
         const wallet = f.world.wallets[0];
         const paid = wallet.coins.find((c) => c.amount === 19_698_287)!;
-        const arrived = () => wallet.coins.find((c) => c.amount === 1_234_567)!;
+        const arrived = () => wallet.coins.find((c) => c.amount === 51_234_567)!;
         if (what === "reserve") Object.assign(paid, { reserved: true, spendable: false });
+        if (what === "lock others" || what === "unlock others") for (const c of wallet.coins) if (c !== paid) c.userLocked = what === "lock others";
         if (what === "spend") wallet.coins = wallet.coins.filter((c) => c !== paid);
-        if (what === "arrive") wallet.coins.push({ ...wallet.coins[0], outpoint: { txid: "e5".repeat(32), vout: 0 }, amount: 1_234_567, confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, spendable: false });
+        if (what === "arrive alone") wallet.coins = [{ ...wallet.coins[0], outpoint: { txid: "e5".repeat(32), vout: 0 }, amount: 51_234_567, confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, spendable: false }];
         if (what === "lock" || what === "unlock") arrived().userLocked = what === "lock";
         if (what === "confirm") Object.assign(arrived(), { confirmations: 1, spendable: true });
         f.emit({ kind: "balances", walletId: wallet.summary.walletId, network: f.world.launch.network.dirName, balances: wallet.summary.balances! });
@@ -552,12 +553,25 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("sidebar-pay").click();
     await payShielded(page, "0.3");
     await expect(review).toBeEnabled();
-    for (const [what, pays] of [["reserve", false], ["spend", true], ["arrive", true], ["lock", false], ["unlock", true], ["confirm", true]] as const) {
+    const locked = (amount: string) => `Another ${amount} tDASH is locked or held. You can unlock coins in Coin selection.`;
+    const steps: [Change, string | null][] = [
+      ["reserve", null],
+      ["lock others", locked("30.39698287")],
+      ["unlock others", null],
+      ["spend", null],
+      ["arrive alone", "Another 0.51234567 tDASH isn't available yet. Try again later."],
+      ["confirm", null],
+      ["lock", locked("0.51234567")],
+      ["unlock", null],
+    ];
+    const problem = page.getByTestId("pay-problem");
+    for (const [what, refusal] of steps) {
       const asked = await calls("shield_payment_quote");
       await change(what);
       await expect.poll(() => calls("shield_payment_quote"), what).toBe(asked + 1);
-      await expect(review)[pays ? "toBeEnabled" : "toBeDisabled"]();
-      await expect(page.getByTestId("pay-problem")).toHaveCount(pays ? 0 : 1);
+      await expect(review)[refusal ? "toBeDisabled" : "toBeEnabled"]();
+      if (refusal) await expect(problem).toContainText(refusal);
+      else await expect(problem).toHaveCount(0);
       await page.waitForTimeout(400);
       expect(await calls("shield_payment_quote"), what).toBe(asked + 1);
     }
