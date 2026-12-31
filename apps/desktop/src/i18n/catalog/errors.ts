@@ -25,6 +25,17 @@ export const errors = {
   coinsLocked: "The coins to pay with are locked, or held by another payment.",
   tooManyInputs: "That uses too many coins at once. Try a smaller amount.",
   notEnough: "There isn't enough Dash for this and its fee.",
+  /** A typed funding was refused. {unit} is DASH on mainnet or tDASH on testnet. */
+  fundingSetAside: "A coin of 1,000 or 4,000 {unit} is set aside for a payment or a masternode. Try again once that is finished.",
+  /** After a funding shortfall. {amount} is the total held for all reasons, with its unit, or the mask for a hidden balance. Coin selection is the name in Tools. */
+  fundingHeld: {
+    userLocked: "Another {amount} is locked or held. You can unlock coins in Coin selection.",
+    dust: "Another {amount} is locked or held. Small coins are kept locked for protection; you can unlock them in Coin selection.",
+    masternode: "Another {amount} is locked or held, some of it for a masternode.",
+    reserved: "Another {amount} is locked or held, some of it for something unfinished. Finish it or wait, then try again.",
+    denomination: "Another {amount} is locked or held. Mixed coins are kept apart from this.",
+    unavailable: "Another {amount} isn't available yet. Try again later.",
+  },
   tooSmall: "This amount is too small.",
   stillSyncing: "The wallet is still syncing. Try again once it has finished.",
   platformOff: "This isn't available on this network.",

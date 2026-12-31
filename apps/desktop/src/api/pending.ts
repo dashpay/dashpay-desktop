@@ -37,6 +37,7 @@ export function fundAmount(r: { duffs: number; all?: boolean }, coinSet?: string
 }
 
 export interface RefusalMasks {
+  chain?: import("../format/amount").Chain;
   balance?: string;
   needed?: string;
 }

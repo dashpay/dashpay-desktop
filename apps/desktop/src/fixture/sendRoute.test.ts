@@ -167,23 +167,26 @@ describe("fixture coin control to a Shielded address", () => {
     await expect(backend.shieldPaymentQuote(W, TO, AMOUNT, [first.outpoint])).rejects.toMatchObject({ code: "shielded.coins_locked" });
   });
 
-  it("from any coins is refused for one held coin of an ordinary account, not for one of the CoinJoin account", async () => {
+  it("quotes an automatic Shielded payment from the free coin alone beside a held coin", async () => {
     install("shielded-empty");
     const { world } = fixture;
-    const second = world.wallets[0].coins.filter((c) => c.spendable)[1];
-    const quote = () => backend.shieldPaymentQuote(W, TO, AMOUNT, null);
-    await expect(quote()).resolves.toBeTruthy();
+    const [first, second] = await spendable();
+    const quote = (amount = AMOUNT) => backend.shieldPaymentQuote(W, TO, amount, null);
+    world.wallets[0].coins = [first, second];
+    await expect(quote(first.amount)).resolves.toBeTruthy();
     for (const hold of [{ userLocked: true }, { reserved: true }]) {
-      const saved = { ...second };
-      Object.assign(second, hold, { spendable: false });
-      await expect(quote()).rejects.toMatchObject({ code: "shielded.coins_locked" });
-      Object.assign(second, { coinjoinDenominated: true, coinjoinRounds: 4 });
+      const held = { ...second, ...hold, spendable: false };
+      world.wallets[0].coins = [first, held];
       await expect(quote()).resolves.toBeTruthy();
-      // The same coin on an ordinary account, as after a restore.
+      await expect(quote(first.amount)).rejects.toMatchObject({
+        code: "shielded.funding_insufficient",
+        data: { available: first.amount, held: second.amount, heldReason: "userLocked" in hold ? "userLocked" : "reserved" },
+      });
+      Object.assign(held, { coinjoinDenominated: true, coinjoinRounds: 4 });
+      await expect(quote()).resolves.toBeTruthy();
       world.coinjoin.restoredOutpoints = [`${second.outpoint.txid}:${second.outpoint.vout}`];
-      await expect(quote()).rejects.toMatchObject({ code: "shielded.coins_locked" });
+      await expect(quote()).resolves.toBeTruthy();
       world.coinjoin.restoredOutpoints = undefined;
-      Object.assign(second, saved);
     }
   });
 

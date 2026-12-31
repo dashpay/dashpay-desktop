@@ -3145,6 +3145,8 @@ async fn shield_plan(
         return Err(ShieldedError::FundingInsufficient {
             needed: total_duffs,
             available: spendable.duffs,
+            held: Some(spendable.held_duffs),
+            held_reason: spendable.held_reason,
         });
     }
     if spendable.protected > 0 {
@@ -3285,11 +3287,14 @@ async fn shield_max_plan(
 
 pub(crate) async fn shield_quote(
     session: &NetworkSession,
+    wallet: WalletId,
     lib: &impl ShieldedLib,
     duffs: u64,
 ) -> Result<ShieldQuote, ShieldedError> {
     keyset_closed(lib)?;
-    shield_plan(session, lib, duffs).await
+    let quote = shield_plan(session, lib, duffs).await?;
+    refreshed_step(session, wallet).await?;
+    Ok(quote)
 }
 
 /// The quote of a Core Max into the pool: the wallet's claim and its coin
@@ -3397,6 +3402,16 @@ pub(crate) fn next_step(
         }
     }
     unreachable!("the steps are unbounded")
+}
+
+async fn refreshed_step(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<String, PlatformError> {
+    if !session.leases.refresh_funding(wallet).await {
+        return Err(PlatformError::Unavailable);
+    }
+    next_step(session, wallet)
 }
 
 pub(crate) struct ShieldRecipient {
@@ -3524,6 +3539,18 @@ fn resume_plan(
         plan.push_str(&since.review);
     }
     dashcore::hashes::sha256::Hash::hash(plan.as_bytes()).to_byte_array()
+}
+
+pub(crate) async fn checked_payment_quote(
+    session: &NetworkSession,
+    wallet: WalletId,
+    lib: &impl ShieldedLib,
+    to: &str,
+    amount_duffs: u64,
+) -> Result<ShieldQuote, ShieldedError> {
+    let quote = payment_quote(session, lib, to, amount_duffs).await?;
+    refreshed_step(session, wallet).await?;
+    Ok(quote)
 }
 
 pub(crate) async fn payment_quote(
@@ -3757,10 +3784,7 @@ pub(crate) async fn shield_from(
             },
         ),
     };
-    if !session.leases.refresh_funding(wallet).await {
-        return Err(PlatformError::Unavailable.into());
-    }
-    let step = next_step(session, wallet)?;
+    let step = refreshed_step(session, wallet).await?;
     // Before the coins are held, as it may take a while.
     if let Some(to) = recipient {
         super::earlier_payment::admit(session, wallet, lib, to, payee, accepted, true).await?;
@@ -3958,6 +3982,15 @@ pub(super) async fn finish_lock(
         }
         return Err(match funded {
             Err(FundError::Refused(e) | FundError::NotSent(e) | FundError::Rejected(e)) => e.into(),
+            Err(FundError::Insufficient { needed, available }) => {
+                let balance = lib.spendable().await.ok();
+                ShieldedError::FundingInsufficient {
+                    needed,
+                    available,
+                    held: balance.map(|b| b.held_duffs),
+                    held_reason: balance.and_then(|b| b.held_reason),
+                }
+            }
             Err(FundError::CoinsLocked) => ShieldedError::CoinsLocked,
             Err(FundError::CoinsChanged) => ShieldedError::CoinsChanged,
             Err(FundError::BelowMinimum { min }) => ShieldedError::BelowMinimum { min, max: None },
@@ -7263,10 +7296,7 @@ impl ShieldedLib for PwShielded {
         let session = &self.pw.session;
         let fence = session.coin_fence(self.pw.wallet_id).await?;
         let snapshot = session.fenced_coins(&fence).await?;
-        Ok((snapshot.coins.iter())
-            .filter(|c| c.asset_lock_selectable(snapshot.height))
-            .map(|c| c.utxo.value())
-            .collect())
+        Ok(snapshot.funding_policy().values)
     }
 
     async fn shield_locks(&self) -> Vec<LockInfo> {
@@ -7328,30 +7358,13 @@ impl ShieldedLib for PwShielded {
     }
 
     async fn fund(&self, duffs: u64, permit: &CallPermit) -> Result<OutPoint, FundError> {
-        // At most `MAX_LOCK_INPUTS` coins, whatever key-wallet's selection
-        // picks (its BranchAndBound counts no inputs): the quote's check is
-        // largest first.
-        let signer = (permit.funding_signer())
-            .map_err(|e| FundError::Refused(e.into()))?
-            .with_input_cap(MAX_LOCK_INPUTS);
-        let funded = (self.pw)
-            .fund_lock_with(
+        self.pw
+            .fund_capped(
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
                 duffs,
-                0,
-                &signer,
+                permit,
             )
-            .await;
-        if signer.capped() {
-            tracing::info!(
-                ?funded,
-                "a shield's lock needed more than {MAX_LOCK_INPUTS} coins"
-            );
-            return Err(FundError::TooManyInputs {
-                max: MAX_LOCK_INPUTS as u64,
-            });
-        }
-        funded
+            .await
     }
 
     async fn wait_proof(&self, outpoint: OutPoint, timeout: Duration) -> Result<(), FundError> {

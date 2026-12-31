@@ -164,7 +164,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="shielded-quote-error">
-          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { balance: masked.mask, needed: hideNeeded || coreMax ? masked.mask : undefined })}
+          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { chain: masked.shown.chain, balance: masked.mask, needed: hideNeeded || coreMax ? masked.mask : undefined })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -383,7 +383,7 @@ export function ShieldedBody({ flow, walletId, network, status, hideNeeded = fal
   const reviewAgain = useContext(ShieldedReviewAgain);
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const refusal = step === "refused"
-    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { balance: fmt.mask, needed: hideNeeded || coreMax ? fmt.mask : undefined })
+    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { chain: fmt.shown.chain, balance: fmt.mask, needed: hideNeeded || coreMax ? fmt.mask : undefined })
     : undefined;
   const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (

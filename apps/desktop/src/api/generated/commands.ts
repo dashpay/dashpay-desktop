@@ -8202,6 +8202,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "registration.in_progress",
   "registration.funding_insufficient",
   "registration.coins_locked",
+  "registration.coins_changed",
   "registration.islock_timeout",
   "registration.recoverable",
   "registration.already_has_username",

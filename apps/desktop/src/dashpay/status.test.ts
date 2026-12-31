@@ -196,6 +196,17 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     expect(homeCard(inputs(REGISTERING, { registration: row({ waiting: "sync", holdsKey: false, running: false }) }))!.state).toBe("creating");
   });
 
+  it("shows the network unit and masks the held amount on a paused registration", () => {
+    const display = { chain: "test" as const, masked: () => "••••" };
+    const why = (reason: RegistrationFailure) => {
+      const registration = row({ phase: "failed", waiting: null, failure: reason });
+      return homeCard(inputs(REGISTERING, { registration, discreet: true, display }))!.lines[1];
+    };
+    expect(why(failure("registration.coins_locked"))).toContain("1,000 or 4,000 tDASH");
+    const short = failure("registration.funding_insufficient", { needed: "3002260", available: "1000000", held: "50000", heldReason: "unavailable" });
+    expect(why(short)).toBe("Not enough Dash to pay for the username: 0.0300226 tDASH needed. Another •••• isn't available yet. Try again later.");
+  });
+
   it("S13: a failure or an authorization wait pauses it, with Continue into the Join page", () => {
     const failed = row({ phase: "failed", waiting: null, failure: failure("registration.funding_insufficient", { needed: "3002260", available: "1000000" }) });
     expect(homeCard(inputs(REGISTERING, { registration: failed }))).toMatchObject({

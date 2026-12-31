@@ -478,6 +478,7 @@ enum When {
 /// How the scripted funding call ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FundScript {
+    Short,
     /// Locked by InstantSend in time.
     Ok,
     /// Broadcast; no InstantSend lock in the window.
@@ -539,6 +540,8 @@ impl World {
                 duffs: COIN,
                 inputs: 2,
                 protected: 0,
+                held_duffs: 0,
+                held_reason: None,
             },
             identities: vec![(0, b58(identity()))],
             balances: [(identity(), START_BALANCE)].into(),
@@ -840,6 +843,18 @@ impl TopUpLib for Fake {
             w.funds
         };
         match script {
+            FundScript::Short => {
+                self.w().spendable = Spendable {
+                    inputs: 1,
+                    held_duffs: 100_000_000,
+                    held_reason: Some(super::MaxHeldReason::UserLocked),
+                    ..Default::default()
+                };
+                return Err(FundError::Insufficient {
+                    needed: permit.funding_charge(),
+                    available: 0,
+                });
+            }
             FundScript::NotSent => {
                 return Err(FundError::NotSent(PlatformError::Internal {
                     detail: "no coins".into(),
@@ -951,6 +966,7 @@ impl TopUpLib for Fake {
             FundScript::NotSent
             | FundScript::LostUntracked
             | FundScript::RemovedBeforeSend
+            | FundScript::Short
             | FundScript::OverInputCap => unreachable!(),
         }
     }
@@ -1097,13 +1113,15 @@ fn a_quote_prices_the_top_up_and_refuses_what_cannot_be_funded() {
     lib.w().spendable.duffs = DUFFS + fee - 1;
     assert!(matches!(
         f.quote(&lib, DUFFS),
-        Err(CreditsError::FundingInsufficient { needed, available })
+        Err(CreditsError::FundingInsufficient { needed, available, .. })
             if needed == DUFFS + fee && available == DUFFS + fee - 1
     ));
     lib.w().spendable = Spendable {
         duffs: COIN,
         inputs: 2,
         protected: 1,
+        held_duffs: 0,
+        held_reason: None,
     };
     assert_eq!(code(f.quote(&lib, DUFFS)), "credits.coins_locked");
     // The top-up refuses alike, before it redeems its grant.
@@ -1325,6 +1343,33 @@ fn an_unconfirmed_apply_is_unknown_and_keeps_the_lock() {
     let balance = START_BALANCE + credited(DUFFS);
     assert_eq!(resumed.state, applied(Some(credited(DUFFS)), balance));
     assert_eq!(lib.counts(), (1, 2));
+}
+
+#[test]
+fn a_late_shortfall_reports_the_held_coin_on_a_top_up() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().fund_script = Some(FundScript::Short);
+    assert_eq!(
+        f.top_up(&lib, DUFFS).unwrap_err(),
+        CreditsError::FundingInsufficient {
+            needed: DUFFS + f.fee_bound(),
+            available: 0,
+            held: Some(100_000_000),
+            held_reason: Some(super::MaxHeldReason::UserLocked)
+        }
+    );
+}
+
+#[test]
+fn a_top_up_quote_names_an_unresolved_step_despite_free_coins() {
+    let f = fixture(false);
+    let lib = f.fake();
+    f.quote(&lib, DUFFS).unwrap();
+    lib.w().fund_script = Some(FundScript::LostUntracked);
+    let refused = f.top_up(&lib, DUFFS).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    assert_eq!(f.quote(&lib, DUFFS).unwrap_err(), refused);
 }
 
 /// A funding whose outcome is unknown (signed, nothing tracked) is never

@@ -799,6 +799,7 @@ pub(crate) struct FakeShielded {
     apply_hold: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Held while it is asked whose an address is.
     owns_hold: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    short_at_build: bool,
     /// Holds a funding once its permit is given, before anything is signed.
     fund_hold: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// A spend that succeeds adds no activity row of its own.
@@ -941,6 +942,8 @@ impl Default for FakeShielded {
                 duffs: 10_000_000_000,
                 inputs: 1,
                 protected: 0,
+                held_duffs: 0,
+                held_reason: None,
             },
             coins: vec![10_000_000_000],
             chosen: Mutex::default(),
@@ -1026,6 +1029,7 @@ impl Default for FakeShielded {
             unreadable_after_spend: AtomicBool::new(false),
             apply_hold: Mutex::default(),
             owns_hold: Mutex::default(),
+            short_at_build: false,
             fund_hold: Mutex::default(),
             no_row_on_spend: AtomicBool::new(false),
             fee_fails_after_a_spend: AtomicBool::new(false),
@@ -2065,6 +2069,12 @@ impl ShieldedLib for FakeShielded {
     /// call's signatures do not cover yet).
     async fn fund(&self, duffs: u64, permit: &CallPermit) -> Result<OutPoint, FundError> {
         crate::coins::pause_at(&self.fund_hold).await;
+        if self.short_at_build {
+            return Err(FundError::Insufficient {
+                needed: duffs + self.fee_bound().await.unwrap(),
+                available: 0,
+            });
+        }
         let n = self.funded.lock().unwrap().len() as u8 + 0x70;
         let (inputs, script) = match self.funds_next.lock().unwrap().take() {
             Some((inputs, script)) => (inputs, Some(script)),
@@ -2488,14 +2498,15 @@ fn the_gate_refuses_below_the_activation_after_a_proved_read() {
         "the status reads none"
     );
 
-    let refused = run(&fx, &below, |s, lib| async move {
+    let wallet = fx.wallet;
+    let refused = run(&fx, &below, move |s, lib| async move {
         let lib = &*lib;
         vec![
             code(pool::receive_address(lib).await),
             code(pool::history(lib, 0, 10).await),
             code(pool::send_quote(lib, &payee_text(), 1).await),
             code(pool::unshield_quote(lib, 1, None).await),
-            code(pool::shield_quote(&s, lib, 1).await),
+            code(pool::shield_quote(&s, wallet, lib, 1).await),
             code(pool::sync(&s, lib).await),
         ]
     });
@@ -3807,8 +3818,9 @@ fn history_shows_the_librarys_rows() {
 fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     let fx = Fixture::new(0);
     let quote = |lib: FakeShielded, duffs: u64| {
+        let wallet = fx.wallet;
         run(&fx, &Arc::new(lib), move |s, lib| async move {
-            pool::shield_quote(&s, &*lib, duffs).await
+            pool::shield_quote(&s, wallet, &*lib, duffs).await
         })
     };
     let pool_fee = pool::shield_pool_fee(version(LATEST)).unwrap();
@@ -3838,6 +3850,8 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
             duffs: 1_000_500,
             inputs: 1,
             protected: 0,
+            held_duffs: 0,
+            held_reason: None,
         },
         ..FakeShielded::default()
     };
@@ -3846,11 +3860,15 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
         ShieldedError::FundingInsufficient {
             needed: 1_001_000,
             available: 1_000_500,
+            held: Some(0),
+            held_reason: None,
         }
     );
     let locked = FakeShielded {
         spendable: Spendable {
             protected: 1,
+            held_duffs: 0,
+            held_reason: None,
             ..FakeShielded::default().spendable
         },
         ..FakeShielded::default()
@@ -4177,7 +4195,7 @@ fn a_refusal_while_shielded_syncs_is_not_synced_with_what_it_waits_for() {
                 let wait = match name.as_str() {
                     "send_quote" => wait_of(pool::send_quote(lib, &payee_text(), credits).await),
                     "unshield_quote" => wait_of(pool::unshield_quote(lib, credits, None).await),
-                    "shield_quote" => wait_of(pool::shield_quote(&s, lib, 100_000).await),
+                    "shield_quote" => wait_of(pool::shield_quote(&s, wallet, lib, 100_000).await),
                     "shield" => wait_of(
                         pool::shield(
                             &s,
@@ -5918,8 +5936,11 @@ fn a_used_payment_the_check_finds_blocks_no_new_shield() {
     });
     (restarted.spent_reads.lock().unwrap()).insert(at, SpentRead::Consumed);
     let quote = || {
-        run(&fx, &restarted, |s, lib| async move {
-            pool::shield_quote(&s, &*lib, 1_000_000).await.map(drop)
+        let wallet = fx.wallet;
+        run(&fx, &restarted, move |s, lib| async move {
+            pool::shield_quote(&s, wallet, &*lib, 1_000_000)
+                .await
+                .map(drop)
         })
     };
     assert_eq!(code(quote()), "shielded.shield_pending");
@@ -5967,8 +5988,11 @@ fn a_shield_lock_of_unknown_consumption_pends_until_a_proved_apply() {
     let fx = Fixture::new(0);
     let txid = |n: u8| lock(n, LockStatus::Broadcast).outpoint.txid;
     let quote = |lib: &Arc<FakeShielded>| {
-        run(&fx, lib, |s, lib| async move {
-            pool::shield_quote(&s, &*lib, 1_000_000).await.map(drop)
+        let wallet = fx.wallet;
+        run(&fx, lib, move |s, lib| async move {
+            pool::shield_quote(&s, wallet, &*lib, 1_000_000)
+                .await
+                .map(drop)
         })
     };
     let lib = Arc::new(FakeShielded {
@@ -6794,12 +6818,15 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
             duffs: 3_000_000,
             inputs: 100,
             protected: 0,
+            held_duffs: 0,
+            held_reason: None,
         },
         ..FakeShielded::default()
     });
     let quote = |duffs: u64| {
+        let wallet = fx.wallet;
         run(&fx, &lib, move |s, lib| async move {
-            pool::shield_quote(&s, &*lib, duffs).await
+            pool::shield_quote(&s, wallet, &*lib, duffs).await
         })
     };
     // 50 coins cover 1,499,000 + 1,000 exactly; one duff more takes 51.
@@ -6817,8 +6844,9 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
         coins: [vec![30_000; 99], vec![2_000_000]].concat(),
         ..FakeShielded::default()
     });
-    run(&fx, &lib, |s, lib| async move {
-        pool::shield_quote(&s, &*lib, 1_499_001).await
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, lib| async move {
+        pool::shield_quote(&s, wallet, &*lib, 1_499_001).await
     })
     .unwrap();
 }
@@ -8643,7 +8671,7 @@ fn a_shield_lock_of_51_coins_is_refused_by_its_signer_and_leaves_nothing() {
 /// A coin of a masternode collateral amount credited after a shield's coin
 /// check and before the library's selection, the wallet's only coin: the
 /// funding signer refuses the build before any signature, as no coin the
-/// check read free, and the shield reads `CoinsLocked` with nothing
+/// check read free, and the shield reads `CoinsChanged` with nothing
 /// released, no lock tracked and the call `Cancelled`.
 #[test]
 fn a_shield_refuses_a_coin_credited_after_its_coin_check() {
@@ -8709,7 +8737,7 @@ fn a_shield_refuses_a_coin_credited_after_its_coin_check() {
         let released = permit.signatures().released();
         (funded, permit.finish(false), released)
     });
-    assert_eq!(funded, Err(FundError::CoinsLocked));
+    assert_eq!(funded, Err(FundError::CoinsChanged));
     assert_eq!(released, 0, "refused before any signature");
     assert_eq!(outcome, FlowOutcome::Cancelled);
     assert!(
@@ -8788,8 +8816,11 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
     assert!(values.is_empty());
     assert_eq!(spendable.duffs, 0);
     assert!(
-        matches!(only_denom_res, Err(FundError::NotSent(_))),
-        "expected NotSent, got {only_denom_res:?}"
+        matches!(
+            only_denom_res,
+            Err(FundError::Insufficient { available: 0, .. })
+        ),
+        "expected a shortfall, got {only_denom_res:?}"
     );
     assert_eq!(only_denom_sigs, 0);
     let unlocked_after = engine.block_on(async {
@@ -8890,7 +8921,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let released = permit.signatures().released();
         (funded, permit.finish(false), released)
     });
-    assert_eq!(late_res, Err(FundError::CoinsLocked));
+    assert_eq!(late_res, Err(FundError::CoinsChanged));
     assert_eq!(late_sigs, 0);
     assert_eq!(late_outcome, FlowOutcome::Cancelled);
 }
@@ -9686,8 +9717,11 @@ fn assert_checking(fx: &Fixture, lib: &Arc<FakeShielded>, outpoint: OutPoint, pr
         "never settled"
     );
     assert!(lib.settles.lock().unwrap().is_empty(), "no settle");
-    let quoted = run(fx, lib, |s, lib| async move {
-        pool::shield_quote(&s, &*lib, 1_000_000).await.map(drop)
+    let wallet = fx.wallet;
+    let quoted = run(fx, lib, move |s, lib| async move {
+        pool::shield_quote(&s, wallet, &*lib, 1_000_000)
+            .await
+            .map(drop)
     });
     assert!(
         quoted.is_ok(),
@@ -9875,6 +9909,18 @@ fn check_again_keeps_the_outpoint_whatever_proof_the_library_derives() {
     );
     assert_eq!(check_again(&fx, &lib, outpoint), ShieldState::ProofWaiting);
     applied(6);
+    let refused = fx
+        .engine
+        .block_on(pool::shield_quote(&fx.s, fx.wallet, &*lib, 1_000_000))
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        ShieldedError::Platform(PlatformError::WillBeSent {
+            artifact: outpoint.txid.to_string(),
+        })
+    );
+    assert_eq!(shield_with(&fx, &lib).unwrap_err(), refused);
+    fx.s.leases.note_resumed(fx.wallet, outpoint.txid);
     assert_checking(&fx, &lib, outpoint, false);
 
     // Its ChainLock proof again, and a proved apply: settled.
@@ -9886,7 +9932,7 @@ fn check_again_keeps_the_outpoint_whatever_proof_the_library_derives() {
     applied(7);
     assert!(journal_settled(&fx).contains(&outpoint.txid));
     assert!(pending_of(&fx, &lib).is_empty());
-    let before = (before.0 + 2, before.1, before.2); // the two Checking quotes
+    let before = (before.0 + 4, before.1, before.2); // three quotes and the refused shield
     assert_no_funding(&lib, before);
 }
 
@@ -9939,6 +9985,72 @@ fn a_shield_failing_after_its_signature_stays_possibly_sent() {
     }
 }
 
+#[test]
+fn a_late_shortfall_reports_the_held_coin_on_a_shield() {
+    let fx = Fixture::new(0);
+    let mut lib = FakeShielded {
+        short_at_build: true,
+        ..Default::default()
+    };
+    lib.spendable.held_duffs = 100_000_000;
+    lib.spendable.held_reason = Some(super::MaxHeldReason::UserLocked);
+    *lib.funder.lock().unwrap() = Some((Arc::downgrade(&fx.s), fx.wallet));
+    assert_eq!(
+        shield_with(&fx, &Arc::new(lib)).unwrap_err(),
+        ShieldedError::FundingInsufficient {
+            needed: 1_001_000,
+            available: 0,
+            held: Some(100_000_000),
+            held_reason: Some(super::MaxHeldReason::UserLocked)
+        }
+    );
+}
+
+#[test]
+fn a_payment_quote_names_an_unresolved_payment_despite_free_coins() {
+    let fx = Fixture::new(0);
+    let wallet = fx.wallet;
+    let lib = Arc::new(FakeShielded::default());
+    *lib.funder.lock().unwrap() = Some((Arc::downgrade(&fx.s), wallet));
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
+    run(&fx, &lib, move |s, lib| async move {
+        let to = stranger().to_bech32m_string(Network::Regtest);
+        let quote = || pool::checked_payment_quote(&s, wallet, &*lib, &to, 1_000_000);
+        let plan = quote().await.unwrap();
+        let grant = payment_grant(&s, wallet, plan.total_duffs, plan.payment_plan);
+        let refused = pool::shield_to(
+            &s,
+            wallet,
+            &*lib,
+            FundAmount::Duffs { duffs: 1_000_000 },
+            &grant,
+            Some(&to),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code(), "platform.broadcast_unknown");
+        assert_eq!(quote().await.unwrap_err(), refused);
+    });
+}
+
+#[test]
+fn a_shield_quote_names_an_unresolved_step_despite_free_coins() {
+    use super::platform_fund_tests::{FakeFund, quote_of};
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeShielded::default());
+    *lib.funder.lock().unwrap() = Some((Arc::downgrade(&fx.s), fx.wallet));
+    let quote = || {
+        fx.engine
+            .block_on(pool::shield_quote(&fx.s, fx.wallet, &*lib, 1_000_000))
+    };
+    quote().unwrap();
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
+    let refused = shield_with(&fx, &lib).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    assert_eq!(quote().unwrap_err(), refused);
+    quote_of(&fx, &Arc::new(FakeFund::new(&fx)), 1_000_000).unwrap();
+}
+
 /// While an earlier shield may have been sent, its coins are what the next
 /// one lacks: the quote's refusal names that shield, which Repair settles.
 #[test]
@@ -9947,6 +10059,8 @@ fn a_shield_short_of_coins_an_earlier_one_holds_names_that_one() {
         ShieldedError::FundingInsufficient {
             needed: 2,
             available: 1,
+            held: None,
+            held_reason: None,
         },
         ShieldedError::CoinsLocked,
         ShieldedError::MaxHeld {
@@ -10159,8 +10273,8 @@ fn a_shield_is_refused_while_the_library_cannot_spend_from_the_key_set() {
     let lib = real_rows(&fx);
     let wallet = fx.wallet;
     lib.no_keyset_spends.store(true, Ordering::SeqCst);
-    let quoted = run(&fx, &lib, |s, lib| async move {
-        code(pool::shield_quote(&s, &*lib, 1_000_000).await)
+    let quoted = run(&fx, &lib, move |s, lib| async move {
+        code(pool::shield_quote(&s, wallet, &*lib, 1_000_000).await)
     });
     assert_eq!(quoted, "platform.unavailable");
     let max = run(&fx, &lib, move |s, lib| async move {

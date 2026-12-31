@@ -196,7 +196,7 @@ describe("two-step payment words", () => {
     expect(routeErrorText(held, "start", fmt, "core", true)).toBe("A selected coin can't pay a Shielded address. Choose confirmed coins that aren't locked, mixed or in use.");
     // With no coins chosen the wallet's own words stand.
     expect(routeErrorText(short, "start", fmt, "core")).toBe("Not enough Dash in your wallet: 0.77203 tDASH needed with the fee, 0.77193247 tDASH available.");
-    expect(routeErrorText(held, "start", fmt, "core")).toBe("Your Dash is reserved right now (for example by CoinJoin). Try again shortly.");
+    expect(routeErrorText(held, "start", fmt, "core")).toBe("A coin of 1,000 or 4,000 tDASH is set aside for a payment or a masternode. Try again once that is finished.");
   });
 
   it("is open while moving or ready only", () => {

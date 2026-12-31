@@ -7,6 +7,7 @@
 // close while the call runs and reopen to its result (as withdraw does).
 
 import { lostRecipient, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
+import { fundingSetAside, heldFundingText } from "../api/errorText";
 import { isAppError, type Backend } from "../api/backend";
 import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
 import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES, type RefusalMasks } from "../api/pending";
@@ -485,7 +486,10 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       if (brief) return t("transfer.shielded.error.insufficientShort");
       return d?.kind === "credits" ? t("transfer.shielded.error.insufficient", { needed: masks.needed ?? credits(String(d.needed)), available: masks.balance ?? credits(String(d.available)) }) : t("transfer.shielded.error.insufficientShort");
     case SHIELDED_CODES.fundingInsufficient:
-      return d?.kind === "duffs" ? t("transfer.shielded.error.fundingInsufficient", { needed: masks.needed ?? duffs(Number(d.needed)), available: masks.balance ?? duffs(Number(d.available)) }) : t("transfer.shielded.error.fundingInsufficientShort");
+      if (d?.kind !== "duffs") return t("transfer.shielded.error.fundingInsufficientShort");
+      const base = t("transfer.shielded.error.fundingInsufficient", { needed: masks.needed ?? duffs(Number(d.needed)), available: masks.balance ?? duffs(Number(d.available)) });
+      const held = heldFundingText(e, duffs, masks.balance);
+      return held === null ? base : `${base} ${held}`;
     case SHIELDED_CODES.belowMinimum:
       // A move whose last transition would fall under the minimum: the most under it that moves.
       if (d?.kind === "creditRange") return t("transfer.shielded.error.moveUpTo", { amount: masks.balance ?? credits(String(d.max)) });
@@ -493,7 +497,7 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       if (d?.kind !== "number") return t("transfer.shielded.error.largerAmount");
       return kind === "add" ? t("transfer.shielded.error.belowMinimumAdd", { amount: duffs(Number(d.value)) }) : t("transfer.shielded.error.belowMinimum", { amount: credits(String(d.value)) });
     case SHIELDED_CODES.coinsLocked:
-      return t("transfer.shielded.error.coinsLocked");
+      return fundingSetAside(masks.chain);
     case SHIELDED_CODES.unrecordedSpend:
       return SHIELDED_COPY.unrecorded.refused;
     case SHIELDED_CODES.tipPending:

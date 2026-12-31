@@ -423,7 +423,28 @@ function sourceCoins(world: World, wallet: FixtureWallet, source: CoinSource): U
 const isSendAccount = (u: Utxo) => !u.coinjoinDenominated && u.coinjoinRounds === null;
 
 export function isAssetLockSpendable(coin: Utxo): boolean {
-  return isSendAccount(coin) && coin.spendable && !coin.userLocked && !coin.reserved && !coin.pendingUnproven && coin.excluded === null && (coin.confirmations > 0 || coin.instantLocked);
+  const held = coin as Utxo & { dustLocked?: boolean; masternodeHeld?: boolean; lockInput?: boolean };
+  const collateral = coin.amount === 100_000_000_000 || coin.amount === 400_000_000_000;
+  const trackedCollateral = Boolean(held.lockInput && collateral && !held.userLocked && !held.dustLocked);
+  return isSendAccount(coin) && coin.spendable && (trackedCollateral || (!coin.userLocked && !held.dustLocked && !coin.reserved && !coin.pendingUnproven && coin.excluded === null && !held.masternodeHeld)) && (coin.confirmations > 0 || coin.instantLocked);
+}
+
+/** The fixture's funding-policy summary, matching dw-engine's held amount and main reason. */
+export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
+  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !isAssetLockSpendable(coin));
+  const reasonOf = (coin: Utxo): "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable" => {
+    const c = coin as Utxo & { dustLocked?: boolean; masternodeHeld?: boolean };
+    if (c.masternodeHeld) return "masternode";
+    if (coin.reserved || coin.pendingUnproven) return "reserved";
+    if (c.dustLocked) return "dust";
+    if (coin.userLocked) return "userLocked";
+    if (coin.coinjoinDenominated) return "denomination";
+    return "unavailable";
+  };
+  const priority = ["userLocked", "dust", "masternode", "reserved", "denomination", "unavailable"] as const;
+  const reasons = new Set(held.map(reasonOf));
+  const heldReason = priority.find((reason) => reasons.has(reason));
+  return { held: held.reduce((sum, coin) => sum + coin.amount, 0), heldReason };
 }
 
 /** The engine's `mixing_idle`: no session mixing, and none still winding down. */
