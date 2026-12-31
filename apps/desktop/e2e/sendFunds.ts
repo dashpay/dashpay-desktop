@@ -16,7 +16,7 @@ export async function dashWalletHolds(page: Page, duffs: number) {
 }
 
 /** The balance the user picks under From; `auto` is the wallet's own choice. */
-export const pick = (page: Page, source: "auto" | "shielded" | "core" | "platform") => page.getByTestId(`pay-from-${source}`).click();
+export const pick = (page: Page, source: "auto" | "shielded" | "core" | "platform" | "mixed") => page.getByTestId(`pay-from-${source}`).click();
 
 /** A two-step payment from Platform to `address` is under way; `news`: the open form hears of it. */
 export async function twoStepTo(page: Page, address: string, news = false) {

@@ -30,7 +30,7 @@
 //!   contact profile's display name and avatar URL.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -265,6 +265,28 @@ impl Payees {
         (*self.scripts.get(script)?)
             .filter(|s| s.direction == ActivityDirection::Sent)
             .map(|s| s.contact)
+    }
+
+    /// Whether somebody else than `pair`'s contact has `script`.
+    pub(crate) fn somebody_else_has(
+        &self,
+        script: &ScriptBuf,
+        pair: &(Identifier, Identifier),
+    ) -> bool {
+        let theirs = |side: &Option<Side>| {
+            side.is_some_and(|s| {
+                (s.owner, s.contact) == *pair && s.direction == ActivityDirection::Sent
+            })
+        };
+        self.scripts.get(script).is_some_and(|side| !theirs(side))
+    }
+
+    /// The library's `Sent` entries for `pair`, and whether no other side's
+    /// account is on the same xpub.
+    pub(crate) fn payments_to(&self, pair: &(Identifier, Identifier)) -> (HashSet<Txid>, bool) {
+        let of = |(txid, pairs): (&Txid, &BTreeSet<_>)| pairs.contains(pair).then_some(*txid);
+        let payments = self.sent.iter().filter_map(of).collect();
+        (payments, !self.shared_pairs.contains(pair))
     }
 
     /// The counterparty record of `contact`.

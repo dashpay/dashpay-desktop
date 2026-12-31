@@ -2,6 +2,8 @@
 
 #[path = "abandoned_payment_tests.rs"]
 mod abandoned_payment_tests;
+#[path = "contact_lock_tests.rs"]
+mod contact_lock_tests;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -149,6 +151,20 @@ impl Wallet {
 
     pub(super) fn session(&self) -> Arc<NetworkSession> {
         Arc::clone(self.session.borrow().as_ref().unwrap())
+    }
+
+    /// The last block and those before it are final.
+    fn chain_locked(&self) {
+        let height = self.tip.get();
+        let block = super::block_with(self.block(height)).block_hash();
+        super::own_spend_disk_tests::chain_lock(
+            &self.engine,
+            &self.session(),
+            self.id,
+            height,
+            block,
+        );
+        self.session().hub.settle_rereads();
     }
 
     pub(super) fn block(&self, height: u32) -> Vec<Transaction> {

@@ -396,7 +396,7 @@ class Flow:
     # --- the AppImage
     def appimage(self):
         app = None
-        address, before = "", 0
+        address = txid = ""
 
         def start():
             nonlocal app
@@ -435,16 +435,31 @@ class Flow:
                 raise Failed(f"no testnet address: {address!r}")
             return f"testnet address {address}"
 
-        def own_payments():
-            """How often today's part of Activity says "Sent to yourself": the fixture has payments of other runs too."""
-            app.click("sidebar-activity")
-            time.sleep(1.5)
-            today = re.split(r"\n(?:Yesterday|Last week|This week|This month|Earlier)\b", app.text().split("\nToday\n", 1)[-1])[0]
-            return today.count("Sent to yourself") if "\nToday\n" in app.text() else 0
+        def confirm(seconds):
+            """Send in the window "Confirm payment", to its end. Returns the transaction ID it shows."""
+            go = "pay-confirm-send" if app.has("pay-confirm-send") else "pay-confirm-accept"
+            asked = app.has("pay-confirm-passphrase")
+            if not asked:
+                app.click(go, 60)
+                until("the payment on its way, or the passphrase asked", seconds,
+                      lambda: app.has("pay-result") or app.has("pay-confirm-passphrase"))
+                asked = not app.has("pay-result")
+            if asked:
+                app.type("pay-confirm-passphrase", PASS)
+                app.click(go, 60)
+                app.wait("pay-result", seconds)
+            until("the payment's result", seconds, lambda: not app.has("pay-sending"))
+            result = app.text("pay-result")
+            if "Payment sent" not in result:
+                raise Failed(result[:300])
+            sent = app.js("return document.querySelector('[data-testid=\"pay-result-txid\"] .identifier')?.title||''")
+            if not re.fullmatch(r"[0-9a-f]{64}", sent):
+                raise Failed(f"Payment sent, but with no transaction ID: {sent!r}")
+            app.click("pay-result-close")
+            return sent
 
         def send():
-            nonlocal before
-            before = own_payments()
+            nonlocal txid
             app.click("sidebar-pay")
             time.sleep(0.6)
             if app.has("pay-tabs-address"):
@@ -457,20 +472,18 @@ class Flow:
                 "return document.querySelector('[data-testid=\"pay-from-core\"] input')?.checked===true"))
             app.click("pay-continue", 120)
             app.wait("pay-confirm", 60)
-            if app.has("pay-confirm-passphrase"):
-                app.type("pay-confirm-passphrase", PASS)
-            app.click("pay-confirm-send" if app.has("pay-confirm-send") else "pay-confirm-accept", 60)
-            app.wait("pay-result", 120)
-            until("the payment's result", 120, lambda: not app.has("pay-sending"))
-            result = app.text("pay-result")
-            if "Payment sent" not in result:
-                raise Failed(result[:300])
-            app.click("pay-result-close")
+            txid = confirm(120)
             return f"0.001 tDASH to the wallet's own address {address}: Payment sent"
 
         def activity():
-            until("the payment in Activity", 60, lambda: own_payments() > before, every=1)
-            return f"lists the payment beside {before} earlier ones to itself today"
+            """This run's own payment, by its transaction ID: the fixture has payments of other runs today too."""
+            row = f'[data-txid="{txid}"]'
+            app.click("sidebar-activity")
+            until(f"the payment {txid} in Activity", 60, lambda: app.has(row), every=1)
+            said = " ".join(app.text(row).split())
+            if "Sent to yourself" not in said:
+                raise Failed(f"Activity lists the payment {txid} as {said!r}")
+            return f"lists this run's payment {txid}: {said}"
 
         def send_shielded():
             """As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there."""
@@ -498,7 +511,14 @@ class Flow:
             app.click("pay-continue", 120)
             until("a confirmation", 60, lambda: app.has("pay-route-confirm") or app.has("pay-confirm"))
             if not app.has("pay-route-confirm"):
-                raise Failed(f"Send offered another balance than Shielded, which holds {held}; nothing sent")
+                # Shielded can refuse to pay the address directly, for example with too many notes. It then pays through this window.
+                paid_from = app.js("return [...document.querySelectorAll('[data-testid^=\"pay-confirm-from-\"]')].map(e=>e.innerText.trim())")
+                if paid_from != ["Shielded balance"]:
+                    raise Failed(f"Send offered {' and '.join(paid_from) or 'the Dash wallet'}, not Shielded, which holds {held}; nothing sent")
+                begin = time.monotonic()
+                sent = confirm(900)
+                return (f"0.001 tDASH from Shielded balance to the wallet's own address, through the Dash wallet's window: "
+                        f"{sent} sent after {time.monotonic() - begin:.0f} s; Shielded held {held}")
             source = app.text("pay-route-confirm-from").strip()
             if source != "Shielded balance":
                 raise Failed(f"the confirmation says From {source!r}; nothing sent")
