@@ -82,6 +82,7 @@ test.describe("the sheet of a payment that is handed over", () => {
     const sheet = page.getByTestId("route-sheet");
     await sheet.getByTestId("route-sheet-cancel").click();
     await expect(page.getByTestId("pay-route-cancel-ask")).toContainText("The recipient won't be paid.");
+    await expect(page.getByTestId("pay-route-cancel-ask-cancel")).toHaveText("Keep it");
     await answer(page, { kind: "unknown", txid: TXID, held: true });
     await page.getByTestId("pay-route-cancel-yes").click();
     await expect(sheet.getByRole("heading", { name: "Payment status unknown" })).toBeVisible();
@@ -137,7 +138,14 @@ test.describe("a payment without an answer, after a restart", () => {
     await expect(sheet.getByTestId("route-sheet-dismiss")).toHaveCount(0);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await sheet.getByTestId("route-sheet-cancel").click();
-    await expect(page.getByTestId("pay-route-cancel-ask")).toContainText("It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.");
+    const ask = page.getByTestId("pay-route-cancel-ask");
+    await expect(ask.getByRole("heading", { name: "Cancel this payment?" })).toBeVisible();
+    await expect(ask.locator(".sheet-text")).toHaveText("It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.");
+    await expect(page.getByTestId("pay-route-cancel-yes")).toHaveText("Cancel payment");
+    await expect(page.getByTestId("pay-route-cancel-ask-cancel")).toHaveText("Keep it");
+    await page.getByTestId("pay-route-cancel-ask-cancel").click();
+    await expect(sheet.getByTestId("route-sheet-facts")).toHaveAttribute("data-state", "unknown");
+    await sheet.getByTestId("route-sheet-cancel").click();
     await page.getByTestId("pay-route-cancel-yes").click();
     await expect(sheet.getByTestId("route-sheet-text")).toContainText("Payment cancelled.");
     expect(errors).toEqual([]);
@@ -178,7 +186,11 @@ test.describe("a payment without an answer, after a restart", () => {
     await expect(sheet.getByTestId("route-sheet-finish")).toHaveCount(0);
     await expect(sheet.getByTestId("route-sheet-cancel")).toHaveCount(0);
     await sheet.getByTestId("route-sheet-dismiss").click();
-    await expect(page.getByTestId("pay-route-cancel-ask")).toContainText("you could pay twice");
+    const ask = page.getByTestId("pay-route-cancel-ask");
+    await expect(ask.getByRole("heading", { name: "Dismiss this payment?" })).toBeVisible();
+    await expect(ask).toContainText("you could pay twice");
+    await expect(page.getByTestId("pay-route-cancel-yes")).toHaveText("Dismiss");
+    await expect(page.getByTestId("pay-route-cancel-ask-cancel")).toHaveText("Keep it");
     await page.getByTestId("pay-route-cancel-yes").click();
     await expect(page.getByTestId("route-unknown")).toHaveCount(0);
   });

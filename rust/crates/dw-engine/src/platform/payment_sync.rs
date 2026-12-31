@@ -290,10 +290,11 @@ impl NetworkSession {
     }
 
     /// Whether anything is on its way that a restart of the sync could cost its
-    /// answer: a payment, a Shielded call that signs, or a call of a move, a
-    /// top-up, a registration or a withdrawal.
+    /// answer: a payment, also one sent again, a Shielded call that signs, or a
+    /// call of a move, a top-up, a registration or a withdrawal.
     pub(crate) fn something_is_being_sent(&self) -> bool {
         self.payment_is_being_sent()
+            || self.hand_over.runs_again()
             || self.shielded_call_runs()
             || self.leases().map_or(true, |leases| {
                 (leases.iter()).any(|lease| lease.call_running || lease.in_flight > 0)

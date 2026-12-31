@@ -985,6 +985,12 @@ export const pay = {
       title: "Cancel this payment?",
       text: "The recipient won't be paid. Moved funds stay in your Dash wallet.",
       confirm: "Cancel payment",
+      /** The button that goes back and changes nothing. "it" is the payment. */
+      keep: "Keep it",
+      /** Under "Cancel this payment?" and "Dismiss this payment?", of a payment that may have been sent. "it" is the payment. */
+      mayGo: "It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
+      /** Over the button "Dismiss", which only puts the payment out of sight. */
+      dismissTitle: "Dismiss this payment?",
     },
     refused: {
       open: "Another payment is pending. Wait for it to finish or cancel it first.",
