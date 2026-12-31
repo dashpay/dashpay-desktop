@@ -285,19 +285,19 @@ const SNAPSHOT_SHA256: &[(&str, &str)] = &[
     ),
     (
         "v1.0.0",
-        "cc39915da27cf48e959706594757eb7b56f1b541998565a336855ad03a4eaed5",
+        "599fea9f52bd081675f7182d81a0c597938601f7cc165d0e349a8ef0d5b3a882",
     ),
     (
         "v1.0.1",
-        "21b228a87e9c3e8d6b5a1e9e358a6601f5dffe44d87997b6d0e3f0bd382f3d77",
+        "ee9948d583b18be205c01fe567418c61462b6c08e6d260e4f909032417ef5f5f",
     ),
     (
         "v1.0.2-rc.4",
-        "9b9365fa37b79181abb14b8990f6d7b68605b0462599d094d0f8bcef4aa47707",
+        "b1a6831402c773cc028301f2329de3afc67d91849fed22d2b9f5b65a22b1a1cf",
     ),
     (
         "v1.0.3-rc.1",
-        "0fc0a8780f607d015c352e6b8ba1413037625bb2226da80333033244e1e96012",
+        "955d2d3815a5d3124b7f5fc9d6cb57faa52bff4111a1ecb20e836bba2373d6bd",
     ),
 ];
 
@@ -1327,8 +1327,13 @@ fn child(dir: &Path) {
     ok("unlock", json!({ "passphrase": passphrase }));
     // An older build's wallets are replayed once from their birth at the
     // first open, which a data root opened offline cannot run: ended as SPV
-    // ends one that finds nothing new, so the answers compare.
-    let finished = {
+    // ends one that finds nothing new, so the answers compare. A later
+    // release's own unfinished replay stays: it holds the coin of the
+    // payment abandoned in `pending`, as the release answered.
+    let narrow = NARROW_SCAN_RELEASES.contains(&expected["version"].as_str().unwrap());
+    let finished = if !narrow {
+        Vec::new()
+    } else {
         let session = tauri::async_runtime::block_on(state.session()).expect("the session");
         tauri::async_runtime::block_on(dw_engine::test_support::finish_replays(&session))
     };
