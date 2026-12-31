@@ -847,9 +847,11 @@ impl NetworkSession {
             // Before anything is held that a payment being sent may need.
             if let Some((id, p)) = &payment
                 && let Some(asks) = &p.asks
+                && let Err(e) = crate::platform::after_sends(&this, *id, &asks.to).await
             {
-                let sent = crate::platform::after_sends(&this, *id, &asks.to).await;
-                sent.map_err(crate::platform::ContactError::from)?;
+                let payment = hardware::device_claim(&psbt);
+                let e = crate::platform::ContactError::from(e);
+                return Err(this.stopped(*id, payment, tx.txid(), e.into()).await);
             }
             #[cfg(test)]
             let seam = this.psbt_broadcaster.lock().unwrap().clone();

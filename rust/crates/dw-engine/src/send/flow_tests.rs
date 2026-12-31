@@ -10464,6 +10464,17 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     stops(&draft, payment.clone(), "shielded.earlier_open");
     assert_eq!(held(&payment), 0);
 
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let to: Address<_> = FOREIGN.parse().unwrap();
+    let to = crate::platform::abandoned_payment::To {
+        addresses: vec![to.assume_checked()],
+        ..Default::default()
+    };
+    let sending = crate::platform::Sends::to(&f.session, device, to);
+    stops(&draft, payment.clone(), "shielded.earlier_unchecked");
+    drop(sending);
+    assert_eq!(held(&payment), 0);
+
     // Not sent for another reason: the coin stays with it.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let offline = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
