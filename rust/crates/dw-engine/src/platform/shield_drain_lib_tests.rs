@@ -11,7 +11,9 @@
 //! Shielded is never reached.
 
 use super::super::lease::FlowOutcome;
-use super::super::lease::session_tests::{Fixture as Wallet, fixture as wallet_fixture};
+use super::super::lease::session_tests::{
+    Fixture as Wallet, fixture_knowing_the_version as wallet_fixture,
+};
 use super::super::registration_flow::PwLib;
 use super::*;
 use crate::platform::flows::BudgetPurpose;
@@ -44,7 +46,7 @@ impl Funded {
 
 /// Three confirmed CoinJoin coins of the wallet.
 fn wallet_with_coins() -> Wallet {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     w.credit_coinjoin(0x61, COIN + 1_000);
     w.credit_coinjoin(0x62, COIN + 1_000);
     w.credit_coinjoin(0x63, COIN / 10 + 100);
@@ -259,7 +261,10 @@ fn the_librarys_drain_minimum_refuses_only_after_signing() {
     let Err(FundError::NotSent(e)) = &f.result else {
         panic!("{f:?}");
     };
-    assert!(e.to_string().contains("below the required minimum"), "{e}");
+    assert!(
+        e.to_string().contains("asset lock coin selection is short"),
+        "{e}"
+    );
     assert_eq!(f.signatures, 3);
     assert_eq!(f.outcome, FlowOutcome::MaybeSent);
     assert_eq!(f.tracked, 0);

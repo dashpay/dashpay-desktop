@@ -38,7 +38,7 @@ use platform_wallet::PlatformWallet;
 use super::errors::PlatformError;
 
 /// The most coins one asset lock spends.
-pub(crate) const MAX_INPUTS: usize = 50;
+pub(crate) const MAX_INPUTS: usize = super::shielded_pool::MAX_LOCK_INPUTS;
 
 /// The refusal: `needs` coins, or more than the bound when unknown.
 pub(crate) fn too_many(needs: Option<usize>) -> PlatformError {

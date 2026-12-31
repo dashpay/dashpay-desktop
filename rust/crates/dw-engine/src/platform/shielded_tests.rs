@@ -2026,7 +2026,7 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        Ok(1_000)
+        Ok(40_000)
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
@@ -3822,9 +3822,9 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     let pool_fee = pool::shield_pool_fee(version(LATEST)).unwrap();
     let min = pool_fee / 1_000 + 1;
     let q = quote(FakeShielded::default(), 1_000_000).unwrap();
-    assert_eq!((q.fee_duffs, q.total_duffs), (1_000, 1_001_000));
+    assert_eq!((q.fee_duffs, q.total_duffs), (40_000, 1_040_000));
     assert_eq!(q.credits, 1_000_000_000 - pool_fee);
-    assert_eq!((q.grant.max_duffs, q.grant.max_credits), (1_001_000, 0));
+    assert_eq!((q.grant.max_duffs, q.grant.max_credits), (1_040_000, 0));
 
     assert_eq!(
         quote(FakeShielded::default(), min - 1).unwrap_err(),
@@ -3852,7 +3852,7 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     assert_eq!(
         quote(short, 1_000_000).unwrap_err(),
         ShieldedError::FundingInsufficient {
-            needed: 1_001_000,
+            needed: 1_040_000,
             available: 1_000_500,
         }
     );
@@ -3937,7 +3937,7 @@ fn finish_lock_reports_broadcast_only_with_matching_fund_evidence() {
     use super::flows::PendingDispatch;
     let fx = Fixture::new(0);
     let wallet = fx.wallet;
-    let grant = shield_grant(&fx, 1_001_000);
+    let grant = shield_grant(&fx, 1_040_000);
     let pending = lock(1, LockStatus::Broadcast);
     let outpoint = pending.outpoint;
     let lib = Arc::new(FakeShielded {
@@ -6802,7 +6802,7 @@ fn the_rest_clock_survives_a_reopen_never_moves_and_a_bad_row_fails_it() {
 fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     let fx = Fixture::new(0);
     let lib = Arc::new(FakeShielded {
-        // 100 coins of 30,000 duffs; the fee bound is 1,000.
+        // 100 coins of 30,000 duffs; the fee bound is 40,000.
         coins: vec![30_000; 100],
         spendable: Spendable {
             duffs: 3_000_000,
@@ -6816,11 +6816,11 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
             pool::shield_quote(&s, &*lib, duffs).await
         })
     };
-    // 50 coins cover 1,499,000 + 1,000 exactly; one duff more takes 51.
+    // 50 coins cover 1,460,000 + 40,000 exactly; one duff more takes 51.
     assert_eq!(MAX_LOCK_INPUTS, 50);
-    quote(1_499_000).unwrap();
+    quote(1_460_000).unwrap();
     assert_eq!(
-        quote(1_499_001).unwrap_err(),
+        quote(1_460_001).unwrap_err(),
         ShieldedError::TooManyInputs {
             inputs: 51,
             max: 50
@@ -6832,7 +6832,7 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
         ..FakeShielded::default()
     });
     run(&fx, &lib, |s, lib| async move {
-        pool::shield_quote(&s, &*lib, 1_499_001).await
+        pool::shield_quote(&s, &*lib, 1_460_001).await
     })
     .unwrap();
 }
@@ -8622,7 +8622,7 @@ fn a_shield_lock_of_51_coins_is_refused_by_its_signer_and_leaves_nothing() {
             account: 0,
         };
         // More than 50 coins' worth: all 51 are needed.
-        let duffs = 50 * COIN_DUFFS + COIN_DUFFS / 2;
+        let duffs = 50 * COIN_DUFFS + COIN_DUFFS / 10;
         let permit = (lib.funding_permit(&lease, step.clone(), key, duffs).await).unwrap();
         let funded = lib.fund(duffs, &permit).await;
         let released = permit.signatures().released();
@@ -8798,8 +8798,8 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let lease = (s.begin_lease(wallet, FlowKind::Shield, &[grant()]).await).unwrap();
         assert!(s.leases.refresh_funding(wallet).await);
         let step = pool::next_step(&s, wallet).unwrap();
-        let permit = (lib.funding_permit(&lease, step, key, d - 1_000).await).unwrap();
-        let funded = lib.fund(d - 1_000, &permit).await;
+        let permit = (lib.funding_permit(&lease, step, key, d - 30_000).await).unwrap();
+        let funded = lib.fund(d - 30_000, &permit).await;
         let released = permit.signatures().released();
         let _ = permit.finish(false);
         (values, spendable, funded, released)
@@ -8848,7 +8848,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let lease = (s.begin_lease(wallet, FlowKind::Shield, &[grant()]).await).unwrap();
         assert!(s.leases.refresh_funding(wallet).await);
         let step = pool::next_step(&s, wallet).unwrap();
-        let target = d - 500;
+        let target = d - 20_000;
         let permit = (lib.funding_permit(&lease, step, key, target).await).unwrap();
         let _ = lib.fund(target, &permit).await;
         let sigs = permit.signatures().released();
@@ -8884,7 +8884,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let lease = (s2.begin_lease(wallet2, FlowKind::Shield, &[grant2]).await).unwrap();
         assert!(s2.leases.refresh_funding(wallet2).await);
         let step = pool::next_step(&s2, wallet2).unwrap();
-        let permit = (lib.funding_permit(&lease, step, key, d - 1_000).await).unwrap();
+        let permit = (lib.funding_permit(&lease, step, key, d - 30_000).await).unwrap();
         let address = (wh2.core().next_receive_address_for_account(0).await).unwrap();
         let late = OutPoint::new(Txid::from_byte_array([0xd3; 32]), 0);
         let mut utxo = key_wallet::Utxo::new(
@@ -8907,7 +8907,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
             .unwrap()
             .utxos
             .insert(late, utxo);
-        let funded = lib.fund(d - 1_000, &permit).await;
+        let funded = lib.fund(d - 30_000, &permit).await;
         let released = permit.signatures().released();
         (funded, permit.finish(false), released)
     });

@@ -5432,8 +5432,7 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     use super::lease::FlowOutcome;
     let f = fixture(false);
     let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
-    assert_eq!(flow::LOCK_DUFFS, 50 * 60_000);
-    let coins = small_coins(&f, &wallet, 60_000);
+    let coins = small_coins(&f, &wallet, 74_500);
     let lib = f.pw_lib(&wallet);
     let lease = f.lease();
     let draft = prepared(&f, 1);

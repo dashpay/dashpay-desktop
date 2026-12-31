@@ -920,7 +920,7 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
         "credits.coins_locked"
     );
     assert_eq!(
-        with(|l| l.coins = vec![20_000; 60]).unwrap_err(),
+        with(|l| l.coins = vec![20_700; 60]).unwrap_err(),
         CreditsError::TooManyInputs {
             inputs: 51,
             max: 50
@@ -3601,7 +3601,7 @@ fn finish_all_with_only_a_shielded_lock_does_not_wait_on_the_bring_up() {
     let at = restored_lock(&engine, &s, wallet, shielded, grant(1));
     engine.block_on(async {
         let lease = s
-            .begin_lease(wallet, FlowKind::Shield, &[grant(1_001_000)])
+            .begin_lease(wallet, FlowKind::Shield, &[grant(1_100_000)])
             .await
             .unwrap();
         super::shielded_tests::record_deposit(&s, wallet, &lease, at).await;

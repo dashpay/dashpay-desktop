@@ -250,8 +250,8 @@ fn core_max_fund_refuses_below_the_floor() {
     let read = CoreCoins {
         coins: vec![bip44(0, floor + fee - 1)],
         left_duffs: 3_000,
-        arriving_duffs: 8_000,
-        arriving: vec![late(1, 8_000)],
+        arriving_duffs: 80_000,
+        arriving: vec![late(1, 80_000)],
         ..CoreCoins::default()
     };
     let lib = maxer(&fx, read);
@@ -260,7 +260,7 @@ fn core_max_fund_refuses_below_the_floor() {
         max: Some(CoreMaxShort {
             duffs: floor - 1,
             left_duffs: 3_000,
-            arriving_duffs: 8_000,
+            arriving_duffs: 80_000,
             arriving_clears: true,
             arriving_block: None,
             other_arriving_duffs: 0,

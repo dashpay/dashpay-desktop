@@ -6,7 +6,9 @@
 //! the build itself is the one the drain signer approved.
 
 use super::super::lease::FlowOutcome;
-use super::super::lease::session_tests::{Fixture as Wallet, fixture as wallet_fixture};
+use super::super::lease::session_tests::{
+    Fixture as Wallet, fixture_knowing_the_version as wallet_fixture,
+};
 use super::*;
 use crate::WalletId;
 use crate::platform::core_max::{self, CoreCoins, MaxHeldReason, MaxPlan, MaxRefusal};
@@ -26,7 +28,7 @@ fn funding_availability_matches_the_asset_lock_builder() {
     use crate::platform::registration_flow::RegistrationLib;
     use crate::platform::topup::TopUpLib;
 
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     let locked = w.credit(0x81, COIN);
     let change = w.credit(0x82, COIN / 2);
     let held = w.credit(0x83, COIN / 4);
@@ -93,7 +95,7 @@ fn funding_availability_matches_the_asset_lock_builder() {
 
 /// Two confirmed BIP44 coins and a CoinJoin coin.
 fn wallet_with_coins() -> Wallet {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     w.credit(0x81, COIN);
     w.credit(0x82, COIN / 2);
     w.credit_coinjoin(0x83, COIN / 10 + 100);
@@ -104,7 +106,7 @@ fn wallet_with_coins() -> Wallet {
 /// Max too. This exercises the real wallet read, rather than only `coins_of`.
 #[test]
 fn read_marks_an_ordinary_bip44_denomination_as_held() {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     let denomination = w.credit(0x84, dw_coinjoin::denoms::DENOMINATIONS[4]);
 
     let r = read(&w);
@@ -420,14 +422,14 @@ fn assert_drained(w: &Wallet, plan: &MaxPlan, built: &Built, left: u64) {
     assert_eq!(remainder(w, tx), left);
 }
 
-/// Two BIP44 coins, where Max by amount left 633 duffs of change in the
+/// Two BIP44 coins, where Max by amount leaves change in the
 /// Dash wallet (`a_build_with_a_change_output_is_refused_unsigned`): Max
 /// to Shielded and Max to Platform each lock both coins with the fee out
 /// of the lock and no change, so account 0 is left at exactly 0.
 #[test]
 fn a_library_core_max_leaves_account_0_at_exactly_zero() {
     for route in [Route::Shield, Route::Fund] {
-        let w = wallet_fixture(false);
+        let w = wallet_fixture();
         w.credit(0x81, COIN);
         w.credit(0x82, COIN / 2);
         let plan = max_plan(&w, route).unwrap();
@@ -439,73 +441,109 @@ fn a_library_core_max_leaves_account_0_at_exactly_zero() {
     }
 }
 
-/// Max by amount, as the sheet sent it before: the most the amount path's
-/// quote leaves room for (everything less its worst-case fee bound). On
-/// two BIP44 coins that build carries a change output of 633 duffs, the
-/// dust a Max to Shielded left in the Dash wallet; the drain signer
-/// refuses it before any signature: nothing signed, nothing tracked.
+/// What one build of an amount on `route` came to under Core Max's signer.
+struct ByAmount {
+    result: Result<OutPoint, FundError>,
+    refusal: Option<DrainRefusal>,
+    tx: Transaction,
+    signatures: u64,
+    outcome: FlowOutcome,
+    tracked: usize,
+}
+
+/// The library's build of `total - less` duffs from the coins of `plan`, by
+/// amount as an ordinary funding is, shown to Core Max's drain signer.
+fn by_amount(w: &Wallet, route: Route, plan: &MaxPlan, less: u64) -> ByAmount {
+    let (s, wallet, coins) = (Arc::clone(&w.session), w.wallet, plan.coins.clone());
+    let total = plan.total_duffs;
+    let grant = (w.session.vault())
+        .authorize(
+            dw_vault::GrantPurpose::PlatformOp {
+                max_duffs: total,
+                max_credits: 0,
+            },
+            Some(&w.wallet.0),
+            dw_vault::Credential::None,
+        )
+        .unwrap()
+        .id;
+    w.engine.block_on(async move {
+        let lease = (s.begin_lease(wallet, route.kind(), &[grant]).await).unwrap();
+        assert!(s.leases.refresh_funding(wallet).await);
+        let step = route.step(&s, wallet);
+        let fence = s.coin_fence(wallet).await.unwrap();
+        let key = route.key();
+        let permit = s
+            .drain_call_permit(&lease, step.clone(), total, step, key, fence)
+            .await
+            .unwrap();
+        let (_, pw) = PwLib::open(&s, wallet).await.unwrap();
+        let script = core_max::credit_script(&pw, key.funding_type)
+            .await
+            .unwrap();
+        let signer =
+            drain::drain_signer(&permit, &coins, total, route.floor(), script, true).unwrap();
+        let amount = total - less;
+        let result =
+            (pw.fund_lock_with(key.funding_type, amount, key.identity_index, &signer)).await;
+        ByAmount {
+            refusal: signer.drain_refusal(),
+            tx: (signer.drain_shown()).expect("the builder showed the signer its build"),
+            signatures: permit.signatures().released(),
+            outcome: permit.finish_funded(&result).await,
+            tracked: pw.wallet.asset_locks().list_tracked_locks().await.len(),
+            result,
+        }
+    })
+}
+
+/// Max by amount: a little less than the amount path's quote leaves room
+/// for (everything less its worst-case fee bound). On two BIP44 coins that
+/// build carries a change output, which would stay in the Dash wallet; the
+/// drain signer refuses it before any signature: nothing signed, nothing
+/// tracked.
 #[test]
 fn a_build_with_a_change_output_is_refused_unsigned() {
     for route in [Route::Shield, Route::Fund] {
-        let w = wallet_fixture(false);
+        let w = wallet_fixture();
         w.credit(0x81, COIN);
         w.credit(0x82, COIN / 2);
         let plan = max_plan(&w, route).unwrap();
-        let (s, wallet, coins) = (Arc::clone(&w.session), w.wallet, plan.coins.clone());
-        let total = plan.total_duffs;
-        let grant = (w.session.vault())
-            .authorize(
-                dw_vault::GrantPurpose::PlatformOp {
-                    max_duffs: total,
-                    max_credits: 0,
-                },
-                Some(&w.wallet.0),
-                dw_vault::Credential::None,
-            )
-            .unwrap()
-            .id;
-        let (result, refusal, shown, signatures, outcome, tracked) =
-            w.engine.block_on(async move {
-                let lease = (s.begin_lease(wallet, route.kind(), &[grant]).await).unwrap();
-                assert!(s.leases.refresh_funding(wallet).await);
-                let step = route.step(&s, wallet);
-                let fence = s.coin_fence(wallet).await.unwrap();
-                let key = route.key();
-                let permit = s
-                    .drain_call_permit(&lease, step.clone(), total, step, key, fence)
-                    .await
-                    .unwrap();
-                let (_, pw) = PwLib::open(&s, wallet).await.unwrap();
-                let script = core_max::credit_script(&pw, key.funding_type)
-                    .await
-                    .unwrap();
-                let signer =
-                    drain::drain_signer(&permit, &coins, total, route.floor(), script, true)
-                        .unwrap();
-                let amount = total - s.fee_bound_worst(wallet).await.unwrap();
-                let result =
-                    (pw.fund_lock_with(key.funding_type, amount, key.identity_index, &signer))
-                        .await;
-                let refusal = signer.drain_refusal();
-                let shown = signer.drain_shown();
-                let signatures = permit.signatures().released();
-                let outcome = permit.finish_funded(&result).await;
-                let tracked = pw.wallet.asset_locks().list_tracked_locks().await.len();
-                (result, refusal, shown, signatures, outcome, tracked)
-            });
-        let tx = shown.expect("the builder showed the signer its build");
-        let change: Vec<u64> = (tx.output.iter())
+        let less = crate::fees::asset_lock_fee_bound(2) + 100_000;
+        let b = by_amount(&w, route, &plan, less);
+        let change: Vec<u64> = (b.tx.output.iter())
             .filter(|o| !o.script_pubkey.is_op_return())
             .map(|o| o.value)
             .collect();
-        assert_eq!(change, [633], "{route:?}: {:?}", tx.output);
-        assert_eq!(tx.input.len(), 2, "{route:?}");
-        assert!(result.is_err(), "{route:?}: {result:?}");
-        assert_eq!(refusal, Some(DrainRefusal::CoinsChanged), "{route:?}");
-        assert_eq!(signatures, 0, "{route:?}");
-        assert_eq!(outcome, FlowOutcome::Cancelled, "{route:?}");
-        assert_eq!(tracked, 0, "{route:?}");
+        // 411 bytes: two inputs, the burn and the change.
+        assert_eq!(change, [less - 41_100], "{route:?}: {:?}", b.tx.output);
+        assert_eq!(b.tx.input.len(), 2, "{route:?}");
+        assert!(b.result.is_err(), "{route:?}: {:?}", b.result);
+        assert_eq!(b.refusal, Some(DrainRefusal::CoinsChanged), "{route:?}");
+        assert_eq!(b.signatures, 0, "{route:?}");
+        assert_eq!(b.outcome, FlowOutcome::Cancelled, "{route:?}");
+        assert_eq!(b.tracked, 0, "{route:?}");
     }
+}
+
+/// The builder pays a remainder as fee when a change output would cost more
+/// than it holds. The fee bound covers the largest one: no lock pays more
+/// than its quote says.
+#[test]
+fn the_fee_bound_covers_the_largest_remainder_without_change() {
+    let w = wallet_fixture();
+    w.credit(0x81, COIN);
+    w.credit(0x82, COIN / 2);
+    let plan = max_plan(&w, Route::Shield).unwrap();
+    // 377 bytes without change, and the 182 a change output would cost.
+    let most = (377 + 182) * 100;
+    let paid = |less| {
+        let b = by_amount(&w, Route::Shield, &plan, less);
+        plan.total_duffs - b.tx.output.iter().map(|o| o.value).sum::<u64>()
+    };
+    assert_eq!(paid(most), most, "all of it is fee");
+    assert!(paid(most + 1) < most, "one duff more is change");
+    assert!(most <= crate::fees::asset_lock_fee_bound(2));
 }
 
 /// Coins in another account (CoinJoin) stay where they are and are
@@ -563,7 +601,7 @@ fn a_held_coin_refuses_max_before_any_build() {
 /// all 50 and leaves account 0 at 0.
 #[test]
 fn past_50_coins_refuses_max_and_50_drain_to_zero() {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     for i in 0..50u8 {
         w.credit(0x10 + i, COIN / 100);
     }
@@ -572,7 +610,7 @@ fn past_50_coins_refuses_max_and_50_drain_to_zero() {
     let built = build(&w, Route::Fund, &plan);
     assert_drained(&w, &plan, &built, 0);
 
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     for i in 0..51u8 {
         w.credit(0x10 + i, COIN / 100);
     }
@@ -686,7 +724,7 @@ fn from_balance(w: &Wallet) -> u64 {
 /// broadcast.
 #[test]
 fn a_payment_from_a_contact_is_planned_signed_and_equals_from() {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     let contact = credit_contact(&w, 0x91, COIN / 20);
     let r = read(&w);
     let planned: Vec<OutPoint> = r.coins.iter().map(|c| c.outpoint).collect();
@@ -706,7 +744,7 @@ fn a_payment_from_a_contact_is_planned_signed_and_equals_from() {
 /// them signed into one pooled lock; on both routes the plan is the same.
 #[test]
 fn bip44_and_contact_coins_are_one_max() {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     w.credit(0x81, COIN);
     w.credit(0x82, COIN / 2);
     let contact = credit_contact(&w, 0x92, COIN / 20);
@@ -742,7 +780,7 @@ fn mixed_coins_stay_out_of_max_and_from_alike() {
 /// planned coins, or it is refused unsigned as `CoinsChanged`.
 #[test]
 fn a_pooled_max_signs_only_planned_coins() {
-    let w = wallet_fixture(false);
+    let w = wallet_fixture();
     w.credit(0x81, COIN / 2);
     credit_contact(&w, 0x94, COIN / 20);
     let plan = max_plan(&w, Route::Shield).unwrap();
