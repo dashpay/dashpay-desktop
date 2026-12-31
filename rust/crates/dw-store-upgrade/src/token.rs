@@ -80,6 +80,20 @@ pub(crate) fn note_reconciled(network_dir: &Path, config: &SqlitePersisterConfig
         .insert(key(network_dir), format!("{config:?}"));
 }
 
+/// Whether this process upgraded the store of `network_dir`, or finished its
+/// upgrade, and has not had it open.
+pub(crate) fn upgraded_and_never_opened(network_dir: &Path) -> bool {
+    let key = key(network_dir);
+    reconciled()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(&key)
+        && !held_dirs()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(&key)
+}
+
 fn refuse_unreconciled_config(network_dir: &Path, config: &SqlitePersisterConfig) -> Result<()> {
     if config.auto_backup_dir.is_none() {
         return Err(StoreUpgradeError::OpenConfigUnsupported {

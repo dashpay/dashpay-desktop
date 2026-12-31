@@ -3238,6 +3238,8 @@ dependencies = [
 name = "dw-store-upgrade"
 version = "1.0.3"
 dependencies = [
+ "dash-sdk",
+ "dash-spv",
  "dashcore",
  "dw-fs",
  "grovedb-bincode",
@@ -3251,6 +3253,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 

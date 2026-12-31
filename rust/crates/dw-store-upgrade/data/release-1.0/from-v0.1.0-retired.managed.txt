@@ -1,0 +1,35 @@
+0ff35f24 balance 1124999774 0 0 0 1124999774
+0ff35f24 coin 05c344ef2916a98c036814c9f3a693492fc7aef36ea7c5bd6e931093061d142d:1 874999774 confirmed true
+0ff35f24 coin 484c1a8f72370b0bb9ac87fb78eab21286520c5a26f3cfd409f21d3a1615c2cc:0 250000000 confirmed true
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP44Account } External highest used Some(0)
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP44Account } Internal highest used Some(0)
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP32Account } External highest used None
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP32Account } Internal highest used None
+0ff35f24 pool CoinJoin { index: 0 } External highest used None
+0ff35f24 pool CoinJoin { index: 0 } Internal highest used None
+0ff35f24 pool IdentityRegistration Absent highest used None
+0ff35f24 pool IdentityTopUpNotBoundToIdentity Absent highest used None
+0ff35f24 pool IdentityInvitation Absent highest used None
+0ff35f24 pool AssetLockAddressTopUp Absent highest used None
+0ff35f24 pool AssetLockShieldedAddressTopUp Absent highest used None
+0ff35f24 pool ProviderVotingKeys Absent highest used None
+0ff35f24 pool ProviderOwnerKeys Absent highest used None
+0ff35f24 pool ProviderOperatorKeys Absent highest used None
+0ff35f24 pool ProviderPlatformKeys AbsentHardened highest used None
+da8b3e81 balance 300000000 0 0 0 300000000
+da8b3e81 coin 8585168d6a924383fca976a6f2e7ca0dd25491b49af1e0845f5bf1297621e7e0:0 300000000 confirmed true
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP44Account } External highest used Some(0)
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP44Account } Internal highest used None
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP32Account } External highest used None
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP32Account } Internal highest used None
+da8b3e81 pool CoinJoin { index: 0 } External highest used None
+da8b3e81 pool CoinJoin { index: 0 } Internal highest used None
+da8b3e81 pool IdentityRegistration Absent highest used None
+da8b3e81 pool IdentityTopUpNotBoundToIdentity Absent highest used None
+da8b3e81 pool IdentityInvitation Absent highest used None
+da8b3e81 pool AssetLockAddressTopUp Absent highest used None
+da8b3e81 pool AssetLockShieldedAddressTopUp Absent highest used None
+da8b3e81 pool ProviderVotingKeys Absent highest used None
+da8b3e81 pool ProviderOwnerKeys Absent highest used None
+da8b3e81 pool ProviderOperatorKeys Absent highest used None
+da8b3e81 pool ProviderPlatformKeys AbsentHardened highest used None

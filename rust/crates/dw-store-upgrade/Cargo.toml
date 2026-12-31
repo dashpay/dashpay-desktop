@@ -38,5 +38,9 @@ tracing = { workspace = true }
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 
 [dev-dependencies]
+# What the wallet manager makes of a loaded store (tests/load_dump.rs).
+dash-sdk = { workspace = true }
+dash-spv = { workspace = true }
+tokio = { workspace = true }
 # The fork migrations' recorded checksums, recomputed from the copied SQL.
 refinery = { version = "=0.10.0", default-features = false, features = ["rusqlite"] }

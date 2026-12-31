@@ -125,12 +125,14 @@ fn allowed(cause: RefusedCause) -> BTreeSet<WayOut> {
     use RefusedCause::*;
     use WayOut::*;
     match cause {
-        ForkUnsupported | RehearsalFailed => [Previous, Support, SupportMigrated].into(),
+        ForkUnsupported => [Previous, Support, SupportMigrated].into(),
         ShapeMismatch | DevBuild | HistoryMismatch | Unexpected => {
             [Restore, Unverified, Support, SupportMigrated].into()
         }
         TooNew => [Newer].into(),
-        ContactsTable => [Previous, Restore, Unverified, Support, SupportMigrated].into(),
+        ContactsTable | RehearsalFailed => {
+            [Previous, Restore, Unverified, Support, SupportMigrated].into()
+        }
         RefusedCause::SelfCheck => [WayOut::SelfCheck, WayOut::SelfCheckNotMigrated].into(),
         RefusedCause::Damaged => [WayOut::Damaged].into(),
     }
