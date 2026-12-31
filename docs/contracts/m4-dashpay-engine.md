@@ -2326,6 +2326,8 @@ pub enum KeyType {
     EcdsaHash160,
     Bip13ScriptHash,
     EddsaHash160,
+    EcdsaP384,
+    PostQuantum,
 }
 impl DashPay {
     pub fn identities(&self) -> Result<Vec<IdentitySummary>, PlatformError>;

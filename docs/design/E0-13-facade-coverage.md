@@ -597,6 +597,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `Vault::recover_with_mnemonic` | dw-vault/src/vault.rs | `recover_with_device`, `recover_with_mnemonic`, `recover_with_pin` |
 | `Vault::redeem_grant` | dw-vault/src/vault.rs | excluded (vault): internal: the engine redeems the grants the commands pass it |
 | `Vault::redeem_grant_holding_key` | dw-vault/src/vault.rs | excluded (vault): internal: the engine's contact-request writes redeem their grant through it (DP2-02); the grant comes from `authorize` as for any write |
+| `Vault::registration_seed` | dw-vault/src/platform.rs | excluded (vault): internal: a username's registration reads the seed inside the engine's lease, under its grant |
+| `Vault::registration_seed_held` | dw-vault/src/platform.rs | excluded (vault): internal: a username's registration reads the seed inside the engine's lease, under its grant |
 | `Vault::remove_quick_unlock` | dw-vault/src/vault.rs | `enroll_biometric_unlock`, `remove_biometric_unlock`, `remove_quick_unlock`, `unlock_with_biometrics` |
 | `Vault::require_signing_window_heartbeat` | dw-vault/src/vault.rs | excluded (vault): internal: the app requires the sleep watcher's beats for every vault it opens |
 | `Vault::reseal_backup_bundle` | dw-vault/src/vault/copies.rs | excluded (vault): internal: after a passphrase change the engine makes the automatic backups over for the new passphrase |
