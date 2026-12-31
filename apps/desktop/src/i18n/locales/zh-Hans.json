@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "重新发送划转",
   "activity.abandon.sweepResendHint": "使用“重新发送”完成这些已混币资金的划转。",
   "activity.abandon.sweepResendQuestion": "要重新发送这笔划转吗？不会收取新的手续费。",
-  "activity.abandon.sweepResendUnknown": "无法确认是否已发送。DashPay Desktop 会在重新连接后再次尝试。",
+  "activity.abandon.sweepResendUnknown": "无法确认是否已发送。",
   "activity.abandon.unknownInputs": "要放弃这笔交易吗？如果它仍被确认，会重新计入。如果这笔付款是您发出的，再次付款前请确认它已无法获得确认，否则可能重复付款。",
   "activity.abandon.unprovenParentHint": "这笔付款可能永远无法确认。如果一直未确认，您可以放弃它。如果它仍被确认，会重新计入。",
   "activity.detail.abandon": "放弃交易",

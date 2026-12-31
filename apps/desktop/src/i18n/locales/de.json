@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "Erneut senden",
   "activity.abandon.sweepResendHint": "Nutze „Erneut senden“, um das Verschieben dieser gemischten Coins abzuschließen.",
   "activity.abandon.sweepResendQuestion": "Diese Verschiebung erneut senden? Es fällt keine neue Gebühr an.",
-  "activity.abandon.sweepResendUnknown": "Das Senden ließ sich nicht bestätigen. DashPay Desktop versucht es erneut, sobald die Verbindung wieder steht.",
+  "activity.abandon.sweepResendUnknown": "Das Senden ließ sich nicht bestätigen.",
   "activity.abandon.unknownInputs": "Diese Transaktion aufgeben? Wird sie trotzdem bestätigt, zählt sie wieder. Wenn du diese Zahlung gesendet hast, stelle vor einer erneuten Zahlung sicher, dass sie nicht mehr bestätigt werden kann, sonst bezahlst du vielleicht zweimal.",
   "activity.abandon.unprovenParentHint": "Diese Zahlung wird vielleicht nie bestätigt. Bleibt sie unbestätigt, kannst du sie aufgeben. Wird sie trotzdem bestätigt, zählt sie wieder.",
   "activity.detail.abandon": "Transaktion aufgeben",

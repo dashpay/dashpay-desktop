@@ -444,6 +444,9 @@ export function actionOffer(applies: boolean, walletRestored: boolean | undefine
   return walletRestored ? "gated" : "offer";
 }
 
+/** Resend had begun, and nobody can tell whether it went out. */
+const mayBeResent = (e: unknown, what: "abandon" | "resend"): boolean => what === "resend" && hasCode(e, "send.broadcast_unknown");
+
 /** Resend reached no peer, the sync stopped first, or something else was being sent for too long. */
 const NOT_RESENT = ["no_peers", "spv_not_running", "send.route_refused"] as const;
 
@@ -455,6 +458,7 @@ export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: r
   const unreadable = unreadableWallet(e);
   if (unreadable !== undefined) return recordUnreadableText(unreadable, wallets);
   if (what === "abandon" && hasCode(e, "rescan_in_progress")) return t("activity.abandon.catchingUp");
+  if (mayBeResent(e, what)) return t("activity.abandon.sweepResendUnknown");
   if (what === "resend" && NOT_RESENT.some((code) => hasCode(e, code))) return t("activity.detail.notResent");
   if (isAppError(e) && e.data?.kind === "txAction") {
     if (e.data.refusal === "rescanFirst") return t("activity.abandon.rescanFirst");
@@ -550,8 +554,7 @@ export function Actions({ walletId, txid, problem = false }: { walletId: string;
         await client.invalidateQueries({ queryKey: keys.txDetailAll(walletId) });
         await client.invalidateQueries({ queryKey: keys.historyAll(walletId) });
       }
-      const pending = restartingSweep && hasCode(e, "send.broadcast_unknown");
-      setNote({ text: pending ? t("activity.abandon.sweepResendUnknown") : actionProblem(e, what, wallets), problem: !pending });
+      setNote({ text: actionProblem(e, what, wallets), problem: !mayBeResent(e, what) });
     } finally {
       setBusy(null);
     }

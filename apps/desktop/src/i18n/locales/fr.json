@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "Renvoyer le transfert",
   "activity.abandon.sweepResendHint": "Utilisez Renvoyer pour terminer le transfert de ces pièces mélangées.",
   "activity.abandon.sweepResendQuestion": "Renvoyer ce transfert ? Aucuns nouveaux frais.",
-  "activity.abandon.sweepResendUnknown": "Impossible de confirmer l’envoi. DashPay Desktop réessaiera à la reconnexion.",
+  "activity.abandon.sweepResendUnknown": "Impossible de confirmer l’envoi.",
   "activity.abandon.unknownInputs": "Abandonner cette transaction ? Si elle est confirmée malgré tout, elle comptera de nouveau. Si vous avez envoyé ce paiement, assurez-vous qu’il ne peut plus être confirmé avant de payer à nouveau, sinon vous risquez de payer deux fois.",
   "activity.abandon.unprovenParentHint": "Ce paiement pourrait ne jamais être confirmé. S’il reste non confirmé, vous pouvez l’abandonner. S’il est confirmé malgré tout, il comptera de nouveau.",
   "activity.detail.abandon": "Abandonner la transaction",

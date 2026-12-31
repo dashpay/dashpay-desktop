@@ -1196,6 +1196,11 @@ test.describe("Activity", () => {
       await resend.click();
       await expect(note).toHaveText("The transaction was sent to the network again.");
     }
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", { code: "send.broadcast_unknown", message: "fixture", data: null }));
+    await resend.click();
+    await expect(note).toHaveText("Couldn't confirm it was sent.");
+    await expect(resend).toBeEnabled();
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", null));
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-detail-actions").locator(".tx-actions-question")).toHaveText(
       "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
@@ -1226,6 +1231,11 @@ test.describe("Activity", () => {
     await expect(page.getByTestId("tx-sweep-resend-question")).toHaveText(
       "Send this move again? There's no new fee.",
     );
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", { code: "send.broadcast_unknown", message: "fixture", data: null }));
+    await page.getByTestId("tx-sweep-resend-confirm").click();
+    await expect(page.getByTestId("tx-action-note")).toHaveText("Couldn't confirm it was sent.");
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", null));
+    await page.getByTestId("tx-resend").click();
     await page.getByTestId("tx-sweep-resend-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText("The transaction was sent to the network again.");
     await expect(page.getByTestId("tx-sweep-resend-hint")).toHaveCount(0);

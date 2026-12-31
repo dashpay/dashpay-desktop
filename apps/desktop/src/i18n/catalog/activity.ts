@@ -120,7 +120,7 @@ export const activity = {
     sweepResendQuestion: "Send this move again? There's no new fee.",
     sweepResendConfirm: "Resend move",
     sweepResendCancel: "Keep abandoned",
-    sweepResendUnknown: "Couldn't confirm it was sent. DashPay Desktop tries again when it reconnects.",
+    sweepResendUnknown: "Couldn't confirm it was sent.",
     spending: "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
     notSpending: "Abandon this transaction? It stops counting toward your balance. If it confirms anyway, it counts again.",
     unknownInputs:

@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "Reenviar movimiento",
   "activity.abandon.sweepResendHint": "Usa Reenviar para terminar de mover estas monedas mezcladas.",
   "activity.abandon.sweepResendQuestion": "¿Volver a enviar este movimiento? No hay una comisión nueva.",
-  "activity.abandon.sweepResendUnknown": "No se pudo confirmar que se haya enviado. DashPay Desktop lo intentará de nuevo cuando se reconecte.",
+  "activity.abandon.sweepResendUnknown": "No se pudo confirmar que se haya enviado.",
   "activity.abandon.unknownInputs": "¿Abandonar esta transacción? Si aun así se confirma, vuelve a contar. Si enviaste este pago, asegúrate de que ya no pueda confirmarse antes de volver a pagar, o podrías pagar dos veces.",
   "activity.abandon.unprovenParentHint": "Puede que este pago nunca se confirme. Si sigue sin confirmar, puedes abandonarlo. Si aun así se confirma, vuelve a contar.",
   "activity.detail.abandon": "Abandonar transacción",

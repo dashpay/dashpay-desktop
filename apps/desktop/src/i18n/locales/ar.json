@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "إعادة إرسال النقل",
   "activity.abandon.sweepResendHint": "استخدم «إعادة الإرسال» لإكمال نقل هذه العملات المخلوطة.",
   "activity.abandon.sweepResendQuestion": "هل تريد إرسال عملية النقل هذه مرة أخرى؟ لا توجد رسوم جديدة.",
-  "activity.abandon.sweepResendUnknown": "تعذّر التأكد من إرسالها. يعيد DashPay Desktop المحاولة عند استعادة الاتصال.",
+  "activity.abandon.sweepResendUnknown": "تعذّر التأكد من إرسالها.",
   "activity.abandon.unknownInputs": "هل تريد التخلي عن هذه المعاملة؟ إذا تأكدت رغم ذلك، ستُحتسب من جديد. إذا كنت أنت من أرسل هذه الدفعة، فتأكد من أنه لم يعد ممكنًا أن تتأكد قبل أن تدفع مرة أخرى، وإلا فقد تدفع مرتين.",
   "activity.abandon.unprovenParentHint": "قد لا تتأكد هذه الدفعة أبدًا. إذا بقيت غير مؤكدة، يمكنك التخلي عنها. وإذا تأكدت رغم ذلك، ستُحتسب من جديد.",
   "activity.detail.abandon": "التخلي عن المعاملة",

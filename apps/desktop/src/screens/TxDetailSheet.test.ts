@@ -96,6 +96,12 @@ describe("a refused resend", () => {
   });
 });
 
+describe("a resend nobody can tell of", () => {
+  it("says neither that it was sent nor that it wasn't", () => {
+    expect(actionProblem({ code: "send.broadcast_unknown", message: "engine text", data: null }, "resend")).toBe("Couldn't confirm it was sent.");
+  });
+});
+
 describe("a refused abandon", () => {
   const refused = (refusal: string, message: string) => ({ code: "tx_action_refused", message, data: { kind: "txAction", refusal } });
 

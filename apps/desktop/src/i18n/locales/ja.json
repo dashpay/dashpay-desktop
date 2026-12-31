@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "移動を再送信",
   "activity.abandon.sweepResendHint": "「再送信」を使うと、このミキシング済みコインの移動を完了できます。",
   "activity.abandon.sweepResendQuestion": "この移動をもう一度送信しますか？新しい手数料はかかりません。",
-  "activity.abandon.sweepResendUnknown": "送信できたか確認できませんでした。DashPay Desktopは再接続時にもう一度試みます。",
+  "activity.abandon.sweepResendUnknown": "送信できたか確認できませんでした。",
   "activity.abandon.unknownInputs": "この取引を破棄しますか？それでも承認された場合は、再び残高の計算に含まれます。この支払いを送金した場合は、再度支払う前に、承認される可能性がなくなったことを確認してください。確認しないと二重に支払うおそれがあります。",
   "activity.abandon.unprovenParentHint": "この支払いは承認されない可能性があります。未承認のままの場合は破棄できます。それでも承認された場合は、再び残高の計算に含まれます。",
   "activity.detail.abandon": "取引を破棄",

@@ -14,7 +14,7 @@
   "activity.abandon.sweepResendConfirm": "Yeniden gönder",
   "activity.abandon.sweepResendHint": "Bu karıştırılmış coinlerin taşınmasını bitirmek için Yeniden gönder’i kullanın.",
   "activity.abandon.sweepResendQuestion": "Bu transfer yeniden gönderilsin mi? Yeni bir ücret yok.",
-  "activity.abandon.sweepResendUnknown": "Gönderildiği doğrulanamadı. DashPay Desktop uygulaması yeniden bağlandığında tekrar dener.",
+  "activity.abandon.sweepResendUnknown": "Gönderildiği doğrulanamadı.",
   "activity.abandon.unknownInputs": "Bu işlemden vazgeçilsin mi? Yine de onaylanırsa yeniden sayılır. Bu ödemeyi siz gönderdiyseniz, tekrar ödemeden önce artık onaylanamayacağından emin olun, yoksa iki kez ödeyebilirsiniz.",
   "activity.abandon.unprovenParentHint": "Bu ödeme hiç onaylanmayabilir. Onaylanmamış kalırsa ondan vazgeçebilirsiniz. Yine de onaylanırsa yeniden sayılır.",
   "activity.detail.abandon": "İşlemden vazgeç",
