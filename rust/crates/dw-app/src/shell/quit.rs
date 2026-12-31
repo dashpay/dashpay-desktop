@@ -127,8 +127,8 @@ pub fn stop_webviews_for_exit<R: Runtime>(app: &AppHandle<R>) {
             drop(view);
             let context = MainContext::default();
             let deadline = Instant::now() + WEBKIT_EXIT_LIMIT;
-            while !terminated.load(Ordering::Acquire) && Instant::now() < deadline {
-                while context.pending() {
+            while Instant::now() < deadline {
+                while context.pending() && Instant::now() < deadline {
                     context.iteration(false);
                 }
                 std::thread::sleep(Duration::from_millis(1));

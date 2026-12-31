@@ -186,19 +186,33 @@ class App:
     def webkit_coredumps(self):
         """Returns WebKit helper coredumps already recorded by systemd-coredump."""
         if not shutil.which("coredumpctl"):
-            return set()
+            raise Failed("coredumpctl is required for the AppImage quit check")
         result = self.run(["coredumpctl", "--no-pager", "--no-legend", "--json=short", "list"])
         if result.returncode != 0:
-            return set()
+            raise Failed(f"coredumpctl failed: {result.stderr.strip()[-300:]}")
+        try:
+            payload = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError as error:
+            raise Failed(f"coredumpctl returned invalid JSON: {error}") from None
+        records = payload if isinstance(payload, list) else [payload]
         dumps = set()
-        for line in result.stdout.splitlines():
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
+        for record in records:
+            if not isinstance(record, dict):
                 continue
-            if record.get("COREDUMP_COMM") in {"WebKitWebProcess", "WebKitNetworkProcess"}:
-                dumps.add((record.get("COREDUMP_PID"), record.get("COREDUMP_TIMESTAMP"), record.get("COREDUMP_COMM")))
+            executable = os.path.basename(str(record.get("exe", "")))
+            if executable in {"WebKitWebProcess", "WebKitNetworkProcess"}:
+                dumps.add((executable, record.get("pid"), record.get("time")))
         return dumps
+
+    def assert_no_new_webkit_coredumps(self, before):
+        deadline = time.monotonic() + 5
+        while True:
+            new = self.webkit_coredumps() - before
+            if new:
+                raise Failed(f"new WebKit helper coredump after AppImage quit: {sorted(new)!r}")
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.2)
 
     def quit(self, seconds=90):
         """Ctrl+Q, as a user does it. Returns how long the process took to end."""
@@ -216,9 +230,8 @@ class App:
             crash = re.search(rb"[^\n]*(panicked at|Segmentation fault|SIGSEGV|SIGABRT)[^\n]*", log.read())
         if crash:
             raise Failed(f"the app crashed after Ctrl+Q: {crash.group(0).decode(errors='replace')[:300]}")
-        new_webkit_dumps = self.webkit_coredumps() - webkit_dumps_before
-        if new_webkit_dumps:
-            raise Failed(f"new WebKit helper coredump after AppImage quit: {sorted(new_webkit_dumps)!r}")
+        if self.name == "appimage":
+            self.assert_no_new_webkit_coredumps(webkit_dumps_before)
         self.session = None
         return time.monotonic() - begin
 

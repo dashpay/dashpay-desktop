@@ -6,4 +6,4 @@ export DEBIAN_FRONTEND=noninteractive
 apt=(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300)
 "${apt[@]}" update
 "${apt[@]}" install -y --no-install-recommends xvfb openbox webkit2gtk-driver dbus dbus-x11 gnome-keyring imagemagick xdotool \
-  x11-utils libfuse2t64 fonts-dejavu-core > /dev/null
+  x11-utils libfuse2t64 fonts-dejavu-core systemd-coredump > /dev/null
