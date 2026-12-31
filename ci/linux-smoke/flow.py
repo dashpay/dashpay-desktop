@@ -60,6 +60,7 @@ class App:
 
     def __init__(self, name, display, binary, out):
         self.name, self.binary, self.out = name, binary, out
+        self.appimage = pathlib.Path(binary).name.endswith(".AppImage")
         self.port, self.session, self.shots = 4800 + display, None, 0
         self.home = pathlib.Path(tempfile.mkdtemp(prefix=f"dw-{name}-"))
         self.data = self.home / "data"
@@ -221,7 +222,7 @@ class App:
         if not self.pid():
             raise Failed("the app was not running any more")
         begin = time.monotonic()
-        webkit_dumps_before = self.webkit_coredumps() if self.name == "appimage" else set()
+        webkit_dumps_before = self.webkit_coredumps() if self.appimage else set()
         said = os.path.getsize(self.log.name)
         self.run(["xdotool", "search", "--onlyvisible", "--name", "DashPay Desktop", "windowfocus", "--sync", "key", "--delay",
                   "60", "ctrl+q"], timeout=20)
@@ -232,10 +233,11 @@ class App:
             crash = re.search(rb"[^\n]*(panicked at|Segmentation fault|SIGSEGV|SIGABRT)[^\n]*", log.read())
         if crash:
             raise Failed(f"the app crashed after Ctrl+Q: {crash.group(0).decode(errors='replace')[:300]}")
-        if self.name == "appimage":
+        elapsed = time.monotonic() - begin
+        if self.appimage:
             self.assert_no_new_webkit_coredumps(webkit_dumps_before)
         self.session = None
-        return time.monotonic() - begin
+        return elapsed
 
     def shot(self, step):
         self.shots += 1
@@ -563,9 +565,12 @@ class Flow:
             return f"ended {took:.1f} s after Ctrl+Q, and the passphrase opens the wallet again"
 
         def leave():
-            app.click("toolbar-lock")
-            app.wait("lock-field")
-            return f"locked and ended {app.quit():.1f} s after Ctrl+Q"
+            locked = app.has("hero-amount")
+            if locked:
+                app.click("toolbar-lock")
+                app.wait("lock-field")
+            took = app.quit()
+            return f"{'locked and ' if locked else ''}ended {took:.1f} s after Ctrl+Q"
 
         self.step("appimage-first-start", [], lambda: app, start)
         self.step("appimage-restore", ["appimage-first-start"], lambda: app, restore, secret=True)

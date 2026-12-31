@@ -10,10 +10,6 @@
 //! which nobody can see, would hold the data root's lock against every
 //! relaunch.
 
-#[cfg(target_os = "linux")]
-use std::sync::Arc;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 #[cfg(target_os = "linux")]
@@ -110,36 +106,61 @@ pub fn stop_webviews_for_exit<R: Runtime>(app: &AppHandle<R>) {
     use gtk::prelude::WidgetExtManual;
     use webkit2gtk::WebViewExt;
 
+    let helper_pids = webkit_helper_pids();
     for window in app.webview_windows().values() {
         if let Err(e) = window.with_webview(|webview| {
             let view = webview.inner();
-            let terminated = Arc::new(AtomicBool::new(false));
-            let observed = Arc::clone(&terminated);
-            view.connect_web_process_terminated(move |_, _| {
-                observed.store(true, Ordering::Release);
-            });
             view.stop_loading();
             view.terminate_web_process();
-            // The web view owns the connection to the network process. Destroy
-            // it on the GTK thread, then keep dispatching GLib teardown events
-            // until WebKit reports the web helper has exited or the bound ends.
+            // Destroy the WebView on the GTK thread, then keep dispatching GLib
+            // teardown events until the helper processes have exited or the
+            // bound ends. The WebView does not own the network process.
             unsafe { view.destroy() };
             drop(view);
-            let context = MainContext::default();
-            let deadline = Instant::now() + WEBKIT_EXIT_LIMIT;
-            while Instant::now() < deadline {
-                while context.pending() && Instant::now() < deadline {
-                    context.iteration(false);
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            if !terminated.load(Ordering::Acquire) {
-                eprintln!("dw-app: WebKitGTK helper teardown reached its 2s bound");
-            }
         }) {
             eprintln!("dw-app: WebKitGTK exit cleanup: {e}");
         }
     }
+    let context = MainContext::default();
+    let deadline = Instant::now() + WEBKIT_EXIT_LIMIT;
+    while Instant::now() < deadline && helper_pids.iter().any(|pid| process_exists(*pid)) {
+        while context.pending() && Instant::now() < deadline {
+            context.iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if helper_pids.iter().any(|pid| process_exists(*pid)) {
+        eprintln!("dw-app: WebKitGTK helper teardown reached its 2s bound");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_exists(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(target_os = "linux")]
+fn webkit_helper_pids() -> Vec<u32> {
+    let root = std::process::id();
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    let mut helpers = Vec::new();
+    while let Some(parent) = pending.pop() {
+        let children = std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+            .unwrap_or_default();
+        for child in children
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<u32>().ok())
+            .filter(|pid| seen.insert(*pid))
+        {
+            let comm = std::fs::read_to_string(format!("/proc/{child}/comm")).unwrap_or_default();
+            if matches!(comm.trim(), "WebKitWebProcess" | "WebKitNetworkProcess") {
+                helpers.push(child);
+            }
+            pending.push(child);
+        }
+    }
+    helpers
 }
 
 #[cfg(test)]
