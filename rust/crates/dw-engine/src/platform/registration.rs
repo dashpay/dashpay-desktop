@@ -1118,7 +1118,7 @@ fn plan_as_made(plan: &PlatformPlan, funding_credits: u64) -> bool {
 }
 
 /// The wallet's registration ledger (DP1-02 §5), for the gates.
-async fn ledger<L: RegistrationLib>(
+pub(super) async fn ledger<L: RegistrationLib>(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &L,

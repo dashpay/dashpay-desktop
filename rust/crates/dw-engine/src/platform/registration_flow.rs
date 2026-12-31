@@ -231,11 +231,12 @@ impl LockInfo {
 
 /// A registration lock's identity index, when it is the one the lock was
 /// funded for. The library's reconstruction from the chain (a restore, a
-/// lost row) cannot recover a registration lock's index and reports 0
-/// (`asset_lock/sync/reconstruction.rs` `funding_family`) with a status past
-/// `Built`; only the live pipeline tracks a `Built` row, with the index it
-/// was given. So a `Built` lock's index is known, and so is a non-zero one;
-/// a 0 past `Built` may be either (Sol r1 R1-01).
+/// lost row) cannot recover a registration lock's index: it records
+/// `UNKNOWN_REGISTRATION_SLOT`, and releases up to 1.0.3 recorded 0. Both
+/// read 0 here, with a status past `Built`; only the live pipeline tracks a
+/// `Built` row, with the index it was given. So a `Built` lock's index is
+/// known, and so is a non-zero one; a 0 past `Built` may be either (Sol r1
+/// R1-01).
 pub(crate) fn known_index(status: LockStatus, identity_index: u32) -> Option<u32> {
     (status == LockStatus::Built || identity_index != 0).then_some(identity_index)
 }
@@ -4341,7 +4342,10 @@ impl RegistrationLib for PwLib {
                 LockInfo {
                     outpoint: l.out_point,
                     registration: l.funding_type == AssetLockFundingType::IdentityRegistration,
-                    identity_index: l.identity_index,
+                    identity_index: match l.identity_index {
+                        platform_wallet::UNKNOWN_REGISTRATION_SLOT => 0,
+                        index => index,
+                    },
                     account: l.account_index,
                     amount: l.amount,
                     status: match credit_costs::makes_no_identity(&l, least) {
