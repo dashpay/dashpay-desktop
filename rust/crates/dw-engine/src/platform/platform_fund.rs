@@ -1079,7 +1079,15 @@ impl FundLib for PwFund {
         let platform = self.pw.wallet.platform();
         let before = (platform.addresses_with_balances().await.into_iter())
             .find(|(a, _)| *a == to)
-            .map_or(0, |(_, c)| c);
+            .map(|(_, c)| c)
+            .or_else(|| {
+                platform
+                    .p2pqkh_addresses()
+                    .into_iter()
+                    .find(|record| record.address() == to)
+                    .and_then(|record| record.balance())
+            })
+            .unwrap_or(0);
         let changes = platform
             .fund_from_asset_lock(
                 shield_funding(outpoint),
