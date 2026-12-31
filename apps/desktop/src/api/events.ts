@@ -105,8 +105,9 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
       if (event.state === "locked") return [keys.lockStatus, keys.lockReconcile];
       // Masternode rows and panes carry the attached keys, `null` while locked (MG-10 §3.5 names only the pane).
       // A full unlock lets Shielded bind its viewing key: its status and address are read again.
-      // It also arms open two-step payments whose Start consented, so their cards say so.
-      return [keys.lockStatus, keys.wallets, keys.lockReconcile, dashpayKeys.registrationsAll, mnKeys.listAll, mnKeys.detailAll, keys.shieldedAll, keys.sendRoutesAll];
+      // It also arms open two-step payments whose Start consented, so their cards say so, and opens the gift
+      // card orders, which name their payments.
+      return [keys.lockStatus, keys.wallets, keys.lockReconcile, dashpayKeys.registrationsAll, mnKeys.listAll, mnKeys.detailAll, keys.shieldedAll, keys.sendRoutesAll, keys.giftCardPaymentsAll];
     case "lockProgress":
       // `done` carries the report itself (bridgeEvents sets it).
       return event.progress.kind === "done" ? [keys.lockStatus, keys.lockReconcile] : [];

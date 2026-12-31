@@ -7,7 +7,7 @@
 //! feed.
 
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,6 +24,9 @@ use ts_rs::TS;
 use dw_update_manifest::{Offer, OwnerKey, Rejection};
 
 use crate::error::{AppCode, AppError};
+
+#[cfg(target_os = "linux")]
+mod appimage;
 
 /// The stable channel's feed: the owner-signed manifest of the newest full
 /// release, with its detached signature at [`STABLE_SIGNATURE_URL`].
@@ -175,7 +178,7 @@ impl Channels {
 pub struct Install {
     pub flatpak: bool,
     pub bundle: Option<BundleType>,
-    /// Run as an AppImage (`$APPIMAGE` names the file the update replaces).
+    /// Run as an AppImage, whose file the update replaces ([`appimage_file`]).
     pub appimage: bool,
     /// A macOS app that cannot replace itself where it runs ([`movable_only`]).
     pub read_only: bool,
@@ -183,21 +186,35 @@ pub struct Install {
 
 impl Install {
     pub fn current<R: Runtime>(app: &AppHandle<R>) -> Self {
-        #[cfg(target_os = "linux")]
-        let appimage = app.env().appimage.is_some();
-        #[cfg(not(target_os = "linux"))]
-        let appimage = {
-            let _ = app;
-            false
-        };
         let read_only = cfg!(target_os = "macos")
             && std::env::current_exe().is_ok_and(|exe| movable_only(&exe));
         Install {
             flatpak: is_flatpak(),
             bundle: tauri::utils::platform::bundle_type(),
-            appimage,
+            appimage: appimage_file(app).is_some(),
             read_only,
         }
+    }
+}
+
+/// The AppImage this copy runs from, the file an update replaces: never the
+/// one of another program that started it
+/// ([`crate::shell::appimage::current`]).
+fn appimage_file<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let env = app.env();
+        crate::shell::appimage::current(
+            env.appimage.map(Into::into),
+            env.appdir.map(Into::into),
+            std::env::current_exe().ok(),
+        )
+        .map(|(file, _)| file)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        None
     }
 }
 
@@ -1061,6 +1078,7 @@ impl<R: Runtime> Feed for PluginFeed<R> {
                 };
                 return Ok(offer.map(|offer| {
                     Arc::new(StableRelease {
+                        appimage: appimage_file(&feed.app),
                         updater: Box::new(move || feed.updater(UpdateChannel::Stable, "")),
                         offer,
                     }) as Arc<dyn Release>
@@ -1074,7 +1092,9 @@ impl<R: Runtime> Feed for PluginFeed<R> {
             if let Some(update) = &update {
                 check_download_url(channel, &update.version, &update.download_url)?;
             }
-            Ok(update.map(|u| Arc::new(u) as Arc<dyn Release>))
+            let appimage = appimage_file(&self.app);
+            Ok(update
+                .map(|update| Arc::new(CandidateRelease { update, appimage }) as Arc<dyn Release>))
         })
     }
 
@@ -1095,6 +1115,8 @@ pub(crate) struct StableRelease {
     /// The stable track's plugin, its key set at install.
     updater: Box<UpdaterFactory>,
     offer: Offer,
+    /// [`appimage_file`].
+    appimage: Option<PathBuf>,
 }
 
 /// The plugin's update for the checked `bytes` of `offer`, verified with the
@@ -1133,10 +1155,37 @@ impl Release for StableRelease {
 
     fn install(&self, bytes: &[u8]) -> Result<(), AppError> {
         let builder = (self.updater)().map_err(|e| plugin_error(e, AppCode::UpdateInstall))?;
-        handoff_update(builder, &self.offer, bytes)?
-            .install(bytes)
-            .map_err(|e| plugin_error(e, AppCode::UpdateInstall))
+        let update = handoff_update(builder, &self.offer, bytes)?;
+        install_package(&update, self.appimage.as_deref(), bytes)
     }
+}
+
+/// Installs `bytes` once they verify as `update`. Linux updates only an
+/// AppImage, and never through the plugin, which is not safe to interrupt
+/// ([`appimage::replace`]).
+#[cfg(target_os = "linux")]
+fn install_package(
+    update: &tauri_plugin_updater::Update,
+    appimage: Option<&Path>,
+    bytes: &[u8],
+) -> Result<(), AppError> {
+    update
+        .verify(bytes)
+        .map_err(|e| plugin_error(e, AppCode::UpdateInstall))?;
+    let app = appimage
+        .ok_or_else(|| AppError::app(AppCode::UpdateInstall, "this copy is not an AppImage"))?;
+    appimage::replace(app, bytes).map_err(|e| AppError::app(AppCode::UpdateInstall, e.to_string()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_package(
+    update: &tauri_plugin_updater::Update,
+    _appimage: Option<&Path>,
+    bytes: &[u8],
+) -> Result<(), AppError> {
+    update
+        .install(bytes)
+        .map_err(|e| plugin_error(e, AppCode::UpdateInstall))
 }
 
 /// The plugin's check of the feed at `url`. The plugin reports every
@@ -1284,18 +1333,24 @@ pub(crate) fn plugin_error(e: tauri_plugin_updater::Error, otherwise: AppCode) -
     AppError::app(code, e.to_string())
 }
 
-impl Release for tauri_plugin_updater::Update {
+/// A release the candidate feed offers.
+pub(crate) struct CandidateRelease {
+    update: tauri_plugin_updater::Update,
+    /// [`appimage_file`].
+    appimage: Option<PathBuf>,
+}
+
+impl Release for CandidateRelease {
     fn version(&self) -> String {
-        self.version.clone()
+        self.update.version.clone()
     }
 
     fn download<'a>(&'a self, progress: Progress<'a>) -> BoxFuture<'a, Result<Vec<u8>, AppError>> {
-        Box::pin(download_capped(self, MAX_DOWNLOAD, progress))
+        Box::pin(download_capped(&self.update, MAX_DOWNLOAD, progress))
     }
 
     fn install(&self, bytes: &[u8]) -> Result<(), AppError> {
-        tauri_plugin_updater::Update::install(self, bytes)
-            .map_err(|e| plugin_error(e, AppCode::UpdateInstall))
+        install_package(&self.update, self.appimage.as_deref(), bytes)
     }
 }
 

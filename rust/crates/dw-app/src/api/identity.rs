@@ -31,7 +31,7 @@ use self::credits::{
 use self::flows::{GrantAction, GrantRequest};
 use self::invitations::InvitationStatus;
 use self::keys::{FoundIdentity, IdentityDetail, IdentityRefresh, IdentitySummary};
-use self::marketplace::{MarketplaceHistoryEvent, MarketplaceName, OldIdentityCheck};
+use self::marketplace::{MarketplaceHistoryEvent, MarketplaceName, OldIdentityCheck, TakeoverCheck};
 use self::names::{ContestStatus, NameAvailability, NameOutcome, UserHit, UsernameCheck};
 use self::platform_addresses::{
     IncomingTransfer, MoveToCoreOutcome, MoveToCoreQuote, PendingPlatformFund, PlatformActivity,
@@ -601,6 +601,30 @@ commands! {
         Ok(dashpay
             .old_identity_transfer(identity, from, name, key)
             .await?)
+    }
+
+    /// What a private key can do to bring its identity into this wallet. The
+    /// key is a secret: used for this call, never stored.
+    #[facade("DashPay::takeover_check")]
+    fn takeover_check(state, wallet_id: String, key: String) -> TakeoverCheck {
+        let key = BearerSecret::new(key);
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.takeover_check(key).await?.into())
+    }
+
+    /// Replaces the keys of `identity`, which the check named, with this
+    /// wallet's, signed with its MASTER key.
+    #[facade("DashPay::take_over_identity")]
+    fn take_over_identity(
+        state,
+        wallet_id: String,
+        identity: String,
+        key: String,
+        grant: String,
+    ) -> () {
+        let key = BearerSecret::new(key);
+        let dashpay = state.dashpay(&wallet_id).await?;
+        Ok(dashpay.take_over_identity(identity, key, grant).await?)
     }
 
     // Credits.

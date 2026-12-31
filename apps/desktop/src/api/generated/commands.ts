@@ -322,6 +322,7 @@ import type {
   SyncPassReport,
   SyncStatus,
   SyncWait,
+  TakeoverCheck,
   TaxCategoryName,
   TimedHistoryRows,
   TipAddresses,
@@ -2772,6 +2773,22 @@ export function oldIdentityCheck(walletId: string, identity: string, key: string
  */
 export function oldIdentityTransfer(walletId: string, identity: string, from: string, name: string, key: string): Promise<null> {
   return invoke<null>("old_identity_transfer", { walletId, identity, from, name, key });
+}
+
+/**
+ * What a private key can do to bring its identity into this wallet. The
+ * key is a secret: used for this call, never stored.
+ */
+export function takeoverCheck(walletId: string, key: string): Promise<TakeoverCheck> {
+  return invoke<TakeoverCheck>("takeover_check", { walletId, key });
+}
+
+/**
+ * Replaces the keys of `identity`, which the check named, with this
+ * wallet's, signed with its MASTER key.
+ */
+export function takeOverIdentity(walletId: string, identity: string, key: string, grant: string): Promise<null> {
+  return invoke<null>("take_over_identity", { walletId, identity, key, grant });
 }
 
 /**
@@ -6199,6 +6216,8 @@ export type CommandArgs = {
   marketplace_transfer: { walletId: string; identity: string; name: string; recipient: string; grant: string };
   old_identity_check: { walletId: string; identity: string; key: string };
   old_identity_transfer: { walletId: string; identity: string; from: string; name: string; key: string };
+  takeover_check: { walletId: string; key: string };
+  take_over_identity: { walletId: string; identity: string; key: string; grant: string };
   credits_cost_table: { walletId: string };
   credits_top_up_quote: { walletId: string; identity: string; duffs: number };
   credits_top_up: { walletId: string; identity: string; duffs: number; grant: string };
@@ -6863,6 +6882,8 @@ export type CommandResults = {
   marketplace_transfer: MarketplaceName;
   old_identity_check: OldIdentityCheck;
   old_identity_transfer: null;
+  takeover_check: TakeoverCheck;
+  take_over_identity: null;
   credits_cost_table: CostTable;
   credits_top_up_quote: TopUpQuote;
   credits_top_up: TopUpOutcome;
@@ -7529,6 +7550,8 @@ export const COMMANDS: Record<CommandName, string> = {
   marketplace_transfer: "identity",
   old_identity_check: "identity",
   old_identity_transfer: "identity",
+  takeover_check: "identity",
+  take_over_identity: "identity",
   credits_cost_table: "identity",
   credits_top_up_quote: "identity",
   credits_top_up: "identity",
@@ -8112,6 +8135,10 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "backup.already_exists",
   "backup.destination_unwritable",
   "psbt.invalid",
+  "psbt.coin_held",
+  "psbt.coin_spent",
+  "psbt.coin_in_use",
+  "psbt.coin_in_use_no_abandon",
   "psbt.too_large",
   "psbt.not_complete",
   "psbt.fee_rate_too_high",

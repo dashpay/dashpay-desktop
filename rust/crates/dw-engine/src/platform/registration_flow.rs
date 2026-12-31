@@ -4678,6 +4678,7 @@ impl RegistrationLib for PwLib {
             .await
             .map_err(PlatformError::from)?;
         let seed = permit.lease().call_registration_seed()?;
+        #[allow(clippy::result_large_err)]
         let key_seed = move || {
             seed.seed().map_err(|e| match e {
                 dw_vault::SignerError::Locked => platform_wallet::PlatformWalletError::WalletLocked,

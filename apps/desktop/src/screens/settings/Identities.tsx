@@ -31,6 +31,7 @@ import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { Avatar } from "../contacts/Avatar";
 import { addUsername, chooseName } from "../dashpay/MyProfile";
+import { TakeoverSheet } from "../dashpay/Takeover";
 import { TransferUsername } from "../marketplace/TransferUsername";
 import { GrantSheet } from "../tools/common";
 import { ConnectedAppsCard } from "./ConnectedApps";
@@ -64,7 +65,7 @@ function AdvancedTabWallet({ walletId, network }: { walletId: string; network: N
 }
 
 function IdentitiesCard({ walletId, network }: { walletId: string; network: NetworkInfo }) {
-  useT();
+  const t = useT();
   const b = useBackend();
   const model = useModel(identitiesFor(b, walletId));
   const list = useIdentityList(walletId);
@@ -74,6 +75,8 @@ function IdentitiesCard({ walletId, network }: { walletId: string; network: Netw
   const discreet = useUi((s) => s.discreet);
   const [open, setOpen] = useState<string | null>(null);
   const [finding, setFinding] = useState(false);
+  const [bringing, setBringing] = useState(false);
+  const bring = useRef<HTMLButtonElement>(null);
   const compact = useCompact();
   const keysFirst = useKeysFirst(walletId);
   const page = listModel(list);
@@ -140,6 +143,11 @@ function IdentitiesCard({ walletId, network }: { walletId: string; network: Netw
               {PROFILE_COPY.settings.join}
             </ActionOnPhone>
           )}
+          {shell.status?.kind === "noIdentity" && shell.status.reason !== "watchOnly" && (
+            <ActionOnPhone ref={bring} icon="person" variant="tintedGray" size="small" data-testid="identities-takeover" aria-haspopup="dialog" onClick={() => setBringing(true)}>
+              {t("dashpay.takeover.offer.title")}
+            </ActionOnPhone>
+          )}
         </div>
       )}
       {page.kind === "rows" && (
@@ -149,6 +157,7 @@ function IdentitiesCard({ walletId, network }: { walletId: string; network: Netw
           ))}
         </ul>
       )}
+      {bringing && <TakeoverSheet walletId={walletId} network={network} returnFocus={() => bring.current} onClose={() => setBringing(false)} />}
       {open && <DetailSheet walletId={walletId} identity={open} model={model} onClose={() => setOpen(null)} />}
       <GrantSheet grants={model.grants} />
     </SettingsCard>

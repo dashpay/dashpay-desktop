@@ -492,6 +492,9 @@ pub struct HistoryFilter {
     pub date_from: Option<u64>,
     pub date_to: Option<u64>,
     pub text: Option<String>,
+    /// Transactions `text` matches by something their records don't hold,
+    /// such as the store of the gift card one paid for.
+    pub text_txids: Vec<String>,
     pub min_amount: Option<u64>,
     pub watch_only: WatchOnlyFilter,
 }
@@ -505,6 +508,7 @@ impl Default for HistoryFilter {
             date_from: None,
             date_to: None,
             text: None,
+            text_txids: Vec::new(),
             min_amount: None,
             watch_only: WatchOnlyFilter::All,
         }
@@ -1847,8 +1851,7 @@ pub(crate) struct WalletHistory {
     pub rescan_holds: BTreeMap<OutPoint, crate::rescan_hold::RescanHold>,
     /// Transactions key-wallet held this session: its records when the
     /// history was filled at open and each one its events named since.
-    /// Records only read from storage are not among them (platform-wallet
-    /// rebuilds no records at load).
+    /// Records only read from storage are not among them.
     pub session_held: HashSet<Txid>,
     /// Verified locks whose transaction or one of its inputs belongs to
     /// this wallet, or whose input is an output of a transaction the
@@ -1938,6 +1941,9 @@ pub(crate) struct WalletHistory {
     /// The spend claims restored this session, by coin, with the payment
     /// each names.
     pub claimed: HashMap<OutPoint, Txid>,
+    /// Coins of [`Self::claimed`] with each other payment that spends them: held while one
+    /// of those waits (`crate::withhold`).
+    pub(crate) shared_coins: BTreeSet<(OutPoint, Txid)>,
     /// A ProRegTx, or an output one names as its collateral, was merged
     /// since the masternode follower last locked this wallet's collaterals
     /// (MG-00 D9).
@@ -2253,6 +2259,23 @@ impl WalletHistory {
         (e.tx.input.iter()).any(|i| ended(i.previous_output))
     }
 
+    /// Whether one of the payments of [`Self::shared_coins`] still waits: one the history
+    /// doesn't list does.
+    pub(crate) fn shares_a_coin(&self) -> bool {
+        self.shared_coins.iter().any(|(_, t)| self.may_wait(t))
+    }
+
+    /// Whether the payment `txid` is out of a block and not abandoned, as far as is known.
+    pub(crate) fn may_wait(&self, txid: &Txid) -> bool {
+        let open = |e: &TxEntry| e.context.block_info().is_none() && !e.is_abandoned();
+        self.txs.get(txid).is_none_or(open)
+    }
+
+    /// Whether the history has the block that spent `coin`.
+    pub(crate) fn knows_spend(&self, coin: &OutPoint) -> bool {
+        self.block_spends.contains_key(coin)
+    }
+
     /// The transactions in a block above `height` only read from storage.
     pub(crate) fn stored_above(&self, height: u32) -> Vec<Txid> {
         (self.txs.iter())
@@ -2374,6 +2397,7 @@ impl WalletHistory {
         self.fork_kept_ancestor_inputs.remove(txid);
         self.in_spent_blocks.remove(txid);
         self.fork_replaced.remove(txid);
+        self.shared_coins.retain(|(_, other)| other != txid);
     }
 
     /// The ProRegTxs kept out of sight that the history has no own entry
@@ -4226,7 +4250,8 @@ fn matches(r: &TxRecord, f: &HistoryFilter, text: Option<&str>) -> bool {
                 .is_some_and(|l| l.to_lowercase().contains(text))
             || matches!(&r.purpose, Some(TxPurpose::UsernameRegistration { username })
                 if username.to_lowercase().contains(text))
-            || shown_names(r).iter().any(|name| name.contains(text));
+            || shown_names(r).iter().any(|name| name.contains(text))
+            || f.text_txids.contains(&r.txid);
         if !hit {
             return false;
         }
@@ -6344,6 +6369,28 @@ mod tests {
                 ..Default::default()
             }),
             vec!["05"]
+        );
+        // A transaction the text matches elsewhere joins those it matches here,
+        // under the other filters, and alone is no filter.
+        let elsewhere = |filter: HistoryFilter| HistoryFilter {
+            text_txids: vec![records[0].txid.clone(), "ff".repeat(32)],
+            ..filter
+        };
+        let rent = HistoryFilter {
+            text: Some("rent".into()),
+            ..Default::default()
+        };
+        assert_eq!(run(elsewhere(rent.clone())), vec!["03", "01"]);
+        assert_eq!(
+            run(elsewhere(HistoryFilter {
+                date_from: Some(300),
+                ..rent
+            })),
+            vec!["03"]
+        );
+        assert_eq!(
+            run(elsewhere(HistoryFilter::default())),
+            run(HistoryFilter::default())
         );
         assert!(
             run(HistoryFilter {

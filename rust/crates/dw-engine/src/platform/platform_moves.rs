@@ -3410,6 +3410,12 @@ impl Store {
             .map(|v| v.is_some())
     }
 
+    /// Whether the next read is a restored wallet's first: what the
+    /// addresses hold then is its baseline, and no incoming payment.
+    async fn seeds_silently(&self, baseline: Option<&Baseline>) -> Result<bool, PlatformError> {
+        Ok(baseline.is_none() && !self.created_here().await?)
+    }
+
     async fn funds(&self) -> Result<Vec<FundRecord>, PlatformError> {
         Ok((self.all(FUND_PREFIX).await?.into_iter())
             .map(|(_, f)| f)
@@ -3666,7 +3672,7 @@ async fn observe(
     settle_with(moves, seen, exits);
     settle_payouts(moves, seen, docs);
     let baseline = store.baseline().await?;
-    let seed_silently = baseline.is_none() && !store.created_here().await?;
+    let seed_silently = store.seeds_silently(baseline.as_ref()).await?;
     let mut writes = Vec::new();
     let mut rows = 0;
     let mut seeded = false;
@@ -3891,12 +3897,49 @@ fn proved_balances(
         .collect()
 }
 
-/// `DashPay::platform_activity`.
+/// The activity, for a caller that settles a payment on it: a close waits
+/// for its read.
 pub(crate) async fn activity(
     net: &impl MoveNet,
     session: &NetworkSession,
     wallet: &PlatformWallet,
     wallet_id: WalletId,
+) -> Result<Vec<PlatformActivity>, CreditsError> {
+    activity_with(net, session, (wallet, wallet_id), false).await
+}
+
+/// `DashPay::platform_activity`. While nothing is [`unsettled`] its read of
+/// the addresses only refreshes the screen, so a close ends it (#3242):
+/// nothing it read is stored, and the call is `network_not_open`, never the
+/// rows without it. A restored wallet's first read is waited for too: a
+/// payment that comes before the next one would count as held before
+/// ([`Store::seeds_silently`]).
+pub(crate) async fn shown_activity(
+    net: &impl MoveNet,
+    session: &NetworkSession,
+    wallet: &PlatformWallet,
+    wallet_id: WalletId,
+) -> Result<Vec<PlatformActivity>, CreditsError> {
+    activity_with(net, session, (wallet, wallet_id), true).await
+}
+
+/// Whether a read of the addresses may settle one of the records. What a
+/// settled one still has to see on them is kept with it for the next read.
+pub(crate) fn unsettled(
+    moves: &[MoveRecord],
+    funds: &[FundRecord],
+    shielded: &[FromShieldedRecord],
+) -> bool {
+    moves.iter().any(MoveRecord::holds)
+        || (funds.iter()).any(|f| f.state == PlatformActivityState::Pending)
+        || (shielded.iter()).any(|r| r.state == PlatformActivityState::Pending && r.armed)
+}
+
+async fn activity_with(
+    net: &impl MoveNet,
+    session: &NetworkSession,
+    (wallet, wallet_id): (&PlatformWallet, WalletId),
+    ends_at_close: bool,
 ) -> Result<Vec<PlatformActivity>, CreditsError> {
     // Every recorded fallback is derived into the pool first, so the read
     // below covers a refund to one after a reload. Unreadable, the read
@@ -3917,7 +3960,24 @@ pub(crate) async fn activity(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let observed = match read(session, net, wallet_id, covered(&pool, &moves), false).await {
+    let reading = read(session, net, wallet_id, covered(&pool, &moves), false);
+    let ends_at_close = ends_at_close
+        && !unsettled(&moves, &funds, &shielded)
+        && !store
+            .seeds_silently(store.baseline().await?.as_ref())
+            .await?;
+    let seen = if ends_at_close {
+        tokio::select! {
+            biased;
+            () = session.gate.until_closed() => {
+                return Err(PlatformError::from(session.not_open()).into());
+            }
+            seen = reading => seen,
+        }
+    } else {
+        reading.await
+    };
+    let observed = match seen {
         Ok(seen) => {
             let exits = exits(session, net, &moves, &seen).await;
             let docs = documents(session, net, &moves, &seen).await;

@@ -10728,7 +10728,7 @@ mod core_max_tests;
 mod paid_from_core_tests;
 
 #[path = "core_max_lib_tests.rs"]
-mod core_max_lib_tests;
+pub(crate) mod core_max_lib_tests;
 
 #[path = "coin_choice_tests.rs"]
 mod coin_choice_tests;

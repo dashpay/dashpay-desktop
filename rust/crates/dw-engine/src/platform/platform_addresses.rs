@@ -524,7 +524,9 @@ impl DashPay {
 
     /// The Platform addresses' activity, the newest first: the balance
     /// changes the sync passes saw and the moves this wallet made. Settles
-    /// a pending move first when Platform can tell.
+    /// a pending move first when Platform can tell. `network_not_open` when
+    /// the session closes during the read, unless the read may settle a move
+    /// or a fund, or is a restored wallet's first.
     pub async fn platform_activity(&self) -> Result<Vec<PlatformActivity>, CreditsError> {
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {
@@ -532,7 +534,7 @@ impl DashPay {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            platform_moves::activity(&net, &session, &wallet, wallet_id).await
+            platform_moves::shown_activity(&net, &session, &wallet, wallet_id).await
         })
         .await
     }

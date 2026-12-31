@@ -333,21 +333,37 @@ for (const how of ["a script's click", "an assistive click"] as const)
     await openPhone(page);
     await openActivity(page);
     await openSheet(page);
-    // Read as each frame is about to be drawn: a size observer runs after layout, before paint.
-    const tops = await page.evaluate(async (how) => {
+    // Read as each frame is about to be drawn: a size observer runs after layout, before paint. Every
+    // frame moves the opening on by 20 ms, however long it took: a busy machine draws the same steps.
+    const drawn = await page.evaluate(async (how) => {
       const g = document.querySelector<HTMLElement>('[data-testid="tx-filter-more-groups"]')!;
       const row = document.querySelector<HTMLButtonElement>('[data-testid="tx-filter-more"]')!;
-      const seen: number[] = [];
-      const sizes = new ResizeObserver(() => seen.push(g.scrollTop));
+      const seen: { height: number; top: number }[] = [];
+      const sizes = new ResizeObserver(() => seen.push({ height: g.clientHeight, top: g.scrollTop }));
       sizes.observe(g);
-      if (how === "a script's click") row.click();
-      else row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
-      await new Promise((done) => setTimeout(done, 600));
+      const request = window.requestAnimationFrame;
+      let now = performance.now();
+      let frame = 0;
+      await new Promise((opened) => {
+        window.requestAnimationFrame = (step) =>
+          request.call(window, (at) => {
+            if (at !== frame) now += 20;
+            frame = at;
+            step(now);
+            // At its full height, once this frame is drawn too.
+            if (!g.hidden && g.style.height === "") setTimeout(opened, 0);
+          });
+        if (how === "a script's click") row.click();
+        else row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+      });
+      window.requestAnimationFrame = request;
       sizes.disconnect();
       return seen;
     }, how);
-    expect(tops.length).toBeGreaterThan(1);
-    expect(Math.max(...tops), JSON.stringify(tops)).toBe(0);
+    const say = JSON.stringify(drawn);
+    const whole = drawn[drawn.length - 1].height;
+    expect(drawn.filter((f) => f.height > 0 && f.height < whole).length, say).toBeGreaterThanOrEqual(3);
+    for (const f of drawn) expect(f.top, say).toBe(0);
     await expect(page.getByTestId("tx-filter-tax-all")).toBeFocused();
   });
 

@@ -165,7 +165,11 @@ mod tests {
         let mut payments = demo.ok("gift_card_payments", json!({ "walletId": id })).as_array().unwrap().clone();
         payments.sort_by_key(|p| p["txid"].as_str().unwrap().to_owned());
         let logo = payments[2]["logo"].take();
-        assert!(logo.as_str().unwrap().starts_with("data:image/png;base64,"), "read at the address the order keeps");
+        if cfg!(windows) {
+            assert_eq!(logo, json!(null), "Windows keeps logos in memory only: dw_fs::PrivateCacheDir is Unix-only");
+        } else {
+            assert!(logo.as_str().unwrap().starts_with("data:image/png;base64,"), "read at the address the order keeps");
+        }
         let shown = |txid: &str, seller: &str, order: &str, name: &str, minor: Option<u32>, cards: u32| json!({
             "txid": txid, "seller": seller, "orderId": order, "merchantName": name, "minor": minor, "currency": "USD", "cards": cards, "logo": null,
         });

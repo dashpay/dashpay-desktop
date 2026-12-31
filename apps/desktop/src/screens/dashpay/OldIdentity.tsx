@@ -5,7 +5,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useBackend, useWallets } from "../../api/queries";
-import { useStillOpen } from "../../app/stillOpen";
 import { CaptureGuard } from "../../app/ui";
 import { DashButton } from "../../components/basics";
 import { CopyValue, DetailRow } from "../../components/detail";
@@ -14,6 +13,7 @@ import { checkErrorText, mayHaveMoved, moveErrorText, readMovedNames, refusalTex
 import { PROFILE_COPY } from "../../dashpay/profile";
 import { useT } from "../../i18n";
 import { useEmptied } from "../../app/emptiedField";
+import { useOneCall } from "../../app/useOneCall";
 
 const P = "dashpay.oldIdentity";
 
@@ -40,37 +40,16 @@ export function OldIdentitySheet({ walletId, identity, returnFocus, onClose }: {
   const b = useBackend();
   const queries = useQueryClient();
   const id = useId();
-  const open = useStillOpen();
+  const { open, busy, problem, setProblem, run } = useOneCall();
   const [key, setKey] = useState("");
   const keyField = useEmptied<HTMLInputElement>(key);
   const [found, setFound] = useState<FoundOldIdentity | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const running = useRef(false);
   /** A move failed: it may still have landed, so the names are read once more as the sheet goes. */
   const unanswered = useRef(false);
   /** The names a move of which `mayHaveMoved`. */
   const unsure = useRef(new Set<string>());
-  /** What went wrong, worded as it is shown: a change of language changes it too. */
-  const [problem, setProblem] = useState<{ text: () => string } | null>(null);
-
-  /** Runs one call at a time. What it answers shows as the sheet stops being busy, in one render, so
-   * the next step's controls can take focus. */
-  const run = async (act: () => Promise<() => void>, say: (e: unknown) => () => string) => {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    setProblem(null);
-    const show = await act().catch((e: unknown) => {
-      const text = say(e);
-      return () => setProblem({ text });
-    });
-    running.current = false;
-    if (!open.current) return;
-    show();
-    setBusy(false);
-  };
   const choose = (next: FoundOldIdentity) => {
     setFound(next);
     setName(next.names.length === 1 ? next.names[0] : null);

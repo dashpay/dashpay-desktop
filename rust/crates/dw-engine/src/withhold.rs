@@ -103,7 +103,8 @@ impl SentAgain<'_> {
         if self.origins {
             its.extend(replaced_origins(h, self.tx));
         }
-        its.retain(|t| h.fork_replaced.contains_key(t));
+        let shares = |t: &Txid| h.shared_coins.iter().any(|(_, other)| other == t);
+        its.retain(|t| h.fork_replaced.contains_key(t) || shares(t));
         its
     }
 }
@@ -293,19 +294,19 @@ impl SessionHub {
         self.coin_exclusions(wallet, core, None).coins
     }
 
-    /// The first input of `tx`, chosen earlier, that is not there any more: the change
+    /// The inputs of `tx`, chosen earlier, that are not there any more: the change
     /// of a payment out of its block, or what is built on that, or a coin another such
     /// payment spends.
-    pub(crate) fn input_gone(
+    pub(crate) fn inputs_gone(
         &self,
         wallet: WalletId,
         core: &ManagedWalletInfo,
         tx: &dashcore::Transaction,
-    ) -> Option<OutPoint> {
+    ) -> Vec<OutPoint> {
         self.detect_truncation(wallet, core);
         self.history.read_wallet(&wallet, |h| {
             if h.fork_replaced.is_empty() {
-                return None;
+                return Vec::new();
             }
             let accounts = core.accounts.all_accounts();
             let recorded = |t: &Txid| accounts.iter().any(|a| a.has_transaction(t));
@@ -335,7 +336,8 @@ impl SessionHub {
                 .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
                 .collect();
             (tx.input.iter().map(|i| i.previous_output))
-                .find(|coin| gone(coin) || of_another.contains(coin))
+                .filter(|coin| gone(coin) || of_another.contains(coin))
+                .collect()
         })
     }
 
@@ -586,6 +588,7 @@ impl SessionHub {
                             || !h.fork_kept_ancestor_inputs.is_empty()
                             || !h.uncertain_fork_spends.is_empty()
                             || !h.restored_fork_inputs.is_empty()
+                            || h.shares_a_coin()
                             || h.fork_restores.holding()
                             || !h.lock_inputs.is_empty()
                             || (histories.values())
@@ -824,6 +827,7 @@ fn fork_kept_inputs(
         && h.fork_kept_ancestor_inputs.is_empty()
         && h.uncertain_fork_spends.is_empty()
         && h.restored_fork_inputs.is_empty()
+        && !h.shares_a_coin()
         && !h.fork_restores.holding()
         && h.session_locks.is_empty()
         && locks.spends.is_empty()
@@ -851,6 +855,11 @@ fn fork_kept_inputs(
         .filter_map(|t| h.txs.get(t))
         .filter(|e| e.context.block_info().is_none() && !e.is_abandoned())
         .map(inputs);
+    // Only one payment claims a coin that several spend.
+    let waits = |t: &Txid| !without.contains(t) && !recorded(t) && h.may_wait(t);
+    let shared = (h.shared_coins.iter())
+        .filter(|(_, t)| waits(t))
+        .map(|(coin, _)| *coin);
     let locked = (h.session_locks.iter())
         .filter(|t| !recorded(t))
         .filter_map(|t| h.txs.get(t))
@@ -888,6 +897,7 @@ fn fork_kept_inputs(
             .chain(h.fork_kept_ancestor_inputs.values().flatten().copied())
             .chain(h.uncertain_fork_spends.values().flatten().copied())
             .chain(h.restored_fork_inputs.iter().copied())
+            .chain(shared)
             .chain(h.fork_restores.held())
             .filter(unspent)
             .collect(),
@@ -1205,9 +1215,9 @@ mod tests {
     }
 
     /// The balance is read again while a payment is out of its block, also one that
-    /// spends no coin of the wallet.
+    /// spends no coin of the wallet, and while two payments share a coin.
     #[test]
-    fn a_payment_out_of_its_block_can_withhold() {
+    fn a_payment_out_of_its_block_and_a_shared_coin_can_withhold() {
         struct NoEvents;
         impl crate::EventSink for NoEvents {
             fn emit(&self, _event: crate::EngineEvent) {}
@@ -1224,5 +1234,62 @@ mod tests {
             h.fork_replaced.insert(Txid::from_byte_array([2; 32]), mark);
         });
         assert!(hub.may_withhold(&id));
+        let other = WalletId([2; 32]);
+        assert!(!hub.may_withhold(&other));
+        (hub.history).with_wallet(other, |h| {
+            (h.shared_coins).insert((OutPoint::null(), Txid::from_byte_array([2; 32])));
+        });
+        assert!(hub.may_withhold(&other));
+    }
+
+    /// A shared coin has the balance read again only while one of its payments waits: one the
+    /// history doesn't list may, one abandoned or in a block doesn't, until it waits again.
+    #[test]
+    fn a_shared_coin_can_withhold_only_while_a_payment_of_it_waits() {
+        use key_wallet::transaction_checking::TransactionContext;
+        struct NoEvents;
+        impl crate::EventSink for NoEvents {
+            fn emit(&self, _event: crate::EngineEvent) {}
+        }
+        let network = crate::DashNetwork::Regtest;
+        let hub = SessionHub::new(network, std::sync::Arc::new(NoEvents));
+        let id = WalletId([1; 32]);
+        let entry = TxEntry {
+            tx: dashcore::Transaction {
+                version: 2,
+                lock_time: 0,
+                input: Vec::new(),
+                output: Vec::new(),
+                special_transaction_payload: None,
+            },
+            context: TransactionContext::Mempool,
+            instant_locked: false,
+            first_seen: None,
+            own_inputs: Default::default(),
+            abandoned: true,
+        };
+        let txid = entry.tx.txid();
+        let may = |change: &dyn Fn(&mut WalletHistory)| {
+            (hub.history).with_wallet(id, |h| change(h));
+            hub.may_withhold(&id)
+        };
+        assert!(may(&|h| {
+            h.shared_coins.insert((OutPoint::null(), txid));
+        }));
+        assert!(!may(&|h| {
+            h.txs.insert(txid, entry.clone());
+        }));
+        assert!(may(&|h| h.txs.get_mut(&txid).unwrap().abandoned = false));
+        let block = key_wallet::transaction_checking::BlockInfo::new(
+            9,
+            dashcore::BlockHash::from_byte_array([9; 32]),
+            0,
+        );
+        let mined = TransactionContext::InBlock(block);
+        assert!(!may(
+            &|h| h.txs.get_mut(&txid).unwrap().context = mined.clone()
+        ));
+        let out = TransactionContext::Mempool;
+        assert!(may(&|h| h.txs.get_mut(&txid).unwrap().context = out.clone()));
     }
 }

@@ -44,7 +44,7 @@ use super::dashpay::DashPay;
 use super::errors::{PlatformError, SignError};
 use super::flows::FlowKind;
 use super::identity_writes::identity_locks;
-use super::keys_policy::key_path;
+use super::keys_policy::key_paths;
 use super::lease::LeaseError;
 use super::lease::session::HeldKey;
 use crate::{DashNetwork, NetworkSession, WalletId};
@@ -771,9 +771,9 @@ pub(crate) async fn approve_with_net(
     }
 
     // Redeem the AppSign grant only if the vault actually holds this exact key.
-    let path =
-        key_path(session.vault.network(), identity_index, key.id()).map_err(PlatformError::from)?;
-    let held: Vec<HeldKey> = vec![(path, key.data().to_vec())];
+    let held: Vec<HeldKey> = key_paths(session.vault.network(), identity_index, key)
+        .map(|path| (path, key.data().to_vec()))
+        .collect();
     let lease = session
         .begin_lease_holding(wallet_id, FlowKind::AppSign, &[grant], held)
         .await

@@ -86,12 +86,12 @@ async function expectEndsCentred(page: Page) {
     const end = (id: string) => {
       const row = document.querySelector(`[data-testid="transfer-${id}"]`)!;
       const label = row.querySelector(".transfer-end-label");
-      const words = [...row.querySelectorAll(":scope > .transfer-end-pool, :scope > .transfer-end-balance, :scope > .transfer-from-gap:not(.is-empty)")].map(box).filter((r) => r && r.height > 0) as DOMRect[];
+      const words = [...row.querySelectorAll(":scope > .transfer-end-pool, :scope > .transfer-end-balance, :scope > .transfer-from-gap:not(.is-empty, .is-held)")].map(box).filter((r) => r && r.height > 0) as DOMRect[];
       const r = box(row)!;
       return { row: { top: r.top, bottom: r.bottom }, label: box(label)!, top: Math.min(...words.map((w) => w.top)), bottom: Math.max(...words.map((w) => w.bottom)) };
     };
     const swap = box(document.querySelector(".transfer-swap"))!;
-    const caption = box(document.querySelector('[data-testid="transfer-from-gap"]:not(.is-empty)'));
+    const caption = box(document.querySelector('[data-testid="transfer-from-gap"]:not(.is-empty, .is-held)'));
     // How far From's caption keeps from the swap across the row (negative: under it); null when they share no line.
     const clear = caption && caption.height > 0 && caption.bottom > swap.top && caption.top < swap.bottom ? Math.max(caption.left - swap.right, swap.left - caption.right) : null;
     return { from: end("from"), to: end("to"), swap: { top: swap.top, bottom: swap.bottom }, clear };
@@ -151,7 +151,7 @@ async function endLines(page: Page) {
     const end = (id: string) => {
       const row = document.querySelector(`[data-testid="transfer-${id}"]`)!;
       const label = row.querySelector(".transfer-end-label")!.getBoundingClientRect();
-      const lines = [...row.querySelectorAll(":scope > :is(.transfer-end-pool, .transfer-end-balance, .field-hint)")]
+      const lines = [...row.querySelectorAll(":scope > :is(.transfer-end-pool, .transfer-end-balance, .field-hint:not(.is-held))")]
         .filter((e) => (e.textContent ?? "").trim() !== "" && e.getBoundingClientRect().height > 0)
         .map((e) => e.getBoundingClientRect());
       return {

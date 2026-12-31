@@ -24,7 +24,9 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::document::Document;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::{
+    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+};
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType};
@@ -236,17 +238,20 @@ fn top_up_metered(inputs: usize, version: &PlatformVersion) -> u64 {
     drive_fee(&drive, operations, version) + witnesses(inputs, version)
 }
 
-/// An identity create from `inputs` with the wallet's registration keys,
-/// no output.
-fn create_metered(inputs: usize, version: &PlatformVersion) -> u64 {
-    let drive = funded(inputs, version);
-    let identity = registration_identity(9, inputs as u64 * DASH);
-    let id = identity.id().to_buffer();
+/// What drive-abci charges to check the keys a transition gives identity
+/// `id`: each one's proof of possession and the fetch of the current key of
+/// a bound one's kind.
+fn added_keys<'a>(
+    drive: &Drive,
+    id: [u8; 32],
+    added: impl Iterator<Item = &'a IdentityPublicKey>,
+    version: &PlatformVersion,
+) -> u64 {
     let ecdsa = KeyType::ECDSA_SECP256K1
         .signature_verify_cost(version)
         .unwrap();
     let mut keys = 0;
-    for key in identity.public_keys().values() {
+    for key in added {
         keys += ecdsa;
         if let Some(bounds) = key.contract_bounds() {
             let contract = bounds.contract_id().expect("a contract bound").to_buffer();
@@ -280,6 +285,16 @@ fn create_metered(inputs: usize, version: &PlatformVersion) -> u64 {
             keys += fee.total_base_fee();
         }
     }
+    keys
+}
+
+/// An identity create from `inputs` with the wallet's registration keys,
+/// no output.
+fn create_metered(inputs: usize, version: &PlatformVersion) -> u64 {
+    let drive = funded(inputs, version);
+    let identity = registration_identity(9, inputs as u64 * DASH);
+    let id = identity.id().to_buffer();
+    let keys = added_keys(&drive, id, identity.public_keys().values(), version);
     let operations = || {
         let mut ops = vec![DriveOperation::IdentityOperation(
             IdentityOperationType::AddNewIdentity {
@@ -647,5 +662,99 @@ fn fee_bound_covers_dashpay_to_a_new_platform_address() {
             TransferRules::at(version).unwrap().fee,
             metered,
         );
+    }
+}
+
+/// The fee of a takeover of an identity with `enabled` keys, all of them
+/// disabled, `bound` of them bound to DashPay's contact requests.
+fn takeover_metered(enabled: u32, bound: u32, version: &PlatformVersion) -> u64 {
+    use drive::state_transition_action::identity::identity_update::{
+        IdentityUpdateTransitionAction, v0::IdentityUpdateTransitionActionV0,
+    };
+
+    let keys = |seed: u8, first: u32| {
+        (registration_identity(seed, 0)
+            .public_keys()
+            .values()
+            .cloned())
+        .map(|mut key| {
+            key.set_id(key.id() + first);
+            key
+        })
+        .collect::<Vec<_>>()
+    };
+    let (plain, bounded): (Vec<_>, Vec<_>) = (10..=30)
+        .flat_map(|seed| keys(seed, 0))
+        .partition(|k| k.contract_bounds().is_none());
+    let old = (plain.into_iter().take((enabled - bound) as usize))
+        .chain(bounded.into_iter().take(bound as usize))
+        .zip(0..)
+        .map(|(mut key, id)| {
+            key.set_id(id);
+            (id, key)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(old.len(), enabled as usize);
+    let identity = Identity::V0(IdentityV0 {
+        id: [8; 32].into(),
+        public_keys: old,
+        balance: DASH,
+        revision: 0,
+    });
+    let id = identity.id();
+    let drive = with_dashpay(version);
+    let create = DriveOperation::IdentityOperation(IdentityOperationType::AddNewIdentity {
+        identity,
+        is_masternode_identity: false,
+    });
+    apply(&drive, vec![create], version);
+    let (_, nonce) = drive
+        .fetch_identity_nonce_with_fees(id.to_buffer(), &BlockInfo::default(), true, None, version)
+        .unwrap();
+    let processing = &version.fee_version.processing;
+    let add_public_keys = keys(9, enabled);
+    let checks = nonce.total_base_fee()
+        + processing.fetch_identity_revision_processing_cost
+        + u64::from(1 + enabled) * processing.fetch_identity_cost_per_look_up_key_by_id
+        + KeyType::ECDSA_SECP256K1
+            .signature_verify_cost(version)
+            .unwrap()
+        + added_keys(&drive, id.to_buffer(), add_public_keys.iter(), version);
+    let action = IdentityUpdateTransitionAction::V0(IdentityUpdateTransitionActionV0 {
+        add_public_keys,
+        disable_public_keys: (0..enabled).collect(),
+        identity_id: id,
+        revision: 1,
+        nonce: 1,
+        user_fee_increase: 0,
+    });
+    action_fee(&drive, action, version) + checks
+}
+
+/// What the sheet shows as the most a takeover costs, whatever keys the
+/// identity had. Bound keys count from protocol 14 on, as on mainnet and
+/// testnet: before it, Drive's consistency check, on only in tests, refuses
+/// the two writes to one reference that replacing a bound key was.
+#[test]
+fn fee_bound_covers_a_takeover() {
+    use super::super::takeover::MAX_DISABLED;
+
+    let most = u32::try_from(MAX_DISABLED).unwrap();
+    for version in address_versions() {
+        let protocol = version.protocol_version;
+        let bound = super::takeover_metered_bound(version);
+        for (enabled, tied) in [(1, 0), (3, 0), (5, 0), (6, 2), (most, 0), (most, most - 1)] {
+            if tied > 0 && protocol < 14 {
+                continue;
+            }
+            let what = format!("takeover of {enabled} keys, {tied} bound,");
+            covers(
+                &what,
+                protocol,
+                0,
+                bound,
+                takeover_metered(enabled, tied, version),
+            );
+        }
     }
 }
