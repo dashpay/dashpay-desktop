@@ -952,6 +952,8 @@ class Issue(unittest.TestCase):
         self.assertIn("The build did not reach the TestFlight testers. GitHub had no free machine", self.said)
         self.assertEqual(self.run_script("failure", [], "did not start"), ["issue create"])
         self.assertIn("The build did not start. The run's summary", self.said)
+        self.assertEqual(self.run_script("failure", ["Nightly failure: S"], "did not start"), ["issue comment"])
+        self.assertEqual(self.run_script("failure", ["Nightly failure: S"], ""), [])
         self.assertEqual(self.run_script("failure", [], ""), ["issue create"])
         self.assertIn("did not reach the TestFlight testers", self.said)
         self.assertEqual(self.run_script("failure", ["Nightly failure: S"]), [])

@@ -19,11 +19,11 @@ on:
         type: string
         required: true
       event:
-        description: What started that run, or macos-start; a release tag's TestFlight run (workflow_run) and macos-start get an issue
+        description: What started that run, or macos-start or macos-start-by-hand; only workflow_run (a release tag's TestFlight run) and macos-start get an issue
         type: string
         required: true
 
-run-name: Repeat ${{ inputs.event == 'push' && 'Release' || inputs.event == 'macos-start' && 'macOS start' || 'iOS TestFlight' }} ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
+run-name: Repeat ${{ inputs.event == 'push' && 'Release' || startsWith(inputs.event, 'macos-start') && 'macOS start' || 'iOS TestFlight' }} ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
 
 permissions:
   contents: read

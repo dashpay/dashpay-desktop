@@ -63,7 +63,7 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 # handed over, and dismiss it. They leave the entry
 # Nor is the block of a payout to a contact from the Platform or the Shielded balance (platform/payout_blocks.rs:
 # payout_block:<reference>, as height:hash), in the wallet's local settings, which no backup holds. An older app ignores it: it
-# counts such a payout as it always did. A newer one notes the block anew when a payout has none
+# counts such a payout as it always did. A newer one notes the block when it sees it
 
 # Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
 rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder

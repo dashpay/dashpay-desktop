@@ -89,10 +89,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(" ".join(again["if"].split()),
                          "${{ always() && github.ref == 'refs/heads/main' && needs.open.result != 'success' && " + ran)
         self.assertEqual(" ".join(report["if"].split()),
-                         "${{ always() && github.ref == 'refs/heads/main' && needs.again.outputs.again != 'true' && " + ran)
+                         "${{ always() && github.event_name == 'workflow_run' && needs.again.outputs.again != 'true' && " + ran)
         self.assertEqual(set(again["needs"]), {"check", "open"})
         self.assertEqual(set(report["needs"]), {"check", "open", "again"})
-        self.assertEqual(again["steps"][-1]["env"]["REPEAT_AS"], "macos-start")
+        self.assertEqual(again["steps"][-1]["env"]["REPEAT_AS"],
+                         "${{ github.event_name == 'workflow_run' && 'macos-start' || 'macos-start-by-hand' }}")
+        self.assertIn("contains(github.event.workflow_run.head_branch, '-rc.')", self.doc["jobs"]["check"]["if"])
         self.assertEqual(report["steps"][-1]["env"]["RESULT"],
                          "${{ needs.again.outputs.dropped == 'true' && 'dropped' || needs.open.result }}")
         # When the repeat itself can't start, the other workflow must name the same issue.
