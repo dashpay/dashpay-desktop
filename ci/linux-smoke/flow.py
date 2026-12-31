@@ -358,7 +358,7 @@ class Flow:
     # --- the AppImage
     def appimage(self):
         app = None
-        address, before = "", 0
+        address = txid = ""
 
         def start():
             nonlocal app
@@ -397,16 +397,8 @@ class Flow:
                 raise Failed(f"no testnet address: {address!r}")
             return f"testnet address {address}"
 
-        def own_payments():
-            """How often today's part of Activity says "Sent to yourself": the fixture has payments of other runs too."""
-            app.click("sidebar-activity")
-            time.sleep(1.5)
-            today = re.split(r"\n(?:Yesterday|Last week|This week|This month|Earlier)\b", app.text().split("\nToday\n", 1)[-1])[0]
-            return today.count("Sent to yourself") if "\nToday\n" in app.text() else 0
-
         def send():
-            nonlocal before
-            before = own_payments()
+            nonlocal txid
             app.click("sidebar-pay")
             time.sleep(0.6)
             if app.has("pay-tabs-address"):
@@ -427,12 +419,21 @@ class Flow:
             result = app.text("pay-result")
             if "Payment sent" not in result:
                 raise Failed(result[:300])
+            txid = app.js("return document.querySelector('[data-testid=\"pay-result-txid\"] .identifier')?.title||''")
+            if not re.fullmatch(r"[0-9a-f]{64}", txid):
+                raise Failed(f"Payment sent, but with no transaction ID: {txid!r}")
             app.click("pay-result-close")
             return f"0.001 tDASH to the wallet's own address {address}: Payment sent"
 
         def activity():
-            until("the payment in Activity", 60, lambda: own_payments() > before, every=1)
-            return f"lists the payment beside {before} earlier ones to itself today"
+            """This run's own payment, by its transaction ID: the fixture has payments of other runs today too."""
+            row = f'[data-txid="{txid}"]'
+            app.click("sidebar-activity")
+            until(f"the payment {txid} in Activity", 60, lambda: app.has(row), every=1)
+            said = " ".join(app.text(row).split())
+            if "Sent to yourself" not in said:
+                raise Failed(f"Activity lists the payment {txid} as {said!r}")
+            return f"lists this run's payment {txid}: {said}"
 
         def send_shielded():
             """As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there."""
