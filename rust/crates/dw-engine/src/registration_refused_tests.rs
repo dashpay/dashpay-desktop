@@ -2,6 +2,8 @@
 //! it goes again over the ChainLock in the same call, and one that was given up
 //! and goes through after all leaves the wallet with the identity's keys.
 
+#![expect(clippy::result_large_err, reason = "the library's own error")]
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
