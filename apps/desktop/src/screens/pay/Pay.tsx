@@ -1543,7 +1543,7 @@ export function Pay({
     : shieldedMissing || passFailed ? t("pay.shieldedMissing.alone")
     : shieldedToCome ? null
     : !shieldedRoute?.ready || spendsOff ? t("dashpay.topUp.source.shieldedAbsent")
-    : pools.shieldedHold ? t("pay.contact.from.shieldedHeld") : t("dashpay.topUp.source.shieldedEmpty");
+    : pools.shieldedHold ? t(compact ? "pay.contact.from.shieldedHeldShort" : "pay.contact.from.shieldedHeld") : t("dashpay.topUp.source.shieldedEmpty");
   // A window says why on the row's tooltip; a phone, which has none, in the figure's place.
   const anySays = !anyOff ? null : anyReason === null ? t("shell.sync.items.syncing") : compact ? anyReason : null;
   const anyRow: FromRow<SendChoice> = {

@@ -952,6 +952,13 @@
   align-content: center;
 }
 
+/* "Any balance" keeps one height whatever it says: room for the longest reason in any language on a 360 px phone, two
+   lines, three where the text is larger. */
+[data-layout="compact"] .fold-sheet .pay-from-row[data-testid="pay-from-auto"] {
+  --room: calc(2 + clamp(0, (var(--compact-text-scale, 1) - 1) * 1000, 1));
+  min-height: calc(2px + 2 * var(--dw-space-sm) + var(--dw-type-subhead-medium-line) + var(--dw-space-xxxs) + var(--room) * var(--dw-type-footnote-line));
+}
+
 /* Why a balance is off stands in its figure's place: words wrap, a figure stays one line. */
 [data-layout="compact"] .fold-sheet .pay-from-row[data-disabled] .pay-from-balance {
   white-space: normal;

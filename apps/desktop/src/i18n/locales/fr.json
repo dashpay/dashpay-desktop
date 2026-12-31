@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "En route vers le portefeuille de {name}.",
   "pay.contact.from.shielded": "Solde blindé",
   "pay.contact.from.shieldedHeld": "Une partie de votre solde blindé est retenue par un paiement précédent qui peut encore aboutir. Vous pourrez envoyer depuis le solde blindé une fois qu’il sera réglé.",
+  "pay.contact.from.shieldedHeldShort": "Un paiement précédent retient une partie de votre solde blindé.",
   "pay.contact.from.shieldedPending": "Un paiement blindé précédent est encore en cours de vérification. Réessayez quand il sera réglé.",
   "pay.contact.from.title": "De",
   "pay.contact.from.total": "{source} : débit d’environ {total}, soit {amount} pour {contact} et ~{fee} de frais Platform.",

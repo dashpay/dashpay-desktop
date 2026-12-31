@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "付款正在转往 {name} 的钱包。",
   "pay.contact.from.shielded": "屏蔽余额",
   "pay.contact.from.shieldedHeld": "您的部分屏蔽余额被先前一笔仍可能完成的付款暂留。它结清后，您即可从屏蔽余额发送。",
+  "pay.contact.from.shieldedHeldShort": "先前一笔付款暂留了您的部分屏蔽余额。",
   "pay.contact.from.shieldedPending": "先前的一笔屏蔽付款仍在检查中。请在它结清后重试。",
   "pay.contact.from.title": "来源",
   "pay.contact.from.total": "“{source}”支出约 {total}：{contact} 收 {amount}，Platform 手续费约 {fee}。",

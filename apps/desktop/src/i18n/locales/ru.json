@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "Платёж уже в пути в кошелёк {name}.",
   "pay.contact.from.shielded": "Экранированный",
   "pay.contact.from.shieldedHeld": "Часть вашего экранированного баланса удерживается предыдущим платежом, который всё ещё может пройти. Отправить с экранированного баланса можно будет после его завершения.",
+  "pay.contact.from.shieldedHeldShort": "Предыдущий платёж удерживает часть вашего экранированного баланса.",
   "pay.contact.from.shieldedPending": "Предыдущий экранированный платёж ещё проверяется. Повторите попытку, когда он завершится.",
   "pay.contact.from.title": "Откуда",
   "pay.contact.from.total": "{source}: спишется ≈{total}, из них {amount} для {contact} и ≈{fee} комиссии Platform.",

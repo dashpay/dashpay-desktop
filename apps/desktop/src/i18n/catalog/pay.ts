@@ -778,6 +778,8 @@ export const pay = {
       shieldedPending: "An earlier Shielded payment is still being checked. Try again when it's settled.",
       /** `shieldedPending` while what holds the payment back is a hold: no "Try again". */
       shieldedHeld: "Part of your Shielded balance is held by an earlier payment that may still go through. You can send from Shielded once it settles.",
+      /** The same on a phone, in the row of "Any balance" in the From sheet, which has room for two lines. */
+      shieldedHeldShort: "An earlier payment holds part of your Shielded balance.",
     },
   },
   /** As `transfer.status`, for a payment from the Platform addresses. */

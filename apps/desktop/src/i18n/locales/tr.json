@@ -5766,6 +5766,7 @@
   "pay.contact.from.sent": "Ödeme {name} adlı kişiye gidiyor.",
   "pay.contact.from.shielded": "Korumalı bakiye",
   "pay.contact.from.shieldedHeld": "Korumalı bakiyenizin bir kısmı, yine de gerçekleşebilecek önceki bir ödeme için tutuluyor. O sonuçlanınca Korumalı bakiyeden gönderebilirsiniz.",
+  "pay.contact.from.shieldedHeldShort": "Önceki bir ödeme, Korumalı bakiyenizin bir kısmını tutuyor.",
   "pay.contact.from.shieldedPending": "Önceki bir korumalı ödeme hâlâ kontrol ediliyor. Sonuçlanınca tekrar deneyin.",
   "pay.contact.from.title": "Kaynak",
   "pay.contact.from.total": "{source} kaynağından yaklaşık {total} çıkar: {contact} için {amount} ve ~{fee} Platform ücreti.",
