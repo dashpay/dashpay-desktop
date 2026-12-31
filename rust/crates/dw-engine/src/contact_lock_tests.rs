@@ -2,6 +2,7 @@
 //! another payment of its coin is final (`platform/payment_locks.rs`).
 
 use dpp::platform_value::string_encoding::Encoding;
+use key_wallet::bip32;
 
 use super::super::held_sends_tests::Unlisted;
 use super::super::own_spend_disk_tests::{
@@ -55,12 +56,16 @@ impl Wallet {
 
     /// The lock of `tx` as its row says `kept`, read as at a start.
     fn lock_row_of(&self, tx: &Transaction, kept: &str) {
+        self.lock_row_since(tx, kept, crate::events::unix_now());
+    }
+
+    fn lock_row_since(&self, tx: &Transaction, kept: &str, since: u64) {
         let (session, scope) = (self.session(), self.id.to_string());
         let row = dw_appdb::DpPaymentLockRow {
             identity: identity(1),
             contact: identity(2),
             txid: tx.txid().to_string(),
-            since: 1,
+            since,
             inputs: kept.to_owned(),
         };
         let stored = session.appdb_op(move |db| db.set_dp_payment_lock(&scope, &row));
@@ -80,14 +85,18 @@ impl Wallet {
         self.lock_row().inputs
     }
 
+    fn holds(&self) -> bool {
+        let pair = pair_of(&identity(1), &identity(2)).unwrap();
+        (self.session().platform.payments)
+            .get(&self.id, &pair)
+            .is_some()
+    }
+
     /// Whether the contact still waits, once the user checked again: then it
     /// does in memory and on disk, else in neither.
     fn waits(&self) -> bool {
         let session = self.session();
-        let held = || {
-            let pair = pair_of(&identity(1), &identity(2)).unwrap();
-            session.platform.payments.get(&self.id, &pair).is_some()
-        };
+        let held = || self.holds();
         if held() {
             self.has_the_contact();
             let checked = session.resolve_payment_lock_of(self.id, identity(1), identity(2));
@@ -320,7 +329,11 @@ fn a_payment_is_known_by_its_lock_once_another_one_took_its_coin() {
                 let record = wallet.session().hub.history.get(&wallet.id, &first.txid());
                 assert!(record.is_none(), "{case}");
             }
-            assert_eq!(wallet.evidence(&first), evidence, "{case}");
+            // The wallet's reload there has ended the lock by itself.
+            match then {
+                RemoveUnconfirmed => assert!(!wallet.holds(), "{case}"),
+                _ => assert_eq!(wallet.evidence(&first), evidence, "{case}"),
+            }
             assert!(!wallet.waits(), "{case}");
         }
     }
@@ -409,11 +422,12 @@ fn rule_of_1_0_2(wallet: &Wallet, txid: &Txid, inputs: &[OutPoint]) -> LockResol
     }
 }
 
-/// A lock of an older version ends after the same steps as there. The contact
-/// was paid where the final payment has an address of theirs, whoever else it
-/// pays.
+/// A lock of an older version ends by the same proof as one of this version, so
+/// also at a start. The contact was paid where the final payment has an address
+/// of theirs, whoever else it pays. Before that proof it ends no sooner than in
+/// 1.0.2.
 #[test]
-fn an_older_lock_ends_as_in_1_0_2() {
+fn an_older_lock_ends_once_another_payment_of_its_coin_is_final() {
     let theirs = contact_address(0).to_string();
     for (to, last) in [
         (&[OTHER][..], LockResolution::NotSent),
@@ -427,27 +441,25 @@ fn an_older_lock_ends_as_in_1_0_2() {
             let first =
                 super::super::spend_of(wallet.coins[0], vec![(paid.script_pubkey(), COIN / 2)]);
             wallet.lock_contact_at(&first, None);
-            let says = |step: &str, expected| {
+            let says = |step: &str, expected, in_1_0_2| {
                 let case = format!("{to:?}, {step}");
-                let (now, txid) = (wallet.evidence(&first), first.txid());
-                assert_eq!(now, expected, "{case}");
-                let then = rule_of_1_0_2(&wallet, &txid, &wallet.coins[..1]);
-                if now != LockResolution::Sent {
-                    assert_eq!(now, then, "{case}");
-                }
+                assert_eq!(wallet.evidence(&first), expected, "{case}");
+                let then = rule_of_1_0_2(&wallet, &first.txid(), &wallet.coins[..1]);
+                assert_eq!(then, in_1_0_2, "{case}, in 1.0.2");
             };
-            says("nothing took the coin", LockResolution::Unknown);
+            use LockResolution::{NotSent, Unknown};
+            says("nothing took the coin", Unknown, Unknown);
             wallet.spent_with(0, to, Some(COIN / 8));
-            says("in a block", LockResolution::Unknown);
+            says("in a block", Unknown, Unknown);
             wallet.chain_locked();
             if restarts {
                 wallet.restart();
                 wallet.has_the_contact();
-                says("a start later", LockResolution::Unknown);
+                says("a start later", last, Unknown);
                 wallet.rescans();
             }
             assert!(Locked::decode(&wallet.kept()).older);
-            says("final", last);
+            says("final", last, NotSent);
             assert!(!wallet.waits());
         }
     }
@@ -1083,5 +1095,260 @@ fn an_abandoned_payment_to_the_same_address_keeps_the_contact_waiting() {
         assert!(record.is_some(), "the wallet has the payment's record");
         assert_eq!(wallet.evidence(&first), evidence, "to {to}");
         assert_eq!(wallet.waits(), evidence == LockResolution::Unknown);
+    }
+}
+
+/// A contact's account of the wallet, from another key than
+/// [`contact_address`]'s.
+fn account_of(friend: u8, key: u8) -> (key_wallet::account::AccountType, bip32::ExtendedPubKey) {
+    let master = bip32::ExtendedPrivKey::new_master(dashcore::Network::Regtest, &[key; 32]);
+    let account = key_wallet::account::AccountType::DashpayExternalAccount {
+        index: 0,
+        user_identity_id: [1; 32],
+        friend_identity_id: [friend; 32],
+    };
+    (account, bip32::ExtendedPubKey::from_priv(&master.unwrap()))
+}
+
+impl Wallet {
+    /// The wallet's store gets `friend`'s account from `key`, as the app stores
+    /// it. Its first address.
+    fn stores_account(&self, friend: u8, key: u8) -> dashcore::Address {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use platform_wallet::changeset::{
+            AccountAddressPoolEntry, AccountRegistrationEntry, PlatformWalletChangeSet,
+            PlatformWalletPersistence,
+        };
+        let (account_type, account_xpub) = account_of(friend, key);
+        let account = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(
+            &key_wallet::Account {
+                parent_wallet_id: Some(self.id.0),
+                account_type,
+                network: dashcore::Network::Regtest,
+                account_xpub,
+                is_watch_only: true,
+            },
+        )
+        .unwrap();
+        let pools = account.managed_account_type().address_pools();
+        let first = pools[0].addresses()[&0].address.clone();
+        let changes = PlatformWalletChangeSet {
+            account_registrations: vec![AccountRegistrationEntry {
+                account_type,
+                account_xpub,
+            }],
+            account_address_pools: (pools.into_iter())
+                .map(|pool| AccountAddressPoolEntry {
+                    account_type,
+                    pool_type: pool.pool_type(),
+                    addresses: pool.addresses().values().cloned().collect(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let store = self.session().live().unwrap().store;
+        store.store(self.id.0, changes).unwrap();
+        first
+    }
+
+    /// The wallet's store, beside the app.
+    fn store_file(&self) -> rusqlite::Connection {
+        let file = self
+            .session()
+            .data_dir()
+            .join(crate::session::WALLET_DB_FILE);
+        rusqlite::Connection::open(file).unwrap()
+    }
+}
+
+/// Every address the app knows of the contact is theirs, and one that it knows
+/// of somebody else too names nobody.
+#[test]
+fn each_known_address_of_the_contact_counts() {
+    for older in [false, true] {
+        for (accounts, evidence) in [
+            (&[(2, 50)][..], LockResolution::Sent),
+            (&[(2, 50), (2, 51)], LockResolution::Sent),
+            (&[(2, 50), (3, 50)], LockResolution::Unknown),
+            (&[(2, 50), (2, 51), (3, 50)], LockResolution::Unknown),
+            (&[(2, 51)], LockResolution::NotSent),
+            (&[(3, 50)], LockResolution::NotSent),
+        ] {
+            let to = {
+                let (_, xpub) = account_of(2, 50);
+                let first = [bip32::ChildNumber::Normal { index: 0 }];
+                let key = dashcore::PublicKey::new(xpub.derive_pub(&first).unwrap().public_key);
+                dashcore::Address::p2pkh(&key, dashcore::Network::Regtest)
+            };
+            let (wallet, first) = lost(older, 1, &to.to_string());
+            for (friend, key) in accounts {
+                let address = wallet.stores_account(*friend, *key);
+                assert_eq!(address == to, *key == 50);
+            }
+            let case = format!("older: {older}, {accounts:?}");
+            assert_eq!(wallet.evidence(&first), evidence, "{case}");
+            assert_eq!(wallet.waits(), evidence == LockResolution::Unknown);
+        }
+    }
+}
+
+/// While the store's addresses can't be read, nothing is known.
+#[test]
+fn a_check_that_can_not_read_the_store_frees_nobody() {
+    for older in [false, true] {
+        for table in ["core_address_pool", "core_address_pool_retired"] {
+            let (wallet, first) = lost(older, 1, OTHER);
+            wallet.has_the_contact();
+            let rename = |from: &str, to: &str| {
+                let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+                wallet.store_file().execute_batch(&sql).unwrap();
+            };
+            rename(table, "away");
+            let case = format!("older: {older}, {table}");
+            assert_eq!(wallet.evidence(&first), LockResolution::Unknown, "{case}");
+            assert!(wallet.waits(), "{case}");
+            rename("away", table);
+            assert_eq!(wallet.evidence(&first), LockResolution::NotSent, "{case}");
+            assert!(!wallet.waits(), "{case}");
+        }
+    }
+}
+
+/// A payment that the wallet lists as one to the contact was one, unless
+/// somebody else has the same account.
+#[test]
+fn a_payment_listed_for_the_contact_was_sent() {
+    use platform_wallet::wallet::identity::PaymentEntry;
+    let lists = |wallet: &Wallet, txid: Txid, contact: u8| {
+        let manager = wallet.session().manager().unwrap();
+        let id = wallet.id;
+        wallet.engine.block_on(async move {
+            let handle = manager.get_wallet(&id.0).await.unwrap();
+            let mut state = handle.state_mut().await;
+            let me = dpp::prelude::Identifier::new([1; 32]);
+            let identity = dpp::identity::Identity::V0(dpp::identity::v0::IdentityV0 {
+                id: me,
+                public_keys: Default::default(),
+                balance: 0,
+                revision: 0,
+            });
+            let identities = &mut state.identity_manager;
+            (identities.add_identity(identity, 0, id.0, handle.persister())).unwrap();
+            let entry = PaymentEntry::new_sent(
+                dpp::prelude::Identifier::new([contact; 32]),
+                COIN / 4,
+                None,
+            );
+            (identities.managed_identity_mut(&me).unwrap())
+                .record_dashpay_payment(txid.to_string(), entry, handle.persister())
+                .unwrap();
+        });
+    };
+    for older in [false, true] {
+        for (contact, twice, evidence) in [
+            (2, false, LockResolution::Sent),
+            (2, true, LockResolution::Unknown),
+            (3, false, LockResolution::NotSent),
+        ] {
+            let (wallet, first) = lost(older, 1, OTHER);
+            wallet.has_the_contact();
+            if twice {
+                add_contact_account_of(&wallet.engine, &wallet.session(), wallet.id, [3; 32]);
+            }
+            let last = wallet.mined.borrow().last().unwrap().1.txid();
+            lists(&wallet, last, contact);
+            let case = format!("older: {older}, {contact}, {twice}");
+            assert_eq!(wallet.evidence(&first), evidence, "{case}");
+            assert_eq!(wallet.waits(), evidence == LockResolution::Unknown);
+        }
+    }
+}
+
+/// A pending payment of the other coin to somebody else can't pay the contact.
+#[test]
+fn a_pending_payment_to_somebody_else_keeps_nobody_waiting() {
+    for older in [false, true] {
+        let (wallet, first) = lost(older, 2, OTHER);
+        wallet.has_the_contact();
+        wallet.pays(wallet.coins[1], COIN / 4, OTHER);
+        assert_eq!(wallet.evidence(&first), LockResolution::NotSent, "{older}");
+        assert!(!wallet.waits());
+    }
+}
+
+/// A lock ends only where the answer is certain: here where the final payment
+/// paid the contact or stayed in the wallet. No clock changes that.
+#[test]
+fn a_lock_ends_only_once_the_answer_is_certain() {
+    use zeroize::Zeroizing;
+    let theirs = contact_address(1).to_string();
+    let secret = || Some(Zeroizing::new(b"bk".to_vec()));
+    for older in [false, true] {
+        for (to, evidence) in [
+            (&[OTHER][..], LockResolution::Unknown),
+            (&[&*theirs], LockResolution::Sent),
+            (&[], LockResolution::NotSent),
+        ] {
+            let wallet = Wallet::new();
+            let paid = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+            let pays = vec![(paid.script_pubkey(), COIN / 2)];
+            let first = super::super::spend_of(wallet.coins[0], pays);
+            let coin = wallet.coins[0];
+            let kept = match older {
+                true => coin.to_string(),
+                false => format!("v2:1,{coin},to {FOREIGN}"),
+            };
+            let ahead = crate::events::unix_now() + 1_000_000;
+            wallet.lock_row_since(&first, &kept, ahead);
+            wallet.spent_with(0, to, Some(COIN / 8));
+            let file = wallet._dir.path().join("w.dwbackup");
+            let (engine, session, id) = (&wallet.engine, wallet.session(), wallet.id);
+            let backup = session.backup_wallet(id, file.clone(), secret());
+            engine.block_on(backup).unwrap();
+            let wipe = (session.vault())
+                .authorize(GrantPurpose::Wipe, Some(&id.0), Credential::None)
+                .unwrap();
+            engine.block_on(session.remove_wallet(id, wipe.id)).unwrap();
+            let restore = session.restore_backup(file, secret());
+            engine.block_on(restore).unwrap();
+            for height in FUNDED_AT..=wallet.tip.get() {
+                mined(engine, &session, id, height, wallet.block(height));
+            }
+            session.hub.settle_rereads();
+            drop(session);
+            wallet.chain_locked();
+            assert_eq!(wallet.lock_row().txid, first.txid().to_string());
+            let case = format!("older: {older}, {to:?}");
+            assert_eq!(wallet.evidence(&first), evidence, "{case}");
+            wallet.restart();
+            assert_eq!(wallet.evidence(&first), evidence, "{case}, a start later");
+            assert_eq!(wallet.waits(), evidence == LockResolution::Unknown);
+        }
+    }
+}
+
+/// While the app lacks when the lock was made or the wallet added, only a
+/// certain answer ends the lock.
+#[test]
+fn a_check_without_the_times_frees_nobody() {
+    for older in [false, true] {
+        let (wallet, first) = lost(older, 1, OTHER);
+        wallet.has_the_contact();
+        let session = wallet.session();
+        let name = session.hub.name_of(&wallet.id).unwrap();
+        let without = crate::events::WalletName {
+            created_at: None,
+            ..name.clone()
+        };
+        session.hub.set_name(wallet.id, without);
+        assert_eq!(wallet.evidence(&first), LockResolution::Unknown, "{older}");
+        assert!(wallet.waits());
+        session.hub.set_name(wallet.id, name);
+        session.platform.payments.forget(&wallet.id);
+        assert_eq!(wallet.evidence(&first), LockResolution::Unknown, "{older}");
+        wallet
+            .engine
+            .block_on(session.load_payment_locks(wallet.id));
+        assert!(!wallet.waits());
     }
 }
