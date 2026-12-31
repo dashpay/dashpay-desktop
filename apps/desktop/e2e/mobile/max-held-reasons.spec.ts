@@ -1,3 +1,4 @@
+import { LANGS } from "../languageFit";
 import { MAX_HELD_REASONS, MAX_LEAVES } from "../max-held-reasons-cases";
 import { artifactPath, fontsReady, openTransfer, THEMES } from "../helpers";
 import { expect, test } from "./base";
@@ -40,3 +41,30 @@ for (const theme of themes) {
     });
   }
 }
+
+for (const [width, height, scale] of [[360, 740, "1"], [360, 780, "1.3"]] as const)
+  test(`with nothing free, what is locked is said whole in every language, ${width}×${height} at text size ${scale}`, async ({ page }, info) => {
+    test.slow();
+    await page.setViewportSize({ width, height });
+    await openPhone(page, "transfer-max-locked-only", "light", `&textScale=${scale}`, os(info.project.name));
+    const hint = page.getByTestId("transfer-fee");
+    for (const lang of ["en", ...LANGS]) {
+      await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await openTransfer(page, "coreToPlatform");
+      await settle(page);
+      await expect(page.getByTestId("transfer-max")).toBeDisabled();
+      await expect(hint).toContainText("0.002");
+      await hint.scrollIntoViewIfNeeded();
+      await expect(hint, lang).toBeInViewport({ ratio: 1 });
+      const [cut, over] = await hint.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const at = document.elementFromPoint(box.left + box.width / 2, box.bottom - 3);
+        return [el.scrollHeight - el.clientHeight, !el.contains(at)];
+      });
+      expect(cut, `${lang}: cut`).toBeLessThanOrEqual(1);
+      expect(over, `${lang}: covered`).toBe(false);
+      await page.getByTestId("transfer-sheet").locator(".sheet-close").tap();
+      await expect(page.getByTestId("transfer-sheet")).toHaveCount(0);
+    }
+  });

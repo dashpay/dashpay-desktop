@@ -3384,11 +3384,15 @@ pub(crate) async fn shield_max_quote(
 ) -> Result<ShieldQuote, ShieldedError> {
     keyset_closed(lib)?;
     let pool_fee = shield_max_gate(session, lib).await?;
-    let _claim = core_max::claim(session, wallet)?;
-    let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
-    Ok(shield_max_plan(lib, pool_fee, None, &fence, include_mixed)
-        .await?
-        .0)
+    let quote = {
+        let _claim = core_max::claim(session, wallet)?;
+        let fence = (session.coin_fence(wallet).await).map_err(PlatformError::from)?;
+        shield_max_plan(lib, pool_fee, None, &fence, include_mixed)
+            .await?
+            .0
+    };
+    refreshed_step(session, wallet).await?;
+    Ok(quote)
 }
 
 /// What holds a shield's funding back, as the code the host sees: as a

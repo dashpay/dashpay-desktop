@@ -7117,6 +7117,11 @@ userLocked: boolean,
  */
 dustLocked: boolean,
 /**
+ * Held for a masternode: its collateral, or a coin of a masternode transaction that isn't
+ * finished. Unlocking it in Coin selection does not free it.
+ */
+masternodeHeld: boolean,
+/**
  * Reserved by a prepared, not yet broadcast transaction.
  */
 reserved: boolean, label: string | null, isChange: boolean, isCoinbase: boolean,

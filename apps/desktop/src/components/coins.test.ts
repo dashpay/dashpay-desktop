@@ -28,7 +28,7 @@ const coin = (vout: number, coinjoinRounds: number | null): Utxo => ({
   assetLockSpendable: true,
   excluded: null,
   pendingUnproven: false,
-  dustLocked: false, receivedUnconfirmed: false,
+  dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
 });
 
 const rowsOf = (coins: Utxo[], why = notSelectable, selected: string[] = []) => {

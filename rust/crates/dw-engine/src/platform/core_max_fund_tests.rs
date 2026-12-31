@@ -453,3 +453,30 @@ fn mixed_platform_max_counts_the_swept_output_against_the_cap() {
         }
     );
 }
+
+/// While an earlier add may have been sent, Max says so at the quote, as an
+/// amount does, though it moves other coins. Once it is known that it was not
+/// sent, Max runs again. A payment that only holds coins doesn't stop it.
+#[test]
+fn core_max_fund_quote_names_an_add_of_unknown_outcome() {
+    let mut fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let payment = crate::send::SpendOwner::Tx(Txid::from_byte_array([0x99; 32]));
+    let coin = OutPoint::new(Txid::from_byte_array([0x98; 32]), 0);
+    fx.s.spends.reserve(fx.wallet, payment, [coin]);
+    max_quote(&fx, &lib).unwrap();
+
+    *lib.funding.lock().unwrap() = Script::LostUntracked;
+    let refused = fund_of(&fx, &lib).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    drop(lib);
+    reopen(&mut fx);
+    let now = crate::events::unix_now();
+    (fx.s.leases).set_release_at(fx.wallet, &fund::fund_step(0), now - 2 * unsent::DAY);
+    let lib = maxer(&fx, account());
+    assert_eq!(max_quote(&fx, &lib).unwrap_err(), refused);
+    assert_eq!(quote_of(&fx, &lib, 1_000_000).unwrap_err(), refused);
+
+    unsent::synced_to(&fx, now);
+    max_quote(&fx, &lib).unwrap();
+}

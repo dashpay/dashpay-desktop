@@ -180,7 +180,7 @@ export async function setDash(page: Page, duffs: number, how: "spendable" | "con
       assetLockSpendable: !mixed && spendable,
       excluded: null,
       pendingUnproven: false,
-      dustLocked: false, receivedUnconfirmed: confirming,
+      dustLocked: false, masternodeHeld: false, receivedUnconfirmed: confirming,
     }];
     f.world.coinjoin.restoredOutpoints = source === "restored" ? [`${w.coins[0].outpoint.txid}:0`] : [];
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });

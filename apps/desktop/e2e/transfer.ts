@@ -278,7 +278,12 @@ const MAX_EMPTY = "There's nothing in your Dash wallet to move.";
 const UNLOCK = "You can unlock coins in Coin selection.";
 const ARRIVING_LOCKED = `0.002 tDASH stays in your Dash wallet because it's locked or held. ${UNLOCK}`;
 const NO_CORE_BALANCE = "Nothing in your Dash wallet to move yet.";
-const HELD_CORE_BALANCE = "Your Dash is locked or held for another payment.";
+const HELD_ONLY = [
+  ["locked", "transfer-max-locked-only", ARRIVING_LOCKED],
+  ["reserved", "transfer-max-reserved-only", "0.002 tDASH stays in your Dash wallet because it's locked or held."],
+  ["masternode", "transfer-max-masternode-only", "0.002 tDASH stays in your Dash wallet because it's locked or held."],
+  ["locked-and-reserved", "transfer-max-locked-and-reserved-only", `0.005 tDASH stays in your Dash wallet because it's locked or held. ${UNLOCK}`],
+] as const;
 
 /** No coin a Max could take in the Dash wallet: Max is disabled and the line under the amount explains why. */
 async function maxNone(page: Page, route: "coreToShielded" | "coreToPlatform", text = NO_CORE_BALANCE) {
@@ -403,7 +408,7 @@ export const TRANSFER_STATES: TransferState[] = [
   { id: "coreToShielded-max-contact", scenario: "transfer-max-contact", go: (page) => maxContact(page, "coreToShielded") },
   { id: "coreToShielded-max-empty", scenario: "transfer-max-tiny", go: (page) => maxZero(page, "coreToShielded", MAX_EMPTY) },
   { id: "coreToShielded-max-none", scenario: "transfer-max-none", go: (page) => maxNone(page, "coreToShielded") },
-  { id: "coreToShielded-max-locked-only", scenario: "transfer-max-locked-only", go: (page) => maxNone(page, "coreToShielded", HELD_CORE_BALANCE) },
+  ...HELD_ONLY.map(([held, scenario, text]) => ({ id: `coreToShielded-max-${held}-only`, scenario, go: (page: Page) => maxNone(page, "coreToShielded", text) })),
   {
     id: "coreToShielded-confirm",
     scenario: "funded",
@@ -531,7 +536,7 @@ export const TRANSFER_STATES: TransferState[] = [
   { id: "coreToPlatform-max-contact", scenario: "transfer-max-contact", go: (page) => maxContact(page, "coreToPlatform") },
   { id: "coreToPlatform-max-empty", scenario: "transfer-max-tiny", go: (page) => maxZero(page, "coreToPlatform", MAX_EMPTY) },
   { id: "coreToPlatform-max-none", scenario: "transfer-max-none", go: (page) => maxNone(page, "coreToPlatform") },
-  { id: "coreToPlatform-max-locked-only", scenario: "transfer-max-locked-only", go: (page) => maxNone(page, "coreToPlatform", HELD_CORE_BALANCE) },
+  ...HELD_ONLY.map(([held, scenario, text]) => ({ id: `coreToPlatform-max-${held}-only`, scenario, go: (page: Page) => maxNone(page, "coreToPlatform", text) })),
   {
     id: "coreToPlatform-confirm",
     scenario: "funded",

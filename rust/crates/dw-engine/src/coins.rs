@@ -947,6 +947,9 @@ pub struct CoinInfo {
     pub user_locked: bool,
     /// Dust protection locked it (`user_locked` too), not the person.
     pub dust_locked: bool,
+    /// Held for a masternode: its collateral, or a coin of a masternode
+    /// transaction that isn't finished. The person cannot unlock it here.
+    pub masternode_held: bool,
     pub reserved: bool,
     pub label: Option<String>,
     pub is_change: bool,
@@ -2040,6 +2043,7 @@ impl NetworkSession {
                         chain_locked: c.chain_locked,
                         user_locked: c.user_locked,
                         dust_locked: c.dust_locked,
+                        masternode_held: view.masternode_held.contains(&u.outpoint),
                         reserved: c.reserved,
                         is_change: c.is_change,
                         is_coinbase: u.is_coinbase,

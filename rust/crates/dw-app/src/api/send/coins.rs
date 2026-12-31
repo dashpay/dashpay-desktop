@@ -27,6 +27,9 @@ pub struct Utxo {
     pub user_locked: bool,
     /// Locked by dust protection, not by the user (`user_locked` is set too).
     pub dust_locked: bool,
+    /// Held for a masternode: its collateral, or a coin of a masternode transaction that isn't
+    /// finished. Unlocking it in Coin selection does not free it.
+    pub masternode_held: bool,
     /// Reserved by a prepared, not yet broadcast transaction.
     pub reserved: bool,
     pub label: Option<String>,
@@ -91,6 +94,7 @@ impl From<CoinInfo> for Utxo {
             chain_locked,
             user_locked,
             dust_locked,
+            masternode_held,
             reserved,
             label,
             is_change,
@@ -115,6 +119,7 @@ impl From<CoinInfo> for Utxo {
             chain_locked,
             user_locked,
             dust_locked,
+            masternode_held,
             reserved,
             label,
             is_change,

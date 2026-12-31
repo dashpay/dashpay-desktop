@@ -1266,3 +1266,34 @@ fn mixed_shield_max_preserves_a_reserved_hold_reason() {
     );
     drop(fx.s.coinjoin.claim_sweep(fx.wallet).unwrap());
 }
+
+/// While an earlier move to Shielded may have been sent, Max says so at the
+/// quote, as an amount does, though it moves other coins. Once it is known
+/// that it was not sent, Max runs again. A payment that only holds coins
+/// doesn't stop it.
+#[test]
+fn core_max_quote_names_a_shield_of_unknown_outcome() {
+    use crate::platform::platform_fund_tests::{reopen, unsent};
+    let mut fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let payment = crate::send::SpendOwner::Tx(Txid::from_byte_array([0x99; 32]));
+    let coin = OutPoint::new(Txid::from_byte_array([0x98; 32]), 0);
+    fx.s.spends.reserve(fx.wallet, payment, [coin]);
+    quote_of(&fx, &lib).unwrap();
+
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::BelowFloor);
+    let refused = shield_with(&fx, &lib).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    drop(lib);
+    reopen(&mut fx);
+    let now = crate::events::unix_now();
+    (fx.s.leases).set_release_at(fx.wallet, &pool::shield_step(0), now - 2 * unsent::DAY);
+    let lib = maxer(&fx, account());
+    assert_eq!(quote_of(&fx, &lib).unwrap_err(), refused);
+    let typed = pool::shield_quote(&fx.s, fx.wallet, &*lib, 1_000_000);
+    assert_eq!(fx.engine.block_on(typed).unwrap_err(), refused);
+
+    unsent::synced_to(&fx, now);
+    unsent::settle(&fx);
+    quote_of(&fx, &lib).unwrap();
+}

@@ -372,14 +372,13 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const w = wallet(world, walletId);
   const isFinal = (u: Utxo) => u.confirmations > 0 || u.instantLocked;
   const funding = w.coins.filter((u) => u.coinjoinRounds === null && u.excluded === null);
-  const masternode = (u: Utxo) => (u as { masternodeHeld?: boolean }).masternodeHeld === true;
-  const stays = new Set(funding.filter((u) => u.userLocked || u.reserved || masternode(u)));
+  const stays = new Set(funding.filter((u) => u.userLocked || u.reserved || u.masternodeHeld));
   if ([...stays].some((u) => isFinal(u) && u.reserved && !u.userLocked && (u.amount === 100_000_000_000 || u.amount === 400_000_000_000))) raise(`${domain}.coins_locked`, "coins locked");
   const blocks = funding.find((u) => isFinal(u) && !stays.has(u) && u.assetLockSpendable === false);
   if (blocks) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: blocks.coinjoinDenominated ? "denomination" : "unavailable" });
   const said = [...stays].filter((u) => !u.dustLocked);
   const heldDuffs = said.reduce((n, u) => n + u.amount, 0);
-  const heldReason = (["userLocked", "masternode", "reserved"] as const).find((reason) => said.some((u) => (masternode(u) ? "masternode" : u.reserved ? "reserved" : "userLocked") === reason));
+  const heldReason = (["userLocked", "masternode", "reserved"] as const).find((reason) => said.some((u) => (u.masternodeHeld ? "masternode" : u.reserved ? "reserved" : "userLocked") === reason));
   const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u));
   const coreFinal = main.filter(isFinal);
   if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });

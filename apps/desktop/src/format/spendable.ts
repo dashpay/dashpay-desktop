@@ -44,6 +44,8 @@ export function coreGap(
     coins: readonly Utxo[] | null | undefined;
     coinjoin: CoinJoinMoney | null | undefined;
     excludesDenominationsInHome?: boolean;
+    /** Home's Dash holds what CoinJoin has: a phone, the mixer idle. */
+    coinjoinInHome?: boolean;
   },
 ): CoreGap | null {
   if (typeof home !== "number" || typeof offered !== "number" || !i.balance) return null;
@@ -70,11 +72,12 @@ export function coreGap(
   const userLocked = sum((c) => c.userLocked && !c.dustLocked && !c.reserved && !c.coinjoinDenominated && held(c));
   const lockedCoins = Math.max(0, userLocked - Math.max(0, i.balance.locked));
   const locked = shows(lockedCoins) ? take(lockedCoins) : 0;
-  const denominatedCoins = i.excludesDenominationsInHome ? sum((c) => c.coinjoinDenominated && !c.coinjoinAccount && held(c)) : 0;
+  const denominatedCoins = i.excludesDenominationsInHome ? sum((c) => c.coinjoinDenominated && !c.coinjoinAccount && !c.dustLocked && held(c)) : 0;
   const denominated = shows(denominatedCoins) ? take(denominatedCoins) : 0;
   // A reserve or lock too small to say still accounts for its share.
-  // What dust protection keeps out is said nowhere: neither as locked nor as not available.
-  const dust = sum((c) => c.dustLocked && held(c));
+  // What dust protection keeps out is said nowhere: neither as locked nor as not available. CoinJoin's figure never
+  // has it; Home's Dash has it with the rest of CoinJoin, or not.
+  const dust = sum((c) => c.dustLocked && (!!i.coinjoinInHome || !(c.coinjoinAccount || c.coinjoinDenominated)) && held(c));
   const unaccounted = rest - dust - coinjoin - (denominated ? 0 : denominatedCoins) - (reserved ? 0 : reservedCoins) - (locked ? 0 : lockedCoins);
   const unavailable = shows(unaccounted) ? unaccounted : 0;
   return confirming + coinjoin + denominated + reserved + locked + unavailable > 0 ? { confirming, coinjoin, denominated, reserved, locked, unavailable } : null;

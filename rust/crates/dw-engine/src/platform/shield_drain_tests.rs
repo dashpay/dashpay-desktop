@@ -907,6 +907,7 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
         balances: CoinJoinBalances::default(),
         total: 0,
         average_rounds: 0.0,
+        masternode_held: HashSet::new(),
     };
     let coins = drain::drain_coins_of(view, dashcore::Network::Testnet);
     let reasons: Vec<(u8, MaxHeldReason)> = coins

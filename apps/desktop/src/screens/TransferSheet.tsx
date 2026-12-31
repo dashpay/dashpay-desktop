@@ -734,7 +734,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const most = from === "shielded" && (to === "core" || to === "platform") ? pools.shieldedMost?.[to] : undefined;
   const maxBound = coreCoinRows ? coreCoinRows.filter((c) => c.assetLockSpendable).map((c) => `${c.outpoint.txid}:${c.outpoint.vout}`).sort().join(",") : most === undefined ? null : String(most);
   const canMax = !!coins && probe !== null;
-  const unavailable = why === null && isCoreRoute(route) ? coreUnavailable(pools) : null;
+  const unavailable = why === null && isCoreRoute(route) ? coreUnavailable(pools, discreet ? () => mask : shown.withUnit) : null;
   // The fee line follows the amount once it is read, and the source balance; nothing is quoted while
   // the route can't run.
   useEffect(() => {

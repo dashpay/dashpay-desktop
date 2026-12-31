@@ -28,7 +28,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   const b = useBackend();
   const { gap, parts, apart, status, amount, coins, read } = useGap(walletId, network, offered, "join");
   const free = status?.balances.coinjoinAccount ?? 0;
-  const mixed = free > 0 || coins?.some((c) => (c.coinjoinAccount || c.coinjoinDenominated) && c.excluded === null);
+  const mixed = free > 0 || coins?.some((c) => (c.coinjoinAccount || c.coinjoinDenominated) && c.excluded === null && !c.dustLocked);
   const canPlan = offered !== null && read && status?.state === "idle" && free > 0;
   const move = useQuery({
     queryKey: [...keys.coinsAll(walletId), "registrationMove", free],
@@ -92,8 +92,9 @@ function useGap(walletId: string, network: NetworkInfo, offered: number | null |
   // sentence on Join a phone's has it too.
   const amount = (d: number) => (discreet ? shown.masked() : shown.phone && source !== "join" ? shown.brief(d) : `${shown.brief(d)} ${shown.name}`);
   const money = coinJoinMoney(status, shown.phone);
-  const excludesDenominationsInHome = source !== "send" && shown.phone && status?.state === "idle";
-  const gap = coreGap(home, offered, { balance, coins, coinjoin: money, excludesDenominationsInHome });
+  const coinjoinInHome = shown.phone && status?.state === "idle";
+  const excludesDenominationsInHome = source !== "send" && coinjoinInHome;
+  const gap = coreGap(home, offered, { balance, coins, coinjoin: money, excludesDenominationsInHome, coinjoinInHome });
   return { gap, parts: coreGapParts(gap, amount), apart: money && !money.inHomeDash ? money.duffs : 0, status, amount, coins, read };
 }
 

@@ -6,6 +6,7 @@
 import { isAppError, type Backend } from "../api/backend";
 import type { CoreMax, FundAmount, PlatformFundQuote, PlatformShieldQuote, ShieldedSpendQuote, ShieldQuote, Utxo, WithdrawAmount } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, maxHeldText, SHIELDED_CODES } from "../api/pending";
+import { arrivingDuffs } from "../format/spendable";
 import { RESCAN_HOLD_TEXT } from "../app/rescanHold";
 import { messageTable, t } from "../i18n";
 import { Model } from "../onboarding/model";
@@ -234,13 +235,22 @@ export interface Pools {
   coreGapCoinJoin?: string | null;
 }
 
-export function coreUnavailable(pools: Pools): string | null {
+export function coreUnavailable(pools: Pools, amount: (duffs: number) => string): string | null {
   if (pools.rescanHold) return RESCAN_HOLD_TEXT.text;
   if (pools.core !== 0 || !pools.coreCoinRows) return null;
   // One that dust protection keeps out is ignored: it is no locked Dash.
   const coins = pools.coreCoinRows.filter((c) => !c.dustLocked);
+  // What arrives can move soon.
+  if (arrivingDuffs(coins) > 0) return t("transfer.confirmingCore");
+  const held = coins.filter((c) => (c.reserved || c.userLocked || c.masternodeHeld) && c.excluded === null && !c.coinjoinAccount && !c.coinjoinDenominated);
+  if (held.length > 0) {
+    const heldDuffs = held.reduce((n, c) => n + c.amount, 0);
+    // Only what the person locked, and nothing else holds, can be unlocked.
+    const unlocks = held.some((c) => c.userLocked && !c.reserved && !c.masternodeHeld);
+    return maxHeldText({ heldDuffs, heldReason: unlocks ? "userLocked" : undefined }, amount);
+  }
   if (pools.mixed?.duffs || pools.mixed?.movable || pools.mixed?.mixing || coins.some((c) => c.coinjoinDenominated)) return t("transfer.mixedCore");
-  if (coins.some((c) => c.reserved || c.userLocked || c.pendingUnproven || c.excluded !== null)) return t("transfer.heldCore");
+  if (coins.some((c) => c.pendingUnproven || c.excluded !== null)) return t("transfer.heldCore");
   if (coins.some((c) => c.confirmations === 0 && !c.instantLocked)) return t("transfer.confirmingCore");
   return t(coins.length ? "transfer.noCoreAvailable" : "transfer.noCoreBalance");
 }

@@ -726,11 +726,12 @@ fn max_leaves_a_held_coin_and_moves_the_others() {
 #[test]
 fn max_with_a_contacts_coin_leaves_a_held_one() {
     for contacts in [false, true] {
-        for hold in [Hold::Locked, Hold::Reserved] {
+        for hold in Hold::ALL {
             let case = format!("the contact's {contacts}, {hold:?}");
             let w = wallet_fixture(false);
-            let own = w.credit(0x81, COIN / 2);
-            let contact = credit_contact(&w, 0x92, COIN / 2);
+            let value = |kept| if kept { DUST } else { COIN / 2 };
+            let own = w.credit(0x81, value(!contacts));
+            let contact = credit_contact(&w, 0x92, value(contacts));
             let second = credit_contact(&w, 0x93, COIN);
             let (kept, free) = match contacts {
                 true => (contact, vec![own, second]),
@@ -738,7 +739,8 @@ fn max_with_a_contacts_coin_leaves_a_held_one() {
             };
             hold.set(&w, kept);
             let plan = max_plan(&w, Route::Shield).unwrap_or_else(|e| panic!("{case}: {e:?}"));
-            assert_eq!(plan.max.held_duffs, COIN / 2, "{case}");
+            let said = (plan.max.held_duffs, plan.max.held_reason);
+            assert_eq!(said, hold.said(DUST), "{case}");
             let planned = plan.coins.iter().map(|c| c.outpoint).collect();
             assert_eq!(sorted(planned), sorted(free), "{case}");
             let (result, signatures, ..) = fund(&w, &plan.coins);
@@ -778,6 +780,38 @@ fn a_coin_held_or_freed_after_the_review_asks_again() {
         assert_eq!(again(&w, &fewer), Err(MaxRefusal::CoinsChanged));
         assert_eq!(max_plan(&w, Route::Shield), Ok(reviewed), "{hold:?}");
     }
+}
+
+/// A wallet added since the app started has no stored history to read: Max
+/// leaves a held coin there too.
+#[test]
+fn max_leaves_a_held_coin_in_a_wallet_just_added() {
+    let w = wallet_with_coins();
+    let read = |h: &crate::history::WalletHistory| (h.loaded, h.load_incomplete);
+    assert_eq!(
+        w.session.hub.history.read_wallet(&w.wallet, read),
+        (false, false)
+    );
+    Hold::Locked.set(&w, account_0(&w)[0].0);
+    assert!(max_plan(&w, Route::Shield).unwrap().max.held_duffs > 0);
+}
+
+/// While a wallet's history is still loading there is no Max.
+#[test]
+fn there_is_no_max_while_the_history_is_loading() {
+    let w = wallet_with_coins();
+    let loading = |loading| {
+        (w.session.hub).update_wallet_state(w.wallet, |s| s.loading = loading);
+        w.engine.block_on(async {
+            let fence = w.session.coin_fence(w.wallet).await.unwrap();
+            core_max::read(&w.session, &fence, false).await
+        })
+    };
+    assert_eq!(
+        loading(true).err(),
+        Some(crate::platform::PlatformError::ContextUnavailable)
+    );
+    assert!(loading(false).is_ok());
 }
 
 /// Where the history was read in part, nothing says for certain what holds a
