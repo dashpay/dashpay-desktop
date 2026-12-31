@@ -203,6 +203,53 @@ test("one abandoned behind the form is warned of once the coins it could share a
   await expect(warning(page)).toContainText("may still go through");
 });
 
+// Send stays open, and the history changes behind it: a username's earlier payments are not looked at again for that.
+for (const [then, reads] of [["can't confirm any more", "answers"], ["arrived", "answers"], ["can't be read", "fails"]] as const)
+  test(`an abandoned payment to a username is said as the last read has it: it ${then}`, async ({ page }) => {
+    await open(page);
+    await abandoned(page, { who: "mallory" });
+    await page.getByTestId("shortcut-send").click();
+    await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+    await expect(page.getByTestId("pay-recipient-note")).toBeVisible();
+    await pick(page, "core");
+    await page.getByTestId("pay-amount").fill("0.01");
+    await reviews(page);
+    await expect(warning(page)).toContainText("may still go through");
+    await page.getByTestId("earlier-back").click();
+    const looks = (await made(page, ["earlier_payments"])).length;
+    if (reads === "fails") await page.evaluate(() => window.__dwFixture!.fail("abandoned_payments", "feature"));
+    await abandoned(page, ...(then === "arrived" ? [{ who: "mallory" as const, arrived: true }] : []));
+    if (reads === "fails") return expect(page.getByTestId("earlier-text")).toHaveText("Couldn't check the earlier payment just now. Try again.");
+    await reviews(page);
+    await expect(page.getByTestId("pay-confirm")).toBeVisible();
+    await expect(warning(page)).toHaveCount(0);
+    expect(await made(page, ["earlier_payments"])).toHaveLength(looks);
+    await confirms(page);
+    if (then === "arrived") await expect(page.getByTestId("pay-result-text")).toHaveText("Your earlier payment arrived after all, so this one wasn't sent.");
+    else await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+  });
+
+test("the next recipient is warned of theirs, whatever was read for the one before", async ({ page }) => {
+  await open(page);
+  await abandoned(page, { who: "bob" });
+  await page.getByTestId("shortcut-send").click();
+  await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+  await pick(page, "core");
+  await page.getByTestId("pay-amount").fill("0.01");
+  await expect(review(page)).toBeEnabled();
+  const go = await hold(page);
+  await page.getByRole("button", { name: "Clear recipient" }).click();
+  await page.getByTestId("pay-contacts").click();
+  await page.getByTestId("pay-frequent-chip").filter({ hasText: "Bob" }).first().click();
+  await pick(page, "core");
+  await page.getByTestId("pay-amount").fill("0.01");
+  await checking(page);
+  await expect(review(page)).toBeDisabled();
+  await go.evaluate((f) => f());
+  await reviews(page);
+  await expect(warning(page)).toHaveText(/^Your earlier payment of 0\.50 tDASH to Bob.* may still go through\./);
+});
+
 test("one that confirmed after all is told, and the next payment goes", async ({ page }) => {
   await open(page);
   await abandoned(page, { arrived: true });

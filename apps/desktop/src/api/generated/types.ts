@@ -1949,7 +1949,11 @@ duffs: number | null, state: EarlierState, from: PaidFrom,
  * The wallet's records don't say that it was to them: it may have been to
  * somebody else.
  */
-unsure: boolean, };
+unsure: boolean,
+/**
+ * One of `abandonedPayments`, which says what became of it since.
+ */
+abandoned: boolean, };
 
 /**
  * What an earlier payment asks before a new one.

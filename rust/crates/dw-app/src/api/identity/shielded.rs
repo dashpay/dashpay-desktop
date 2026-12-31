@@ -738,6 +738,8 @@ pub struct EarlierPayment {
     /// The wallet's records don't say that it was to them: it may have been to
     /// somebody else.
     pub unsure: bool,
+    /// One of `abandonedPayments`, which says what became of it since.
+    pub abandoned: bool,
 }
 
 /// The balance that an earlier payment was made from.
@@ -789,12 +791,14 @@ impl From<engine::EarlierPayment> for EarlierPayment {
             state,
             from,
             unsure,
+            abandoned,
         } = p;
         EarlierPayment {
             txid,
             duffs,
             from: from.into(),
             unsure,
+            abandoned,
             state: match state {
                 State::Finish => EarlierState::Finish,
                 State::Syncing => EarlierState::Syncing,

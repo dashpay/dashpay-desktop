@@ -11,8 +11,9 @@ use super::super::super::abandoned_payment::{self, To};
 use super::super::super::earlier_payment as earlier;
 use super::super::super::open_sends::{self, Sends};
 use super::super::super::shielded::{EarlierState, PaidFrom, ShieldPayee};
+use super::super::super::shielded_kept::UNLOCK_FEE;
 use super::super::super::{Admitted, KnownPayee, Payee};
-use super::super::{alice, stranger};
+use super::super::{LATEST, alice, stranger};
 use super::*;
 
 const AMOUNT: u64 = 123_000;
@@ -97,6 +98,11 @@ impl Hooked {
         assert_eq!(self.dispatch(payload), Ok(()));
     }
 
+    /// Platform proved that it runs protocol `version`.
+    fn runs(&self, version: u32) {
+        self.f.session.platform.protocol.record(version, true);
+    }
+
     /// Platform proved payment `n`: the library marks its note spent, and the
     /// wallet's store takes that.
     fn proves(&self, n: u8) {
@@ -128,6 +134,7 @@ impl Hooked {
         (all.into_iter())
             .map(|p| {
                 assert_eq!((p.state, p.from), (EarlierState::Warn, PaidFrom::Shielded));
+                assert!(p.abandoned);
                 (p.txid, p.duffs)
             })
             .collect()
@@ -435,6 +442,7 @@ fn an_open_payment_to_a_dash_address_is_known_by_the_address() {
     let own = crate::send::l1_address(&own, dashcore::Network::Regtest).unwrap();
     h.sends(1, ShieldedDispatchKind::Withdraw, paid(&theirs));
     h.sends(2, ShieldedDispatchKind::Withdraw, paid(&own));
+    h.runs(LATEST);
     let ask = |address: &Address| {
         let (session, wallet) = (Arc::clone(&h.f.session), h.f.wallet);
         let to = To {
@@ -450,7 +458,7 @@ fn an_open_payment_to_a_dash_address_is_known_by_the_address() {
     };
     assert_eq!(
         ask(&theirs),
-        [(id(1), Some(AMOUNT), Some(theirs.to_string()))]
+        [(id(1), Some(AMOUNT - UNLOCK_FEE), Some(theirs.to_string()))]
     );
     assert_eq!(ask(&own), []);
     let mut published = known(alice(), None);
@@ -460,6 +468,33 @@ fn an_open_payment_to_a_dash_address_is_known_by_the_address() {
         h.admits(&published, &[]).map(drop),
         Err("shielded.earlier_open")
     );
+}
+
+/// A payment to a Dash address is listed with what its recipient gets: less
+/// Core's fee once Platform takes it from there, and with no amount while its
+/// rules aren't known. One to a Shielded address brings all of it.
+#[test]
+fn an_open_payment_is_listed_with_what_its_recipient_gets() {
+    for (runs, gets) in [
+        (None, None),
+        (Some(13), Some(AMOUNT)),
+        (Some(LATEST), Some(AMOUNT - UNLOCK_FEE)),
+    ] {
+        let h = Hooked::new();
+        let paid = Whom {
+            raw: Some(core_address(7).script_pubkey().to_bytes()),
+            payee: None,
+        };
+        h.sends(1, ShieldedDispatchKind::Withdraw, paid);
+        h.sends(2, ShieldedDispatchKind::Transfer, to_alice());
+        if let Some(version) = runs {
+            h.runs(version);
+        }
+        let mut to = alice();
+        to.dash = Some(core_address(7).to_string());
+        let all = h.listed(None, Some(to));
+        assert_eq!(all, [(id(1), gets), (id(2), Some(AMOUNT))], "{runs:?}");
+    }
 }
 
 /// A payment to a person is refused where the journal can't be read.

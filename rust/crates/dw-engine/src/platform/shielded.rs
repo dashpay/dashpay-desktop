@@ -487,6 +487,8 @@ pub struct EarlierPayment {
     /// The wallet's records don't say that it was to them: it may have been to
     /// somebody else.
     pub unsure: bool,
+    /// One of `abandoned_payments`, which says what became of it since.
+    pub abandoned: bool,
 }
 
 /// The balance that an earlier payment was made from.

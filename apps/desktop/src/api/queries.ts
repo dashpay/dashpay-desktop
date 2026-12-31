@@ -82,7 +82,7 @@ export const keys = {
   // Not under "dashpay": a look may ask the network, which not every signal must repeat.
   abandonedPaymentsOf: (walletId: string) => ["abandonedPayments", walletId] as const,
   earlierPaymentsOf: (walletId: string) => ["earlierPayments", walletId] as const,
-  earlierPayments: (walletId: string, to: string, identity: string | null, open: string) => ["earlierPayments", walletId, to, identity, open] as const,
+  earlierPayments: (walletId: string, to: string, identity: string | null, dash: string | null, open: string) => ["earlierPayments", walletId, to, identity, dash, open] as const,
   unfinishedTransfers: (walletId: string) => ["dashpay", "unfinished", walletId] as const,
   unfinishedTransfersAll: ["dashpay", "unfinished"] as const,
   shieldedQuote: (walletId: string, request: string) => ["shieldedQuote", walletId, request] as const,
@@ -617,7 +617,7 @@ export function useEarlierPayments(walletId: string, to: string | null, payee: S
   const b = useBackend();
   const someone = to !== null || payee !== null;
   const status = useShieldedStatus(walletId, false, someone);
-  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, status.data !== undefined && status.isError ? "unread" : `${openPayments(status.data)};${openSends(status.data)}`);
+  const key = keys.earlierPayments(walletId, to ?? "", payee?.identity ?? null, payee?.dash ?? null, status.data !== undefined && status.isError ? "unread" : `${openPayments(status.data)};${openSends(status.data)}`);
   return useQuery({
     queryKey: key,
     // What the same person's look said before, while the next one runs.
