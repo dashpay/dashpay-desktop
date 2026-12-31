@@ -403,13 +403,13 @@ class Flow:
             asked = app.has("pay-confirm-passphrase")
             if not asked:
                 app.click(go, 60)
-                until("the payment on its way, or the passphrase asked", 120,
+                until("the payment on its way, or the passphrase asked", seconds,
                       lambda: app.has("pay-result") or app.has("pay-confirm-passphrase"))
                 asked = not app.has("pay-result")
             if asked:
                 app.type("pay-confirm-passphrase", PASS)
                 app.click(go, 60)
-                app.wait("pay-result", 120)
+                app.wait("pay-result", seconds)
             until("the payment's result", seconds, lambda: not app.has("pay-sending"))
             result = app.text("pay-result")
             if "Payment sent" not in result:
