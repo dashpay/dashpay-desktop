@@ -1340,8 +1340,9 @@ fn a_signed_psbt_is_checked_again_before_it_is_sent() {
         let refused = s.engine.block_on(s.session.broadcast_psbt(signed.clone()));
         assert!(
             matches!(
-                refused,
-                Err(EngineError::Send(crate::SendFailure::OutpointUnavailable(coin))) if coin == change
+                &refused,
+                Err(EngineError::Psbt(crate::PsbtFailure::CoinHeld(why)))
+                    if why.contains(&change.to_string())
             ),
             "{case}: {refused:?}"
         );
@@ -2168,13 +2169,13 @@ fn psbt_sign_and_broadcast_refuse_fork_held_input() {
 
     fn assert_fork_refused<T: std::fmt::Debug>(r: Result<T, EngineError>, outpoint: OutPoint) {
         match r {
-            Err(EngineError::Psbt(crate::PsbtFailure::Invalid(d))) => {
+            Err(EngineError::Psbt(crate::PsbtFailure::CoinHeld(d))) => {
                 assert!(
                     d.contains(&outpoint.to_string()) && d.contains("held") && d.contains("fork"),
                     "expected fork-held refusal naming coin and way out, got: {d}"
                 );
             }
-            other => panic!("expected PsbtFailure::Invalid for fork-held coin, got: {other:?}"),
+            other => panic!("expected PsbtFailure::CoinHeld for fork-held coin, got: {other:?}"),
         }
     }
 
@@ -2187,7 +2188,7 @@ fn psbt_sign_and_broadcast_refuse_fork_held_input() {
     assert!(
         matches!(
             refused,
-            Err(EngineError::Send(crate::SendFailure::OutpointUnavailable(o))) if o == s.a
+            Err(EngineError::Psbt(crate::PsbtFailure::CoinSpent(o))) if o == s.a
         ),
         "{refused:?}"
     );

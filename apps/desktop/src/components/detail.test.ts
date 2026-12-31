@@ -94,7 +94,7 @@ describe("Identifier and CopyValue middle truncation", () => {
         inputCount: 1,
         change: 50_000_000,
         totalSent: 100_000_000,
-        leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false,
+        leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false,
       },
       changeAddress: CHANGE_ADDRESS,
       total: 100_000_226,
@@ -107,6 +107,7 @@ describe("Identifier and CopyValue middle truncation", () => {
     };
     const spec: DraftSpec = {
       recipient: confirmed.recipient,
+      payee: null,
       more: [],
       source: { kind: "any" },
       fee: { kind: "recommended", targetBlocks: 2 },

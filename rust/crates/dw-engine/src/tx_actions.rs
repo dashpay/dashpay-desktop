@@ -168,7 +168,7 @@ const RESEND_HANDOFF: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Settings key prefix (wallet scope) of an abandoned transaction; the
 /// value is its consensus hex.
-const ABANDONED_PREFIX: &str = "abandoned:";
+pub(crate) const ABANDONED_PREFIX: &str = "abandoned:";
 const ABANDON_RELEASE_PREFIX: &str = "abandon_release:";
 /// A ChainLock defeat kept with an abandoned mark (#1225): winner txid,
 /// block height and block hash. Intake sweeps the payment again while a
@@ -1542,11 +1542,13 @@ pub(crate) fn sent_writes(
                 kept: tx.is_some(),
                 inputs: parse_inputs(text(2)),
             };
-            writes.extend([(abandoned.0.clone(), None), (release.0.clone(), None)]);
+            // Abandoned once more, it is asked about again.
+            let ask = read(crate::platform::abandoned_payment::ASK_PREFIX)?;
+            writes.extend([&abandoned, &release, &ask].map(|(key, _)| (key.clone(), None)));
             Some(SentAgain {
                 txid,
                 mark,
-                before: vec![coins, copy, inputs, abandoned, release],
+                before: vec![coins, copy, inputs, abandoned, release, ask],
             })
         }
         None => None,
@@ -1556,6 +1558,15 @@ pub(crate) fn sent_writes(
         marked,
         again,
     })
+}
+
+/// What goes with the sent mark of `txid`, which was not sent.
+pub(crate) fn unsent_writes(txid: &str) -> Vec<(String, Option<String>)> {
+    let marks = [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX].map(|p| format!("{p}{txid}"));
+    let recipient = crate::platform::abandoned_payment::recipient_key(txid);
+    (marks.into_iter().chain([recipient]))
+        .map(|key| (key, None))
+        .collect()
 }
 
 /// `writes` as [`AppDb::set_settings_durable`] takes them.
@@ -3284,10 +3295,11 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
 /// Whether Abandon is offered: also where its claims are over, as its refusal says that a
 /// restart comes first.
 fn offers_abandon(f: &Facts) -> bool {
-    match f.abandon_refusal() {
-        Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
-        refusal => refusal.is_none(),
-    }
+    !f.awaits_its_scan
+        && match f.abandon_refusal() {
+            Some(TxActionRefusal::RescanFirst) => !f.uncertain_fork,
+            refusal => refusal.is_none(),
+        }
 }
 
 impl Facts {
@@ -3645,6 +3657,7 @@ impl NetworkSession {
         .await?;
         self.hub.history.with_wallet(wallet, |history| {
             history.abandoned_here.remove(&txid);
+            history.abandoned_uncopied.remove(&txid);
             if let Some(entry) = history.txs.get_mut(&txid) {
                 entry.abandoned = false;
             }
@@ -3657,6 +3670,20 @@ impl NetworkSession {
         let (scope, key) = (wallet.to_string(), invoice_tx_key(&txid.to_string()));
         self.appdb_op(move |db| Ok(db.setting(&scope, &key)?.is_some()))
             .await
+    }
+
+    /// Whether Activity offers to abandon `txid`: not where it does not list it.
+    pub(crate) async fn abandon_offered(
+        &self,
+        manager: &Manager,
+        wallet: WalletId,
+        txid: Txid,
+    ) -> Result<bool, EngineError> {
+        match self.tx_facts(manager, wallet, txid, true).await {
+            Ok((_, f)) => Ok(offers_abandon(&f)),
+            Err(EngineError::TxNotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// dash-qt detail fields and action enablement for one transaction.
@@ -3717,7 +3744,7 @@ impl NetworkSession {
                 matures_in: f.matures_in,
                 in_mempool: None,
                 abandoned: f.abandoned,
-                can_abandon: offers_abandon(&f) && !f.awaits_its_scan,
+                can_abandon: offers_abandon(&f),
                 can_resend: ((f.resend_refusal().is_none() && !f.awaits_its_scan)
                     || this.can_restart_abandoned_sweep(wallet, txid, &f).await)
                     && !this.is_invoice_payment(wallet, txid).await?,
@@ -3788,7 +3815,11 @@ impl NetworkSession {
         self.refuse_tx_action_while_restored()?;
         // Not while a wallet loads: its spend claims are read before
         // they are restored.
-        let _lifecycle = self.wallet_lifecycle.hold().await;
+        let _held = match taken {
+            None => self.abandoning(vec![wallet]).await,
+            // The app's own, of a payment to nobody else.
+            Some(_) => (Vec::new(), self.wallet_lifecycle.hold().await),
+        };
         let manager = self.manager()?;
         self.require_wallet(&wallet)?;
         let spv_running = self.spv_can_abandon(&manager);
@@ -4225,6 +4256,11 @@ impl NetworkSession {
             };
             if let Some(defeat) = defeat {
                 marks.push(defeat_mark(root, &defeat));
+            }
+            // The user's own, not the app's of what can't confirm.
+            if dead_drop.is_none() && own.is_empty() && taken.is_none() {
+                use crate::platform::abandoned_payment::{TELL, ask_key};
+                marks.extend(txs.iter().map(|(t, _)| (ask_key(*t), Some(TELL.into()))));
             }
             let planned_release = released.iter().copied().collect();
             marks.extend(
@@ -6696,6 +6732,7 @@ impl NetworkSession {
                 h.defeats.remove(&txid);
                 h.defeats_swept.remove(&txid);
                 h.abandoned_here.remove(&txid);
+                h.abandoned_uncopied.remove(&txid);
                 if let Some(e) = h.txs.get_mut(&txid) {
                     e.abandoned = false;
                 }
@@ -7255,8 +7292,15 @@ impl NetworkSession {
             let is_chosen = |p: &Payment| chosen.as_ref().is_none_or(|c| c.contains(p));
             let _op = this.enter().await?;
             this.refuse_tx_action_while_restored()?;
-            let _lifecycle = this.wallet_lifecycle.hold().await;
             let manager = this.manager()?;
+            let of = match wallet {
+                Some(id) => vec![id],
+                None => {
+                    let ids = manager.list_wallet_ids_blocking();
+                    ids.into_iter().map(WalletId).collect()
+                }
+            };
+            let _held = this.abandoning(of).await;
             if let Some(id) = &wallet {
                 this.require_wallet(id)?;
             }

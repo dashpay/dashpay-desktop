@@ -959,6 +959,8 @@ struct LoadedHistory {
     listing_gap: bool,
     /// The sent marks could not be read.
     marks_unread: bool,
+    abandoned_unread: bool,
+    abandoned_uncopied: BTreeSet<Txid>,
 }
 
 impl NetworkSession {
@@ -994,6 +996,9 @@ impl NetworkSession {
             (self.hub.fail_forks_read).swap(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(not(test))]
         let fail_forks = false;
+        #[cfg(test)]
+        let fail_abandoned =
+            (self.hub.fail_abandoned_read).swap(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         let fail_restored =
             (self.hub.fail_restored_read).swap(false, std::sync::atomic::Ordering::SeqCst);
@@ -1059,6 +1064,11 @@ impl NetworkSession {
                         Vec::new()
                     });
                     let (abandoned, marks_read) = crate::tx_actions::load_abandoned(&appdb, wallet);
+                    #[cfg(test)]
+                    let (abandoned, marks_read) = match fail_abandoned {
+                        true => (Default::default(), false),
+                        false => (abandoned, marks_read),
+                    };
                     let defeats = crate::tx_actions::load_defeats(&appdb, wallet);
                     let mut defeats_swept = crate::tx_actions::load_defeats_swept(&appdb, wallet);
                     crate::tx_actions::backfill_defeats_swept(
@@ -1142,6 +1152,7 @@ impl NetworkSession {
                         .filter(|(t, _)| !ended(t))
                         .map(|(t, mark)| (*t, mark.coins.clone()))
                         .collect();
+                    let abandoned_uncopied = abandoned.unread;
                     let abandoned = abandoned.copies;
                     // Unread, no load is complete: nothing is dropped.
                     let (swept_claims, claims_read) =
@@ -1247,6 +1258,8 @@ impl NetworkSession {
                         unread_holds,
                         listing_gap,
                         marks_unread,
+                        abandoned_unread: !marks_read,
+                        abandoned_uncopied,
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1297,6 +1310,8 @@ impl NetworkSession {
             unread_holds,
             listing_gap,
             marks_unread,
+            abandoned_unread,
+            abandoned_uncopied,
         } in loaded
         {
             let info = wm.get_wallet_info(&wallet.0);
@@ -1336,6 +1351,8 @@ impl NetworkSession {
                 h.unread_holds = unread_holds;
                 h.listing_gap = listing_gap;
                 h.marks_unread = marks_unread;
+                h.abandoned_unread = abandoned_unread;
+                h.abandoned_uncopied = abandoned_uncopied;
                 h.put_back_unread = put_back.is_none();
                 h.put_back = put_back.unwrap_or_default();
                 h.lock_parents = lock_parents;

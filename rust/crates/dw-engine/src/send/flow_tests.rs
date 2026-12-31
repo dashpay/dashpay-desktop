@@ -10400,6 +10400,119 @@ fn trezor_send_draft_with_change_reaches_broadcast_with_the_signed_txid() {
     }
 }
 
+/// A payment signed on the device that an earlier one stops leaves its coin to
+/// the next one from Send. One that may have been sent keeps it, as does one
+/// stopped by something else.
+#[test]
+fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
+    use platform_wallet::broadcaster::BroadcastError;
+    struct Accepts;
+    impl super::psbt::PsbtBroadcaster for Accepts {
+        fn broadcast(
+            &self,
+            tx: &dashcore::Transaction,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, BroadcastError>> + Send>>
+        {
+            Box::pin(std::future::ready(Ok(tx.txid())))
+        }
+    }
+    let mut f = fixture_on(DashNetwork::Testnet, false);
+    let software = f.wallet;
+    let device = f.import_watch_only(&f.first_xpub()).unwrap();
+    f.wallet = device;
+    f.remember_previous(f.credit_with_prev(110, COIN));
+    let abandoned = |duffs: u64| {
+        let to: Address<_> = FOREIGN.parse().unwrap();
+        let (s, to) = (Arc::clone(&f.session), to.assume_checked());
+        f.engine.block_on(async move {
+            crate::platform::abandoned_payment::left(&s, device, "", &to, duffs).await
+        })
+    };
+    let signed = |accepted: &[Txid]| {
+        let draft = f.draft(vec![pay(FOREIGN, COIN / 2)]);
+        let accepted = accepted.iter().map(ToString::to_string).collect();
+        draft.set_payee(None, accepted).unwrap();
+        let payment = f.engine.block_on(draft.create_unsigned())?;
+        let total = f.engine.block_on(draft.estimate())?.fee + COIN / 2;
+        let session = Arc::clone(&f.session);
+        let grant = |wallet: WalletId| {
+            let purpose = GrantPurpose::Spend { max_duffs: total };
+            let grant = session
+                .vault()
+                .authorize(purpose, Some(&wallet.0), Credential::None);
+            grant.unwrap().id
+        };
+        let key = f
+            .session
+            .sign_psbt(software, payment.clone(), grant(software));
+        let mut signed = f.engine.block_on(key)?;
+        assert!(dw_psbt::finalize(&mut signed));
+        let on_device = f.session.sign_device_payment(
+            device,
+            payment,
+            grant(device),
+            "send".into(),
+            move |_, _, _, _, _| Ok(signed),
+        );
+        f.engine.block_on(on_device).map(|signed| (draft, signed))
+    };
+    let held = |signed: &dw_psbt::PartiallySignedTransaction| {
+        let payment = SpendOwner::Device(dw_psbt::unsigned_txid(signed));
+        f.session.spends.held_by(&device, payment).len()
+    };
+    let stops = |draft: &TxDraft, signed, code: &str| {
+        let refused = f.engine.block_on(draft.broadcast_psbt(signed));
+        assert!(
+            matches!(&refused, Err(EngineError::Contact(e)) if e.code() == code),
+            "{refused:?}"
+        );
+    };
+
+    let first = abandoned(7_000);
+    let (draft, payment) = signed(&[first]).unwrap();
+    assert_eq!(held(&payment), 1);
+    let second = abandoned(8_000);
+    stops(&draft, payment.clone(), "shielded.earlier_open");
+    assert_eq!(held(&payment), 0);
+
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let to: Address<_> = FOREIGN.parse().unwrap();
+    let to = crate::platform::abandoned_payment::To {
+        addresses: vec![to.assume_checked()],
+        ..Default::default()
+    };
+    let sending = crate::platform::Sends::to(&f.session, device, to);
+    stops(&draft, payment.clone(), "shielded.earlier_unchecked");
+    drop(sending);
+    assert_eq!(held(&payment), 0);
+
+    // Not sent for another reason: the coin stays with it.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let offline = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+    assert_eq!(psbt_failure(offline), PsbtFailure::NoPeers);
+    assert_eq!(held(&payment), 1);
+    f.session.spends.forget_wallet(&device);
+
+    // An earlier try of it may have reached the network.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let third = abandoned(9_000);
+    let key = format!("sent:{}", dw_psbt::extract(&payment).unwrap().txid());
+    let mark = |to: Option<&'static str>| {
+        let (scope, key) = (device.to_string(), key.clone());
+        let set = (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, to));
+        f.engine.block_on(set).unwrap();
+    };
+    mark(Some("1"));
+    stops(&draft, payment.clone(), "shielded.earlier_open");
+    assert_eq!(held(&payment), 1);
+    mark(None);
+    f.session.spends.forget_wallet(&device);
+
+    let (draft, payment) = signed(&[first, second, third]).unwrap();
+    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Accepts));
+    f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
+}
+
 fn signed_trezor_payment(
     fee: u64,
 ) -> (
@@ -10624,7 +10737,7 @@ fn trezor_signature_holds_its_coin_from_another_payment() {
     };
     sign_on_device(first.clone(), Some(signed.clone())).unwrap();
     match psbt_failure(sign_on_device(second, None)) {
-        PsbtFailure::Invalid(why) => assert!(
+        PsbtFailure::CoinHeld(why) => assert!(
             why.contains(&coin.to_string()) && why.contains("hardware wallet"),
             "{why}"
         ),
@@ -11246,13 +11359,13 @@ fn psbt_sign_and_broadcast_refuse_reserved_input() {
 
     fn assert_reserved_refused<T: std::fmt::Debug>(r: Result<T, EngineError>, coin: OutPoint) {
         match r {
-            Err(EngineError::Psbt(PsbtFailure::Invalid(d))) => {
+            Err(EngineError::Psbt(PsbtFailure::CoinHeld(d))) => {
                 assert!(
                     d.contains(&coin.to_string()) && d.contains("held") && d.contains("Activity"),
                     "expected reserved refusal naming coin and way out, got: {d}"
                 );
             }
-            other => panic!("expected PsbtFailure::Invalid for reserved coin, got: {other:?}"),
+            other => panic!("expected PsbtFailure::CoinHeld for reserved coin, got: {other:?}"),
         }
     }
 
@@ -11422,7 +11535,7 @@ fn trezor_psbt_refuses_a_coin_held_for_a_masternode() {
         "payment".into(),
     ));
     match psbt_failure(result) {
-        PsbtFailure::Invalid(why) => assert!(
+        PsbtFailure::CoinHeld(why) => assert!(
             why.contains(&coin.to_string()) && why.contains("masternode"),
             "{why}"
         ),

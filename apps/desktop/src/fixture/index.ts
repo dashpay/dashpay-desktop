@@ -488,7 +488,8 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         if (cls) throw typeof cls === "string" ? sampleError(cls) : cls;
         const prompts = trezorPromptsFor(world, cmd, payload);
         if (prompts) await prompts;
-        answer = { result: handler(payload ?? {}, callContext) };
+        // A command that answers nothing answers `null` over the app's IPC.
+        answer = { result: handler(payload ?? {}, callContext) ?? null };
       } catch (error) {
         answer = { error };
       }

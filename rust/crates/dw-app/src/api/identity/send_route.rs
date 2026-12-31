@@ -492,7 +492,13 @@ pub(crate) async fn start(
     session: &Arc<NetworkSession>,
     dashpay: &DashPay,
     wallet: WalletId,
-    (source, recipient, amount_duffs, step1_credits): (SendRouteSource, String, u64, u64),
+    (source, recipient, amount_duffs, step1_credits, accept_earlier): (
+        SendRouteSource,
+        String,
+        u64,
+        u64,
+        Vec<String>,
+    ),
     spend_grant: String,
     grant: String,
     confirm_unrecorded: bool,
@@ -523,6 +529,7 @@ pub(crate) async fn start(
         step1_expected_duffs: q.expected,
         auto: true,
         spend_grant: Some(spend_grant),
+        accept_earlier,
     };
     let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
     let id = record.id.clone();

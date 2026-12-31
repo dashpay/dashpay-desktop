@@ -75,6 +75,7 @@ mod notifications;
 #[cfg(test)]
 mod notifications_tests;
 mod old_identity;
+mod open_sends;
 pub(crate) mod payment_locks;
 mod payment_sync;
 mod payments;
@@ -109,8 +110,19 @@ pub(crate) mod registration_platform;
 mod registration_rows;
 mod registration_shielded;
 pub(crate) use registration_shielded::preserve_consumed_proofs;
+pub(crate) mod abandoned_payment;
+pub use abandoned_payment::AbandonedPayment;
 mod earlier_payment;
-pub(crate) use earlier_payment::forget_wallet as forget_earlier_payments;
+pub use earlier_payment::KnownPayee;
+#[cfg(test)]
+pub(crate) use earlier_payment::arrived_untold;
+pub(crate) use earlier_payment::{
+    Admitted, Payee, admit_payee, admit_payee_past_locks, admit_under_lock,
+    forget_wallet as forget_earlier_payments, payee_paid,
+};
+#[cfg(test)]
+pub(crate) use open_sends::Sends;
+pub(crate) use open_sends::after_sends;
 #[cfg(test)]
 mod own_unlock_tests;
 #[cfg(test)]
@@ -254,7 +266,7 @@ pub use registration::{
 };
 pub use shielded::{
     EarlierPayment, EarlierState, FinishReview, HeldSpend, LaterPayment, MixedShieldQuote,
-    PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
+    PaidFrom, PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
     ShieldOutcome, ShieldPayee, ShieldQuote, ShieldRepairCost, ShieldState, ShieldedAccount,
     ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus, ShieldedAddress,
     ShieldedDirection, ShieldedFundraising, ShieldedInvoice, ShieldedPendingReason,

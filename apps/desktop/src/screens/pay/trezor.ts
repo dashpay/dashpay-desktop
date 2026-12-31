@@ -3,7 +3,7 @@ import { refusedWhileLocked, subscribeWalletGate, walletGateClosed } from "../..
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../../app/rescanHold";
 import { ui } from "../../app/ui";
 import { t } from "../../i18n";
-import { psbtErrorText, SESSION_BROADCASTS } from "../../tools/psbt";
+import { psbtErrorText, psbtSignErrorText, SESSION_BROADCASTS } from "../../tools/psbt";
 import { psbtKeepsOutputs, unsignedKeepsPromise, type Confirmed, type Outcome, type Sending } from "./model";
 import type { UnsignedPayment } from "./useDraft";
 
@@ -41,6 +41,8 @@ interface Payment {
   signal: AbortSignal;
   stage: (s: TrezorStage) => void;
   broadcasting: (sent: Sending) => void;
+  /** What `e` says where an earlier payment stopped this one before it was handed over; else `null`. */
+  stopped: (e: unknown) => Outcome | null;
 }
 
 function refusalText(error: unknown): string | null {
@@ -59,13 +61,13 @@ function refusalText(error: unknown): string | null {
     default:
       if (error.data?.kind !== "notDispatched") return null;
       if (error.code === "storage") return t("pay.error.storage");
-      if (error.code === "psbt.invalid") return t("pay.error.outpointUnavailable");
+      if (error.code === "psbt.invalid" || error.code === "psbt.coin_held") return t("pay.error.outpointUnavailable");
       return psbtErrorText(error);
   }
 }
 
 /** A string keeps the review open for a fresh attempt. After handoff only a network outcome is possible. */
-export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, signal, stage, broadcasting }: Payment): Promise<Outcome | string> {
+export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, signal, stage, broadcasting, stopped }: Payment): Promise<Outcome | string> {
   let payment: UnsignedPayment;
   let signed: string;
   let tx: string;
@@ -92,7 +94,7 @@ export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, 
     finalized = after.finalizedTxid;
     if (SESSION_BROADCASTS.get(tx)) return t("pay.confirm.trezor.earlier");
   } catch (e) {
-    return signal.aborted ? t("onboarding.hardware.errors.cancelled") : psbtErrorText(e);
+    return signal.aborted ? t("onboarding.hardware.errors.cancelled") : psbtSignErrorText(e);
   } finally {
     void api.revokeGrant(grantId).catch(() => null);
   }
@@ -107,6 +109,11 @@ export async function sendOnTrezor({ api, walletId, grantId, confirmed, create, 
       return { kind: "sent", ...sent, txid };
     }
   } catch (e) {
+    const outcome = stopped(e);
+    if (outcome) {
+      SESSION_BROADCASTS.set(tx, null);
+      return outcome;
+    }
     const text = refusalText(e);
     if (text !== null) {
       SESSION_BROADCASTS.set(tx, null);

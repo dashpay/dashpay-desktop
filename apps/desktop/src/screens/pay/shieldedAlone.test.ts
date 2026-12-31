@@ -15,6 +15,7 @@ const AMOUNT = 50_000_000;
 const OWN = "yOwn";
 const spec: DraftSpec = {
   recipient: { address: "yProvider", amount: AMOUNT, subtractFeeFromAmount: false, label: null, message: null },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "recommended", targetBlocks: 6 },

@@ -57,6 +57,19 @@ for (const [what, world] of [["a question", { used: true }], ["Finish", {}], ["t
   });
 
 for (const narrow of [false, true])
+  test(`from Platform, whose footer scrolls with the form, the amount stays where it is as the question comes${narrow ? ", 360 wide at text size 1.3" : ""}`, async ({ page }) => {
+    await opened(page, { used: true }, narrow);
+    await sendAgain(page, "platform", null);
+    await expect(page.getByTestId("pay-recipient-note")).toContainText("at a public Platform address");
+    await expect(page.getByTestId("earlier-text")).toBeVisible();
+    await settle(page);
+    await expect(page.getByTestId("pay-amount")).toBeInViewport({ ratio: 0.95 });
+    await inReach(page, ["earlier-arrived", "earlier-not-arrived", "pay-continue"]);
+    await page.getByTestId("earlier-not-arrived").tap();
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
+for (const narrow of [false, true])
   test(`a used payment asks before Review, and an answer frees Send${narrow ? ", 360 wide at text size 1.3" : ""}`, async ({ page }) => {
     await opened(page, { used: true }, narrow);
     await sendAgain(page, "shielded", null);

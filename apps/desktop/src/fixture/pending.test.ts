@@ -200,7 +200,7 @@ describe("fixture pending commands", () => {
   const pay = async (amount: { kind: "all" } | { kind: "credits"; credits: string }, to = PLATFORM_PAYEE) => {
     const quote = await backend.platformSendQuote(W, to, amount, null);
     const grant = await grantFor(quote.operation);
-    return { quote, outcome: await backend.platformSend(W, quote.operation, grant.id) };
+    return { quote, outcome: await backend.platformSend(W, quote.operation, grant.id, null, null, []) };
   };
   const platform = () => fixture.world.pending.platform!;
 
@@ -240,11 +240,11 @@ describe("fixture pending commands", () => {
     const grant = await grantFor(a.operation);
     expect(grant.purpose).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: a.credits });
     await expect(grantFor("op-nope")).rejects.toMatchObject({ code: "invalid_argument" });
-    await expect(backend.platformSend(W, "op-nope", grant.id)).rejects.toMatchObject({ code: "invalid_argument" });
-    expect(await backend.platformSend(W, a.operation, grant.id)).toMatchObject({ state: "done" });
+    await expect(backend.platformSend(W, "op-nope", grant.id, null, null, [])).rejects.toMatchObject({ code: "invalid_argument" });
+    expect(await backend.platformSend(W, a.operation, grant.id, null, null, [])).toMatchObject({ state: "done" });
     // Used: quote again.
     await expect(grantFor(a.operation)).rejects.toMatchObject({ code: "invalid_argument" });
-    await expect(backend.platformSend(W, a.operation, grant.id)).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(backend.platformSend(W, a.operation, grant.id, null, null, [])).rejects.toMatchObject({ code: "invalid_argument" });
   });
 
   it("pays a send only under the grant issued for its operation: a lease id, a plain grant or another's is refused unused", async () => {
@@ -253,10 +253,10 @@ describe("fixture pending commands", () => {
     const plain = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: "40000000000" }, W, passphrase);
     const ga = await grantFor(qa.operation);
     for (const grant of ["lease-1", plain.id, ga.id])
-      await expect(backend.platformSend(W, qb.operation, grant)).rejects.toMatchObject({ code: "platform.grant_invalid" });
+      await expect(backend.platformSend(W, qb.operation, grant, null, null, [])).rejects.toMatchObject({ code: "platform.grant_invalid" });
     // Neither the grant nor the operation was used.
-    expect(await backend.platformSend(W, qa.operation, ga.id)).toMatchObject({ state: "done" });
-    expect(await backend.platformSend(W, qb.operation, (await grantFor(qb.operation)).id)).toMatchObject({ state: "done" });
+    expect(await backend.platformSend(W, qa.operation, ga.id, null, null, [])).toMatchObject({ state: "done" });
+    expect(await backend.platformSend(W, qb.operation, (await grantFor(qb.operation)).id, null, null, [])).toMatchObject({ state: "done" });
   });
 
   it("revokes the grant a second authorize replaces: it pays nothing, not even a move, and the new one pays the send", async () => {
@@ -266,8 +266,8 @@ describe("fixture pending commands", () => {
     const move = await backend.platformMoveToCoreQuote(W, credits("1000000000"));
     expect(BigInt(move.credits) <= BigInt(q.credits)).toBe(true);
     await expect(backend.platformMoveToCore(W, credits("1000000000"), move.to, move.exitOf, g1.id)).rejects.toMatchObject({ code: "platform.grant_invalid" });
-    await expect(backend.platformSend(W, q.operation, g1.id)).rejects.toMatchObject({ code: "platform.grant_invalid" });
-    expect(await backend.platformSend(W, q.operation, g2.id)).toMatchObject({ state: "done" });
+    await expect(backend.platformSend(W, q.operation, g1.id, null, null, [])).rejects.toMatchObject({ code: "platform.grant_invalid" });
+    expect(await backend.platformSend(W, q.operation, g2.id, null, null, [])).toMatchObject({ state: "done" });
   });
 
   it("refuses a send whose fee source changed since its quote, its grant unused, and the new quote names the new source and pays", async () => {
@@ -275,12 +275,12 @@ describe("fixture pending commands", () => {
     const other = platform().addresses.find((a) => a.address !== q.feeSource)!;
     other.credits = "50000000000";
     const g = await grantFor(q.operation);
-    await expect(backend.platformSend(W, q.operation, g.id)).rejects.toMatchObject({ code: "credits.quote_changed" });
+    await expect(backend.platformSend(W, q.operation, g.id, null, null, [])).rejects.toMatchObject({ code: "credits.quote_changed" });
     expect(fixture.world.grants.find((x) => x.grant.id === g.id)?.used).toBe(false);
     expect(platform().activity.filter((a) => a.kind === "send")).toHaveLength(0);
     const again = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), null);
     expect(again.feeSource).toBe(other.address);
-    expect(await backend.platformSend(W, again.operation, (await grantFor(again.operation)).id)).toMatchObject({ state: "done" });
+    expect(await backend.platformSend(W, again.operation, (await grantFor(again.operation)).id, null, null, [])).toMatchObject({ state: "done" });
   });
 
   it("records a send in the activity and holds the next one while it is pending", async () => {
@@ -307,7 +307,7 @@ describe("fixture pending commands", () => {
   it("refuses a new send whose hold appeared after its quote", async () => {
     const quote = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), null);
     platform().activity = [{ id: "pm-9", kind: "moveToCore", state: "pending", credits: "1", address: null, to: "y", expectedDuffs: null, feeCredits: null, at: 1, mayLand: true, estimated: false }, ...platform().activity];
-    await expect(backend.platformSend(W, quote.operation, (await grantFor(quote.operation)).id)).rejects.toMatchObject({ code: "credits.move_pending", data: { artifact: "pm-9" } });
+    await expect(backend.platformSend(W, quote.operation, (await grantFor(quote.operation)).id, null, null, [])).rejects.toMatchObject({ code: "credits.move_pending", data: { artifact: "pm-9" } });
   });
 
   it("an exact retry supersedes the held send (replaced) and sends once", async () => {
@@ -363,7 +363,7 @@ describe("fixture pending commands", () => {
     const grant = await grantFor(retry.operation);
     landSend(platform(), first.outcome.id);
     const before = (await backend.platformAddresses(W))!.credits;
-    const got = await backend.platformSend(W, retry.operation, grant.id);
+    const got = await backend.platformSend(W, retry.operation, grant.id, null, null, []);
     expect(got).toMatchObject({ id: first.outcome.id, state: "done", mayLand: false });
     expect((await backend.platformAddresses(W))!.credits).toBe(before);
     expect((await backend.platformActivity(W))!.filter((a) => a.kind === "send")).toHaveLength(1);
@@ -376,7 +376,7 @@ describe("fixture pending commands", () => {
     const retry = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), first.outcome.id);
     expect(retry).toMatchObject({ retryOf: first.outcome.id });
     const before = (await backend.platformAddresses(W))!.credits;
-    expect(await backend.platformSend(W, retry.operation, (await grantFor(retry.operation)).id)).toMatchObject({ id: first.outcome.id, state: "done", mayLand: false });
+    expect(await backend.platformSend(W, retry.operation, (await grantFor(retry.operation)).id, null, null, [])).toMatchObject({ id: first.outcome.id, state: "done", mayLand: false });
     expect((await backend.platformAddresses(W))!.credits).toBe(before);
     expect((await backend.platformActivity(W))!.filter((a) => a.kind === "send")).toHaveLength(1);
     // Without the name, the same payment is a new one.
@@ -390,7 +390,7 @@ describe("fixture pending commands", () => {
     const second = await pay(credits("1000000000"));
     const before = (await backend.platformAddresses(W))!.credits;
     const named = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), first.outcome.id);
-    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id)).toMatchObject({ id: second.outcome.id, state: "done" });
+    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id, null, null, [])).toMatchObject({ id: second.outcome.id, state: "done" });
     expect((await backend.platformAddresses(W))!.credits).toBe(before);
   });
 
@@ -399,7 +399,7 @@ describe("fixture pending commands", () => {
     const first = await pay(credits("1000000000"));
     platform().activity = platform().activity.map((a) => (a.id === first.outcome.id ? { ...a, mayLand: false } : a));
     const named = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), first.outcome.id);
-    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id)).toMatchObject({ id: first.outcome.id, state: "failed", mayLand: false });
+    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id, null, null, [])).toMatchObject({ id: first.outcome.id, state: "failed", mayLand: false });
     expect((await backend.platformActivity(W))!.filter((a) => a.kind === "send")).toHaveLength(1);
   });
 
@@ -812,7 +812,7 @@ describe("fixture Platform address funds on mainnet", () => {
     expect(await backend.platformAddresses(W)).toMatchObject({ sendsOff: "platform_address_sends", sendsActive: false });
     await expect(backend.platformMoveToCoreQuote(W, { kind: "all" })).rejects.toMatchObject(off);
     await expect(backend.platformSendQuote(W, PLATFORM_PAYEE, { kind: "credits", credits: "1000000000" }, null)).rejects.toMatchObject(off);
-    await expect(backend.platformSend(W, "op-none", "grant-none")).rejects.toMatchObject(off);
+    await expect(backend.platformSend(W, "op-none", "grant-none", null, null, [])).rejects.toMatchObject(off);
     await expect(backend.platformReceiveAddress(W)).rejects.toMatchObject(off);
     await expect(backend.platformFundQuote(W, { kind: "duffs", duffs: 1_000_000 })).rejects.toMatchObject(off);
     expect(fixture.world.pending.platform!.activity.every((a) => a.kind !== "moveToCore" && a.kind !== "send")).toBe(true);
@@ -899,4 +899,16 @@ describe("fixture Core Max of coins still arriving", () => {
       }
     }
   });
+});
+
+it("checkPayee answers nothing, as a payment that may go does, and refuses one that may not", async () => {
+  clearMocks();
+  fixture = installFixture({ scenario: "dashpay-registered" });
+  const payee = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", shielded: null, dash: null };
+  const wallet = fixture.world.wallets[0].summary.walletId;
+  expect(await backend.checkPayee(wallet, payee, [])).toBeNull();
+  const pool = fixture.world.pending.shielded!;
+  pool.pendingShields = [{ txid: "ab", duffs: 5, proved: true, consumptionUnknown: true, recipient: "elsewhere", recipientUser: { identity: payee.identity, username: null, displayName: null, avatarUrl: null } }];
+  await expect(backend.checkPayee(wallet, payee, [])).rejects.toMatchObject({ code: "shielded.earlier_open" });
+  expect(await backend.checkPayee(wallet, payee, ["ab"])).toBeNull();
 });

@@ -6,7 +6,7 @@
 // applied is finished with `resume`. One flow per wallet, kept while the app runs, so the sheet can
 // close while the call runs and reopen to its result (as withdraw does).
 
-import { lostRecipient, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
+import { shieldPayee, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import { fundingSetAside, heldFundingText } from "../api/errorText";
 import { isAppError, type Backend } from "../api/backend";
 import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
@@ -1042,8 +1042,6 @@ export class ShieldedFlow extends Model {
       const got = await this.grants.withGrant(purpose, this.walletId, async (g: AuthGrant) => {
         if (request.kind === "send" && request.tip) {
           await verifyTip(this.api, this.walletId, request.tip, request.to);
-          // The engine refuses while an earlier payment to them stands in the way; one whose recipient can't be read is read here.
-          await verifyNoEarlier(this.api, this.walletId, lostRecipient);
         }
         ran = true;
         if (request.kind === "add") sent = shieldSending(this.walletId, this.optimisticMove?.deltaDuffs ?? request.duffs);
@@ -1130,7 +1128,7 @@ export class ShieldedFlow extends Model {
       case "resume":
         return { kind: "shield", outcome: await this.api.resumeShield(this.walletId, r.txid, grant) };
       case "send":
-        return { kind: "spend", outcome: await this.api.shieldedSend(this.walletId, r.to, r.credits, r.memo, grant, confirmUnrecorded, r.tip ? { identity: r.tip.identity, username: r.tip.username } : null, r.acceptEarlier ?? []) };
+        return { kind: "spend", outcome: await this.api.shieldedSend(this.walletId, r.to, r.credits, r.memo, grant, confirmUnrecorded, r.tip ? shieldPayee(r.tip) : null, r.acceptEarlier ?? []) };
       case "out":
         // Pay's send to a Dash address is one transition; Transfer's move to the wallet's own takes as many as it needs.
         if (r.to) return { kind: "spend", outcome: await this.api.unshieldToCore(this.walletId, r.credits, r.to, grant, confirmUnrecorded, this.progressId, "own") };

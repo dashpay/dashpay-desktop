@@ -77,9 +77,10 @@ use dashcore::hashes::sha256;
 use serde::{Deserialize, Serialize};
 
 use super::payout::PayoutSignature;
-use super::{FeeMode, Recipient, SendFailure, TxDraft, validate_recipients};
+use super::{Asks, FeeMode, Recipient, SendFailure, TxDraft, validate_recipients};
 use crate::coins::{CoinFilter, CoinInfo};
-use crate::platform::{BudgetPurpose, FlowKind, Waiting, lease::Lease};
+use crate::platform::abandoned_payment::{self, Past, To};
+use crate::platform::{BudgetPurpose, ContactError, FlowKind, Waiting, lease::Lease};
 use crate::session::NetworkSession;
 use crate::{EngineError, WalletId};
 use dashcore::Txid;
@@ -180,6 +181,9 @@ pub struct RoutePlan {
     /// own. Start records consent only when this is set and the wallet's
     /// settings agree; a note that said Finish sends it is never upgraded.
     pub auto: bool,
+    /// The abandoned payments to the recipient that the user was warned of,
+    /// by txid.
+    pub accept_earlier: Vec<String>,
 }
 
 /// Whether step 1's source holds a record of a move to the route's address:
@@ -282,6 +286,9 @@ pub(crate) struct RouteAutoRuntime {
     /// Each route's approved payment: its recipient, amount, lease and the
     /// vault grant that lease was redeemed from.
     payments: Mutex<HashMap<AutoKey, (String, u64, Lease, String)>>,
+    /// What each route's Start went past ([`RoutePlan::accept_earlier`]), until
+    /// its step 2 is sent.
+    past: Mutex<HashMap<AutoKey, Past>>,
     /// Routes whose ready funds step 2 sends without Finish.
     armed: Mutex<HashSet<AutoKey>>,
     /// The refusal of a route's last automatic attempt.
@@ -348,6 +355,7 @@ impl RouteAutoRuntime {
         self.payments.lock().unwrap().remove(key);
         self.armed.lock().unwrap().remove(key);
         self.refused.lock().unwrap().remove(key);
+        self.past.lock().unwrap().remove(key);
     }
 
     /// A full unlock was noted and the pass that arms open routes has not
@@ -1121,7 +1129,9 @@ impl NetworkSession {
     /// Records a new route before step 1 is handed off; refused while
     /// another route of the wallet is open, for an invalid recipient or
     /// amount, and unless `own_address` is one of the wallet's own
-    /// receiving addresses. The returned guard marks step 1 as running.
+    /// receiving addresses. Refused too while an abandoned payment to the
+    /// recipient asks (`platform/abandoned_payment.rs`).
+    /// The returned guard marks step 1 as running.
     pub async fn route_begin(
         self: &Arc<Self>,
         wallet: WalletId,
@@ -1138,6 +1148,21 @@ impl NetworkSession {
         if plan.step1_expected_duffs == 0 {
             return Err(refused("notReady"));
         }
+        let accepted =
+            abandoned_payment::accepted(&plan.accept_earlier).map_err(ContactError::from)?;
+        let recipient = super::l1_address(plan.recipient.trim(), network);
+        let asks = Asks {
+            to: To {
+                addresses: recipient.into_iter().collect(),
+                ..To::default()
+            },
+            accepted,
+        };
+        crate::platform::after_sends(self, wallet, &asks.to)
+            .await
+            .map_err(ContactError::from)?;
+        let _paying = self.paying(wallet).await;
+        let past = (self.past_abandoned(wallet, &asks, HashSet::new())).await?;
         let fee_per_kb = super::RECOMMENDED_FEE_PER_KB;
         let payment = if let Some(grant) = plan.spend_grant {
             let terms = self.route_terms(wallet, &plan.recipient, plan.amount_duffs)?;
@@ -1212,6 +1237,8 @@ impl NetworkSession {
             serde_json::to_string(&record).map_err(|e| EngineError::Internal(e.to_string()))?;
         self.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&value)))
             .await?;
+        let key = (wallet, record.id.clone());
+        self.route_auto.past.lock().unwrap().insert(key, past);
         if let Some((lease, grant)) = payment {
             self.route_auto.payments.lock().unwrap().insert(
                 (wallet, record.id.clone()),
@@ -1427,7 +1454,12 @@ impl NetworkSession {
             self.payment_waits_no_more(Waiting::route(wallet, id));
         }
         sent?;
-        self.route_auto.forget(&(wallet, id.to_owned()));
+        let key = (wallet, id.to_owned());
+        let past = self.route_auto.past.lock().unwrap().remove(&key);
+        if let Some(past) = past {
+            abandoned_payment::went(self, wallet, &past).await;
+        }
+        self.route_auto.forget(&key);
         self.route_view(wallet, record, Step1Evidence::Unknown, true)
             .await
     }

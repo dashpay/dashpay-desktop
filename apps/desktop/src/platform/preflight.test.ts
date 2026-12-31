@@ -82,7 +82,7 @@ describe("a pre-check refusal on the fixture backend", () => {
 
       const send = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), null);
       const sendGrant = await backend.authorizePlatformSend(W, send.operation, passphrase);
-      const sent = await refusal(backend.platformSend(W, send.operation, sendGrant.id));
+      const sent = await refusal(backend.platformSend(W, send.operation, sendGrant.id, null, null, []));
       expect(sent).toMatchObject({ code: k.code, data: null });
       expect(sendRefusalText(sent, dash)).toBe(k.line);
 

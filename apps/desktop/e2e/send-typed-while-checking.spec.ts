@@ -157,6 +157,41 @@ test("mixed funds picked for a username don't stay picked for the next recipient
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
 });
 
+for (const [source, balance] of [["core", "the Dash wallet"], ["mixed", "mixed funds"]] as const)
+  test(`the next recipient: ${balance} picked before the first one is gone, and the amount stays in its currency`, async ({ page }) => {
+    await open(page, "all", "fiat-testnet-dashpay");
+    await page.getByTestId(`pay-from-${source}`).getByRole("radio").check();
+    await page.getByTestId("pay-amount-toggle").click();
+    await amount(page).fill("5.00");
+    const stays = async () => {
+      await expect(page.getByRole("textbox", { name: "Amount (USD)" })).toHaveValue("5.00");
+      await expect(amount(page)).toHaveValue("5.00");
+    };
+    await field(page).fill(LINK);
+    await expect(note(page)).toBeVisible();
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", source);
+    await stays();
+    await page.getByTestId("pay-recipient-clear").click();
+    await field(page).fill(PAYEE);
+    await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+    await stays();
+  });
+
+test("mixed funds picked before a typed address stay for a corrected one, and for no username", async ({ page }) => {
+  await open(page);
+  await page.getByTestId("pay-from-mixed").getByRole("radio").check();
+  for (const address of [PAYEE, "yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd"]) {
+    await field(page).fill(address);
+    await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed");
+  }
+  await page.getByTestId("pay-recipient-clear").click();
+  await field(page).fill(LINK);
+  await expect(note(page)).toBeVisible();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+});
+
 test("a read that fails says so, and reading again from there keeps the card until the answer", async ({ page }) => {
   await open(page);
   const fails = (on: boolean) => page.evaluate((on) => window.__dwFixture!.fail("dashpay_tip_addresses", on ? "feature" : null), on);

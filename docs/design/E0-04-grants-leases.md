@@ -920,7 +920,7 @@ call permit when its task lands.
 - `sign_psbt` does not check reserved or user-locked coins (outside `TxDraft`): it signs the inputs the PSBT names.
   It does refuse an asset lock's input, tracked or of a lock a funding call signed whose step is unresolved (O-2,
   P2b r6), read under the coin fence it holds through the signing; `broadcast_psbt` refuses an unresolved lock's
-  input of any wallet (`send/psbt.rs` `held_lock_input`, `psbt.invalid` naming the input). Both read the raw
+  input of any wallet (`send/psbt.rs` `held_lock_input`, `psbt.coin_held` naming the input). Both read the raw
 unresolved set too, not only the coins: an input the wallet already reads spent (the lock seen, not proved) is held. Repair's self-spend is
   the one build exempt, and it is no PSBT. `broadcast_psbt` reads the hold after its peer wait, under the coin
   fence of each wallet owning an input, kept through the send (P2b r7): a funding call keeps its wallet's fence
