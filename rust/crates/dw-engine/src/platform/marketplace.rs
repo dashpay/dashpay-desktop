@@ -270,7 +270,7 @@ impl DashPay {
             drop(signer);
             permit.finish(result.is_ok());
             drop(lease);
-            Ok(MarketplaceName::from(result.map_err(pw)?))
+            Ok(MarketplaceName::from(result.map_err(pw)?.value))
         })
         .await
     }
@@ -314,7 +314,7 @@ impl DashPay {
             drop(signer);
             permit.finish(result.is_ok());
             drop(lease);
-            Ok(MarketplaceName::from(result.map_err(pw)?))
+            Ok(MarketplaceName::from(result.map_err(pw)?.value))
         })
         .await
     }
@@ -360,7 +360,7 @@ impl DashPay {
             drop(signer);
             permit.finish(result.is_ok());
             drop(lease);
-            Ok(MarketplaceName::from(result.map_err(pw)?))
+            Ok(MarketplaceName::from(result.map_err(pw)?.value))
         })
         .await
     }
@@ -403,7 +403,7 @@ impl DashPay {
             drop(signer);
             permit.finish(result.is_ok());
             drop(lease);
-            Ok(MarketplaceName::from(result.map_err(pw)?))
+            Ok(MarketplaceName::from(result.map_err(pw)?.value))
         })
         .await
     }

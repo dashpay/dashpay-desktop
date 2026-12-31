@@ -18,7 +18,7 @@ use dpp::prelude::Identifier;
 use dpp::system_data_contracts::dashpay_contract::ID as DASHPAY_ID;
 use platform_wallet::{
     AutoAcceptProofSource, ContactInfoPublishOutcome, ContactRequest, ContactRequestIntent,
-    PlatformWallet,
+    PlatformWallet, ShieldedAddressChoice,
 };
 
 use super::super::contacts::PrivateDetails;
@@ -170,6 +170,7 @@ impl RequestNet for SdkRequests {
                 &sender,
                 &recipient,
                 ContactRequestIntent::First,
+                ShieldedAddressChoice::Give,
                 None,
                 proof,
                 signer,
@@ -189,9 +190,14 @@ impl RequestNet for SdkRequests {
         let contact = wallet
             .identity()
             .dashpay()
-            .accept_contact_request_with_external_signer(request, signer, crypto)
+            .accept_contact_request_with_external_signer(
+                request,
+                ShieldedAddressChoice::Give,
+                signer,
+                crypto,
+            )
             .await?;
-        Ok(contact.outgoing_request)
+        Ok(contact.contact.outgoing_request)
     }
 
     async fn add_keys(
@@ -201,10 +207,11 @@ impl RequestNet for SdkRequests {
         keys: Vec<IdentityPublicKey>,
         signer: &VaultIdentitySigner,
     ) -> Result<(), PlatformError> {
-        Ok(wallet
+        wallet
             .identity()
             .update_identity_with_external_signer(&id, keys, &[], Vec::new(), signer, None, None)
-            .await?)
+            .await?;
+        Ok(())
     }
 
     async fn set_contact_info(
