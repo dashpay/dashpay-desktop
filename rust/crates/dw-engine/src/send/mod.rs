@@ -449,7 +449,8 @@ pub(crate) enum SpendOwner {
     /// A payment a hardware wallet signed, by its unsigned txid
     /// ([`dw_psbt::unsigned_txid`]): held from the signature until the
     /// wallet sees the coin spent (this payment broadcast, here or
-    /// elsewhere, or a rival) or the session closes. Signing or
+    /// elsewhere, or a rival), an earlier payment stops this one, or the
+    /// session closes. Signing or
     /// broadcasting the same payment again is not held back by it.
     Device(dashcore::Txid),
 }
