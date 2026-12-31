@@ -543,7 +543,7 @@ impl EventSink for NoEvents {
     fn emit(&self, _: EngineEvent) {}
 }
 
-fn engine(root: &Path) -> Engine {
+pub(crate) fn engine(root: &Path) -> Engine {
     Engine::new(
         EngineConfig {
             data_root: root.to_path_buf(),
@@ -559,7 +559,7 @@ fn engine(root: &Path) -> Engine {
     .unwrap()
 }
 
-fn open(engine: &Engine) -> Result<Arc<crate::NetworkSession>, EngineError> {
+pub(crate) fn open(engine: &Engine) -> Result<Arc<crate::NetworkSession>, EngineError> {
     engine.block_on(engine.open_network(
         DashNetwork::Regtest,
         SessionOptions {
@@ -590,7 +590,7 @@ fn copy_tree(src: &Path, dest: &Path) {
 }
 
 /// A 0700 data root holding a copy of a released fixture's `regtest`.
-fn fixture_root(version: &str) -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn fixture_root(version: &str) -> (tempfile::TempDir, PathBuf) {
     let tmp = dw_testutil::private_tempdir();
     let root = tmp.path().join("data");
     copy_tree(
@@ -829,4 +829,63 @@ fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() 
     );
     drop(session);
     engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// The library failing to open the store it was just upgraded for: the
+/// screen offers the backup, which checks out, and the restore commands run.
+/// A failure the next start gets past keeps its own answer, and so does one
+/// in a folder this start did not upgrade.
+#[test]
+fn a_failed_open_right_after_the_upgrade_offers_the_backup() {
+    use dw_store_upgrade::copy::WayOut;
+    use platform_wallet_storage::WalletStorageError as W;
+    let (_tmp, root) = fixture_root("v1.0.1");
+    let net = root.join("regtest");
+    let failed = |source: W| {
+        map_error(
+            &net,
+            StoreUpgradeStage::Open,
+            StoreUpgradeError::PersisterOpen {
+                dir: net.clone(),
+                source: Box::new(source),
+            },
+            false,
+        )
+    };
+    let _engine = engine(&root);
+    let lasting = || W::SchemaHistoryMissing;
+    assert!(matches!(failed(lasting()), EngineError::Storage(_)));
+
+    prepare_and_reconcile(&net, &persister_config(&net)).unwrap();
+    let EngineError::StoreRefused(refused) = failed(lasting()) else {
+        panic!("no screen");
+    };
+    assert_eq!(refused.screen.way_out, WayOut::Restore);
+    assert_eq!(
+        refused.screen.unchanged.key,
+        "storeUpgrade.refused.changedByUpgrade"
+    );
+    assert_eq!(
+        (refused.cause, refused.stage),
+        ("PersisterOpen", StoreUpgradeStage::Open)
+    );
+    request_restore(&net).unwrap();
+    cancel_restore(&net).unwrap();
+
+    assert!(matches!(
+        failed(W::BackupDestinationExists { path: net.clone() }),
+        EngineError::RetryableIo(_)
+    ));
+    assert!(matches!(
+        failed(W::SchemaVersionUnsupported {
+            found: 99,
+            max_supported: 36
+        }),
+        EngineError::StorageTooNew(_)
+    ));
+    let busy = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
+    assert!(matches!(
+        failed(W::Sqlite(rusqlite::Error::SqliteFailure(busy, None))),
+        EngineError::Storage(_)
+    ));
 }

@@ -70,6 +70,8 @@ mod spend_unconfirmed_tests;
 mod status_recheck_tests;
 #[path = "store_repair_legacy_tests.rs"]
 mod store_repair_legacy_tests;
+#[path = "store_repair_release_tests.rs"]
+mod store_repair_release_tests;
 #[path = "store_repair_tests.rs"]
 mod store_repair_tests;
 #[path = "stored_verdict_tests.rs"]
