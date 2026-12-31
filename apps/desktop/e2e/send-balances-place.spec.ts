@@ -69,7 +69,20 @@ test("the balances keep their place as Shielded empties while the form is open",
   expect(await rowsSeen(page)).toHaveLength(1);
 });
 
-for (const state of PENDING)
+test("Any balance is picked, and the form says that it waits for the wallet's own scan", async ({ page }) => {
+  await openPending(page, "waits for the wallet's own scan");
+  await page.getByTestId("pay-address").fill(PAYEE);
+  await page.getByTestId("pay-amount").fill("0.0125");
+  await expect(page.getByTestId("pay-footer")).toContainText("Your Shielded balance is still syncing.");
+  await expect(any(page).getByRole("radio")).toBeChecked();
+  await expect(any(page)).not.toContainText("Syncing…");
+  await expect(page.getByTestId("pay-continue")).toBeDisabled();
+  await prepared(page, "waits for the wallet's own scan");
+  await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  await expect(any(page).getByRole("radio")).toBeChecked();
+});
+
+for (const state of PENDING.filter((state) => state !== "waits for the wallet's own scan"))
   test(`Any balance says that it waits, and can't be picked before: Shielded ${state}`, async ({ page }) => {
     await openPending(page, state);
     await page.getByTestId("pay-address").fill(PAYEE);

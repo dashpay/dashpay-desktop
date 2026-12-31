@@ -417,17 +417,38 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "shielded");
   });
 
-  test("during that scan Shielded pays a Shielded address at once", async ({ page }) => {
-    await open(page, "a Shielded address");
-    await shielded(page, { used: true });
-    await page.evaluate(() => {
+  /** This wallet's scan of the Dash chain is `behind` blocks short of the tip, or done (0). */
+  const scan = (page: Page, behind: number) =>
+    page.evaluate((behind) => {
       const { world, emit } = window.__dwFixture!;
-      world.wallets[0].scanHeight = world.sync.tipHeight! - 2_000;
+      world.wallets[0].scanHeight = world.sync.tipHeight! - behind;
       emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+    }, behind);
+  for (const to of ["a Shielded address", "a username"] as const)
+    test(`during that scan Shielded pays ${to} at once`, async ({ page }) => {
+      await open(page, to);
+      await shielded(page, { used: true });
+      await scan(page, 2_000);
+      await send(page, to, "0.5");
+      await expect(review(page)).toBeEnabled();
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+      await reviews(page, "Shielded");
     });
-    await send(page, "a Shielded address", "0.5");
+
+  test("the Dash wallet picked during that scan pays at once, and stays picked as the scan ends", async ({ page }) => {
+    await open(page, "a Dash address");
+    await shielded(page, { used: true });
+    await scan(page, 2_000);
+    await send(page, "a Dash address", "0.5");
+    await waits(page, SYNCS);
+    if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
+    await page.getByTestId("pay-from-core").click();
     await expect(review(page)).toBeEnabled();
-    await reviews(page, "Shielded");
+    await scan(page, 0);
+    await page.waitForTimeout(1_000);
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+    await expect(review(page)).toBeEnabled();
+    await reviews(page, "Dash wallet");
   });
 
   test("a balance emptied before the start is waited for only until it is read", async ({ page }) => {
