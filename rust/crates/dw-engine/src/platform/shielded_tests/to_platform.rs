@@ -542,8 +542,10 @@ fn no_unshield_pays_an_address_platform_does_not_credit() {
     assert!(fx.unused(&grant), "the grant kept");
     assert!(lib.spent().is_empty(), "nothing reached the library");
 
+    // From this version on the fee pays for the quorum's signature too.
+    let credits = NOTE / 3 * 2;
     let to_core = run(&fx, &lib, |_, lib| async move {
-        moves::move_quote(&*lib, ShieldedMoveTo::Core, NOTE, 5).await
+        moves::move_quote(&*lib, ShieldedMoveTo::Core, credits, 5).await
     });
-    assert_eq!(to_core.unwrap().credits, NOTE);
+    assert_eq!(to_core.unwrap().credits, credits);
 }

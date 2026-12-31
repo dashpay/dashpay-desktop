@@ -293,6 +293,36 @@ fn no_stored_instant_lock_is_carried_over() {
     assert_eq!(count("SELECT count(*) FROM core_instant_locks"), 0);
 }
 
+/// Every address of the wallets comes along with whether it was paid, a
+/// contact's too, and so do those of an account key a contact replaced.
+#[test]
+fn a_contacts_paid_addresses_stay_marked() {
+    let f = made("extended");
+    let rows = |table: &str| -> Vec<String> {
+        let conn = Connection::open(f.wallet()).unwrap();
+        let sql = format!(
+            "SELECT concat_ws('|', hex(wallet_id), account_type, account_index, key_class, \
+             hex(user_identity_id), hex(friend_identity_id), pool_type, address_index, \
+             hex(script), used) FROM {table} ORDER BY 1"
+        );
+        let mut read = conn.prepare(&sql).unwrap();
+        let rows = read.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let tables = ["core_address_pool", "core_address_pool_retired"];
+    for table in tables {
+        let conn = Connection::open(f.wallet()).unwrap();
+        let sql = format!(
+            "UPDATE {table} SET used = 1 \
+             WHERE account_type = 'dashpay_external' AND address_index IN (0, 1, 7)"
+        );
+        assert_eq!(conn.execute(&sql, []).unwrap(), 3, "{table}");
+    }
+    let before = tables.map(rows);
+    start(&f, now()).unwrap();
+    assert_eq!(tables.map(rows), before);
+}
+
 /// `shielded.sqlite` gains a column and tables at its next open; the notes'
 /// tree and an unfinished spend are read as they were, and the snapshot
 /// keeps the release's file.

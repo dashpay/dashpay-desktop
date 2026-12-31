@@ -3514,3 +3514,36 @@ fn a_contact_payment_whose_mark_fails_keeps_its_address() {
     );
     f.engine.block_on(d.broadcast(p)).unwrap();
 }
+
+/// Each payment to a contact takes their next address, also after a restart:
+/// an address paid twice ties the two payments together on the chain.
+#[test]
+fn a_restart_keeps_which_of_a_contacts_addresses_were_paid() {
+    use crate::platform::signers::LockedContactCrypto;
+
+    let mut f = fixture(false);
+    let request = request(BOB, ME, 2_000_000);
+    let stamp = Some(request.account_reference);
+    f.store_bobs_contact(request, stamp);
+    f.store(f.bobs_account(contact_xpub(BOB)));
+    // As each payment takes its address.
+    let taken = |f: &Fixture, payments: u32| -> Vec<Address> {
+        f.with_wallet(move |w| async move {
+            let dashpay = w.identity().dashpay();
+            let (me, bob) = (id(ME), id(BOB));
+            let mut taken = Vec::new();
+            for _ in 0..payments {
+                let next = dashpay.reserve_payment_address(&me, &bob, &LockedContactCrypto);
+                taken.push(next.await.unwrap());
+            }
+            taken
+        })
+    };
+    let at = |from: u32, to: u32| -> Vec<Address> {
+        (from..to).map(|n| f.contact_address(BOB, n)).collect()
+    };
+    let (first, later) = (at(0, 25), at(25, 28));
+    assert_eq!(taken(&f, 25), first);
+    f.relaunch();
+    assert_eq!(taken(&f, 3), later);
+}

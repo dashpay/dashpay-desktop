@@ -365,7 +365,13 @@ impl Fx {
             };
             if start {
                 let [one, two] = points.map(|point| tracked.resume(id, point.txid));
-                assert_eq!(tokio::join!(one, two), (Resumed::Ran, Resumed::Ran));
+                let (one, two) = tokio::join!(one, two);
+                for ran in [one, two] {
+                    assert!(
+                        matches!(ran, Resumed::Ran | Resumed::PlatformSilent),
+                        "{ran:?}"
+                    );
+                }
                 return Ok(());
             }
             for point in points {

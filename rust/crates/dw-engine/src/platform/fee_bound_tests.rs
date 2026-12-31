@@ -545,8 +545,19 @@ fn check_address_withdrawal(inputs: usize) {
             version,
             transitions.address_credit_withdrawal.transform_into_action,
         );
+        // From version 16 on it pays for the quorum's signature, as an
+        // identity's withdrawal always did.
+        let signing = match transitions.address_credit_withdrawal.transform_into_action {
+            0 | 1 => 0,
+            _ => {
+                version
+                    .fee_version
+                    .processing
+                    .perform_network_threshold_signing
+            }
+        };
         let action = AddressCreditWithdrawalTransitionAction::V0(action);
-        let metered = action_fee(&drive, action, version) + witnesses(inputs, version);
+        let metered = action_fee(&drive, action, version) + witnesses(inputs, version) + signing;
         within_grant(
             &format!("Platform to Dash wallet, inputs {inputs}"),
             version,
