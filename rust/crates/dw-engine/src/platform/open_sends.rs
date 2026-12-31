@@ -298,12 +298,21 @@ pub(super) async fn note_stuck(
     wallet: WalletId,
     forgot: impl Fn([u8; 32]) -> bool,
 ) {
-    let open = open(session, wallet).await.unwrap_or_default();
+    // What was found before stands where the records can't be read now.
+    let unread = |error: &dyn std::fmt::Display| {
+        tracing::warn!(%wallet, %error, "which open payments stay open could not be read");
+    };
+    let open = match open(session, wallet).await {
+        Ok(open) => open,
+        Err(error) => return unread(&error),
+    };
     let mut stays = HashSet::new();
     if !open.is_empty() {
-        // None where the journal can't say: those may still settle.
         let kept = (session.leases).shielded_drained_release_candidates().await;
-        let kept = kept.unwrap_or_default();
+        let kept = match kept {
+            Ok(kept) => kept,
+            Err(error) => return unread(&error),
+        };
         let unread = |hash| {
             (kept.iter()).any(|c| {
                 (c.wallet, c.st_hash) == (wallet.0, hash) && (c.flagged || c.anchor.is_none())

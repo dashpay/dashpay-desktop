@@ -979,15 +979,6 @@ impl NetworkSession {
             }
             let tx: Transaction = dw_psbt::extract(&psbt).map_err(PsbtFailure::from)?;
             check_final_fee(&psbt, &tx)?;
-            // Before anything is held that a payment being sent may need.
-            if let Some((id, p)) = &payment
-                && let Some(asks) = &p.asks
-                && let Err(e) = crate::platform::after_sends(&this, *id, &asks.to).await
-            {
-                let payment = hardware::device_claim(&psbt);
-                let e = crate::platform::ContactError::from(e);
-                return Err(this.stopped(*id, payment, tx.txid(), e.into()).await);
-            }
             #[cfg(test)]
             let seam = this.psbt_broadcaster.lock().unwrap().clone();
             #[cfg(not(test))]
@@ -1002,6 +993,15 @@ impl NetworkSession {
                 broadcaster.wait_until_ready(BROADCAST_READY_WAIT).await;
             }
             this.coin_fences.broadcast_pause_point().await;
+            // Before anything is held that a payment being sent may need.
+            if let Some((id, p)) = &payment
+                && let Some(asks) = &p.asks
+                && let Err(e) = crate::platform::after_sends(&this, *id, &asks.to).await
+            {
+                let payment = hardware::device_claim(&psbt);
+                let e = crate::platform::ContactError::from(e);
+                return Err(this.stopped(*id, payment, tx.txid(), e.into()).await);
+            }
             // A draft must keep its paying wallet loaded from ownership through
             // settlement. Tools can relay a transaction without a local wallet.
             let _lifecycle = match &payment {

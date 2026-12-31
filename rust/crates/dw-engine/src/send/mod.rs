@@ -2863,6 +2863,15 @@ impl TxDraft {
         // After an Abandon since it was prepared it is asked again: nothing is
         // sent, and it is released. Held until its sent mark is stored.
         let asks = (prepared.asks.as_ref()).filter(|_| *prepared.phase() == Phase::Pending);
+        // One from the Shielded balance that is being sent is on no record yet:
+        // it is waited for while nothing is held.
+        if let Some(asks) = asks
+            && let Err(e) =
+                crate::platform::after_sends(&self.session, self.wallet_id, &asks.to).await
+        {
+            let _ = prepared.give_up().await;
+            return Err(ContactError::from(e).into());
+        }
         let paying = match asks {
             Some(asks) => {
                 let paying = self.session.paying(self.wallet_id).await;
