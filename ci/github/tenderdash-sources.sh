@@ -13,9 +13,9 @@
 # whose proto/build.rs defaults TENDERDASH_COMMITISH to $version.
 set -euo pipefail
 
-rev=80b946ee9c52913608e0423e9cd885a1b76d25bf
-version=v2.0.0-dev.2
-sha256=c5e934687395386460ec681f1332fa67da2fa520b760193c109e13baccc379c2
+rev=314fd64f594d54e84c7908696acea301c313d252
+version=v3.0.0-dev.1
+sha256=adf0f8e8922072b9401e8d58f58dad4de8b642fda001cd80d346fc50612fd186
 
 cache="${PINNED_CACHE_DIR:?set PINNED_CACHE_DIR}"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
