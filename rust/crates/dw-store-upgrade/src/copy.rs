@@ -398,12 +398,17 @@ impl WayOut {
             C::Damaged => Self::Damaged,
             C::SelfCheck if state.migrated == Some(false) => Self::SelfCheckNotMigrated,
             C::SelfCheck => Self::SelfCheck,
-            C::ForkUnsupported | C::RehearsalFailed => match state.migrated {
+            C::ForkUnsupported => match state.migrated {
                 Some(false) => Self::Previous,
                 Some(true) => Self::SupportMigrated,
                 None => Self::Support,
             },
-            C::ContactsTable if state.migrated == Some(false) => Self::Previous,
+            C::RehearsalFailed | C::ContactsTable if state.migrated == Some(false) => {
+                Self::Previous
+            }
+            // A later start rehearses a converted file again, which no
+            // earlier version opens: its backup is the way back.
+            C::RehearsalFailed => by_state(),
             C::ContactsTable
             | C::ShapeMismatch
             | C::DevBuild
@@ -559,6 +564,34 @@ impl RefusedScreen {
 /// `state`, normally with [`ProvedState::read`].
 pub fn screen_for(e: &StoreUpgradeError, state: ProvedState) -> Option<RefusedScreen> {
     Some(RefusedScreen::new(RefusedCause::of(e)?, state))
+}
+
+/// The screen for the persister's open failing in the start that upgraded
+/// the file, where the backup from before the upgrade checks out: it offers
+/// Restore earlier data, as no earlier version opens the file any more.
+/// `None` for a failure the next start can get past (the machine's, another
+/// process's, a backup name taken in the same second), for a file a newer
+/// version wrote, and once the wallet has opened since: then it may hold
+/// records the backup lacks.
+pub fn failed_open_screen(e: &StoreUpgradeError, network_dir: &Path) -> Option<RefusedScreen> {
+    use platform_wallet_storage::WalletStorageError as W;
+    let StoreUpgradeError::PersisterOpen { source, .. } = e else {
+        return None;
+    };
+    let passing = source.is_transient()
+        || retry_copy_for(e).is_some()
+        || matches!(
+            **source,
+            W::BackupDestinationExists { .. } | W::SchemaVersionUnsupported { .. }
+        );
+    if passing || !crate::token::upgraded_and_never_opened(network_dir) {
+        return None;
+    }
+    let screen = RefusedScreen::new(
+        RefusedCause::Unexpected,
+        ProvedState::read(network_dir, true),
+    );
+    (screen.way_out == WayOut::Restore).then_some(screen)
 }
 
 /// The notice the engine shows once, after the wallet opened and loaded,

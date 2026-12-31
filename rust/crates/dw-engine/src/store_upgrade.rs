@@ -15,7 +15,9 @@ use dw_store_upgrade::{
     RestoreInfo, SnapshotState, StoreUpgradeError, UpgradeNotice, prepare_with,
     reconcile_fork_store,
 };
-use platform_wallet_storage::{LoadPolicy, SqlitePersister, SqlitePersisterConfig};
+use platform_wallet_storage::{
+    LoadPolicy, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
+};
 
 use crate::error::EngineError;
 
@@ -41,7 +43,9 @@ pub enum StoreUpgradeStage {
     Open,
 }
 
-/// A store-upgrade refusal: nothing in `folder` was changed.
+/// A store-upgrade refusal: nothing in `folder` was changed, or, at
+/// [`StoreUpgradeStage::Open`], an upgraded store that did not open and whose
+/// backup can be restored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreRefusal {
     /// `copy::screen_for(e, ProvedState::read(folder, wrote))`, `{folder}`
@@ -481,7 +485,10 @@ fn restore_state(e: &StoreUpgradeError) -> Option<(RestoreState, &'static str, O
 ///   open) as [`EngineError::StoreRetry`], the crate's retry screen
 ///   (`copy::retry_copy_for`); any other, and any in the restore commands,
 ///   as a retryable io error; never a refusal;
-/// - upstream's own open error by its usual mapping;
+/// - upstream's own open error, in the start that upgraded the store, as
+///   [`EngineError::StoreRefused`] with Restore earlier data where the backup
+///   checks out ([`copy::failed_open_screen`]), and otherwise by its usual
+///   mapping; its own backup's name taken in the same second is retryable;
 /// - a caller-side state (non-Strict open, probe not run, a config the
 ///   reconcile didn't rehearse, a snapshot that doesn't fit, a pending
 ///   restore, a restore after a store opened) as `Internal`.
@@ -534,13 +541,27 @@ pub(crate) fn map_error(
             detail: e.to_string(),
         }));
     }
+    if let Some(screen) = copy::failed_open_screen(&e, network_dir) {
+        return EngineError::StoreRefused(Box::new(StoreRefusal {
+            screen,
+            folder: network_dir.to_path_buf(),
+            cause,
+            stage,
+            detail: e.to_string(),
+        }));
+    }
     match e {
         E::StoreHeld { .. } if stage == StoreUpgradeStage::Restore => EngineError::StorageInUse {
             detail: e.to_string(),
             retryable: false,
         },
         E::StoreHeld { .. } => EngineError::storage_in_use(e.to_string()),
-        E::PersisterOpen { source, .. } => EngineError::from(*source),
+        E::PersisterOpen { source, .. } => match *source {
+            WalletStorageError::BackupDestinationExists { .. } => {
+                EngineError::RetryableIo(source.to_string())
+            }
+            source => EngineError::from(source),
+        },
         E::Sqlite { ref source, .. } if is_damaged(source) => EngineError::Storage(e.to_string()),
         E::SnapshotFailed { .. } | E::Sqlite { .. } | E::Io { .. } => {
             EngineError::RetryableIo(e.to_string())
@@ -604,4 +625,4 @@ pub(crate) mod order {
 
 #[cfg(test)]
 #[path = "store_upgrade_tests.rs"]
-mod tests;
+pub(crate) mod tests;
