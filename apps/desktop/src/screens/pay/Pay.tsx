@@ -839,8 +839,9 @@ export function Pay({
   useEffect(() => {
     if (trezor || sheets.held || picks.current !== picksDrawn) return;
     // Nobody picked it: a start on another balance is made again once Shielded can pay, or is waited for, whatever is
-    // entered; one left to the wallet, once it can't.
-    if (started !== null && (started.by !== "user" || (!nobody && shieldedUnread)) && (started.source === "auto" ? shieldedPays === false : (autoStart === true || !!coming?.start) && explicit === null)) return setStartedOn(null);
+    // entered; one left to the wallet, once it can't. What one balance alone pays has nothing to wait for, and would be
+    // started and taken back without end.
+    if (started !== null && (started.by !== "user" || (!nobody && shieldedUnread)) && (started.source === "auto" ? shieldedPays === false : (autoStart === true || (autoStart === undefined && !!coming?.start)) && explicit === null)) return setStartedOn(null);
     if (started !== null || autoStart === undefined) return;
     if (autoStart) return setStartedOn({ key: pickKey, choice: { source: "auto", by: "fallback" } });
     // Whom it pays, and whether Shielded can, may both still come.

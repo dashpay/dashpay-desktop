@@ -11,6 +11,7 @@ const TO = {
   "a Shielded address": "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2",
 } as const;
 type To = keyof typeof TO;
+const PLATFORM = "tdash1k9w4v7d2n8x3c5m0q6z8r2t4y6u8p0s2a4d6f8h0";
 
 const REFRESHES = "Waiting for the Shielded balance to refresh after your last move.";
 const STILL = "Your Shielded balance is still updating after your last payment. To pay without it, choose Dash wallet under From.";
@@ -739,6 +740,69 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       await expect(figure).toBeVisible();
       await expect(figure).not.toHaveText(whole);
     });
+
+  // A form that chooses its start and takes it back without end keeps the page busy, though nothing on it changes.
+  const status = (page: Page, fail: boolean) => page.evaluate((fail) => window.__dwFixture!.fail("shielded_status", fail ? { code: "platform.unavailable", message: "", data: null } : null), fail);
+  const row = (page: Page, id: string) => page.getByTestId(id).click();
+  for (const state of ["is syncing", "can't be read"] as const)
+    for (const what of ["a Platform address", "a contact to accept", "a custom fee", "chosen coins", "a Dash address"] as const)
+      test(`${what} while Shielded ${state}: the form comes to rest${what === "a Dash address" ? "" : ", and keeps its balance after"}`, async ({ page }) => {
+        await page.addInitScript(() => {
+          const w = window as unknown as { __renders: number };
+          w.__renders = 0;
+          const { postMessage } = MessagePort.prototype;
+          MessagePort.prototype.postMessage = function (this: MessagePort, ...args: [unknown]) {
+            w.__renders++;
+            postMessage.apply(this, args);
+          };
+        });
+        await open(page, what === "a contact to accept" ? "a contact" : "a Dash address");
+        const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shielded_status").length);
+        const read = await reads();
+        await shielded(page, { used: true, ready: false });
+        await expect.poll(reads).toBeGreaterThan(read);
+        await page.waitForTimeout(300);
+        // It fails after a read that found the balance not ready yet: one that was ready would stand.
+        if (state === "can't be read") {
+          await status(page, true);
+          await shielded(page, {});
+        }
+        await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
+        if (what === "a contact to accept") {
+          await row(page, phone ? "pay-address" : "pay-contacts");
+          await page.getByTestId("pay-picker-row").filter({ hasText: "Grace Hopper" }).first().click();
+        } else await page.getByTestId("pay-address").fill(what === "a Platform address" ? PLATFORM : TO["a Dash address"]);
+        await page.getByTestId("pay-amount").fill("0.1");
+        if (what === "chosen coins" || what === "a custom fee") {
+          if (phone) await row(page, "pay-options-fold");
+          await row(page, "pay-more-options-toggle");
+          if (what === "a custom fee") {
+            if (phone) await row(page, "fee-row");
+            await page.getByTestId("fee-custom").check();
+            await page.getByTestId("fee-rate").fill("0.0001");
+            if (phone) await row(page, "fee-done");
+          } else {
+            if (phone) await row(page, "coin-choice-row");
+            await row(page, "coin-choice-selected");
+            await page.getByTestId("coin-table").locator("input[type=checkbox]").first().check();
+            await row(page, "coins-done");
+          }
+        }
+        if (what === "a Dash address") await waits(page, state === "is syncing" ? SYNCS : UNREAD);
+        await page.waitForTimeout(2_000);
+        const renders = () => page.evaluate(() => (window as unknown as { __renders: number }).__renders);
+        const before = await renders();
+        await page.waitForTimeout(2_000);
+        expect((await renders()) - before).toBeLessThan(100);
+
+        const from = page.getByTestId("pay-from");
+        const balance = await from.getAttribute("data-source");
+        if (what !== "a Dash address") expect(balance).toBe(what === "a Platform address" ? "platform" : "core");
+        await status(page, false);
+        await shielded(page, { ready: true });
+        await page.waitForTimeout(1_500);
+        await expect(from).toHaveAttribute("data-source", what === "a Dash address" ? "auto" : balance!);
+      });
 
   test("what is still to come is not known: it waits", async ({ page }) => {
     await open(page, "a Dash address");
