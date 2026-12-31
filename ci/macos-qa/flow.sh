@@ -371,7 +371,7 @@ send_shielded() {
   from=$("$ax" texts "$pid" '.' | awk '$0 == "Confirm payment" { seen = 1; label = 0; got = ""; next } !seen || got != "" { next } $0 == "From" { label = 1; next } label { got = $0 } END { print got }')
   [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance, which holds $held; nothing sent"; return 1; }
   # Send, the passphrase if asked, and the result: whichever shows, for 15 minutes. A payment refused before it starts leaves the
-  # confirmation there, its Send button back.
+  # confirmation there, its Send button ready again (until the payment starts, the button is off).
   local t0=$SECONDS all window asked=0 back=0 sends
   sends=$("$ax" buttons "$pid" '^Send$' | wc -l)
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
@@ -391,7 +391,7 @@ send_shielded() {
         "$ax" set "$pid" secure:0 "$pass" || return 1
         "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
       fi
-    elif grep -qxF 'Confirm payment' <<<"$all" && (($("$ax" buttons "$pid" '^Send$' | wc -l) >= sends)); then
+    elif grep -qxF 'Confirm payment' <<<"$all" && (($("$ax" buttons "$pid" '^Send$' enabled | wc -l) >= sends)); then
       back=$((back + 1))
     else
       back=0
