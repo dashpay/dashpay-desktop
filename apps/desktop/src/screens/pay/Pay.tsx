@@ -1497,12 +1497,14 @@ export function Pay({
       : externalRefusal ? externalRefusal.text ?? t("pay.external.exceedsBalance") : null);
   // A phone's amount row says a refusal of the amount, and an empty one needs no words, as for any other payment:
   // its footer says only the rest (a wallet that cannot swap, a price or a quote not there).
+  // Nor is what waits for Shielded a refusal of the amount.
+  const externalWaits = externalRefusal?.why === "syncing";
   const externalLine = externalAmount.line
-    ?? (externalRefusal === null ? null
+    ?? (externalRefusal === null || externalWaits ? null
       : externalRefusal.why === "confirming" ? pendingLine(pendingCore, money)
       : { line: t("pay.amountLine.moreThanCanSend"), ...(externalRefusal.text !== null && { hint: externalRefusal.text }) });
   const phoneForm = compact && shown.phone;
-  const externalQuiet = phoneForm && externalHold === null && (externalLine !== null || externalAmount.shownError === null);
+  const externalQuiet = phoneForm && externalHold === null && !externalWaits && (externalLine !== null || externalAmount.shownError === null);
   const externalHeld = (duffs: number) => (discreet ? null : shown.briefWithUnit(duffs));
   const externalRow: FromRow = {
     ...rows[0],

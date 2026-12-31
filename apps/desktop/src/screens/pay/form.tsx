@@ -1034,7 +1034,7 @@ export function PayFooter({
           </span>
         ) : !ready ? (
           <>
-            <span className="field-hint" id="pay-reason" data-testid="pay-incomplete">
+            <span className="field-hint" id="pay-reason" data-testid="pay-incomplete" data-waits={!incomplete && waitsFor ? "" : undefined}>
               {waiting}
             </span>
             {shows}

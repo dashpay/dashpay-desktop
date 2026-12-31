@@ -17,6 +17,7 @@ const STILL = "Your Shielded balance is still updating after your last payment. 
 const UNREAD = "Your Shielded balance couldn't be checked. To pay without it, choose Dash wallet under From.";
 const SYNCS = "Your Shielded balance is still syncing. To pay without it, choose Dash wallet under From.";
 
+const CHECKS = "Checking the payment…";
 const RUNS = "Another Shielded move is running.";
 const UNSEEN = "Your last Shielded move has an update. Open it before you send from Shielded again.";
 
@@ -52,8 +53,13 @@ export function sendWaits(test: typeof Test, phone: boolean) {
   };
   const review = (page: Page) => page.getByTestId("pay-continue");
   const says = (page: Page) => page.getByTestId("pay-footer");
-  const waits = async (page: Page, words = REFRESHES, timeout?: number) => {
+  /** The form says it where a person sees it; a phone keeps the quick check to a screen reader. */
+  const tells = async (page: Page, words: string, timeout?: number) => {
     await expect(says(page)).toContainText(words, { timeout });
+    if (!phone || words !== CHECKS) await expect(says(page).getByText(words)).toBeInViewport({ ratio: 1 });
+  };
+  const waits = async (page: Page, words = REFRESHES, timeout?: number) => {
+    await tells(page, words, timeout);
     await expect(review(page)).toBeDisabled();
   };
   /** The review names the balance that pays. */
@@ -204,7 +210,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       }, QUOTES);
       await shielded(page, {});
       await send(page, to, "0.5");
-      await waits(page, "Checking the payment…");
+      await waits(page, CHECKS);
       await waits(page, SYNCS);
       await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
       await release.evaluate((go) => go());
@@ -302,7 +308,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await paid(page, 0.25);
     await send(page, "a Shielded address", "0.1");
     await page.getByTestId("pay-max").click();
-    await expect(page.locator("main")).toContainText(REFRESHES);
+    await expect(page.locator("main").getByText(REFRESHES).filter({ visible: true }).first()).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.1");
     await found(page);
     await expect(page.locator("main")).not.toContainText(REFRESHES);
@@ -496,7 +502,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       await page.waitForTimeout(3_500);
       await expect(review(page)).toBeDisabled();
       await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
-      if (to === "a Dash address") await expect(says(page)).toContainText(UNREAD);
+      if (to === "a Dash address") await tells(page, UNREAD);
       if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
       await page.getByTestId("pay-from-core").click();
       await expect(review(page)).toBeEnabled();
