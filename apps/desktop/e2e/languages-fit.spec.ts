@@ -13,6 +13,7 @@ import { expectLanguagesFit } from "./languageFit";
 import { OLD_IDENTITY_STEPS } from "./oldIdentity";
 import { TAKEOVER_STEPS } from "./takeoverSteps";
 import { askToSign, SIGN_STATES } from "./signSheets";
+import { WAIT_STATES } from "./searchWaits";
 import { STATES as SWEPT, type State } from "./sweepStates";
 import { TREZOR_STATES } from "./trezorStates";
 import { NAME_STATES } from "./approvalNames";
@@ -122,7 +123,7 @@ const STATES: Record<string, State> = {
       await page.getByTestId("mn-withdraw-all").getByText("Update DashPay Desktop to use the owner key").waitFor();
     },
   },
-  ...Object.fromEntries(Object.entries({ ...EARLIER_STATES, ...FINISH_STATES }).map(([name, go]): [string, State] => [name, { scenario: "dashpay-registered", go }])),
+  ...Object.fromEntries(Object.entries({ ...EARLIER_STATES, ...FINISH_STATES, ...WAIT_STATES }).map(([name, go]): [string, State] => [name, { scenario: "dashpay-registered", go }])),
   ...NAME_STATES,
   ...Object.fromEntries(
     Object.entries(OLD_IDENTITY_STEPS).map(([step, go]): [string, State] => [
