@@ -9,6 +9,7 @@ import { dashWalletHolds, landed, made, pick, REACHED } from "./sendFunds";
 
 const PAYEE = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 const PAID = ["contact_pay", "platform_send", "unshield_to_core", "draft_broadcast", "shielded_send", "shield_payment", "send_route_start"];
+const ACCEPTS = "dashpay_accept_request";
 const TXID = "ab".repeat(32);
 const review = (page: Page) => page.getByTestId("pay-continue");
 const reviews = (page: Page) => review(page).and(page.locator(":enabled")).click();
@@ -236,6 +237,9 @@ test("a username and a contact are warned by name, at whichever address it was p
   await expect(warning(page)).toHaveText(/^An earlier payment to Bob.* may still go through\. If you pay again, they could get both\.$/);
 });
 
+const relation = (page: Page, id: string) =>
+  page.evaluate((id) => window.__dwFixture!.world.dashpay.contacts.find((c) => c.summary.contact === id)?.summary.relation, id);
+
 /** The review of a payment to them from the wallet's one coin, which `abandoned` spends too. */
 async function sharesTheCoin(page: Page, who: Who) {
   await open(page);
@@ -269,12 +273,26 @@ for (const [name, who] of [["a username", "mallory"], ["a contact", "bob"], ["wh
     await page.evaluate(() => void delete window.__dwFixture!.world.send.abandoned![0].coin);
     await confirms(page);
     await expect(page.getByTestId("pay-result-text")).toContainText("An earlier payment may still go through. Review this payment again before sending.");
-    expect(await made(page, PAID)).toEqual([]);
+    expect(await made(page, [...PAID, ACCEPTS])).toEqual([]);
+    if (who === "grace") expect(await relation(page, IDENTITY.grace)).toBe("pendingIncoming");
     await page.getByTestId("pay-result-review").click();
     await expect(warning(page)).toContainText("may still go through");
     await page.getByTestId("earlier-go").click();
+    if (who === "grace") await expect(page.getByTestId("pay-confirm-send")).toHaveText("Accept and pay");
     await confirms(page);
     await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+    expect(await made(page, [...PAID, ACCEPTS])).toEqual(who === "grace" ? [ACCEPTS, "draft_broadcast"] : ["draft_broadcast"]);
+  });
+}
+
+for (const read of ["check_payee", "draft_estimate"] as const) {
+  test(`who asked to be a contact is accepted only once it is known what stands in the way: ${read}`, async ({ page }) => {
+    await sharesTheCoin(page, "grace");
+    await page.evaluate((read) => window.__dwFixture!.fail(read, "feature"), read);
+    await confirms(page);
+    await expect(page.getByTestId("pay-result-failed")).toBeVisible();
+    expect(await made(page, [...PAID, ACCEPTS])).toEqual([]);
+    expect(await relation(page, IDENTITY.grace)).toBe("pendingIncoming");
   });
 }
 

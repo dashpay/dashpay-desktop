@@ -780,7 +780,7 @@ export function ConfirmSheet({
      * is capped by its quote. */
     let pays: PaymentTarget | null = null;
     /** What the check before the payment doesn't ask about. */
-    const notAsked = [...(spec.acceptEarlier ?? []), ...(spec.spared ?? [])];
+    let notAsked = [...(spec.acceptEarlier ?? []), ...(spec.spared ?? [])];
     let unsigned: UnsignedPayment | null = null;
     // The name line may change while the review is open, the payee may not.
     if (!reviewNames(spec.recipient, contact)) {
@@ -792,6 +792,15 @@ export function ConfirmSheet({
         unsigned = await draft.createUnsigned(spec);
         pays = { kind: "psbt", psbt: unsigned.psbt };
       } else if (!direct) pays = { kind: "draft", draft: await draft.open(spec), receivedDuffs: estimate.totalSent };
+      if (contact?.acceptsToo && spec.payee) {
+        // Accepting their request can't be undone: only once nothing earlier is in the way of the coins it takes now.
+        if (spec.spared?.length) {
+          const now: FundedEstimate = await draft.estimate(spec);
+          const beside = now.fundedBy ? spec.spared : now.earlier.map((p) => p.txid);
+          notAsked = notAsked.filter((txid) => spec.acceptEarlier?.includes(txid) || !beside.includes(txid));
+        }
+        await b.checkPayee(walletId, spec.payee, notAsked);
+      }
     } catch (e) {
       // Nothing was asked for or accepted yet.
       if (refusedForEarlier(e)) return attempt.outcome(earlierOutcome(e));
@@ -806,11 +815,6 @@ export function ConfirmSheet({
         ? orderNotSentOutcome(e, chain, amountUnit)
         : notSentOutcome(e, () => failureText(e, chain, amountUnit, toContact, shownSync(b)?.caughtUp !== true), toContact ? contactPrepareNotSent() : undefined));
       return;
-    }
-    if (contact?.acceptsToo && spec.payee) {
-      // Before their request is accepted, too.
-      const stopped = await b.checkPayee(walletId, spec.payee, notAsked).then(() => null, (e: unknown) => e);
-      if (refusedForEarlier(stopped)) return attempt.outcome(earlierOutcome(stopped));
     }
     if (contact?.acceptsToo) {
       try {
