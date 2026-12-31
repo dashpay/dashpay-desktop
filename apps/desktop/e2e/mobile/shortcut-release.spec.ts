@@ -7,9 +7,10 @@ import { openPhone } from "./phone";
 
 type Lift = "click" | "no click";
 
-async function holdShortcut(page: Page, lift: Lift, thenTap: string | null) {
+/** `lands`: where the click of the lifted finger goes. */
+async function holdShortcut(page: Page, lift: Lift, thenTap: string | null, lands = "shortcut-slot-2") {
   await page.evaluate(
-    async ({ lift, thenTap }) => {
+    async ({ lift, thenTap, lands }) => {
       const at = (id: string) => document.querySelector(`[data-testid="${id}"]`)!;
       const touch = (el: Element, type: string, pointerId: number) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", isPrimary: true, pointerId, clientX: 9, clientY: 9 }));
       const click = (el: Element) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
@@ -17,13 +18,13 @@ async function holdShortcut(page: Page, lift: Lift, thenTap: string | null) {
       touch(tile, "pointerdown", 7);
       while (!document.querySelector('[data-testid="shortcut-slot-3"]')) await new Promise((r) => setTimeout(r, 20));
       touch(tile, "pointerup", 7);
-      if (lift === "click") click(at("shortcut-slot-2"));
+      if (lift === "click") click(at(lands));
       if (!thenTap) return;
       touch(at(thenTap), "pointerdown", 8);
       touch(at(thenTap), "pointerup", 8);
       click(at(thenTap));
     },
-    { lift, thenTap },
+    { lift, thenTap, lands },
   );
 }
 
@@ -78,4 +79,17 @@ test("the click a release makes changes nothing: the held shortcut stays selecte
   await dragSlot(page, "click", null);
   await expect(page.getByTestId("shortcut-card").locator(".shortcut-item").first()).toHaveAttribute("data-testid", "shortcut-send");
   await expect(slot(page, 1)).toHaveAttribute("aria-checked", "true");
+});
+
+test("a held shortcut opens the editor alone, also when the click lands on the shortcut itself", async ({ page }) => {
+  await openPhone(page);
+  await page.getByTestId("shortcut-receive").waitFor();
+  await holdShortcut(page, "click", null, "shortcut-receive");
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("shortcut-editor")).toBeVisible();
+  await expect(page.locator('[data-testid^="receive"]')).toHaveCount(0);
+  await page.getByTestId("shortcut-editor-done").tap();
+  await expect(page.getByTestId("shortcut-editor")).toHaveCount(0);
+  await page.getByTestId("shortcut-receive").tap();
+  await expect(page.locator('[data-testid^="receive"]').first()).toBeVisible();
 });
