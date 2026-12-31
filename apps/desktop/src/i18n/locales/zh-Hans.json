@@ -1,7 +1,7 @@
 {
   "activity.abandon.catchingUp": "钱包正在追赶网络进度。请在完成后重试。",
   "activity.abandon.checkingSpentCoins": "正在检查此付款使用过的币。检查完成后，未花费的币会回到您的余额。",
-  "activity.abandon.lockAwaited": "无法放弃此交易：在 DashPay Desktop 更新之前，网络已确认过它。应用从网络得知这一点后，它会自动重新显示为已确认。",
+  "activity.abandon.lockAwaited": "网络已接受这笔付款，因此无法放弃。这笔付款会自行获得确认。",
   "activity.abandon.notSpending": "要放弃这笔交易吗？它将不再计入您的余额。如果它仍被确认，会重新计入。",
   "activity.abandon.platformFunding": "无法放弃此交易：它用于支付尚未完成的 Platform 划转、充值或用户名注册。在其完成之前，DashPay Desktop 会持续发送它。",
   "activity.abandon.recordUnreadable": "DashPay Desktop 无法读取“{wallet}”中的一条交易记录，因此在修复之前，所有钱包都无法使用“放弃”和“移除未确认交易”。要修复此问题，您需要移除“{wallet}”，再用它的助记词恢复。请先确认您持有该助记词，并且自行保存了添加过的所有主节点密钥和共享主节点备用文件的副本，因为助记词无法恢复这些内容。然后在“{settings}”▸“{walletTab}”中移除“{wallet}”，再用“{addWallet}”和它的助记词恢复。同步完成后，其中的币会重新出现。在它完成同步之前，请勿在任何钱包中使用“放弃”或“移除未确认交易”。",

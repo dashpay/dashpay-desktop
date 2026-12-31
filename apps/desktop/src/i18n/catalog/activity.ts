@@ -135,10 +135,9 @@ export const activity = {
       "Checking the coins this payment used. Unspent ones come back to your balance when it's done.",
     /** The engine refused with `rescan_in_progress`: after a chain fork it catches up for about a block. */
     catchingUp: "The wallet is catching up with the network. Try again once it has finished.",
-    /** In the details of an unconfirmed payment InstantSend had locked before the update to this version,
-     * and why its Abandon was refused. The update waits to hear of the lock again. */
-    lockAwaited:
-      "This can't be abandoned: the network had confirmed it before DashPay Desktop was updated. It shows as confirmed again by itself once the app hears that from the network.",
+    /** In the details of a payment the user sent that still shows as Pending, and why its Abandon was refused.
+     * InstantSend had locked it before the update to this version, and the app waits to hear of the lock again. */
+    lockAwaited: "The network has already accepted this payment, so it can't be abandoned. It will confirm by itself.",
     settledChild:
       "This can't be abandoned: a later transaction that depends on it has already confirmed.",
     platformFunding:

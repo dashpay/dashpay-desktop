@@ -109,7 +109,7 @@ describe("a refused abandon", () => {
 
   it("says why a payment locked before the update can't be abandoned, and that this ends, from the catalog", () => {
     expect(actionProblem(refused("lockAwaited", "engine text"), "abandon")).toBe(
-      "This can't be abandoned: the network had confirmed it before DashPay Desktop was updated. It shows as confirmed again by itself once the app hears that from the network.",
+      "The network has already accepted this payment, so it can't be abandoned. It will confirm by itself.",
     );
   });
 

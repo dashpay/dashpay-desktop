@@ -1,7 +1,7 @@
 {
   "activity.abandon.catchingUp": "Cüzdan ağa yetişmeye çalışıyor. Bitince tekrar deneyin.",
   "activity.abandon.checkingSpentCoins": "Bu ödemenin kullandığı coinler denetleniyor. Harcanmamış olanlar, denetim bitince bakiyenize geri döner.",
-  "activity.abandon.lockAwaited": "Bundan vazgeçilemez: ağ bunu DashPay Desktop uygulaması güncellenmeden önce onaylamıştı. Uygulama bunu ağdan öğrenince işlem kendiliğinden yeniden onaylandı olarak görünür.",
+  "activity.abandon.lockAwaited": "Ağ bu ödemeyi zaten kabul etti, bu yüzden ondan vazgeçilemez. Ödeme kendiliğinden onaylanacak.",
   "activity.abandon.notSpending": "Bu işlemden vazgeçilsin mi? Bakiyenize artık sayılmaz. Yine de onaylanırsa yeniden sayılır.",
   "activity.abandon.platformFunding": "Bundan vazgeçilemez: tamamlanmamış bir Platform transferinin, bakiye eklemenin veya kullanıcı adının ödemesidir. DashPay Desktop uygulaması, tamamlanana kadar göndermeye devam eder.",
   "activity.abandon.recordUnreadable": "DashPay Desktop uygulaması {wallet} cüzdanındaki işlem kayıtlarından birini okuyamıyor. Bu yüzden düzeltilene kadar Vazgeç ve Onaylanmamışları kaldır hiçbir cüzdanda kullanılamaz. Düzeltmek için {wallet} cüzdanını kaldırıp kurtarma sözcük grubundan geri yükleyeceksiniz. Önce bu sözcük grubunun ve eklediğiniz anadüğüm anahtarları veya ortak anadüğüm yedek dosyalarının kendi kopyalarınızın elinizde olduğundan emin olun, çünkü sözcük grubu bunları geri yüklemez. Sonra {settings} ▸ {walletTab} bölümünde {wallet} cüzdanını kaldırın ve {addWallet} ile sözcük grubunu kullanarak geri yükleyin. Cüzdan senkronize edildiğinde coinleri geri gelir. Herhangi bir cüzdanda Vazgeç veya Onaylanmamışları kaldır’ı kullanmadan önce senkronizasyonun bitmesini bekleyin.",
