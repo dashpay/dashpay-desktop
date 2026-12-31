@@ -297,8 +297,11 @@ export type TransferRoute = "coreToShielded" | "coreToPlatform" | "coreToMixing"
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */
 export async function openTransfer(page: Page, route: TransferRoute) {
   const body = page.getByTestId("transfer-body");
-  await page.getByTestId("shortcut-transfer").click();
-  await body.waitFor();
+  // A busy page can draw Home again between the press and its release: pressed again then.
+  await expect(async () => {
+    if (!(await body.isVisible())) await page.getByTestId("shortcut-transfer").click({ timeout: 2_000 });
+    await body.waitFor({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   if (route === "platformToCore" || route === "platformToShielded" || route === "shieldedToCore" || route === "shieldedToPlatform") {
     const pool = route === "platformToCore" || route === "platformToShielded" ? "platform" : "shielded";
     if (!(await page.getByTestId(`transfer-picker-${pool}`).isVisible())) await page.getByTestId("transfer-from").click();
