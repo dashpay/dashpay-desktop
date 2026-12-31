@@ -1075,6 +1075,12 @@ impl NetworkSession {
         id: WalletId,
     ) -> Result<(), EngineError> {
         let live = self.live()?;
+        // A shielded call of the wallet in flight ends first, as for Remove
+        // Wallet: a restore announces each wallet as it registers it, so the
+        // user may spend from one before the restore is undone.
+        let _shielded = crate::platform::shielded_pool::wallet_lock(self, id)
+            .lock_owned()
+            .await;
         // A wallet holding a stored shielded spend stays (DEC-1046), as does
         // one with a marked spend (DEC-1057).
         let removal = (self.platform)
