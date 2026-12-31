@@ -6321,6 +6321,7 @@ impl NetworkSession {
                         platform_wallet::AssetLockFunding::FromWalletBalance {
                             amount_duffs: duffs,
                             account_index: 0,
+                            max_fee_duffs: None,
                         },
                         ACCOUNT,
                         [(PlatformAddress::P2pkh(hash), None)].into(),

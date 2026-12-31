@@ -711,7 +711,6 @@ fn folder_with_a_locked_payment(
     dashcore::Transaction,
     dashcore::InstantLock,
 ) {
-    use dashcore::hashes::Hash;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::TransactionContext;
 

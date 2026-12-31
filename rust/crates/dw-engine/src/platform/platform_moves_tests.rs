@@ -2175,7 +2175,7 @@ fn the_fund_route_refuses_a_lock_of_more_than_fifty_coins() {
         let address = (wallet.core().next_receive_address_for_account(0).await).unwrap();
         let mut state = wallet.state_mut().await;
         let account = (state.core_wallet.accounts.standard_bip44_accounts)
-            .get_mut(&0)
+            .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap();
         for vout in 0..51 {
             let outpoint =
