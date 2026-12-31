@@ -929,8 +929,10 @@ fn a_write_cut_short_outside_wal_mode_is_undone() {
     }
 }
 
+#[cfg(unix)]
 const CHILD: &str = "DWSU_START_CHILD";
 
+#[cfg(unix)]
 fn at(root: &Path) -> Fixture {
     Fixture {
         _tmp: private_tempdir(),
