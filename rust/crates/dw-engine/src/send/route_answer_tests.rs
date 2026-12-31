@@ -1485,9 +1485,20 @@ fn a_locked_payment_stays_sent_when_its_block_is_replaced() {
     let (record, txid) = f.answered(unanswered());
     let f = f.reopen();
     let paid = f.sent_tx(&record.id);
-    crate::mempool_sync_tests::instant_lock(&f.engine, &f.session, f.wallet, &paid);
+    let lock = dash_spv::SyncEvent::InstantLockReceived {
+        instant_lock: dashcore::InstantLock {
+            txid,
+            inputs: spent(&paid),
+            ..Default::default()
+        },
+        validated: true,
+    };
+    dash_spv::EventHandler::on_sync_event(&*f.session.hub, &lock);
     f.eventually("it is locked", &record.id, &sent_as(txid));
     f.mined_in_chain(6, paid);
+    until("its block is noted", || {
+        f.entry_of(txid) == Some((Some(6), false))
+    });
     crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, |wm| {
         Box::pin(async move {
             wm.truncate_above(5).unwrap();
