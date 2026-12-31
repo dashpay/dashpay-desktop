@@ -8,6 +8,7 @@ use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 use key_wallet::Utxo;
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::*;
 use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use platform_wallet::changeset::*;
@@ -344,7 +345,8 @@ fn conv_generate() {
     );
 }
 
-/// Writes what the released library loads from CONV_DIR to CONV_OUT.
+/// Writes what the released library loads from CONV_DIR to CONV_OUT, and what its wallet manager makes of it
+/// to CONV_MANAGED.
 #[test]
 #[ignore]
 fn conv_dump() {
@@ -356,6 +358,8 @@ fn conv_dump() {
         load_dump::loaded(&p, &net.join("wallet.sqlite")).join("\n") + "\n",
     )
     .unwrap();
+    let managed = load_dump::managed(p);
+    std::fs::write(dir("CONV_MANAGED"), managed.join("\n") + "\n").unwrap();
 }
 
 /// What a released app does with the store in CONV_DIR, up to its open, and what it changed.
@@ -404,4 +408,412 @@ fn conv_bridge() {
             copy_tree(&f.net, &out);
         }
     }
+}
+
+struct Keys(key_wallet::Wallet);
+#[async_trait::async_trait]
+impl key_wallet::signer::Signer for Keys {
+    type Error = String;
+    fn supported_methods(&self) -> &[key_wallet::signer::SignerMethod] {
+        &[key_wallet::signer::SignerMethod::Digest]
+    }
+    async fn sign_ecdsa(
+        &self,
+        path: &key_wallet::DerivationPath,
+        sighash: [u8; 32],
+    ) -> Result<(dashcore::ecdsa::EcdsaSignature, dashcore::ecdsa::EcdsaPublicKey), String> {
+        let key = self.0.derive_private_key(path).map_err(|e| e.to_string())?;
+        let signature = key.sign_recoverable(&sighash).signature();
+        Ok((signature.map_err(|e| e.to_string())?, key.public_key()))
+    }
+    async fn public_key(
+        &self,
+        path: &key_wallet::DerivationPath,
+    ) -> Result<dashcore::ecdsa::EcdsaPublicKey, String> {
+        Ok(self.0.derive_private_key(path).map_err(|e| e.to_string())?.public_key())
+    }
+}
+#[async_trait::async_trait]
+impl key_wallet::signer::ExtendedPubKeySigner for Keys {
+    async fn extended_public_key(
+        &self,
+        path: &key_wallet::DerivationPath,
+    ) -> Result<key_wallet::ExtendedPubKey, String> {
+        self.0.derive_extended_public_key(path).map_err(|e| e.to_string())
+    }
+}
+
+fn block(txdata: Vec<Transaction>, n: u8) -> dashcore::Block {
+    dashcore::Block {
+        header: dashcore::block::Header {
+            version: dashcore::block::Version::ONE,
+            prev_blockhash: dashcore::BlockHash::from_byte_array([n; 32]),
+            merkle_root: dashcore::TxMerkleNode::from_byte_array([n; 32]),
+            time: 1_798_668_000 + u32::from(n),
+            bits: dashcore::CompactTarget::from_consensus(0x207f_ffff),
+            nonce: 0,
+        },
+        txdata,
+    }
+}
+
+/// Adds to the second wallet of the store in CONV_DIR what its Platform side leaves: an asset lock of each
+/// kind in each state, the invitations of two of them, a registered identity with its key and profile,
+/// Platform addresses, a token and a tracked masternode. The library builds and signs each lock's
+/// transaction, and its wallet manager hears each block, lock and payment as from the network; the rows of
+/// the locks, which need Platform's answers, are stored as the library's own flows store them.
+#[test]
+#[ignore]
+fn conv_platform() {
+    use platform_wallet::changeset::PlatformWalletPersistence;
+    use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use dpp::prelude::AssetLockProof;
+    use platform_wallet::AssetLockFundingType as F;
+    use platform_wallet::AssetLockStatus as S;
+    use platform_wallet::key_wallet_manager::WalletInterface;
+    use std::sync::Arc;
+
+    struct Quiet;
+    impl dash_spv::EventHandler for Quiet {}
+    impl platform_wallet::PlatformEventHandler for Quiet {}
+
+    let net = dir("CONV_DIR");
+    build();
+    let mnemonic = key_wallet::Mnemonic::from_phrase(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    )
+    .unwrap();
+    let wallet = key_wallet::Wallet::from_seed_bytes(
+        *mnemonic.to_seed("TREZOR"),
+        key_wallet::Network::Regtest,
+        key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let w = wallet.compute_wallet_id();
+    let keys = Keys(wallet);
+    let (p, token) = PersisterOpened::open(config(&net)).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Regtest)
+            .build()
+            .unwrap();
+        let manager = platform_wallet::PlatformWalletManager::new(
+            Arc::new(sdk),
+            Arc::clone(&p),
+            Arc::new(Quiet),
+        );
+        manager.load_from_persistor().await.unwrap();
+        let handle = manager.get_wallet(&w).await.unwrap();
+        let locks = Arc::clone(handle.asset_locks());
+        let wallets = manager.wallet_manager_arc();
+        let all: BTreeSet<[u8; 32]> = manager.wallet_ids().await.into_iter().collect();
+
+        // One coin for each lock, and the wallet's own kept out of them.
+        let (receive, platform) = {
+            let mut wm = wallets.write().await;
+            let core = &mut wm.get_wallet_info_mut(&w).unwrap().core_wallet;
+            let own: Vec<_> = (core.accounts.all_funding_accounts().iter())
+                .flat_map(|a| a.utxos.keys().copied())
+                .collect();
+            for coin in own {
+                core.lock_outpoint(coin);
+            }
+            let bip44 = &core.accounts.standard_bip44_accounts[&0];
+            let receive = bip44.managed_account_type().address_pools()[0].addresses()[&5].address.clone();
+            let platform = core.accounts.platform_payment_accounts.values().next().unwrap();
+            let platform: Vec<_> = (platform.addresses.addresses().values().take(2))
+                .map(|a| key_wallet::PlatformP2PKHAddress::from_address(&a.address).unwrap())
+                .collect();
+            (receive, platform)
+        };
+        let funding = Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([0x61; 32]), 0),
+                ..Default::default()
+            }],
+            output: (0..24)
+                .map(|_| TxOut { value: 3_000_000, script_pubkey: receive.script_pubkey() })
+                .collect(),
+            special_transaction_payload: None,
+        };
+        let mine = |txs: Vec<Transaction>, height: u32| {
+            let wallets = Arc::clone(&wallets);
+            let all = all.clone();
+            async move {
+                let block = block(txs, height as u8);
+                let mut wm = wallets.write().await;
+                wm.process_block_for_wallets(&block, block.block_hash(), height, &all).await;
+                for id in &all {
+                    wm.update_wallet_synced_height(id, height);
+                }
+            }
+        };
+        mine(vec![funding], 107).await;
+
+        let mut rows = AssetLockChangeSet::default();
+        let mut invitations = InvitationChangeSet::default();
+        let mut registered = None;
+        let kinds = [
+            F::IdentityRegistration,
+            F::IdentityTopUp,
+            F::AssetLockShieldedAddressTopUp,
+            F::AssetLockAddressTopUp,
+        ];
+        let states = [
+            (S::Consumed, 108),
+            (S::ChainLocked, 108),
+            (S::RecoveredFromChain, 108),
+            (S::InstantSendLocked, 0),
+            (S::Broadcast, 0),
+            (S::Built, 0),
+        ];
+        let mut wanted: Vec<(F, S, u32)> = Vec::new();
+        for (state, height) in states {
+            // A chain scan rebuilds registrations and top-ups alike: one of each is enough.
+            let kinds = if state == S::RecoveredFromChain { &kinds[..2] } else { &kinds[..] };
+            wanted.extend(kinds.iter().map(|k| (*k, state.clone(), height)));
+            if height != 0 && state != S::RecoveredFromChain {
+                wanted.push((F::IdentityInvitation, state, height));
+            }
+        }
+        let mut in_block = Vec::new();
+        for (n, (kind, status, height)) in wanted.into_iter().enumerate() {
+            // The last top-up is another identity's: the first's addresses have run out.
+            let identity_index = u32::from(kind == F::IdentityTopUp && status == S::Built);
+            let (tx, path) = locks
+                .build_asset_lock_transaction(2_500_000, 0, kind, identity_index, &keys)
+                .await
+                .unwrap_or_else(|e| panic!("{kind:?} {status:?}: {e}"));
+            let out_point = OutPoint::new(tx.txid(), 0);
+            let chain = || {
+                AssetLockProof::Chain(ChainAssetLockProof {
+                    core_chain_locked_height: 108,
+                    out_point,
+                })
+            };
+            let proof = match &status {
+                S::Built | S::Broadcast => None,
+                S::InstantSendLocked => Some(AssetLockProof::Instant(InstantAssetLockProof::new(
+                    lock(&tx),
+                    tx.clone(),
+                    0,
+                ))),
+                _ => Some(chain()),
+            };
+            match &status {
+                S::Built => {}
+                S::Broadcast => {
+                    wallets.write().await.process_mempool_transaction(&tx, None).await;
+                }
+                S::InstantSendLocked => {
+                    let mut wm = wallets.write().await;
+                    wm.process_mempool_transaction(&tx, Some(lock(&tx))).await;
+                }
+                _ => in_block.push(tx.clone()),
+            }
+            assert!(height == 0 || height == 108);
+            if kind == F::IdentityRegistration && status == S::Consumed {
+                registered = proof.as_ref().map(|p| p.create_identifier().unwrap());
+            }
+            if kind == F::IdentityInvitation {
+                let index = u32::from(*path.as_ref().last().unwrap()) & 0x7fff_ffff;
+                invitations.invitations.insert(
+                    out_point,
+                    InvitationEntry {
+                        out_point,
+                        funding_index: index,
+                        amount_duffs: 2_500_000,
+                        expiry_unix: 1_799_000_000,
+                        created_at_secs: 1_798_668_000,
+                        has_inviter: true,
+                        status: if status == S::Consumed {
+                            InvitationStatus::Claimed
+                        } else {
+                            InvitationStatus::Created
+                        },
+                    },
+                );
+            }
+            rows.asset_locks.insert(
+                out_point,
+                AssetLockEntry {
+                    operation_id: None,
+                    out_point,
+                    transaction: tx,
+                    account_index: 0,
+                    funding_type: kind,
+                    identity_index,
+                    amount_duffs: 2_500_000,
+                    status,
+                    proof,
+                    shielded_recipient: (kind == F::AssetLockShieldedAddressTopUp).then(|| [n as u8; 43]),
+                },
+            );
+        }
+        mine(in_block, 108).await;
+        wallets
+            .write()
+            .await
+            .apply_chain_lock(dashcore::ChainLock {
+                block_height: 108,
+                block_hash: dashcore::BlockHash::from_byte_array([108; 32]),
+                signature: [0; 96].into(),
+            });
+        mine(Vec::new(), 109).await;
+
+        let pools = {
+            let wm = wallets.read().await;
+            let info = wm.get_wallet_info(&w).unwrap();
+            (info.core_wallet.all_managed_accounts().iter())
+                .flat_map(|account| {
+                    let of = account.managed_account_type();
+                    (of.address_pools().into_iter())
+                        .filter(|pool| pool.highest_used().is_some())
+                        .map(|pool| AccountAddressPoolEntry {
+                            account_type: of.to_account_type(),
+                            pool_type: pool.pool_type(),
+                            addresses: pool.addresses().values().cloned().collect(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let me = registered.unwrap();
+        let mut owned = entry(0, w, Some(0));
+        owned.id = me;
+        owned.dpns_names.clear();
+        owned.contested_dpns_names.clear();
+        owned.dashpay_payments.clear();
+        owned.ignored_senders.clear();
+        let profile = platform_wallet::DashPayProfile {
+            display_name: Some("Fixture".into()),
+            bio: Some("a made-up person".into()),
+            avatar_url: Some("https://example.org/a.png".into()),
+            avatar_hash: Some([4; 32]),
+            avatar_fingerprint: Some([5; 8]),
+            public_message: Some("hello".into()),
+            core_payment_address: Some([vec![0], vec![6; 20]].concat()),
+            platform_payment_address: Some([vec![0], vec![7; 20]].concat()),
+            shielded_address: Some(vec![8; 43]),
+        };
+        owned.dashpay_profile = Some(profile.clone());
+        let mut identity_key = key(0, 2);
+        identity_key.identity_id = me;
+        identity_key.wallet_id = Some(w);
+        identity_key.derivation_indices = Some(IdentityKeyDerivationIndices {
+            identity_index: 0,
+            key_index: 0,
+        });
+        manager.shutdown().await;
+        p.store(
+            w,
+            PlatformWalletChangeSet {
+                asset_locks: Some(rows),
+                invitations: Some(invitations),
+                account_address_pools: pools,
+                identities: Some(IdentityChangeSet {
+                    identities: [(me, owned)].into(),
+                    ..Default::default()
+                }),
+                identity_keys: Some(IdentityKeysChangeSet {
+                    upserts: [((me, 0), identity_key)].into(),
+                    ..Default::default()
+                }),
+                dashpay_profiles: Some([(me, Some(profile))].into()),
+                platform_addresses: Some(PlatformAddressChangeSet {
+                    addresses: (platform.iter().zip(0..))
+                        .map(|(address, n)| PlatformAddressBalanceEntry {
+                            wallet_id: w,
+                            account_index: 0,
+                            address_index: n,
+                            address: *address,
+                            funds: dash_sdk::platform::address_sync::AddressFunds {
+                                balance: 1_000_000_000 * u64::from(n + 1),
+                                nonce: n + 3,
+                                as_of_height: 4_242,
+                            },
+                        })
+                        .collect(),
+                    sync_height: Some(4_242),
+                    sync_timestamp: Some(1_798_668_000_000),
+                    last_known_recent_block: Some(4_200),
+                }),
+                token_balances: Some(TokenBalanceChangeSet {
+                    balances: [((me, id(0x91)), 77)].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        p.persist_tracked_masternodes(
+            key_wallet::Network::Regtest,
+            &[platform_wallet::masternode::TrackedMasternode {
+                pro_tx_hash: [0xd4; 32],
+                label: Some("my node".into()),
+                added_at: 1_798_668_000,
+                snapshot: platform_wallet::masternode::TrackedMasternodeSnapshot {
+                    ever_listed: true,
+                    registration: Some(platform_wallet::masternode::RegistrationDetails {
+                        height: 90,
+                        collateral: ([0xd5; 32], 1),
+                        owner_key_hash: [1; 20],
+                        voting_key_hash: [2; 20],
+                        operator_public_key: [3; 48],
+                        payout_script: receive.script_pubkey().to_bytes(),
+                        service_address: Some("203.0.113.5:19999".into()),
+                        is_evonode: true,
+                        platform_node_id: Some([4; 20]),
+                        platform_http_port: Some(443),
+                    }),
+                    refreshed_at: Some(1_798_668_100),
+                    ..Default::default()
+                },
+            }],
+        )
+        .unwrap();
+    });
+    rt.shutdown_timeout(Duration::from_secs(5));
+    drop(p);
+    drop(token);
+    exec(&net.join("wallet.sqlite"), "PRAGMA wal_checkpoint(TRUNCATE)");
+}
+
+/// The log a released app leaves of its last writes when it is killed: CONV_OUT gets
+/// `wallet.sqlite-wal`, which goes beside the store in CONV_DIR as it is.
+#[test]
+#[ignore]
+fn conv_killed() {
+    use platform_wallet::changeset::PlatformWalletPersistence;
+    let net = dir("CONV_DIR");
+    build();
+    let before = crate::sql::sha256_file(&net.join("wallet.sqlite")).unwrap();
+    let (p, _token) = PersisterOpened::open(config(&net)).unwrap();
+    let state = p.load().unwrap();
+    let (w, wallet) = state.wallets.iter().next().unwrap();
+    let address = (wallet.wallet_info.accounts.standard_bip44_accounts[&0])
+        .managed_account_type()
+        .address_pools()[0]
+        .addresses()[&7]
+        .address
+        .clone();
+    let (record, coin) = incoming(0x53, &address, 13_000_000, |_| TransactionContext::Mempool);
+    p.store(
+        *w,
+        PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                records: vec![record],
+                new_utxos: vec![coin],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::copy(net.join("wallet.sqlite-wal"), dir("CONV_OUT")).unwrap();
+    assert_eq!(before, crate::sql::sha256_file(&net.join("wallet.sqlite")).unwrap());
 }

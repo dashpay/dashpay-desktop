@@ -403,7 +403,6 @@
 0ff35f24 tx 68d02147a6f9ef931bb2c3714155d11ac1b6f13df90fdc81408fec609522c677 net -125022600 fee None Outgoing Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [InputDetail { index: 0, value: 1000000000, address: yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt }] outputs [OutputDetail { index: 0, role: Sent, address: Some(ydM8HtV4Y2AKDw8C5Tu6VrACjKgcZqHtLv), value: 125000000 }, OutputDetail { index: 1, role: Change, address: Some(yNwHG9D2rnrJRQ8j7TG6xnWfbr8D634HeM), value: 874977400 }] context InBlock(BlockInfo { height: 103, block_hash: 0x3c687185073080b7e4b1893ba0f841650a3c6f69583108516555c902528bd4c9, timestamp: 1798668144, position: Some(1) })
 0ff35f24 tx 8dcdbdfc2693b02a19c35b50d23947aa0a34e700f13c58b52e74fd728dc0e49f net 250000000 fee None Incoming Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [] outputs [OutputDetail { index: 0, role: Received, address: Some(yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw), value: 250000000 }] context InBlock(BlockInfo { height: 102, block_hash: 0x152093d0159c6670b271eab1121bc4edec1968047b5fd8b69ce27b681320743f, timestamp: 1798668144, position: Some(2) })
 0ff35f24 tx 2c509c2a32ae8c7325918d2d44b4baf3d071b652e6536f4de1f185f00f8047b7 net 1000000000 fee None Incoming Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [] outputs [OutputDetail { index: 0, role: Received, address: Some(yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt), value: 1000000000 }] context InBlock(BlockInfo { height: 102, block_hash: 0x152093d0159c6670b271eab1121bc4edec1968047b5fd8b69ce27b681320743f, timestamp: 1798668144, position: Some(1) })
-0ff35f24 asset locks {}
 0ff35f24 issuance floors {}
 36b805eb balance 75000000 0 0 0 75000000 birth 0 synced 106 processed 105
 36b805eb coin d0cf715c04d5d3df1ddadbf9e640be0b7280864627ad37c98bc688ed7f4bff02:0 75000000 ya4hijmdfG9gtJHZoDWhedMYT8da2e3zu5 height 105 confirmed true locked false change-trusted false
@@ -472,7 +471,6 @@
 36b805eb address Standard { index: 0, standard_account_type: BIP44Account } Internal 29 yPwtz8RpEG8YJBagGPMDunU5MMYRwS3oy5 Available
 36b805eb dismissed: DismissedTxids { abandoned: Fifo { order: [], set: {} }, swept: Fifo { order: [], set: {} }, spends: Fifo { order: [], set: {} }, held_by: {}, pinned: {}, holds: {}, changes: [] }
 36b805eb tx d0cf715c04d5d3df1ddadbf9e640be0b7280864627ad37c98bc688ed7f4bff02 net 75000000 fee None Incoming Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [] outputs [OutputDetail { index: 0, role: Received, address: Some(ya4hijmdfG9gtJHZoDWhedMYT8da2e3zu5), value: 75000000 }] context InBlock(BlockInfo { height: 105, block_hash: 0x2f62f6be51e5d52e5827095dd8ba26d32bd0c3e3039c43e7645846dd6397528d, timestamp: 1798668145, position: Some(1) })
-36b805eb asset locks {}
 36b805eb issuance floors {}
 7b36ef19 balance 200000000 59977400 0 0 259977400 birth 0 synced 106 processed 106
 7b36ef19 coin 2712834411f67740a0cc9eece5d0ebd75ac82f8721a6c246bd7f5d3230d6843c:1 59977400 yQGSrk3c5fEdCybUYksNXA15pTMsfoidVL height 0 confirmed false locked false change-trusted false
@@ -880,7 +878,6 @@
 7b36ef19 tx 2712834411f67740a0cc9eece5d0ebd75ac82f8721a6c246bd7f5d3230d6843c net -40022600 fee None Outgoing Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [InputDetail { index: 0, value: 100000000, address: yZQpw48hYqVruxG9XCxH5VYTzjoiH59Yeo }] outputs [OutputDetail { index: 0, role: Sent, address: Some(yTiz61A5LQYYpsx1SjfETvbzV3rFPFBisQ), value: 40000000 }, OutputDetail { index: 1, role: Change, address: Some(yQGSrk3c5fEdCybUYksNXA15pTMsfoidVL), value: 59977400 }] context Mempool
 7b36ef19 tx 951c649b36aea30cc23c9b0a80fe92107013e8b0d22409632305f75e0f59859f net 100000000 fee None Incoming Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [] outputs [OutputDetail { index: 0, role: Received, address: Some(yZQpw48hYqVruxG9XCxH5VYTzjoiH59Yeo), value: 100000000 }] context InBlock(BlockInfo { height: 106, block_hash: 0x6ce26b48afaf48691738e0cd894cef4601fe5d4848ccb2542eb0f280f50f57df, timestamp: 1798668145, position: Some(2) })
 7b36ef19 tx b3ec8e842eba03510eee0d51484957892e700eae94528fe18498b26c9a0e40fa net 100000000 fee None Incoming Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [] outputs [OutputDetail { index: 0, role: Received, address: Some(yZQpw48hYqVruxG9XCxH5VYTzjoiH59Yeo), value: 100000000 }] context InBlock(BlockInfo { height: 106, block_hash: 0x6ce26b48afaf48691738e0cd894cef4601fe5d4848ccb2542eb0f280f50f57df, timestamp: 1798668145, position: Some(3) })
-7b36ef19 asset locks {}
 7b36ef19 issuance floors {}
 da8b3e81 balance 300000000 0 0 0 300000000 birth 0 synced 106 processed 102
 da8b3e81 coin a8e2c7549c97d3e4033d51c5601b957a6c88a79a1c645e628844d5f14f555297:0 300000000 yLysyyQbUN8AHKPkqYuxzaSvwBUkkrJHBE height 102 confirmed true locked false change-trusted false
@@ -1282,6 +1279,5 @@ da8b3e81 address ProviderPlatformKeys AbsentHardened 18 yhm6nukkrBzH4mKz1x4uMyQ4
 da8b3e81 address ProviderPlatformKeys AbsentHardened 19 yj48zhnrSFQdMpXXH2fh7skQQ1kHsgfPko Available
 da8b3e81 dismissed: DismissedTxids { abandoned: Fifo { order: [], set: {} }, swept: Fifo { order: [], set: {} }, spends: Fifo { order: [], set: {} }, held_by: {}, pinned: {}, holds: {}, changes: [] }
 da8b3e81 tx a8e2c7549c97d3e4033d51c5601b957a6c88a79a1c645e628844d5f14f555297 net 300000000 fee None Incoming Standard Standard { index: 0, standard_account_type: BIP44Account } inputs [] outputs [OutputDetail { index: 0, role: Received, address: Some(yLysyyQbUN8AHKPkqYuxzaSvwBUkkrJHBE), value: 300000000 }] context InBlock(BlockInfo { height: 102, block_hash: 0x152093d0159c6670b271eab1121bc4edec1968047b5fd8b69ce27b681320743f, timestamp: 1798668144, position: Some(3) })
-da8b3e81 asset locks {}
 da8b3e81 issuance floors {}
 block spend 0FF35F248C69653EFCE8336CE14B78E29CD3BBAF4162C42246259850AF2C2ADD 20B747800FF085F1E14D6F53E652B671D0F3BAB4442D8D9125738CAE322A9C502C00 103 C9D48B5202C9556551083158696F3C0A6541F8A03B89B1E4B78030078571683C 77C6229560EC8F4081DC0FF93DF1B6C11AD1554171C3B21B93EFF9A64721D068

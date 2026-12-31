@@ -1,0 +1,106 @@
+0ff35f24 balance 261000000 12000000 0 874977400 1147977400
+0ff35f24 coin cf82c7a6dce2e1a20f8491475c66507326827dc876b222e18d698eb765078829:0 11000000 confirmed false
+0ff35f24 coin 169b13c8e9917b9cc77d77e80a95c1a512c0d846b20daff6d6528a3b11033064:0 250000000 confirmed true
+0ff35f24 coin c18308e0eefa05f4ca9fdf8fe0a0784c2c1bf12f2f3a2185a5328b8b2186d2c8:0 12000000 confirmed false
+0ff35f24 coin d176dad05be4ae4a39904be02550d41b44d8ea75597489f4c14fb49c40a4d9fc:1 874977400 confirmed true
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP44Account } External highest used Some(29)
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP44Account } Internal highest used Some(0)
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP32Account } External highest used None
+0ff35f24 pool Standard { index: 0, standard_account_type: BIP32Account } Internal highest used None
+0ff35f24 pool CoinJoin { index: 0 } External highest used None
+0ff35f24 pool CoinJoin { index: 0 } Internal highest used None
+0ff35f24 pool IdentityRegistration Absent highest used None
+0ff35f24 pool IdentityTopUpNotBoundToIdentity Absent highest used None
+0ff35f24 pool IdentityInvitation Absent highest used None
+0ff35f24 pool AssetLockAddressTopUp Absent highest used None
+0ff35f24 pool AssetLockShieldedAddressTopUp Absent highest used None
+0ff35f24 pool ProviderVotingKeys Absent highest used None
+0ff35f24 pool ProviderOwnerKeys Absent highest used None
+0ff35f24 pool ProviderOperatorKeys Absent highest used None
+0ff35f24 pool ProviderPlatformKeys AbsentHardened highest used None
+0ff35f24 pool DashpayExternalAccount { index: 0, user_identity_id: [113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113, 113], friend_identity_id: [114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114, 114] } Absent highest used None
+36b805eb balance 75000000 0 0 0 75000000
+36b805eb coin cd2cd8340e5ec1061bba9d8df3bf92cd959ce695d7c0807d5a59776d96998468:0 75000000 confirmed true
+36b805eb pool Standard { index: 0, standard_account_type: BIP44Account } External highest used Some(0)
+36b805eb pool Standard { index: 0, standard_account_type: BIP44Account } Internal highest used None
+7b36ef19 balance 200000000 59977400 0 0 259977400
+7b36ef19 coin e2ac91d9f5637dfc6e1264170f286aefd7701e108590058a67e908250e84c509:1 59977400 confirmed false
+7b36ef19 coin 28fcb5676a0ac132b6aaacf55eee7fb333ae92b7937252b3e1c8653b16a13f89:0 100000000 confirmed true
+7b36ef19 coin f553f3604e8e26327d3d67d11f4a774350a58fb978283c410623d1654248b4ca:0 100000000 confirmed true
+7b36ef19 pool Standard { index: 0, standard_account_type: BIP44Account } External highest used Some(0)
+7b36ef19 pool Standard { index: 0, standard_account_type: BIP44Account } Internal highest used Some(0)
+7b36ef19 pool Standard { index: 0, standard_account_type: BIP32Account } External highest used None
+7b36ef19 pool Standard { index: 0, standard_account_type: BIP32Account } Internal highest used None
+7b36ef19 pool CoinJoin { index: 0 } External highest used None
+7b36ef19 pool CoinJoin { index: 0 } Internal highest used None
+7b36ef19 pool IdentityRegistration Absent highest used None
+7b36ef19 pool IdentityTopUpNotBoundToIdentity Absent highest used None
+7b36ef19 pool IdentityInvitation Absent highest used None
+7b36ef19 pool AssetLockAddressTopUp Absent highest used None
+7b36ef19 pool AssetLockShieldedAddressTopUp Absent highest used None
+7b36ef19 pool ProviderVotingKeys Absent highest used None
+7b36ef19 pool ProviderOwnerKeys Absent highest used None
+7b36ef19 pool ProviderOperatorKeys Absent highest used None
+7b36ef19 pool ProviderPlatformKeys AbsentHardened highest used None
+da8b3e81 balance 319995792 1998948 0 0 321994740
+da8b3e81 coin 2117c4a5c6c5abc97bf3b754b77c5c6326eb578a1af5c9d4fb48169b61a00104:0 300000000 confirmed true
+da8b3e81 coin 905f20152898bf51c70ad7e33192cbecdcf4a4b14537b0d79952ef801ae0dc0e:1 499737 confirmed false
+da8b3e81 coin 9dcf40ba46dbb2a5ee884120b34a003e289ba6c0879809ce3629ee61c3514f0f:1 499737 confirmed true
+da8b3e81 coin d9b1c5c6eeb0932b89c2fe250dd44aebf267fffd4c975c767ae4923294a6e519:1 499737 confirmed true
+da8b3e81 coin a4f5555e86a399fd4d6e8df7a3702eb438c6015a030389bbb2fd8dec10f8241e:1 499737 confirmed false
+da8b3e81 coin e95cac9a901c7a1ac1ad580ba3102d8d4d9d92ea60b836f1b9106a7089e52532:1 499737 confirmed false
+da8b3e81 coin 1e8dd6ab9cc031800fc8f4f7859ba2fb4641b0e9feb6fb1d62931e7c49ac983a:1 499737 confirmed false
+da8b3e81 coin 65eb93dcad139245f009787de50e9fd229cf846ce74c94e0774818fd6e652c51:1 499737 confirmed true
+da8b3e81 coin bdc8568c2f30bb1292cdc7905a04a6fa92aed091f0329be75676af4bb8ec8252:1 499737 confirmed true
+da8b3e81 coin 4c4ff17d18eff48aba17fce3c45a00cfb1bcf91ad310129d4edbf5fdcd28c953:1 499737 confirmed true
+da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:20 3000000 confirmed true
+da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:21 3000000 confirmed true
+da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:22 3000000 confirmed true
+da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:23 3000000 confirmed true
+da8b3e81 coin 32e44f2fb3471be51faeed12e3a6bbbc49c81af0e6972a411bc801f6d023de76:1 499737 confirmed true
+da8b3e81 coin b58b0ae28b5dee78d4537f977af2a2284f2da214329e8f6c204e84a7e5e9b080:1 499737 confirmed true
+da8b3e81 coin a2b66256a7bb30d80a7f757c6fcdd144477630f207790052b54e3b375a8a8191:1 499737 confirmed false
+da8b3e81 coin 830b28b1b8f3ada56bb95bcb64d32401ab11cb08bf0249bbd73c61185320c596:1 499737 confirmed true
+da8b3e81 coin e7959d5c726bec9c8c5abc9db28d093efc7a5762605b0b8783f4d295118f02a3:1 499737 confirmed false
+da8b3e81 coin 53f0d430ac2b17a0872c75aadda926c48665d98df8aff279c5d9aa5f8d8f2aa7:1 499737 confirmed false
+da8b3e81 coin 957112e8bdde57c3824971124dcda1914819351b2c7699d57f9205aab1c402a8:1 499737 confirmed true
+da8b3e81 coin d9e2ce403a42bd6c25ed62d5547780eb9491de912179d5c82a722157961d3dd3:1 499737 confirmed true
+da8b3e81 coin 6116d8830d93d3bb35b29e4a640124f9de1a7df1194f4b254b2940771abd75df:1 499737 confirmed true
+da8b3e81 coin c1c8cce7b5758556c9724d1717402ed4a26869e63e35c1e7c6b12f75fa007ae6:1 499737 confirmed true
+da8b3e81 coin 9093acaaca70a991511bdaf63c2dfe5e993aa0f3eebf39aa0e68ebc344ec1cec:1 499737 confirmed false
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP44Account } External highest used Some(5)
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP44Account } Internal highest used Some(7)
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP32Account } External highest used None
+da8b3e81 pool Standard { index: 0, standard_account_type: BIP32Account } Internal highest used None
+da8b3e81 pool CoinJoin { index: 0 } External highest used None
+da8b3e81 pool CoinJoin { index: 0 } Internal highest used None
+da8b3e81 pool IdentityRegistration Absent highest used Some(5)
+da8b3e81 pool IdentityTopUp { registration_index: 0 } Absent highest used Some(4)
+da8b3e81 pool IdentityTopUp { registration_index: 1 } Absent highest used Some(0)
+da8b3e81 pool IdentityTopUpNotBoundToIdentity Absent highest used None
+da8b3e81 pool IdentityInvitation Absent highest used Some(1)
+da8b3e81 pool AssetLockAddressTopUp Absent highest used Some(4)
+da8b3e81 pool AssetLockShieldedAddressTopUp Absent highest used Some(4)
+da8b3e81 pool ProviderVotingKeys Absent highest used None
+da8b3e81 pool ProviderOwnerKeys Absent highest used None
+da8b3e81 pool ProviderOperatorKeys Absent highest used None
+da8b3e81 pool ProviderPlatformKeys AbsentHardened highest used None
+da8b3e81 asset lock 905f20152898bf51c70ad7e33192cbecdcf4a4b14537b0d79952ef801ae0dc0e:0 AssetLockAddressTopUp index 0 account 0 2500000 duffs Broadcast operation None recipient None proof None
+da8b3e81 asset lock 9c9d5366963203aba720d234ba1e3bac689c742770e2fc276017dc86a407890f:0 IdentityTopUp index 1 account 0 2500000 duffs Built operation None recipient None proof None
+da8b3e81 asset lock d9b1c5c6eeb0932b89c2fe250dd44aebf267fffd4c975c767ae4923294a6e519:0 AssetLockAddressTopUp index 0 account 0 2500000 duffs ChainLocked operation None recipient None proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0xd9b1c5c6eeb0932b89c2fe250dd44aebf267fffd4c975c767ae4923294a6e519, vout: 0 } }))
+da8b3e81 asset lock a4f5555e86a399fd4d6e8df7a3702eb438c6015a030389bbb2fd8dec10f8241e:0 AssetLockAddressTopUp index 0 account 0 2500000 duffs InstantSendLocked operation None recipient None proof Some(Instant(InstantAssetLockProof { instant_lock: InstantLock { version: 1, inputs: [OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 15 }], txid: a4f5555e86a399fd4d6e8df7a3702eb438c6015a030389bbb2fd8dec10f8241e, cyclehash: 0x0000000000000000000000000000000000000000000000000000000000000000, signature: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, transaction: Transaction { version: 3, lock_time: 0, input: [TxIn { previous_output: OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 15 }, script_sig: Script(OP_PUSHBYTES_72 3045022100fb0798643099dcb6f59f6ca0026284c5c3e05379968f14c71d442db9a7f928ed02202ec4306f530a356a78d61f0246b53e1fa1180ed14957bbea2c583620f7cbb43301 OP_PUSHBYTES_33 02b5930ae4c6d4aa734187c03401919b7438a52f6b048dcfee8a2006474aa93c0d), sequence: 4294967295, witness: Witness { content: [], witness_elements: 0, indices_start: 0 } }], output: [TxOut { value: 2500000, script_pubkey: Script(OP_RETURN OP_0) }, TxOut { value: 499737, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 a5453365bbcd479a3dfc3ecd83a67dce4fc62d45 OP_EQUALVERIFY OP_CHECKSIG) }], special_transaction_payload: Some(AssetLockPayloadType(AssetLockPayload { version: 1, credit_outputs: [TxOut { value: 2500000, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 aee8ce842e7eb252477d2d727ac4d5c4ebd2db54 OP_EQUALVERIFY OP_CHECKSIG) }] })) }, output_index: 0 }))
+da8b3e81 asset lock e95cac9a901c7a1ac1ad580ba3102d8d4d9d92ea60b836f1b9106a7089e52532:0 IdentityTopUp index 0 account 0 2500000 duffs Broadcast operation None recipient None proof None
+da8b3e81 asset lock 1e8dd6ab9cc031800fc8f4f7859ba2fb4641b0e9feb6fb1d62931e7c49ac983a:0 AssetLockShieldedAddressTopUp index 0 account 0 2500000 duffs Broadcast operation None recipient Some("12121212121212121212121212121212121212121212121212121212121212121212121212121212121212") proof None
+da8b3e81 asset lock 65eb93dcad139245f009787de50e9fd229cf846ce74c94e0774818fd6e652c51:0 IdentityTopUp index 0 account 0 2500000 duffs RecoveredFromChain operation None recipient None proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0x65eb93dcad139245f009787de50e9fd229cf846ce74c94e0774818fd6e652c51, vout: 0 } }))
+da8b3e81 asset lock 4c4ff17d18eff48aba17fce3c45a00cfb1bcf91ad310129d4edbf5fdcd28c953:0 AssetLockShieldedAddressTopUp index 0 account 0 2500000 duffs ChainLocked operation None recipient Some("07070707070707070707070707070707070707070707070707070707070707070707070707070707070707") proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0x4c4ff17d18eff48aba17fce3c45a00cfb1bcf91ad310129d4edbf5fdcd28c953, vout: 0 } }))
+da8b3e81 asset lock 72899558bb982e92a6448a5aacd230a56942793ec60414091de8e29cac7e0071:0 AssetLockAddressTopUp index 0 account 0 2500000 duffs Built operation None recipient None proof None
+da8b3e81 asset lock b58b0ae28b5dee78d4537f977af2a2284f2da214329e8f6c204e84a7e5e9b080:0 IdentityTopUp index 0 account 0 2500000 duffs ChainLocked operation None recipient None proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0xb58b0ae28b5dee78d4537f977af2a2284f2da214329e8f6c204e84a7e5e9b080, vout: 0 } }))
+da8b3e81 asset lock a2b66256a7bb30d80a7f757c6fcdd144477630f207790052b54e3b375a8a8191:0 IdentityRegistration index 0 account 0 2500000 duffs InstantSendLocked operation None recipient None proof Some(Instant(InstantAssetLockProof { instant_lock: InstantLock { version: 1, inputs: [OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 12 }], txid: a2b66256a7bb30d80a7f757c6fcdd144477630f207790052b54e3b375a8a8191, cyclehash: 0x0000000000000000000000000000000000000000000000000000000000000000, signature: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, transaction: Transaction { version: 3, lock_time: 0, input: [TxIn { previous_output: OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 12 }, script_sig: Script(OP_PUSHBYTES_72 304502210082df55f5dc9a650b01a7a0ddf08f3843eb19e64f9a160d5a85eda9f1af690c980220050e70f86f26901259387dc4b9ec262cf9716bf8b16a0bf5a3fc85d4ec11d40101 OP_PUSHBYTES_33 02b5930ae4c6d4aa734187c03401919b7438a52f6b048dcfee8a2006474aa93c0d), sequence: 4294967295, witness: Witness { content: [], witness_elements: 0, indices_start: 0 } }], output: [TxOut { value: 2500000, script_pubkey: Script(OP_RETURN OP_0) }, TxOut { value: 499737, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 4950f314e56531f4ab032e291dc9417c9a43f02a OP_EQUALVERIFY OP_CHECKSIG) }], special_transaction_payload: Some(AssetLockPayloadType(AssetLockPayload { version: 1, credit_outputs: [TxOut { value: 2500000, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 3358fa6b3d72c41621566157c0f2e1fd22105ac2 OP_EQUALVERIFY OP_CHECKSIG) }] })) }, output_index: 0 }))
+da8b3e81 asset lock 830b28b1b8f3ada56bb95bcb64d32401ab11cb08bf0249bbd73c61185320c596:0 IdentityRegistration index 0 account 0 2500000 duffs RecoveredFromChain operation None recipient None proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0x830b28b1b8f3ada56bb95bcb64d32401ab11cb08bf0249bbd73c61185320c596, vout: 0 } }))
+da8b3e81 asset lock e7959d5c726bec9c8c5abc9db28d093efc7a5762605b0b8783f4d295118f02a3:0 IdentityRegistration index 0 account 0 2500000 duffs Broadcast operation None recipient None proof None
+da8b3e81 asset lock 53f0d430ac2b17a0872c75aadda926c48665d98df8aff279c5d9aa5f8d8f2aa7:0 IdentityTopUp index 0 account 0 2500000 duffs InstantSendLocked operation None recipient None proof Some(Instant(InstantAssetLockProof { instant_lock: InstantLock { version: 1, inputs: [OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 13 }], txid: 53f0d430ac2b17a0872c75aadda926c48665d98df8aff279c5d9aa5f8d8f2aa7, cyclehash: 0x0000000000000000000000000000000000000000000000000000000000000000, signature: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, transaction: Transaction { version: 3, lock_time: 0, input: [TxIn { previous_output: OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 13 }, script_sig: Script(OP_PUSHBYTES_71 3044022024f7b26bd6edba88d4332761f9943bcbc6647d9ce884f33d089d45b4af38160c02203013f5c8e7926f834ba406b3333a801dfbf79ec2d46e6595faccd6d3568c398c01 OP_PUSHBYTES_33 02b5930ae4c6d4aa734187c03401919b7438a52f6b048dcfee8a2006474aa93c0d), sequence: 4294967295, witness: Witness { content: [], witness_elements: 0, indices_start: 0 } }], output: [TxOut { value: 2500000, script_pubkey: Script(OP_RETURN OP_0) }, TxOut { value: 499737, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 48a85899b091057df5bac2f52a514477ecdca7bd OP_EQUALVERIFY OP_CHECKSIG) }], special_transaction_payload: Some(AssetLockPayloadType(AssetLockPayload { version: 1, credit_outputs: [TxOut { value: 2500000, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 7466f6a0bb7ad005668bc7dc4e0ac24c179f016d OP_EQUALVERIFY OP_CHECKSIG) }] })) }, output_index: 0 }))
+da8b3e81 asset lock 957112e8bdde57c3824971124dcda1914819351b2c7699d57f9205aab1c402a8:0 IdentityRegistration index 0 account 0 2500000 duffs ChainLocked operation None recipient None proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0x957112e8bdde57c3824971124dcda1914819351b2c7699d57f9205aab1c402a8, vout: 0 } }))
+da8b3e81 asset lock 47ab75b311ca7a2c958e827f30f94cbf4e3ca857c6094b1b557e6ef0418a82d0:0 IdentityRegistration index 0 account 0 2500000 duffs Built operation None recipient None proof None
+da8b3e81 asset lock 58bbd98750ebe3ed50f85374d0cc0719f4f92e7468167885bd0a9f80453d36d4:0 AssetLockShieldedAddressTopUp index 0 account 0 2500000 duffs Built operation None recipient Some("16161616161616161616161616161616161616161616161616161616161616161616161616161616161616") proof None
+da8b3e81 asset lock c1c8cce7b5758556c9724d1717402ed4a26869e63e35c1e7c6b12f75fa007ae6:0 IdentityInvitation index 0 account 0 2500000 duffs ChainLocked operation None recipient None proof Some(Chain(ChainAssetLockProof { core_chain_locked_height: 108, out_point: OutPoint { txid: 0xc1c8cce7b5758556c9724d1717402ed4a26869e63e35c1e7c6b12f75fa007ae6, vout: 0 } }))
+da8b3e81 asset lock 9093acaaca70a991511bdaf63c2dfe5e993aa0f3eebf39aa0e68ebc344ec1cec:0 AssetLockShieldedAddressTopUp index 0 account 0 2500000 duffs InstantSendLocked operation None recipient Some("0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e") proof Some(Instant(InstantAssetLockProof { instant_lock: InstantLock { version: 1, inputs: [OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 14 }], txid: 9093acaaca70a991511bdaf63c2dfe5e993aa0f3eebf39aa0e68ebc344ec1cec, cyclehash: 0x0000000000000000000000000000000000000000000000000000000000000000, signature: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, transaction: Transaction { version: 3, lock_time: 0, input: [TxIn { previous_output: OutPoint { txid: 0x0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165, vout: 14 }, script_sig: Script(OP_PUSHBYTES_71 30440220391864d6955193a04f4a10527493b8dbeefdb994af85275872c523ea79b3455102201bce605ca5f7d57cb1733f2ae7cfff8907451a7c8510bef03894644ab2d9b17901 OP_PUSHBYTES_33 02b5930ae4c6d4aa734187c03401919b7438a52f6b048dcfee8a2006474aa93c0d), sequence: 4294967295, witness: Witness { content: [], witness_elements: 0, indices_start: 0 } }], output: [TxOut { value: 2500000, script_pubkey: Script(OP_RETURN OP_0) }, TxOut { value: 499737, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 3af3a6cbc13f4a54ccb967b058a59886549aea07 OP_EQUALVERIFY OP_CHECKSIG) }], special_transaction_payload: Some(AssetLockPayloadType(AssetLockPayload { version: 1, credit_outputs: [TxOut { value: 2500000, script_pubkey: Script(OP_DUP OP_HASH160 OP_PUSHBYTES_20 b19f879358fb0c4a667c443bc739bca732506078 OP_EQUALVERIFY OP_CHECKSIG) }] })) }, output_index: 0 }))
