@@ -99,6 +99,15 @@ fn hex32(s: &str) -> Option<[u8; 32]> {
 }
 
 impl Stored {
+    fn status_tag(status: &Status) -> u8 {
+        match status {
+            Status::Pending => 0,
+            Status::Confirmed => 1,
+            Status::Failed => 2,
+            Status::Unknown => 3,
+        }
+    }
+
     fn of(e: &ShieldedActivityEntry) -> Self {
         Self {
             kind: e.kind.tag(),
@@ -114,12 +123,7 @@ impl Stored {
             memo: e.memo.as_ref().map(hex::encode),
             private: None,
             block_height: e.block_height,
-            status: match e.status {
-                Status::Pending => 0,
-                Status::Confirmed => 1,
-                Status::Failed => 2,
-                Status::Unknown => 3,
-            },
+            status: Self::status_tag(&e.status),
             created_at_ms: e.created_at_ms,
             note_cmxs: e.note_cmxs.iter().map(hex::encode).collect(),
             spent_nullifiers: e.spent_nullifiers.iter().map(hex::encode).collect(),
@@ -357,6 +361,17 @@ pub(crate) fn read(
                 .opened_entry(vault, &wallet, &key, id)
         })
         .collect())
+}
+
+/// Whether `wallet` has a kept row that didn't fail; one that doesn't read
+/// counts. Opens no private details, so it needs no unlock.
+pub(crate) fn any(db: &dw_appdb::AppDb, wallet: WalletId) -> Result<bool, dw_appdb::AppDbError> {
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let failed = |value: &str| {
+        (serde_json::from_str::<Stored>(value))
+            .is_ok_and(|row| row.status == Stored::status_tag(&Status::Failed))
+    };
+    Ok((db.settings_with_prefix(&scope, PREFIX)?.iter()).any(|(_, value)| !failed(value)))
 }
 
 /// The row this device kept of the spend `id` of `wallet`, whatever else of

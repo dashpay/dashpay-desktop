@@ -40,7 +40,8 @@ function world() {
   const keep = (credits: string, purchase: PurchaseIntent) => void kept.push({ ...purchase, id: "m", address: "yMoved", at: Math.floor(Date.now() / 1000), brings: Number(BigInt(credits) / 1000n), arriving: true, maybePaid: false });
   const b = {
     locale: "en",
-    shieldedStatus: async () => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000" }),
+    shieldedStatus: async () => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000", unseen: "0" }),
+    shieldedSyncInfo: async () => ({ active: true, established: true }),
     shieldedMoveQuote: async (_w: string, _to: string, credits: string) => ({ credits, feeCredits: "275000000", totalCredits: String(BigInt(credits) + 275_000_000n), expectedDuffs: Number(BigInt(credits) / 1000n), grant: { maxDuffs: 0, maxCredits: credits }, transitions: 1 }),
     shieldedMove: async (...args: Parameters<Backend["shieldedMove"]>) => (keep(args[2], args[6]!), answer),
     purchaseMoves: async (_w: string, provider: string, order: string) => kept.filter((m) => m.provider === provider && m.order === order).map((m) => ({ ...m, arriving: !landed })),

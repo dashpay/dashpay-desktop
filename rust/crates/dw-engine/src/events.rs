@@ -783,6 +783,9 @@ pub(crate) struct SessionHub {
     /// The wallets a status read found ready (a ledger restored from the
     /// store), before any pass of this session scanned them.
     shielded_ready: Mutex<HashSet<WalletId>>,
+    /// The wallets a status read found a Shielded balance of whose notes
+    /// could not be marked as found.
+    shielded_unmarked: Mutex<HashSet<WalletId>>,
     /// Each wallet's last Platform-address pass of this session; absent
     /// (pending) until a pass ran for it.
     platform_addresses: Mutex<HashMap<WalletId, crate::platform::AddressSync>>,
@@ -1187,6 +1190,16 @@ impl SessionHub {
         lock(&self.shielded_ready).insert(wallet);
     }
 
+    /// `wallet` holds Dash in Shielded, but no mark on disk says so.
+    pub(crate) fn note_shielded_unmarked(&self, wallet: WalletId) {
+        lock(&self.shielded_unmarked).insert(wallet);
+    }
+
+    /// Whether [`Self::note_shielded_unmarked`] said so this session.
+    pub(crate) fn shielded_unmarked(&self, wallet: WalletId) -> bool {
+        lock(&self.shielded_unmarked).contains(&wallet)
+    }
+
     /// `wallet`'s last Platform-address pass of this session.
     pub(crate) fn platform_addresses(&self, wallet: WalletId) -> crate::platform::AddressSync {
         (lock(&self.platform_addresses).get(&wallet).copied())
@@ -1325,6 +1338,7 @@ impl SessionHub {
             shielded_synced: Mutex::new(HashSet::new()),
             shielded_failed: Mutex::default(),
             shielded_ready: Mutex::new(HashSet::new()),
+            shielded_unmarked: Mutex::new(HashSet::new()),
             platform_addresses: Mutex::new(HashMap::new()),
             dead_children: Mutex::new(Vec::new()),
             retired_invalid: Mutex::new(HashMap::new()),
@@ -2652,6 +2666,7 @@ impl SessionHub {
     /// this load's.
     fn forget_shielded_passes(&self, id: &WalletId) {
         lock(&self.shielded_ready).remove(id);
+        lock(&self.shielded_unmarked).remove(id);
         lock(&self.platform_addresses).remove(id);
         lock(&self.shielded_synced).remove(id);
         lock(&self.shielded_failed).remove(id);

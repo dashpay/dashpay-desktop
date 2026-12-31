@@ -5937,6 +5937,12 @@ ready: boolean,
  */
 balance: string,
 /**
+ * Credits the wallet's own operations left or brought it that no pass
+ * has found yet (a payment's change); not in `balance`, and no figure to
+ * show. `null` while that is not known.
+ */
+unseen: string | null,
+/**
  * Credits of activity still pending, either direction.
  */
 pending: string,
@@ -6027,6 +6033,12 @@ account: ShieldedAccount | null,
  * ledger ready.
  */
 established: boolean,
+/**
+ * This device found Dash in the wallet's Shielded balance, or recorded
+ * an operation of it: before it is `established`, that balance is worth
+ * waiting for. `null` while the records can't be read.
+ */
+used: boolean | null,
 /**
  * A pass is running.
  */

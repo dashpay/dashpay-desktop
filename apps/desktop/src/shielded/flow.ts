@@ -613,8 +613,13 @@ export function onShieldedSettled(f: (confirmed?: ShieldedSettledHint) => void):
   return () => settledListeners.delete(f);
 }
 
+let settledOnce = false;
+/** Whether a shielded call ran since the app started. */
+export const shieldedMoved = (): boolean => settledOnce;
+
 /** Tells the listeners a shielded call ran (a move of mixed coins to Shielded too). */
 export function shieldedSettled(confirmed?: ShieldedSettledHint) {
+  settledOnce = true;
   for (const f of settledListeners) queueMicrotask(() => f(confirmed));
 }
 
