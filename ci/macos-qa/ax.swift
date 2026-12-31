@@ -11,7 +11,7 @@
 //   ax chosen PID REGEX [SECONDS]            a radio button that matches and is the only one chosen of those shown
 //   ax set PID FIELD TEXT                    FIELD: secure:N, textarea:N, field:N or field:REGEX
 //   ax texts PID REGEX                       static texts that match, one per line, in tree order
-//   ax buttons PID REGEX                     button titles that match
+//   ax buttons PID REGEX [enabled]           button titles that match, with `enabled` only those that can be pressed
 //   ax value PID REGEX                       the value of the first popup button or field that matches
 //   ax select PID POPUP_REGEX ITEM_REGEX     choose a menu item of a popup button (an HTML select)
 //   ax key PID CODE [MODS] [hid]             one key press posted to the app; MODS: cmd, shift, cmd+shift, -
@@ -370,7 +370,7 @@ case "texts":
 case "buttons":
     let r = re(a[3])
     for e in all(pid) where pressable.contains(role(e)) {
-        if hit(r, e) { print(label(e)) }
+        if hit(r, e) && (a.count < 5 || a[4] != "enabled" || enabled(e)) { print(label(e)) }
     }
 default:
     die("unknown command \(a[1])")
