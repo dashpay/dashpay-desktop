@@ -1946,6 +1946,12 @@ impl SessionHub {
         for id in &wallets {
             self.pump.mark_history(*id, Some(&[txid]));
         }
+        if verified {
+            let known = self.history.out_of_a_block(&txid, skip);
+            wallets.extend(known);
+            wallets.sort_unstable();
+            wallets.dedup();
+        }
         let Some(rerun) = self.lock_rerun.get() else {
             return;
         };

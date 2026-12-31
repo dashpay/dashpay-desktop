@@ -899,7 +899,8 @@ pub(crate) mod finish_fault {
 pub(crate) const SENT_TX_PREFIX: &str = "senttx:";
 
 /// Settings key prefix (wallet scope) of a verified InstantSend lock a close
-/// could not store (#1270): `{"lock": <consensus hex>, "recordless": bool}`.
+/// could not store (#1270), or whose transaction the store did not hold yet:
+/// `{"lock": <consensus hex>, "recordless": bool}`.
 /// The next start stores it before any history loads, then drops it.
 pub(crate) const PENDING_LOCK_PREFIX: &str = "pendinglock:";
 

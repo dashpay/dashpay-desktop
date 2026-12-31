@@ -3544,6 +3544,25 @@ impl HistoryStore {
         (marked, withheld)
     }
 
+    /// The wallets, but those of `skip`, with `txid` out of a block, whether they
+    /// know it is locked or not: the lock is to be stored for each. One added in
+    /// this session counts too, whose history was never loaded.
+    pub(crate) fn out_of_a_block(
+        &self,
+        txid: &Txid,
+        skip: impl Fn(&WalletId) -> bool,
+    ) -> Vec<WalletId> {
+        let wallets = self.wallets.read().unwrap_or_else(|p| p.into_inner());
+        let holds = |h: &WalletHistory| {
+            !h.held_defeat(txid)
+                && (h.txs.get(txid)).is_some_and(|e| e.context.block_info().is_none())
+        };
+        (wallets.iter())
+            .filter(|(id, h)| !skip(id) && holds(h))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// Forgets a load's claims of `txids` once their marks are gone or
     /// they're abandoned (WalletHistory's `claimed_at_load`).
     pub(crate) fn drop_claims(&self, wallet: &WalletId, txids: impl IntoIterator<Item = Txid>) {

@@ -1951,6 +1951,22 @@ impl NetworkSession {
         // next load can observe the newly installed claims.
         *recordless |= abandoned_copy;
         let stored = store_lock(&live, wallet, txid, lock, *recordless).await?;
+        if matches!(stored, StoredLock::MissingRecord) {
+            // The library writes the record in its turn, behind the blocks that
+            // are read. Should the app end before that, the next start has it.
+            let waits = history.read_wallet(&wallet, |h| {
+                !h.drops.contains_key(&txid)
+                    && (h.txs.get(&txid)).is_some_and(|e| e.context.block_info().is_none())
+            });
+            if waits {
+                let (appdb, lock) = (Arc::clone(&live.appdb), lock.clone());
+                tokio::task::spawn_blocking(move || {
+                    crate::tx_actions::save_pending_lock(&appdb, wallet, &lock, false)
+                })
+                .await?
+                .map_err(|e| EngineError::Storage(e.to_string()))?;
+            }
+        }
         let active = || {
             history.read_wallet(&wallet, |h| {
                 h.loaded
