@@ -2610,6 +2610,8 @@ impl NetworkSession {
         self.spends
             .reserve(wallet_id, owner, coins.iter().map(|c| c.coin.utxo.outpoint));
         drop(fence.take());
+        self.note_handed(tx.txid());
+        let _sending = self.hand_over.again();
         match wallet.core().broadcast_transaction(&tx).await {
             Ok(txid) => {
                 self.hub.note_announced(txid);
@@ -4848,14 +4850,16 @@ fn sweep_max_inputs(_session: &NetworkSession) -> usize {
 
 /// Hands a signed sweep chunk to the network.
 async fn broadcast_sweep(
-    _session: &NetworkSession,
+    session: &NetworkSession,
     wallet: &platform_wallet::PlatformWallet,
     tx: &Transaction,
 ) -> Result<Txid, Box<platform_wallet::PlatformWalletError>> {
     #[cfg(test)]
-    if let Some(hook) = sweep_hooks(_session).broadcast {
+    if let Some(hook) = sweep_hooks(session).broadcast {
         return hook(tx);
     }
+    session.note_handed(tx.txid());
+    let _sending = session.hand_over.again();
     wallet
         .core()
         .broadcast_transaction(tx)

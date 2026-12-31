@@ -3249,12 +3249,19 @@ impl TxDraft {
                 }
                 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
                 let _: Option<()> = seam;
-                Some(match (&prepared.mixed, signed) {
+                let txid = tx.txid();
+                let had = self.session.hand_over.run_of(&txid);
+                self.session.note_handed(txid);
+                let sent = match (&prepared.mixed, signed) {
                     (None, Some(signed)) if first => {
                         wallet.core().broadcast_finalized_transaction(signed).await
                     }
                     _ => wallet.core().broadcast_transaction(tx).await,
-                })
+                };
+                if matches!(sent, Err(PlatformWalletError::TransactionBroadcast(_))) {
+                    self.session.hand_over.note(txid, had);
+                }
+                Some(sent)
             })
             .await?;
         let sent = match handed {

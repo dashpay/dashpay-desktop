@@ -7108,9 +7108,11 @@ impl NetworkSession {
     }
 
     /// dash-qt "Resend transaction" (QT-091): hands the stored transaction
-    /// to the SPV client again. Returns once handed over (or `NoPeers` when
-    /// dash-spv refused to send it); the network's verdict is only logged.
-    /// The send continues only while the session stays open.
+    /// to the network again, having the SPV client run anew first where it has
+    /// the transaction already. Returns once it is handed to a client that runs
+    /// and has a peer, `NoPeers` or `SpvNotRunning` otherwise; the network's
+    /// verdict is only logged. The send continues only while the session stays
+    /// open.
     pub async fn resend_transaction(
         self: &Arc<Self>,
         wallet: WalletId,
@@ -7182,16 +7184,65 @@ impl NetworkSession {
         self.refuse_tx_action_while_restored()?;
         let manager = self.manager()?;
         let (entry, f) = self.tx_facts(&manager, wallet, txid, false).await?;
-        let peers = self.hub.tracker().snapshot().connected_peers;
-        if replay_generation.is_none()
-            && !invoice
-            && self.can_restart_abandoned_sweep(wallet, txid, &f).await
-        {
+        let pressed = replay_generation.is_none() && !invoice;
+        if pressed && self.can_restart_abandoned_sweep(wallet, txid, &f).await {
             return self.restart_abandoned_sweep(wallet, txid).await;
         }
-        if let Some(r) = activity_resend_refusal(&f, manager.spv().is_started(), peers) {
+        let refusal = |f: &Facts| {
+            let peers = self.hub.tracker().snapshot().connected_peers;
+            activity_resend_refusal(f, manager.spv().is_started(), peers)
+        };
+        // What nobody noted, such as a Trezor's payment or one the wallet library
+        // sent, the client that runs can have.
+        let run = manager.spv().run_session();
+        let had = self.hand_over.run_of(&txid).unwrap_or(run);
+        #[cfg(test)]
+        let had = match self.hub.resend_wire.lock().unwrap().is_some() {
+            true => 0,
+            false => had,
+        };
+        let mut one = None;
+        let mut refused = refusal(&f);
+        // Without a client or a peer because another payment has the client run
+        // anew: this one goes after it.
+        let gone = matches!(
+            refused,
+            Some(ActivityRefusal::SpvNotRunning | ActivityRefusal::NoPeers)
+        );
+        if pressed && gone && self.hand_over.one.try_lock().is_err() {
+            one = Some(self.hand_over_turn().await?);
+            let (_, f) = self.tx_facts(&manager, wallet, txid, false).await?;
+            refused = refusal(&f);
+        }
+        if let Some(r) = refused {
             return Err(r.into());
         }
+        let _one = if pressed && had == manager.spv().run_session() {
+            let one = match one {
+                Some(one) => one,
+                None => self.hand_over_turn().await?,
+            };
+            self.client_runs_anew(Some(had))
+                .await
+                .map_err(|e| match e {
+                    EngineError::Send(crate::send::SendFailure::NoPeers) => EngineError::NoPeers,
+                    e => e,
+                })?;
+            // It can be in a block or abandoned by now.
+            let (_, f) = self.tx_facts(&manager, wallet, txid, false).await?;
+            if let Some(r) = refusal(&f) {
+                return Err(r.into());
+            }
+            Some(one)
+        } else {
+            one
+        };
+        // Until it is handed over, or answered where somebody waits for that.
+        let again = (replay_generation.is_none()).then(|| self.hand_over.again());
+        let (again, answered) = match answer.is_some() {
+            true => (None, again),
+            false => (again, None),
+        };
         #[cfg(test)]
         let pause = self.hub.pause_resend.lock().unwrap().take();
         #[cfg(test)]
@@ -7240,15 +7291,18 @@ impl NetworkSession {
         // itself happens at once, so the call returns after a short
         // hand-off window and leaves the wait to a background task; a
         // send dash-spv refuses outright (no connection) is reported.
+        let run = manager.spv().run_session();
+        let noted = self.hand_over.run_of(&txid);
+        self.hand_over.note(txid, Some(run));
         let mut task = tokio::spawn(async move {
-            let _gate = gate;
+            let (_gate, _answered) = (gate, answered);
             #[cfg(test)]
             if let Some(wire) = wire {
                 wire.lock().unwrap().push(transaction.txid());
                 if let Some(answer) = answer {
                     let _ = answer.send(true);
                 }
-                return Ok(transaction.txid());
+                return Ok(true);
             }
             let outcome = handle.core().broadcast_transaction(&transaction).await;
             if let Some(answer) = answer {
@@ -7260,6 +7314,7 @@ impl NetworkSession {
                     tracing::info!(%txid, error = %e, "resent transaction: no acceptance seen")
                 }
             }
+            let took = outcome.is_ok();
             match outcome {
                 Err(error) if invoice => Err(crate::send::SendFailure::BroadcastUnknown {
                     reason: error.to_string(),
@@ -7268,7 +7323,7 @@ impl NetworkSession {
                 Err(platform_wallet::PlatformWalletError::TransactionBroadcast(_)) => {
                     Err(EngineError::NoPeers)
                 }
-                _ => Ok(txid),
+                _ => Ok(took),
             }
         });
         {
@@ -7278,10 +7333,29 @@ impl NetworkSession {
         }
         drop(replay_lifecycle);
         match tokio::time::timeout(RESEND_HANDOFF, &mut task).await {
-            Ok(Ok(Err(error))) => return Err(error),
+            Ok(Ok(Err(error))) => {
+                if !matches!(error, EngineError::Send(_)) {
+                    self.hand_over.note(txid, noted);
+                }
+                return Err(error);
+            }
+            // The client stopped, and the hand-off with it.
+            Ok(Err(e)) if e.is_cancelled() => return Err(EngineError::SpvNotRunning),
             Ok(Err(e)) => return Err(e.into()),
-            Ok(Ok(_)) | Err(_) => {}
+            Ok(Ok(Ok(true))) => {}
+            // No answer: it went to the peers of this client, if that still runs
+            // and has one.
+            Ok(Ok(Ok(false))) | Err(_) if pressed => {
+                if manager.spv().run_session() != run || !manager.spv().is_started() {
+                    return Err(EngineError::SpvNotRunning);
+                }
+                if self.hub.tracker().snapshot().connected_peers == 0 {
+                    return Err(EngineError::NoPeers);
+                }
+            }
+            Ok(Ok(Ok(false))) | Err(_) => {}
         }
+        drop(again);
         self.hub.note_announced(txid);
         Ok(())
     }

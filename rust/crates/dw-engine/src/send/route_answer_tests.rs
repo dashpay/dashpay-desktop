@@ -1685,3 +1685,6 @@ fn a_payment_the_app_ended_beside_reads_unknown_and_resume_sends_it_once() {
 fn a_resume_the_app_ended_beside_can_be_pressed_again() {
     after_the_process_ended("resuming_child", "resuming");
 }
+
+#[path = "resend_tests.rs"]
+mod again;

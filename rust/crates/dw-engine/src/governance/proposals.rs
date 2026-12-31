@@ -922,6 +922,8 @@ impl Governance {
             if let Some(seam) = seam {
                 return seam.broadcast(&saved.fee, false).await;
             }
+            self.session.note_handed(saved.fee.txid());
+            let _sending = self.session.hand_over.again();
             handle.core().broadcast_transaction(&saved.fee).await
         }
         .await;
