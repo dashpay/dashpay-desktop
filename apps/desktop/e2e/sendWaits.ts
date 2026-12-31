@@ -173,7 +173,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await reviews(page, "Shielded");
   });
 
-  test("a yes that comes after the balance fell is no answer either: the Dash wallet pays", async ({ page }) => {
+  test("a yes that comes after the balance fell is no answer either", async ({ page }) => {
     await open(page, "a Shielded address");
     const release = await holdQuote(page, false);
     await send(page, "a Shielded address", "0.5");

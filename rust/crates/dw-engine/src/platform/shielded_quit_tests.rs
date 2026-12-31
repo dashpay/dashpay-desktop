@@ -651,10 +651,9 @@ fn every_payment_sent_before_the_app_ended_is_in_activity_and_settles() {
 
 /// After a restart the balance is worth waiting for until a pass has looked.
 /// Then the notes of a payment open at the close stay out of it, and what of
-/// them comes back counts as still to come, so nothing else pays in the
-/// meantime; also after another restart, and where Platform's proof was the
-/// last the app read. Once a scan finds the change it is the balance, and
-/// nothing more is to come.
+/// them comes back counts as still to come; also after another restart, and
+/// where Platform's proof was the last the app read. Once a scan finds the
+/// change it is the balance, and nothing more is to come.
 #[test]
 fn the_change_of_a_payment_open_at_the_close_is_still_to_come() {
     let change: u64 = ROUTES.iter().map(|r| change(*r).value).sum();

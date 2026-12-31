@@ -159,7 +159,7 @@ test("while another two-step payment is open, both do not pay together: its Dash
 });
 
 for (const [who, to] of [["a username", IDENTITY.mallory + "&username=mallory"], ["a contact", IDENTITY.bob + "&username=bob"]] as const)
-  test(`while another two-step payment is open, ${who} is paid from Shielded, not from the Dash wallet`, async ({ page }) => {
+  test(`while another two-step payment is open, ${who} is paid from Shielded`, async ({ page }) => {
     await page.goto(fixtureUrl("two-step-moving", "light"));
     await page.getByTestId("hero").waitFor();
     const open = await page.evaluate(() => Object.values(window.__dwFixture!.world.sendRoutes!)[0]);
