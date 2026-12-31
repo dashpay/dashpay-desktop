@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 use platform_wallet::wallet::shielded::FileBackedShieldedStore;
 use platform_wallet::wallet::shielded::store::{ShieldedStore, SubwalletId};
 
-use super::load_dump::loaded;
+use super::load_dump::{loaded, managed as managed_dump};
 use super::*;
 use crate::copy::{ProvedState, RefusedCause, WayOut, migrated, screen_for};
 use crate::error::StoreUpgradeError;
 use crate::fork::{self, RELEASE_1_0};
 use crate::fsx::{arm_fault, disarm_fault};
-use crate::precheck::{Precheck, precheck_with};
+use crate::precheck::{LOAD_FOR_TEST, Precheck, precheck_with};
 use crate::reconcile::{Outcome, reconcile_fork_store};
 use crate::restore::{RESTORED_MARK, request_restore, restored_mark, run_pending_restore};
 use crate::snapshot::{
@@ -144,7 +144,8 @@ fn the_fork_has_upstreams_first_migrations_and_these_checksums() {
 
 /// Every wallet, coin, balance, address, record, dismissal, lock, identity,
 /// contact and name of each store loads as the release's own library loaded
-/// it (`loaded.txt`), but for the InstantSend locks V032 drops.
+/// it (`loaded.txt`), and the wallet manager holds the same coins and asset
+/// locks (`managed.txt`), but for what [`read_otherwise`] names.
 #[test]
 fn every_store_loads_as_the_release_loaded_it() {
     for name in every_store() {
@@ -181,29 +182,82 @@ fn every_store_loads_as_the_release_loaded_it() {
         drop(conn);
 
         let (persister, _token) = open_and_load(&f.net);
-        let found = loaded(&persister, &f.wallet());
-        let want = fs::read_to_string(data().join(format!("{name}.loaded.txt"))).unwrap();
-        let want: Vec<String> = want.lines().map(without_lock).collect();
-        assert!(want.len() > 100, "{name}: a dump of {} lines", want.len());
-        let differ: Vec<_> = (want.iter().zip(&found))
-            .filter(|(a, b)| a != b)
-            .take(3)
-            .collect();
-        if name == "extended" {
-            // The coin whose lock the release had verified counts as
-            // unconfirmed until its lock comes again; the total stands.
-            let at = |confirmed: u64, unconfirmed: u64| {
-                format!(
-                    "0ff35f24 balance {confirmed} {unconfirmed} 0 874977400 1147977400 \
-                     birth 0 synced 106 processed 103"
-                )
-            };
-            let (was, is) = (at(261_000_000, 12_000_000), at(250_000_000, 23_000_000));
-            assert_eq!(differ, [(&was, &is)]);
-        } else {
-            assert!(differ.is_empty(), "{name}: {differ:#?}");
+        let found = [loaded(&persister, &f.wallet()), managed_dump(persister)];
+        for (what, found) in ["loaded", "managed"].into_iter().zip(found) {
+            let want = fs::read_to_string(data().join(format!("{name}.{what}.txt"))).unwrap();
+            let want: BTreeSet<String> = want.lines().map(without_lock).collect();
+            let found: BTreeSet<String> = found.into_iter().collect();
+            let gone: Vec<&str> = want.difference(&found).map(String::as_str).collect();
+            let new: Vec<&str> = found.difference(&want).map(String::as_str).collect();
+            let (expect_gone, expect_new) = read_otherwise(name, what);
+            assert_eq!(gone, expect_gone, "{name} {what}: gone");
+            assert_eq!(new, expect_new, "{name} {what}: new");
         }
-        assert_eq!(found.len(), want.len(), "{name}");
+    }
+}
+
+/// The lines of a release's dump that this build's library reads otherwise,
+/// and what it reads instead, beside what [`without_lock`] says.
+fn read_otherwise(name: &str, what: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match (name, what) {
+        // The coins whose lock the release had verified, 0.11 tDASH and the
+        // change of four asset locks, count as unconfirmed until their lock
+        // comes again; each total stands. The top-up account whose addresses
+        // had run out has new ones.
+        ("extended", "loaded") => (
+            &[
+                "0ff35f24 balance 261000000 12000000 0 874977400 1147977400 \
+                 birth 0 synced 109 processed 103",
+                "da8b3e81 balance 319995792 1998948 0 0 321994740 \
+                 birth 0 synced 109 processed 108",
+            ],
+            &[
+                "0ff35f24 balance 250000000 23000000 0 874977400 1147977400 \
+                 birth 0 synced 109 processed 103",
+                "da8b3e81 address IdentityTopUp { registration_index: 0 } Absent \
+                 5 yT1p1N9ARgugFn13iNjMpJWpZSrKipZGP3 Available",
+                "da8b3e81 address IdentityTopUp { registration_index: 0 } Absent \
+                 6 yeKk2u4jSXq8V7L3qeNmjMpyN6sQamG79E Available",
+                "da8b3e81 address IdentityTopUp { registration_index: 0 } Absent \
+                 7 yjCZTcW1NUrynvzPQs295xmwfEV1eQf2Su Available",
+                "da8b3e81 balance 317996844 3997896 0 0 321994740 \
+                 birth 0 synced 109 processed 108",
+            ],
+        ),
+        // And a lock that was built and not seen sent holds its coin over a
+        // restart, its change unconfirmed: four coins of 3000000, which the
+        // release offered to the next payment again.
+        ("extended", "managed") => (
+            &[
+                "0ff35f24 balance 261000000 12000000 0 874977400 1147977400",
+                "da8b3e81 balance 319995792 1998948 0 0 321994740",
+                "da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:20 \
+                 3000000 confirmed true",
+                "da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:21 \
+                 3000000 confirmed true",
+                "da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:22 \
+                 3000000 confirmed true",
+                "da8b3e81 coin 0a6947d7ec2a9c6969d323e4815817d0e07560adaaf87032df9e77bdaeffb165:23 \
+                 3000000 confirmed true",
+                "da8b3e81 pool Standard { index: 0, standard_account_type: BIP44Account } \
+                 Internal highest used Some(7)",
+            ],
+            &[
+                "0ff35f24 balance 250000000 23000000 0 874977400 1147977400",
+                "da8b3e81 balance 307995792 3997896 0 0 311993688",
+                "da8b3e81 coin 47ab75b311ca7a2c958e827f30f94cbf4e3ca857c6094b1b557e6ef0418a82d0:1 \
+                 499737 confirmed false",
+                "da8b3e81 coin 58bbd98750ebe3ed50f85374d0cc0719f4f92e7468167885bd0a9f80453d36d4:1 \
+                 499737 confirmed false",
+                "da8b3e81 coin 72899558bb982e92a6448a5aacd230a56942793ec60414091de8e29cac7e0071:1 \
+                 499737 confirmed false",
+                "da8b3e81 coin 9c9d5366963203aba720d234ba1e3bac689c742770e2fc276017dc86a407890f:1 \
+                 499737 confirmed false",
+                "da8b3e81 pool Standard { index: 0, standard_account_type: BIP44Account } \
+                 Internal highest used Some(8)",
+            ],
+        ),
+        _ => (&[], &[]),
     }
 }
 
@@ -233,8 +287,8 @@ fn no_stored_instant_lock_is_carried_over() {
             .query_row(sql, [], |r| r.get(0))
             .unwrap()
     };
-    assert_eq!(count("SELECT sum(verified) FROM core_instant_locks"), 1);
-    assert_eq!(count("SELECT count(*) FROM core_instant_locks"), 2);
+    assert_eq!(count("SELECT sum(verified) FROM core_instant_locks"), 5);
+    assert_eq!(count("SELECT count(*) FROM core_instant_locks"), 6);
     start(&f, now()).unwrap();
     assert_eq!(count("SELECT count(*) FROM core_instant_locks"), 0);
 }
@@ -338,6 +392,120 @@ fn an_earlier_upgrades_backup_is_neither_reused_nor_offered() {
     };
     assert_eq!(offered.dir(), snapshot.dir());
     assert_eq!(tree(earlier.dir()), kept);
+}
+
+/// The restore of `f`'s backup, and the release's file read by the next
+/// start of this build: refused again, unchanged, with the earlier version
+/// named as the one to go on with.
+fn goes_back_to_the_release(f: &Fixture, original: &BTreeMap<String, String>) {
+    let SnapshotState::Verified(offered) = snapshot_state(&f.net).unwrap() else {
+        panic!("the backup is offered");
+    };
+    crate::token::reset_opened_for_test();
+    request_restore(&f.net, &offered).unwrap();
+    run_pending_restore(&f.net, later(120), &|_, _| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(&tables(&f.wallet()), original);
+    let again = fails_its_rehearsal(f, later(180));
+    let screen = screen_for(&again, ProvedState::read(&f.net, true)).unwrap();
+    assert_eq!(screen.way_out, WayOut::Previous);
+    assert_eq!(&tables(&f.wallet()), original, "still the release's file");
+}
+
+/// A start whose rehearsal can't load the wallet.
+fn fails_its_rehearsal(f: &Fixture, at: SystemTime) -> StoreUpgradeError {
+    LOAD_FOR_TEST.set(Some(|| {
+        platform_wallet::changeset::PersistenceError::backend("not readable")
+    }));
+    match crate::prepare_with(&f.net, build(), at).unwrap().precheck {
+        Precheck::Refuse {
+            reason: reason @ StoreUpgradeError::UpgradeRehearsalFailed { .. },
+        } => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A converted file that a later start's rehearsal fails on: no released
+/// version opens it, so the screen offers the backup, and the restore gives
+/// the release's file back.
+#[test]
+fn a_converted_file_that_fails_a_later_rehearsal_offers_its_backup() {
+    for name in ["v1.0.1", "from-v0.3.0-pending"] {
+        let f = store(name);
+        let original = tables(&f.wallet());
+        convert_only(&f, now()).unwrap();
+        let before = tree(&f.root);
+        let failed = fails_its_rehearsal(&f, later(60));
+        assert_eq!(tree(&f.root), before, "{name}: nothing written");
+        let way_out = || {
+            screen_for(&failed, ProvedState::read(&f.net, false))
+                .unwrap()
+                .way_out
+        };
+        assert_eq!(way_out(), WayOut::Restore, "{name}");
+
+        let SnapshotState::Verified(backup) = snapshot_state(&f.net).unwrap() else {
+            panic!("{name}: a backup");
+        };
+        let kept = backup.dir().join(STORE_FILES[0]);
+        let bytes = fs::read(&kept).unwrap();
+        fs::write(&kept, b"torn").unwrap();
+        assert_ne!(way_out(), WayOut::Restore, "{name}: a torn backup");
+        fs::write(&kept, bytes).unwrap();
+        exec(&f.wallet(), "UPDATE core_utxos SET value = value + 1");
+        assert_ne!(way_out(), WayOut::Restore, "{name}: a backup of other data");
+        exec(&f.wallet(), "UPDATE core_utxos SET value = value - 1");
+        assert_eq!(way_out(), WayOut::Restore, "{name}");
+        goes_back_to_the_release(&f, &original);
+    }
+}
+
+/// The library failing to open the file this start converted offers the
+/// backup; nothing else that stops an open does.
+#[test]
+fn a_failed_open_of_a_file_just_converted_offers_its_backup() {
+    use platform_wallet_storage::WalletStorageError as W;
+    let error = |f: &Fixture, source: W| StoreUpgradeError::PersisterOpen {
+        dir: f.net.clone(),
+        source: Box::new(source),
+    };
+    let way_out = |f: &Fixture, source: W| {
+        crate::copy::failed_open_screen(&error(f, source), &f.net).map(|s| s.way_out)
+    };
+    let f = store("v1.0.1");
+    let original = tables(&f.wallet());
+    assert_eq!(way_out(&f, W::SchemaHistoryMissing), None, "not upgraded");
+    convert_only(&f, now()).unwrap();
+    assert_eq!(way_out(&f, W::SchemaHistoryMissing), Some(WayOut::Restore));
+    assert_eq!(
+        way_out(
+            &f,
+            W::BackupDestinationExists {
+                path: f.net.clone()
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        way_out(
+            &f,
+            W::SchemaVersionUnsupported {
+                found: 99,
+                max_supported: 36
+            }
+        ),
+        None
+    );
+    goes_back_to_the_release(&f, &original);
+
+    let g = store("v1.0.1");
+    start(&g, now()).unwrap();
+    assert_eq!(
+        way_out(&g, W::SchemaHistoryMissing),
+        None,
+        "it has opened: it may hold more than the backup"
+    );
 }
 
 /// A copy of a converted file is one no released build opens: under the name
@@ -539,6 +707,54 @@ fn refuses_a_schema_no_release_wrote() {
         "INSERT INTO dw_fork_schema_history_retired VALUES (6, 'later', '2026-12-01T00:00:00Z', '1')",
         RefusedCause::ForkUnsupported,
     );
+}
+
+/// A 1.0 app that was killed leaves its last writes in the store's log: they
+/// are converted, are in the backup, and come back with it.
+#[test]
+fn a_store_whose_app_was_killed_keeps_its_last_writes() {
+    let killed = || {
+        let f = fixture("v1.0.1");
+        let log = data().join("v1.0.1-killed.sqlite-wal");
+        fs::copy(log, f.net.join("wallet.sqlite-wal")).unwrap();
+        let (app, open) = (f.net.join("app.sqlite"), f.root.join("open.sqlite"));
+        fs::copy(&app, &open).unwrap();
+        let conn = Connection::open(&open).unwrap();
+        conn.execute_batch(
+            "INSERT INTO settings_kv (scope, key, value) VALUES ('test', 'last write', '1')",
+        )
+        .unwrap();
+        assert_eq!(fs::read(&open).unwrap(), fs::read(&app).unwrap());
+        fs::copy(f.root.join("open.sqlite-wal"), f.net.join("app.sqlite-wal")).unwrap();
+        f
+    };
+    let app_kept = |f: &Fixture| {
+        let conn = Connection::open(f.net.join("app.sqlite")).unwrap();
+        let sql = "SELECT EXISTS (SELECT 1 FROM settings_kv WHERE key = 'last write')";
+        conn.query_row(sql, [], |r| r.get::<_, bool>(0)).unwrap()
+    };
+    let dump = |file: &str| -> Vec<String> {
+        let text = fs::read_to_string(data().join(file)).unwrap();
+        text.lines().map(str::to_string).collect()
+    };
+    let want = dump("v1.0.1-killed.loaded.txt");
+    assert_ne!(want, dump("v1.0.1.loaded.txt"), "the log holds a payment");
+
+    let f = killed();
+    let (snapshot, _) = start(&f, now()).unwrap();
+    start(&f, later(60)).unwrap();
+    let (persister, _token) = open_and_load(&f.net);
+    assert_eq!(loaded(&persister, &f.wallet()), want);
+    drop(persister);
+    assert!(app_kept(&f));
+
+    crate::token::reset_opened_for_test();
+    request_restore(&f.net, &snapshot).unwrap();
+    run_pending_restore(&f.net, later(120), &|_, _| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(tables(&f.wallet()), tables(&killed().wallet()));
+    assert!(app_kept(&f), "in the backup too");
 }
 
 /// SQLite's own statistics, as a database tool's ANALYZE leaves them, are no
