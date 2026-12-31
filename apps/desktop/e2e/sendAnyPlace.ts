@@ -5,12 +5,14 @@ import { dashWalletHolds } from "./sendFunds";
 
 export const USERNAME = `dashpay://user?id=${IDENTITY.mallory}&username=mallory`;
 
+export const CONTACT = `dashpay://user?id=${IDENTITY.bob}&username=bob`;
+
 /** What Shielded says while the app still prepares it. */
 export const PENDING = ["isn't read yet", "isn't bound yet", "waits for its first scan", "is in its first scan", "waits for the wallet's own scan"] as const;
 export type Pending = (typeof PENDING)[number];
 const SAYS: Partial<Record<Pending, object>> = { "isn't bound yet": { account: "binding", ready: false }, "waits for its first scan": { scanning: false, ready: false }, "is in its first scan": { scanning: true, ready: false } };
 
-const shielded = (page: Page, set: object) => page.evaluate((set) => {
+export const shielded = (page: Page, set: object) => page.evaluate((set) => {
   const f = window.__dwFixture!;
   // Closed is what its read says then, not that it fails.
   if ("closed" in set) f.fail("shielded_status", null);
