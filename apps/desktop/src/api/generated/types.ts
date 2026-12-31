@@ -4489,7 +4489,7 @@ unsignedTxid: string, finalizedTxid: string | null, };
 /**
  * `PsbtFailure`: a PSBT could not be read, signed or sent.
  */
-export type PsbtCode = "psbt.invalid" | "psbt.too_large" | "psbt.not_complete" | "psbt.fee_rate_too_high" | "psbt.absurd_fee" | "psbt.fee_unknown" | "psbt.watch_only" | "psbt.grant_exceeded" | "psbt.no_peers" | "psbt.broadcast_rejected" | "psbt.broadcast_unknown";
+export type PsbtCode = "psbt.invalid" | "psbt.coin_held" | "psbt.coin_spent" | "psbt.coin_in_use" | "psbt.coin_in_use_no_abandon" | "psbt.too_large" | "psbt.not_complete" | "psbt.fee_rate_too_high" | "psbt.absurd_fee" | "psbt.fee_unknown" | "psbt.watch_only" | "psbt.grant_exceeded" | "psbt.no_peers" | "psbt.broadcast_rejected" | "psbt.broadcast_unknown";
 
 /**
  * One output line of the PSBT Operations dialog (" * Sends %1 to %2").

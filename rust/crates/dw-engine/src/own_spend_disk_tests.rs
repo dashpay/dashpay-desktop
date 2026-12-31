@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use dashcore::{Address, InstantLock, OutPoint, Transaction, TxIn, TxOut, Txid};
 use dw_vault::{Credential, GrantPurpose};
+use platform_wallet::broadcaster::BroadcastError;
 
+use super::psbt_sent_mark_tests::{install_broadcaster, refusal, signed_by};
 use super::{
     BIRTH, balances, elsewhere, engine_wallet, instant_lock, mempool, mined, relay, reopen,
 };
@@ -1164,6 +1166,7 @@ fn abandoned(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, txid:
 fn abandoning_a_locked_payment_a_chainlocked_spend_beat_frees_a_and_drops_its_change() {
     let (_dir, engine, session, id, paid) = wallet_funded_unmined();
     let (a, b) = (OutPoint::new(paid.txid(), 0), OutPoint::new(paid.txid(), 1));
+    let (psbt, _) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
     let payment = send(
         &engine,
         &session,
@@ -1221,7 +1224,26 @@ fn abandoning_a_locked_payment_a_chainlocked_spend_beat_frees_a_and_drops_its_ch
         assert!(!extras.can_abandon, "{state}");
         assert!(held(&engine, &session, id).contains(&change), "{state}");
     }
+    let why = refusal(&engine, &session, id, &psbt);
+    assert_eq!(why, crate::PsbtFailure::CoinSpent(a), "the lock stands");
     header_chain(&session, &both);
+    // The payment can't go through any more: Activity offers to abandon it, and its other coin
+    // is free already.
+    let extras = (engine.block_on(session.tx_detail_extras(id, payment.txid()))).unwrap();
+    assert!(extras.can_abandon);
+    assert!(spendable(&engine, &session, id, a));
+    let reason = "the test's network takes nothing".to_string();
+    install_broadcaster(&session, id, Err(BroadcastError::Rejected { reason }));
+    let sent = engine.block_on(session.broadcast_psbt(psbt));
+    assert!(
+        matches!(
+            &sent,
+            Err(crate::EngineError::Psbt(
+                crate::PsbtFailure::BroadcastRejected { .. }
+            ))
+        ),
+        "it reaches the network: {sent:?}"
+    );
     engine
         .block_on(session.abandon_transaction(id, payment.txid()))
         .unwrap();
@@ -9396,7 +9418,7 @@ fn a_lock_on_a_receipt_in_another_wallet_keeps_the_senders_payment() {
 
 /// Tracks `funding` as the wallet's top-up lock at `status`, replacing any
 /// row at its outpoint.
-fn track_lock(
+pub(super) fn track_lock(
     engine: &Engine,
     session: &Arc<NetworkSession>,
     id: WalletId,
