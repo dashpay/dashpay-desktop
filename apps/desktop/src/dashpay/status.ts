@@ -8,6 +8,7 @@
 import type { DashPayStatus, IdentitySummary, LockStateName, RegistrationFailure, RegistrationPhaseName, RegistrationRequest, RegistrationStatus, RegistrationWaitName, ShieldedCheckName, ShieldedReadiness, StartupStatus } from "../api/generated/types";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import type { ShieldedHold } from "../api/queries";
+import { stoppedText } from "../api/stoppedText";
 import { RESCAN_TEXT } from "../app/rescan";
 import { wholePercent } from "../format/sync";
 import { messageTable, t } from "../i18n";
@@ -345,7 +346,7 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
     case "invitation.invalid":
       return CLAIM_REFUSAL.invalid;
     default:
-      return t("dashpay.failure.stoppedWith", { code: failure.code });
+      return stoppedText("dashpay.failure.stoppedWith", failure.code);
   }
 }
 

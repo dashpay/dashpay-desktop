@@ -208,6 +208,7 @@ describe("a Shielded payment waiting on a hold", () => {
 
   it("more notes than one move carries says how much fits", () => {
     const many = appError("shielded.too_many_notes", { kind: "spendNotes", notes: 7, max: 6, most: "59940000000" });
+    expect(fromErrorText(appError("platform.grant_invalid"), "70000000000", credits)).toBe("The authorization expired. Send again.");
     expect(fromErrorText(many, "70000000000", credits)).toBe(`That's too many Shielded amounts for one move. Move up to ${credits("59940000000")} first, then the rest.`);
   });
 
