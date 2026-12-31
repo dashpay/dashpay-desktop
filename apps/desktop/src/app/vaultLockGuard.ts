@@ -22,7 +22,6 @@ import { shortcutFor } from "./shellBridge";
 import { ui } from "./ui";
 import { device } from "./device";
 import { watchAppPresence } from "./appPresence";
-import { noteScreenAwake } from "./screenAwake";
 import { deviceUnlockKey } from "./useDeviceUnlock";
 import { lockedBy, promptMayStart } from "./lockPromptWait";
 import { appBack, appLeft } from "../components/sheetExit";
@@ -351,7 +350,7 @@ export function startVaultLockGuard(
   const unlistenShell = backend.onShellEvent((event) => {
     if (disposed) return;
     if (event.kind === "syncWait") void client.invalidateQueries({ queryKey: keys.syncWait });
-    if (event.kind === "awake") noteScreenAwake((awake = event.on));
+    if (event.kind === "awake") awake = event.on;
     if (event.kind === "presence") inFront = event.state === "front";
     if (event.kind === "awake" || event.kind === "presence") syncAutoLock();
     // A phone app's shell says when the user left it (the page's own `onLeave` never comes there).

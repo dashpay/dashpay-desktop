@@ -118,13 +118,13 @@ it.each(["psbt.no_peers", "send.cancelled", "app.unknown_handle"])("a definite r
   expect(SESSION_BROADCASTS.get(before.unsignedTxid)).toBeNull();
 });
 
-it.each(["psbt.invalid", "send.outpoint_unavailable"])("a coin that is gone is named (%s)", async (code) => {
+it.each(["psbt.invalid", "psbt.coin_held", "send.outpoint_unavailable"])("a coin that is gone is named (%s)", async (code) => {
   const { api, send } = payment();
   api.broadcastPsbt.mockRejectedValueOnce({ code, message: "", data: { kind: "notDispatched" } });
   expect(await send()).toMatchObject({ kind: "failed", text: "A selected coin is no longer available. Choose the coins again." });
 });
 
-it.each(["storage", "psbt.invalid", "send.outpoint_unavailable"])("a local refusal releases the entry for a fresh review (%s)", async (code) => {
+it.each(["storage", "psbt.invalid", "psbt.coin_held", "psbt.coin_spent", "psbt.coin_in_use", "psbt.coin_in_use_no_abandon", "send.outpoint_unavailable"])("a local refusal releases the entry for a fresh review (%s)", async (code) => {
   const { api, send } = payment();
   api.broadcastPsbt.mockRejectedValueOnce({ code, message: "", data: { kind: "notDispatched" } });
   expect(await send()).toMatchObject({ kind: "failed" });

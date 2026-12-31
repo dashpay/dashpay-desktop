@@ -136,7 +136,14 @@ pub(super) fn parse_psbt(psbt: &str) -> Result<dw_psbt::PartiallySignedTransacti
 
 fn draft_psbt_error(error: EngineError) -> AppError {
     match error {
-        EngineError::Psbt(PsbtFailure::Invalid(_) | PsbtFailure::FeeRateTooHigh { .. } | PsbtFailure::FeeUnknown)
+        EngineError::Psbt(
+            PsbtFailure::Invalid(_)
+            | PsbtFailure::CoinHeld(_)
+            | PsbtFailure::CoinSpent(_)
+            | PsbtFailure::CoinInUse { .. }
+            | PsbtFailure::FeeRateTooHigh { .. }
+            | PsbtFailure::FeeUnknown,
+        )
         | EngineError::Send(SendFailure::OutpointUnavailable(_))
         | EngineError::Storage(_)
         | EngineError::Contact(ContactError::Platform(PlatformError::Storage { .. }))
@@ -513,7 +520,10 @@ commands! {
 #[test]
 fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
     for error in [
-        EngineError::Psbt(PsbtFailure::Invalid("held".into())),
+        EngineError::Psbt(PsbtFailure::Invalid("special".into())),
+        EngineError::Psbt(PsbtFailure::CoinHeld("held".into())),
+        EngineError::Psbt(PsbtFailure::CoinSpent(Default::default())),
+        EngineError::Psbt(PsbtFailure::CoinInUse { coin: Default::default(), by: dashcore::OutPoint::null().txid, can_abandon: false }),
         EngineError::Psbt(PsbtFailure::FeeRateTooHigh { duffs_per_kb: 10_000_001 }),
         EngineError::Psbt(PsbtFailure::FeeUnknown),
         EngineError::Storage("sent mark".into()),

@@ -6,12 +6,14 @@
 
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
+import { refusedWhileLocked } from "../api/lockGate";
 import type { ErrorCode, SignDone, SignSheet, SignWarning } from "../api/generated/types";
 import { shortId } from "../contacts/model";
 import { t } from "../i18n";
 import { networkName } from "../network/choice";
 import { Model } from "../onboarding/model";
 import { GrantModel } from "../tools/grant";
+import { LinkWait } from "./linkWait";
 import { platformAmount } from "./profile";
 
 export type SignApi = Pick<
@@ -75,7 +77,7 @@ export function signErrorText(e: unknown, network: string, balance: (duffs: numb
   if (!isAppError(e)) return t("dashpay.sign.err.check");
   if (e.code === "signer.no_secret") return t("home.keysFirst");
   if (e.code === "platform.restored") return t("dashpay.sign.err.platformRestored");
-  if (e.code === "platform.unavailable" || e.code === "platform.timeout") return t("dashpay.sign.err.platformUnavailable");
+  if (e.code === "platform.unavailable" || e.code === "platform.timeout" || e.code === "platform.context_unavailable") return t("dashpay.sign.err.platformUnavailable");
   if (e.code === "sign.network" && e.data?.kind === "connectNetwork") {
     return t("dashpay.sign.err.network", { requested: networkName(e.data.requested), current: networkName(network) });
   }
@@ -110,7 +112,7 @@ export function formatSignExpiry(expiresAtSecs: number, locale?: string): string
   return new Date(expiresAtSecs * 1000).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 }
 
-const temporary = (e: unknown) => hasCode(e, "platform.timeout") || hasCode(e, "platform.unavailable");
+const temporary = (e: unknown) => hasCode(e, "platform.timeout") || hasCode(e, "platform.unavailable") || hasCode(e, "platform.context_unavailable");
 
 /** Whether `dw-app` recorded an `ac=<status>` answer on this refusal so Return to app can open `cb`. */
 export function hasReturnAnswer(e: unknown): boolean {
@@ -153,6 +155,8 @@ export class SignFlow extends Model {
   actionError: unknown = null;
   /** A load failed with a temporary Platform error and can be tried again. */
   canRetryLoad = false;
+  /** The first read waits until the network can verify Platform's answers. */
+  waitingForNetwork = false;
   /** A retry of the broadcast failed again. */
   retryFailed = false;
   /** Opening the return link failed. */
@@ -162,6 +166,7 @@ export class SignFlow extends Model {
   #loads = 0;
   #startedLoad = false;
   #closed = false;
+  readonly #wait = new LinkWait(() => void this.load());
 
   constructor(
     private api: SignApi,
@@ -177,6 +182,24 @@ export class SignFlow extends Model {
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /** Whether Platform's answers can be verified. Only the first read waits for it. */
+  setNetworkReady(ready: boolean) {
+    if (this.#closed) return;
+    this.#wait.setReady(ready);
+    if (ready || this.phase !== "loading" || this.sheet !== null || this.waitingForNetwork) return;
+    this.waitingForNetwork = true;
+    this.changed();
+  }
+
+  /** The sheet is gone (the wallet was locked): no read starts until `resume`. */
+  pause() {
+    this.#wait.pause();
+  }
+
+  resume() {
+    this.#wait.resume();
   }
 
   get closable(): boolean {
@@ -210,8 +233,11 @@ export class SignFlow extends Model {
 
   async load(): Promise<void> {
     this.#startedLoad = true;
+    const { ready, pauses } = this.#wait;
+    this.#wait.clear();
     const n = ++this.#loads;
     this.phase = "loading";
+    this.waitingForNetwork = this.sheet === null && !ready;
     this.error = null;
     this.actionError = null;
     this.wrongWallet = null;
@@ -221,6 +247,8 @@ export class SignFlow extends Model {
     try {
       const sheet = await this.api.appSignSheet(this.walletId, this.linkId);
       if (n !== this.#loads || this.#closed) return;
+      // The request can run out during a lock: one read from before it is read again.
+      if (pauses !== this.#wait.pauses) return this.#wait.repeat(true);
       this.sheet = sheet;
       this.phase = "sheet";
       this.changed();
@@ -233,6 +261,10 @@ export class SignFlow extends Model {
         this.phase = "wrongWallet";
         this.changed();
         return;
+      }
+      if (this.sheet === null) {
+        if (refusedWhileLocked(e)) return this.#wait.repeat(false);
+        if (temporary(e) && !(ready && this.#wait.ready)) return this.#wait.repeat();
       }
       this.error = e;
       this.canRetryLoad = temporary(e);
@@ -327,6 +359,7 @@ export class SignFlow extends Model {
     if (this.busy || (this.phase !== "sheet" && this.phase !== "loading" && this.phase !== "wrongWallet")) return;
     this.busy = true;
     this.#loads++;
+    this.#wait.clear();
     this.grants.cancel();
     this.changed();
     try {
@@ -365,6 +398,7 @@ export class SignFlow extends Model {
     if (this.#closed || !this.closable) return;
     this.#closed = true;
     this.#loads++;
+    this.#wait.clear();
     this.grants.cancel();
     signFlows.delete(this.linkId);
     void this.api.appSignDismiss(this.linkId).catch(() => null);

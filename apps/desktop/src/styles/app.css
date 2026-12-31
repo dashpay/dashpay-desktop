@@ -14805,12 +14805,21 @@ html:not([data-layout="compact"]) .compact-only {
   }
 }
 
-/* Under Transfer's From figure, what of Home's Dash it leaves out: one line, its room kept. */
+/* Under Transfer's From figure, what of Home's Dash it leaves out: whole, on a second line where a language needs one. */
 .transfer-from-gap {
   max-inline-size: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+/* Its words while From is another balance: the room stays, so nothing moves as From changes. */
+.transfer-from-gap.is-held {
+  visibility: hidden;
+}
+
+/* The languages whose words don't fit beside an amount in a window's half: the second line is held from the first frame,
+   under every balance From can be. */
+:where(:root:not([data-layout="compact"])):is(:lang(pl), :lang(ru), :lang(uk)) :is(.transfer-from-gap, .transfer-end > [data-testid="transfer-mixing"]) {
+  min-height: 2lh;
 }
 
 /* Paste: the clipboard glyph, and in a window its word beside it. */

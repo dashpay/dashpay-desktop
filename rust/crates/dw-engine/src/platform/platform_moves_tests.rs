@@ -6198,3 +6198,158 @@ fn a_payments_move_to_the_dash_wallet_waits_for_the_sync_and_keeps_its_grant() {
     let done = own.move_all(&own.f.grant(3 * DASH)).unwrap();
     assert_eq!(done.state, PlatformActivityState::Done);
 }
+
+type Reading<T> = tokio::task::JoinHandle<Result<T, CreditsError>>;
+
+impl World {
+    /// `DashPay::platform_activity` over `net`, held inside its next read of
+    /// the addresses, and the session's close, begun meanwhile.
+    fn close_during_a_shown_read(
+        &self,
+    ) -> (Reading<Vec<PlatformActivity>>, tokio::task::JoinHandle<()>) {
+        self.net.block_next_read();
+        let (net, id) = (Arc::clone(&self.net), self.f.wallet);
+        let dp = self.f.s.dashpay(id);
+        let reading = self.f.s.rt.spawn(async move {
+            dp.on_wallet(move |s, _, w| async move { shown_activity(&*net, &s, &w, id).await })
+                .await
+        });
+        (self.f.engine).block_on(self.net.read_entered.notified());
+        let s = Arc::clone(&self.f.s);
+        let closing = self.f.s.rt.spawn(async move { s.close().await });
+        (reading, closing)
+    }
+
+    /// The rows and the baseline as stored.
+    fn rows_and_baseline(&self) -> (Vec<(String, PlatformActivity)>, Option<Baseline>) {
+        let (s, id) = (Arc::clone(&self.f.s), self.f.wallet);
+        (self.f.engine)
+            .block_on(async move {
+                let store = Store::of(&s, id)?;
+                Ok::<_, PlatformError>((store.all(ROW_PREFIX).await?, store.baseline().await?))
+            })
+            .unwrap()
+    }
+}
+
+/// #3242: a close ends the read of the addresses that only refreshes the
+/// screen. The caller learns that the session closed, nothing half-read is
+/// stored, and the next start reads what came meanwhile, once.
+#[test]
+fn a_close_ends_a_shown_read_and_the_next_start_reads_it_once() {
+    let mut w = World::new();
+    assert!(w.activity().is_empty());
+    let a = w.address(0);
+    w.net.fund(a, DASH);
+    let first = w.activity();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let stored = w.rows_and_baseline();
+    w.net.fund(a, 2 * DASH);
+
+    let (reading, closing) = w.close_during_a_shown_read();
+    let (closed, read) = w.f.engine.block_on(async {
+        let closed = tokio::time::timeout(Duration::from_secs(30), closing).await;
+        w.net.read_release.notify_one();
+        (closed, reading.await.unwrap())
+    });
+    closed.expect("the close waits for the read").unwrap();
+    assert_eq!(read.unwrap_err().code(), "network_not_open");
+
+    w.reopen();
+    assert_eq!(
+        w.rows_and_baseline(),
+        stored,
+        "the read that was cut stored nothing"
+    );
+    let rows = w.activity();
+    let mut credits: Vec<u64> = rows.iter().map(|r| r.credits).collect();
+    credits.sort_unstable();
+    assert_eq!(credits, [DASH, 2 * DASH], "{rows:?}");
+    assert_eq!(kinds(&w.activity()), kinds(&rows), "read once");
+}
+
+/// While a move has no outcome yet the read may settle it: a close waits
+/// for it, and what it proved of the move is stored.
+#[test]
+fn a_close_waits_for_the_read_that_settles_a_move() {
+    let mut w = World::new();
+    w.net.fund(w.address(0), 3 * DASH);
+    w.activity();
+    w.net.then(Act::Lost);
+    let out = w.move_all(&w.f.grant(3 * DASH)).unwrap();
+    assert_eq!(out.state, PlatformActivityState::Pending);
+    // A later height at which its nonces are still free.
+    w.net.fund(w.address(1), DASH);
+
+    let (reading, mut closing) = w.close_during_a_shown_read();
+    let (early, read, closed) = w.f.engine.block_on(async {
+        let early = tokio::time::timeout(Duration::from_secs(3), &mut closing).await;
+        w.net.read_release.notify_one();
+        let read = reading.await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(30), closing).await;
+        (early, read, closed)
+    });
+    assert!(early.is_err(), "the close ran past the read");
+    closed.expect("the close ends once the read has").unwrap();
+    let moved = find(&read.unwrap(), PlatformActivityKind::MoveToCore).clone();
+    assert_eq!(moved.state, PlatformActivityState::Failed);
+
+    w.reopen();
+    assert_eq!(w.moves()[0].state, PlatformActivityState::Failed, "stored");
+}
+
+/// A restored wallet's first read tells what it held before from what comes
+/// later: a close waits for it, and a payment that comes while the app is
+/// closed is in Activity.
+#[test]
+fn a_close_waits_for_a_restored_wallets_first_read() {
+    let mut w = World::new();
+    let a = w.address(0);
+    w.net.fund(a, DASH);
+    let (reading, mut closing) = w.close_during_a_shown_read();
+    let (early, read, closed) = w.f.engine.block_on(async {
+        let early = tokio::time::timeout(Duration::from_secs(3), &mut closing).await;
+        w.net.read_release.notify_one();
+        let read = reading.await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(30), closing).await;
+        (early, read, closed)
+    });
+    assert!(early.is_err(), "the close ran past the read");
+    closed.expect("the close ends once the read has").unwrap();
+    assert!(read.unwrap().is_empty(), "held before the restore");
+
+    w.net.fund(a, 2 * DASH);
+    w.reopen();
+    let credits: Vec<u64> = w.activity().iter().map(|r| r.credits).collect();
+    assert_eq!(credits, [2 * DASH]);
+}
+
+/// Which records a close waits for: a move that may still execute, a
+/// pending fund, and a pending move out of the Shielded balance once armed.
+#[test]
+fn a_record_is_unsettled_until_no_read_can_settle_it() {
+    let w = World::new();
+    w.net.fund(w.address(0), 3 * DASH);
+    w.net.then(Act::Lost);
+    w.move_all(&w.f.grant(3 * DASH)).unwrap();
+    let pending = w.moves();
+    assert!(unsettled(&pending, &[], &[]));
+    let as_state = |state, can_land| {
+        let mut m = pending[0].clone();
+        (m.state, m.can_land) = (state, can_land);
+        [m]
+    };
+    use PlatformActivityState::{Done, Failed};
+    assert!(unsettled(&as_state(Failed, true), &[], &[]), "it holds");
+    assert!(!unsettled(&as_state(Failed, false), &[], &[]));
+    assert!(!unsettled(&as_state(Done, true), &[], &[]));
+
+    let source = FromShieldedSource::Registration { draft: 1 };
+    let mut record = FromShieldedRecord::staged(source, ([1; 32], [2; 32]), "a".into(), DASH);
+    assert!(!unsettled(&[], &[], &[record.clone()]), "it never left");
+    record.armed = true;
+    assert!(unsettled(&[], &[], &[record.clone()]));
+    record.state = Done;
+    assert!(!unsettled(&[], &[], &[record]));
+    assert!(!unsettled(&[], &[], &[]));
+}

@@ -3196,7 +3196,8 @@ impl TxDraft {
             if first && let Some(tx) = tx {
                 let state = crate::wallet_read::info_of(&wallet).await?;
                 let hub = &self.session.hub;
-                if let Some(coin) = hub.input_gone(self.wallet_id, &state.core_wallet, tx) {
+                let gone = hub.inputs_gone(self.wallet_id, &state.core_wallet, tx);
+                if let Some(coin) = gone.first().copied() {
                     tracing::warn!(wallet = %self.wallet_id, %coin, "not sent: a coin of the payment is not there any more");
                     return Err(SendFailure::PreparedTxSpent.into());
                 }

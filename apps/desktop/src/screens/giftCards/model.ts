@@ -377,10 +377,12 @@ export function merchantSearchKey(text: string): string {
 }
 
 /** Whether a merchant name matches a search, ignoring case, accents, punctuation and spaces.
- * A search of punctuation alone is matched as typed. */
+ * A search of punctuation alone is matched as typed; a lone accent finds nothing. */
 export function matchesMerchantSearch(name: string, query: string): boolean {
   const key = merchantSearchKey(query);
-  return key ? merchantSearchKey(name).includes(key) : foldForSearch(name).includes(foldForSearch(query).trim());
+  if (key) return merchantSearchKey(name).includes(key);
+  const typed = foldForSearch(query).trim();
+  return typed ? foldForSearch(name).includes(typed) : !query.trim();
 }
 
 /** Whether a search finds `merchant`: by the name shown, a seller's own name for it, or a store its card also pays at. */

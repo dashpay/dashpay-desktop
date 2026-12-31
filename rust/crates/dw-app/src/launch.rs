@@ -111,7 +111,7 @@ usage: dashpay-desktop [options] [link]
   --no-platform          the chain has no Platform (a plain dashd regtest)
   --collateral-rpc <url> regtest: dashd's RPC, for governance's masternode collaterals
   --theme light|dark     force an appearance
-  --window-size <WxH>    the window's inner size in logical pixels (default 1280x820)
+  --window-size <WxH>    the requested inner size in logical pixels, reduced to fit the work area (default 1280x820)
   --build-facts          print this build's version and Shielded spends per network
                          as JSON, then exit
   --help                 print this text";

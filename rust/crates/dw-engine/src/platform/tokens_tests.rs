@@ -930,6 +930,43 @@ fn a_cancel_after_the_claim_deletes_the_row_the_add_created() {
     assert!(t.stored().is_empty());
 }
 
+/// A close ends the read of the tokens and balances (#3242), long before its
+/// budget: the call says that the session closed.
+#[test]
+fn a_close_does_not_wait_for_the_token_balances() {
+    let (token, net) = gem();
+    let t = Adds::new(
+        FakeNet {
+            stalled: true,
+            ..net
+        },
+        Duration::from_secs(60),
+    );
+    let (scope, key) = (
+        t.wallet.to_string(),
+        format!("{ADDED_PREFIX}{}", b58(&token)),
+    );
+    (t.engine)
+        .block_on((t.session).appdb_op(move |db| db.set_setting(&scope, &key, Some("1"))))
+        .unwrap();
+    let dp = Arc::clone(&t.dp);
+    let read = (t.session.rt).spawn(async move { dp.token_balances(None).await });
+    t.wait_for_infos(1);
+    let s = Arc::clone(&t.session);
+    let closing = t.session.rt.spawn(async move { s.close().await });
+    let (closed, read) = t.engine.block_on(async {
+        let closed = tokio::time::timeout(Duration::from_secs(20), closing).await;
+        (
+            closed,
+            tokio::time::timeout(Duration::from_secs(60), read).await,
+        )
+    });
+    closed.expect("the close waits for the read").unwrap();
+    let read = read.expect("the read outlives the close").unwrap();
+    assert_eq!(read.unwrap_err().code(), "network_not_open");
+    assert_eq!(t.net.asked_balances.lock().unwrap().len(), 0);
+}
+
 /// Removing an added token needs only the app database: with the Shielded
 /// store unable to open, the token still comes off the list.
 #[test]

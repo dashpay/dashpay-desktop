@@ -6,10 +6,12 @@ import { BackendContext } from "../../api/queries";
 import { ConnectFlow } from "../../dashpay/connect";
 import { AppConnectSheet } from "./AppConnectSheet";
 
-const nextFlowState: { phase: ConnectFlow["phase"]; returnFailed: boolean; label: string } = {
+const nextFlowState: { phase: ConnectFlow["phase"]; returnFailed: boolean; label: string; waitingForNetwork: boolean; retryableLoad: boolean } = {
   phase: "done",
   returnFailed: false,
   label: "Yappr",
+  waitingForNetwork: false,
+  retryableLoad: false,
 };
 
 vi.mock("react", async (original) => {
@@ -32,6 +34,8 @@ vi.mock("../../dashpay/connect", async (original) => {
       super(api, walletId, linkId, returnsTo, onClose);
       this.phase = nextFlowState.phase;
       this.returnFailed = nextFlowState.returnFailed;
+      this.waitingForNetwork = nextFlowState.waitingForNetwork;
+      this.retryableLoad = nextFlowState.retryableLoad;
       this.sheet = {
         request: "5e2d".repeat(10),
         appId: "a7c3e5f1".repeat(8),
@@ -60,6 +64,8 @@ afterEach(() => {
   nextFlowState.phase = "done";
   nextFlowState.returnFailed = false;
   nextFlowState.label = "Yappr";
+  nextFlowState.waitingForNetwork = false;
+  nextFlowState.retryableLoad = false;
 });
 
 function renderSheet(props: {
@@ -67,9 +73,13 @@ function renderSheet(props: {
   walletConnect?: { host: string; verified: boolean };
   phase?: ConnectFlow["phase"];
   returnFailed?: boolean;
+  waitingForNetwork?: boolean;
+  retryableLoad?: boolean;
 }) {
   nextFlowState.phase = props.phase ?? "done";
   nextFlowState.returnFailed = props.returnFailed ?? false;
+  nextFlowState.waitingForNetwork = props.waitingForNetwork ?? false;
+  nextFlowState.retryableLoad = props.retryableLoad ?? false;
   const fakeBackend = {} as never;
   return renderToStaticMarkup(
     createElement(
@@ -92,6 +102,14 @@ function renderSheet(props: {
 }
 
 describe("AppConnectSheet", () => {
+  it("says it is waiting for the Dash network and offers a retry after a temporary refusal", () => {
+    const waiting = renderSheet({ returnsTo: "yappr.example", phase: "loading", waitingForNetwork: true });
+    expect(waiting).toContain("Waiting for the Dash network");
+    const retry = renderSheet({ returnsTo: "yappr.example", phase: "refused", retryableLoad: true });
+    expect(retry).toContain('data-testid="connect-load-retry"');
+    expect(retry).toContain("Try again");
+  });
+
   it("renders connect-returns-to and Return button unchanged when walletConnect prop is absent", () => {
     const html = renderSheet({ returnsTo: "yappr.example", phase: "done" });
     expect(html).toContain('data-testid="connect-returns-to"');

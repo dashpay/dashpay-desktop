@@ -9,7 +9,8 @@ use platform_wallet::changeset::BlockSpend;
 use super::dismissed_spend_disk_tests::{remove, restore};
 use super::own_spend_balance_tests::foreign_winner;
 use super::own_spend_disk_tests::{
-    COIN, FUNDED_AT, TIP, abandon, coins, eventually, spendable, start_offline_spv, wait_stored,
+    COIN, FUNDED_AT, TIP, abandon, coins, eventually, header_chain, spendable, start_offline_spv,
+    wait_stored,
 };
 use super::psbt_sent_mark_tests::{install_broadcaster, signed_psbt_with_fee};
 use super::sent_again_tests::{Handed, Wallet, payments};
@@ -443,6 +444,98 @@ fn dash_is_held_again_once_a_payment_can_go_through_again() {
         let total = balances(&wallet.session(), id).total;
         assert_eq!(total, COIN, "{case}");
     }
+}
+
+/// A payment of two coins that is on its way beside another one of the first, and the app is
+/// started again if `started_again`.
+fn two_on_their_way(started_again: bool) -> (Wallet, Transaction, Transaction) {
+    let (wallet, tx, other) = one_beside_another();
+    wallet.replaces_the_last_block();
+    if started_again {
+        wallet.restart();
+        wallet.assert_free_but(&[&tx, &other], 0, "the next start");
+    }
+    wallet.its_blocks_again();
+    assert_eq!(wallet.row(&tx), Some(Unconfirmed));
+    (wallet, tx, other)
+}
+
+fn one_beside_another() -> (Wallet, Transaction, Transaction) {
+    let wallet = Wallet::new();
+    let tx = wallet.on_its_way();
+    let (engine, id) = (&wallet.engine, wallet.id);
+    let coin = [wallet.coins[0]];
+    let other = foreign_winner(engine, &wallet.session(), id, &wallet.funded, &coin);
+    wallet.in_the_next_block(&other);
+    wallet.scan();
+    wallet.restart();
+    assert_eq!(wallet.row(&tx), Some(Unconfirmed));
+    wallet.its_coins_block_again();
+    wallet.assert_free_but(&[&other], 0, "in a block");
+    assert_eq!(wallet.shown_as_held(), 0, "in a block");
+    (wallet, tx, other)
+}
+
+/// The Dash of such a payment is held until it is abandoned, also after a start.
+fn held_until_it_is_abandoned(started_again: bool) {
+    let (wallet, tx, other) = two_on_their_way(started_again);
+    let (engine, id, session) = (&wallet.engine, wallet.id, wallet.session());
+    let offered = (wallet.coins).map(|coin| spendable(engine, &session, id, coin));
+    assert_eq!(offered, [false, false, true]);
+    let rate = crate::send::FeeMode::PerKb(1_000);
+    let available = session.max_spendable(id, crate::send::CoinSource::Any, rate);
+    assert_eq!(engine.block_on(available).unwrap(), COIN);
+    drop(session);
+    wallet.assert_free_but(&[&tx, &other], 0, "both are on their way");
+    abandon(engine, &wallet.session(), id, tx.txid());
+    wallet.its_blocks_again();
+    assert_eq!(wallet.row(&tx), Some(Abandoned));
+    wallet.assert_free_but(&[&other], 0, "abandoned");
+}
+
+/// The balance doesn't count it once the headers are compared either.
+#[test]
+fn dash_of_a_payment_on_its_way_is_not_counted_once_the_headers_are_compared() {
+    let (wallet, tx, other) = one_beside_another();
+    let session = wallet.session();
+    wallet.mined.borrow_mut().pop().unwrap();
+    let chain: Vec<_> = (FUNDED_AT..=wallet.tip.get())
+        .map(|height| (height, super::block_with(wallet.block(height)).block_hash()))
+        .collect();
+    header_chain(&session, &chain);
+    (wallet.engine).block_on(session.note_replaced_blocks());
+    eventually("both are on their way", || {
+        wallet.row(&other) == Some(Unconfirmed)
+    });
+    drop(session);
+    wallet.assert_free_but(&[&tx, &other], 0, "compared");
+}
+
+/// An amount goes to Shielded and to Platform with the Dash that is free, and spends no coin
+/// that a payment on its way uses.
+#[test]
+fn an_amount_of_the_free_dash_moves_to_shielded_and_platform() {
+    use crate::platform::shielded_tests::core_max_lib_tests::{Route, amount_spends};
+    for route in [Route::Shield, Route::Fund] {
+        for started_again in [false, true] {
+            let (wallet, ..) = two_on_their_way(started_again);
+            let (engine, session) = (&wallet.engine, wallet.session());
+            let spent = amount_spends(engine, &session, wallet.id, route, COIN / 2);
+            let case = format!("{route:?}, started again {started_again}");
+            assert!(!spent.contains(&wallet.coins[1]), "{case}: {spent:?}");
+            assert_eq!(spent, [wallet.coins[2]], "{case}");
+        }
+    }
+}
+
+#[test]
+fn dash_of_a_payment_on_its_way_is_never_counted() {
+    held_until_it_is_abandoned(false);
+}
+
+#[test]
+fn dash_of_a_payment_on_its_way_is_never_counted_after_a_start() {
+    held_until_it_is_abandoned(true);
 }
 
 /// A locked payment's Dash is not counted after any start, whatever else that did not read.

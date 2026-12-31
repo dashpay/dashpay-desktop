@@ -294,19 +294,19 @@ impl SessionHub {
         self.coin_exclusions(wallet, core, None).coins
     }
 
-    /// The first input of `tx`, chosen earlier, that is not there any more: the change
+    /// The inputs of `tx`, chosen earlier, that are not there any more: the change
     /// of a payment out of its block, or what is built on that, or a coin another such
     /// payment spends.
-    pub(crate) fn input_gone(
+    pub(crate) fn inputs_gone(
         &self,
         wallet: WalletId,
         core: &ManagedWalletInfo,
         tx: &dashcore::Transaction,
-    ) -> Option<OutPoint> {
+    ) -> Vec<OutPoint> {
         self.detect_truncation(wallet, core);
         self.history.read_wallet(&wallet, |h| {
             if h.fork_replaced.is_empty() {
-                return None;
+                return Vec::new();
             }
             let accounts = core.accounts.all_accounts();
             let recorded = |t: &Txid| accounts.iter().any(|a| a.has_transaction(t));
@@ -336,7 +336,8 @@ impl SessionHub {
                 .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
                 .collect();
             (tx.input.iter().map(|i| i.previous_output))
-                .find(|coin| gone(coin) || of_another.contains(coin))
+                .filter(|coin| gone(coin) || of_another.contains(coin))
+                .collect()
         })
     }
 

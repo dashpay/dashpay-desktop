@@ -176,7 +176,7 @@ export const shell = {
     /** Under "Up to date" while the status bar holds it through a new block (the rows may read 99.9%). */
     processingBlock: "Processing the latest block…",
     /** A phone's first scan or a long catch-up: it stops while the app is away. */
-    keepOpen: "Keep DashPay open until this finishes.",
+    keepOpen: "Keep DashPay on the screen. Syncing stops when you leave the app.",
     waiting: "Waiting",
     /** `current` and `target` are block heights; `percent` is formatted. */
     progress: "{current} of {target} ({percent})",
@@ -186,6 +186,8 @@ export const shell = {
     blocksRead: "Blocks read",
     /** Under the state after a minute of looking through past blocks. */
     scanLong: "Looking for this wallet's payments in past blocks. With many transactions this can take hours. Keep DashPay Desktop open: closing it can repeat some of this work.",
+    /** The same on a phone, where the look stops while the app is away. */
+    "scanLong@mobile": "Looking for this wallet's payments in past blocks. With many transactions this can take hours. Keep DashPay on the screen: syncing stops when you leave the app, and some of this work can repeat.",
     /** The scan began again further back. */
     scanWentBack: "Older blocks are being checked again, for example for payments from your contacts.",
     latestBlock: "Latest block",

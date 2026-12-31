@@ -64,6 +64,11 @@ export const home = {
     later: "The sync will wait for Wi-Fi once what is under way is done",
     now: "Download now",
   },
+  /** A notice on a phone's Home while a long catch-up runs: the bold title, and one line under it. */
+  keepOnScreen: {
+    title: "Keep DashPay on the screen",
+    text: "Syncing stops when you leave the app.",
+  },
   /** The breakdown under the hero: each pool's name and what it is. */
   pools: {
     core: { title: "Dash", subtitle: "Dash wallet" },

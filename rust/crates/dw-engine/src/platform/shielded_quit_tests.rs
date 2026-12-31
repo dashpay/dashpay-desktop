@@ -649,6 +649,14 @@ fn every_payment_sent_before_the_app_ended_is_in_activity_and_settles() {
     }
 }
 
+/// #3242: Platform proved the payments before the app ended, and the next
+/// whole scan settles them: a close does not cut it.
+#[test]
+fn a_close_waits_for_the_scan_that_settles_a_proved_payment() {
+    let app = Relaunched::after("proved quit").unlocked();
+    scan_cut_tests::a_close_waits_for_the_scan(&app.engine, &app.session, "a proved payment");
+}
+
 /// Its notes read spent prove nothing of a payment (another device may have
 /// spent them): without its outputs it stays pending, never sent or failed.
 #[test]

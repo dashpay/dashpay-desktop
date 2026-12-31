@@ -1888,6 +1888,9 @@ mod fundraising_tests;
 #[path = "shielded_quit_tests.rs"]
 mod quit_tests;
 
+#[path = "shielded_scan_cut_tests.rs"]
+mod scan_cut_tests;
+
 /// #178: a periodic pass skips the library's note scan while Platform's
 /// proved note count shows the pool unchanged (`shielded_pool::guarded_pass`).
 /// The count is the test's (`PlatformRuntime::notes_count`); the passes that
