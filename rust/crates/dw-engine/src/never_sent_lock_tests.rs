@@ -31,17 +31,23 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(runtime: &tokio::runtime::Handle) -> Self {
+    fn new() -> Self {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let at = socket.local_addr().unwrap();
         let got = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&got);
-        runtime.spawn(async move {
-            let socket = TcpListener::from_std(socket).unwrap();
-            while let Ok((stream, _)) = socket.accept().await {
-                tokio::spawn(answer(stream, at, Arc::clone(&seen)));
-            }
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let socket = TcpListener::from_std(socket).unwrap();
+                while let Ok((stream, _)) = socket.accept().await {
+                    tokio::spawn(answer(stream, at, Arc::clone(&seen)));
+                }
+            });
         });
         Self { at, got }
     }
@@ -139,16 +145,23 @@ struct Fx {
     coin: OutPoint,
     paid: Transaction,
     peer: Peer,
+    /// Whether Platform says which version it runs.
+    platform_answers: bool,
 }
 
 impl Fx {
-    /// The wallet at its next start, offline.
+    /// The wallet at its next start, offline, with a Platform that answers
+    /// once connected.
     fn new(kind: Kind) -> Self {
+        Self::with(kind, true)
+    }
+
+    fn with(kind: Kind, platform_answers: bool) -> Self {
         let (_dir, engine, session, id, paid) = wallet_funded_unmined();
         let (funded, _) = final_at_tip(&engine, &session, id, vec![paid]);
         let paid = funded[0].clone();
         let coin = OutPoint::new(paid.txid(), 0);
-        let peer = Peer::new(&session.rt);
+        let peer = Peer::new();
         let (funding_type, flow) = kind.funding();
         let step = match kind {
             Kind::Shield => "shield/0/funding".to_owned(),
@@ -175,6 +188,7 @@ impl Fx {
             coin,
             paid,
             peer,
+            platform_answers,
         };
         fx.restart();
         fx
@@ -183,6 +197,8 @@ impl Fx {
     fn restart(&mut self) {
         let mut options = super::super::offline();
         options.spv_peers = vec![self.peer.at.to_string()];
+        options.sdk = (self.platform_answers)
+            .then(crate::platform::lease::session_tests::sdk_knowing_the_version);
         let closed = self.engine.close_network(DashNetwork::Regtest);
         assert!(self.engine.block_on(closed).unwrap());
         let open = self.engine.open_network(DashNetwork::Regtest, options);
@@ -382,6 +398,11 @@ fn listed_once_and_sent_at_the_next_connection(kind: Kind) {
 }
 
 #[test]
+fn a_transfer_to_shielded_never_sent_is_sent_at_the_next_connection() {
+    listed_once_and_sent_at_the_next_connection(Kind::Shield);
+}
+
+#[test]
 fn a_transfer_to_platform_never_sent_is_sent_at_the_next_connection() {
     listed_once_and_sent_at_the_next_connection(Kind::PlatformAddress);
 }
@@ -400,7 +421,7 @@ fn a_registration_never_sent_is_sent_at_the_next_connection() {
 /// version it runs, which it does not here: it stays listed once, unsent.
 #[test]
 fn a_transfer_to_shielded_never_sent_waits_for_platform() {
-    let fx = Fx::new(Kind::Shield);
+    let fx = Fx::with(Kind::Shield, false);
     fx.assert_pending_once("offline");
     fx.connect();
     std::thread::sleep(std::time::Duration::from_secs(3));
@@ -408,8 +429,39 @@ fn a_transfer_to_shielded_never_sent_waits_for_platform() {
     fx.assert_pending_once("connected");
 }
 
+/// A backup from before the send, restored: nothing of it is sent, over two
+/// starts, until the restore's own rule lets the wallet's funds go.
+fn sent_only_after_the_restore_clears(kind: Kind) {
+    let mut fx = Fx::new(kind);
+    let marks = (fx.session.data_dir()).join(dw_store_upgrade::UPGRADE_BACKUPS_DIR);
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(marks.join("RESTORED"), "restored\nformat 1\n").unwrap();
+    for start in 1..=2 {
+        fx.restart();
+        assert!(fx.session.restored(), "start {start}");
+        fx.connect();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(fx.peer.got(), [], "start {start}: sent while restored");
+    }
+    *fx.session.hub.restore.all_synced.lock().unwrap() = Some(true);
+    fx.session.hub.restore.wake.notify_one();
+    eventually("the restore clears", || !fx.session.restored());
+    eventually("the lock is sent", || !fx.peer.got().is_empty());
+    assert!(fx.peer.got().iter().all(|t| *t == fx.txid()));
+}
+
+#[test]
+fn a_restored_transfer_to_shielded_is_sent_only_after_the_restore_clears() {
+    sent_only_after_the_restore_clears(Kind::Shield);
+}
+
+#[test]
+fn a_restored_registration_is_sent_only_after_the_restore_clears() {
+    sent_only_after_the_restore_clears(Kind::Registration);
+}
+
 /// Repair gives it up once connected: its coin comes back to the wallet, and
-/// the app sends the lock no more, not after a restart either. Offline, Repair
+/// the app sends the lock no more, not after two restarts either. Offline, Repair
 /// lists it and changes nothing.
 fn given_up_under_repair_and_sent_no_more(kind: Kind) {
     let mut fx = Fx::new(kind);
@@ -424,9 +476,7 @@ fn given_up_under_repair_and_sent_no_more(kind: Kind) {
     fx.assert_pending_once("after Repair offline");
 
     fx.connect();
-    if kind != Kind::Shield {
-        eventually("the lock is sent", || !fx.peer.got().is_empty());
-    }
+    eventually("the lock is sent", || !fx.peer.got().is_empty());
     let run = fx.session.manager().unwrap().spv().run_session();
     phase_one(&fx.engine, &fx.session, fx.id, &fx.step, fx.txid());
     eventually("a new client runs", || {
@@ -453,23 +503,30 @@ fn given_up_under_repair_and_sent_no_more(kind: Kind) {
     let fee = spent - back.output.iter().map(|o| o.value).sum::<u64>();
     assert_eq!(balances(&fx.session, fx.id).total, paid - fee);
 
-    fx.restart();
-    fx.connect();
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    let marked = fx
-        .engine
-        .block_on(fx.session.abandon_marked(fx.id, fx.txid()));
-    let tracked = tracked(&fx.engine, &fx.session, fx.id, fx.txid());
-    assert!(
-        !fx.peer.got().contains(&fx.txid()),
-        "sent after it was given up: marked {marked}, tracked {tracked}"
-    );
+    for start in 1..=2 {
+        fx.restart();
+        fx.connect();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let marked = fx
+            .engine
+            .block_on(fx.session.abandon_marked(fx.id, fx.txid()));
+        let tracked = tracked(&fx.engine, &fx.session, fx.id, fx.txid());
+        assert!(
+            !fx.peer.got().contains(&fx.txid()),
+            "start {start}: sent after it was given up: marked {marked}, tracked {tracked}"
+        );
+    }
     assert_eq!(fx.stuck(), [""; 0]);
 }
 
 #[test]
 fn a_transfer_to_shielded_never_sent_is_given_up_under_repair() {
     given_up_under_repair_and_sent_no_more(Kind::Shield);
+}
+
+#[test]
+fn a_transfer_to_platform_never_sent_is_given_up_under_repair() {
+    given_up_under_repair_and_sent_no_more(Kind::PlatformAddress);
 }
 
 #[test]
@@ -480,4 +537,94 @@ fn a_top_up_never_sent_is_given_up_under_repair() {
 #[test]
 fn a_registration_never_sent_is_given_up_under_repair() {
     given_up_under_repair_and_sent_no_more(Kind::Registration);
+}
+
+/// A 1.0 folder whose wallet signed a transfer to Shielded and never sent it,
+/// upgraded here and then restored from the backup the upgrade made, as
+/// "Restore" does: the restored wallet sends nothing until the restore's own
+/// rule lets its funds go, then the transfer once.
+#[test]
+fn a_real_restore_sends_an_unfinished_transfer_only_after_it_clears() {
+    use crate::store_upgrade::tests::{engine, fixture_root};
+    const WALLET: &str = "da8b3e81edb50926c70d3cd3c5de4102fa7c1419b0559fe19d06813c64dcca30";
+    let id: WalletId = WALLET.parse().unwrap();
+    let (_tmp, root) = fixture_root("v1.0.1");
+    let net = root.join("regtest");
+    // The row as the 1.0 release's own code wrote it.
+    let written = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dw-store-upgrade/data/release-1.0/extended/wallet.sqlite");
+    let store = rusqlite::Connection::open(net.join("wallet.sqlite")).unwrap();
+    store
+        .execute("ATTACH ?1 AS other", [written.to_str().unwrap()])
+        .unwrap();
+    let copied = store
+        .execute(
+            "INSERT INTO asset_locks SELECT * FROM other.asset_locks \
+             WHERE wallet_id = ?1 AND status = 'built' AND shielded_recipient IS NOT NULL",
+            [id.0.as_slice()],
+        )
+        .unwrap();
+    assert_eq!(copied, 1);
+    drop(store);
+
+    let engine = engine(&root);
+    let peer = Peer::new();
+    let open = |connected: bool| {
+        let mut options = super::super::offline();
+        if connected {
+            options.spv_peers = vec![peer.at.to_string()];
+        }
+        options.sdk = Some(crate::platform::lease::session_tests::sdk_knowing_the_version());
+        engine
+            .block_on(engine.open_network(DashNetwork::Regtest, options))
+            .unwrap()
+    };
+    let close = || {
+        let closed = engine.close_network(DashNetwork::Regtest);
+        assert!(engine.block_on(closed).unwrap());
+    };
+    let session = open(false);
+    assert!(!session.restored());
+    let lock = {
+        let s = Arc::clone(&session);
+        let locks = session.on_runtime(async move {
+            let w = s.wallet(&id).await?;
+            let state = w.state().await;
+            Ok(state
+                .tracked_asset_locks
+                .keys()
+                .map(|o| o.txid)
+                .collect::<Vec<_>>())
+        });
+        engine.block_on(locks).unwrap()
+    };
+    assert_eq!(lock.len(), 1);
+    drop(session);
+    close();
+    engine
+        .block_on(engine.request_restore(&DashNetwork::Regtest))
+        .unwrap();
+
+    for start in 1..=2 {
+        let session = open(true);
+        assert!(
+            session.restored(),
+            "start {start}: the restore left its mark"
+        );
+        start_offline_spv(&engine, &session);
+        eventually("the peer connected", || {
+            session.sync_snapshot().unwrap().connected_peers == 1
+        });
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(peer.got(), [], "start {start}: sent while restored");
+        if start == 2 {
+            *session.hub.restore.all_synced.lock().unwrap() = Some(true);
+            session.hub.restore.wake.notify_one();
+            eventually("the restore clears", || !session.restored());
+            eventually("the transfer is sent", || !peer.got().is_empty());
+            assert!(peer.got().iter().all(|t| lock.contains(t)));
+        }
+        drop(session);
+        close();
+    }
 }

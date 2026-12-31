@@ -274,6 +274,56 @@ async fn a_pass_platform_did_not_answer_runs_again() {
     assert_eq!(f.calls_of(W, 1), 5, "again after SPV stopped");
 }
 
+/// The next pass asks anew: a lock given up between two passes ends them, and
+/// so does one that is settled and no longer pending.
+#[tokio::test]
+async fn a_lock_given_up_between_two_passes_ends_them() {
+    for settled in [false, true] {
+        let (t, f, _j) = setup().await;
+        f.set_rows(W, vec![row(1, 1, R::Built)]);
+        f.set_outcome(1, Some(Resumed::PlatformSilent));
+        t.spv_started();
+        until(|| f.calls_of(W, 1) == 1).await;
+        idle(&t, &[W]).await;
+        match settled {
+            true => f.set_rows(W, vec![row(1, 1, R::ChainLocked)]),
+            false => f.set_outcome(1, Some(Resumed::Suppressed)),
+        }
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        let asked = if settled { 1 } else { 2 };
+        assert_eq!(f.calls_of(W, 1), asked, "settled {settled}");
+    }
+}
+
+/// The app closes, or the wallet does, while the next pass is waited for or
+/// one runs: none follows.
+#[tokio::test]
+async fn no_pass_follows_a_close() {
+    for (wallet_only, running) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("wallet only {wallet_only}, running {running}");
+        let (t, f, _j) = setup().await;
+        f.set_rows(W, vec![row(1, 1, R::Built)]);
+        f.set_outcome(1, Some(Resumed::PlatformSilent));
+        f.hold.store(running, Ordering::SeqCst);
+        t.spv_started();
+        until(|| f.calls_of(W, 1) == 1).await;
+        if !running {
+            idle(&t, &[W]).await;
+        }
+        match wallet_only {
+            true => t.wallet_closed(W),
+            false => {
+                t.freeze(RevokeCause::Close, Scope::All, false)
+                    .finish(status());
+                t.abort_tasks();
+            }
+        }
+        f.open();
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert_eq!(f.calls_of(W, 1), 1, "{case}");
+    }
+}
+
 /// A wallet with no rows, or not loaded: the pass does nothing and ends.
 #[tokio::test]
 async fn a_pass_with_no_rows_is_harmless() {

@@ -1305,6 +1305,11 @@ fn wallet_leaf(e: platform_wallet::PlatformWalletError) -> PlatformError {
         Pw::WalletLocked => PlatformError::SignerUnavailable,
         Pw::SeedMismatch { .. } => PlatformError::SeedMismatch,
         Pw::SeedBindingUnanswered { .. } | Pw::FinalityTimeout(_) => PlatformError::Timeout,
+        // An earlier send of the same registration has no known outcome yet, or
+        // its record was closed without one: the next try learns it, or sends.
+        Pw::PendingOperationInProgress { .. } | Pw::EarlierOperationUnattributed { .. } => {
+            PlatformError::Timeout
+        }
         Pw::IdentityNotFound(_) => PlatformError::Identity(IdentityError::NotFound),
         Pw::ContactSyncUnreachable { .. } => PlatformError::Unavailable,
         Pw::InvalidParameter(detail) => PlatformError::InvalidArgument { detail },
@@ -1703,6 +1708,31 @@ mod mapping_tests {
             artifact: "st".into(),
         };
         assert_eq!(named.to_string(), "broadcast outcome unknown for st");
+    }
+
+    /// The library refuses to repeat a registration that may still execute:
+    /// the flow waits and asks again, also where the refusal names the lock.
+    #[test]
+    fn an_earlier_operation_in_progress_is_waited_for() {
+        let earlier = || {
+            [
+                PlatformWalletError::PendingOperationInProgress {
+                    operation: "1".into(),
+                },
+                PlatformWalletError::EarlierOperationUnattributed {
+                    operation: "1".into(),
+                },
+            ]
+        };
+        for e in earlier() {
+            assert_eq!(PlatformError::from(e), PlatformError::Timeout);
+        }
+        for e in earlier() {
+            let held = PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(e),
+            };
+            assert_eq!(PlatformError::from(held), PlatformError::Timeout);
+        }
     }
 
     /// The library's own unconfirmed verdicts are `broadcast_unknown` too,

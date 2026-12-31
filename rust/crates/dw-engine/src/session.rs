@@ -1094,6 +1094,13 @@ impl NetworkSession {
             Arc::clone(&store),
             Arc::clone(&hub) as Arc<dyn platform_wallet::PlatformEventHandler>,
         ));
+        // Whether an unfinished asset lock is sent again is decided here
+        // (`platform/lease/resume.rs`): not one the user gave up, and none
+        // while a restore holds the wallet.
+        manager.set_host_resumes_asset_locks(true);
+        // Nor does the library send a registration of unknown outcome again
+        // while the user may have discarded it.
+        manager.set_host_resends_pending_operations(true);
         replay.start(Arc::downgrade(&manager), Arc::downgrade(&hub));
         protocol.attach(Arc::downgrade(&manager), Arc::downgrade(&hub));
         trust.attach(
