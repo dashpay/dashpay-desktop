@@ -295,24 +295,29 @@ export async function lateFrames(page: Page, ms = 500) {
 export type TransferRoute = "coreToShielded" | "coreToPlatform" | "coreToMixing" | "shieldedToCore" | "shieldedToPlatform" | "platformToCore" | "platformToShielded";
 
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */
+/** Presses `row` until its list shows `option`, then picks it: a busy page can lose a press while the sheet settles. */
+async function pickFrom(page: Page, row: string, option: string) {
+  const choice = page.getByTestId(option);
+  await expect(async () => {
+    if (!(await choice.isVisible())) await page.getByTestId(row).click({ timeout: 2_000 });
+    await choice.waitFor({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+  await choice.click();
+}
+
 export async function openTransfer(page: Page, route: TransferRoute) {
   const body = page.getByTestId("transfer-body");
-  // A busy page can draw Home again between the press and its release: pressed again then.
   await expect(async () => {
     if (!(await body.isVisible())) await page.getByTestId("shortcut-transfer").click({ timeout: 2_000 });
     await body.waitFor({ timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
   if (route === "platformToCore" || route === "platformToShielded" || route === "shieldedToCore" || route === "shieldedToPlatform") {
     const pool = route === "platformToCore" || route === "platformToShielded" ? "platform" : "shielded";
-    if (!(await page.getByTestId(`transfer-picker-${pool}`).isVisible())) await page.getByTestId("transfer-from").click();
-    await page.getByTestId(`transfer-picker-${pool}`).click();
-    if ((await body.getAttribute("data-route")) !== route) {
-      await page.getByTestId("transfer-to").click();
-      await page.getByTestId(route === "shieldedToPlatform" ? "transfer-picker-platform" : route === "platformToShielded" ? "transfer-picker-shielded" : "transfer-picker-core").click();
-    }
+    await pickFrom(page, "transfer-from", `transfer-picker-${pool}`);
+    if ((await body.getAttribute("data-route")) !== route)
+      await pickFrom(page, "transfer-to", route === "shieldedToPlatform" ? "transfer-picker-platform" : route === "platformToShielded" ? "transfer-picker-shielded" : "transfer-picker-core");
   } else if ((await body.getAttribute("data-route")) !== route) {
-    await page.getByTestId("transfer-to").click();
-    await page.getByTestId(route === "coreToShielded" ? "transfer-picker-shielded" : route === "coreToMixing" ? "transfer-picker-mixing" : "transfer-picker-platform").click();
+    await pickFrom(page, "transfer-to", route === "coreToShielded" ? "transfer-picker-shielded" : route === "coreToMixing" ? "transfer-picker-mixing" : "transfer-picker-platform");
   }
   await expect(body).toHaveAttribute("data-route", route);
 }
