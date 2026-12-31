@@ -423,6 +423,8 @@ export function Pay({
     ui.set({ payContact: null, payWallet: { walletId, targetWalletId: picked.walletId }, payCoins: null });
     goToAmount();
   };
+  /** Whom the balances are picked for (`sourceKey`), also before a username just found is drawn. */
+  const pickedForNow = useRef("");
   const pickUser = (hit: FoundHit, input?: string) => {
     if (owner.kind !== "identity") return;
     if (input !== undefined) {
@@ -431,6 +433,7 @@ export function Pay({
     }
     const theirs = (input !== undefined && pickedFor(input)) || explicitSource?.before ? explicitSource!.source : null;
     const payee = payeeOf(publicly(hit));
+    const who = hit.relation === "contact" ? payee.contact : `user:${hit.identity}`;
     if (hit.relation === "contact") {
       pickContact({ payee });
     } else {
@@ -444,7 +447,8 @@ export function Pay({
       focusAmountFirst.current = true;
       goToAmount();
     }
-    if (theirs) setExplicitSource({ key: `${hit.relation === "contact" ? payee.contact : `user:${hit.identity}`}|`, source: theirs, before: explicitSource?.before, for: entryNow.current.revision });
+    if (theirs) setExplicitSource({ key: `${who}|`, source: theirs, before: explicitSource?.before, for: entryNow.current.revision });
+    pickedForNow.current = who;
   };
   const fillRequest = (s: Scanned) => {
     if (s.amount !== null && (amountOrigin.current === "none" || amountOrigin.current === "link")) setAmountFrom("link", fieldAmount(shown, s.amount));
@@ -540,6 +544,10 @@ export function Pay({
   // Nor is its account ready to say whether an earlier payment is open.
   const shieldedUnknown = shieldedUnread || (shieldedRoute !== null && spendsUnread(shieldedRoute));
   const spendsOff = shieldedSpendsOff(shieldedStatus);
+  // Whether it can pay is still to come: with its status, with its first scan of this session or, holding Dash, with the
+  // wallet's own.
+  const shieldedToCome = usesShielded && !shieldedMissing && !spendsOff
+    && (shieldedUnknown || (shieldedRoute !== null && (shieldedRoute.ready ? creditsToDuffs(shieldedRoute.balance) > 0 : shieldedRoute.account === "bound")));
   // A later read that fails keeps what the last one answered: the address is read again just before the payment.
   const published = byUsername ? publishedRead.data : undefined;
   const publishedShielded = published?.shielded ?? null;
@@ -631,6 +639,7 @@ export function Pay({
   const core = walletBalance ? corePools(walletBalance, coinjoin, plainSpendable, paymentPending.spendable) : null;
   const recipientPool = platform ? "platform" : shieldedTo ? "shielded" : undefined;
   const sourceKey = contact ?? (targetWalletId ? `wallet:${targetWalletId}` : found ? `user:${found.identity}` : "address");
+  pickedForNow.current = sourceKey;
   // Every source can be picked for every kind of address. A pick holds for the kind of address it was made for (but
   // for `carried`): a Platform address starts on its own balance until another is picked.
   const pickKey = `${sourceKey}|${recipientPool ?? ""}`;
@@ -641,12 +650,18 @@ export function Pay({
   // Left to the wallet, Shielded pays first (sendFunds.ts). Chosen coins, a fee rate and a change address are the Dash
   // wallet's: they pick it.
   const plainCoins = isPlain(advanced);
+  const nobody = contact === null && targetWalletId === null && found === null && address === null;
   // To a username with a Shielded address it is waited for, as it decides which one of theirs is paid; to a Shielded
-  // address too, as an earlier payment may still go through.
-  const shieldedCanPay = useShieldedPays(walletId, usesShielded && external === null, (found !== null && published?.shielded !== null) || address?.route === "shielded");
+  // address too, as an earlier payment may still go through. So it is while nobody is entered or found yet: nothing can be
+  // paid, and the form ticks no balance that a username would take back.
+  const shieldedCanPay = useShieldedPays(walletId, usesShielded && external === null, (nobody && external === null) || (found !== null && published?.shielded !== null) || address?.route === "shielded");
   const shieldedPays = found !== null && published?.shielded !== null && shieldedMissing ? undefined : shieldedCanPay;
   // A Platform address, and an accept with its payment, are paid from one balance alone.
   const onlyOne = platform || accepts;
+  // "Any balance" may come under From then: listed from the first and while the form is open, it moves no other balance
+  // away under a click.
+  const anyPlace = useRef(false);
+  if ((shieldedToCome || shieldedMissing) && !accepts) anyPlace.current = true;
   const contactRead = contact === null || detail.data !== undefined || detail.isError;
   const autoStart = !plainCoins || onlyOne ? false : shieldedPays !== true ? shieldedPays : contactRead ? true : undefined;
   const dashSide = advanced.coins === "mixed" ? "mixed" : "core";
@@ -656,15 +671,18 @@ export function Pay({
     : started === null ? (autoStart === false ? recipientPool ?? dashSide : "auto")
     : started.source === "auto" ? (onlyOne ? recipientPool ?? dashSide : plainCoins ? "auto" : dashSide)
     : started.source === "mixed" || started.source === "core" ? dashSide : started.source;
-  const nobody = contact === null && targetWalletId === null && found === null && address === null;
+  // A balance picked once this was drawn: what the form would choose by itself comes too late then.
+  const picks = useRef(0);
+  const picksDrawn = picks.current;
   const selectSource = (next: SendChoice, byUser = true) => {
     if (sheets.held) return;
+    if (byUser) picks.current++;
     keepHeight();
     if (next === "auto") {
       setExplicitSource(null);
       // Where one balance alone can pay, that one is what the form starts on.
       setStartedOn(onlyOne ? null : { key: pickKey, choice: { source: "auto", by: "user" } });
-      if (!plainCoins) setAdvanced(DEFAULT_ADVANCED);
+      setAdvanced((a) => (isPlain(a) ? a : DEFAULT_ADVANCED));
       return;
     }
     // To a username each balance pays the address of its own kind: picking one that they publish pays that one.
@@ -674,16 +692,18 @@ export function Pay({
       setUserKind(null);
       if (amountOrigin.current === "coreMax") setAmountFrom("none", "");
     }
-    const kind = tip && payable && !unread ? kindFrom(next, payable) : null;
+    const kind = found && payable && !unread ? kindFrom(next, payable) : null;
     if (found && kind !== null && kind !== tip?.kind) {
       setUserKind({ identity: found.identity, kind });
-      if (kind !== "shielded") setMemo("");
-      if (amountOrigin.current === "coreMax") setAmountFrom("none", "");
+      // What was filled for another address of theirs doesn't carry over; before the first one there is none.
+      if (tip && kind !== "shielded") setMemo("");
+      if (tip && amountOrigin.current === "coreMax") setAmountFrom("none", "");
     }
-    const key = kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
-    setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: byUser && nobody && next !== "platform", for: byUser ? entry.revision : null });
-    if (next === "mixed") setAdvanced({ ...advanced, coins: "mixed" });
-    if (next === "core" && advanced.coins === "mixed") setAdvanced({ ...advanced, coins: "any" });
+    const key = pickedForNow.current !== sourceKey ? `${pickedForNow.current}|` : kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
+    setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: byUser && nobody && next !== "platform", for: byUser ? entryNow.current.revision : null });
+    // Of what is chosen by now: the form's own start on Mixed may not be drawn yet.
+    if (next === "mixed") setAdvanced((a) => ({ ...a, coins: "mixed" }));
+    if (next === "core") setAdvanced((a) => (a.coins === "mixed" ? { ...a, coins: "any" } : a));
   };
   // Its button goes as it is pressed: the focus goes to the choice it made.
   const backToAny = () => {
@@ -758,7 +778,7 @@ export function Pay({
   const byCoins = !addressPicked && coinsPick !== null && tip?.kind === "core";
   const pickedTip = useMemo(() => tip && { ...tip, chosen: !addressPicked && !byCoins, before: (addressPicked && !pickedForThem) || byCoins }, [tip, addressPicked, pickedForThem, byCoins]);
   useEffect(() => {
-    if (!found || !payable) return;
+    if (!found || !payable || picks.current !== picksDrawn) return;
     // Before this wallet's Shielded is read, only another balance picked for them says where they are paid.
     const byHand = addressPicked ? explicit : coinsPick;
     if (!shieldedRead && published?.shielded !== null && (byHand === null || byHand === "shielded" || kindFrom(byHand, payable) === null)) {
@@ -811,7 +831,7 @@ export function Pay({
     setUserKind({ identity: found.identity, kind });
   });
   useEffect(() => {
-    if (trezor || sheets.held) return;
+    if (trezor || sheets.held || picks.current !== picksDrawn) return;
     // A start on another balance is made again while nothing is entered, once Shielded can pay; one left to the wallet,
     // once it can't.
     if (started !== null && (started.by !== "user" || (!nobody && shieldedUnread)) && (started.source === "auto" ? shieldedPays === false : autoStart === true && explicit === null && amount.text === "")) return setStartedOn(null);
@@ -1185,6 +1205,7 @@ export function Pay({
     revision,
     () => addressNow.current?.route !== "platform" && ["core", "mixed", "auto"].includes(choiceNow.current),
     (most) => plainOffer(most, advanced.coins, core?.core, coinjoin?.state) ?? most,
+    choice,
   );
   // Max of the wallet's own choice, or of Shielded: the most that one balance, or both together, can send.
   const [maxRefusal, setMaxRefusal] = useState<{ of: string; cause: unknown } | { of: string; other: boolean } | null>(null);
@@ -1201,25 +1222,36 @@ export function Pay({
   const maxByShielded = fundsChoice === "shielded" || funds.maxFrom === "shielded";
   // The way that pays quotes its own Max, to the duff; left to the wallet with nobody to pay yet, the room for a fee stays.
   const maxQuoted = maxByShielded && way !== null && (choice === "shielded" || contact !== null || address !== null);
+  // Any balance and the Dash wallet leave out what is in Mixed: with nothing else to send, Max says that it is there, as
+  // long as it can be picked.
+  const mixedRow = rows.find((r) => r.source === "mixed");
+  // Nothing to send is said only while there is nothing: Shielded can answer after Max was refused, or meanwhile.
+  const hasNone = (funds.available ?? 0) === 0;
+  const ownRefusal = choice === "auto" && ownMax.nothing && !hasNone ? null : ownMax;
+  const inMixed = !compact && (choice === "auto" || choice === "core") && advanced.coins === "any" && hasNone && mixedRow?.reason === null && (mixedRow.duffs ?? 0) > 0
+    && (ownRefusal?.nothing || (maxRefusal?.of === maxOf && "other" in maxRefusal && !maxRefusal.other))
+    ? t("pay.funds.inMixed", { mixed: sourceLabel("mixed"), from: t("pay.contact.from.title") }) : null;
   const sharedMax: typeof ownMax & { busy?: boolean; why?: string | null } = {
     run: async () => {
       setMaxRefusal(null);
+      ownMax.clearError();
       if (maxQuoted) return shielded.max.run();
       if (funds.available === undefined) return;
       if (!maxByShielded && funds.available === funds.own) return ownMax.run();
       fillMax(funds.available);
     },
-    error: shielded.maxError ?? maxProblem ?? ownMax.error,
-    line: shielded.maxError ? { line: t("pay.amountLine.maxRefused"), hint: shielded.maxError } : ownMax.line,
+    error: shielded.maxError ?? inMixed ?? maxProblem ?? ownRefusal?.error ?? null,
+    line: shielded.maxError ? { line: t("pay.amountLine.maxRefused"), hint: shielded.maxError } : ownRefusal?.line ?? null,
     clearError: () => {
       setMaxRefusal(null);
       ownMax.clearError();
     },
     disabled: ownMax.disabled || (maxQuoted ? shielded.max.disabled : funds.available === undefined),
+    nothing: ownMax.nothing,
     busy: shielded.max.busy,
     why: maxQuoted ? shielded.max.why : null,
   };
-  const max = shared ? sharedMax : ownMax;
+  const max = shared ? sharedMax : inMixed !== null ? { ...ownMax, error: inMixed } : ownMax;
   // Max to a Shielded address, left to the wallet: of the balance that holds more, as one of them pays.
   const [shieldMaxing, setShieldMaxing] = useState(false);
   const textNow = useRef(amount.text);
@@ -1513,11 +1545,24 @@ export function Pay({
     ? payer === "direct" ? (footer.ready ? "shielded" : null) : !ready || !estimate.data ? null : !(estimate.data as FundedEstimate).fundedBy ? "core" : (estimate.data as FundedEstimate).fundedBy!.alone ? "shielded" : "both"
     : toShielded && footer.ready ? (shieldedActive ? "shielded" : "core") : null;
   const anyDuffs = platform ? rows.find((r) => r.source === "platform")?.duffs : accepts ? dashOwn : shieldedTo ? Math.max(shieldedHolds ?? 0, dashOwn ?? 0) : funds.any;
+  // Listed for its place alone, it is off: the wallet has nothing to choose from until Shielded can pay.
+  const anyOff = choice !== "auto" && (!shieldedPays || accepts);
+  // After a pass that failed nothing syncs until the next one.
+  const passFailed = shieldedRoute !== null && !shieldedRoute.ready && shieldedRoute.lastPassFailed && !shieldedRoute.syncing;
+  const anyReason = !anyOff ? null
+    : accepts ? t("pay.contact.from.acceptsToo")
+    : shieldedMissing || passFailed ? t("pay.shieldedMissing.alone")
+    : shieldedToCome ? null
+    : !shieldedRoute?.ready || spendsOff ? t("dashpay.topUp.source.shieldedAbsent")
+    : pools.shieldedHold ? t(compact ? "pay.contact.from.shieldedHeldShort" : "pay.contact.from.shieldedHeld") : t("dashpay.topUp.source.shieldedEmpty");
+  // A window says why on the row's tooltip; a phone, which has none, in the figure's place.
+  const anySays = !anyOff ? null : anyReason === null ? t("shell.sync.items.syncing") : compact ? anyReason : null;
   const anyRow: FromRow<SendChoice> = {
-    source: "auto", label: t("pay.funds.any"), balance: discreet || anyDuffs === undefined ? null : shown.briefWithUnit(anyDuffs), duffs: anyDuffs, reason: null,
+    source: "auto", label: t("pay.funds.any"), balance: anySays !== null || discreet || anyDuffs === undefined ? null : shown.briefWithUnit(anyDuffs), duffs: anyDuffs, reason: compact ? null : anyReason,
+    ...(anyOff && { off: true }), ...(anySays !== null && { waits: anySays }),
     ...(compact ? payerNames(paying) : paidByText(paying)), ...(leftToWallet && coinjoinPart && { freeable: coinjoinPart }),
   };
-  const sendRows: FromRow<SendChoice>[] = choice === "auto" || (shieldedPays && !accepts) ? [anyRow, ...rows] : rows;
+  const sendRows: FromRow<SendChoice>[] = choice === "auto" || (shieldedPays && !accepts) || (usesShielded && anyPlace.current) ? [anyRow, ...rows] : rows;
   // A balance picked is never switched from: too small, it says so, with the way back to the wallet's choice beside it.
   const pickedRow = rows.find((r) => r.source === choice);
   const offersAny = choice !== "auto" && !onlyOne && shieldedPays === true && entered !== null

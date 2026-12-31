@@ -319,9 +319,6 @@ pub(crate) struct RouteAutoRuntime {
     handing: Mutex<HashSet<AutoKey>>,
     /// The step 2 transactions handed over since this session opened.
     handed: Mutex<HashMap<Txid, Handed>>,
-    /// One Resume at a time, to its answer: another's restart of the SPV
-    /// client would end the wait for it.
-    resuming: Arc<tokio::sync::Mutex<()>>,
     /// Tests: stands in for the quorum signature check of a payout (the
     /// wallet holds no BLS secret to sign a test payout with).
     #[cfg(test)]
@@ -344,6 +341,16 @@ pub(crate) struct RouteAutoRuntime {
     #[cfg(test)]
     #[allow(clippy::type_complexity)]
     pub(crate) before_send: Mutex<
+        Option<(
+            std::sync::mpsc::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+    /// Tests: holds the next Cancel of a payment without an answer between its
+    /// first look and its wait (reached, release).
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) cancel_looked: Mutex<
         Option<(
             std::sync::mpsc::Sender<()>,
             tokio::sync::oneshot::Receiver<()>,
@@ -399,9 +406,6 @@ impl RouteAutoRuntime {
 /// A step 2 handed to the network.
 struct Handed {
     of: AutoKey,
-    /// The run of the SPV client that has it, which hands a transaction it has
-    /// over by itself only.
-    run: u64,
     /// The network took it, also after the hand-off ended without an answer.
     accepted: bool,
     heard: Arc<tokio::sync::Notify>,
@@ -551,6 +555,24 @@ static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::defa
 /// One route write at a time: step 2's prepare and hand-off, cancel and
 /// begin never interleave.
 static ROUTE_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) async fn hold_routes() -> tokio::sync::MutexGuard<'static, ()> {
+    ROUTE_LOCK.lock().await
+}
+
+/// The payment without an answer that Cancel abandons: only the one the user was
+/// `told` of. `None`: it has none to abandon.
+fn to_abandon(state: &RouteState, told: Option<Txid>) -> Result<Option<Txid>, EngineError> {
+    match state {
+        RouteState::Sent { .. } | RouteState::Sending { .. } => Err(refused("sent")),
+        RouteState::Unknown { txid, held } => match told == Some(parse_txid(txid)?) && *held {
+            true => Ok(told),
+            false => Err(refused("unsure")),
+        },
+        _ => Ok(None),
+    }
+}
 
 /// Holds a route's step 1 as running until dropped.
 #[derive(Debug)]
@@ -708,17 +730,14 @@ pub(crate) fn route_key(wallet: WalletId, id: &str) -> [u8; 32] {
     sha256::Hash::hash(preimage.as_bytes()).to_byte_array()
 }
 
-/// How long Resume waits for a peer once the SPV client runs anew.
-const PEER_WAIT: std::time::Duration =
-    std::time::Duration::from_secs(if cfg!(test) { 20 } else { 60 });
-
-/// How long Resume and Cancel wait for whatever else is being sent: longer than
-/// any hand-off waits for its answer.
-const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(75);
-
 fn parse_txid(txid: &str) -> Result<Txid, EngineError> {
     txid.parse()
         .map_err(|_| EngineError::Internal("a two-step payment's transaction id".into()))
+}
+
+/// Something else is being sent, for longer than this waits.
+pub(crate) fn busy() -> EngineError {
+    refused("busy")
 }
 
 fn refused(reason: &str) -> EngineError {
@@ -1515,29 +1534,48 @@ impl NetworkSession {
         evidence: Step1Evidence,
         unanswered: Option<Txid>,
     ) -> Result<RouteView, EngineError> {
-        let _write = self.route_cancel_lock().await;
+        let mut _write = self.route_cancel_lock().await?;
         let record = self.route_record(wallet, id).await?;
-        let view = self.route_view(wallet, record, evidence, true).await?;
-        match &view.state {
-            RouteState::Sent { .. } | RouteState::Sending { .. } => return Err(refused("sent")),
-            RouteState::Unknown { txid, held } => {
-                let txid = parse_txid(txid)?;
-                if !held || unanswered != Some(txid) {
-                    return Err(refused("unsure"));
+        let mut view = self.route_view(wallet, record, evidence, true).await?;
+        if let Some(txid) = to_abandon(&view.state, unanswered)? {
+            // An abandon has the SPV client run anew, as Resume does: after that
+            // one, and after what is being sent, which can take minutes. The other
+            // routes go on meanwhile.
+            let had = self.hand_over.run_of(&txid);
+            drop(_write);
+            #[cfg(test)]
+            {
+                let held = self.route_auto.cancel_looked.lock().unwrap().take();
+                if let Some((reached, release)) = held {
+                    let _ = reached.send(());
+                    let _ = release.await;
                 }
-                // It has the SPV client run anew, as Resume does.
-                if !self.others_are_sent().await {
+            }
+            let _turn = self.hand_over_turn().await?;
+            let limit = self.send_limit();
+            let mut busy;
+            loop {
+                let sent = self.others_are_sent(limit).await;
+                _write = self.route_cancel_lock().await?;
+                busy = self.something_is_being_sent();
+                if !busy || !sent || tokio::time::Instant::now() >= limit {
+                    break;
+                }
+                drop(_write);
+            }
+            let record = self.route_record(wallet, id).await?;
+            view = self.route_view(wallet, record, evidence, true).await?;
+            if to_abandon(&view.state, unanswered)?.is_some() {
+                if busy {
                     return Err(refused("busy"));
                 }
-                // The network can have taken it meanwhile.
-                let view = self.route_view(wallet, view.record, evidence, true).await?;
-                if !matches!(view.state, RouteState::Unknown { held: true, .. }) {
-                    return Ok(view);
+                // It was sent once more since.
+                if self.hand_over.run_of(&txid) != had {
+                    return Err(refused("unsure"));
                 }
                 self.abandon_transaction(wallet, txid).await?;
                 return self.route_view(wallet, view.record, evidence, true).await;
             }
-            _ => {}
         }
         if view.record.cancelled {
             return Ok(view);
@@ -1600,16 +1638,17 @@ impl NetworkSession {
         Ok(())
     }
 
-    /// The route lock as Cancel takes it, waiting out a step 2 that holds it.
-    async fn route_cancel_lock(&self) -> tokio::sync::MutexGuard<'static, ()> {
+    /// The route lock as Cancel takes it, waiting out a step 2 that holds it,
+    /// while the session is open.
+    async fn route_cancel_lock(&self) -> Result<tokio::sync::MutexGuard<'static, ()>, EngineError> {
         if let Ok(write) = ROUTE_LOCK.try_lock() {
-            return write;
+            return Ok(write);
         }
         #[cfg(test)]
         if let Some(waits) = self.route_auto.cancel_waits.lock().unwrap().take() {
             let _ = waits.send(());
         }
-        ROUTE_LOCK.lock().await
+        self.while_open(ROUTE_LOCK.lock()).await
     }
 
     /// Step 2's draft: the recipient and exactly the route's amount at the
@@ -1702,7 +1741,7 @@ impl NetworkSession {
             ));
         }
         let txid = parse_txid(&prepared.summary().txid)?;
-        let handing = self.route_hands(wallet, id, txid)?;
+        let handing = self.route_hands(wallet, id, txid);
         let sent = draft
             .broadcast_invoice(prepared, route_key(wallet, id))
             .await;
@@ -1727,24 +1766,17 @@ impl NetworkSession {
 
     /// The route's step 2 is handed over from here on, to the SPV client as
     /// it runs now.
-    fn route_hands(
-        self: &Arc<Self>,
-        wallet: WalletId,
-        id: &str,
-        txid: Txid,
-    ) -> Result<Handing, EngineError> {
+    fn route_hands(self: &Arc<Self>, wallet: WalletId, id: &str, txid: Txid) -> Handing {
         let key = (wallet, id.to_owned());
-        let run = self.manager()?.spv().run_session();
         // What was said of an earlier hand-off is not this one's answer.
         self.route_auto.refused.lock().unwrap().remove(&key);
         let handed = Handed {
             of: key.clone(),
-            run,
             accepted: false,
             heard: Arc::default(),
         };
         self.route_auto.handed.lock().unwrap().insert(txid, handed);
-        Ok(Handing::of(self, key))
+        Handing::of(self, key)
     }
 
     /// Stores the answer of a hand-off that ended, and has the routes read
@@ -1830,7 +1862,7 @@ impl NetworkSession {
             return Err(refused(view.state.reason()));
         };
         let txid = parse_txid(txid)?;
-        let resuming = Arc::clone(&self.route_auto.resuming);
+        let resuming = Arc::clone(&self.hand_over.one);
         let mine = Arc::clone(&resuming).try_lock_owned().ok();
         // Without a peer because another Resume has the client run anew: this
         // one goes after it.
@@ -1839,8 +1871,8 @@ impl NetworkSession {
         }
         let run = self.manager()?.spv().run_session();
         // The client that got it before, if this session handed it over.
-        let had = (self.route_auto.handed.lock().unwrap().get(&txid)).map(|handed| handed.run);
-        let handing = self.route_hands(wallet, id, txid)?;
+        let had = self.hand_over.run_of(&txid);
+        let handing = self.route_hands(wallet, id, txid);
         (self.route_store_answer(wallet, id, &txid.to_string(), Answer::Asked)).await;
         // What refuses it at once is told here; one that waits for another
         // Resume, or for an SPV client that runs anew, takes a while.
@@ -1852,7 +1884,7 @@ impl NetworkSession {
                 Some(mine) => mine,
                 None => resuming.lock_owned().await,
             };
-            let anew = session.route_hands_anew(txid, had).await;
+            let anew = session.client_runs_anew(had).await;
             let (answer, told) = tokio::sync::oneshot::channel();
             let handed = match anew {
                 Ok(()) => (session.resend_invoice_answered(wallet, txid, key, answer)).await,
@@ -1883,13 +1915,9 @@ impl NetworkSession {
                 Some(RouteAutoRefusal::Send(SendFailure::BroadcastUnknown { .. })) | None => true,
                 Some(_) => false,
             };
-            if !handed_over {
-                // The client got nothing now.
-                let mut handed = session.route_auto.handed.lock().unwrap();
-                match (had, handed.get_mut(&txid)) {
-                    (Some(run), Some(handed)) => handed.run = run,
-                    _ => drop(handed.remove(&txid)),
-                }
+            if !handed_over && had.is_none() {
+                // No client got it in this session.
+                session.route_auto.handed.lock().unwrap().remove(&txid);
             }
             if let Some(refused) = refused.filter(|_| !at_once) {
                 let refused_of = (wallet, of.clone());
@@ -1905,54 +1933,6 @@ impl NetworkSession {
         }
         self.route_view(wallet, view.record, Step1Evidence::Unknown, true)
             .await
-    }
-
-    /// Waits until nothing else is on its way, at most [`SEND_WAIT`]: whether
-    /// that is so.
-    async fn others_are_sent(&self) -> bool {
-        let limit = tokio::time::Instant::now() + SEND_WAIT;
-        while self.something_is_being_sent() {
-            if tokio::time::Instant::now() >= limit {
-                return false;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        true
-    }
-
-    /// The SPV client of the run `had` has `txid` already, and one that has a
-    /// transaction sends it by itself only: where it still runs, it runs anew
-    /// first. That waits until nothing else is on its way, whose answer or proof
-    /// can come through the client.
-    async fn route_hands_anew(&self, txid: Txid, had: Option<u64>) -> Result<(), EngineError> {
-        let runs = || Ok::<_, EngineError>(self.manager()?.spv().run_session());
-        let run = runs()?;
-        if had == Some(run) {
-            if !self.others_are_sent().await {
-                return Err(refused("busy"));
-            }
-            if runs()? == run {
-                self.request_rebroadcast_rebuild();
-            }
-            // The stop can take as long as a hand-off waits for its answer.
-            let stopped = tokio::time::Instant::now() + SEND_WAIT;
-            let mut limit = None;
-            while runs()? == run || self.hub.tracker().snapshot().connected_peers == 0 {
-                let now = tokio::time::Instant::now();
-                if runs()? != run {
-                    limit.get_or_insert(now + PEER_WAIT);
-                }
-                if now >= limit.unwrap_or(stopped) {
-                    return Err(SendFailure::NoPeers.into());
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        }
-        let run = runs()?;
-        if let Some(handed) = self.route_auto.handed.lock().unwrap().get_mut(&txid) {
-            handed.run = run;
-        }
-        Ok(())
     }
 
     /// Finish: step 2 of a ready route under `grant` (a `Payment` grant for

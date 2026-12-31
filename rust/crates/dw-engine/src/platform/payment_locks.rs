@@ -18,8 +18,11 @@ use std::sync::{Arc, Mutex};
 use dashcore::{Address, OutPoint, ScriptBuf, Txid};
 use dpp::prelude::Identifier;
 use dw_appdb::{DpContactPayoutRow, DpPaymentLockRow, PairHolder};
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::transaction_checking::TransactionContext;
+use platform_wallet::PlatformWalletInfo;
 
+use super::attribution::Payees;
 use super::contacts_model::identifier;
 use super::errors::{ContactError, PlatformError};
 use super::flows::DispatchState;
@@ -31,19 +34,209 @@ use super::payments::{
 use super::registration_flow::b58;
 use super::runtime::guard;
 use super::shielded_payout::ArmedPayout;
+use crate::history::{TxEntry, WalletHistory};
 use crate::send::check_payee;
 use crate::{EngineError, NetworkSession, PlatformChange, WalletId};
 
 /// One side of a contact payment: our identity and the contact it pays.
 pub(crate) type Pair = (Identifier, Identifier);
 
-/// The session's payment locks, and the inputs of each locked payment
-/// (the conflict evidence of D9 when the wallet lost its record of it,
-/// stored with the lock: D20).
+/// What a lock keeps of its payment, for the evidence of D9 (D20).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Locked {
+    pub(crate) inputs: Vec<OutPoint>,
+    /// The contact's address it pays, where the row that says so is whole
+    /// ([`Self::decode`]).
+    pub(crate) to: Option<Address>,
+    /// Made by 1.0.2 or older ([`Self::decode`]).
+    pub(crate) older: bool,
+}
+
+/// The first entry of a row since 1.0.3, with the number of its coins behind it.
+const FORM: &str = "v2:";
+/// Before the address, the last entry.
+const TO: &str = "to ";
+
+impl Locked {
+    /// As the row's `inputs`: [`FORM`], the coins, then the address. 1.0.2
+    /// skips the entries that are no coin, and makes rows of coins alone.
+    pub(crate) fn encode(&self) -> String {
+        let coins = self.inputs.iter().map(ToString::to_string);
+        if self.older {
+            return coins.collect::<Vec<_>>().join(",");
+        }
+        let to = self.to.iter().map(|to| format!("{TO}{to}"));
+        let form = std::iter::once(format!("{FORM}{}", self.inputs.len()));
+        form.chain(coins).chain(to).collect::<Vec<_>>().join(",")
+    }
+
+    /// A row of coins alone is an older one. The address counts only after
+    /// [`FORM`] and as many coins as that says, at least one, with nothing else
+    /// between.
+    pub(crate) fn decode(kept: &str) -> Self {
+        let entries: Vec<&str> = kept.split(',').collect();
+        let coins = |entries: &[&str]| -> Vec<OutPoint> {
+            entries.iter().filter_map(|e| e.parse().ok()).collect()
+        };
+        let inputs = coins(&entries);
+        let to = match entries.as_slice() {
+            [form, kept @ .., to]
+                if !kept.is_empty()
+                    && coins(kept).len() == kept.len()
+                    && *form == format!("{FORM}{}", kept.len()) =>
+            {
+                to.strip_prefix(TO)
+            }
+            _ => None,
+        };
+        Self {
+            older: inputs.len() == entries.len(),
+            inputs,
+            to: to.and_then(|to| Some(to.parse::<Address<_>>().ok()?.assume_checked())),
+        }
+    }
+}
+
+/// Every address of `pair`'s contact in the wallet: none where it lacks their
+/// account.
+fn contact_scripts(info: &PlatformWalletInfo, pair: &Pair) -> HashSet<ScriptBuf> {
+    (info.core_wallet.accounts.dashpay_external_accounts.iter())
+        .filter(|(key, _)| {
+            (key.user_identity_id, key.friend_identity_id)
+                == (pair.0.to_buffer(), pair.1.to_buffer())
+        })
+        .flat_map(|(_, account)| account.managed_account_type().address_pools())
+        .flat_map(|pool| pool.addresses().values())
+        .map(|info| info.address.script_pubkey())
+        .collect()
+}
+
+/// How a payment is known to have paid a lock's contact.
+struct Payee {
+    /// Their addresses, and the one the locked payment paid.
+    theirs: HashSet<ScriptBuf>,
+    /// Those of them that somebody else has too, which name nobody.
+    shared: HashSet<ScriptBuf>,
+    /// The payments the library names them for.
+    named: HashSet<Txid>,
+    /// No other contact has the same account, so that a name counts.
+    alone: bool,
+    /// The payments of which the wallet can't tell whether they paid them.
+    unsure: HashSet<Txid>,
+    /// The wallet has the contact's own addresses.
+    known: bool,
+}
+
+impl Payee {
+    fn paid(among: &HashSet<ScriptBuf>, e: &TxEntry) -> bool {
+        (e.tx.output.iter()).any(|output| among.contains(&output.script_pubkey))
+    }
+
+    fn may_be_paid(&self, e: &TxEntry) -> bool {
+        Self::paid(&self.theirs, e)
+            || Self::paid(&self.shared, e)
+            || self.named.contains(&e.tx.txid())
+            || self.unsure.contains(&e.tx.txid())
+    }
+
+    fn was_paid(&self, e: &TxEntry) -> bool {
+        Self::paid(&self.theirs, e)
+            || (self.alone && !Self::paid(&self.shared, e) && self.named.contains(&e.tx.txid()))
+    }
+
+    /// What `finals`, the final payments of coins among the lock's `coins`, say
+    /// of it; `complete`: nothing else is known that could still pay the contact.
+    /// While one of the coins is free, that needs the `whole` history.
+    fn says(
+        &self,
+        finals: &[&TxEntry],
+        coins: &HashSet<OutPoint>,
+        whole: bool,
+        complete: bool,
+    ) -> LockResolution {
+        if finals.iter().any(|e| self.was_paid(e)) {
+            return LockResolution::Sent;
+        }
+        let whole = whole || coins.is_subset(&coins_of(finals));
+        let elsewhere = !finals.is_empty() && !finals.iter().any(|e| self.may_be_paid(e));
+        match complete && whole && self.known && elsewhere {
+            true => LockResolution::NotSent,
+            false => LockResolution::Unknown,
+        }
+    }
+}
+
+/// The contacts' addresses in the wallet's store.
+#[derive(Default)]
+struct StoredScripts {
+    theirs: HashSet<ScriptBuf>,
+    /// Those of the wallet's other contacts.
+    others: HashSet<ScriptBuf>,
+}
+
+fn stored_contact_scripts(
+    path: &std::path::Path,
+    wallet: &WalletId,
+    pair: &Pair,
+) -> Result<StoredScripts, rusqlite::Error> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let of = |table: &str| {
+        format!(
+            "SELECT script, user_identity_id = ?3 AND friend_identity_id = ?4 FROM {table} \
+             WHERE wallet_id = ?1 AND account_type = ?2"
+        )
+    };
+    let (live, retired) = (of("core_address_pool"), of("core_address_pool_retired"));
+    let mut stmt = conn.prepare(&format!("{live} UNION ALL {retired}"))?;
+    let (identity, contact) = (pair.0.to_buffer(), pair.1.to_buffer());
+    let mut rows = stmt.query(rusqlite::params![
+        wallet.0.as_slice(),
+        crate::store_repair::CONTACT_POOL,
+        identity.as_slice(),
+        contact.as_slice()
+    ])?;
+    let mut scripts = StoredScripts::default();
+    while let Some(row) = rows.next()? {
+        let script = ScriptBuf::from_bytes(row.get(0)?);
+        match row.get(1)? {
+            true => scripts.theirs.insert(script),
+            false => scripts.others.insert(script),
+        };
+    }
+    Ok(scripts)
+}
+
+/// Every coin that one of `payments` spends.
+fn coins_of(payments: &[&TxEntry]) -> HashSet<OutPoint> {
+    (payments.iter())
+        .flat_map(|e| e.tx.input.iter().map(|i| i.previous_output))
+        .collect()
+}
+
+/// Whether the history lacks nothing that the wallet stored.
+fn loaded_whole(h: &WalletHistory) -> bool {
+    h.loaded && !h.load_incomplete
+}
+
+/// Whether the payment `txid` of `coins` can still confirm: no other one took
+/// a coin of it for good (`spent`).
+pub(crate) fn may_confirm(
+    txid: &Txid,
+    coins: &HashSet<OutPoint>,
+    spent: &HashMap<OutPoint, Txid>,
+) -> bool {
+    !(coins.iter()).any(|coin| spent.get(coin).is_some_and(|by| by != txid))
+}
+
+/// The session's payment locks, and what each keeps of its payment.
 #[derive(Default)]
 pub(crate) struct PaymentLocks {
     locks: Mutex<HashMap<WalletId, BTreeMap<Pair, PaymentLock>>>,
-    inputs: Mutex<HashMap<Txid, Vec<OutPoint>>>,
+    kept: Mutex<HashMap<Txid, Locked>>,
     /// Each pair's payment whose first broadcast is under way (D20).
     in_flight: Mutex<HashMap<(WalletId, Pair), String>>,
     /// Each pair's reserved address that no broadcast handed out (D21),
@@ -111,7 +304,7 @@ impl PaymentLocks {
     #[cfg(test)]
     pub(crate) fn restart(&self) {
         guard(&self.locks).clear();
-        guard(&self.inputs).clear();
+        guard(&self.kept).clear();
         guard(&self.in_flight).clear();
         guard(&self.reserved).clear();
         guard(&self.taken).clear();
@@ -378,15 +571,6 @@ pub(crate) enum ClaimRefused {
     Spent,
 }
 
-fn encode_inputs(inputs: &[OutPoint]) -> String {
-    let inputs: Vec<String> = inputs.iter().map(ToString::to_string).collect();
-    inputs.join(",")
-}
-
-fn decode_inputs(inputs: &str) -> Vec<OutPoint> {
-    (inputs.split(',')).filter_map(|o| o.parse().ok()).collect()
-}
-
 /// The two ids of a call; the identity itself is `contact.self`.
 pub(crate) fn pair_of(identity: &str, contact: &str) -> Result<Pair, ContactError> {
     let pair = (identifier(identity)?, identifier(contact)?);
@@ -430,18 +614,19 @@ impl NetworkSession {
                 if in_flight.get(&(id, pair)) == Some(&row.txid) {
                     continue;
                 }
-                (guard(&payments.inputs).entry(txid)).or_insert_with(|| decode_inputs(&row.inputs));
+                (guard(&payments.kept).entry(txid)).or_insert_with(|| Locked::decode(&row.inputs));
                 wallet.entry(pair).or_insert(PaymentLock {
                     txid: row.txid.clone(),
                     since: row.since,
                     source: PaymentSource::Core,
-                    reference: row.txid,
+                    reference: row.txid.clone(),
                 });
-                loaded.push((pair, txid));
+                loaded.push((pair, txid, row));
             }
         }
-        for (pair, txid) in loaded {
-            if self.lock_evidence(id, &txid) != LockResolution::Unknown {
+        for (pair, txid, row) in loaded {
+            self.keep_address(id, &pair, &txid, row).await;
+            if self.lock_evidence(id, &pair, &txid).await != LockResolution::Unknown {
                 self.clear_held(id, pair, &txid.to_string()).await;
             }
         }
@@ -634,7 +819,7 @@ impl NetworkSession {
         id: WalletId,
         pair: Pair,
         txid: &str,
-        inputs: &[OutPoint],
+        kept: &Locked,
     ) -> Result<(), EngineError> {
         let _rows = self.platform.payments.rows.lock().await;
         let row = DpPaymentLockRow {
@@ -642,7 +827,7 @@ impl NetworkSession {
             contact: b58(&pair.1),
             txid: txid.to_owned(),
             since: crate::events::unix_now(),
-            inputs: encode_inputs(inputs),
+            inputs: kept.encode(),
         };
         let wallet = id.to_string();
         let held = self
@@ -652,10 +837,10 @@ impl NetworkSession {
                     Some(PairHolder::Core(txid)) => {
                         let rows = db.dp_payment_locks(&wallet)?;
                         let held = (rows.into_iter()).find(|r| r.txid == txid);
-                        let (since, inputs) = held.map_or((row.since, Vec::new()), |h| {
-                            (h.since, decode_inputs(&h.inputs))
+                        let (since, kept) = held.map_or((row.since, Locked::default()), |h| {
+                            (h.since, Locked::decode(&h.inputs))
                         });
-                        Ok(Some((txid, since, PaymentSource::Core, inputs)))
+                        Ok(Some((txid, since, PaymentSource::Core, kept)))
                     }
                     // A pending payout holds the pair (P6).
                     Some(PairHolder::Payout {
@@ -666,18 +851,18 @@ impl NetworkSession {
                         let source = row_source(&source).ok_or_else(|| {
                             dw_appdb::AppDbError::Corrupt("dp_contact_payout.source".into())
                         })?;
-                        Ok(Some((reference, since, source, Vec::new())))
+                        Ok(Some((reference, since, source, Locked::default())))
                     }
                 }
             })
             .await?;
-        let Some((txid, since, source, inputs)) = held else {
+        let Some((txid, since, source, kept)) = held else {
             return Ok(());
         };
         if let Ok(parsed) = txid.parse::<Txid>()
             && source == PaymentSource::Core
         {
-            (guard(&self.platform.payments.inputs).entry(parsed)).or_insert(inputs);
+            (guard(&self.platform.payments.kept).entry(parsed)).or_insert(kept);
         }
         guard(&self.platform.payments.locks)
             .entry(id)
@@ -698,13 +883,7 @@ impl NetworkSession {
     /// payment's record, D23; this one is idempotent). A failed write is
     /// logged. A lock of another payment is kept (the oldest unknown
     /// outcome; D20 lets no second one start).
-    pub(crate) async fn lock_payment(
-        &self,
-        id: WalletId,
-        pair: Pair,
-        txid: Txid,
-        inputs: Vec<OutPoint>,
-    ) {
+    pub(crate) async fn lock_payment(&self, id: WalletId, pair: Pair, txid: Txid, kept: Locked) {
         let _rows = self.platform.payments.rows.lock().await;
         let mut lock = PaymentLock {
             txid: txid.to_string(),
@@ -733,9 +912,9 @@ impl NetworkSession {
             contact: b58(&pair.1),
             txid: lock.txid,
             since: lock.since,
-            inputs: encode_inputs(&inputs),
+            inputs: kept.encode(),
         };
-        guard(&self.platform.payments.inputs).insert(txid, inputs);
+        guard(&self.platform.payments.kept).insert(txid, kept);
         let wallet = id.to_string();
         match self
             .appdb_op(move |db| db.set_dp_payment_lock(&wallet, &row))
@@ -775,7 +954,7 @@ impl NetworkSession {
             }
         };
         if let Ok(parsed) = txid.parse::<Txid>() {
-            guard(&self.platform.payments.inputs).remove(&parsed);
+            guard(&self.platform.payments.kept).remove(&parsed);
         }
         let (wallet, identity, contact, txid) =
             (id.to_string(), b58(&pair.0), b58(&pair.1), txid.to_owned());
@@ -850,7 +1029,12 @@ impl NetworkSession {
         let txid: Txid = lock.txid.parse().map_err(|_| PlatformError::Internal {
             detail: format!("a payment lock names no txid: {}", lock.txid),
         })?;
-        let resolution = self.lock_evidence(id, &txid);
+        let resolution = self.lock_evidence(id, &pair, &txid).await;
+        #[cfg(test)]
+        if let Some(pause) = self.platform.payments.settle_pause() {
+            pause.mark_reached();
+            pause.release.notified().await;
+        }
         if resolution != LockResolution::Unknown {
             self.clear_payment_lock(id, pair, &lock.txid).await;
         }
@@ -1134,40 +1318,206 @@ impl NetworkSession {
         }
     }
 
-    /// E0-04 §16.6's evidence for the locked payment `txid`.
-    fn lock_evidence(&self, id: WalletId, txid: &Txid) -> LockResolution {
+    fn is_own(&self, info: &PlatformWalletInfo, script: &ScriptBuf) -> bool {
+        Address::from_script(script, self.network.core_network())
+            .is_ok_and(|a| crate::coins::wallet_funds_address(&info.core_wallet, &a))
+    }
+
+    /// Adds to the lock of `txid` where it paid, while the wallet has its
+    /// record: a lock of 1.0.2 or older doesn't keep that.
+    async fn keep_address(
+        &self,
+        id: WalletId,
+        pair: &Pair,
+        txid: &Txid,
+        mut row: DpPaymentLockRow,
+    ) {
+        let kept = Locked::decode(&row.inputs);
+        let Some(ours) = self
+            .hub
+            .history
+            .get(&id, txid)
+            .filter(|_| kept.to.is_none())
+        else {
+            return;
+        };
+        let Ok(handle) = self.wallet(&id).await else {
+            return;
+        };
+        let Ok(info) = crate::wallet_read::info_of(&handle).await else {
+            return;
+        };
+        let theirs = contact_scripts(&info, pair);
+        let scripts = || ours.tx.output.iter().map(|o| &o.script_pubkey);
+        // Of several outputs to others, the wallet can't tell which is theirs.
+        let only = || {
+            let mut foreign = scripts().filter(|script| !self.is_own(&info, script));
+            foreign.next().filter(|_| foreign.next().is_none())
+        };
+        let to = (scripts().find(|script| theirs.contains(*script)))
+            .or_else(only)
+            .and_then(|script| Address::from_script(script, self.network.core_network()).ok());
+        drop(info);
+        if to.is_none() {
+            return;
+        }
+        let kept = Locked {
+            inputs: ours.tx.input.iter().map(|i| i.previous_output).collect(),
+            to,
+            older: false,
+        };
+        row.inputs = kept.encode();
+        guard(&self.platform.payments.kept).insert(*txid, kept);
+        let wallet = id.to_string();
+        let stored = self
+            .appdb_op(move |db| db.set_dp_payment_lock(&wallet, &row))
+            .await;
+        if let Err(e) = stored {
+            tracing::warn!(wallet_id = %id, %txid, error = %e, "could not add the address to a payment lock");
+        }
+    }
+
+    /// How each of `payments` is known to have paid `pair`'s contact, whose
+    /// locked payment paid `to`, or an output of `ours`, its record; `earlier`:
+    /// the lock is older than the wallet. `None` where the wallet or its store
+    /// can't be read.
+    async fn payee_of(
+        &self,
+        id: WalletId,
+        pair: &Pair,
+        (ours, to): (Option<&TxEntry>, Option<&Address>),
+        earlier: bool,
+        payments: &[TxEntry],
+    ) -> Option<Payee> {
+        let handle = self.wallet(&id).await.ok()?;
+        let mut theirs = {
+            let info = crate::wallet_read::info_of(&handle).await.ok()?;
+            contact_scripts(&info, pair)
+        };
+        let known = !theirs.is_empty();
+        // After those in memory: each new one is stored before it is there.
+        let stored = self.stored_contact_scripts(id, pair).await?;
+        let info = crate::wallet_read::info_of(&handle).await.ok()?;
+        match to {
+            Some(to) => theirs.extend([to.script_pubkey()]),
+            None => theirs.extend(
+                (ours.iter().flat_map(|e| &e.tx.output))
+                    .map(|output| &output.script_pubkey)
+                    .filter(|script| !self.is_own(&info, script))
+                    .cloned(),
+            ),
+        }
+        theirs.extend(stored.theirs);
+        let payees = Payees::of(&info, &id);
+        let (shared, theirs) = theirs.into_iter().partition(|script| {
+            stored.others.contains(script) || payees.somebody_else_has(script, pair)
+        });
+        let pays_others = |e: &&TxEntry| {
+            let mut outputs = e.tx.output.iter().map(|o| &o.script_pubkey);
+            outputs.any(|script| !script.is_op_return() && !self.is_own(&info, script))
+        };
+        let (named, alone) = payees.payments_to(pair);
+        Some(Payee {
+            theirs,
+            shared,
+            named,
+            alone,
+            unsure: (payments.iter().filter(|_| earlier).filter(pays_others))
+                .map(|e| e.tx.txid())
+                .collect(),
+            known,
+        })
+    }
+
+    /// The contacts' addresses the wallet's store has. `None` where it can't be
+    /// read.
+    async fn stored_contact_scripts(&self, id: WalletId, pair: &Pair) -> Option<StoredScripts> {
+        let path = self.data_dir().join(crate::session::WALLET_DB_FILE);
+        let pair = *pair;
+        let read = tokio::task::spawn_blocking(move || stored_contact_scripts(&path, &id, &pair));
+        match read.await {
+            Ok(Ok(scripts)) => Some(scripts),
+            Ok(Err(error)) => {
+                tracing::warn!(wallet_id = %id, %error, "could not read the contacts' addresses");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// E0-04 §16.6's evidence for `pair`'s locked payment `txid`: it was sent,
+    /// or another payment took one of its coins in a ChainLocked block, which
+    /// the wallet's store proves also after a start ([`Self::finally_spent`]).
+    /// Where that one pays the contact's address, the contact got it: the same
+    /// payment under another txid, or one made again.
+    pub(crate) async fn lock_evidence(
+        &self,
+        id: WalletId,
+        pair: &Pair,
+        txid: &Txid,
+    ) -> LockResolution {
         match self.leases.dispatch_status(id, ArtifactId::from_txid(txid)) {
             Some(DispatchState::Sent) => return LockResolution::Sent,
             Some(DispatchState::NotSent) => return LockResolution::NotSent,
             _ => {}
         }
-        let history = self.hub.history.snapshot(&id);
-        let ours = history.get(txid);
+        let ours = self.hub.history.get(&id, txid);
         // Network evidence only: the wallet records its own broadcast in
         // its mempool view before any peer took it (BL-76).
-        if ours.is_some_and(|e| e.instant_locked || e.context != TransactionContext::Mempool) {
+        if (ours.as_ref())
+            .is_some_and(|e| e.instant_locked || e.context != TransactionContext::Mempool)
+        {
             return LockResolution::Sent;
         }
-        let inputs: Vec<OutPoint> = match ours {
-            Some(e) => e.tx.input.iter().map(|i| i.previous_output).collect(),
-            None => guard(&self.platform.payments.inputs)
-                .get(txid)
-                .cloned()
-                .unwrap_or_default(),
-        };
-        let conflicted = (history.iter())
-            .filter(|(other, e)| {
-                *other != txid && matches!(e.context, TransactionContext::InChainLockedBlock(_))
-            })
-            .any(|(_, e)| {
-                e.tx.input
-                    .iter()
-                    .any(|i| inputs.contains(&i.previous_output))
-            });
-        if conflicted {
-            LockResolution::NotSent
-        } else {
-            LockResolution::Unknown
+        let kept = (guard(&self.platform.payments.kept).get(txid).cloned()).unwrap_or_default();
+        // Without a whole row the payment's coins are not known.
+        if ours.is_none() && kept.to.is_none() && !kept.older {
+            return LockResolution::Unknown;
         }
+        let inputs: HashSet<OutPoint> = match &ours {
+            Some(e) => e.tx.input.iter().map(|i| i.previous_output).collect(),
+            None => kept.inputs.iter().copied().collect(),
+        };
+        let Ok(handle) = self.wallet(&id).await else {
+            return LockResolution::Unknown;
+        };
+        let spent = self.finally_spent(id, &handle, &inputs).await;
+        let by: HashSet<Txid> = spent.by.values().copied().collect();
+        if by.contains(txid) {
+            return LockResolution::Sent;
+        }
+        if by.is_empty() {
+            return LockResolution::Unknown;
+        }
+        let (payments, whole): (Vec<TxEntry>, bool) = self.hub.history.read_wallet(&id, |h| {
+            let spends = |e: &TxEntry| !coins_of(&[e]).is_disjoint(&inputs);
+            let payments = (h.txs.iter())
+                .filter(|(t, e)| *t != txid && spends(e))
+                .map(|(_, e)| e.clone())
+                .collect();
+            (payments, loaded_whole(h))
+        });
+        let since = (self.platform.payments.get(&id, pair))
+            .filter(|lock| lock.txid == txid.to_string())
+            .map(|lock| lock.since);
+        let added = self.hub.name_of(&id).and_then(|name| name.created_at);
+        let earlier = added.is_none_or(|added| since.is_none_or(|since| since < added));
+        let paid = (ours.as_ref(), kept.to.as_ref());
+        let Some(payee) = self.payee_of(id, pair, paid, earlier, &payments).await else {
+            return LockResolution::Unknown;
+        };
+        let (finals, open): (Vec<&TxEntry>, Vec<&TxEntry>) =
+            (payments.iter()).partition(|e| by.contains(&e.tx.txid()));
+        // Another coin of it went to the contact in a payment that may still
+        // confirm. No guard of the wallet is held here: this takes its lock too.
+        let open: Vec<(Txid, HashSet<OutPoint>)> = (open.into_iter())
+            .filter(|e| payee.may_be_paid(e))
+            .map(|e| (e.tx.txid(), coins_of(&[e])))
+            .collect();
+        let coins = open.iter().flat_map(|(_, coins)| coins).copied().collect();
+        let gone = self.finally_spent(id, &handle, &coins).await;
+        let waits = (open.iter()).any(|(t, coins)| may_confirm(t, coins, &gone.by));
+        let complete = !waits && spent.complete && finals.len() == by.len();
+        payee.says(&finals, &inputs, whole, complete)
     }
 }

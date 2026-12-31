@@ -374,7 +374,7 @@ fn a_core_lock_and_a_payout_row_refuse_each_other() {
         f.wallet,
         (id(ME), id(BOB)),
         &Txid::from_byte_array([3; 32]).to_string(),
-        &[],
+        &Default::default(),
     ));
     assert_eq!(locked(contact_error(refused)), MOVE);
     assert_eq!(f.lock(BOB).map(|l| l.source), Some(PaymentSource::Platform));
@@ -382,10 +382,12 @@ fn a_core_lock_and_a_payout_row_refuse_each_other() {
 
     f.establish(DAVE, false);
     let txid = Txid::from_byte_array([4; 32]);
-    f.engine.block_on(
-        f.session
-            .lock_payment(f.wallet, (id(ME), id(DAVE)), txid, vec![]),
-    );
+    f.engine.block_on(f.session.lock_payment(
+        f.wallet,
+        (id(ME), id(DAVE)),
+        txid,
+        Default::default(),
+    ));
     assert_eq!(
         f.write_payout(f.payout(DAVE, "shielded", "sh-1", None)),
         Some(txid.to_string())
