@@ -157,9 +157,10 @@ jobs:
             [[ $jobs == *rust=true* ]] || ci/github/windows-paths.py
             exit
           fi
-          lint=true rust=true renderer=true ui=true guard=true
+          lint=true rust=true renderer=true ui=true guard=true fees=true
           if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == schedule ]]; then
-            guard=false
+            # A pull request that can change a fee has run its tests.
+            guard=false fees=false
             suite=$(ci/github/main-suite.sh)
             echo "$suite suite"
             if [[ $suite == small ]]; then
@@ -167,8 +168,8 @@ jobs:
               [[ "$GITHUB_EVENT_NAME" == push ]] || lint=false renderer=false
             fi
           fi
-          printf 'lint=%s\nrust=%s\nrenderer=%s\nui=%s\nguard=%s\ncrates=\nfees=false\n' \
-            "$lint" "$rust" "$renderer" "$ui" "$guard" | tee -a "$GITHUB_OUTPUT"
+          printf 'lint=%s\nrust=%s\nrenderer=%s\nui=%s\nguard=%s\ncrates=\nfees=%s\n' \
+            "$lint" "$rust" "$renderer" "$ui" "$guard" "$fees" | tee -a "$GITHUB_OUTPUT"
       # The repository variable DW_BUILD_POOL=off keeps these jobs on hosted runners. A dispatch has no checkout. Whatever
       # runs the lint or Android job runs the renderer job too.
       - id: pool
