@@ -1417,13 +1417,9 @@ impl FakeShielded {
             .filter(|n| self.account_of(n) == account)
             .cloned()
             .collect();
-        let Ok((selected, _, _)) = select_notes_with_fee(
-            &source,
-            credits,
-            pool::MIN_ACTIONS,
-            kind,
-            version(self.version),
-        ) else {
+        let Ok((selected, _, _)) =
+            super::shielded_bound::select(&source, credits, kind, version(self.version))
+        else {
             return Vec::new();
         };
         let taken: HashSet<[u8; 32]> = selected.iter().map(|n| n.nullifier).collect();
@@ -1703,6 +1699,7 @@ impl ShieldedLib for FakeShielded {
         &self,
         kind: ShieldedFeeKind,
         notes: usize,
+        gross: u64,
         version: &PlatformVersion,
     ) -> Result<u64, ShieldedError> {
         if self.fee_fails_after_a_spend.load(Ordering::SeqCst)
@@ -1713,7 +1710,7 @@ impl ShieldedLib for FakeShielded {
             }
             .into());
         }
-        super::shielded_bound::fee(kind, notes, version)
+        super::shielded_bound::fee(kind, notes, gross, version)
     }
 
     async fn owns_platform_address(

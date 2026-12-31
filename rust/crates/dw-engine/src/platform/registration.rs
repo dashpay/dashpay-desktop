@@ -36,6 +36,7 @@ use super::registration_rows::{Decoded, Funding, Phase, PlatformPlan, ProfileRec
 use super::registration_shielded;
 use super::restored_locks::Restored;
 use super::shielded::SHIELDED_ACTIVATION_VERSION;
+use super::shielded_bound;
 use super::shielded_pool::MIN_ACTIONS;
 use super::unfinished::{LockKindId, TransfersReport};
 use crate::session::Manager;
@@ -801,8 +802,10 @@ pub(crate) fn denomination(
     (set.iter())
         .filter_map(|&d| {
             let actions = select_notes(notes, d, 0).map_or(MIN_ACTIONS, |n| n.len());
+            let archived = shielded_bound::identity_create_archived(actions, keys, version).ok()?;
             let fee = compute_shielded_identity_create_fee(actions.max(MIN_ACTIONS), keys, version)
                 .ok()?
+                .saturating_add(archived)
                 .max(flow::IDENTITY_CREATE_CREDITS);
             (d > fee && d - fee >= needed).then_some((d, fee))
         })

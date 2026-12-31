@@ -130,7 +130,7 @@ use dash_sdk::query_types::{NoParamQuery, ShieldedNotesCount};
 use dashcore::{Address, Network, OutPoint, Txid};
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::balances::credits::CREDITS_PER_DUFF;
-use dpp::shielded::{ShieldedMemo, compute_minimum_shielded_fee, compute_shielded_withdrawal_fee};
+use dpp::shielded::{ShieldedMemo, compute_minimum_shielded_fee};
 use dpp::version::PlatformVersion;
 use dw_appdb::dispatch::{
     ArtifactKind, ArtifactOrigin, ArtifactSettled, ArtifactStatus, NewShieldedArtifact,
@@ -145,7 +145,7 @@ use platform_wallet::manager::shielded_sync::{
     HostHeightlessSpend, ShieldedPassEvidence, ShieldedSyncPassSummary, WalletShieldedOutcome,
 };
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
-use platform_wallet::wallet::shielded::note_selection::{ShieldedFeeKind, select_notes_with_fee};
+use platform_wallet::wallet::shielded::note_selection::ShieldedFeeKind;
 use platform_wallet::wallet::shielded::store::StalePendingSpend;
 use platform_wallet::wallet::shielded::{
     CachedOrchardProver, DispatchRefused, NetworkShieldedCoordinator, ShieldedActivityEntry,
@@ -474,15 +474,16 @@ pub(crate) trait ShieldedLib: Send + Sync {
         &self,
         address: &PlatformAddress,
     ) -> impl Future<Output = Result<bool, PlatformError>> + Send;
-    /// The protocol fee of a transition of `notes` notes of `kind` at
-    /// `version`, as a move reads it before each transition.
+    /// The protocol fee of a transition of `notes` notes of `kind` that takes
+    /// `gross` credits at `version`, as a move reads it before each transition.
     fn transition_fee(
         &self,
         kind: ShieldedFeeKind,
         notes: usize,
+        gross: u64,
         version: &PlatformVersion,
     ) -> Result<u64, ShieldedError> {
-        bound::fee(kind, notes, version)
+        bound::fee(kind, notes, gross, version)
     }
     /// Shielded → Platform: the library's keyset unshield
     /// (`shielded_unshield_to_with_keyset`) to the Platform address `to`,
@@ -1592,13 +1593,13 @@ impl Fees for PlatformFees<'_> {
     }
 
     fn withdrawal(&self, out: u64, spends: usize) -> Option<(u64, u64)> {
-        let fee = compute_shielded_withdrawal_fee(spends.max(MIN_ACTIONS), self.version).ok()?;
+        let fee = bound::fee(ShieldedFeeKind::Withdrawal, spends, out, self.version).ok()?;
         let duffs = super::withdrawal::expected_duffs(out.checked_sub(fee)?, self.version).ok()?;
         Some((fee, duffs.saturating_mul(CREDITS_PER_DUFF)))
     }
 
     fn transfer(&self, spends: usize) -> Option<u64> {
-        compute_minimum_shielded_fee(spends.max(MIN_ACTIONS), self.version).ok()
+        bound::fee(ShieldedFeeKind::Base, spends, 0, self.version).ok()
     }
 }
 
@@ -1873,7 +1874,7 @@ fn account_fee(
     credits: u64,
     kind: ShieldedFeeKind,
 ) -> Result<u64, ShieldedError> {
-    match select_notes_with_fee(notes, credits, MIN_ACTIONS, kind, version) {
+    match bound::select(notes, credits, kind, version) {
         Ok((_, _, fee)) => Ok(fee),
         Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed, max }) => {
             Err(ShieldedError::TooManyNotes {

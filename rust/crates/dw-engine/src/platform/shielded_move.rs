@@ -10,7 +10,7 @@
 //! send read that account alone, never another.
 //!
 //! The plan is the library's own largest-first selection
-//! (`select_notes_with_fee`) run once per transition over the notes of its
+//! ([`bound::select`]) run once per transition over the notes of its
 //! account left by the transitions before it. An amount one transition of
 //! some account carries is one transition of the first such account, as the
 //! ordinary spend picks (`shielded_pool::spend_fee`), and the move is that
@@ -96,7 +96,7 @@ use std::sync::{Arc, PoisonError};
 use dpp::version::PlatformVersion;
 use platform_wallet::PlatformWalletError;
 use platform_wallet::wallet::shielded::ShieldedNote;
-use platform_wallet::wallet::shielded::note_selection::{ShieldedFeeKind, select_notes_with_fee};
+use platform_wallet::wallet::shielded::note_selection::ShieldedFeeKind;
 use serde::{Deserialize, Serialize};
 
 use super::errors::{PlatformError, ShieldedError};
@@ -111,7 +111,7 @@ use super::shielded::{
     UnresolvedSpend, UnshieldToPlatformOutcome,
 };
 use super::shielded_bound as bound;
-use super::shielded_pool::{self as pool, MEMO_BYTES, MIN_ACTIONS, ShieldedLib, To};
+use super::shielded_pool::{self as pool, MEMO_BYTES, ShieldedLib, To};
 use super::withdrawal::{Rules, expected_duffs};
 use crate::{EngineError, NetworkSession, WalletId};
 
@@ -238,6 +238,13 @@ pub struct MoveStep {
     /// recorded one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+}
+
+impl MoveStep {
+    /// What it takes out of the pool: what it moves and its fee.
+    pub(crate) fn gross(&self) -> u64 {
+        self.credits.saturating_add(self.fee)
+    }
 }
 
 /// What the record knows of a transition.
@@ -521,7 +528,7 @@ fn most_in_one(
     let (mut sum, mut most, mut taken) = (0u64, 0u64, 0usize);
     for (i, value) in values.into_iter().take(max).enumerate() {
         sum = sum.saturating_add(value);
-        let moved = sum.saturating_sub(bound::fee(kind, i + 1, version)?);
+        let moved = sum.saturating_sub(bound::fee(kind, i + 1, sum, version)?);
         if moved > cap {
             break;
         }
@@ -739,7 +746,7 @@ fn transition(
     version: &PlatformVersion,
 ) -> Result<Option<(MoveStep, u64)>, ShieldedError> {
     let owned: Vec<ShieldedNote> = pool.iter().map(|n| (*n).clone()).collect();
-    match select_notes_with_fee(&owned, credits, MIN_ACTIONS, kind, version) {
+    match bound::select(&owned, credits, kind, version) {
         Ok((selected, total, fee)) => Ok(Some((
             MoveStep {
                 account,
@@ -1029,14 +1036,14 @@ fn picks_its_own(
         return false;
     };
     let (step, kind) = (&record.steps[i], record.to.kind());
-    if bound::fee(kind, step.notes.len(), version).ok() != Some(step.fee) {
+    if bound::fee(kind, step.notes.len(), step.gross(), version).ok() != Some(step.fee) {
         return true;
     }
     let Some(unspent) = unspent.get(&step.account) else {
         return false;
     };
     matches!(
-        select_notes_with_fee(unspent, step.credits, MIN_ACTIONS, kind, version),
+        bound::select(unspent, step.credits, kind, version),
         Ok((selected, _, fee)) if fee == step.fee && sorted_notes(selected.iter().copied()) == step.notes
     )
 }
@@ -1934,7 +1941,7 @@ async fn run_steps(
                 break;
             }
         };
-        let fee_now = match lib.transition_fee(kind, step.notes.len(), version) {
+        let fee_now = match lib.transition_fee(kind, step.notes.len(), step.gross(), version) {
             Ok(fee) => fee,
             Err(e) if first && fresh => return Err(e),
             Err(e) => {
@@ -1956,7 +1963,7 @@ async fn run_steps(
         }
         let check = |quote: &ShieldedSpendQuote, notes: &[ShieldedNote]| {
             let same = quote.credits == step.credits && quote.fee_credits == step.fee;
-            let selected = select_notes_with_fee(notes, step.credits, MIN_ACTIONS, kind, version)
+            let selected = bound::select(notes, step.credits, kind, version)
                 .map(|(s, _, fee)| (sorted_notes(s), fee));
             match selected {
                 Ok((notes, fee)) if same && fee == step.fee && notes == step.notes => Ok(()),

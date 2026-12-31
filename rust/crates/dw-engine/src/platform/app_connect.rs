@@ -43,6 +43,7 @@ use super::app_connect_plan::{
     self as plan, Commitment, ConnectRefusal, ContractFacts, EncPlan, GroupFacts, GroupInfoFacts,
     MAX_FUNDING, MIN_PROTOCOL_VERSION, PROFILE_TYPE,
 };
+use super::credit_costs;
 use super::dashpay::DashPay;
 use super::errors::{ConnectError, PlatformError};
 use super::flows::{BudgetPurpose, FlowKind};
@@ -369,7 +370,9 @@ pub(crate) fn disconnect_fee_at(
     let margined_processing = processing
         .saturating_mul(DISCONNECT_FEE_MARGIN_NUM)
         .div_ceil(DISCONNECT_FEE_MARGIN_DEN);
-    Ok(margined_processing.saturating_add(disk))
+    Ok(margined_processing
+        .saturating_add(disk)
+        .saturating_add(credit_costs::transition_archived(0, version)))
 }
 
 /// Why an App Connect login stopped after it was approved, from a fixed

@@ -38,6 +38,10 @@
 //!   processed (doubled) at the version's per-byte rates and the dearest
 //!   witness check.
 //!
+//! From protocol version 16 Platform also charges for keeping a transition's
+//! bytes ([`archived`]). Every bound here has that in it, at a size no
+//! transition of its kind reaches.
+//!
 //! The write paths' grants (`flows.rs`) stay bounds above these figures;
 //! a test holds them above the table at every known protocol version.
 
@@ -47,6 +51,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::data_contract::DataContract;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::fee::archive_fee::{ArchiveBytes, archive_fee};
 use dpp::state_transition::StateTransitionEstimatedFeeValidation;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
@@ -56,7 +61,8 @@ use dpp::system_data_contracts::withdrawals_contract::v1::document_types::withdr
 use dpp::system_data_contracts::{SystemDataContract, load_system_data_contract};
 use dpp::version::PlatformVersion;
 use drive::drive::document::cost::{
-    CostAssumptions, DocumentCreateCost, FieldChoice, document_type_create_cost,
+    CostAssumptions, DocumentCreateCostWithArchive, FieldChoice, document_type_create_cost,
+    document_type_create_cost_with_archive,
 };
 use platform_wallet::{AssetLockFundingType, TrackedAssetLock};
 
@@ -113,6 +119,28 @@ const KEY_LOOKUP_OPS: u64 = 2_000_000;
 /// balance tree and the root, and the sum-tree updates above them.
 const TRANSITION_OPS: u64 = 10_000_000;
 
+/// A transition's bytes at most, besides its address inputs, new keys,
+/// documents, asset lock proof and Orchard bundle.
+const TRANSITION_BYTES: u64 = 512;
+/// One P2PKH input's bytes at most: its address, nonce, amount and witness.
+const INPUT_BYTES: u64 = 128;
+/// One new key's bytes at most, with its contract bounds and its proof of
+/// possession.
+const NEW_KEY_BYTES: u64 = 256;
+
+/// What Platform charges to keep a transition of `bytes` bytes: nothing before
+/// protocol version 16.
+pub(super) fn archived(bytes: u64, network: &PlatformVersion) -> u64 {
+    archive_fee(ArchiveBytes::legacy(bytes), network).unwrap_or(u64::MAX)
+}
+
+/// [`archived`] of a transition with nothing in it whose size varies, or that
+/// makes `keys` new keys.
+pub(super) fn transition_archived(keys: usize, network: &PlatformVersion) -> u64 {
+    let keys = NEW_KEY_BYTES.saturating_mul(keys as u64);
+    archived(TRANSITION_BYTES.saturating_add(keys), network)
+}
+
 /// The cost table at `protocol_version`, computed once per version.
 pub(crate) fn cost_table(protocol_version: u32) -> Result<CostTable, PlatformError> {
     static TABLES: LazyLock<Mutex<HashMap<u32, CostTable>>> = LazyLock::new(Mutex::default);
@@ -160,8 +188,9 @@ fn compute(network: &PlatformVersion) -> Result<CostTable, PlatformError> {
     let fees = &network.fee_version;
     let per_byte = fees.storage.storage_disk_usage_credit_per_byte
         + fees.storage.storage_processing_credit_per_byte;
-    let enable_dashpay_keys =
-        fees.state_transition_min_fees.identity_update + DASHPAY_KEYS * KEY_STORED_BYTES * per_byte;
+    let enable_dashpay_keys = fees.state_transition_min_fees.identity_update
+        + DASHPAY_KEYS * KEY_STORED_BYTES * per_byte
+        + transition_archived(DASHPAY_KEYS as usize, network);
     let top_up_fee = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0::default())
         .calculate_min_required_fee(network)
         .map_err(internal)?;
@@ -227,7 +256,8 @@ pub(crate) fn withdrawal_metered_bound(network: &PlatformVersion) -> Result<u64,
                 .processing
                 .perform_network_threshold_signing,
         )
-        .saturating_add(WITHDRAWAL_IDENTITY_OPS))
+        .saturating_add(WITHDRAWAL_IDENTITY_OPS)
+        .saturating_add(transition_archived(0, network)))
 }
 
 /// A bound on the fee Platform meters for an address credit withdrawal at
@@ -251,7 +281,9 @@ pub(crate) fn address_withdrawal_metered_bound(
     let witness = (signature.verify_signature_ecdsa_hash160)
         .max(signature.verify_signature_ecdsa_secp256k1)
         .max(signature.verify_signature_bip13_script_hash);
-    let per_input = (ADDRESS_ENTRY_STORED_BYTES * per_byte).saturating_add(witness);
+    let per_input = (ADDRESS_ENTRY_STORED_BYTES * per_byte)
+        .saturating_add(witness)
+        .saturating_add(archived(INPUT_BYTES, network));
     let bound = (withdrawal_metered_bound(network)?, per_input);
     (BOUNDS.lock().unwrap_or_else(PoisonError::into_inner)).insert(key, bound);
     Ok(bound)
@@ -266,6 +298,7 @@ pub(crate) fn transfer_to_address_metered_bound(network: &PlatformVersion) -> u6
     (fees.state_transition_min_fees.identity_update)
         .saturating_add(WITHDRAWAL_IDENTITY_OPS)
         .saturating_add(ADDRESS_ENTRY_STORED_BYTES * per_byte)
+        .saturating_add(transition_archived(0, network))
 }
 
 /// What one input adds at most to the fee Platform meters for an address
@@ -292,6 +325,7 @@ fn address_input_metered_bound(network: &PlatformVersion) -> u64 {
         .saturating_add(fees.processing.fetch_key_with_type_nonce_and_balance_cost)
         .saturating_add(signable)
         .saturating_add(pubkey)
+        .saturating_add(archived(INPUT_BYTES, network))
 }
 
 /// What one stored byte of an address entry or an identity costs at most:
@@ -309,7 +343,8 @@ fn address_entry_per_byte(network: &PlatformVersion) -> u64 {
 /// output's entry, new or not, and [`TRANSITION_OPS`].
 pub(crate) fn transfer_metered_bound(network: &PlatformVersion) -> (u64, u64) {
     let base = (ADDRESS_ENTRY_STORED_BYTES * address_entry_per_byte(network))
-        .saturating_add(TRANSITION_OPS);
+        .saturating_add(TRANSITION_OPS)
+        .saturating_add(transition_archived(0, network));
     (base, address_input_metered_bound(network))
 }
 
@@ -319,7 +354,8 @@ pub(crate) fn transfer_metered_bound(network: &PlatformVersion) -> (u64, u64) {
 /// identity operations ([`WITHDRAWAL_IDENTITY_OPS`]), and
 /// [`TRANSITION_OPS`].
 pub(crate) fn top_up_metered_bound(network: &PlatformVersion) -> (u64, u64) {
-    let base = WITHDRAWAL_IDENTITY_OPS.saturating_add(TRANSITION_OPS);
+    let base = (WITHDRAWAL_IDENTITY_OPS.saturating_add(TRANSITION_OPS))
+        .saturating_add(transition_archived(0, network));
     (base, address_input_metered_bound(network))
 }
 
@@ -342,7 +378,8 @@ pub(crate) fn create_metered_bound(network: &PlatformVersion, keys: usize) -> (u
         .saturating_add(KEY_LOOKUP_OPS);
     let base = (IDENTITY_STORED_BYTES * per_byte)
         .saturating_add(per_key.saturating_mul(keys as u64))
-        .saturating_add(TRANSITION_OPS);
+        .saturating_add(TRANSITION_OPS)
+        .saturating_add(transition_archived(keys, network));
     (base, address_input_metered_bound(network))
 }
 
@@ -415,13 +452,18 @@ fn document_cost(
 ) -> Result<u64, PlatformError> {
     let mut assumptions = CostAssumptions::new(version);
     assumptions.existing_documents = MAX_TREE_ENTRIES;
-    let cost = document_estimate(contract, name, &assumptions, version)?;
+    let DocumentCreateCostWithArchive {
+        cost,
+        archive_credits,
+    } = document_estimate(contract, name, &assumptions, version)?;
+    let archive = archive_credits.ok_or_else(|| internal("no archive fee"))?;
     let estimated: u64 = (cost.processing.iter())
         .filter(|part| !part.exact)
         .map(|part| part.credits.new_values)
         .sum();
     Ok((cost.total_credits().new_values)
-        .saturating_add(estimated.saturating_mul(ESTIMATED_PROCESSING_FACTOR - 1)))
+        .saturating_add(estimated.saturating_mul(ESTIMATED_PROCESSING_FACTOR - 1))
+        .saturating_add(archive))
 }
 
 /// Drive's estimate of creating a `name` document at the largest sizes the
@@ -431,13 +473,20 @@ fn document_estimate(
     name: &str,
     assumptions: &CostAssumptions,
     version: &PlatformVersion,
-) -> Result<DocumentCreateCost, PlatformError> {
+) -> Result<DocumentCreateCostWithArchive, PlatformError> {
     let document_type = contract.document_type_for_name(name).map_err(internal)?;
     let estimate = |choices: &BTreeMap<String, FieldChoice>| {
-        document_type_create_cost(contract, document_type, choices, assumptions, version)
-            .map_err(internal)
+        document_type_create_cost_with_archive(
+            contract,
+            document_type,
+            choices,
+            assumptions,
+            version,
+        )
+        .map_err(internal)
     };
     let largest = estimate(&BTreeMap::new())?
+        .cost
         .fields
         .into_iter()
         .map(|f| {
@@ -631,6 +680,186 @@ mod tests {
         }
     }
 
+    /// The bytes the bounds count cover the largest transition of each kind the
+    /// app signs.
+    #[test]
+    fn the_archived_sizes_cover_what_the_app_signs() {
+        use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
+        use dpp::identity::core_script::CoreScript;
+        use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+        use dpp::platform_value::BinaryData;
+        use dpp::serialization::PlatformSerializable;
+        use dpp::state_transition::StateTransition;
+        use dpp::state_transition::address_credit_withdrawal_transition::v0::AddressCreditWithdrawalTransitionV0;
+        use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+        use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
+        use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
+        use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+        use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
+        use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+        use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+        use dpp::withdrawal::Pooling;
+
+        const INPUTS: u8 = 16;
+        let signature = || BinaryData::new(vec![0xFF; 65]);
+        let inputs: BTreeMap<_, _> = (0..INPUTS)
+            .map(|n| (PlatformAddress::P2pkh([n; 20]), (u32::MAX, u64::MAX)))
+            .collect();
+        let input_witnesses = vec![
+            AddressWitness::P2pkh {
+                signature: signature()
+            };
+            usize::from(INPUTS)
+        ];
+        let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(u16::MAX)];
+        let output = BTreeMap::from([(PlatformAddress::P2pqkh([1; 32]), u64::MAX)]);
+        let output_script = CoreScript::new_p2pkh([0xFF; 20]);
+        let keys: Vec<_> = (super::super::keys_policy::registration_specs().iter())
+            .map(|spec| {
+                IdentityPublicKeyInCreationV0 {
+                    id: u32::MAX,
+                    purpose: spec.purpose,
+                    security_level: spec.security_level,
+                    contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                        id: [0xFF; 32].into(),
+                        document_type_name: "contactRequest".into(),
+                    }),
+                    data: BinaryData::new(vec![2; 33]),
+                    signature: signature(),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect();
+        let made = keys.len();
+        let addresses: [StateTransition; 4] = [
+            AddressFundsTransferTransitionV0 {
+                inputs: inputs.clone(),
+                outputs: output.clone(),
+                fee_strategy: fee_strategy.clone(),
+                user_fee_increase: u16::MAX,
+                input_witnesses: input_witnesses.clone(),
+            }
+            .into(),
+            AddressCreditWithdrawalTransitionV0 {
+                inputs: inputs.clone(),
+                output: None,
+                fee_strategy: fee_strategy.clone(),
+                core_fee_per_byte: u32::MAX,
+                pooling: Pooling::Never,
+                output_script: output_script.clone(),
+                user_fee_increase: u16::MAX,
+                input_witnesses: input_witnesses.clone(),
+            }
+            .into(),
+            IdentityTopUpFromAddressesTransitionV0 {
+                inputs: inputs.clone(),
+                output: None,
+                identity_id: [0xFF; 32].into(),
+                fee_strategy: fee_strategy.clone(),
+                user_fee_increase: u16::MAX,
+                input_witnesses: input_witnesses.clone(),
+            }
+            .into(),
+            IdentityCreateFromAddressesTransitionV0 {
+                public_keys: keys.clone(),
+                inputs,
+                output: None,
+                fee_strategy,
+                user_fee_increase: u16::MAX,
+                input_witnesses,
+            }
+            .into(),
+        ];
+        let identities: [StateTransition; 3] = [
+            IdentityCreditWithdrawalTransitionV1 {
+                identity_id: [0xFF; 32].into(),
+                amount: u64::MAX,
+                core_fee_per_byte: u32::MAX,
+                pooling: Pooling::Never,
+                output_script: Some(output_script),
+                nonce: u64::MAX,
+                user_fee_increase: u16::MAX,
+                signature_public_key_id: u32::MAX,
+                signature: signature(),
+            }
+            .into(),
+            IdentityCreditTransferToAddressesTransitionV0 {
+                identity_id: [0xFF; 32].into(),
+                recipient_addresses: output,
+                nonce: u64::MAX,
+                user_fee_increase: u16::MAX,
+                signature_public_key_id: u32::MAX,
+                signature: signature(),
+            }
+            .into(),
+            IdentityUpdateTransitionV0 {
+                identity_id: [0xFF; 32].into(),
+                revision: u64::MAX,
+                nonce: u64::MAX,
+                add_public_keys: keys,
+                disable_public_keys: vec![u32::MAX; 2 * made],
+                user_fee_increase: u16::MAX,
+                signature_public_key_id: u32::MAX,
+                signature: signature(),
+            }
+            .into(),
+        ];
+        let keyed = |t: &StateTransition| match t {
+            StateTransition::IdentityCreateFromAddresses(_)
+            | StateTransition::IdentityUpdate(_) => NEW_KEY_BYTES * made as u64,
+            _ => 0,
+        };
+        let inputs = u64::from(INPUTS) * INPUT_BYTES;
+        for (all, inputs) in [(&addresses[..], inputs), (&identities[..], 0)] {
+            for t in all {
+                let bytes = t.serialize_to_bytes().unwrap().len() as u64;
+                let counted = TRANSITION_BYTES + inputs + keyed(t);
+                assert!(bytes <= counted, "{}: {bytes} > {counted}", t.name());
+            }
+        }
+    }
+
+    /// Every bound grows by the charge for keeping its bytes at the version that
+    /// brings it, and by nothing before.
+    #[test]
+    fn the_bounds_hold_the_archive_charge_from_version_16() {
+        let v = |n| PlatformVersion::get(n).unwrap();
+        assert_eq!(archived(1_000, v(15)), 0);
+        assert_eq!(archived(1_000, v(16)), 6_750_000);
+        let mut free = v(16).clone();
+        free.dpp.methods.archive_fee = None;
+        let input = archived(INPUT_BYTES, v(16));
+        let base = |keys| transition_archived(keys, v(16));
+        for (with, without, keys) in [
+            (
+                transfer_metered_bound(v(16)),
+                transfer_metered_bound(&free),
+                0,
+            ),
+            (top_up_metered_bound(v(16)), top_up_metered_bound(&free), 0),
+            (
+                create_metered_bound(v(16), 6),
+                create_metered_bound(&free, 6),
+                6,
+            ),
+        ] {
+            assert_eq!(with, (without.0 + base(keys), without.1 + input));
+        }
+        assert_eq!(
+            transfer_to_address_metered_bound(v(16)),
+            transfer_to_address_metered_bound(&free) + base(0)
+        );
+        assert!(
+            withdrawal_metered_bound(v(16)).unwrap()
+                >= withdrawal_metered_bound(&free).unwrap() + base(0)
+        );
+        let (with, without) = (compute(v(16)).unwrap(), compute(&free).unwrap());
+        assert!(with.contact_request > without.contact_request);
+        assert!(with.profile_update > without.profile_update);
+        assert!(with.contact_info > without.contact_info);
+    }
+
     /// Only the estimated processing is doubled: the storage and the
     /// exact processing parts are Drive's own figures (module doc).
     #[test]
@@ -644,7 +873,7 @@ mod tests {
             for name in ["contactRequest", "profile", "contactInfo"] {
                 let cost = document_estimate(&contract, name, &assumptions, &pricing).unwrap();
                 let (exact, estimated): (Vec<_>, Vec<_>) =
-                    cost.processing.iter().partition(|part| part.exact);
+                    cost.cost.processing.iter().partition(|part| part.exact);
                 assert!(!exact.is_empty() && !estimated.is_empty(), "{v} {name}");
                 let estimated: u64 = estimated.iter().map(|part| part.credits.new_values).sum();
                 assert_eq!(
