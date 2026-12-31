@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use dashcore::address::Payload;
-use dashcore::{Address, OutPoint, PubkeyHash};
+use dashcore::{Address, PubkeyHash};
 use dw_vault::{GrantKind, VaultError};
 use platform_wallet::wallet::platform_wallet::PlatformWallet;
 
@@ -27,7 +27,7 @@ use crate::platform::lease::Lease;
 #[cfg(test)]
 use crate::platform::money_gate::Point;
 use crate::platform::money_gate::{Refusal, Subject};
-use crate::platform::payment_locks::{ClaimRefused, InFlight, Pair, pair_of};
+use crate::platform::payment_locks::{ClaimRefused, InFlight, Locked, Pair, pair_of};
 use crate::platform::signers::LockedContactCrypto;
 use crate::platform::trust::Rule5;
 use crate::platform::{
@@ -279,9 +279,9 @@ impl TxDraft {
         let Some((pair, address)) = &prepared.contact else {
             return Ok(());
         };
-        let inputs: Vec<OutPoint> = prepared.summary.inputs.iter().map(|i| i.outpoint).collect();
+        let kept = locked(prepared, address);
         let recorded = (self.session)
-            .record_payment(self.wallet_id, *pair, &prepared.summary.txid, &inputs)
+            .record_payment(self.wallet_id, *pair, &prepared.summary.txid, &kept)
             .await;
         if recorded.is_err() {
             // A write that committed yet reported an error must not leave
@@ -328,9 +328,9 @@ impl TxDraft {
             }
             Phase::Unknown => {
                 if let Ok(parsed) = txid.parse() {
-                    let inputs = prepared.summary.inputs.iter().map(|i| i.outpoint).collect();
+                    let kept = locked(prepared, address);
                     (self.session)
-                        .lock_payment(self.wallet_id, *pair, parsed, inputs)
+                        .lock_payment(self.wallet_id, *pair, parsed, kept)
                         .await;
                 }
             }
@@ -341,6 +341,15 @@ impl TxDraft {
             }
             Phase::Pending | Phase::Released | Phase::Broadcasting => {}
         }
+    }
+}
+
+/// What the lock of `prepared`, which pays `address`, keeps of it.
+fn locked(prepared: &PreparedTx, address: &Address) -> Locked {
+    Locked {
+        inputs: prepared.summary.inputs.iter().map(|i| i.outpoint).collect(),
+        to: Some(address.clone()),
+        older: false,
     }
 }
 

@@ -267,7 +267,7 @@ fn listed(f: &Fixture) -> std::collections::BTreeSet<OutPoint> {
 
 impl Fixture {
     /// The scan processes the block at `height` holding `tx`, and commits.
-    fn mine(&self, height: u32, tx: Transaction) -> dashcore::BlockHash {
+    pub(super) fn mine(&self, height: u32, tx: Transaction) -> dashcore::BlockHash {
         let mut block = dashcore::Block {
             header: dashcore::blockdata::block::Header {
                 version: dashcore::blockdata::block::Version::from_consensus(1),
@@ -293,7 +293,13 @@ impl Fixture {
         hash
     }
 
-    fn chain_lock(&self, height: u32, hash: dashcore::BlockHash) {
+    pub(super) fn chain_lock(&self, height: u32, hash: dashcore::BlockHash) {
+        // The headers the app synced hold that block.
+        let headers = move |at| {
+            let hash = (at == height).then_some(hash);
+            Box::pin(async move { hash }) as _
+        };
+        self.session.hub.attach_headers(Arc::new(headers));
         self.deliver(move |wm| {
             Box::pin(async move {
                 use platform_wallet::key_wallet_manager::WalletInterface;
