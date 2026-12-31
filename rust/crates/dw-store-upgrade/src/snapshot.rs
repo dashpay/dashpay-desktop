@@ -113,8 +113,9 @@ impl SnapshotInfo {
     pub fn missing(&self) -> Option<MissingSnapshot> {
         self.missing
     }
-    /// Taken or kept in the between state ([`FileState::between`]): the only state that judges the before-upgrade
-    /// snapshot, so the only one whose [`Self::missing`] gets a notice.
+    /// Taken or kept in the between state ([`FileState::between`]): the only
+    /// state that judges the before-upgrade snapshot, so the only one whose
+    /// [`Self::missing`] gets a notice.
     pub(crate) fn between(&self) -> bool {
         self.between
     }

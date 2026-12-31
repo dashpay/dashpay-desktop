@@ -340,6 +340,25 @@ fn an_earlier_upgrades_backup_is_neither_reused_nor_offered() {
     assert_eq!(tree(earlier.dir()), kept);
 }
 
+/// A copy of a converted file is one no released build opens: under the name
+/// of a before-upgrade backup it still doesn't count as one.
+#[test]
+fn a_copy_of_a_converted_file_never_passes_for_the_releases_backup() {
+    for f in [store("v1.0.1"), fixture("v0.2.0")] {
+        let (genuine, _) = convert_only(&f, now()).unwrap();
+        assert_eq!(crate::snapshot::of_live(&f.net, &genuine), Some(true));
+        let backups = genuine.dir().parent().unwrap().to_path_buf();
+        let aside = f.root.join("aside");
+        std::fs::rename(genuine.dir(), &aside).unwrap();
+        let copy = take_snapshot(&f.net, later(30)).unwrap();
+        assert!(copy.between());
+        let posing = backups.join("before-upgrade-20991231T000000Z");
+        std::fs::rename(copy.dir(), &posing).unwrap();
+        let posing = crate::snapshot::read_snapshot(&posing, false).unwrap();
+        assert_eq!(crate::snapshot::of_live(&f.net, &posing), Some(false));
+    }
+}
+
 fn made_earlier_backup(f: &Fixture) -> SnapshotInfo {
     let g = fixture("v0.1.0");
     let of = take_snapshot(&g.net, now() - Duration::from_secs(86_400)).unwrap();
@@ -520,6 +539,18 @@ fn refuses_a_schema_no_release_wrote() {
         "INSERT INTO dw_fork_schema_history_retired VALUES (6, 'later', '2026-12-01T00:00:00Z', '1')",
         RefusedCause::ForkUnsupported,
     );
+}
+
+/// SQLite's own statistics, as a database tool's ANALYZE leaves them, are no
+/// change of the schema.
+#[test]
+fn an_analyzed_file_is_converted() {
+    let f = store("v1.0.1");
+    exec(&f.wallet(), "ANALYZE");
+    assert!(has_table(&Connection::open(f.wallet()).unwrap(), "sqlite_stat1").unwrap());
+    let (_, outcome) = start(&f, now()).unwrap();
+    assert!(matches!(outcome, Outcome::Pending { .. }));
+    finish(&f);
 }
 
 /// The one guard row on a file that was not converted is not ours.

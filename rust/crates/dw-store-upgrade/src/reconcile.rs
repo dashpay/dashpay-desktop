@@ -259,10 +259,11 @@ fn ensure_backup_dir(dir: &Path) -> Result<()> {
 /// build. `config` must be the one [`crate::PersisterOpened::open`] gets next:
 /// the upgrade is rehearsed on a private copy with its settings, and the open
 /// refuses any other. Every refusal is decided by a read that writes nothing;
-/// the writes ([`convert`], then on a later start [`retire`]) run in one transaction after the
-/// file is checked again to be one upstream opens (not a symbolic link, not
-/// another user's) and the snapshot to be of the data held under that
-/// transaction's lock, so a crash leaves the file as before or as after. Never opens with
+/// the writes ([`convert`], then on a later start [`retire`]) run in one
+/// transaction after the file is checked again to be one upstream opens (not a
+/// symbolic link, not another user's) and the snapshot to be of the data held
+/// under that transaction's lock, so a crash leaves the file as before or as
+/// after. Never opens with
 /// `LoadPolicy::Recovery`.
 pub fn reconcile_fork_store(
     config: &SqlitePersisterConfig,
