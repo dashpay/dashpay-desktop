@@ -1048,6 +1048,9 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next truncation between its heights and the rest.
     #[cfg(test)]
     pub(crate) pause_truncation: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    /// Tests: how many balance rereads want the guard of [`Self::apply_balance_read`].
+    #[cfg(test)]
+    rereads_at_guard: std::sync::atomic::AtomicUsize,
     /// Tests: holds the next [`Self::publish_core_balance`] or [`Self::take_core`].
     #[cfg(test)]
     pub(crate) pause_balance_write:
@@ -1460,6 +1463,8 @@ impl SessionHub {
             pause_truncation: Mutex::new(None),
             #[cfg(test)]
             pause_balance_write: Mutex::new(None),
+            #[cfg(test)]
+            rereads_at_guard: std::sync::atomic::AtomicUsize::new(0),
             truncating: Mutex::new(()),
             rescan_cancels: std::sync::atomic::AtomicU64::new(0),
             truncations: std::sync::atomic::AtomicU64::new(0),
@@ -1637,6 +1642,15 @@ impl SessionHub {
         let n = Arc::clone(&self.rereads_running);
         n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         RereadRunning(n)
+    }
+
+    /// Tests: whether a balance reread waits for the guard another read holds.
+    #[cfg(test)]
+    pub(crate) fn reread_waits(&self) -> bool {
+        self.rereads_at_guard
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+            && self.unloaded.try_lock().is_err()
     }
 
     /// Tests: the balance rereads (and defeat resweeps) still running.
@@ -2906,7 +2920,11 @@ impl SessionHub {
     /// holds keep back, unless the wallet is unloaded; announces them when
     /// they changed.
     pub(crate) fn apply_balance_read(&self, id: WalletId, core: &ManagedWalletInfo) {
+        #[cfg(test)]
+        (self.rereads_at_guard).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg(test)]
+        (self.rereads_at_guard).fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         if unloaded.contains(&id) {
             return;
         }

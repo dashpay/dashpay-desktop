@@ -1562,7 +1562,9 @@ impl NetworkSession {
     /// to key-wallet state (an abandon, the coins re-placed after a load,
     /// the duplicate reconcile), so the mirror can keep a total they undid.
     /// A fork truncation no event announced is applied first
-    /// (`SessionHub::detect_truncation`): the read would hide it.
+    /// (`SessionHub::detect_truncation`): the read would hide it. Before the
+    /// read takes the hub's guard, which an InstantSend lock heard meanwhile
+    /// needs.
     pub(crate) async fn refresh_wallet_state(&self, manager: &Manager, id: WalletId) {
         let wm = manager.wallet_manager_arc();
         let wm = wm.read().await;
