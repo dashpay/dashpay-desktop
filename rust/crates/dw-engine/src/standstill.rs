@@ -86,9 +86,11 @@ pub(crate) enum WaitsFor {
 #[derive(Debug, Default)]
 pub(crate) struct Standstill {
     still: Duration,
-    /// The same for the block headers. Not kept while no peer is there: dash-spv
-    /// asks one that came back anew.
+    /// The same for the block headers. Not kept once no peer was there for
+    /// [`STALE_AFTER`].
     headers_still: Duration,
+    /// How long no peer has been there.
+    alone: Duration,
     looked: Option<Now>,
     /// The last look with the app on screen.
     seen: Option<Now>,
@@ -115,7 +117,7 @@ impl Standstill {
         self.older = false;
     }
 
-    /// Block headers came, or none of the peers from before is there.
+    /// Block headers came.
     pub(crate) fn restart_headers(&mut self) {
         self.headers_still = Duration::ZERO;
     }
@@ -165,6 +167,11 @@ impl Standstill {
         self.unheard = false;
     }
 
+    /// A peer is there.
+    pub(crate) fn has_peer(&mut self) {
+        self.alone = Duration::ZERO;
+    }
+
     /// Looks at the time, with `waits_for`: `None` unless all it needs is there, and
     /// `peers`: whether any is known. Time without that, and a gap, do not count.
     pub(crate) fn look(&mut self, now: Now, waits_for: Option<WaitsFor>, peers: bool) {
@@ -174,7 +181,13 @@ impl Standstill {
             away = now.since(self.seen.replace(now).unwrap_or(now));
         }
         self.unheard |= away >= STALE_AFTER || !peers;
-        if away >= STALE_AFTER || waits_for != Some(WaitsFor::Headers) {
+        if peers {
+            self.has_peer();
+        } else {
+            self.alone += passed;
+        }
+        let others = peers && waits_for != Some(WaitsFor::Headers);
+        if away >= STALE_AFTER || self.alone >= STALE_AFTER || others {
             self.restart_headers();
         }
         if self.hidden || passed >= GAP {
