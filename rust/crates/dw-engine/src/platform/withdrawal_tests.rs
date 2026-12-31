@@ -802,24 +802,21 @@ fn the_rules_are_the_proved_versions_not_the_seed() {
 }
 
 /// Protocol version 16, which charges for a transaction's bytes, becomes active
-/// after the review: nothing is sent at the higher fee, and the next review
-/// shows it.
+/// after the review: what was shown covers its fee too, and no more is taken.
 #[test]
-fn a_withdrawal_reviewed_before_version_16_is_reviewed_again() {
+fn a_withdrawal_reviewed_before_version_16_takes_no_more() {
+    let v = |n| PlatformVersion::get(n).unwrap();
     let w = World::new(3 * DASH);
     let amount = WithdrawAmount::Credits { credits: DASH };
-    w.net.runs(PlatformVersion::get(15).unwrap());
+    w.net.runs(v(15));
     let shown = w.quote(amount).unwrap();
+    let rules = Rules::at(v(16)).unwrap();
+    assert!(withdrawal_metered_bound(v(16)).unwrap() <= rules.fee);
+    assert!(rules.fee <= shown.fee_credits);
     let grant = w.f.grant(shown.grant.max_credits);
-    w.net.runs(PlatformVersion::get(16).unwrap());
-    let refused = w.withdraw(amount, &grant).unwrap_err();
-    assert_eq!(refused.code(), "platform.grant_exceeded");
-    assert!(w.f.unused(&grant) && w.net.sent().is_empty());
-    let again = w.quote(amount).unwrap();
-    assert!(again.fee_credits > shown.fee_credits);
-    let grant = w.f.grant(again.grant.max_credits);
-    w.withdraw(amount, &grant).unwrap();
-    assert_eq!(w.net.sent().len(), 1);
+    w.net.runs(v(16));
+    let out = w.withdraw(amount, &grant).unwrap();
+    assert_eq!((out.credits, w.net.sent().len()), (DASH, 1));
 }
 
 /// The transition the write broadcasts is, byte for byte, dpp's own

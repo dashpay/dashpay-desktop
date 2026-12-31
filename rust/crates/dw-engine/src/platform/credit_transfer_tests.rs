@@ -299,19 +299,20 @@ fn transfer_to_a_foreign_address_is_refused() {
     assert!(w.net.sent().is_empty());
 }
 
-/// Protocol version 16 becomes active after the review: nothing is sent at the
-/// higher fee.
+/// Protocol version 16, whose fee is higher, becomes active after the review:
+/// nothing is sent. It credits no address of the wallet's either, which the
+/// refusal says.
 #[test]
-fn a_transfer_reviewed_before_version_16_is_reviewed_again() {
+fn a_transfer_reviewed_before_version_16_is_not_sent() {
     let w = World::new(2 * DASH);
     let ask = WithdrawAmount::Credits { credits: DASH };
     let v = |n| PlatformVersion::get(n).unwrap();
     let fee = |n| TransferRules::at(v(n)).unwrap().fee;
     assert!(fee(16) > fee(15));
+    let (own, grant) = (w.own(), w.f.grant(DASH + fee(15)));
     w.net.runs(v(16));
-    let grant = w.f.grant(DASH + fee(15));
-    let refused = w.transfer_to(&w.own(), ask, &grant).unwrap_err();
-    assert_eq!(refused.code(), "platform.grant_exceeded");
+    let refused = w.transfer_to(&own, ask, &grant).unwrap_err();
+    assert_eq!(refused.code(), "credits.preflight_refused");
     assert!(w.f.unused(&grant) && w.net.sent().is_empty());
 }
 

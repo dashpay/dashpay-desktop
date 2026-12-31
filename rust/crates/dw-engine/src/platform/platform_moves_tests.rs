@@ -3971,10 +3971,10 @@ fn a_version_rise_inside_the_call_builds_at_the_planned_version() {
     }
 }
 
-/// Protocol version 16 becomes active after the review: a move to the Dash
-/// wallet is not sent at the higher fee.
+/// Protocol version 16 becomes active after the review: what was shown covers
+/// its fee too, and no more is taken.
 #[test]
-fn a_move_reviewed_before_version_16_is_reviewed_again() {
+fn a_move_reviewed_before_version_16_takes_no_more() {
     let one = WithdrawAmount::Credits { credits: DASH };
     let at = |n| PlatformVersion::get(n).unwrap();
     let w = World::new();
@@ -3983,13 +3983,9 @@ fn a_move_reviewed_before_version_16_is_reviewed_again() {
     let shown = w.quote(one).unwrap();
     let grant = w.f.grant(shown.grant.max_credits);
     *w.net.version.lock().unwrap() = at(16);
-    let refused = w.move_to(one, &w.to.clone(), &grant).unwrap_err();
-    assert_eq!(refused.code(), "platform.grant_exceeded");
-    assert!(w.f.unused(&grant) && w.net.sent().is_empty());
-    let again = w.quote(one).unwrap();
-    assert!(again.grant.max_credits > shown.grant.max_credits);
-    let grant = w.f.grant(again.grant.max_credits);
+    assert!(w.quote(one).unwrap().grant.max_credits <= shown.grant.max_credits);
     w.move_to(one, &w.to.clone(), &grant).unwrap();
+    assert_eq!(w.net.sent().len(), 1);
 }
 
 /// #467: at every version with address withdrawals and every input count

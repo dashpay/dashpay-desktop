@@ -6,10 +6,7 @@ use super::too_many_notes::{KINDS, Kind, VALUE, quote, spend};
 use super::*;
 
 fn wallet_at(version: u32, notes: u64) -> Arc<FakeShielded> {
-    let lib = FakeShielded {
-        version,
-        ..Default::default()
-    };
+    let lib = FakeShielded::at(version, version);
     *lib.notes_now.lock().unwrap() = Some((10..10 + notes).map(|n| note(n, VALUE)).collect());
     Arc::new(lib)
 }
@@ -26,7 +23,8 @@ fn quoted(
 }
 
 /// It is refused with its approval unused, and the new review shows the fee it
-/// then takes.
+/// then takes. A move to the wallet's own Platform address is refused for good:
+/// from version 16 on Platform credits no address of this kind.
 #[test]
 fn a_payment_reviewed_before_version_16_is_reviewed_again() {
     let fx = Fixture::new(0);
@@ -40,9 +38,17 @@ fn a_payment_reviewed_before_version_16_is_reviewed_again() {
         let refused = run(&fx, &after, move |s, lib| async move {
             spend(&s, wallet, &lib, kind, credits, &g).await
         });
-        assert_eq!(code(refused), "platform.grant_exceeded", "{kind:?}");
+        let credited = !matches!(kind, Kind::ToPlatform);
+        let why = match credited {
+            true => "platform.grant_exceeded",
+            false => "shielded.spend_refused",
+        };
+        assert_eq!(code(refused), why, "{kind:?}");
         assert!(fx.unused(&grant), "{kind:?}");
         assert!(after.spent().is_empty(), "{kind:?}");
+        if !credited {
+            continue;
+        }
 
         let again = quoted(&fx, &after, kind, credits).unwrap();
         assert!(again.fee_credits > shown.fee_credits, "{kind:?}");
@@ -71,6 +77,9 @@ fn the_most_that_is_offered_is_quoted() {
             (Kind::ToCore, ShieldedSpendKind::Core),
             (Kind::ToPlatform, ShieldedSpendKind::Platform),
         ] {
+            if version == 16 && matches!(kind, Kind::ToPlatform) {
+                continue;
+            }
             for notes in [1, 3, 6] {
                 let lib = wallet_at(version, notes);
                 let most = run(&fx, &lib, move |_, lib| async move {

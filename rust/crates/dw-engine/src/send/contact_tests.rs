@@ -3520,8 +3520,6 @@ fn a_contact_payment_whose_mark_fails_keeps_its_address() {
 /// contact watches ten past the last one paid there, so these stay within.
 #[test]
 fn a_restart_keeps_which_of_a_contacts_addresses_were_paid() {
-    use crate::platform::signers::LockedContactCrypto;
-
     let mut f = fixture(false);
     let request = request(BOB, ME, 2_000_000);
     let stamp = Some(request.account_reference);
@@ -3529,12 +3527,15 @@ fn a_restart_keeps_which_of_a_contacts_addresses_were_paid() {
     f.store(f.bobs_account(contact_xpub(BOB)));
     // As each payment takes its address.
     let taken = |f: &Fixture, payments: u32| -> Vec<Address> {
+        let session = Arc::clone(&f.session);
         f.with_wallet(move |w| async move {
+            let crypto = session.background_crypto(crate::WalletId(w.wallet_id()));
+            let crypto = crypto.await.unwrap();
             let dashpay = w.identity().dashpay();
             let (me, bob) = (id(ME), id(BOB));
             let mut taken = Vec::new();
             for _ in 0..payments {
-                let next = dashpay.reserve_payment_address(&me, &bob, &LockedContactCrypto);
+                let next = dashpay.reserve_payment_address(&me, &bob, &crypto);
                 taken.push(next.await.unwrap());
             }
             taken
