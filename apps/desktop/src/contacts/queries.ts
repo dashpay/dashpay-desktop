@@ -9,11 +9,13 @@ import { queryOptions, useInfiniteQuery, useQuery, useQueryClient, type Query, t
 import type { ActivityFilterName, ContactSortName } from "../api/generated/types";
 import type { Backend } from "../api/backend";
 import { keys, useBackend } from "../api/queries";
+import { usePlatformReach } from "../api/syncItems";
 import { GrantModel } from "../tools/grant";
 import { ContactActions, type Refresh } from "./actions";
 import { nextRead } from "./add";
 import { contactsOwner, NETWORK_LIMIT, type ContactsOwner } from "./model";
 import { enableBanner, type EnableBanner } from "./pane";
+import { due, marked, markOf } from "./searchWait";
 
 /** Whose contacts show (D2): the DashPay status, the shell's query; `retry` reads it again (the
  * page shows "starting" while it runs). */
@@ -72,18 +74,30 @@ export const networkSearchQuery = (b: Pick<Backend, "searchUsers">, walletId: st
 /** How long a network search's answer is shown as current before it is asked again. */
 export const NETWORK_SEARCH_FRESH_MS = 60_000;
 
-/** `networkSearchQuery`; idle while `prefix` is `null`. A failure is shown with Try again, not
- * retried behind the user's back. */
+/** `networkSearchQuery`; idle while `prefix` is `null`. One the app was not ready for is still
+ * running to its reader until it is asked again (`waits`: it says so). One that failed is shown with
+ * Try again, and asked again by itself only when the network is back. */
 export function useNetworkSearch(walletId: string, identity: string, prefix: string | null, limit = NETWORK_LIMIT) {
   const b = useBackend();
-  return useQuery({
-    ...networkSearchQuery(b, walletId, identity, prefix, limit),
+  const { reach, now } = usePlatformReach(walletId);
+  const read = networkSearchQuery({ searchUsers: (...of) => marked(() => b.searchUsers(...of), now) }, walletId, identity, prefix, limit);
+  const search = useQuery({
+    ...read,
     placeholderData: (prev, prevQuery) =>
       prefix !== null && [...searchKey(walletId, identity), prefix].every((k, i) => prevQuery?.queryKey[i] === k) ? prev : undefined,
     enabled: prefix !== null,
     retry: false,
     staleTime: NETWORK_SEARCH_FRESH_MS,
   });
+  const { refetch } = search;
+  const mark = prefix !== null && search.isError && !search.isFetching ? markOf(search.error) : null;
+  useEffect(() => {
+    if (mark && due(mark, reach)) void refetch({ cancelRefetch: false });
+  }, [mark, reach, refetch]);
+  // More names than the first page's are asked for with a button, which offers to try again.
+  const waits = mark?.early === true && limit === NETWORK_LIMIT;
+  const running = waits ? { ...search, status: "pending", data: undefined, error: null, isError: false, isPending: true, isFetching: true } : search;
+  return { ...running, waits } as typeof search & { waits: boolean };
 }
 
 /** One contact's detail: private details, publish state, request times (DP2-09 D1). Under

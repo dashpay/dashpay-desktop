@@ -200,12 +200,14 @@ reset_api; add_today 20 workflow_dispatch in_progress null; write_full_jobs 20
 jq '.jobs[0] |= (.status = "in_progress" | .conclusion = null)' "$work/api/jobs-20.json" > "$work/api/j.tmp"; mv "$work/api/j.tmp" "$work/api/jobs-20.json"
 EVENT=schedule expect "scheduled, while today's nightly runs -> skips" "today false"
 echo '{"jobs":[]}' > "$work/api/jobs-20.json"
-EVENT=schedule expect "scheduled, while today's nightly waits for a machine -> skips" "today false"
+EVENT=schedule expect "scheduled, while another has not decided whether to run its suites -> runs" true
+echo '{"jobs":[{"name":"Regtest suites (T1)","status":"queued","conclusion":null}]}' > "$work/api/jobs-20.json"
+EVENT=schedule expect "scheduled, while the suites of today's nightly wait for a machine -> skips" "today false"
 
 reset_api; add_today 20 schedule completed success; write_full_jobs 20
 EVENT=schedule expect "scheduled, after a scheduled one of today -> skips" "today false"
 
-reset_api; add_today 1000 schedule queued null; echo '{"jobs":[]}' > "$work/api/jobs-1000.json"
+reset_api; add_today 1000 schedule queued null; write_full_jobs 1000
 EVENT=schedule expect "scheduled, beside a later scheduled one -> runs" true
 
 reset_api; add_today 20 workflow_dispatch completed cancelled; write_full_jobs 20
