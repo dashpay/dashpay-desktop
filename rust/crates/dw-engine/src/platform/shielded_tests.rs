@@ -2776,7 +2776,7 @@ fn the_status_counts_what_its_own_operations_left_until_a_pass_finds_it() {
     let once = own(Kind::Sent, 200, Status::Confirmed, &[50], &[&a]);
     let again = own(Kind::Sent, 90, Status::Confirmed, &[52], &[&change]);
     let twice = vec![again, once.clone()];
-    assert_eq!(unseen(twice.clone(), &[change.clone()]), 700);
+    assert_eq!(unseen(twice.clone(), std::slice::from_ref(&change)), 700);
     assert_eq!(unseen(twice, &[change.clone(), note(52, 700)]), 0);
     // So it is when another device on the same recovery phrase spent it: its
     // payment is a scan's row here, and no row of this device's.
