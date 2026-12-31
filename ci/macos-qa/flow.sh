@@ -329,6 +329,10 @@ send() {
   "$ax" press "$pid" '^Send to an address' 10 >/dev/null 2>&1 || true
   "$ax" set "$pid" 'field:Dash address|^Send to' "$to" || return 1
   "$ax" set "$pid" 'field:^Amount' 0.01 || return 1
+  # Send pays from Shielded first where there is some (#3120); this step tests the Dash wallet's payment.
+  "$ax" press "$pid" '^Dash wallet' 20 AXRadioButton || { echo "no Dash wallet to choose under From"; return 1; }
+  # Shielded's confirmation has the same title, so the choice is read back first: a radio button's value is 1 when chosen.
+  "$ax" chosen "$pid" '^Dash wallet' 20 || { echo "the Dash wallet isn't the balance chosen under From; nothing sent"; return 1; }
   "$ax" press "$pid" '^Review$' 120 AXButton || { echo "Review never enabled"; return 1; }
   "$ax" wait "$pid" '^Confirm payment$' 60 || return 1
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1

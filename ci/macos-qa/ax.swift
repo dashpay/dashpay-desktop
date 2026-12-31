@@ -8,6 +8,7 @@
 //   ax wait PID REGEX [SECONDS]              an element whose text matches
 //   ax gone PID REGEX [SECONDS]              no element matches any more
 //   ax press PID REGEX [SECONDS] [ROLE]      AXPress the first enabled match (buttons first)
+//   ax chosen PID REGEX [SECONDS]            a radio button that matches and is the only one chosen of those shown
 //   ax set PID FIELD TEXT                    FIELD: secure:N, textarea:N, field:N or field:REGEX
 //   ax texts PID REGEX                       static texts that match, one per line, in tree order
 //   ax buttons PID REGEX                     button titles that match
@@ -216,6 +217,13 @@ case "press":
     let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
     print("pressed \(role(el)) \(label(el).prefix(80)) (\(err.rawValue))")
     if err != .success { die("AXPress failed: \(err.rawValue)") }
+case "chosen":
+    let r = re(a[3]), secs = a.count > 4 ? Double(a[4])! : 60
+    guard let one = poll(secs, { () -> AXUIElement? in
+        let on = all(pid).filter { role($0) == "AXRadioButton" && str($0, kAXValueAttribute) == "1" }
+        return on.count == 1 && hit(r, on[0]) ? on[0] : nil
+    }) else { die("not the only one chosen: /\(a[3])/") }
+    print(label(one))
 case "set":
     guard a.count >= 5 else { die("set PID FIELD TEXT") }
     guard let f = poll(60, { findField(pid, a[3]) }) else { die("no field \(a[3])") }

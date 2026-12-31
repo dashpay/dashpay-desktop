@@ -412,6 +412,10 @@ class Flow:
                 app.click("pay-tabs-address")
             app.type("pay-address", address)
             app.type("pay-amount", "0.001")
+            # Send pays from Shielded first where there is some (#3120); this step tests the Dash wallet's payment.
+            app.click("pay-from-core")
+            until("the Dash wallet chosen under From", 20, lambda: app.js(
+                "return document.querySelector('[data-testid=\"pay-from-core\"] input')?.checked===true"))
             app.click("pay-continue", 120)
             app.wait("pay-confirm", 60)
             if app.has("pay-confirm-passphrase"):
