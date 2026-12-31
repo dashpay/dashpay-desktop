@@ -189,6 +189,7 @@ rust/crates/dw-engine/src/platform/registration_rows.rs type:Phase
 - rust/crates/dw-protx/src/shared/rawtx.rs SPECIAL_VERSION
 - rust/crates/dw-protx/src/shared/registration.rs PROTX_VERSION_EXT_ADDR
 - rust/crates/dw-psbt/src/psbt/map/global.rs PSBT_GLOBAL_VERSION
+- rust/crates/dw-store-upgrade/src/fork.rs RELEASE_1_0_SCHEMA
 - rust/crates/dw-update-manifest/src/lib.rs SCHEMA
 - rust/crates/dw-uri/src/connect.rs VERSION
 - rust/crates/dw-vault/src/vault/compat.rs LEGACY_BUNDLE_VERSION
