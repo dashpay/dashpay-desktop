@@ -37,21 +37,21 @@ if [[ "$attempt" =~ ^[0-9]+$ ]] && ((attempt > 1)); then
 fi
 
 # nightly_of_today: the id of a run on main, scheduled or started by hand, that was created this UTC day and was not
-# cancelled; empty when there is none. One that skipped its suites, or ended without reaching them, tested nothing
-# and does not count. Of two scheduled ones, the later gives way.
+# cancelled; empty when there is none. It counts once its jobs show that its suites were chosen to run: GitHub lists
+# them when `decide` is done. One that skipped them, ended without them or has not decided yet does not count, so this
+# one runs: a nightly too many is better than none. Of two scheduled ones, the later gives way.
 nightly_of_today() {
-  local runs id status tested
+  local runs id tested
   runs=$(gh api "repos/$repo/actions/workflows/nightly.yml/runs?branch=main&created=%3E%3D$(date -u +%F)&per_page=100") || return 1
   runs=$(jq -r --arg self "$self" '.workflow_runs[]
     | select((.event == "workflow_dispatch" or (.event == "schedule" and .id < ($self | tonumber))) and .head_branch == "main"
         and .conclusion != "cancelled" and (.id | tostring) != $self)
-    | "\(.id) \(.status)"' <<<"$runs") || return 1
-  while read -r id status; do
+    | .id' <<<"$runs") || return 1
+  while read -r id; do
     [[ -n "$id" ]] || continue
     # `decide` skips all suites or none.
     tested=$(gh api --paginate "repos/$repo/actions/runs/$id/jobs?per_page=100") || return 1
-    tested=$(jq -rs --arg status "$status" '[.[].jobs[] | select(.name == "Regtest suites (T1)") | .conclusion]
-      | if . == [] then $status != "completed" else all(. != "skipped") end' <<<"$tested") || return 1
+    tested=$(jq -rs 'any(.[].jobs[]; .name == "Regtest suites (T1)" and .conclusion != "skipped")' <<<"$tested") || return 1
     if [[ "$tested" == true ]]; then echo "$id"; return 0; fi
   done <<<"$runs"
 }
