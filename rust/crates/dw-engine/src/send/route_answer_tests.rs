@@ -27,12 +27,14 @@ const KEPT: &str = "send-route-more:";
 type Told = Result<(), PlatformWalletError>;
 type Handed<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
 
+#[expect(clippy::result_large_err, reason = "the broadcaster's own answer")]
 fn unanswered() -> Told {
     Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
         "no acceptance signal".into(),
     ))
 }
 
+#[expect(clippy::result_large_err, reason = "the broadcaster's own answer")]
 fn refused_with(reason: &str) -> Told {
     Err(PlatformWalletError::TransactionBroadcast(reason.into()))
 }
@@ -1260,7 +1262,7 @@ fn the_record_stays_as_earlier_versions_write_it() {
         stored
     };
     let stored = same(&f, "recorded");
-    assert_eq!(f.shown()[0].accept_earlier, [warned.clone()]);
+    assert_eq!(f.shown()[0].accept_earlier, std::slice::from_ref(&warned));
 
     // As a candidate of this version wrote it.
     f.set(&format!("{KEPT}{}", record.id), None);
@@ -1271,7 +1273,7 @@ fn the_record_stays_as_earlier_versions_write_it() {
     );
     assert_ne!(f.setting(&key).unwrap(), stored);
     let f = f.reopen();
-    assert_eq!(f.shown()[0].accept_earlier, [warned.clone()]);
+    assert_eq!(f.shown()[0].accept_earlier, std::slice::from_ref(&warned));
     assert_eq!(same(&f, "read"), stored);
     let f = f.reopen();
     assert_eq!(f.shown()[0].accept_earlier, [warned]);
