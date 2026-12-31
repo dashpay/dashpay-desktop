@@ -854,42 +854,16 @@ fn a_reopened_tracked_input_keeps_its_lock_and_resumes_after_funding() {
             reopen_with(&mut f, None);
             let funding = Funding::new(&f, action);
             let wallet = &funding.lib.wallet;
+            // The library applies the lock again as it loads: its input is no
+            // coin of the wallet's, locked by the user or not.
             let read = snapshot(&f);
-            let coin = read
-                .coins
-                .iter()
-                .find(|c| c.utxo.outpoint == input)
-                .unwrap();
-            assert!(coin.lock_input && !coin.utxo.is_locked);
-            assert_eq!(coin.user_locked, own_lock);
-            let excluded = !matches!(value, MASTERNODE_COLLATERAL | EVONODE_COLLATERAL) || own_lock;
+            assert!(read.coins.iter().all(|c| c.utxo.outpoint != input));
             f.engine.block_on(async {
                 let fence = funding.lib.fence().await.unwrap();
-                assert_eq!(
-                    wallet
-                        .state()
-                        .await
-                        .core_wallet
-                        .accounts
-                        .standard_bip44_accounts[&key_wallet::ChildIndex::ZERO]
-                        .utxos[&input]
-                        .is_locked,
-                    excluded
-                );
                 assert!(!fence.checked_coins().unwrap().contains(&input));
                 drop(fence);
                 f.session.leases.note_resumed(f.wallet, point.txid);
-                if excluded {
-                    funding.build(free, &[input]).await;
-                } else if other > value {
-                    funding.build(free, &[]).await;
-                } else {
-                    let call = funding.permit().await.unwrap();
-                    let funded = funding.fund(&call).await;
-                    assert_eq!(funded, Err(FundError::CoinsLocked));
-                    assert_eq!(call.signatures().released(), 0);
-                    call.finish_funded(&funded).await;
-                }
+                funding.build(free, &[]).await;
                 {
                     let mut state = wallet.state_mut().await;
                     let row = state.tracked_asset_locks.get_mut(&point).unwrap();
