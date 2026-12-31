@@ -42,8 +42,8 @@ fn held(id: &str, kind: MoveKind, input: (&str, u32, u64, u64), to: &str) -> Mov
             fee_source: true,
             unseen: 0,
         }],
-        credits: credits + Limits::at(PlatformVersion::latest()).unwrap().fee(1),
-        fee_credits: Limits::at(PlatformVersion::latest()).unwrap().fee(1),
+        credits: credits + Limits::at(running()).unwrap().fee(1),
+        fee_credits: Limits::at(running()).unwrap().fee(1),
         expected_duffs: 0,
         to: to.into(),
         fee_from_output: false,
@@ -56,7 +56,7 @@ fn held(id: &str, kind: MoveKind, input: (&str, u32, u64, u64), to: &str) -> Mov
         fee_taken: None,
         group: None,
         unattributed: false,
-        version: Some(PlatformVersion::latest().protocol_version),
+        version: Some(running().protocol_version),
         rule: HOLD_RULE,
         cancel_of: None,
         exit_of: None,
@@ -68,7 +68,7 @@ impl World {
     fn mainnet() -> Self {
         let w = Self::on(DashNetwork::Mainnet);
         assert_eq!(w.network(), Network::Mainnet);
-        assert!(PlatformVersion::latest().protocol_version >= ADDRESS_FUNDS);
+        assert!(running().protocol_version >= ADDRESS_FUNDS);
         w
     }
 
@@ -129,7 +129,7 @@ fn receive_move_and_send_run_on_mainnet_as_on_test_networks() {
         DashNetwork::Regtest,
     ] {
         let w = World::on(network.clone());
-        assert!(PlatformVersion::latest().protocol_version >= ADDRESS_FUNDS);
+        assert!(running().protocol_version >= ADDRESS_FUNDS);
         let a = w.address(0);
         w.net.fund(a, 5 * DASH);
         let (_, theirs) = w.theirs(9);
@@ -296,7 +296,7 @@ fn a_held_max_send_is_retried_on_mainnet_as_max() {
     );
     max.fee_from_output = true;
     max.inputs[0].fee_source = false;
-    max.fee_credits = Limits::transfer_at(PlatformVersion::latest()).fee(1);
+    max.fee_credits = Limits::transfer_at(running()).fee(1);
     max.credits = 3 * DASH;
     w.seed(&max);
     let row = (w.activity().into_iter())

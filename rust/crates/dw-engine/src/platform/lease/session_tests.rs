@@ -99,7 +99,28 @@ fn options() -> crate::SessionOptions {
     }
 }
 
+/// An SDK that sends nothing and has the version mainnet and testnet run
+/// proved: the library reads it before it locks the coins of a Max.
+pub(crate) fn sdk_knowing_the_version() -> dash_sdk::Sdk {
+    let version = crate::platform::platform_moves::tests::running();
+    let sdk = dash_sdk::SdkBuilder::new_mock().with_version(version);
+    let sdk = sdk.build().unwrap();
+    sdk.mock_verified_protocol_version(version.protocol_version)
+        .unwrap();
+    sdk
+}
+
 pub(crate) fn fixture(encrypted: bool) -> Fixture {
+    fixture_with(encrypted, options())
+}
+
+/// [`fixture`] on [`sdk_knowing_the_version`].
+pub(crate) fn fixture_knowing_the_version() -> Fixture {
+    let sdk = Some(sdk_knowing_the_version());
+    fixture_with(false, crate::SessionOptions { sdk, ..options() })
+}
+
+fn fixture_with(encrypted: bool, options: crate::SessionOptions) -> Fixture {
     let dir = dw_testutil::private_tempdir();
     let rec = Arc::new(Recorder::default());
     let engine = Engine::new(
@@ -116,7 +137,7 @@ pub(crate) fn fixture(encrypted: bool) -> Fixture {
     )
     .unwrap();
     let session = engine
-        .block_on(engine.open_network(DashNetwork::Regtest, options()))
+        .block_on(engine.open_network(DashNetwork::Regtest, options))
         .unwrap();
     let pass: Option<&'static [u8]> = encrypted.then_some(PASS);
     engine
@@ -3756,12 +3777,11 @@ impl key_wallet::ExtendedPubKeySigner for RemovingSigner {
 }
 
 /// Review P2b r6 R6-01 (Sol's probe `review_r6_teardown_publication_boundary`):
-/// a lock signed while its wallet left the manager never reaches the
-/// engine's tap. The pinned library still calls its broadcaster, keeps the
-/// lock's row and reservation when the rejection can't be cleaned up, and
-/// reports the outcome unknown (`TransactionBroadcastUnconfirmed`), which
-/// the engine reads as `BroadcastUnknown`, never a refusal; the fork pin
-/// refused it before sending (`WalletRemovedBeforeSend`). Either way the
+/// a lock signed while its wallet left the manager. The library stores the
+/// lock's row before it tracks and sends it, so the engine's tap records the
+/// lock; then it finds the wallet gone, sends nothing and reports the outcome
+/// unknown (`TransactionBroadcastUnconfirmed`), which the engine reads as
+/// `BroadcastUnknown`, never a refusal. Before that row, the
 /// boundary every lock passes is the funding signer, which recorded the
 /// call's `funding_release` row before the vault signed anything. So the
 /// step reads `MaybeSent`, never `NotSent`: no producer of a lock, present
@@ -3814,9 +3834,10 @@ fn mode_b_a_lock_signed_for_a_wallet_that_left_leaves_its_step_maybe_sent() {
         other => panic!("a wallet that left is refused or reported unconfirmed: {other:?}"),
     }
     assert!(permit.signatures().released() > 0);
-    assert!(
-        s.leases.signed_lock_txids(f.wallet, STEP).is_empty(),
-        "no store of the lock reached the tap"
+    assert_eq!(
+        s.leases.signed_lock_txids(f.wallet, STEP).len(),
+        1,
+        "the lock is recorded before anything could send it"
     );
     assert_eq!(
         f.release_rows(STEP),

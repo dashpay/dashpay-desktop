@@ -23,6 +23,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use super::super::flows::FlowKind;
 use super::super::journal_tests::id;
 use super::super::money_gate_tests::{FakePlatform, Proof, gate_session};
+use super::super::platform_moves::tests::running;
 use super::super::requests::tests::{Fixture, keys};
 use super::super::trust::TrustMode;
 use super::*;
@@ -143,7 +144,7 @@ fn the_payout_follows_the_protocol_version() {
 
 #[test]
 fn max_keeps_the_reserve_in_whole_duffs() {
-    let rules = Rules::at(PlatformVersion::latest()).unwrap();
+    let rules = Rules::at(running()).unwrap();
     for balance in [rules.min + rules.fee, DASH + 123_456, 7 * DASH + 999] {
         let credits = rules.credits(balance, WithdrawAmount::All).unwrap();
         assert_eq!(credits % CREDITS_PER_DUFF, 0);
@@ -160,7 +161,7 @@ fn max_keeps_the_reserve_in_whole_duffs() {
 
 #[test]
 fn max_below_the_least_withdrawal_is_insufficient_credits() {
-    let rules = Rules::at(PlatformVersion::latest()).unwrap();
+    let rules = Rules::at(running()).unwrap();
     let balance = rules.min + rules.fee - 1;
     let refused = rules.credits(balance, WithdrawAmount::All).unwrap_err();
     assert_eq!(
@@ -174,7 +175,7 @@ fn max_below_the_least_withdrawal_is_insufficient_credits() {
 
 #[test]
 fn an_amount_is_refused_outside_the_range_or_the_balance() {
-    let rules = Rules::at(PlatformVersion::latest()).unwrap();
+    let rules = Rules::at(running()).unwrap();
     let range = CreditsError::WithdrawalOutOfRange {
         min: rules.min,
         max: rules.max,
@@ -287,7 +288,7 @@ pub(crate) struct FakeWithdrawals {
     /// What `version` answers: the seed until a proved read.
     version: Mutex<&'static PlatformVersion>,
     /// The network's protocol version, which a proved read ratchets to.
-    proved: &'static PlatformVersion,
+    proved: Mutex<&'static PlatformVersion>,
     balance: Mutex<Option<u64>>,
     /// The identity's nonces Drive took.
     used: Mutex<BTreeSet<u64>>,
@@ -343,8 +344,8 @@ pub(crate) fn nonce_of(transition: &StateTransition) -> u64 {
 impl FakeWithdrawals {
     fn new(balance: u64) -> Arc<Self> {
         Arc::new(Self {
-            version: Mutex::new(PlatformVersion::latest()),
-            proved: PlatformVersion::latest(),
+            version: Mutex::new(running()),
+            proved: Mutex::new(running()),
             balance: Mutex::new(Some(balance)),
             used: Mutex::new((1..=4).collect()),
             height: Mutex::new(1),
@@ -365,7 +366,13 @@ impl FakeWithdrawals {
 
     /// A proved read: the SDK takes the network's version.
     fn ratchet(&self) {
-        *self.version.lock().unwrap() = self.proved;
+        *self.version.lock().unwrap() = *self.proved.lock().unwrap();
+    }
+
+    /// The network runs `version`, as the SDK already knows.
+    pub(crate) fn runs(&self, version: &'static PlatformVersion) {
+        *self.proved.lock().unwrap() = version;
+        self.ratchet();
     }
 
     /// The SDK back at a seed below the network's, protocol 13 (the
@@ -488,7 +495,8 @@ impl FakeWithdrawals {
         };
         *balance = Some(after);
         let script = w.output_script().unwrap();
-        let mut document = drive_document(w.amount(), &script, self.proved).unwrap();
+        let mut document =
+            drive_document(w.amount(), &script, *self.proved.lock().unwrap()).unwrap();
         let Document::V0(d) = &mut document;
         d.id = document_id(&w.identity_id(), w.nonce(), &script);
         d.owner_id = w.identity_id();
@@ -736,7 +744,7 @@ pub(crate) fn restart(w: &World) {
 }
 
 fn rules() -> Rules {
-    Rules::at(PlatformVersion::latest()).unwrap()
+    Rules::at(running()).unwrap()
 }
 
 #[test]
@@ -851,7 +859,7 @@ fn the_transition_is_platforms_own_construction() {
             None,
             PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
             nonce,
-            PlatformVersion::latest(),
+            running(),
             None,
         )
         .await

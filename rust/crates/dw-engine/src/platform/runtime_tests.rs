@@ -2149,21 +2149,63 @@ fn a_failed_drain_waits_for_the_back_off_or_an_unlock() {
     engine.block_on(engine.shutdown()).unwrap();
 }
 
-/// Platform's answers about identity `indexes` of [`ABANDON_12`]: an identity
-/// at 0, none elsewhere.
+/// Platform's answers about identity `indexes` of [`ABANDON_12`], to each key an
+/// index is looked up by: an identity at 0, none elsewhere.
 async fn answer_identity_indexes(sdk: &mut dash_sdk::Sdk, indexes: impl Iterator<Item = u32>) {
-    use dash_sdk::platform::types::identity::PublicKeyHash;
-    use dpp::identity::Identity;
-    use key_wallet::{bip32::ExtendedPrivKey, mnemonic::Mnemonic};
-    use platform_wallet::wallet::identity::network::derive_identity_auth_key_hash_from_master;
+    use dash_sdk::platform::identity_keys::{hash_only_master_key_hashes, master_key_hashes};
+    use dash_sdk::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{Identity, KeyType, Purpose, SecurityLevel, v0::IdentityV0};
+    use key_wallet::bip32::KeyDerivationType;
+    use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
     let network = dashcore::Network::Regtest;
-    let phrase = Mnemonic::from_phrase(std::str::from_utf8(ABANDON_12).unwrap()).unwrap();
-    let master = ExtendedPrivKey::new_master(network, &phrase.to_seed("")[..]).unwrap();
+    let phrase = std::str::from_utf8(ABANDON_12).unwrap();
+    let seed = key_wallet::Mnemonic::from_phrase(phrase)
+        .unwrap()
+        .to_seed("");
+    let path = DerivationPath::identity_authentication_path(
+        network,
+        KeyDerivationType::ECDSA,
+        ChildIndex::ZERO,
+        ChildIndex::ZERO,
+    );
+    let master = ExtendedPrivKey::new_master(network, &seed[..]).unwrap();
+    let key = ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap()).public_key;
+    let key = IdentityPublicKeyV0 {
+        id: 0,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: key.to_compressed().to_vec().into(),
+        disabled_at: None,
+    };
+    let registered = Identity::V0(IdentityV0 {
+        id: [7; 32].into(),
+        public_keys: [(0, key.into())].into(),
+        balance: 1_000_000,
+        revision: 0,
+    });
     for index in indexes {
-        let key = derive_identity_auth_key_hash_from_master(&master, network, index, 0).unwrap();
-        let identity = (index == 0)
-            .then(|| Identity::create_basic_identity([7; 32].into(), sdk.version()).unwrap());
-        (sdk.mock().expect_fetch(PublicKeyHash(key), identity).await).unwrap();
+        for asked in master_key_hashes(&seed, network, index).unwrap() {
+            let found = index == 0 && asked.key_type == KeyType::ECDSA_SECP256K1;
+            let identity = found.then(|| registered.clone());
+            (sdk.mock()
+                .expect_fetch(PublicKeyHash(asked.hash), identity)
+                .await)
+                .unwrap();
+        }
+        if index == 0 {
+            continue;
+        }
+        for asked in hash_only_master_key_hashes(&seed, network, index).unwrap() {
+            let query = NonUniquePublicKeyHashQuery {
+                key_hash: asked.hash,
+                after: None,
+            };
+            (sdk.mock().expect_fetch(query, None::<Identity>).await).unwrap();
+        }
     }
 }
 
