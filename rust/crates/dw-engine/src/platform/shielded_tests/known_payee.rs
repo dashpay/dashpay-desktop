@@ -566,6 +566,29 @@ fn a_send_waits_for_the_one_started_before() {
     fx.engine.block_on(waits).unwrap().unwrap();
 }
 
+/// Refused while the one started before is still made, it goes at the next try
+/// once that one is done.
+#[test]
+fn a_send_refused_for_the_one_started_before_goes_after_it() {
+    let fx = Fixture::new(0);
+    let started = earlier::Makes::to(&fx.s, fx.wallet, "", Some(&alice()));
+    let turn = || {
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        fx.engine.block_on(async move {
+            let to = abandoned_payment::To {
+                identity: Some(alice().identity),
+                ..Default::default()
+            };
+            let turn = earlier::turn_to(&s, wallet, &to);
+            let turn = tokio::time::timeout(60 * LOOK, turn).await;
+            turn.expect("an answer").map(drop)
+        })
+    };
+    assert_eq!(turn().unwrap_err().code(), "shielded.earlier_unchecked");
+    drop(started);
+    turn().unwrap();
+}
+
 /// "Send anyway" counts for the person who is paid: an arrival at somebody else
 /// is told all the same, and nothing is noted for them.
 #[test]
