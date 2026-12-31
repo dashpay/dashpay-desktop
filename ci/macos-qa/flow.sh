@@ -370,14 +370,33 @@ send_shielded() {
   # The text after "From" in the confirmation, not the one on the page under it.
   from=$("$ax" texts "$pid" '.' | awk '$0 == "Confirm payment" { seen = 1; label = 0; got = ""; next } !seen || got != "" { next } $0 == "From" { label = 1; next } label { got = $0 } END { print got }')
   [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance, which holds $held; nothing sent"; return 1; }
-  local t0=$SECONDS
+  # Send, the passphrase if asked, and the result: whichever shows, for 15 minutes. A payment refused before it starts leaves the
+  # confirmation there, its Send button back.
+  local t0=$SECONDS all asked=0 back=0 sends
+  sends=$("$ax" buttons "$pid" '^Send$' | wc -l)
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
-  if "$ax" wait "$pid" '^Enter your passphrase to authorize this payment\.$' 5 >/dev/null 2>&1; then
-    "$ax" set "$pid" secure:0 "$pass" || return 1
-    "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
-  fi
-  r=$("$ax" wait "$pid" '^(Payment sent|Payment not sent|Payment status unknown)$' 900) || { echo "no result after $((SECONDS - t0)) s; the app shows: $("$ax" texts "$pid" '[Pp]ayment|Sending|Dash wallet' | tail -n 6 | tr '\n' ';')"; return 1; }
-  [[ "$r" == "Payment sent"* ]] || { echo "result: $r"; return 1; }
+  while :; do
+    sleep 2
+    all=$("$ax" texts "$pid" '.')
+    if grep -qxF 'Payment sent' <<<"$all"; then break; fi
+    if r=$(grep -xE 'Payment not sent|Payment status unknown|The payment was not sent\.' <<<"$all"); then echo "result: $(tr '\n' ' ' <<<"$r")"; return 1; fi
+    if grep -qxF 'Enter your passphrase to authorize this payment.' <<<"$all"; then
+      back=0
+      if ((!asked)); then
+        asked=1
+        "$ax" set "$pid" secure:0 "$pass" || return 1
+        "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
+      fi
+    elif grep -qxF 'Confirm payment' <<<"$all" && (($("$ax" buttons "$pid" '^Send$' | wc -l) >= sends)); then
+      back=$((back + 1))
+    else
+      back=0
+    fi
+    r=$(awk '$0 == "Confirm payment" || $0 == "Sending payment" || $0 == "Payment pending" { got = "" } { got = got $0 "; " } END { print got }' <<<"$all" | tail -c 500)
+    ((back < 5)) || { echo "refused; the app shows: $r"; return 1; }
+    alive || return 1
+    ((SECONDS - t0 < 900)) || { echo "no result after 900 s; the app shows: $r"; return 1; }
+  done
   "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
   "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
   echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s; Shielded held $held"

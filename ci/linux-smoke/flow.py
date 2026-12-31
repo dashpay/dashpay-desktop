@@ -486,7 +486,8 @@ class Flow:
                 if not shown or shown[-1] != now:
                     shown.append(now)
                     print(f"  after {time.monotonic() - begin:.0f} s the app shows: {now}", flush=True)
-                return state() == "sent" or app.has("pay-route-refused")
+                # A stopped payment may still go on by itself or with Resume; one marked failed has ended.
+                return state() == "sent" or app.has("pay-route-refused") or app.has('[data-testid="pay-route-progress"].result-failed')
 
             try:
                 until("the payment's result", 900, over, every=2)
