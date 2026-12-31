@@ -6351,6 +6351,8 @@ fn a_repair_of_a_missing_file_cut_short_is_ended_by_the_next_start() {
 const DELETION_ROOT: &str = "DWD_DELETION_ROOT";
 /// Enough filter files for a deletion that takes a while.
 const DELETION_FILES: u32 = 3_000;
+/// Shares no factor with [`DELETION_FILES`].
+const SCATTER: u32 = 1_999;
 
 /// Starts SPV on chain data with one damaged filter file, scanned to its end.
 #[test]
@@ -6368,7 +6370,16 @@ fn cut_deletion_child() {
     crate::chain_gaps::tests::write_unchecked(&data, DELETION_FILES);
     start_offline_spv(&engine, &session);
     engine.block_on(session.stop_spv()).unwrap();
-    let damaged = data.join("spv/filters/segment_001500.dat");
+    // The deletion takes the files as the file system lists them, on some in
+    // the order they got their names.
+    let filters = data.join("spv/filters");
+    for place in 0..DELETION_FILES {
+        let number = place * SCATTER % DELETION_FILES;
+        let file = filters.join(format!("segment_{number:06}.dat"));
+        std::fs::rename(&file, filters.join("moved")).unwrap();
+        std::fs::rename(filters.join("moved"), &file).unwrap();
+    }
+    let damaged = filters.join("segment_001500.dat");
     let mut bytes = std::fs::read(&damaged).unwrap();
     bytes[0] ^= 1;
     std::fs::write(&damaged, bytes).unwrap();
@@ -6383,8 +6394,7 @@ fn cut_deletion_child() {
 /// done, and the wallet goes back to them. The file system decides what goes
 /// first: with the headers gone the wallet goes back over its last blocks
 /// only. A kill before the first or after the last file leaves none missing:
-/// then another child is killed. On a file system that lists its files in
-/// order (tmpfs) none ever is.
+/// then another child is killed.
 #[test]
 #[ignore = "kills a child process (nightly)"]
 fn kill9_chain_data_deleted_in_part_is_looked_through_again() {
