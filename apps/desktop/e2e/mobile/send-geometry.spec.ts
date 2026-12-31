@@ -474,14 +474,15 @@ test("B-19, B-03: a PIN wallet's review keeps one height from opening to the PIN
   await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
-  // Every frame from Review on, once the sheet's opening slide has ended: the review sheet's height.
+  // Every frame from Review on, once the sheet's opening slide has ended and the amount's keypad has gone: the
+  // review sheet's height.
   await page.evaluate(() => {
     const w = window as unknown as { __heights: number[] };
     w.__heights = [];
     const tick = () => {
       const s = document.querySelector<HTMLElement>('[data-testid="pay-confirm"]');
       const opening = s && [s, ...document.querySelectorAll(".sheet-scrim")].some((e) => e.getAnimations().some((a) => a.playState === "running"));
-      if (s && !opening) w.__heights.push(Math.round(s.getBoundingClientRect().height * 2) / 2);
+      if (s && !opening && !document.querySelector(".amount-keypad")) w.__heights.push(Math.round(s.getBoundingClientRect().height * 2) / 2);
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
