@@ -20,9 +20,12 @@ import { FIXTURE_NOW } from "./wallet";
 export const ROUTE_STEP2_FEE = 40_000;
 const NOW = Math.floor(FIXTURE_NOW.getTime() / 1000);
 
+/** How long a resumed payment waits for its answer. */
+const RESUMED_AFTER_MS = 400;
+
 /** How long a started payment stays on its way unless the scenario says (`World.sendRoutePaysAfterMs`). */
 const PAYS_AFTER_MS = 1_200;
-const STEP2_TXID = "5e".repeat(32);
+export const STEP2_TXID = "5e".repeat(32);
 
 const fail = (code: string, message: string, data: unknown = null): AppError => ({ code, message, data }) as AppError;
 const refused = (reason: string) => fail("send.route_refused", `the two-step payment cannot do this now: ${reason}`, { kind: "reason", reason });
@@ -144,10 +147,24 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     v.auto = { kind: "off" };
     return v;
   },
-  send_route_cancel: ({ walletId, id }: { walletId: string; id: string }, ctx: Ctx): SendRouteView => {
+  send_route_resume: ({ walletId, id }: { walletId: string; id: string }, ctx: Ctx): SendRouteView => {
+    const routes = routesOf(ctx, walletId);
+    const i = routes.findIndex((r) => r.id === id);
+    const v = routes[i];
+    if (!v) throw refused("notFound");
+    if (v.state.kind !== "unknown" || !v.state.held) throw refused(v.state.kind);
+    if (ctx.world.sendRouteFinishRefusal) throw ctx.world.sendRouteFinishRefusal;
+    const { txid } = v.state;
+    routes[i] = { ...v, state: { kind: "sending", txid } };
+    setTimeout(() => answerRoute(ctx, walletId, id, { kind: "sent", txid }), RESUMED_AFTER_MS);
+    return routes[i];
+  },
+  send_route_cancel: ({ walletId, id, unanswered }: { walletId: string; id: string; unanswered: string | null }, ctx: Ctx): SendRouteView => {
     const v = routesOf(ctx, walletId).find((r) => r.id === id);
     if (!v) throw refused("notFound");
-    if (v.state.kind === "sent") throw refused("sent");
+    if (v.state.kind === "sent" || v.state.kind === "sending") throw refused("sent");
+    if (v.state.kind === "unknown" && (!v.state.held || v.state.txid !== unanswered)) throw refused("unsure");
+    if (v.state.kind === "unknown") v.state = { kind: "cancelled", moved: true };
     if (open(v)) v.state = { kind: "cancelled", moved: true };
     v.auto = { kind: "off" };
     return v;
@@ -179,6 +196,16 @@ export function payRoute(ctx: Ctx, walletId: string, id: string): boolean {
   routes[i] = { ...routes[i], state: { kind: "sent", txid: STEP2_TXID }, auto: { kind: "off" } };
   ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [STEP2_TXID] });
   return true;
+}
+
+/** Route `id`'s hand-off got its answer: it reads `state`, and the engine's `historyChanged` has the page read it. */
+export function answerRoute(ctx: Ctx, walletId: string, id: string, state: SendRouteView["state"], auto: SendRouteView["auto"] = { kind: "off" }) {
+  const routes = routesOf(ctx, walletId);
+  const i = routes.findIndex((r) => r.id === id);
+  if (i < 0) return;
+  const arrivedDuffs = state.kind === "ready" ? routes[i].step1ExpectedDuffs : 0;
+  routes[i] = { ...routes[i], state, auto, arrivedDuffs };
+  ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [] });
 }
 
 /** A route in `state` paying the fixture's Dash payee, for scenarios. */

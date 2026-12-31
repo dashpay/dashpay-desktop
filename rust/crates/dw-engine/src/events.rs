@@ -717,6 +717,8 @@ pub(crate) struct SessionHub {
     /// Runs on each SPV peers 0 -> >0 transition: the recorded sweep
     /// chunks are sent again (`coinjoin`); unset in hub-only tests.
     peers_up: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    accepted: OnceLock<Box<dyn Fn(Txid) + Send + Sync>>,
+    look_again: Mutex<HashSet<(WalletId, u32)>>,
     /// Reads a wallet's balances again from the manager, after the event
     /// being applied (`update_balance`).
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
@@ -1294,6 +1296,8 @@ impl SessionHub {
             swept_dead: OnceLock::new(),
             funded: OnceLock::new(),
             peers_up: OnceLock::new(),
+            accepted: OnceLock::new(),
+            look_again: Mutex::default(),
             balance_reread: OnceLock::new(),
             replaced_claims: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
@@ -1524,6 +1528,10 @@ impl SessionHub {
         }
         if !out.is_empty() {
             self.pump.mark_history(wallet, Some(&out));
+        } else if noted {
+            // What a two-step payment says of itself can turn on another's
+            // spend of its coin, which changes no row.
+            self.pump.mark_history(wallet, None);
         }
         if (noted || moved || !out.is_empty())
             && let Some(reread) = self.balance_reread.get()
@@ -1950,6 +1958,39 @@ impl SessionHub {
         drop(events);
         if !wallets.is_empty() {
             rerun(txid, lock.clone(), wallets);
+        }
+    }
+
+    /// Sets what hears of each transaction of this wallet's the network took
+    /// (once).
+    pub(crate) fn attach_accepted(&self, run: Box<dyn Fn(Txid) + Send + Sync>) {
+        let _ = self.accepted.set(run);
+    }
+
+    /// Whether the sync is through and `wallet` has read the chain to `height`.
+    pub(crate) fn has_read_to(&self, wallet: WalletId, height: u32) -> bool {
+        self.tracker().caught_up()
+            && (self.wallet_state(&wallet)).is_some_and(|w| w.synced_height >= height)
+    }
+
+    /// Has the host read `wallet`'s history again once [`Self::has_read_to`]
+    /// `height`.
+    pub(crate) fn look_again_at(&self, wallet: WalletId, height: u32) {
+        let mut waits = self.look_again.lock().unwrap_or_else(|p| p.into_inner());
+        waits.insert((wallet, height));
+    }
+
+    fn look_again(&self) {
+        let waits = {
+            let waits = self.look_again.lock().unwrap_or_else(|p| p.into_inner());
+            waits.clone()
+        };
+        for (wallet, height) in waits {
+            if self.has_read_to(wallet, height) {
+                (self.look_again.lock().unwrap_or_else(|p| p.into_inner()))
+                    .remove(&(wallet, height));
+                self.pump.mark_history(wallet, None);
+            }
         }
     }
 
@@ -4230,6 +4271,14 @@ impl EventHandler for SessionHub {
             let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
             self.fan_out_lock(instant_lock, &unloaded, true);
         }
+        if let SyncEvent::TransactionBroadcastResult {
+            txid,
+            result: dash_spv::BroadcastResult::Accepted { .. },
+        } = event
+            && let Some(run) = self.accepted.get()
+        {
+            run(*txid);
+        }
     }
 
     fn on_progress(&self, progress: &SyncProgress) {
@@ -4268,6 +4317,7 @@ impl EventHandler for SessionHub {
         if headers_synced {
             self.reread_loaded_balances();
         }
+        self.look_again();
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {
             let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
                 .keys()
@@ -4304,6 +4354,7 @@ impl EventHandler for SessionHub {
         {
             self.pump.mark_sync();
         }
+        self.look_again();
     }
 
     fn on_error(&self, error: &str) {

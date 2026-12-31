@@ -281,7 +281,23 @@ impl NetworkSession {
     /// Whether a payment is between its two steps now, or is being sent: that goes on
     /// through a lock. From memory.
     pub fn payment_is_waiting(&self) -> bool {
-        self.platform.broadcasts.load(Ordering::SeqCst) > 0 || self.waiting(|_| true)
+        self.payment_is_being_sent() || self.waiting(|_| true)
+    }
+
+    /// Whether a payment is handed to the network now.
+    fn payment_is_being_sent(&self) -> bool {
+        self.platform.broadcasts.load(Ordering::SeqCst) > 0
+    }
+
+    /// Whether anything is on its way that a restart of the sync could cost its
+    /// answer: a payment, a Shielded call that signs, or a call of a move, a
+    /// top-up, a registration or a withdrawal.
+    pub(crate) fn something_is_being_sent(&self) -> bool {
+        self.payment_is_being_sent()
+            || self.shielded_call_runs()
+            || self.leases().map_or(true, |leases| {
+                (leases.iter()).any(|lease| lease.call_running || lease.in_flight > 0)
+            })
     }
 
     /// A payment is handed to the network until this is dropped.

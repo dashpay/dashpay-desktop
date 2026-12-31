@@ -5147,10 +5147,13 @@ grant: GrantRequest, };
 export type SendRouteSource = "shielded" | "platform";
 
 /**
- * Where a two-step payment stands. `cancelled.moved`: step 1 went out, or
- * may have, so its funds are (or will be) in the Dash wallet.
+ * Where a two-step payment stands. `sent`: the network took it. `sending`:
+ * it is being handed over. `unknown`: it was asked for, and no answer says
+ * whether the network took it; `held`: the wallet still has the transaction
+ * and its coins, so `sendRouteResume` can hand it over again. `cancelled.moved`: step 1 went
+ * out, or may have, so its funds are (or will be) in the Dash wallet.
  */
-export type SendRouteState = { "kind": "moving" } | { "kind": "ready" } | { "kind": "sent", txid: string, } | { "kind": "notMoved" } | { "kind": "cancelled", moved: boolean, };
+export type SendRouteState = { "kind": "moving" } | { "kind": "ready" } | { "kind": "sent", txid: string, } | { "kind": "sending", txid: string, } | { "kind": "unknown", txid: string, held: boolean, } | { "kind": "notMoved" } | { "kind": "cancelled", moved: boolean, };
 
 /**
  * A two-step payment as Pay and Home show it.

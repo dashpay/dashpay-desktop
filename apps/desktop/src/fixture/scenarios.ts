@@ -19,7 +19,7 @@ import { contestedRow, coreActivity, IDENTITY, noIdentity, registered, registeri
 import { identitiesWorld } from "./identities";
 import { newCreditsWorld, topUpStep, withdrawalId, withdrawPayout, type CreditsWorld } from "./topup";
 import { buildCoins, newReceiveWorld, newSendWorld, receiveAddress, type ReceiveWorld, type SendWorld } from "./send";
-import { seededRoute } from "./sendRoute";
+import { seededRoute, STEP2_TXID } from "./sendRoute";
 import { newToolsWorld, type ToolsWorld } from "./tools";
 import { fixtureTrezorXpub, newSettingsWorld, withAutomaticBackups, withRestoreBackup, type SettingsWorld } from "./settings";
 import { partlyUsedLock, restoredFundLock, restoredLock, restoredMany } from "./recovery";
@@ -1091,6 +1091,32 @@ function withRoute(w: World, source: SendRouteSource, state: SendRouteView["stat
   return w;
 }
 
+/** `w` with one two-step payment that was handed over without an answer, and its transaction in the history. */
+function withUnknownRoute(t: ThemeName | null, held: boolean): World {
+  const w = withRoute(base(t), "shielded", { kind: "unknown", txid: STEP2_TXID, held });
+  const [route] = w.sendRoutes![FIXTURE_WALLET_ID];
+  if (held)
+    w.wallets[0].rows = [
+      {
+        txid: STEP2_TXID,
+        recordIndex: 0,
+        txType: "sendToAddress",
+        category: "sent",
+        status: { kind: "unconfirmed", confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null },
+        timestamp: route.createdAt,
+        blockHeight: null,
+        amount: -route.amountDuffs,
+        fee: null,
+        address: route.recipient,
+        label: null,
+        countsTowardBalance: false,
+        involvesWatchOnly: false,
+      },
+      ...w.wallets[0].rows,
+    ];
+  return w;
+}
+
 function trezorWallet(theme: ThemeName | null, paired: boolean): World {
   const w = withStatus(base(theme), { kind: "noIdentity", reason: "watchOnly" });
   w.phrases = {};
@@ -1519,6 +1545,10 @@ const SCENARIOS = {
   "two-step-ready": (t) => withRoute(base(t), "platform", { kind: "ready" }),
   /** A two-step payment from Shielded cancelled after step 1: the funds stay in the Dash wallet. */
   "two-step-cancelled": (t) => withRoute(base(t), "shielded", { kind: "cancelled", moved: true }),
+  /** A two-step payment from Shielded that was handed over, and no answer came. */
+  "two-step-unknown": (t) => withUnknownRoute(t, true),
+  /** As `two-step-unknown`, and the wallet has lost its transaction. */
+  "two-step-unknown-gone": (t) => withUnknownRoute(t, false),
   /** Funded, and payments use the signing window: a two-step payment's step 2 runs on its own. */
   "funded-signing-window": (t) => ({ ...base(t, "default", true), paymentAuth: false }),
   /** Started in this run: step 2 sends on its own once the funds arrive. */
