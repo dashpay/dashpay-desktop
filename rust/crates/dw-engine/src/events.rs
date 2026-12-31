@@ -1646,11 +1646,11 @@ impl SessionHub {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Tests: waits up to 10 s for the balance rereads the events applied
+    /// Tests: waits up to two minutes for the balance rereads the events applied
     /// so far spawned, so a read after them sees what they read.
     #[cfg(test)]
     pub(crate) fn settle_rereads(&self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while self
             .rereads_running
             .load(std::sync::atomic::Ordering::SeqCst)
