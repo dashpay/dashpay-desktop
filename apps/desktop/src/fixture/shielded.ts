@@ -57,6 +57,8 @@ export interface ShieldedWorld {
   scanning?: boolean;
   /** A confirmed move's background refresh runs until this time (ms): the sync reads say syncing. */
   refreshUntil?: number;
+  /** The fee limit of a move or payment from the Dash wallet, which grows with its coins; unset: the usual one. */
+  lockFeeDuffs?: number;
   /** The move's change or new note the refresh has not found yet: the ledger's balance lacks it until then. */
   unseenCredits?: string;
   /** Where the viewing key stands; unset: bound. Not bound, nothing scans and no address reads. */
@@ -340,7 +342,8 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   // A lock that may already be applied (`consumption_unknown`) blocks no new shield; any other pending one does.
   const blocking = s.pendingShields.find((p) => !p.consumptionUnknown);
   if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
-  const total = duffs + LOCK_FEE_DUFFS;
+  const feeDuffs = s.lockFeeDuffs ?? LOCK_FEE_DUFFS;
+  const total = duffs + feeDuffs;
   // As the engine: the main balance must cover the lock and its fee bound, in at most 50 coins.
   const w = wallet(ctx.world, walletId);
   const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
@@ -349,7 +352,7 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   if (w.coins.some((c) => !onCoinJoinAccount(ctx.world, c) && (c.userLocked || c.reserved) && c.excluded === null)) raise(SHIELDED_CODES.coinsLocked, "coins locked");
   const inputs = lockInputs(w, total);
   if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
-  return { duffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
+  return { duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
 }
 
 /** A drain lock's fee bound (`asset_lock_fee_bound`), in duffs. */

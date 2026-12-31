@@ -317,6 +317,38 @@ describe("SendRouteFlow", () => {
     expect(calls.revoked).toEqual(["grant-1"]);
   });
 
+  it.each(["platform.grant_invalid", "send.grant_invalid"] as const)("an approval that ran out as Send was pressed says so, and the next press asks again and pays once: %s", async (code) => {
+    const { api, calls } = fakeVault({ encrypted: true });
+    api.paymentAuthentication.mockResolvedValueOnce(false);
+    let set = 0;
+    const authorizeSet = vi.fn(async (_purposes: unknown, _walletId: string, _credential: { kind: string }) => [{ id: `move-${++set}` }, { id: `pay-${set}` }]);
+    const paid: string[][] = [];
+    const sendRouteStart = vi.fn(async (...args: unknown[]) => {
+      if (sendRouteStart.mock.calls.length === 1) throw appError(code);
+      paid.push([args[5] as string, args[6] as string]);
+      return { ...view({ kind: "moving" }, "shielded"), auto: { kind: "armed" as const } };
+    });
+    const flow = new SendRouteFlow({ ...api, authorizeSet, sendRouteStart } as unknown as SendRouteApi, "wallet");
+    const quote = { source: "shielded" as const, recipient: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", amountDuffs: 1000, step1Credits: "3000000", step1FeeCredits: "1000000", step1ExpectedDuffs: 2000, step2FeeDuffs: 1000, leftOverDuffs: 0, grant: { maxDuffs: 0, maxCredits: "3000000" } };
+    expect(await flow.start(quote)).toBeNull();
+    expect(routeErrorText(flow.error?.error, "start", { credits: String, duffs: String, chain: "test", unit: "DASH" })).toBe("The authorization expired. Send again.");
+    expect([calls.revoked.toSorted(), flow.grants.pending]).toEqual([["move-1", "pay-1"], null]);
+    const again = flow.start(quote);
+    await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
+    expect(sendRouteStart).toHaveBeenCalledTimes(1);
+    await flow.grants.submit("pw");
+    expect(await again).toMatchObject({ id: "r1" });
+    expect(paid).toEqual([["pay-2", "move-2"]]);
+    expect(authorizeSet.mock.calls.map((c) => c[2].kind)).toEqual(["unencrypted", "passphrase"]);
+  });
+
+  it("says to try again where the Dash wallet pays, as a new review takes the place of Send", () => {
+    const f = { credits: String, duffs: String, chain: "test" as const, unit: "DASH" as const };
+    const says = (source: SendRouteView["source"] | "core") => routeErrorText(appError("platform.grant_invalid"), "start", f, source);
+    expect(says("core")).toBe("The authorization expired. Try again.");
+    for (const source of ["shielded", "platform"] as const) expect(says(source)).toBe("The authorization expired. Send again.");
+  });
+
   it("reads as sending from its authorization to Start's answer, and notes the route its sheet watches", async () => {
     const { api } = fakeVault({ encrypted: false });
     let answer: (v: SendRouteView) => void = () => {};

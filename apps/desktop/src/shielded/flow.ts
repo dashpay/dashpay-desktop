@@ -537,6 +537,8 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return kind === "toPlatform" ? t("transfer.shielded.error.toPlatformUnknown") : moveErrorText(e, credits, undefined, undefined, masks);
     case "platform.will_be_sent":
       return kind === "add" ? willBeSentText(d) : moveErrorText(e, credits, undefined, undefined, masks);
+    case "platform.grant_invalid":
+      return kind === "send" ? t("pay.error.grantInvalid") : moveErrorText(e, credits, undefined, undefined, masks);
     default:
       return moveErrorText(e, credits, undefined, undefined, masks);
   }
