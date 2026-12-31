@@ -10,7 +10,7 @@ description = "dash: URI parsing/writing (dash-qt exact and iOS superset), deep-
 [dependencies]
 # Same git source and revision that the platform pin (rust/Cargo.toml) pins, so the
 # workspace resolves one copy whether or not it declares the dependency.
-dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "dd6a3bb18e9fcedaabec4a618896f2075884b121", default-features = false }
+dashcore = { git = "https://github.com/PastaPastaPasta/rust-dashcore", rev = "5bfa4d7479979b7ac8d621087d0f05447e955672", default-features = false }
 dw-units = { path = "../dw-units" }
 bech32 = { version = "0.11.1", default-features = false, features = ["alloc"] }
 zeroize = "1.9.0"
