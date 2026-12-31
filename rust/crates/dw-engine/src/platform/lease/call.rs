@@ -93,11 +93,15 @@ const FUNDING_TYPES: [(AssetLockFundingType, u8); 6] = [
 ];
 
 impl FundingKey {
-    /// A tracked row's key.
+    /// A tracked row's key. A registration lock rebuilt from the chain names
+    /// no identity index: it reads 0, as releases up to 1.0.3 recorded it.
     pub fn of_tracked(lock: &platform_wallet::TrackedAssetLock) -> Self {
         Self {
             funding_type: lock.funding_type,
-            identity_index: lock.identity_index,
+            identity_index: match lock.identity_index {
+                platform_wallet::UNKNOWN_REGISTRATION_SLOT => 0,
+                index => index,
+            },
             account: lock.account_index,
         }
     }

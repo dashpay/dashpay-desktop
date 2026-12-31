@@ -362,7 +362,8 @@ impl SelfSpend {
 /// the chain, with status `RecoveredFromChain`, `InstantSendLocked` or
 /// `Broadcast`, and `funding_family` gives every singleton family
 /// (registration, unbound top-up, invitation, both address top-ups)
-/// identity index 0: the funding account does not encode it. A bound
+/// identity index 0 (a registration's reads 0, [`FundingKey::of_tracked`]):
+/// the funding account does not encode it. A bound
 /// top-up's account is the identity's registration index, so its index is
 /// exact. Trusted, then: a `Built` row (only the live pipeline builds), a
 /// non-zero index, or an `IdentityTopUp` row.

@@ -1492,15 +1492,18 @@ fn an_untrusted_registration_row_is_re_keyed_by_the_identity_it_created() {
     use super::mode_b::{attributed_row, identity_for};
     use platform_wallet::AssetLockStatus as A;
     let out_point = OutPoint::new(txid(1), 1);
-    let lock = tracked_lock(out_point, 0, A::RecoveredFromChain);
     let mine = HashMap::from([(identity_for(out_point), 3)]);
-    let r = attributed_row(&lock, &mine);
-    assert_eq!((r.key, r.trusted), (key(3), true));
-    // Another outpoint's identity (vout 0 of the same transaction): left
-    // as it is, unattributed.
     let other = HashMap::from([(identity_for(OutPoint::new(txid(1), 0)), 3)]);
-    let r = attributed_row(&lock, &other);
-    assert_eq!((r.key, r.trusted), (key(0), false));
+    // As releases up to 1.0.3 rebuilt it from the chain, and as it is now.
+    for unknown in [0, platform_wallet::UNKNOWN_REGISTRATION_SLOT] {
+        let lock = tracked_lock(out_point, unknown, A::RecoveredFromChain);
+        let r = attributed_row(&lock, &mine);
+        assert_eq!((r.key, r.trusted), (key(3), true));
+        // Another outpoint's identity (vout 0 of the same transaction): left
+        // as it is, unattributed.
+        let r = attributed_row(&lock, &other);
+        assert_eq!((r.key, r.trusted), (key(0), false));
+    }
     // A trusted row keeps its key, whatever identity it created.
     let built = tracked_lock(out_point, 0, A::Built);
     let r = attributed_row(&built, &mine);
