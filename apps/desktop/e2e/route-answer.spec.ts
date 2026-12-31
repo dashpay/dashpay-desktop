@@ -103,22 +103,33 @@ test.describe("the sheet of a payment that is handed over", () => {
     await expect(page.getByTestId("pay-route-progress-text")).toContainText("Payment cancelled.");
   });
 
-  test("closed before the answer, Home says that nobody can tell, and the next payment is not stopped", async ({ page }) => {
-    await handedOver(page);
-    await expect(page.getByTestId("pay-route-progress-note")).toHaveText("You can close this. The payment keeps going.");
-    await page.getByTestId("pay-route-close").click();
-    await answer(page, { kind: "unknown", txid: TXID, held: true });
-    await page.getByTestId("sidebar-home").click();
-    await expect(page.getByTestId("route-unknown")).toContainText("Can't tell yet whether 0.50 tDASH was sent");
-    for (const from of ["pay-from-auto", "pay-from-shielded", "pay-from-core"]) {
+  for (const from of ["pay-from-auto", "pay-from-shielded", "pay-from-core"])
+    test(`closed before the answer, Home says that nobody can tell, and the next payment is not stopped: ${from}`, async ({ page }) => {
+      await handedOver(page);
+      // Shielded's change from the payment is found once `found` says so.
+      const found = (yes: boolean) =>
+        page.evaluate((yes) => {
+          const { world, emit } = window.__dwFixture!;
+          world.pending.shielded!.refreshUntil = yes ? undefined : Date.now() + 3_600_000;
+          emit({ kind: "platform", network: world.launch.network.dirName, walletId: world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+        }, yes);
+      await found(false);
+      await expect(page.getByTestId("pay-route-progress-note")).toHaveText("You can close this. The payment keeps going.");
+      await page.getByTestId("pay-route-close").click();
+      await answer(page, { kind: "unknown", txid: TXID, held: true });
+      await page.getByTestId("sidebar-home").click();
+      await expect(page.getByTestId("route-unknown")).toContainText("Can't tell yet whether 0.50 tDASH was sent");
       await page.getByTestId("sidebar-pay").click();
       await page.getByTestId("pay-amount").fill("0.2");
       await page.getByTestId("pay-address").fill(TO);
       await page.getByTestId(from).getByRole("radio").check();
+      if (from !== "pay-from-core") {
+        await expect(page.getByTestId("pay-footer")).toContainText("Waiting for the Shielded balance to refresh after your last move.");
+        await expect(page.getByTestId("pay-continue")).toBeDisabled();
+        await found(true);
+      }
       await expect(page.getByTestId("pay-continue")).toBeEnabled();
-      await page.getByTestId("sidebar-home").click();
-    }
-  });
+    });
 });
 
 test.describe("a payment without an answer, after a restart", () => {
