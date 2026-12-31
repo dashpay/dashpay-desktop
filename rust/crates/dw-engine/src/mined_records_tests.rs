@@ -21,6 +21,7 @@ use super::{balances, block_with, engine_wallet, mined, relay, reopen, rows, sig
 use crate::history::TxStatusKind;
 use crate::mined_records::put_back;
 use crate::session::NetworkSession;
+use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
 use crate::{Engine, WalletId};
 
 const LOCKED: u64 = COIN / 4;
@@ -964,4 +965,82 @@ fn records_are_put_back_where_the_spends_do_not_read() {
     change(&session, id, mend, false);
     let session = reopen(&engine, session);
     assert_eq!(stored_block(&session, id, &p), Some(there), "a later start");
+}
+
+/// A transfer to Shielded the app signed and was closed before it could send.
+/// Offline after the next start, its coin is spent and the total lower by the
+/// amount and its fee; Activity says why, and offers to send it again.
+#[test]
+fn a_lock_signed_and_never_sent_is_listed_and_holds_its_coin() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let [to, change] = [(); 2].map(|()| fresh_address(&engine, &session, id));
+    let credit = credit_address(&engine, &session, id);
+    let paid = funding(9, std::slice::from_ref(&to), COIN);
+    let coin = OutPoint::new(paid.txid(), 0);
+    let unsent = lock(coin, COIN, &credit, &change);
+    let unsent = signed_by_wallet(&engine, &session, id, &to, unsent);
+    block(&engine, &session, id, FUNDED_AT, &paid);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    wait_stored(&session, id, &[paid.txid()]);
+    let row = platform_wallet::TrackedAssetLock {
+        operation_id: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        platform_address_recipients: None,
+        out_point: OutPoint::new(unsent.txid(), 0),
+        transaction: unsent.clone(),
+        account_index: 0,
+        funding_type: platform_wallet::AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        identity_index: 0,
+        amount: LOCKED,
+        status: AssetLockStatus::Built,
+        proof: None,
+    };
+    let changes = platform_wallet::changeset::PlatformWalletChangeSet {
+        asset_locks: Some(platform_wallet::changeset::AssetLockChangeSet {
+            asset_locks: [(row.out_point, (&row).into())].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    (session.live().unwrap().store)
+        .store(id.0, changes)
+        .unwrap();
+
+    let session = reopen(&engine, session);
+    let page = engine
+        .block_on(session.history_page(
+            id,
+            crate::history::HistoryQuery {
+                filter: Default::default(),
+                sort: crate::history::HistorySort::NewestFirst,
+                cursor: None,
+                limit: 100,
+            },
+        ))
+        .unwrap();
+    let row = (page.records.iter())
+        .find(|r| r.txid == unsent.txid().to_string())
+        .expect("listed");
+    assert_eq!(row.status.kind, TxStatusKind::Unconfirmed);
+    assert_eq!(row.amount, -i64::try_from(LOCKED + FEE).unwrap());
+    assert_eq!(row.purpose, Some(crate::history::TxPurpose::Shield));
+    let left = COIN - LOCKED - FEE;
+    assert_eq!(balances(&session, id).total, left);
+    let change = OutPoint::new(unsent.txid(), 1);
+    assert_eq!(coins(&engine, &session, id), [(change, left)]);
+
+    let exits = engine.block_on(session.activity_exits(id, unsent.txid(), true, 1));
+    let exits = exits.unwrap().unwrap();
+    assert_eq!(
+        exits.abandon,
+        Some(ActivityRefusal::Tx(TxActionRefusal::PlatformFunding))
+    );
+    assert_eq!(exits.resend, None, "Resend is offered");
+    let unfinished = engine.block_on(session.dashpay(id).unfinished_transfers());
+    let listed: Vec<_> = (unfinished.unwrap().locks.into_iter())
+        .map(|l| (l.txid, l.duffs))
+        .collect();
+    assert_eq!(listed, [(unsent.txid().to_string(), LOCKED)]);
 }
