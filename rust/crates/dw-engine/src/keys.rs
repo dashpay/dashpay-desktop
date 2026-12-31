@@ -1872,6 +1872,7 @@ impl NetworkSession {
             tracing::warn!(wallet_id = %id, error = %e, "could not raise the lookahead an older build stored; its replay stays owed");
         }
         let (lookahead, raised) = self.apply_stored_ranges(manager, id, false).await;
+        self.watch_given_addresses(manager, id).await;
         // A partial raise still grew some pools, so the restore runs either way.
         if let Err(e) = self.restore_coins(manager, id).await {
             tracing::warn!(wallet_id = %id, error = %e, "could not restore the loaded wallet's coins");
