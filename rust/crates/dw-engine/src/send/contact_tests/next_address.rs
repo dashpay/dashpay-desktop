@@ -375,6 +375,271 @@ fn two_payments_never_go_out_to_one_address() {
     assert_eq!(f.next(), 1);
 }
 
+/// Where one address was used again, an older payment prepared for it can go
+/// out in place of the newer one, but not beside it.
+#[test]
+fn of_an_older_and_a_newer_payment_to_one_address_only_one_goes_out() {
+    for older_first in [true, false] {
+        let f = stored_fixture();
+        let open: Vec<Sent> = (0..9).map(|n| f.pays_bob(10 + n, Net::Accept)).collect();
+        f.unconfirmed(&all(&open));
+        let prepared = |seed: u8| {
+            f.credit(seed, COIN);
+            let d = f.draft(BOB);
+            Seam::install(&d, Net::Accept);
+            let p = f.prepare(&d).unwrap();
+            assert_eq!(paid(&p), f.contact_address(BOB, 9).to_string());
+            (d, p)
+        };
+        let goes_out = |(d, p): (Arc<TxDraft>, Arc<PreparedTx>)| {
+            let sent = Sent {
+                index: 9,
+                tx: p.transaction().unwrap(),
+            };
+            let coins = p.summary().inputs.clone();
+            let ended = f.engine.block_on(d.broadcast(p));
+            if ended.is_ok() {
+                coins.iter().for_each(|i| f.see_spent(i.outpoint));
+            }
+            ended.map(|_| sent)
+        };
+        let [first, older] = [30, 31].map(prepared);
+        let first = goes_out(first).unwrap();
+        // The longest open one: its address is next again.
+        f.unconfirmed(&std::iter::once(&first).chain(&open).collect::<Vec<_>>());
+        let newer = prepared(32);
+        let (one, other) = match older_first {
+            true => (older, newer),
+            false => (newer, older),
+        };
+        goes_out(one).unwrap();
+        let refused = goes_out(other).map(|_| ());
+        assert_eq!(
+            send_failure(refused),
+            SendFailure::PreparedTxSpent,
+            "the older one first: {older_first}"
+        );
+    }
+}
+
+impl Fixture {
+    /// Payouts to Bob that were proved sent at `since`, one to each of his
+    /// addresses at `indexes`.
+    fn paid_out(&self, indexes: std::ops::Range<u32>, since: u64) {
+        for index in indexes {
+            let source = ["platform", "shielded"][index as usize % 2];
+            let reference = format!("payout-{index}");
+            let row = dw_appdb::DpContactPayoutRow {
+                address: self.contact_address(BOB, index).to_string(),
+                since,
+                ..self.payout(BOB, source, &reference, None)
+            };
+            assert_eq!(self.write_payout(row), None);
+            let w = self.wallet.to_string();
+            let sent = (self.session)
+                .appdb_op(move |db| db.settle_dp_contact_payout(&w, &reference, "sent"));
+            assert!(self.engine.block_on(sent).unwrap());
+        }
+    }
+
+    /// The scan reads a block at `height` that pays Bob at `index`, by a
+    /// transaction of no wallet here.
+    fn block_pays(&self, height: u32, index: u32) -> BlockHash {
+        let tx = Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![dashcore::TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([index as u8 + 1; 32]), 0),
+                ..Default::default()
+            }],
+            output: vec![dashcore::TxOut {
+                value: 4_000,
+                script_pubkey: self.contact_address(BOB, index).script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        let hash = crate::mempool_sync_tests::block_with(vec![tx.clone()]).block_hash();
+        crate::mempool_sync_tests::mined(
+            &self.engine,
+            &self.session,
+            self.wallet,
+            height,
+            vec![tx],
+        );
+        self.session.hub.settle_rereads();
+        hash
+    }
+
+    /// What the person sees of the payments to Bob: his activity, the wallet's
+    /// history and its balance.
+    fn shown(&self) -> (Vec<String>, Vec<Txid>, u64) {
+        let history = (self.session.hub.history)
+            .read_wallet(&self.wallet, |h| h.txs.keys().copied().collect());
+        let balance =
+            self.with_wallet(|w| async move { w.state().await.core_wallet.balance.total() });
+        (self.activity(BOB), history, balance)
+    }
+
+    fn tip_at(&self, time: Option<u64>) {
+        self.session.hub.tracker().set_tip_time(500, time);
+    }
+
+    /// The header chain has `hash` at `height`.
+    fn header_at(&self, height: u32, hash: BlockHash) {
+        (self.session.hub).attach_headers(Arc::new(move |h| {
+            Box::pin(async move { (h == height).then_some(hash) })
+        }));
+    }
+}
+
+const NOW: u64 = 1_800_000_000;
+const MONTH: u64 = 30 * 24 * 60 * 60;
+
+/// Payouts that no block has yet keep the app within what the contact's wallet
+/// watches, also after a start. Once a block has one, the addresses go on from
+/// there.
+#[test]
+fn payouts_go_no_further_ahead_until_a_block_has_them() {
+    let mut f = stored_fixture();
+    f.paid_out(0..10, NOW);
+    for start in 0..2 {
+        f.tip_at(Some(NOW + 600));
+        assert_eq!(f.offered(), 0, "start {start}: the oldest again");
+        f.starts();
+    }
+    // One more goes out: to the oldest one's address, not past them.
+    let (net, _) = f.funded(payout::DASH);
+    let grant = f.op_grant(payout::DASH);
+    f.paid(&net, BOB, payout::PAY, &grant).unwrap();
+    drop(net);
+    let paid_to = f.payout_addresses();
+    assert_eq!(paid_to.len(), 11);
+    let index = |to: &String| f.index_from(contact_xpub(BOB), to);
+    assert!(paid_to.iter().map(index).all(|index| index < 10));
+    f.starts();
+    f.tip_at(Some(NOW + 600));
+    assert!(f.offered() < 10);
+
+    let hash = f.block_pays(150, 3);
+    for start in 0..2 {
+        assert_eq!(f.offered(), 10, "start {start}");
+        f.starts();
+        f.tip_at(Some(NOW + 600));
+    }
+    // A second one pays the same address, and the chain has another in its
+    // place: the first still counts.
+    let other = BlockHash::from_byte_array([7; 32]);
+    f.header_at(150, hash);
+    f.block_pays(151, 3);
+    f.header_at(151, other);
+    assert!(f.offered() >= 10);
+    f.header_at(150, other);
+    assert!(f.offered() < 10);
+    f.header_at(150, hash);
+    assert!(f.offered() >= 10);
+}
+
+/// A payout's block counts also where it comes after a start, at an address
+/// past the first ones.
+#[test]
+fn a_payouts_block_counts_after_a_start() {
+    let mut f = stored_fixture();
+    f.paid_out(0..10, NOW);
+    f.tip_at(Some(NOW + 600));
+    f.block_pays(150, 9);
+    let (net, _) = f.funded(payout::DASH);
+    let grant = f.op_grant(payout::DASH);
+    f.paid(&net, BOB, payout::PAY, &grant).unwrap();
+    drop(net);
+    let tenth = f.contact_address(BOB, 10);
+    assert!(f.payout_addresses().contains(&tenth.to_string()));
+
+    f.starts();
+    f.tip_at(Some(NOW + 600));
+    assert!(f.bobs_pool_holds(tenth.clone()));
+    // His account is built again after a start.
+    f.stored(request(BOB, ME, 2_000_000), contact_xpub(BOB));
+    assert!(!f.bobs_pool_holds(tenth.clone()));
+    {
+        let manager = f.session.manager().unwrap();
+        (f.engine).block_on(f.session.reconcile_rescan(&manager, f.wallet));
+    }
+    assert!(f.bobs_pool_holds(tenth));
+    f.paid_out(11..20, NOW);
+    assert!(f.offered() < 20, "its block isn't there yet");
+    f.starts();
+    f.tip_at(Some(NOW + 600));
+    let shown = f.shown();
+    f.block_pays(160, 10);
+    assert_eq!(f.shown(), shown, "the payout is all that is shown");
+    assert_eq!(f.offered(), 20);
+}
+
+/// So does, after as long, one in whose block's place the chain has another.
+#[test]
+fn a_payout_counts_long_after_the_chain_has_another_block() {
+    let f = stored_fixture();
+    f.paid_out(0..10, NOW);
+    f.tip_at(Some(NOW + 600));
+    (0..10).for_each(|n| {
+        f.block_pays(150 + n, n);
+    });
+    f.header_at(159, BlockHash::from_byte_array([7; 32]));
+    f.paid_out(10..19, NOW + 2 * MONTH);
+    for (tip, next) in [
+        (NOW + 600, false),
+        (NOW + MONTH, false),
+        (NOW + 600 + MONTH, true),
+    ] {
+        f.tip_at(Some(tip));
+        assert_eq!(f.offered() == 19, next, "{tip}");
+    }
+}
+
+/// Payouts from long ago count as in a block though nothing noted theirs; not
+/// before, not while the chain's time isn't known, and whatever this computer's
+/// clock said when they were made.
+#[test]
+fn payouts_from_long_ago_let_the_addresses_go_on() {
+    for (since, last_open) in [
+        (NOW, NOW + MONTH - 1),
+        (1, NOW + MONTH - 1),
+        (NOW + MONTH, NOW + 2 * MONTH - 1),
+    ] {
+        let mut f = stored_fixture();
+        f.paid_out(0..10, since);
+        for (tip, next) in [
+            (None, 0),
+            (Some(NOW), 0),
+            (Some(last_open), 0),
+            (Some(last_open + 1), 10),
+        ] {
+            f.tip_at(tip);
+            assert_eq!(f.offered(), next, "made at {since}, {tip:?}");
+            f.starts();
+        }
+    }
+}
+
+/// Payouts and payments from the Dash wallet count together.
+#[test]
+fn payouts_and_payments_share_what_is_watched() {
+    let mut f = stored_fixture();
+    f.paid_out(0..5, NOW);
+    f.tip_at(Some(NOW + 600));
+    let sent: Vec<Sent> = (0..5).map(|n| f.pays_bob(10 + n, Net::Accept)).collect();
+    assert_eq!(indexes(&sent), [5, 6, 7, 8, 9]);
+    for start in 0..2 {
+        f.unconfirmed(&all(&sent));
+        assert!(f.offered() < 10, "start {start}: none is in a block");
+        f.starts();
+        f.tip_at(Some(NOW + 600));
+    }
+    f.unconfirmed(&all(&sent));
+    f.in_blocks(&[&sent[0]]);
+    assert_eq!(f.offered(), 10);
+}
+
 /// A history that lacks a payment: the wallet's own marks count too, also of
 /// an address that was only reserved.
 #[test]

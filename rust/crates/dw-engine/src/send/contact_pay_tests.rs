@@ -14,7 +14,7 @@ use crate::platform::{ActivityFilter, PaymentSource};
 const MOVE: &str = "move-7-0";
 
 impl Fixture {
-    fn payout(
+    pub(super) fn payout(
         &self,
         to: u8,
         source: &str,
@@ -38,7 +38,7 @@ impl Fixture {
 
     /// Writes `row` as a payout's row; `None` when written, else the
     /// holder's txid or reference.
-    fn write_payout(&self, row: DpContactPayoutRow) -> Option<String> {
+    pub(super) fn write_payout(&self, row: DpContactPayoutRow) -> Option<String> {
         let w = self.wallet.to_string();
         (self.engine)
             .block_on(
@@ -76,7 +76,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn activity(&self, to: u8) -> Vec<String> {
+    pub(super) fn activity(&self, to: u8) -> Vec<String> {
         let dp = self.session.dashpay(self.wallet);
         let page = (self.engine)
             .block_on(dp.contact_activity(b58(ME), b58(to), None, ActivityFilter::All))

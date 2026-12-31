@@ -667,6 +667,9 @@ impl HeldSend {
     }
 }
 
+/// Notes the blocks of a wallet's payouts to contacts.
+type PayoutBlocks = Box<dyn Fn(WalletId, Vec<crate::platform::PaidInBlock>) + Send + Sync>;
+
 /// Claims the coins of a wallet's payments a fork took out of their block, above a height.
 type ReplacedClaims = Box<dyn Fn(WalletId, Option<u32>) + Send + Sync>;
 
@@ -725,6 +728,7 @@ pub(crate) struct SessionHub {
     /// Claims the coins of payments a fork took out of their block, and reads
     /// the balances again.
     replaced_claims: OnceLock<ReplacedClaims>,
+    payout_blocks: OnceLock<PayoutBlocks>,
     /// Sweeps a redelivered payment a ChainLock defeat abandoned, before
     /// its balance is published (#1225).
     defeat_resweep: OnceLock<Box<dyn Fn(WalletId, Txid) + Send + Sync>>,
@@ -1300,6 +1304,7 @@ impl SessionHub {
             look_again: Mutex::default(),
             balance_reread: OnceLock::new(),
             replaced_claims: OnceLock::new(),
+            payout_blocks: OnceLock::new(),
             defeat_resweep: OnceLock::new(),
             held_refresh: OnceLock::new(),
             held_refresh_queued: std::sync::atomic::AtomicBool::new(false),
@@ -1544,6 +1549,11 @@ impl SessionHub {
     /// (once).
     pub(crate) fn attach_replaced_claims(&self, run: ReplacedClaims) {
         let _ = self.replaced_claims.set(run);
+    }
+
+    /// Sets what notes the blocks of payouts to contacts (once).
+    pub(crate) fn attach_payout_blocks(&self, run: PayoutBlocks) {
+        let _ = self.payout_blocks.set(run);
     }
 
     /// The coins of `wallet`'s payments a fork took out of their block are claimed
@@ -3544,6 +3554,12 @@ impl SessionHub {
         }
         let now = Some(unix_now());
         self.run_sweep_retry(id);
+        let paid = crate::platform::paid_in_blocks(event);
+        if !paid.is_empty()
+            && let Some(note) = self.payout_blocks.get()
+        {
+            note(id, paid);
+        }
         let carried = carried_txids(event);
         if !carried.is_empty() {
             self.history

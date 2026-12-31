@@ -82,6 +82,7 @@ mod payment_sync;
 mod payments;
 #[cfg(test)]
 mod payments_tests;
+mod payout_blocks;
 mod platform_addresses;
 pub(crate) mod platform_fund;
 #[cfg(test)]
@@ -110,6 +111,7 @@ mod registration_look;
 pub(crate) mod registration_platform;
 mod registration_rows;
 mod registration_shielded;
+pub(crate) use payout_blocks::{PaidInBlock, paid_in_blocks};
 pub(crate) use registration_shielded::preserve_consumed_proofs;
 pub(crate) mod abandoned_payment;
 pub use abandoned_payment::AbandonedPayment;

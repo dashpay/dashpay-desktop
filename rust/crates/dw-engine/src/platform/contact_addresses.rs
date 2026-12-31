@@ -14,7 +14,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use dashcore::{Address, ScriptBuf, Txid};
+use dw_appdb::DpContactPayoutRow;
 use key_wallet::account::account_collection::DashpayAccountKey;
+use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use platform_wallet::PlatformWallet;
@@ -22,8 +25,10 @@ use platform_wallet::PlatformWallet;
 use super::VaultContactCrypto;
 use super::errors::PlatformError;
 use super::payment_locks::{Pair, pair_of};
+use super::payout_blocks::{noted, sent_since};
 use super::signers::LockedContactCrypto;
 use crate::history::WalletHistory;
+use crate::session::Manager;
 use crate::{NetworkSession, WalletId};
 
 /// How many addresses past the last one with a payment in a block a contact's
@@ -31,6 +36,10 @@ use crate::{NetworkSession, WalletId};
 const AHEAD: usize = 10;
 /// How far past the last paid address another paid one is looked for.
 const LOOK: u32 = 50;
+/// How long after it was signed, and after it was first seen as sent, a payout
+/// whose block nothing noted counts as in one, by the time of the chain's tip:
+/// far longer than Platform's daily limit can hold a withdrawal back.
+const LONG_AGO: u64 = 30 * 24 * 60 * 60;
 
 /// What is known of one address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +136,21 @@ impl NetworkSession {
         pair: Pair,
         crypto: Option<&VaultContactCrypto>,
     ) -> Result<Address, PlatformError> {
+        let taken = self.take_contact_address(id, wallet, pair, crypto).await;
+        // The library may have built other contacts' accounts on the way.
+        if let Ok(manager) = self.manager() {
+            self.watch_given_addresses(&manager, id).await;
+        }
+        taken
+    }
+
+    async fn take_contact_address(
+        &self,
+        id: WalletId,
+        wallet: &PlatformWallet,
+        pair: Pair,
+        crypto: Option<&VaultContactCrypto>,
+    ) -> Result<Address, PlatformError> {
         let mut known = self.known_of(id, pair).await?;
         // What the contact changed can build their account anew. The library works
         // it off before it hands out a new address; where the marks count, or one
@@ -144,7 +168,7 @@ impl NetworkSession {
                 return Err(PlatformError::ContextUnavailable);
             }
             if let Some(found) = found {
-                mark_used(wallet, pair, &found).await;
+                mark_used(wallet, pair, &found).await?;
                 if let Some(Next::Again(index)) = choose(&found.uses) {
                     if settled {
                         return Ok(found.all[index].clone());
@@ -164,19 +188,68 @@ impl NetworkSession {
         Err(unread("no address of the contact's is free"))
     }
 
+    /// Watches each contact's addresses as far as payments were given one: a
+    /// payout's block is seen only there. Run at a wallet's load and whenever
+    /// contacts' accounts may have been built.
+    pub(crate) async fn watch_given_addresses(&self, manager: &Manager, id: WalletId) {
+        let path = self.data_dir().join(crate::session::WALLET_DB_FILE);
+        let read = tokio::task::spawn_blocking(move || stored_reach(&path, &id)).await;
+        let reaches = match read.map_err(|e| e.to_string()) {
+            Ok(Ok(reaches)) => reaches,
+            Ok(Err(e)) => {
+                return tracing::warn!(wallet_id = %id, error = %e, "the contacts' addresses do not read");
+            }
+            Err(error) => {
+                return tracing::warn!(wallet_id = %id, %error, "the contacts' addresses do not read");
+            }
+        };
+        let wm = manager.wallet_manager_arc();
+        let mut wm = wm.write().await;
+        let Some((keys, info)) = wm.get_wallet_mut_and_info_mut(&id.0) else {
+            return;
+        };
+        for (key, count) in reaches {
+            let account = keys.accounts.dashpay_external_accounts.get(&key);
+            let managed = (info.core_wallet.accounts.dashpay_external_accounts).get_mut(&key);
+            if let (Some(account), Some(managed)) = (account, managed)
+                && let Err(error) = derive_to(managed, account.account_xpub, count)
+            {
+                tracing::warn!(wallet_id = %id, %error, "a contact's addresses are not all watched");
+            }
+        }
+    }
+
     async fn known_of(&self, id: WalletId, pair: Pair) -> Result<Known, PlatformError> {
         let mut whole = (self.hub.history).read_wallet(&id, has_every_payment);
         let scope = id.to_string();
-        let rows = self
-            .appdb_op(move |db| db.dp_contact_payouts(&scope))
+        let tip = self.hub.tracker().last_tip_time();
+        let (rows, noted) = self
+            .appdb_op({
+                let scope = scope.clone();
+                move |db| Ok((db.dp_contact_payouts(&scope)?, noted(db, &scope)?))
+            })
             .await
             .map_err(|e| unread(e.to_string()))?;
+        let in_blocks = self.still_in_blocks(noted).await;
+        let open: Vec<String> = (rows.iter())
+            .filter(|row| row.state == "sent" && !in_blocks.contains(&row.reference))
+            .map(|row| row.reference.clone())
+            .collect();
+        let seen = self
+            .appdb_op(move |db| sent_since(db, &scope, open, tip))
+            .await
+            .map_err(|e| unread(e.to_string()))?;
+        let long_ago = |row: &DpContactPayoutRow| {
+            let since = seen.get(&row.reference).map(|seen| row.since.max(*seen));
+            (tip.zip(since)).is_some_and(|(tip, since)| tip >= since.saturating_add(LONG_AGO))
+        };
         let network = self.network.core_network();
         let (mut others, mut unknown) = (Vec::new(), 0);
         for row in rows {
             let of = match row.state.as_str() {
                 "not_sent" => continue,
-                "sent" => Use::InBlock,
+                _ if in_blocks.contains(&row.reference) => Use::InBlock,
+                "sent" if long_ago(&row) => Use::InBlock,
                 _ => Use::Open(row.since),
             };
             let to = pair_of(&row.identity, &row.contact);
@@ -365,35 +438,78 @@ async fn settle_changes(
 
 /// Marks each used address of `found` in the contact's account, so that the
 /// library hands out the first free one.
-async fn mark_used(wallet: &PlatformWallet, pair: Pair, found: &Addresses) {
+async fn mark_used(
+    wallet: &PlatformWallet,
+    pair: Pair,
+    found: &Addresses,
+) -> Result<(), PlatformError> {
     let mut wm = wallet.wallet_manager().write().await;
-    let Some((keys, info)) = wm.get_wallet_mut_and_info_mut(&wallet.wallet_id()) else {
-        return;
-    };
+    let (keys, info) = (wm.get_wallet_mut_and_info_mut(&wallet.wallet_id()))
+        .ok_or(PlatformError::WalletNotFound)?;
     let key = account_key(&pair);
     let accounts = &mut info.core_wallet.accounts.dashpay_external_accounts;
     let account = keys.accounts.dashpay_external_accounts.get(&key);
     let (Some(account), Some(managed)) = (account, accounts.get_mut(&key)) else {
-        return;
+        return Err(PlatformError::ContextUnavailable);
     };
     let last = found.uses.iter().rposition(|of| *of != Use::Free);
-    let Some(count) = last.map(|last| last as u32 + 1) else {
-        return;
-    };
-    let source = KeySource::Public(account.account_xpub);
-    for pool in managed.managed_account_type_mut().address_pools_mut() {
-        let have = pool.highest_generated().map_or(0, |last| last + 1);
-        if have < count
-            && let Err(error) = pool.generate_addresses(count - have, &source)
-        {
-            tracing::warn!(%error, "a contact's addresses could not be extended");
-        }
-    }
+    let count = last.map_or(0, |last| last as u32 + 1);
+    derive_to(managed, account.account_xpub, count)?;
     for (address, of) in found.all.iter().zip(&found.uses) {
         if *of != Use::Free {
             managed.mark_address_used(address);
         }
     }
+    Ok(())
+}
+
+/// Derives a contact's first `count` addresses.
+fn derive_to(
+    contact: &mut ManagedCoreFundsAccount,
+    xpub: ExtendedPubKey,
+    count: u32,
+) -> Result<(), PlatformError> {
+    let source = KeySource::Public(xpub);
+    for pool in contact.managed_account_type_mut().address_pools_mut() {
+        let have = pool.highest_generated().map_or(0, |last| last + 1);
+        if have < count {
+            (pool.generate_addresses(count - have, &source)).map_err(|e| unread(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// How many addresses of each contact the wallet's store has up to the last used one.
+fn stored_reach(
+    path: &Path,
+    wallet: &WalletId,
+) -> Result<Vec<(DashpayAccountKey, u32)>, rusqlite::Error> {
+    let conn = read_only(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT user_identity_id, friend_identity_id, MAX(address_index) + 1 \
+         FROM core_address_pool WHERE wallet_id = ?1 AND account_type = ?2 AND used = 1 \
+         GROUP BY user_identity_id, friend_identity_id",
+    )?;
+    let of = rusqlite::params![wallet.0.as_slice(), crate::store_repair::CONTACT_POOL];
+    let rows = stmt.query_map(of, |row| {
+        let key = DashpayAccountKey {
+            index: 0,
+            user_identity_id: row.get(0)?,
+            friend_identity_id: row.get(1)?,
+        };
+        Ok((key, row.get(2)?))
+    })?;
+    // One that does not read leaves the others.
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+fn read_only(path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
 }
 
 /// The addresses of `pair`'s contact that the wallet's store has as used.
@@ -402,11 +518,7 @@ fn stored_marks(
     wallet: &WalletId,
     pair: &Pair,
 ) -> Result<HashSet<ScriptBuf>, rusqlite::Error> {
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    let conn = read_only(path)?;
     let mut stmt = conn.prepare(
         "SELECT script FROM core_address_pool WHERE wallet_id = ?1 AND account_type = ?2 \
          AND user_identity_id = ?3 AND friend_identity_id = ?4 AND used = 1",
