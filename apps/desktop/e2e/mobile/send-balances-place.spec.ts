@@ -1,6 +1,6 @@
 import { expect, test } from "./base";
 import { enterHeld, openPending, PENDING, rowsSeen, watchRows } from "../sendAnyPlace";
-import { openPhone } from "./phone";
+import { openPhone, settle } from "./phone";
 
 // "Any balance" has its place in the phone's From sheet too while Shielded is still being prepared (#3244).
 for (const state of PENDING)
@@ -15,17 +15,12 @@ for (const state of PENDING)
     await expect(any).toContainText("Syncing…");
     await expect(any.getByRole("radio")).toBeDisabled();
     const core = page.getByTestId("pay-from-core");
-    let last = -1;
-    await expect.poll(async () => {
-      const { y } = (await core.boundingBox())!;
-      const still = y === last;
-      last = y;
-      return still;
-    }).toBe(true);
+    await settle(page);
     await watchRows(page);
     await find();
-    // The first scan is not waited for: their Dash address is paid meanwhile.
-    if (state === "is in its first scan") await expect(any.getByRole("radio")).toBeDisabled();
+    await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
+    // A scan is not waited for: their Dash address is paid meanwhile.
+    if (state.includes("scan")) await expect(any.getByRole("radio")).toBeDisabled();
     else await expect(any.getByRole("radio")).toBeChecked();
     await page.waitForTimeout(500);
     expect(await rowsSeen(page)).toHaveLength(1);

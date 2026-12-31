@@ -539,13 +539,15 @@ export function Pay({
   const shieldedRoute = shieldedStatus?.active ? shieldedStatus : null;
   // Nor is its account ready to say whether an earlier payment is open.
   const shieldedUnknown = shieldedUnread || (shieldedRoute !== null && spendsUnread(shieldedRoute));
-  // Whether it can pay comes with its first scan of this session.
-  const shieldedToCome = usesShielded && (shieldedUnknown || (shieldedRoute !== null && !shieldedRoute.ready && shieldedRoute.syncing));
-  // "Any balance" may come under From then: it has its place there from the first, and keeps it while the form is open,
-  // so that no balance moves away under a click.
+  const spendsOff = shieldedSpendsOff(shieldedStatus);
+  // Whether it can pay is still to come: with its status, with its first scan of this session or, holding Dash, with the
+  // wallet's own.
+  const shieldedToCome = usesShielded && !shieldedMissing && !spendsOff
+    && (shieldedUnknown || (shieldedRoute !== null && (shieldedRoute.ready ? creditsToDuffs(shieldedRoute.balance) > 0 : shieldedRoute.account === "bound")));
+  // "Any balance" may come under From then: listed from the first and while the form is open, it moves no other balance
+  // away under a click.
   const anyPlace = useRef(false);
   if (shieldedToCome || shieldedMissing) anyPlace.current = true;
-  const spendsOff = shieldedSpendsOff(shieldedStatus);
   // A later read that fails keeps what the last one answered: the address is read again just before the payment.
   const published = byUsername ? publishedRead.data : undefined;
   const publishedShielded = published?.shielded ?? null;
@@ -1516,13 +1518,17 @@ export function Pay({
     ? payer === "direct" ? (footer.ready ? "shielded" : null) : !ready || !estimate.data ? null : !(estimate.data as FundedEstimate).fundedBy ? "core" : (estimate.data as FundedEstimate).fundedBy!.alone ? "shielded" : "both"
     : toShielded && footer.ready ? (shieldedActive ? "shielded" : "core") : null;
   const anyDuffs = platform ? rows.find((r) => r.source === "platform")?.duffs : accepts ? dashOwn : shieldedTo ? Math.max(shieldedHolds ?? 0, dashOwn ?? 0) : funds.any;
-  const anyWaits = choice !== "auto" && shieldedPays !== true && shieldedToCome;
+  // Listed for its place alone, it is off: the wallet has nothing to choose from until Shielded can pay.
+  const anyOff = choice !== "auto" && !shieldedPays;
+  const anyReason = !anyOff || shieldedToCome ? null
+    : shieldedMissing ? t("pay.shieldedMissing.alone")
+    : shieldedRoute?.ready && !spendsOff ? t("dashpay.topUp.source.shieldedEmpty") : t("dashpay.topUp.source.shieldedAbsent");
   const anyRow: FromRow<SendChoice> = {
-    source: "auto", label: t("pay.funds.any"), balance: anyWaits || discreet || anyDuffs === undefined ? null : shown.briefWithUnit(anyDuffs), duffs: anyDuffs, reason: null,
-    ...(anyWaits && { waits: t("shell.sync.items.syncing"), off: true }),
+    source: "auto", label: t("pay.funds.any"), balance: (anyOff && shieldedToCome) || discreet || anyDuffs === undefined ? null : shown.briefWithUnit(anyDuffs), duffs: anyDuffs, reason: anyReason,
+    ...(anyOff && { off: true, waits: shieldedToCome ? t("shell.sync.items.syncing") : undefined }),
     ...(compact ? payerNames(paying) : paidByText(paying)), ...(leftToWallet && coinjoinPart && { freeable: coinjoinPart }),
   };
-  const sendRows: FromRow<SendChoice>[] = choice === "auto" || ((shieldedPays || anyPlace.current) && !accepts) ? [anyRow, ...rows] : rows;
+  const sendRows: FromRow<SendChoice>[] = choice === "auto" || ((shieldedPays || (usesShielded && anyPlace.current)) && !accepts) ? [anyRow, ...rows] : rows;
   // A balance picked is never switched from: too small, it says so, with the way back to the wallet's choice beside it.
   const pickedRow = rows.find((r) => r.source === choice);
   const offersAny = choice !== "auto" && !onlyOne && shieldedPays === true && entered !== null

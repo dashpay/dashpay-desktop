@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { made, pick } from "./sendFunds";
+import { made } from "./sendFunds";
 import { enterHeld, openPending, PENDING, prepared, rowsSeen, USERNAME, watchRows } from "./sendAnyPlace";
 import { PAYEE } from "./wallet";
 
@@ -35,17 +35,31 @@ for (const state of PENDING)
         if (to === USERNAME) await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
         await page.waitForTimeout(500);
         await prepared(page, state, holds);
-        await expect(any(page).getByRole("radio")).toBeEnabled();
         if (holds) await expect(from(page)).toHaveAttribute("data-source", "auto");
+        else await expect(any(page).getByRole("radio")).toBeDisabled();
+        await expect(any(page)).not.toContainText("Syncing…");
         await page.waitForTimeout(500);
         expect(await rowsSeen(page)).toHaveLength(1);
       });
 
-test("the balances keep their place where Shielded can't be read, as the username is found", async ({ page }) => {
-  await openPending(page, "isn't bound yet", "&fail=shielded_status:feature");
+for (const read of ["fails", "is closed"] as const)
+  test(`the balances keep their place as the username is found where Shielded's read ${read}`, async ({ page }) => {
+    await openPending(page, "isn't bound yet", "&fail=shielded_status:feature", undefined, undefined, read === "is closed" ? { closed: "failed" } : {});
+    await expect(any(page).getByRole("radio")).toBeDisabled();
+    await expect(any(page).getByRole("radio")).toHaveAccessibleDescription("Your Shielded balance couldn't be checked.");
+    await watchRows(page);
+    await page.getByTestId("pay-address").fill(USERNAME);
+    await expect(page.getByTestId("shielded-missing")).toBeVisible();
+    expect(await rowsSeen(page)).toHaveLength(1);
+  });
+
+test("the balances keep their place as Shielded empties while the form is open", async ({ page }) => {
+  await openPending(page, "isn't bound yet");
+  await prepared(page, "isn't bound yet");
+  await expect(from(page)).toHaveAttribute("data-source", "auto");
   await watchRows(page);
-  await page.getByTestId("pay-address").fill(USERNAME);
-  await expect(page.getByTestId("shielded-missing")).toBeVisible();
+  await prepared(page, "isn't bound yet", false);
+  await expect(from(page)).toHaveAttribute("data-source", "core");
   expect(await rowsSeen(page)).toHaveLength(1);
 });
 
@@ -62,17 +76,15 @@ for (const state of PENDING)
   });
 
 for (const to of [USERNAME, PAYEE])
-  test(`with Shielded empty after all, Any balance pays from the Dash wallet: ${to === PAYEE ? "an address" : "a username"}`, async ({ page }) => {
+  test(`with Shielded empty after all, Any balance is off and says why, and the Dash wallet pays: ${to === PAYEE ? "an address" : "a username"}`, async ({ page }) => {
     await openPending(page, "isn't bound yet");
     await page.getByTestId("pay-address").fill(to);
     if (to === USERNAME) await expect(from(page)).toHaveAttribute("data-source", "auto");
     await prepared(page, "isn't bound yet", false);
     await expect(from(page)).toHaveAttribute("data-source", "core");
-    await expect(any(page).getByRole("radio")).toBeEnabled();
-    await pick(page, "auto");
+    await expect(any(page).getByRole("radio")).toBeDisabled();
+    await expect(any(page).getByRole("radio")).toHaveAccessibleDescription("Your Shielded balance is empty.");
     await page.getByTestId("pay-amount").fill("0.0125");
-    await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Dash wallet.");
-    await expect(from(page)).toHaveAttribute("data-source", "auto");
     await page.getByTestId("pay-continue").click();
     await page.getByTestId("pay-confirm-passphrase").fill("demo");
     await page.getByTestId("pay-confirm-send").click();
@@ -83,7 +95,7 @@ for (const to of [USERNAME, PAYEE])
 test("opened with Shielded read and empty, Send lists no Any balance", async ({ page }) => {
   await openPending(page, "isn't bound yet");
   await prepared(page, "isn't bound yet", false);
-  await expect(any(page).getByRole("radio")).toBeEnabled();
+  await expect(any(page)).not.toContainText("Syncing…");
   await page.getByTestId("sidebar-home").click();
   await page.getByTestId("shortcut-send").click();
   await expect(page.getByTestId("pay-from-core")).toBeVisible();
