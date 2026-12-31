@@ -492,6 +492,7 @@ enum When {
 /// How the scripted funding call ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FundScript {
+    Short,
     /// Locked by InstantSend in time.
     Ok,
     /// Broadcast; no InstantSend lock in the window.
@@ -773,6 +774,8 @@ impl Fake {
                     duffs: COIN,
                     inputs: 2,
                     protected: 0,
+                    held_duffs: 0,
+                    held_reason: None,
                 },
                 proof_arrives: true,
                 contested: [CONTESTED.to_string()].into(),
@@ -984,6 +987,18 @@ impl RegistrationLib for Fake {
         let script = self.w().fund_script.unwrap_or(FundScript::Ok);
         self.w().funds += 1;
         match script {
+            FundScript::Short => {
+                self.w().spendable = Spendable {
+                    inputs: 1,
+                    held_duffs: 100_000_000,
+                    held_reason: Some(super::MaxHeldReason::UserLocked),
+                    ..Default::default()
+                };
+                return Err(FundError::Insufficient {
+                    needed: permit.funding_charge(),
+                    available: 0,
+                });
+            }
             FundScript::FailUntracked => {
                 return Err(FundError::NotSent(PlatformError::Internal {
                     detail: "no coins".into(),
@@ -1082,6 +1097,7 @@ impl RegistrationLib for Fake {
             | FundScript::LockedMidway
             | FundScript::LostUntracked
             | FundScript::RemovedBeforeSend
+            | FundScript::Short
             | FundScript::OverInputCap => unreachable!(),
         };
         self.maybe_hang(Call::Fund, When::After).await;
@@ -2341,6 +2357,67 @@ fn a_funding_refused_during_a_replay_waits_for_sync() {
         f.settle(draft);
         assert_eq!(phase(&f.row(draft)), Phase::Done);
     }
+}
+
+#[test]
+fn a_late_shortfall_reports_the_held_coin_on_the_registration() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().fund_script = Some(FundScript::Short);
+    let draft = f.insert(core_row(PLAIN));
+    f.drive(&lib, draft, Some(f.lease()), false);
+    let status = f.status(&lib, draft);
+    assert!(!status.funds_committed);
+    let failure = status.failure.unwrap();
+    assert!(failure.retryable);
+    assert_eq!(failure.code, "registration.funding_insufficient");
+    assert_eq!(
+        failure.needed,
+        Some(flow::LOCK_DUFFS + flow::fee_bound_worst(1))
+    );
+    assert_eq!(failure.available, Some(0));
+    assert_eq!(failure.held, Some(COIN));
+    assert_eq!(failure.held_reason, Some(super::MaxHeldReason::UserLocked));
+}
+
+#[test]
+fn a_draft_waits_for_replay_before_reporting_too_little_free_dash() {
+    let f = fixture(false);
+    let lib = f.fake();
+    let draft = f.insert(core_row(PLAIN));
+    {
+        let mut w = lib.w();
+        w.replay = Some(PlatformError::ContextUnavailable);
+        w.spendable = Spendable {
+            held_duffs: COIN,
+            held_reason: Some(super::MaxHeldReason::Reserved),
+            ..Default::default()
+        };
+    }
+    f.spawn(&lib, draft, Some(f.lease()));
+    eventually("the draft waits or fails", || {
+        let status = f.status(&lib, draft);
+        status.waiting == Some(RegistrationWait::Sync) || status.failure.is_some()
+    });
+    let status = f.status(&lib, draft);
+    assert_eq!(
+        status.waiting,
+        Some(RegistrationWait::Sync),
+        "{:?}",
+        status.failure
+    );
+    assert_eq!(lib.w().funds, 0);
+    {
+        let mut w = lib.w();
+        w.replay = None;
+        w.spendable = Spendable {
+            duffs: COIN,
+            inputs: 1,
+            ..Default::default()
+        };
+    }
+    f.settle(draft);
+    assert_eq!(phase(&f.row(draft)), Phase::Done);
 }
 
 /// 0.1.x-bal §1: a rescan the user stopped part way holds the funding
@@ -3843,7 +3920,7 @@ fn a_replay_outranks_a_held_coin() {
         height: 1_000,
     });
     let fence = || f.engine.block_on(lib.fence()).map(drop);
-    assert_eq!(fence(), Err(FundError::CoinsLocked));
+    assert_eq!(fence(), Ok(()));
     checkpoint(500);
     assert_eq!(
         f.engine.block_on(lib.replay_refusal()),
@@ -3869,12 +3946,10 @@ fn a_replay_outranks_a_held_coin() {
         Err(FundError::Refused(PlatformError::Storage { .. }))
     ));
     (live.store.forks.followed).set_not_taken_back(f.wallet, false);
-    assert_eq!(fence(), Err(FundError::CoinsLocked));
+    assert_eq!(fence(), Ok(()));
 }
 
-/// R1-07: a user-locked coin is outside the funding balance, and since the
-/// pinned asset-lock builder cannot be told to skip it (it selects it, as
-/// the offline build shows), a registration is refused while it is locked.
+/// A manual lock leaves the coin out of the funding balance.
 #[test]
 fn real_spendable_excludes_a_manually_locked_coin() {
     let f = fixture(false);
@@ -3884,7 +3959,7 @@ fn real_spendable_excludes_a_manually_locked_coin() {
         .unwrap();
     let lib = Arc::new(f.pw_lib(&wallet));
     let spendable = f.engine.block_on(lib.spendable()).unwrap();
-    assert_eq!((spendable.duffs, spendable.protected), (0, 1));
+    assert_eq!((spendable.duffs, spendable.protected), (0, 0));
 
     // No Platform here: the search before a first identity was just done.
     f.session.platform.identity_checks.note_search(f.wallet);
@@ -3895,10 +3970,13 @@ fn real_spendable_excludes_a_manually_locked_coin() {
         request(PLAIN),
         f.grant(COIN, 10 * COIN * 1000, Credential::None),
     ));
-    assert_eq!(started.unwrap_err().code(), "registration.coins_locked");
+    assert_eq!(
+        started.unwrap_err().code(),
+        "registration.funding_insufficient"
+    );
     assert!(f.rows().is_empty());
 
-    // Why: the builder spends the locked coin (offline build only).
+    // Without the fence, the offline builder selects the coin.
     let lease = f.lease();
     let signer = lease.uncounted_funding_signer().unwrap();
     let (tx, _) = f
@@ -4187,7 +4265,7 @@ fn reads_reserved(f: &Fixture, coin: OutPoint) -> bool {
 
 /// Sol r2 R2-04 (DEC-173 (3)): a funding's coin check and the library's
 /// selection and signing run under the wallet's coin fence, so "Lock
-/// unspent" completes before the check (and the funding is refused) or
+/// unspent" completes before the check (and the coin is left out) or
 /// after the lock is built, never between them. The fence comes down when
 /// the built lock is tracked, its inputs then reading reserved.
 #[test]
@@ -4234,15 +4312,15 @@ fn a_coin_lock_waits_for_the_funding_it_did_not_precede() {
     // Selected before the lock, and reserved from the build on.
     assert!(inputs.contains(&coin));
     assert!(reads_reserved(&f, coin));
-    // With the lock in place the next funding is refused before the library.
+    // The next funding can proceed with this input reserved.
     let refused = f.engine.block_on(lib.fence()).map(drop);
-    assert_eq!(refused, Err(FundError::CoinsLocked));
+    assert_eq!(refused, Ok(()));
 }
 
 /// DEC-173 (3) on E0-04 §2a.6's coin view: a built lock's inputs read
 /// reserved while the library tracks the lock, so no engine build spends
-/// them, yet they hold no funding back (the library reserves them itself);
-/// once the library untracks the lock (positively not sent) they are free,
+/// them. The funding fence leaves these inputs out of selection.
+/// Once the library untracks the lock (positively not sent) they are free,
 /// with no reservation of the engine's to clean up.
 #[test]
 fn a_built_lock_keeps_its_inputs_from_other_spends() {
@@ -5343,6 +5421,7 @@ fn another_lock_awaiting_its_resend_holds_the_funding_without_failing_the_row() 
     assert_eq!(lib.counts(), (1, 1));
 }
 
+mod funding_coins;
 mod invitation;
 #[cfg(unix)]
 mod kill9;
@@ -5549,10 +5628,10 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     assert_eq!(inputs, vec![coin]);
 }
 
-/// Credits `value` to the wallet's next BIP44 receive address: put
-/// straight in the account, or through key-wallet's own processing of a
-/// ChainLocked block (which keeps only the txid of its record). No event
-/// reaches the history.
+/// Credits `value` to the wallet's next BIP44 receive address, a coin of its
+/// own each time: put straight in the account, or through key-wallet's own
+/// processing of a ChainLocked block (which keeps only the txid of its
+/// record). No event reaches the history.
 async fn credit_unseen(
     f: &Fixture,
     wallet: &platform_wallet::PlatformWallet,
@@ -5572,15 +5651,17 @@ async fn credit_unseen(
         script_pubkey: address.script_pubkey(),
     };
     if !chain_locked {
-        let outpoint = OutPoint::new(Txid::from_byte_array([0xea; 32]), 0);
-        let mut utxo = key_wallet::Utxo::new(outpoint, output, address, 1, false);
-        utxo.is_confirmed = true;
         let mut state = wallet.state_mut().await;
-        (state.core_wallet.accounts.standard_bip44_accounts)
+        let utxos = &mut (state.core_wallet.accounts.standard_bip44_accounts)
             .get_mut(&key_wallet::ChildIndex::ZERO)
             .unwrap()
-            .utxos
-            .insert(outpoint, utxo);
+            .utxos;
+        let txid = Txid::from_byte_array([0xea; 32]);
+        let vout = utxos.keys().filter(|o| o.txid == txid).count();
+        let outpoint = OutPoint::new(txid, vout as u32);
+        let mut utxo = key_wallet::Utxo::new(outpoint, output, address, 1, false);
+        utxo.is_confirmed = true;
+        utxos.insert(outpoint, utxo);
         return outpoint;
     }
     let tx = dashcore::Transaction {
@@ -5619,7 +5700,7 @@ async fn credit_unseen(
 /// ChainLocked) credited after the funding's coin check and before the
 /// library's selection, the wallet's only coin: the builder takes it, and
 /// the funding signer refuses it before any signature, as no coin the check
-/// read free. The funding reads `CoinsLocked` with nothing signed, so none
+/// read free. The funding reads `CoinsChanged` with nothing signed, so none
 /// sent, and no lock tracked; the call ends `Cancelled` with its Funding
 /// charge refunded and the step `NotSent`, nothing for Repair. The next
 /// attempt's check reads the coin and refuses before the library; once
@@ -5666,7 +5747,7 @@ fn a_collateral_sized_coin_credited_after_the_coin_check_funds_no_lock() {
             Some((chain_locked, true)),
             "{case}"
         );
-        assert_eq!(funded, Err(FundError::CoinsLocked), "{case}");
+        assert_eq!(funded, Err(FundError::CoinsChanged), "{case}");
         assert_eq!(released, 0, "{case}: refused before any signature");
         assert_eq!(outcome, FlowOutcome::Cancelled, "{case}");
         assert!(!f.session.leases.funding_signatures_out(f.wallet), "{case}");

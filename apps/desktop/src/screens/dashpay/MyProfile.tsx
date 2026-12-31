@@ -316,7 +316,7 @@ function Credits({
   const [tipDismissed, setTipDismissed] = useState(false);
   const C = PROFILE_COPY.credits;
   const result = flow.rowResult;
-  const rowText = result && (result.error ? topUpErrorText(result.error, inputs.amount, inputs.discreet) : result.outcome && outcomeText(result.outcome, () => "", inputs.amount).title);
+  const rowText = result && (result.error ? topUpErrorText(result.error, inputs.amount, inputs.discreet, inputs.display) : result.outcome && outcomeText(result.outcome, () => "", inputs.amount).title);
   // Why Top up is off, already said beside the row's Finish: not said twice.
   const saidInRow = !!rowText && rowText === model.topUp.reason && model.pending.some((p) => p.txid === result?.txid);
   return (

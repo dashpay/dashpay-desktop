@@ -404,7 +404,7 @@ pub struct CountingFundingSigner {
 #[derive(Debug)]
 struct CheckedInputs {
     free: Arc<std::collections::HashSet<OutPoint>>,
-    refused: std::sync::atomic::AtomicBool,
+    refused: std::sync::OnceLock<OutPoint>,
 }
 
 /// What one drain's build must spend and pay: the plan's coins (outpoint,
@@ -607,15 +607,16 @@ impl CountingFundingSigner {
     /// credited since that read (one awaiting its history event, say) could
     /// be taken. Such a build is refused when the builder shows it, before
     /// any signature, and the call abandoned, as [`Self::with_input_cap`]'s;
-    /// the funding reads `CoinsLocked` and the next attempt reads the coins
-    /// again. A drain checks its own plan instead ([`Self::with_drain_cap`]).
+    /// the funding reports the refused input. Ordinary held coins are
+    /// fenced out before this check. A drain
+    /// checks its own plan instead ([`Self::with_drain_cap`]).
     pub(crate) fn with_checked_inputs(
         mut self,
         free: Arc<std::collections::HashSet<OutPoint>>,
     ) -> Self {
         self.checked = Some(Arc::new(CheckedInputs {
             free,
-            refused: std::sync::atomic::AtomicBool::new(false),
+            refused: std::sync::OnceLock::new(),
         }));
         self
     }
@@ -623,7 +624,11 @@ impl CountingFundingSigner {
     /// Whether the build was refused for an input its funding's coin check
     /// did not read free ([`Self::with_checked_inputs`]).
     pub(crate) fn coins_changed(&self) -> bool {
-        (self.checked.as_ref()).is_some_and(|c| c.refused.load(std::sync::atomic::Ordering::SeqCst))
+        self.refused_input().is_some()
+    }
+
+    pub(crate) fn refused_input(&self) -> Option<&OutPoint> {
+        self.checked.as_ref()?.refused.get()
     }
 
     /// Signs only `plan`'s build: one whose inputs or outputs are not the
@@ -800,9 +805,7 @@ impl key_wallet::Signer for CountingFundingSigner {
             && self.drain.is_none()
             && let Some(outside) = inputs.iter().find(|u| !checked.free.contains(&u.outpoint))
         {
-            checked
-                .refused
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = checked.refused.set(outside.outpoint);
             self.count.abandon();
             return Err(SignerError::PathNotAllowed(format!(
                 "input {} is not a coin the funding's check read free",

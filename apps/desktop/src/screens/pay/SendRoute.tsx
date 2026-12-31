@@ -233,7 +233,9 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
   // Refused while a payment is open (another one, or this one recorded before its move failed): its
   // sheet finishes or cancels it.
   const other = refused !== null ? (routes.data?.find(routeOpen) ?? null) : null;
-  const reviewsAgain = refusedForEarlier(flow.error?.error);
+  // The Dash wallet's approval is for the fee it was reviewed with. A coin that came since may change that, which reads
+  // the same as an approval that ran out: another press would be refused again, a new review helps with both.
+  const reviewsAgain = refusedForEarlier(flow.error?.error) || (quote.source === "core" && isCode(flow.error?.error, "platform.grant_invalid"));
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   // A paid route's Done (or Escape) forgets it: nothing of a finished payment stays on Send. A
   // refusal to forget it is left to its card, which shows it.

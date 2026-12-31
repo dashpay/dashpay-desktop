@@ -144,6 +144,31 @@ fn a_drain_plan_refuses_a_held_or_unconfirmed_coin_too_many_coins_or_too_little(
     drain::plan_of(&at(min), fee).unwrap();
 }
 
+#[test]
+fn plan_of_max_prioritizes_two_held_mixed_coins_in_either_order() {
+    let mut held = coins();
+    for (coin, reason) in held
+        .iter_mut()
+        .zip([MaxHeldReason::Reserved, MaxHeldReason::UserLocked])
+    {
+        coin.held = true;
+        coin.held_reason = Some(reason);
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            drain::plan_of_max(&held, 0).unwrap_err(),
+            ShieldedError::MaxHeld {
+                reason: MaxHeldReason::UserLocked
+            }
+        );
+        assert_eq!(
+            drain::plan_of(&held, 0).unwrap_err(),
+            ShieldedError::CoinsLocked
+        );
+        held.reverse();
+    }
+}
+
 /// A library that cannot spend from the key set refuses the drain before
 /// anything else: the grant is kept, no coin is drained and no lock is
 /// funded. When it can again, the same drain runs.

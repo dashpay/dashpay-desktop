@@ -57,6 +57,7 @@ codes! {
         InProgress = "registration.in_progress",
         FundingInsufficient = "registration.funding_insufficient",
         CoinsLocked = "registration.coins_locked",
+        CoinsChanged = "registration.coins_changed",
         IslockTimeout = "registration.islock_timeout",
         Recoverable = "registration.recoverable",
         AlreadyHasUsername = "registration.already_has_username",
@@ -223,11 +224,18 @@ impl From<ShieldedError> for AppError {
                 ShieldedCode::InsufficientFunds,
                 Some(ErrorData::Credits { needed, available }),
             ),
-            S::FundingInsufficient { needed, available } => (
+            S::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 ShieldedCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             S::BelowMinimum { min, max } => (
@@ -444,14 +452,22 @@ impl From<RegistrationError> for AppError {
                 RegistrationCode::InProgress,
                 Some(ErrorData::Draft { draft }),
             ),
-            R::FundingInsufficient { needed, available } => (
+            R::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 RegistrationCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             R::CoinsLocked => (RegistrationCode::CoinsLocked, None),
+            R::CoinsChanged => (RegistrationCode::CoinsChanged, None),
             R::IslockTimeout => (RegistrationCode::IslockTimeout, None),
             R::Recoverable { draft } => (
                 RegistrationCode::Recoverable,
@@ -748,11 +764,18 @@ impl From<CreditsError> for AppError {
         use CreditsError as C;
         let message = e.to_string();
         let (code, data) = match e {
-            C::FundingInsufficient { needed, available } => (
+            C::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 CreditsCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             C::BelowMinimum { min, max } => (
@@ -917,6 +940,8 @@ mod tests {
             RegistrationError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             RegistrationError::CoinsLocked,
             RegistrationError::IslockTimeout,
@@ -1009,6 +1034,8 @@ mod tests {
             CreditsError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             CreditsError::BelowMinimum { min: 5, max: None },
             CreditsError::CoinsLocked,
@@ -1070,6 +1097,8 @@ mod tests {
             ShieldedError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             ShieldedError::BelowMinimum { min: 5, max: None },
             ShieldedError::CoinsLocked,

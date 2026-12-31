@@ -1056,7 +1056,7 @@ fn a_quote_the_wallet_cannot_pay_is_refused_with_what_it_needs() {
     let short = tauri::async_runtime::block_on(check_affordable(&session, wallet, &quote)).unwrap_err();
     assert_eq!(serde_json::to_value(short.code).unwrap(), json!("send.amount_exceeds_balance"));
     match short.data {
-        Some(ErrorData::Duffs { needed: Some(needed), available: 0 }) => assert!(needed >= 12_345_678, "{needed}"),
+        Some(ErrorData::Duffs { needed: Some(needed), available: 0, .. }) => assert!(needed >= 12_345_678, "{needed}"),
         other => panic!("{other:?}"),
     }
     let unreadable = GiftInvoice { address: "not-an-address".into(), duffs: 12_345_678 };

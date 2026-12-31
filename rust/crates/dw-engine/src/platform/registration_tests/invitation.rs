@@ -360,6 +360,8 @@ fn a_wallet_without_coins_or_sync_claims() {
         duffs: 0,
         inputs: 0,
         protected: 0,
+        held_duffs: 0,
+        held_reason: None,
     };
     lib.ready.store(false, Ordering::SeqCst);
     let draft = f.insert(invitation_row(&stash(&f), Some(INVITER)));
@@ -510,7 +512,9 @@ fn the_start_refuses_what_cannot_be_claimed() {
         err,
         RegistrationError::FundingInsufficient {
             needed,
-            available: 300_000
+            available: 300_000,
+            held: None,
+            held_reason: None,
         }
     );
     // D7: a wallet with an identity.

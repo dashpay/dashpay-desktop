@@ -106,7 +106,8 @@ export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, sour
       if (e.code === SHIELDED_CODES.coinsLocked) return t("pay.route.coinsUnusable");
     }
     if (e.code.startsWith("shielded.")) return shieldedErrorText(e, f.credits, f.duffs, source === "core" ? "add" : "out", false, false, false, false, f);
-    return (e.code.startsWith("send.") ? sendErrorText(e, f.chain, f.unit)?.text : null) ?? moveErrorText(e, f.credits, undefined, undefined, f);
+    // Where the Dash wallet pays, its review takes the place of Send (SendRoute.tsx): "Try again."
+    return (e.code.startsWith("send.") || (e.code === "platform.grant_invalid" && source !== "core") ? sendErrorText(e, f.chain, f.unit)?.text : null) ?? moveErrorText(e, f.credits, undefined, undefined, f);
   }
   // Neither says that the payment failed: it may have been sent.
   if (call === "resume" || (call === "cancel" && isAppError(e) && !e.code.startsWith("send.")))

@@ -541,6 +541,7 @@ pub struct CallPermit {
     /// ([`crate::coins::CoinFence::checked_coins`]); its funding signer
     /// signs no input outside them.
     checked: Option<Arc<std::collections::HashSet<dashcore::OutPoint>>>,
+    pub(crate) funding: Option<crate::coins::FundingCheck>,
 }
 
 /// A permit's J step: the call's id, its charge and its deadline.
@@ -625,6 +626,7 @@ impl Lease {
     ) -> Result<CallPermit, LeaseError> {
         let mut fence = fence;
         let checked = fence.as_ref().and_then(|f| f.checked_coins());
+        let funding = fence.as_mut().and_then(|f| f.funding.take());
         let signatures = Arc::<SignatureCount>::default();
         let label = label.into();
         let purpose = quote.map_or(BudgetPurpose::Crypto, |q| q.purpose);
@@ -692,6 +694,7 @@ impl Lease {
         let mut permit = self.permit(took, prior, Some(step));
         permit.signatures = signatures;
         permit.checked = checked;
+        permit.funding = funding;
         #[cfg(test)]
         if table.inspect(|i| i.mutation) == Some(Mutation::CallBeforeMarker) {
             // The mutation: the call may start before its marker is durable.
@@ -825,6 +828,7 @@ impl Lease {
             deadline: took.deadline,
             done: false,
             checked: None,
+            funding: None,
         }
     }
 }
@@ -955,6 +959,13 @@ impl CallPermit {
             Some(free) => signer.with_checked_inputs(Arc::clone(free)),
             None => signer,
         })
+    }
+
+    pub(crate) fn funding_charge(&self) -> u64 {
+        match self.charge {
+            Some((BudgetPurpose::Funding, charge)) => charge.amount,
+            _ => 0,
+        }
     }
 
     /// Ends the call: `ok` when the library returned Ok. Returns the call's

@@ -249,6 +249,8 @@ export function fromErrorText(e: unknown, credits: string | null, amount: (credi
       return t("pay.contact.from.notOffered");
     case "contact.payment_locked":
       return t("pay.contact.banner.paymentLock");
+    case "platform.grant_invalid":
+      return t("pay.error.grantInvalid");
     default:
       return moveErrorText(e, amount, undefined, undefined, masks);
   }

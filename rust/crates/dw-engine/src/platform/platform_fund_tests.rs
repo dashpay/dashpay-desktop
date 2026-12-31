@@ -84,6 +84,7 @@ fn lock_script_of(
 /// What the next funding does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
+    Short,
     /// A lock out with its InstantSend proof.
     Proved,
     /// A lock out, its proof not seen yet.
@@ -102,7 +103,9 @@ enum Script {
     OverInputCap,
     /// The vault refuses a key after the call's first signature, as when it
     /// locks partway: its second input, or the lock's credit key.
-    RefusedMidway { input: bool },
+    RefusedMidway {
+        input: bool,
+    },
     /// Signed and recorded as the step's, then lost: nothing tracked, the
     /// outcome unknown.
     LostRecorded,
@@ -111,7 +114,9 @@ enum Script {
     NoPeers,
     /// The same refusal, the wallet still holding the lock's row: in memory
     /// and on disk, or on disk only.
-    NoPeersKept { on_disk_only: bool },
+    NoPeersKept {
+        on_disk_only: bool,
+    },
 }
 
 /// How the next apply ends, as platform-wallet would answer it.
@@ -225,6 +230,8 @@ impl FakeFund {
                 duffs: 10_000_000_000,
                 inputs: 1,
                 protected: 0,
+                held_duffs: 0,
+                held_reason: None,
             },
             coins: vec![10_000_000_000],
             hold: None,
@@ -452,6 +459,12 @@ impl FundLib for FakeFund {
                 return Err(fund_error(PlatformWalletError::AssetLockTransaction(
                     "Asset lock builder failed: refused".into(),
                 )));
+            }
+            Script::Short => {
+                return Err(FundError::Insufficient {
+                    needed: permit.funding_charge(),
+                    available: 0,
+                });
             }
             Script::TooMany => {
                 return Err(FundError::TooManyInputs {
@@ -900,7 +913,7 @@ fn a_fund_quote_names_the_fee_the_minimum_and_the_address() {
     );
 }
 
-/// Core falling short, a held coin and a lock of more than 50 coins are
+/// Core falling short, a blocking hold and a lock of more than 50 coins are
 /// refused before anything is signed; below address funds the feature is
 /// off.
 #[test]
@@ -916,6 +929,8 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
         CreditsError::FundingInsufficient {
             needed: exact_grant(&fx, 1_000_000),
             available: 1_000_500,
+            held: Some(0),
+            held_reason: None,
         }
     );
     assert_eq!(
@@ -1065,6 +1080,41 @@ fn platform_fund_move_progress_follows_the_lock_and_apply() {
             .collect::<Vec<_>>();
         assert_eq!(events, expected);
     }
+}
+
+#[test]
+fn a_late_shortfall_reports_the_held_coin_on_a_platform_fund() {
+    let fx = Fixture::new(0);
+    let mut lib = FakeFund::new(&fx);
+    lib.spendable.held_duffs = 100_000_000;
+    lib.spendable.held_reason = Some(super::MaxHeldReason::UserLocked);
+    *lib.funding.lock().unwrap() = Script::Short;
+    assert_eq!(
+        fund_of(&fx, &Arc::new(lib)).unwrap_err(),
+        CreditsError::FundingInsufficient {
+            needed: exact_grant(&fx, 1_000_000),
+            available: 0,
+            held: Some(100_000_000),
+            held_reason: Some(super::MaxHeldReason::UserLocked)
+        }
+    );
+}
+
+#[test]
+fn a_platform_quote_names_an_unresolved_step_despite_free_coins() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    quote_of(&fx, &lib, 1_000_000).unwrap();
+    *lib.funding.lock().unwrap() = Script::LostRecorded;
+    let refused = fund_of(&fx, &lib).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    assert_eq!(quote_of(&fx, &lib, 1_000_000).unwrap_err(), refused);
+    let shield = super::shielded_tests::FakeShielded::default();
+    fx.engine
+        .block_on(super::shielded_pool::shield_quote(
+            &fx.s, fx.wallet, &shield, 1_000_000,
+        ))
+        .unwrap();
 }
 
 /// The step holds a fund's lock at most once: a funding whose outcome is

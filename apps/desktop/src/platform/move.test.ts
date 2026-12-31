@@ -51,6 +51,28 @@ describe("a pre-check refusal of a held top-up's exit", () => {
 });
 
 describe("Move to Dash wallet", () => {
+  it("an approval that ran out as the move started says so, and the next one asks again and uses a new one", async () => {
+    const { flow, api, vault, answer } = setup({ encrypted: true });
+    vault.api.paymentAuthentication.mockResolvedValueOnce(false);
+    api.platformMoveToCore.mockImplementationOnce(() => Promise.reject(appError("platform.grant_invalid")));
+    flow.begin();
+    await flow.move(QUOTE);
+    expect(flow.step).toBe("refused");
+    expect(moveErrorText(flow.error, credits)).toBe("The authorization expired. Try again.");
+    expect([vault.calls.revoked, flow.grants.pending]).toEqual([["grant-1"], null]);
+    flow.close();
+    flow.begin();
+    const going = flow.move(QUOTE);
+    await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
+    expect(api.platformMoveToCore).toHaveBeenCalledTimes(1);
+    await flow.grants.submit("pw");
+    await vi.waitFor(() => expect(flow.step).toBe("running"));
+    expect(api.platformMoveToCore.mock.calls.map((c) => c[4])).toEqual(["grant-1", "grant-2"]);
+    answer(OUTCOME);
+    await going;
+    expect(flow.step).toBe("done");
+  });
+
   it("moves everything under the quote's platformOp grant, and keeps the result while the sheet is closed", async () => {
     const { flow, api, vault, calls, answer } = setup();
     const settled = vi.fn();

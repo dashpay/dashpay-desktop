@@ -37,7 +37,7 @@ import {
   type SourceRow,
 } from "../../dashpay/topupSource";
 import { shieldedErrorText } from "../../shielded/flow";
-import { useDisplay } from "../../format/display";
+import { type Display, useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { summaryMark } from "../../components/stepSummary";
 import { useModel } from "../../onboarding/model";
@@ -282,7 +282,7 @@ function AmountStep({ flow, walletId, costs, network, amount, discreet }: { flow
 }
 
 /** T2: the quote, Android's confirm copy, Confirm & pay under the quote's grant. */
-function ConfirmStep({ flow, walletId, costs, amount, discreet, inline }: { flow: TopUpFlow; walletId: string; costs: CostTable | undefined; amount: (duffs: number) => string; discreet: boolean; inline?: InlineTopUp }) {
+function ConfirmStep({ flow, walletId, costs, amount, discreet, inline, shown }: { shown: Display; flow: TopUpFlow; walletId: string; costs: CostTable | undefined; amount: (duffs: number) => string; discreet: boolean; inline?: InlineTopUp }) {
   const t = useT();
   const quote = useTopUpQuote(walletId, flow.identity, flow.duffs);
   const q = quote.isSuccess && !quote.isFetching ? quote.data : undefined;
@@ -292,7 +292,7 @@ function ConfirmStep({ flow, walletId, costs, amount, discreet, inline }: { flow
       {inline && <p className="sheet-text">{t("dashpay.topUp.shortfall.confirm")}</p>}
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="topup-quote-error">
-          {platformHoldText(quote.error, false) ?? topUpErrorText(quote.error, amount, discreet)}
+          {platformHoldText(quote.error, false) ?? topUpErrorText(quote.error, amount, discreet, shown)}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -559,7 +559,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
           {step === "amount" && <AmountStep flow={flow} walletId={walletId} costs={costs} network={network} amount={amount} discreet={discreet} />}
           {step === "confirm" && shieldedUnshield && <ShieldedConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} balanceAmount={balanceAmount} />}
           {step === "confirm" && (flow.source === "platform" || shieldedPlatform) && <PlatformConfirmStep flow={flow} walletId={walletId} name={name} amount={amount} discreet={discreet} />}
-          {step === "confirm" && flow.source === "core" && <ConfirmStep flow={flow} walletId={walletId} costs={costs} amount={amount} discreet={discreet} inline={inline} />}
+          {step === "confirm" && flow.source === "core" && <ConfirmStep shown={shown} flow={flow} walletId={walletId} costs={costs} amount={amount} discreet={discreet} inline={inline} />}
           {step === "running" && (
             <div role="status" className="topup-running">
               <p className="topup-title">
@@ -577,7 +577,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
               <p className="sheet-text" id={`${outcomeId}-text`} data-testid="topup-outcome-text">
                 {done.text}
               </p>
-              {inline && resumed?.error != null && <p className="form-problem" role="alert">{errorText(resumed.error, amount, discreet)}</p>}
+              {inline && resumed?.error != null && <p className="form-problem" role="alert">{errorText(resumed.error, amount, discreet, shown)}</p>}
               <div className="sheet-actions">
                 {fromPlatform?.move && (
                   <DashButton
@@ -603,7 +603,7 @@ export function TopUpSheet({ flow, walletId, network, costs, name, inline }: { f
           {step === "refused" && (
             <>
               <p className="form-problem" role="alert" data-testid="topup-refusal">
-                {errorText(flow.error, amount, discreet)}
+                {errorText(flow.error, amount, discreet, shown)}
               </p>
               <div className="sheet-actions">
                 {inline && hasCode(flow.error, "credits.funding_insufficient") ? (

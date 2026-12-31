@@ -351,6 +351,8 @@ async fn plan(
         return Err(CreditsError::FundingInsufficient {
             needed: total_duffs,
             available: spendable.duffs,
+            held: Some(spendable.held_duffs),
+            held_reason: spendable.held_reason,
         });
     }
     if spendable.protected > 0 {
@@ -471,10 +473,14 @@ pub(crate) async fn quote(
         .into());
     }
     session.settle_unsent_fundings(wallet).await;
-    match amount_quote(session, wallet, lib, amount).await {
-        Err(refused) => Err(or_stuck(session, wallet, refused).await),
-        quote => quote,
+    let quote = match amount_quote(session, wallet, lib, amount).await {
+        Err(refused) => return Err(or_stuck(session, wallet, refused).await),
+        Ok(quote) => quote,
+    };
+    if matches!(amount, FundAmount::Duffs { .. }) {
+        refreshed_step(session, wallet).await?;
     }
+    Ok(quote)
 }
 
 /// `refused`, or, where it says that the coins do not do, [`next_step`]'s
@@ -558,6 +564,16 @@ pub(crate) fn next_step(
     unreachable!("the steps are unbounded")
 }
 
+async fn refreshed_step(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<String, PlatformError> {
+    if !session.leases.refresh_funding(wallet).await {
+        return Err(PlatformError::Unavailable);
+    }
+    next_step(session, wallet)
+}
+
 /// The lock serializing the wallet's funds, their resumes and the
 /// recovery's finishes of its type-4 locks.
 pub(crate) fn fund_lock(wallet: WalletId) -> Arc<tokio::sync::Mutex<()>> {
@@ -631,10 +647,7 @@ pub(crate) async fn fund(
             plan => (None, Ok(plan?)),
         },
     };
-    if !session.leases.refresh_funding(wallet).await {
-        return Err(PlatformError::Unavailable.into());
-    }
-    let step = next_step(session, wallet)?;
+    let step = refreshed_step(session, wallet).await?;
     // Held from the coin read to the permit, which keeps it until the
     // library tracks the lock.
     let (plan, max) = match quoted {
@@ -712,6 +725,15 @@ pub(crate) async fn fund(
                 if signed.is_empty() =>
             {
                 e.into()
+            }
+            Err(FundError::Insufficient { needed, available }) if signed.is_empty() => {
+                let balance = lib.spendable().await.ok();
+                CreditsError::FundingInsufficient {
+                    needed,
+                    available,
+                    held: balance.map(|b| b.held_duffs),
+                    held_reason: balance.and_then(|b| b.held_reason),
+                }
             }
             Err(FundError::CoinsLocked) => CreditsError::CoinsLocked,
             Err(FundError::CoinsChanged) => CreditsError::CoinsChanged,
@@ -985,10 +1007,7 @@ impl FundLib for PwFund {
         let session = &self.pw.session;
         let fence = session.coin_fence(self.pw.wallet_id).await?;
         let snapshot = session.fenced_coins(&fence).await?;
-        Ok((snapshot.coins.iter())
-            .filter(|c| c.asset_lock_selectable(snapshot.height))
-            .map(|c| c.utxo.value())
-            .collect())
+        Ok(snapshot.funding_policy().values)
     }
 
     async fn spendable(&self) -> Result<Spendable, PlatformError> {
@@ -1018,29 +1037,9 @@ impl FundLib for PwFund {
     }
 
     async fn fund(&self, duffs: u64, permit: &CallPermit) -> Result<OutPoint, FundError> {
-        // At most `MAX_LOCK_INPUTS` coins, whatever key-wallet's selection
-        // picks (as a shield's lock).
-        let signer = (permit.funding_signer())
-            .map_err(|e| FundError::Refused(e.into()))?
-            .with_input_cap(MAX_LOCK_INPUTS);
-        let funded = (self.pw)
-            .fund_lock_with(
-                AssetLockFundingType::AssetLockAddressTopUp,
-                duffs,
-                0,
-                &signer,
-            )
-            .await;
-        if signer.capped() {
-            tracing::info!(
-                ?funded,
-                "a fund's lock needed more than {MAX_LOCK_INPUTS} coins"
-            );
-            return Err(FundError::TooManyInputs {
-                max: MAX_LOCK_INPUTS as u64,
-            });
-        }
-        funded
+        self.pw
+            .fund_capped(AssetLockFundingType::AssetLockAddressTopUp, duffs, permit)
+            .await
     }
 
     async fn wait_proof(&self, outpoint: OutPoint, timeout: Duration) -> Result<(), FundError> {

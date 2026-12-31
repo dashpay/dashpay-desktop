@@ -48,6 +48,8 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
         Err(ShieldedError::FundingInsufficient {
             needed: 1_000_000 + fee(1),
             available: 1_000_000 + fee(1) - 1,
+            held: None,
+            held_reason: None,
         })
     );
     assert!(coin_choice::plan(&chosen(&[1_000_000 + fee(1)]), 1_000_000).is_ok());
@@ -56,6 +58,8 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
         Err(ShieldedError::FundingInsufficient {
             needed: 1_000_000 + fee(0),
             available: 0,
+            held: None,
+            held_reason: None,
         })
     );
 
@@ -122,7 +126,7 @@ fn quote_from(
             Some(coins) => {
                 pool::chosen_payment_quote(&s, wallet, &*lib, &to(), AMOUNT, &coins).await
             }
-            None => pool::payment_quote(&s, &*lib, &to(), AMOUNT).await,
+            None => pool::checked_payment_quote(&s, wallet, &*lib, &to(), AMOUNT).await,
         }
     })
 }
@@ -278,7 +282,10 @@ fn chosen_coins_that_cannot_pay_refuse_and_other_coins_holds_do_not() {
 
     *lib.chosen.lock().unwrap() = chosen(&[AMOUNT]);
     let short = quote_from(&fx, &lib, Some(vec![coin(0)]));
-    let Err(ShieldedError::FundingInsufficient { needed, available }) = short else {
+    let Err(ShieldedError::FundingInsufficient {
+        needed, available, ..
+    }) = short
+    else {
         panic!("{short:?}");
     };
     assert_eq!((needed, available), (quote.total_duffs, AMOUNT));
