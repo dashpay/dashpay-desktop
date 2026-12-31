@@ -9,6 +9,7 @@
 import { shieldPayee, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import { isAppError, type Backend } from "../api/backend";
 import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
+import { UNREAD_PAYMENTS } from "../api/errorText";
 import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES, type RefusalMasks } from "../api/pending";
 import { RESCAN_TEXT } from "../app/rescan";
 import { platformOp } from "../dashpay/topup";
@@ -505,7 +506,7 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
     case SHIELDED_CODES.earlierArrived:
       return t("pay.earlier.arrivedAfterAll");
     case SHIELDED_CODES.earlierUnchecked:
-      return t("pay.earlier.unchecked");
+      return t(d?.kind === "txid" && d.txid === UNREAD_PAYMENTS ? "pay.earlier.unread.refused" : "pay.earlier.unchecked");
     // Which of them came since is said by the review that follows, never by the refusal.
     case SHIELDED_CODES.paidSince:
     case SHIELDED_CODES.paidSinceUnread:

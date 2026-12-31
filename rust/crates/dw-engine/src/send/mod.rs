@@ -449,8 +449,8 @@ pub(crate) enum SpendOwner {
     /// A payment a hardware wallet signed, by its unsigned txid
     /// ([`dw_psbt::unsigned_txid`]): held from the signature until the
     /// wallet sees the coin spent (this payment broadcast, here or
-    /// elsewhere, or a rival), an earlier payment stops this one, or the
-    /// session closes. Signing or
+    /// elsewhere, or a rival), it is stopped before it has a sent mark (an
+    /// earlier payment, a failed read or write), or the session closes. Signing or
     /// broadcasting the same payment again is not held back by it.
     Device(dashcore::Txid),
 }
@@ -2576,6 +2576,7 @@ impl TxDraft {
             }
             return Ok(Arc::new(PreparedTx {
                 asks: r.asks.clone(),
+                past: Mutex::default(),
                 session: Arc::clone(session),
                 wallet_id,
                 draft_id: self.id,
@@ -2648,6 +2649,7 @@ impl TxDraft {
         }
         Ok(Arc::new(PreparedTx {
             asks: r.asks.clone(),
+            past: Mutex::default(),
             session: Arc::clone(session),
             wallet_id,
             draft_id: self.id,
@@ -2698,6 +2700,7 @@ impl TxDraft {
         charge.bind(artifact);
         Arc::new(PreparedTx {
             asks: None,
+            past: Mutex::default(),
             session: Arc::clone(&self.session),
             wallet_id: self.wallet_id,
             draft_id: self.id,
@@ -2859,6 +2862,15 @@ impl TxDraft {
         // After an Abandon since it was prepared it is asked again: nothing is
         // sent, and it is released. Held until its sent mark is stored.
         let asks = (prepared.asks.as_ref()).filter(|_| *prepared.phase() == Phase::Pending);
+        // One from the Shielded balance that is being sent is on no record yet:
+        // it is waited for while nothing is held.
+        if let Some(asks) = asks
+            && let Err(e) =
+                crate::platform::after_sends(&self.session, self.wallet_id, &asks.to).await
+        {
+            let _ = prepared.give_up().await;
+            return Err(ContactError::from(e).into());
+        }
         let paying = match asks {
             Some(asks) => {
                 let paying = self.session.paying(self.wallet_id).await;
@@ -2866,23 +2878,22 @@ impl TxDraft {
                     .map(|i| i.outpoint)
                     .collect();
                 let past = (self.session).past_abandoned(self.wallet_id, asks, coins);
-                let past = match past.await {
-                    Ok(past) => past,
+                match past.await {
+                    Ok(past) => *prepared.past.lock().unwrap() = past,
                     Err(refused) => {
                         let _ = prepared.give_up().await;
                         return Err(refused);
                     }
-                };
+                }
                 if let Ok(txid) = prepared.summary.txid.parse() {
                     (self.session)
                         .keep_recipient(self.wallet_id, txid, asks, &prepared.records)
                         .await?;
                 }
-                Some((paying, past))
+                Some(paying)
             }
             None => None,
         };
-        let (paying, past) = paying.unzip();
         // A contact payment's first broadcast is under way until its
         // outcome settled the contact (`settle_contact`). Taken before the
         // mark is written, so an abandon of the draft meanwhile is refused.
@@ -3000,9 +3011,9 @@ impl TxDraft {
         if next == Phase::Sent
             && let Some(asks) = &prepared.asks
         {
-            let past = past.unwrap_or_default();
-            let (session, accepted) = (&self.session, &asks.accepted);
-            crate::platform::payee_paid(session, self.wallet_id, accepted, &past).await;
+            let past = std::mem::take(&mut *prepared.past.lock().unwrap());
+            let (session, wallet) = (&self.session, self.wallet_id);
+            crate::platform::payee_paid(session, wallet, &asks.to, &asks.accepted, &past).await;
         }
         match next {
             Phase::Sent => drop(prepared.release_claim()),
@@ -3660,6 +3671,9 @@ pub struct PreparedTx {
     contact: Option<(Pair, Address)>,
     /// The draft's, as it was planned.
     asks: Option<Asks>,
+    /// What its first hand-off went past: kept while its outcome is unknown, for
+    /// the try that sends it.
+    past: Mutex<Past>,
     /// The wallet's inputs where the transaction spends other parties' too
     /// (a shared registration): the only coins its sent mark names, since a
     /// mark restores a claim on each coin it names at load (#170 case 17).

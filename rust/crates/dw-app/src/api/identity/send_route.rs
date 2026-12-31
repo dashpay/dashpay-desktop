@@ -155,6 +155,8 @@ pub struct SendRouteView {
     pub step1_known: bool,
     /// Whether step 2 runs on its own.
     pub auto: SendRouteAuto,
+    /// The earlier payments to them that the user was warned of at Start.
+    pub accept_earlier: Vec<String>,
 }
 
 impl From<RouteView> for SendRouteView {
@@ -175,6 +177,7 @@ impl From<RouteView> for SendRouteView {
             arrived_duffs: v.arrived_duffs,
             step1_known: v.step1_known,
             auto: v.auto.into(),
+            accept_earlier: r.accept_earlier,
         }
     }
 }
@@ -588,8 +591,9 @@ pub(crate) async fn finish(
     wallet: WalletId,
     id: &str,
     grant: String,
+    accept_earlier: Vec<String>,
 ) -> Result<SendRouteView, AppError> {
-    session.route_finish(wallet, id, grant).await?;
+    session.route_finish(wallet, id, grant, accept_earlier).await?;
     view_of(session, dashpay, wallet, id).await
 }
 
@@ -733,6 +737,7 @@ mod tests {
                 auto: true,
                 unpaid: false,
                 left: false,
+                accept_earlier: Vec::new(),
             },
             state,
             auto,

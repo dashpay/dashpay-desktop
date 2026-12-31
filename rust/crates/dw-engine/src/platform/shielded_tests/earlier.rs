@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use dw_appdb::dispatch::ArtifactStatus;
 
+use super::super::abandoned_payment;
 use super::super::earlier_payment::{self as earlier, LOOK};
 use super::super::shield_used::{self, Scan, Settled};
 use super::super::shielded::{EarlierState, PaymentArrival, PendingShield, ShieldPayee};
@@ -1885,7 +1886,11 @@ fn an_arrival_that_was_seen_is_not_noted_again() {
         for doubt in [earlier::Doubt::Open, earlier::Doubt::Unconfirmed] {
             earlier::note_doubt(&s, wallet, at.txid, doubt).await;
         }
-        earlier::went(&s, wallet, &[at.txid]).await;
+        let to = abandoned_payment::To {
+            identity: Some(alice().identity),
+            ..Default::default()
+        };
+        super::super::payee_paid(&s, wallet, &to, &[at.txid], &Default::default()).await;
     });
     warned(&fx, &lib, false, &[at.txid]).unwrap();
     pay(&fx, &lib, By::Dash, false, &[at]).unwrap();
