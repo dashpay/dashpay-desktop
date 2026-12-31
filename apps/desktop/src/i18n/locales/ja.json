@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "この場所は店舗一覧にありません。",
   "errors.explore.unreadable": "店舗一覧を読み込めませんでした。",
   "errors.fundingHeld.denomination": "ほかに{amount}がロックまたは確保されています。ミキシング済みコインはこれとは別に管理されます。",
-  "errors.fundingHeld.dust": "ほかに{amount}がロックまたは確保されています。少額コインはプライバシー保護のためロックされたままになります。続けるには、このウォレットにDashを追加してください。",
   "errors.fundingHeld.masternode": "ほかに{amount}がロックまたは確保されており、一部はマスターノード用です。",
   "errors.fundingHeld.reserved": "ほかに{amount}がロックまたは確保されており、一部は未完了の操作用です。完了させるか待ってから、もう一度お試しください。",
   "errors.fundingHeld.unavailable": "ほかに{amount}がまだ使用できません。あとでもう一度お試しください。",

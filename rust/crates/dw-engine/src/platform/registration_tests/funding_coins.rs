@@ -165,7 +165,18 @@ fn manual(f: &Fixture, coin: OutPoint) {
         .unwrap();
 }
 
-fn dust(f: &Fixture, coin: OutPoint) {
+fn protects(f: &Fixture, threshold: Option<u64>) {
+    f.engine
+        .block_on(f.session.set_dust_protection(threshold))
+        .unwrap();
+}
+
+/// Dust-locks `coin`, with dust protection's limit at the `value` it holds.
+fn dust(f: &Fixture, coin: OutPoint, value: u64) {
+    let key = crate::coins::DUST_PROTECTION_KEY;
+    f.appdb()
+        .set_setting(dw_appdb::GLOBAL_SCOPE, key, Some(&value.to_string()))
+        .unwrap();
     assert!(
         f.appdb()
             .lock_dust(&f.wallet.to_string(), &coin.txid.to_string(), coin.vout, 1)
@@ -253,7 +264,7 @@ fn builds_sign_only_the_free_coin_and_preserve_each_hold() {
         });
         let small = credit(&f, 700, true);
         manual(&f, user);
-        dust(&f, small);
+        dust(&f, small, 700);
         reserve(&f, reserved);
         let funding = Funding::new(&f, action);
         let before = snapshot(&f);
@@ -276,13 +287,74 @@ fn builds_sign_only_the_free_coin_and_preserve_each_hold() {
     }
 }
 
+/// With dust protection on, small coins that others sent are no part of what a
+/// shortfall names, whatever else holds coins back. Off, they are Dash like
+/// any other, also those it had locked.
+#[test]
+fn a_shortfall_never_names_dust() {
+    for reserved in [false, true] {
+        let f = fixture(false);
+        let small = credit(&f, 700, true);
+        let by_hand = credit(&f, 900, true);
+        let paying = credit(&f, 500, true);
+        let (_, coin) = f.coin();
+        let funding = Funding::new(&f, ACTIONS[0]);
+        let read = || {
+            let read = f.engine.block_on(RegistrationLib::spendable(&funding.lib));
+            let read = read.unwrap();
+            (read.duffs, read.held_duffs, read.held_reason)
+        };
+        assert_eq!(read(), (COIN + 700 + 900 + 500, 0, None), "off");
+
+        protects(&f, Some(1_000));
+        assert_eq!(read(), (COIN, 0, None));
+        manual(&f, by_hand);
+        assert_eq!(read(), (COIN, 0, None), "locked by hand too");
+        reserve(&f, paying);
+        assert_eq!(read(), (COIN, 0, None), "in a payment too");
+        let locked = f.engine.block_on(f.session.locked_coins(f.wallet));
+        let locked = locked.unwrap();
+        let dust = |coin: &OutPoint| locked.contains(&(*coin, dw_appdb::LockReason::Dust));
+        assert!(locked.len() == 3 && [small, by_hand, paying].iter().all(dust));
+        let policy = snapshot(&f).funding_policy();
+        assert!(
+            [small, by_hand, paying]
+                .iter()
+                .all(|o| policy.excluded.contains(o))
+        );
+
+        let why = if reserved {
+            reserve(&f, coin);
+            MaxHeldReason::Reserved
+        } else {
+            manual(&f, coin);
+            MaxHeldReason::UserLocked
+        };
+        assert_eq!(read(), (0, COIN, Some(why)));
+
+        // The limit set now decides, whatever was locked before.
+        let user = Some(MaxHeldReason::UserLocked);
+        protects(&f, Some(700));
+        assert_eq!(read().0, 0);
+        protects(&f, Some(699));
+        assert_eq!(read(), (700, COIN + 900, user), "a lower limit");
+        let locks = f.engine.block_on(f.session.locked_outpoints(f.wallet));
+        let locks = locks.unwrap();
+        assert!(!locks.contains(&small) && locks.contains(&by_hand));
+        protects(&f, Some(1_000));
+        assert_eq!(read(), (0, COIN, Some(why)));
+        protects(&f, None);
+        assert_eq!(read(), (700, COIN + 900 + 500, user), "off again");
+    }
+}
+
 #[test]
 fn a_manual_lock_after_planning_is_a_shortfall_before_signing() {
     shortfall_after_planning(MaxHeldReason::UserLocked);
 }
 
 #[test]
-fn dust_and_payment_holds_after_planning_are_shortfalls_before_signing() {
+fn dust_and_a_payments_coin_after_planning_are_shortfalls_before_signing() {
     shortfall_after_planning(MaxHeldReason::Dust);
     shortfall_after_planning(MaxHeldReason::Reserved);
 }
@@ -301,7 +373,7 @@ fn shortfall_after_planning(reason: MaxHeldReason) {
                     .lock_outpoints(f.wallet, vec![coin])
                     .await
                     .unwrap(),
-                MaxHeldReason::Dust => dust(&f, coin),
+                MaxHeldReason::Dust => dust(&f, coin, COIN),
                 MaxHeldReason::Reserved => reserve(&f, coin),
                 _ => unreachable!(),
             }
@@ -318,9 +390,14 @@ fn shortfall_after_planning(reason: MaxHeldReason) {
             assert_eq!(call.signatures().released(), 0);
             call.finish_funded(&funded).await;
             let balance = RegistrationLib::spendable(&funding.lib).await.unwrap();
+            // What dust protection keeps out is not named as held Dash.
+            let held = match reason {
+                MaxHeldReason::Dust => (0, None),
+                _ => (COIN, Some(reason)),
+            };
             assert_eq!(
-                (balance.duffs, balance.held_duffs, balance.held_reason),
-                (0, COIN, Some(reason))
+                (balance.duffs, (balance.held_duffs, balance.held_reason)),
+                (0, held)
             );
         });
     }
@@ -392,6 +469,28 @@ fn a_coin_credited_after_the_fenced_read_still_reports_coins_changed() {
                 call.finish_funded(&funded).await;
             });
         }
+    }
+}
+
+/// An approved funding signs the coins it was approved with, though dust
+/// protection is turned off before it signs.
+#[test]
+fn dust_freed_after_the_approval_is_not_spent_with_it() {
+    for action in ACTIONS {
+        let f = fixture(false);
+        let (_, free) = f.coin();
+        credit(&f, 700, true);
+        protects(&f, Some(1_000));
+        let funding = Funding::new(&f, action);
+        f.engine.block_on(async {
+            let call = funding.permit().await.unwrap();
+            f.session.set_dust_protection(None).await.unwrap();
+            let funded = funding.fund(&call).await;
+            assert!(funded.is_err(), "Platform is not reached here");
+            let signed = f.session.leases.unresolved_lock_inputs(f.wallet);
+            assert_eq!(signed, [free].into(), "{action:?}");
+            call.finish_funded(&funded).await;
+        });
     }
 }
 
@@ -660,7 +759,7 @@ fn a_row_added_during_exclusion_survives_release_and_reopen() {
         let mut f = fixture(false);
         let (_, free) = f.coin();
         let (_, user) = f.coin_at(1);
-        let (_, small) = f.coin_at(2);
+        let small = credit(&f, 700, true);
         let collateral = credit(&f, MASTERNODE_COLLATERAL, true);
         for coin in [user, small] {
             reserve(&f, coin);
@@ -677,7 +776,7 @@ fn a_row_added_during_exclusion_survives_release_and_reopen() {
                 }
             });
             manual(&f, user);
-            dust(&f, small);
+            dust(&f, small, 700);
             call.finish(false);
         }
         let check = |f: &Fixture| {
@@ -839,7 +938,7 @@ fn three_hundred_dust_locks_leave_the_large_coin_for_funding() {
                 .collect::<Vec<_>>()
         });
         for &coin in &coins {
-            dust(&f, coin);
+            dust(&f, coin, 700);
         }
         let funding = Funding::new(&f, action);
         f.engine.block_on(async {

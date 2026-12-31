@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "이 장소는 목록에 없습니다.",
   "errors.explore.unreadable": "목록을 읽을 수 없습니다.",
   "errors.fundingHeld.denomination": "추가로 잠겨 있거나 보류된 금액: {amount}. 믹싱된 코인은 이와 별도로 보관됩니다.",
-  "errors.fundingHeld.dust": "추가로 잠겨 있거나 보류된 금액: {amount}. 소액 코인은 개인정보 보호를 위해 잠긴 상태로 유지됩니다. 계속하려면 이 지갑에 Dash를 더 추가하세요.",
   "errors.fundingHeld.masternode": "추가로 잠겨 있거나 보류된 금액: {amount}. 일부는 마스터노드용입니다.",
   "errors.fundingHeld.reserved": "추가로 잠겨 있거나 보류된 금액: {amount}. 일부는 완료되지 않은 작업용입니다. 작업을 완료하거나 기다린 후 다시 시도하세요.",
   "errors.fundingHeld.unavailable": "추가로 {amount} 아직 사용할 수 없습니다. 나중에 다시 시도하세요.",

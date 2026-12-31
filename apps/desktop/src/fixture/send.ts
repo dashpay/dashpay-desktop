@@ -450,21 +450,28 @@ export function isAssetLockSpendable(coin: Utxo): boolean {
 }
 
 /** The fixture's funding-policy summary, matching dw-engine's held amount and main reason. */
-export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
-  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !isAssetLockSpendable(coin));
-  const reasonOf = (coin: Utxo): "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable" => {
-    const c = coin as Utxo & { dustLocked?: boolean; masternodeHeld?: boolean };
+export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
+  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !(coin as { dustLocked?: boolean }).dustLocked && !isAssetLockSpendable(coin));
+  const reasonOf = (coin: Utxo): "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" => {
+    const c = coin as Utxo & { masternodeHeld?: boolean };
     if (c.masternodeHeld) return "masternode";
     if (coin.reserved || coin.pendingUnproven) return "reserved";
-    if (c.dustLocked) return "dust";
     if (coin.userLocked) return "userLocked";
     if (coin.coinjoinDenominated) return "denomination";
     return "unavailable";
   };
-  const priority = ["userLocked", "dust", "masternode", "reserved", "denomination", "unavailable"] as const;
+  const priority = ["userLocked", "masternode", "reserved", "denomination", "unavailable"] as const;
   const reasons = new Set(held.map(reasonOf));
   const heldReason = priority.find((reason) => reasons.has(reason));
   return { held: held.reduce((sum, coin) => sum + coin.amount, 0), heldReason };
+}
+
+/** As the engine: dust protection locks the small received coins (`smallReceived`) at or below the limit set now, and no
+ * other. */
+export function limitDust(world: World): void {
+  const limit = world.settings.dust;
+  for (const coin of world.wallets.flatMap((w) => w.coins) as (Utxo & { smallReceived?: boolean; dustLocked?: boolean })[])
+    if (coin.smallReceived) coin.dustLocked = coin.userLocked = limit !== null && coin.amount <= limit;
 }
 
 /** The engine's `mixing_idle`: no session mixing, and none still winding down. */

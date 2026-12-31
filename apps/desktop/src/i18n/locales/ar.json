@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "هذا المكان ليس في الدليل.",
   "errors.explore.unreadable": "تعذّرت قراءة الدليل.",
   "errors.fundingHeld.denomination": "مبلغ إضافي مقفل أو محجوز: {amount}. تُحفظ العملات المخلوطة منفصلة عن ذلك.",
-  "errors.fundingHeld.dust": "مبلغ إضافي مقفل أو محجوز: {amount}. تبقى العملات الصغيرة مقفلة لحماية خصوصيتك. للمتابعة، أضف المزيد من Dash إلى هذه المحفظة.",
   "errors.fundingHeld.masternode": "مبلغ إضافي مقفل أو محجوز: {amount}، وبعضه لماسترنود.",
   "errors.fundingHeld.reserved": "مبلغ إضافي مقفل أو محجوز: {amount}، وبعضه لعملية لم تكتمل. أكملها أو انتظر، ثم حاول مرة أخرى.",
   "errors.fundingHeld.unavailable": "مبلغ إضافي غير متاح بعد: {amount}. حاول مرة أخرى لاحقًا.",

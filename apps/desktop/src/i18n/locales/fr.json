@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "Ce lieu n’est pas dans l’annuaire.",
   "errors.explore.unreadable": "Impossible de lire l’annuaire.",
   "errors.fundingHeld.denomination": "Montant verrouillé ou retenu en plus : {amount}. Les pièces mélangées sont conservées à part.",
-  "errors.fundingHeld.dust": "Montant verrouillé ou retenu en plus : {amount}. Les petites pièces restent verrouillées pour protéger votre confidentialité. Pour continuer, ajoutez des Dash à ce portefeuille.",
   "errors.fundingHeld.masternode": "Montant verrouillé ou retenu en plus : {amount}, dont une partie pour un masternode.",
   "errors.fundingHeld.reserved": "Montant verrouillé ou retenu en plus : {amount}, dont une partie pour une opération inachevée. Terminez-la ou patientez, puis réessayez.",
   "errors.fundingHeld.unavailable": "Montant pas encore disponible en plus : {amount}. Réessayez plus tard.",

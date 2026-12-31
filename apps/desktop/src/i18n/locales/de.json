@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "Dieser Ort ist nicht im Verzeichnis.",
   "errors.explore.unreadable": "Das Verzeichnis konnte nicht gelesen werden.",
   "errors.fundingHeld.denomination": "Zusätzlich gesperrt oder zurückgehalten: {amount}. Gemischte Coins werden hiervon getrennt gehalten.",
-  "errors.fundingHeld.dust": "Zusätzlich gesperrt oder zurückgehalten: {amount}. Kleine Coins bleiben zum Schutz deiner Privatsphäre gesperrt. Um fortzufahren, füge dieser Wallet mehr Dash hinzu.",
   "errors.fundingHeld.masternode": "Zusätzlich gesperrt oder zurückgehalten: {amount}, teils für einen Masternode.",
   "errors.fundingHeld.reserved": "Zusätzlich gesperrt oder zurückgehalten: {amount}, teils für etwas Unfertiges. Schließe es ab oder warte und versuche es erneut.",
   "errors.fundingHeld.unavailable": "Zusätzlich noch nicht verfügbar: {amount}. Versuche es später erneut.",

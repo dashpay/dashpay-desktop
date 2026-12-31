@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "Questo luogo non è nell’elenco.",
   "errors.explore.unreadable": "Impossibile leggere l’elenco.",
   "errors.fundingHeld.denomination": "Altro importo bloccato o trattenuto: {amount}. Le monete mixate sono tenute a parte.",
-  "errors.fundingHeld.dust": "Altro importo bloccato o trattenuto: {amount}. Le monete di piccolo valore restano bloccate per proteggere la tua privacy. Per continuare, aggiungi altri Dash a questo portafoglio.",
   "errors.fundingHeld.masternode": "Altro importo bloccato o trattenuto: {amount}, in parte per un masternode.",
   "errors.fundingHeld.reserved": "Altro importo bloccato o trattenuto: {amount}, in parte per qualcosa di non concluso. Concludilo o attendi, poi riprova.",
   "errors.fundingHeld.unavailable": "Altro importo non ancora disponibile: {amount}. Riprova più tardi.",

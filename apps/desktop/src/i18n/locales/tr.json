@@ -2298,7 +2298,6 @@
   "errors.explore.gone": "Bu yer dizinde yok.",
   "errors.explore.unreadable": "Dizin okunamadı.",
   "errors.fundingHeld.denomination": "Ayrıca kilitli veya tutulan tutar: {amount}. Karıştırılmış coinler bundan ayrı tutulur.",
-  "errors.fundingHeld.dust": "Ayrıca kilitli veya tutulan tutar: {amount}. Küçük coinler gizliliğinizi korumak için kilitli tutulur. Devam etmek için bu cüzdana daha fazla Dash ekleyin.",
   "errors.fundingHeld.masternode": "Ayrıca kilitli veya tutulan tutar: {amount}. Bunun bir kısmı bir anadüğüm için.",
   "errors.fundingHeld.reserved": "Ayrıca kilitli veya tutulan tutar: {amount}. Bunun bir kısmı tamamlanmamış bir işlem için. İşlemi tamamlayın veya bekleyin, sonra tekrar deneyin.",
   "errors.fundingHeld.unavailable": "Ayrıca henüz kullanılamayan tutar: {amount}. Daha sonra tekrar deneyin.",

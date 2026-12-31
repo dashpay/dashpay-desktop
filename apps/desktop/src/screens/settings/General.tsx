@@ -475,7 +475,8 @@ function DustCard() {
     try {
       await backend.setDustProtection(threshold);
       setText(null);
-      await client.invalidateQueries({ queryKey: keys.dust });
+      // It decides which coins are locked, so what every payment and quote may use.
+      await Promise.all([keys.dust, ["coins"], ["coinjoin", "status"], ["dashpay", "quote"], ["platformFundQuote"], ["sendRouteQuote"]].map((queryKey) => client.invalidateQueries({ queryKey })));
     } catch (e) {
       setProblem(failureText(e));
     }
