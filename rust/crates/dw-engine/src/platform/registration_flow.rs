@@ -4835,6 +4835,7 @@ impl RegistrationLib for PwLib {
             Ok(identity) => Ok(b58(&identity.id())),
             Err(e) => match self.adopt(outpoint, &keys, identity_index).await {
                 Some(id) => Ok(id),
+                None if super::registration_sent::still_behind(&e) => Err(PlatformError::Timeout),
                 None => Err(e.into()),
             },
         }

@@ -34,6 +34,7 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::mempool_sync_tests::instant_lock;
+use crate::platform::errors::PlatformError;
 use crate::platform::lease::{CallPermit, CallStep, Lease};
 use crate::platform::registration_flow::{PwLib, RegistrationLib, identity_for, identity_step};
 use crate::platform::registration_sent::{ANSWER, register};
@@ -486,21 +487,28 @@ fn a_registration_with_a_refused_proof_waits_long_for_the_chain_lock() {
     goes_again_over_the_chain_lock(Duration::from_secs(ANSWER + 2));
 }
 
-/// The node has not seen the ChainLock yet when the registration goes over it,
-/// twice: it goes again until it has.
+impl Registering {
+    /// From here on the node refuses the InstantSend proof, and has not seen
+    /// the ChainLock for the next `times` tries over it.
+    fn is_behind(&self, call: &Call, times: UserFeeIncrease) {
+        self.refuses_the_proof(call);
+        for nth in 1..=times {
+            let proof = AssetLockProof::Chain(ChainAssetLockProof {
+                core_chain_locked_height: TIP + 1,
+                out_point: self.lock(),
+            });
+            let behind = InvalidAssetLockProofCoreChainHeightError::new(TIP + 1, TIP);
+            self.refuses(call, (proof, nth), behind.into());
+        }
+    }
+}
+
+/// The node knows the ChainLock at the third try over it: one registration.
 #[test]
 fn a_registration_waits_for_platform_to_know_its_chain_lock() {
     let reg = Registering::new();
     let call = reg.call();
-    reg.refuses_the_proof(&call);
-    for nth in [1, 2] {
-        let proof = AssetLockProof::Chain(ChainAssetLockProof {
-            core_chain_locked_height: TIP + 1,
-            out_point: reg.lock(),
-        });
-        let behind = InvalidAssetLockProofCoreChainHeightError::new(TIP + 1, TIP);
-        reg.refuses(&call, (proof, nth), behind.into());
-    }
+    reg.is_behind(&call, 2);
     beside(&reg, registered_after(3, &reg, &call), |made, _| {
         eventually("the refused one is given up", || reg.sent() == [GIVEN_UP]);
         reg.assert_goes_on();
@@ -515,6 +523,59 @@ fn a_registration_waits_for_platform_to_know_its_chain_lock() {
         "{sent:?}"
     );
     call.permit.finish(true);
+}
+
+/// The node does not learn of the ChainLock in all the time one call waits: the
+/// flow waits for the network and asks again, and nothing is offered or told as
+/// failed.
+#[test]
+fn a_registration_platform_stays_behind_for_is_asked_again_later() {
+    let reg = Registering::new();
+    let call = reg.call();
+    reg.is_behind(&call, 30);
+    let asked = call.lib.register_identity(reg.lock(), 0, &call.permit);
+    beside(&reg, asked, |made, _| {
+        eventually("the refused one is given up", || reg.sent() == [GIVEN_UP]);
+        reg.chain_locked();
+        assert_eq!(made().unwrap_err(), PlatformError::Timeout);
+    });
+    let sent = reg.sent();
+    assert!(sent.len() > 3, "{sent:?}");
+    assert!(sent.iter().all(|s| *s == GIVEN_UP), "{sent:?}");
+    call.permit.finish(false);
+    drop((call.lease, call.lib));
+    reg.assert_goes_on();
+}
+
+/// The app ends while it waits for the node to learn of the ChainLock: the next
+/// start registers with the same keys.
+#[test]
+fn a_registration_platform_is_behind_for_goes_on_after_a_restart() {
+    let mut reg = Registering::new();
+    let call = reg.call();
+    reg.is_behind(&call, 30);
+    let keys = call.keys.clone();
+    beside(&reg, registered_after(100, &reg, &call), |_, over| {
+        eventually("the refused one is given up", || reg.sent() == [GIVEN_UP]);
+        reg.chain_locked();
+        eventually("Platform is behind", || reg.sent().len() > 1);
+        assert!(!over());
+    });
+    call.permit.finish(false);
+    drop((call.lease, call.lib, call.signer));
+    reg.fx.restart();
+    reg.fx.connect();
+    assert_eq!(reg.sent(), []);
+    reg.assert_goes_on();
+
+    let call = reg.call();
+    assert_eq!(call.keys, keys);
+    beside(&reg, registered_after(0, &reg, &call), |made, _| {
+        assert_eq!(made().unwrap().id(), identity_for(reg.lock()));
+    });
+    call.permit.finish(true);
+    drop((call.lease, call.lib));
+    reg.assert_holds_the_identity(&keys);
 }
 
 /// The app ends after the refusal and before the second signing.

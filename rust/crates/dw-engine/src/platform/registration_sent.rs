@@ -40,7 +40,10 @@ const BEHIND_PAUSE: Duration = Duration::from_secs(match cfg!(test) {
     true => 1,
     false => 15,
 });
-const BEHIND_FOR: Duration = Duration::from_secs(210);
+const BEHIND_FOR: Duration = Duration::from_secs(match cfg!(test) {
+    true => 10,
+    false => 210,
+});
 
 /// How many without an answer one call gives up on.
 const MOST_EARLIER: u32 = 3;
@@ -109,6 +112,38 @@ where
         };
         tokio::time::sleep(pause).await;
     }
+}
+
+/// Whether `error` only says that Platform had not seen the lock's ChainLock in
+/// all that time: the registration goes on later.
+pub(crate) fn still_behind(error: &PlatformWalletError) -> bool {
+    match reason(error) {
+        PlatformWalletError::AssetLockProofWait(_) => true,
+        PlatformWalletError::Sdk(answer) => {
+            as_asset_lock_proof_cl_height_too_low(refusal(answer)).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// `error` without the wrappers that say how much of a payment was sent.
+fn reason(mut error: &PlatformWalletError) -> &PlatformWalletError {
+    while let PlatformWalletError::PaymentAlreadyDispatched { source, .. }
+    | PlatformWalletError::RefusedBeforeDispatch { source } = error
+    {
+        error = source;
+    }
+    error
+}
+
+/// What a node answered, on arrival or in the wait for the result.
+fn refusal(mut answer: &dash_sdk::Error) -> &dash_sdk::Error {
+    while let dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+    | dash_sdk::Error::NoAvailableAddressesToRetry(inner) = answer
+    {
+        answer = inner;
+    }
+    answer
 }
 
 /// What makes signing it again help.
@@ -190,26 +225,15 @@ pub(super) fn given_up(
     now: u64,
 ) -> Option<GivenUp> {
     use PlatformWalletError as Pw;
-    let mut error = error;
-    while let Pw::PaymentAlreadyDispatched { source, .. } | Pw::RefusedBeforeDispatch { source } =
-        error
-    {
-        error = source;
-    }
     let mut open = sent.iter().filter_map(|o| match o.kind {
         PendingOperationKind::IdentityCreateFromAssetLock { identity_id } if o.can_abandon => {
             Some((o, identity_id))
         }
         _ => None,
     });
-    match error {
+    match reason(error) {
         Pw::Sdk(answer) => {
-            let mut answer = answer;
-            while let dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
-            | dash_sdk::Error::NoAvailableAddressesToRetry(inner) = answer
-            {
-                answer = inner;
-            }
+            let answer = refusal(answer);
             // A used lock may have been used by this one: its outcome is read.
             if answer.consensus_error().is_none() || is_asset_lock_already_consumed(answer, &lock) {
                 return None;
@@ -333,7 +357,9 @@ mod tests {
     #[test]
     fn another_refusal_is_told_and_its_registration_given_up() {
         let other = refusal(IdentityAssetLockTransactionIsNotFoundError::new([2; 32]));
-        assert_eq!(after(other.into(), 0), Some(([2; 16], None)));
+        let other: PlatformWalletError = other.into();
+        assert!(!still_behind(&other));
+        assert_eq!(after(other, 0), Some(([2; 16], None)));
     }
 
     /// Each reason has its own tries: one never uses up another's.
