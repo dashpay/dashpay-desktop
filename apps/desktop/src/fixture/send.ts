@@ -443,7 +443,35 @@ function sourceCoins(world: World, wallet: FixtureWallet, source: CoinSource): U
 const isSendAccount = (u: Utxo) => !u.coinjoinDenominated && u.coinjoinRounds === null;
 
 export function isAssetLockSpendable(coin: Utxo): boolean {
-  return isSendAccount(coin) && coin.spendable && !coin.userLocked && !coin.reserved && !coin.pendingUnproven && coin.excluded === null && (coin.confirmations > 0 || coin.instantLocked);
+  const held = coin as Utxo & { dustLocked?: boolean; masternodeHeld?: boolean; lockInput?: boolean };
+  const collateral = coin.amount === 100_000_000_000 || coin.amount === 400_000_000_000;
+  const trackedCollateral = Boolean(held.lockInput && collateral && !held.userLocked && !held.dustLocked);
+  return isSendAccount(coin) && coin.spendable && (trackedCollateral || (!coin.userLocked && !held.dustLocked && !coin.reserved && !coin.pendingUnproven && coin.excluded === null && !held.masternodeHeld)) && (coin.confirmations > 0 || coin.instantLocked);
+}
+
+/** The fixture's funding-policy summary, matching dw-engine's held amount and main reason. */
+export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
+  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !(coin as { dustLocked?: boolean }).dustLocked && !isAssetLockSpendable(coin));
+  const reasonOf = (coin: Utxo): "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" => {
+    const c = coin as Utxo & { masternodeHeld?: boolean };
+    if (c.masternodeHeld) return "masternode";
+    if (coin.reserved || coin.pendingUnproven) return "reserved";
+    if (coin.userLocked) return "userLocked";
+    if (coin.coinjoinDenominated) return "denomination";
+    return "unavailable";
+  };
+  const priority = ["userLocked", "masternode", "reserved", "denomination", "unavailable"] as const;
+  const reasons = new Set(held.map(reasonOf));
+  const heldReason = priority.find((reason) => reasons.has(reason));
+  return { held: held.reduce((sum, coin) => sum + coin.amount, 0), heldReason };
+}
+
+/** As the engine: dust protection locks the small received coins (`smallReceived`) at or below the limit set now, and no
+ * other. */
+export function limitDust(world: World): void {
+  const limit = world.settings.dust;
+  for (const coin of world.wallets.flatMap((w) => w.coins) as (Utxo & { smallReceived?: boolean; dustLocked?: boolean })[])
+    if (coin.smallReceived) coin.dustLocked = coin.userLocked = limit !== null && coin.amount <= limit;
 }
 
 /** The engine's `mixing_idle`: no session mixing, and none still winding down. */

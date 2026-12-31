@@ -5,7 +5,7 @@
 // The step and wait copy is DP1-08's (status.ts), so Home, the chip and the wizard agree (D11).
 // Copy follows Android `strings-dashpay.xml` (v11.9.1), adapted where the desktop differs.
 
-import { errorMessage } from "../api/errorText";
+import { type FundingDisplay, fundingMask, fundingSetAside, errorMessage, heldFundingText } from "../api/errorText";
 import { hasCode, isAppError } from "../api/backend";
 import { FLOW_NAME } from "../api/lockReport";
 import { creditsToDuffs, creditsToDuffsUp } from "../api/pending";
@@ -395,6 +395,7 @@ export interface ScreenModel {
 }
 
 export interface ScreenInputs {
+  display?: FundingDisplay;
   receivedName?: string | null;
   /** The main identity's username, for a registration that stopped at one it found. */
   mainName?: string | null;
@@ -506,7 +507,7 @@ export function screenModel(row: RegistrationStatus, i: ScreenInputs): ScreenMod
   if (f) {
     const why = row.invitation && f.code === "registration.identity_out_of_reach"
       ? t("dashpay.registration.startError.identityOutOfReachClaim")
-      : failureText(f, i.amount, i.discreet, row.fromPlatform, row.fromShielded, row.identityOnly);
+      : failureText(f, i.amount, i.discreet, row.fromPlatform, row.fromShielded, row.identityOnly, i.display);
     // The identity found is the wallet's: it is shown, and no new one is offered.
     if (f.code === "registration.identity_found") return foundModel(i.mainName ?? null);
     // The search may not have found the one another device registered: it can be searched for again,
@@ -645,7 +646,7 @@ export function platformRefusalText(e: unknown, amount: (duffs: number) => strin
  * locked wallet. */
 const UNPAID: readonly string[] = [
   "platform.insufficient_credits", "platform.grant_exceeded", "platform.feature_off", "platform.restored", "signer.no_secret",
-  "registration.funding_insufficient", "registration.coins_locked", "registration.not_synced", "registration.quote_changed", "registration.shielded_not_ready",
+  "registration.funding_insufficient", "registration.coins_locked", "registration.coins_changed", "registration.not_synced", "registration.quote_changed", "registration.shielded_not_ready",
   "registration.already_has_username", "registration.identity_found", "registration.identity_out_of_reach", "registration.identity_unchecked",
 ];
 /** Questions the network did not answer: a start asks them before it pays, but a name paid from the DashPay balance also ends
@@ -662,7 +663,7 @@ export function mayHavePaid(e: unknown, registersName: boolean): boolean {
 
 /** Why a start, resume or name registration was refused, as the wizard says it; `fromPlatform`: it
  * was paid from the Platform balance, whose refusals say so first. */
-export function startErrorText(e: unknown, amount: (duffs: number) => string, discreet = false, fromPlatform = false, identityOnly = false): string {
+export function startErrorText(e: unknown, amount: (duffs: number) => string, discreet = false, fromPlatform = false, identityOnly = false, display?: FundingDisplay): string {
   const held = platformHoldText(e);
   if (held) return held;
   const platform = fromPlatform ? platformRefusalText(e, amount, identityOnly) : null;
@@ -671,14 +672,20 @@ export function startErrorText(e: unknown, amount: (duffs: number) => string, di
   if (identityOnly && hasCode(e, "registration.not_synced")) return t("dashpay.identityOnly.sync");
   if (hasCode(e, "registration.funding_insufficient") && e.data?.kind === "duffs") {
     const { needed, available } = e.data;
-    if (identityOnly) return needed === null ? t("dashpay.identityOnly.insufficient") : t("dashpay.identityOnly.short", { amount: amount(needed) });
+    if (identityOnly) {
+      const base = needed === null ? t("dashpay.identityOnly.insufficient") : t("dashpay.identityOnly.short", { amount: amount(needed) });
+      const held = heldFundingText(e, amount, fundingMask(discreet, display));
+      return held === null ? base : `${base} ${held}`;
+    }
     if (needed === null) return t("dashpay.failure.fundingShort");
-    return discreet
+    const base = discreet
       ? t("dashpay.failure.fundingNeeded", { needed: amount(needed) })
       : t("dashpay.failure.fundingNeededAvailable", { needed: amount(needed), available: amount(available) });
+    const held = heldFundingText(e, amount, fundingMask(discreet, display));
+    return held === null ? base : `${base} ${held}`;
   }
   if (hasCode(e, "registration.shielded_not_ready")) return t("dashpay.failure.shieldedNotReady");
-  if (hasCode(e, "registration.coins_locked")) return t("dashpay.registration.startError.coinsLocked");
+  if (hasCode(e, "registration.coins_locked")) return fundingSetAside(display?.chain);
   if (hasCode(e, "registration.not_synced")) return t("dashpay.registration.startError.notSynced");
   if (hasCode(e, "registration.funding_unknown_recent")) {
     const secs = e.data?.kind === "draftWait" ? e.data.waitSecs : null;
