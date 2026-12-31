@@ -82,8 +82,10 @@ pub(crate) struct Signers {
     pub(crate) withdrawal: Option<VaultSigner>,
     /// `AppConnect`: one request's application keys.
     pub(crate) app_connect: Option<VaultSigner>,
-    /// A Core-funded `Registration` lease's seed, which the library checks
-    /// the new identity's keys against.
+    /// The seed of a `Registration` lease that pays credits: the library
+    /// checks the new identity's keys against it when the registration is
+    /// funded by an asset lock. A resumed one pays no more Dash, so the grant
+    /// doesn't tell which funding it has.
     pub(crate) seed: Option<RegistrationSeed>,
 }
 

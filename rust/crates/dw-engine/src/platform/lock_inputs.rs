@@ -1,10 +1,9 @@
 //! The asset-lock input bound (release 0.1, review r2 R2-m3): a lock the
 //! engine funds spends at most [`MAX_INPUTS`] coins, on every route that
 //! funds one (registration and top-up, `registration_flow.rs`'s
-//! `PwLib::fund_lock`; the test-only `platform-addr fund`). The pinned
-//! builder bounds a transaction at 500 inputs (key-wallet
-//! `transaction_builder.rs:29`) and takes no tighter bound, so the engine
-//! applies it twice:
+//! `PwLib::fund_lock`; the test-only `platform-addr fund`). The library
+//! bounds an asset lock's coins too; the engine applies its own twice, so
+//! that the refusal comes before a selection and with its own text:
 //!
 //! - **Before anything is signed** ([`check`]): the fewest of the wallet's
 //!   coins, largest first, that reach the lock. No selection takes fewer

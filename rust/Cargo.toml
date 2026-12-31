@@ -16,7 +16,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# ---- platform: desktop/v5.2, upstream v5.2-dev with the patches it still lacks (DESIGN.md R3, DEC-18, DEC-168) ----
+# ---- platform: desktop/v5.2-2, upstream v5.2-dev with the patches it still lacks (DESIGN.md R3, DEC-18, DEC-168) ----
 # `shielded`: the Orchard pool (halo2, orchard, the commitment tree), on since
 # 0.1 ships shielded funds (RELEASE-PLAN §1; cost in docs/research/shielded-cost.md).
 # It turns on `dash-sdk/shielded` and `dpp/shielded-client` too.

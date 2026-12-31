@@ -112,8 +112,7 @@ fn store_locks(session: &NetworkSession, id: WalletId, locks: &[AssetLockEntry])
     );
 }
 
-/// `tx`'s lock row; the persister stores every lock it is handed as
-/// verified, `verified = false` sets it as a pre-V023 row reads.
+/// `tx`'s lock row.
 fn store_lock_row(session: &NetworkSession, id: WalletId, tx: &Transaction) {
     store_this_lock_row(session, id, tx, lock_of(tx));
 }
