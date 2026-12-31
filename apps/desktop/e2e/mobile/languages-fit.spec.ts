@@ -5,6 +5,7 @@ import { EARLIER_STATES, saidNotArrived } from "../earlierPayment";
 import { FINISH_STATES } from "../finishReview";
 import { expectLanguagesFit, LANGS } from "../languageFit";
 import { OLD_IDENTITY_STEPS } from "../oldIdentity";
+import { PAYMENT_QUESTIONS } from "../paymentQuestions";
 import { TAKEOVER_STEPS } from "../takeoverSteps";
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone, settle } from "./phone";
@@ -168,7 +169,7 @@ const SHEETS: Case[] = [
     },
   },
   ...Object.entries({ ...EARLIER_STATES, ...FINISH_STATES }).map(([name, open]) => ({ name: name.replace(/^sheet-/, ""), scenario: "dashpay-registered", open })),
-  ...Object.entries(NAME_STATES).map(([name, { scenario, go }]) => ({ name: name.replace(/^sheet-/, ""), scenario, open: async (page: Page) => void (await go(page)) })),
+  ...Object.entries({ ...NAME_STATES, ...PAYMENT_QUESTIONS }).map(([name, { scenario, go }]) => ({ name: name.replace(/^sheet-/, ""), scenario, open: async (page: Page) => void (await go(page)) })),
   ...Object.entries(OLD_IDENTITY_STEPS).map(([step, open]) => ({
     name: `old-identity-${step}`,
     scenario: "dashpay-one-username",

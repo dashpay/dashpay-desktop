@@ -24,14 +24,14 @@ use crate::send::CoinSource;
 use crate::session::NetworkSession;
 
 /// The starts from now on do not list a payment that is on its way, until this goes.
-struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
+pub(super) struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
 
 impl Unlisted {
     fn from_now_on(wallet: &Wallet) -> Self {
         Self::without(wallet, wallet.funded.txid())
     }
 
-    fn without(wallet: &Wallet, txid: Txid) -> Self {
+    pub(super) fn without(wallet: &Wallet, txid: Txid) -> Self {
         let gate = FAULT_GATE.lock().unwrap_or_else(|p| p.into_inner());
         let store = (wallet.session().data_dir()).join(crate::session::WALLET_DB_FILE);
         *FORCE_UNREADABLE.lock().unwrap() = Some((store, txid));
