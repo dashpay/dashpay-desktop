@@ -3,7 +3,7 @@
 //! and goes through after all leaves the wallet with the identity's keys.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError};
@@ -545,6 +545,25 @@ fn a_registration_platform_stays_behind_for_is_asked_again_later() {
     call.permit.finish(false);
     drop((call.lease, call.lib));
     reg.assert_goes_on();
+}
+
+/// The wallet is closed while a registration waits for its ChainLock, however
+/// long that takes: the call ends at once, and the next start goes on.
+#[test]
+fn a_registration_that_waits_ends_as_the_wallet_closes() {
+    let reg = Registering::new();
+    let call = reg.call();
+    reg.refuses_the_proof(&call);
+    let asked = call.lib.register_identity(reg.lock(), 0, &call.permit);
+    beside(&reg, asked, |made, over| {
+        eventually("the refused one is given up", || reg.sent() == [GIVEN_UP]);
+        assert!(!over());
+        let engine = &reg.fx.engine;
+        let closed = Instant::now();
+        (engine.block_on(engine.close_network(DashNetwork::Regtest))).unwrap();
+        assert!(made().is_err());
+        assert!(closed.elapsed() < Duration::from_secs(60), "it waited");
+    });
 }
 
 /// The app ends while it waits for the node to learn of the ChainLock: the next

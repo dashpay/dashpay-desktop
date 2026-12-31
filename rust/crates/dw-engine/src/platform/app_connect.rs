@@ -301,12 +301,14 @@ pub(crate) fn disconnect_metered_operations(
                 serialized_bytes,
                 readonly,
             } => {
-                // Mutable contracts can be updated up to `max_state_transition_size`
+                // Mutable contracts can be updated up to their largest transition
                 // between quote and execution; readonly contracts cannot grow.
                 let exec_bytes = if readonly {
                     serialized_bytes
                 } else {
-                    serialized_bytes.max(limits.max_state_transition_size as usize)
+                    serialized_bytes
+                        .max(limits.max_state_transition_size as usize)
+                        .max(limits.max_contract_state_transition_size as usize)
                 } as u64;
                 // Two cold contract loads: `new_from_single_key` and `fetch_bound_root_with_fee`.
                 let one_load = eval(populated_walk_cost(false, exec_bytes, 0, 0))?;

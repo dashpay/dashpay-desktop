@@ -4835,7 +4835,8 @@ impl RegistrationLib for PwLib {
             signers,
             &key_seed,
         ));
-        match registered.await {
+        // It can wait minutes for a ChainLock, and the session closes meanwhile.
+        match self.session.while_open(registered).await? {
             Ok(identity) => Ok(b58(&identity.id())),
             Err(e) => match self.adopt(outpoint, &keys, identity_index).await {
                 Some(id) => Ok(id),

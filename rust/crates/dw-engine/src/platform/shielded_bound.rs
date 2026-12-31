@@ -142,7 +142,8 @@ pub(super) fn select<'a>(
         return preview;
     }
     let mut largest: Vec<&'a ShieldedNote> = notes.iter().filter(|n| !n.is_spent).collect();
-    largest.sort_by_key(|n| std::cmp::Reverse(n.value));
+    // The library's order: which of two notes of one value it spends matters.
+    largest.sort_by(|a, b| b.value.cmp(&a.value).then(a.nullifier.cmp(&b.nullifier)));
     let max = usize::from(version.system_limits.max_shielded_transition_actions);
     let mut total = 0u64;
     for taken in 1..=largest.len().min(max) {
@@ -321,6 +322,15 @@ mod tests {
                     assert_eq!((own.1, own.2 + longer), (sum, fee), "{what}");
                 }
             }
+        }
+        let equal: Vec<_> = notes(&[DASH; 5]).into_iter().rev().collect();
+        for kind in KINDS {
+            let ids = |notes: Vec<&ShieldedNote>| -> Vec<_> {
+                notes.iter().map(|n| n.nullifier).collect()
+            };
+            let own = select(&equal, DASH, kind, version(16)).unwrap().0;
+            let theirs = select_notes_with_fee(&equal, DASH, MIN_ACTIONS, kind, version(16));
+            assert_eq!(ids(own), ids(theirs.unwrap().0), "{kind:?}");
         }
         let none = select(&all, 10 * DASH, ShieldedFeeKind::Unshield, version(16));
         assert!(matches!(
