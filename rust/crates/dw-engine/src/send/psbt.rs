@@ -1187,6 +1187,7 @@ impl NetworkSession {
                 }
             }
             drop(paying);
+            let _sending = this.hand_over.again();
             let broadcast_result = {
                 #[cfg(test)]
                 if let Some(seam) = seam {

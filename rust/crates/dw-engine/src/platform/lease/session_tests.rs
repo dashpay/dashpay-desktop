@@ -187,6 +187,39 @@ fn fixture_with(encrypted: bool, options: crate::SessionOptions) -> Fixture {
 }
 
 impl Fixture {
+    /// What the next start finds when the app is killed now: its data folder as
+    /// it is on disk, opened by another engine.
+    pub(crate) fn killed_now(&self) -> Self {
+        let dir = dw_testutil::private_tempdir();
+        dw_testutil::copy_dir(&self._dir.path().join("data"), &dir.path().join("data"));
+        let rec = Arc::new(Recorder::default());
+        let engine = Engine::new(
+            EngineConfig {
+                data_root: dir.path().join("data"),
+                worker_threads: Some(2),
+                vault: VaultConfig {
+                    kdf: KdfPolicy::Fixed(KdfParams::TEST),
+                    os_store: Arc::new(MemoryOsStore::new()),
+                    ..VaultConfig::default()
+                },
+            },
+            rec.clone(),
+        )
+        .unwrap();
+        let session = engine
+            .block_on(engine.open_network(DashNetwork::Regtest, options()))
+            .unwrap();
+        self.chain.install(&session);
+        Self {
+            _dir: dir,
+            engine,
+            rec,
+            session,
+            wallet: self.wallet,
+            chain: Arc::clone(&self.chain),
+        }
+    }
+
     /// A restart: the session closes and opens again on the same data
     /// root, and every in-memory state (reservations, coins credited by
     /// hand, history, hooks) is gone.

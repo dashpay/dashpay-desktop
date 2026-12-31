@@ -6070,11 +6070,12 @@ impl World {
         let to = self.to.clone();
         self.call(move |net, s, wallet, id| async move {
             let paying = Arc::clone(&s);
-            let task = tokio::spawn(async move {
-                let ask = (WithdrawAmount::All, (to.as_str(), Payment), None);
-                move_to_core(&*net, &paying, &wallet, id, ask, &grant).await
-            });
-            s.redeeming_in_tests().await;
+            let task = s
+                .redeeming_in_tests(async move {
+                    let ask = (WithdrawAmount::All, (to.as_str(), Payment), None);
+                    move_to_core(&*net, &paying, &wallet, id, ask, &grant).await
+                })
+                .await;
             s.scan_height_in_tests(id, crate::NetworkSession::SCANNED - 600);
             drop(lock);
             task.await.unwrap()

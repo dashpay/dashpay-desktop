@@ -994,6 +994,36 @@ fn submit_resends_an_unmined_fee() {
     assert_eq!(*p.lib.sent.lock().unwrap(), vec![fee.clone(), fee]);
 }
 
+/// The client that runs counts as having a fee that is sent again unless the
+/// hand-off was refused.
+#[test]
+fn a_proposal_fee_notes_a_hand_off_unless_it_was_refused() {
+    use platform_wallet::PlatformWalletError as Pw;
+    for (says, noted) in [
+        (Err(Pw::TransactionBroadcast("no peer".into())), false),
+        (
+            Err(Pw::TransactionBroadcastUnconfirmed("no answer".into())),
+            true,
+        ),
+        (Ok(()), true),
+    ] {
+        let what = format!("{says:?}");
+        let p = props(Mode::Accept);
+        let hash = p.created();
+        p.confirm(&hash, 0);
+        let fee = p.fee(&hash);
+        for input in &fee.input {
+            p.f.spend_coin(input.previous_output);
+        }
+        assert!(p.f.session.hand_over.noted().is_empty());
+        *p.f.session.governance.fee_broadcaster.lock().unwrap() = None;
+        *p.f.session.hand_over.library_says.lock().unwrap() = Some(says);
+        let _ = p.submit(&hash);
+        assert!(p.f.session.hand_over.library_says.lock().unwrap().is_none());
+        assert_eq!(!p.f.session.hand_over.noted().is_empty(), noted, "{what}");
+    }
+}
+
 /// Review r1 m-1: a resend records the hand-off before the bytes go out,
 /// keeps its failure as the row's `last_error` (shown, m-3), and clears it
 /// once a resend goes out.

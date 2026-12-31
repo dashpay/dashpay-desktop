@@ -4311,12 +4311,13 @@ fn the_sync_cannot_stop_while_a_payments_grant_is_redeemed() {
     let lock = fx.s.leases.freeze(RevokeCause::Lock, Scope::All, true);
     run(&fx, &lib, move |s, lib| async move {
         let paying = Arc::clone(&s);
-        let task = tokio::spawn(async move {
-            let ask = (false, crate::platform::MovePurpose::Payment);
-            let to = (To::Core, None);
-            (moves::start(&paying, wallet, &*lib, to, DASH / 2, &grant, ask).await).map(drop)
-        });
-        s.redeeming_in_tests().await;
+        let task = s
+            .redeeming_in_tests(async move {
+                let ask = (false, crate::platform::MovePurpose::Payment);
+                let to = (To::Core, None);
+                (moves::start(&paying, wallet, &*lib, to, DASH / 2, &grant, ask).await).map(drop)
+            })
+            .await;
         assert!(!task.is_finished(), "the lock holds the redeeming");
         drop(lock);
         let _ = task.await.unwrap();
@@ -4369,19 +4370,21 @@ fn a_rescan_that_begins_while_a_payments_grant_is_redeemed_refuses_its_move() {
         let lock = fx.s.leases.freeze(RevokeCause::Lock, Scope::All, true);
         let refused = run(&fx, &lib, move |s, lib| async move {
             let paying = Arc::clone(&s);
-            let task = tokio::spawn(async move {
-                let ask = (false, Payment);
-                let to = (To::Core, None);
-                match credits {
-                    Some(credits) => {
-                        (moves::start(&paying, wallet, &*lib, to, credits, &grant, ask).await)
-                            .map(drop)
+            let task = s
+                .redeeming_in_tests(async move {
+                    let ask = (false, Payment);
+                    let to = (To::Core, None);
+                    match credits {
+                        Some(credits) => {
+                            (moves::start(&paying, wallet, &*lib, to, credits, &grant, ask).await)
+                                .map(drop)
+                        }
+                        None => (pool::unshield(&paying, wallet, &*lib, DASH, None, &grant, ask)
+                            .await)
+                            .map(drop),
                     }
-                    None => (pool::unshield(&paying, wallet, &*lib, DASH, None, &grant, ask).await)
-                        .map(drop),
-                }
-            });
-            s.redeeming_in_tests().await;
+                })
+                .await;
             s.scan_height_in_tests(wallet, crate::NetworkSession::SCANNED - 600);
             drop(lock);
             task.await.unwrap()

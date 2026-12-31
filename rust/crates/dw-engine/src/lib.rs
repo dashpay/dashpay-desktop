@@ -49,6 +49,7 @@ mod fsutil;
 mod gate;
 mod gift_card_rows;
 pub mod governance;
+mod hand_over;
 #[cfg(test)]
 mod held_writes;
 pub mod history;

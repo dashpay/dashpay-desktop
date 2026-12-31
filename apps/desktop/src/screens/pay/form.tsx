@@ -528,20 +528,24 @@ export function useMax(
   recipientRevision = "",
   acceptResult: () => boolean = () => true,
   offer: (max: number) => number = (max) => max,
+  choice = "",
 ) {
   const b = useBackend();
-  const [refusal, setRefusal] = useState<{ cause: unknown } | { asked: number; pending: number; max: number } | null>(null);
+  const [refused, setRefused] = useState<{ of: string; why: { cause: unknown } | { asked: number; pending: number; max: number } } | null>(null);
   const balance = useUi((s) => s.discreet) ? shown.masked : shown.withUnit;
   const fee = feeMode(advanced);
   const source = coinSource(advanced);
   const pending = usePaymentPending(walletId).confirming;
   const scope = JSON.stringify([walletId, source, fee, shown.unit, recipientRevision]);
+  // A refusal is said only of the coins and the balance (`choice`) it was made for.
+  const refusedOf = JSON.stringify([walletId, source, choice]);
+  const refusal = refused?.of === refusedOf ? refused.why : null;
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const seq = useRef(0);
   const clearError = () => {
     seq.current += 1;
-    setRefusal(null);
+    setRefused(null);
   };
   // The added recipients' total now: an answer for another total is dropped.
   const others = useRef(othersTotal);
@@ -549,7 +553,7 @@ export function useMax(
   const accept = useRef(acceptResult);
   accept.current = acceptResult;
   const run = async () => {
-    setRefusal(null);
+    setRefused(null);
     if (!fee || othersPending) return;
     const asked = others.current;
     const started = ++seq.current;
@@ -561,11 +565,11 @@ export function useMax(
       if (max > asked) {
         set(fieldAmount(shown, max - asked));
       } else {
-        setRefusal({ asked, max, pending: advanced.coins === "any" ? pending : 0 });
+        setRefused({ of: refusedOf, why: { asked, max, pending: advanced.coins === "any" ? pending : 0 } });
       }
     } catch (e) {
       if (!current()) return;
-      setRefusal({ cause: e });
+      setRefused({ of: refusedOf, why: { cause: e } });
     }
   };
   let error = null;
@@ -580,7 +584,9 @@ export function useMax(
     error = shortfall ?? t(asked > 0 ? "pay.error.exceedsBalance" : "common.noSpendable");
     line = shortfall ? pendingLine(pending, balance) : { line: t(asked > 0 ? "pay.amountLine.moreThanCanSend" : "pay.amountLine.noDash") };
   }
-  return { run, error, line, clearError, disabled: !fee || othersPending };
+  /** Refused because these coins hold nothing to send now, not even beside other recipients. */
+  const nothing = refusal !== null && !("cause" in refusal) && refusal.asked === 0;
+  return { run, error, line, clearError, nothing, disabled: !fee || othersPending };
 }
 
 /** The amount with Max, then Subtract fee (U-03), and the fiat toggle with the other unit under it

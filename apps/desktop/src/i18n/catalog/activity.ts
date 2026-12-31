@@ -120,7 +120,7 @@ export const activity = {
     sweepResendQuestion: "Send this move again? There's no new fee.",
     sweepResendConfirm: "Resend move",
     sweepResendCancel: "Keep abandoned",
-    sweepResendUnknown: "Couldn't confirm it was sent. DashPay Desktop tries again when it reconnects.",
+    sweepResendUnknown: "Couldn't confirm it was sent.",
     spending: "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
     notSpending: "Abandon this transaction? It stops counting toward your balance. If it confirms anyway, it counts again.",
     unknownInputs:
@@ -252,6 +252,8 @@ export const activity = {
     resend: "Resend",
     abandoned: "The transaction was abandoned.",
     resent: "The transaction was sent to the network again.",
+    /** After Resend. It says nothing of the first time, which may have worked. */
+    notResent: "Couldn't send the transaction again. Try again in a moment.",
     sentToContact: "Sent to contact",
     receivedFromContact: "Received from contact",
     viewContact: "View contact",
