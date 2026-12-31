@@ -9,7 +9,7 @@ import { dismissUnsent, readUnsent } from "./unsentPayment";
 type Kept = PurchaseMove & Pick<PurchaseIntent, "provider" | "order">;
 const now = () => Math.floor(Date.now() / 1000);
 const move = (address: string, over: Partial<Kept> = {}): Kept => ({ ...ALONE, duffs: 1_000_000, id: address, address, at: now(), brings: 1_200_000, arriving: true, maybePaid: false, ...over });
-const coin = (address: string, spendable = true) => ({ outpoint: { txid: "ab".repeat(32), vout: 0 }, address, amount: 1_200_000, spendable, confirmations: 1, receivedUnconfirmed: false }) as Utxo;
+const coin = (address: string, spendable = true) => ({ outpoint: { txid: "ab".repeat(32), vout: 0 }, address, amount: 1_200_000, spendable, confirmations: 1, dustLocked: false, receivedUnconfirmed: false }) as Utxo;
 
 const api = (kept: Kept[], coins: Utxo[] = [], over: object = {}) => ({
   purchaseMoves: vi.fn(async (_w: string, provider: string, order: string) => kept.filter((m) => m.provider === provider && m.order === order)),

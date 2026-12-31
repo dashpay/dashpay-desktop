@@ -4,7 +4,7 @@
 // dw-app's (`generated/commands.ts`): lane E2's network choice and Platform addresses (contract
 // m4-dashpay-engine §2.12, §8) and lane E1's shielded funds (§2.13), integrated at m4 v47.
 
-import { Said } from "./errorText";
+import { heldText, Said } from "./errorText";
 import type { Backend } from "./backend";
 import type { EarlierPayment, ErrorData, FundAmount, SendRouteView, ShieldPayee, ShieldedActivity, ShieldedCode } from "./generated/types";
 import { t } from "../i18n";
@@ -64,30 +64,45 @@ export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => s
     case "coins_changed":
       return t("transfer.maxChanged");
     case "coins_locked":
-      if (!max) return null;
-      if (data?.kind === "reason") {
-        if (data.reason === "reserved") return t("transfer.maxReserved");
-        if (data.reason === "masternode") return t("transfer.maxMasternode");
-        if (data.reason === "dust") return t("transfer.maxDust");
-        if (data.reason === "denomination") return t("transfer.maxDenomination");
-        if (data.reason === "unavailable") return t("transfer.maxUnavailable");
+      if (!max || data?.kind !== "reason") return null;
+      switch (data.reason) {
+        case "userLocked":
+          return t("transfer.maxLocked");
+        case "reserved":
+          return t("transfer.maxReserved");
+        case "denomination":
+          return t("transfer.maxDenomination");
+        default:
+          return t("transfer.maxUnavailable");
       }
-      return t("transfer.maxLocked");
     case "too_many_inputs":
       return max && data?.kind === "number" ? t("transfer.maxTooMany", { count: String(data.value) }) : null;
-    case "below_minimum":
+    case "below_minimum": {
       if (!max || data?.kind !== "maxMinimum") return null;
-      if (data.duffs > 0) return t("transfer.maxBelowMinimum", { amount: mask ?? duffs(data.duffs), min: duffs(data.min) });
-      if (data.arrivingBlock === "held") return t("transfer.maxArrivingHeld");
-      if (data.arrivingDuffs > 0) {
-        const key = data.arrivingClears ? "transfer.maxAllArriving" : data.arrivingBlock === "inputCap" ? "transfer.maxArrivingCantMove" : "transfer.maxArrivingTooSmall";
-        return t(key, { arriving: mask ?? duffs(data.arrivingDuffs) });
-      }
-      if (data.otherArrivingDuffs > 0) return t("transfer.maxArrivingCantMove", { arriving: mask ?? duffs(data.otherArrivingDuffs) });
-      return t(data.leftDuffs > 0 ? "transfer.maxNothing" : "transfer.maxEmpty");
+      const short = maxShortKey(data);
+      // Nothing else there: the held Dash is all there is to say.
+      if (short === "transfer.maxEmpty" && data.heldDuffs > 0) return maxHeldText(data, (d) => mask ?? duffs(d));
+      const said = t(short, { amount: mask ?? duffs(data.duffs), min: duffs(data.min), arriving: mask ?? duffs(data.arrivingDuffs || data.otherArrivingDuffs) });
+      return [said, heldText(data.heldDuffs, data.heldReason, duffs, mask)].filter(Boolean).join(" ");
+    }
     default:
       return null;
   }
+}
+
+/** What a Max below the smallest amount would move, or why it moves nothing. */
+function maxShortKey(data: ErrorData & { kind: "maxMinimum" }) {
+  if (data.duffs > 0) return "transfer.maxBelowMinimum";
+  if (data.arrivingBlock === "held") return "transfer.maxArrivingHeld";
+  if (data.arrivingDuffs > 0) return data.arrivingClears ? "transfer.maxAllArriving" : data.arrivingBlock === "inputCap" ? "transfer.maxArrivingCantMove" : "transfer.maxArrivingTooSmall";
+  if (data.otherArrivingDuffs > 0) return "transfer.maxArrivingCantMove";
+  return data.leftDuffs > 0 ? "transfer.maxNothing" : "transfer.maxEmpty";
+}
+
+/** What Max leaves in the Dash wallet because it's locked or held, with the way to unlock what the person locked. */
+export function maxHeldText(max: { heldDuffs: number; heldReason?: string }, amount: (d: number) => string): string {
+  const stays = t("transfer.maxHeld", { amount: amount(max.heldDuffs) });
+  return max.heldReason === "userLocked" ? `${stays} ${t("transfer.maxHeldUnlock")}` : stays;
 }
 
 /** Whole duffs in `credits` (a decimal string). */

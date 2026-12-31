@@ -344,9 +344,9 @@ describe("a Dash wallet of many coins", () => {
     // Coins the engine would not pick are none of them: someone else's, or with the setting off its own, not final yet.
     const [one, ...rest] = coins(500, 10_000_000);
     const final = { ...one, confirmations: 1 };
-    const received = rest.map((c) => ({ ...c, receivedUnconfirmed: true }));
+    const received = rest.map((c) => ({ ...c, dustLocked: false, receivedUnconfirmed: true }));
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...received]) }), WALLET_A, spec(), held)).not.toBeNull();
-    const change = rest.map((c) => ({ ...c, confirmations: 0, instantLocked: false, chainLocked: false, receivedUnconfirmed: false }));
+    const change = rest.map((c) => ({ ...c, confirmations: 0, instantLocked: false, chainLocked: false, dustLocked: false, receivedUnconfirmed: false }));
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...change]), spendUnconfirmedChange: vi.fn(async () => false) }), WALLET_A, spec(), held)).not.toBeNull();
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...change]) }), WALLET_A, spec(), held)).toBeNull();
   });
