@@ -511,6 +511,8 @@ pub(crate) struct PlatformRuntime {
     pub(super) pause_bring_up_wait: Mutex<Option<Arc<TestPause>>>,
     /// The queued-account drains asked of the supervisor (#84).
     contact_drains: Mutex<ContactDrains>,
+    /// The registrations being signed and sent.
+    pub(crate) registering: super::registration_sent::Registering,
     /// Tests: how many contact-crypto drains ran (`bringup.rs`).
     #[cfg(test)]
     pub(super) contact_drains_run: AtomicU64,
@@ -900,6 +902,7 @@ impl PlatformRuntime {
             #[cfg(test)]
             pause_bring_up_wait: Mutex::new(None),
             contact_drains: Mutex::default(),
+            registering: Default::default(),
             #[cfg(test)]
             contact_drains_run: AtomicU64::new(0),
             #[cfg(test)]

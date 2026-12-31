@@ -6,8 +6,11 @@
 //! makes one identity: of the two at most one executes, and it makes the same
 //! identity.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use dash_sdk::platform::transition::asset_lock_submission::as_asset_lock_proof_cl_height_too_low;
 use dashcore::OutPoint;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
@@ -30,11 +33,44 @@ pub(crate) const ANSWER: u64 = match cfg!(test) {
     false => 120,
 };
 
+/// Platform learns of a ChainLock only with its next block, up to three
+/// minutes later on mainnet: how often, and for how long, one it refuses until
+/// then goes again.
+const BEHIND_PAUSE: Duration = Duration::from_secs(match cfg!(test) {
+    true => 1,
+    false => 15,
+});
+const BEHIND_FOR: Duration = Duration::from_secs(210);
+
+/// How many without an answer one call gives up on.
+const MOST_EARLIER: u32 = 3;
+
+/// The wallets with a [`register`] running: the library refuses a second one,
+/// as if it had been asked for something wrong.
+#[derive(Default)]
+pub(crate) struct Registering(Mutex<HashSet<[u8; 32]>>);
+
+struct Turn<'a>(&'a Registering, [u8; 32]);
+
+impl Registering {
+    fn turn(&self, wallet: [u8; 32]) -> Option<Turn<'_>> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.insert(wallet).then_some(Turn(self, wallet))
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut all = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.remove(&self.1);
+    }
+}
+
 /// Registers the identity of the asset lock `lock` at `index` with `keys`. One
 /// a node refuses, or that got no answer for long, is given up; if signing it
-/// again helps, that is done here, once and with the same keys.
+/// again helps, that is done here with the same keys ([`Again`]).
 pub(crate) async fn register<S, F>(
-    (manager, wallet): (&Manager, &PlatformWallet),
+    (manager, wallet, turns): (&Manager, &PlatformWallet, &Registering),
     (lock, index): (OutPoint, u32),
     keys: &BTreeMap<KeyID, IdentityPublicKey>,
     (identity_signer, funding_signer): (&S, &F),
@@ -44,7 +80,11 @@ where
     S: Signer<IdentityPublicKey> + Send + Sync,
     F: ExtendedPubKeySigner + Send + Sync,
 {
-    let mut again = false;
+    let _turn = turns.turn(wallet.wallet_id()).ok_or_else(|| {
+        let operation = String::new();
+        PlatformWalletError::PendingOperationInProgress { operation }
+    })?;
+    let mut tries = Tries::default();
     loop {
         let funding = AssetLockFunding::FromExistingAssetLock {
             out_point: lock,
@@ -63,24 +103,64 @@ where
             Ok(written) => return Ok(written.value),
             Err(e) => e,
         };
-        if !give_up(manager, wallet, lock, &e) || again {
+        let again = give_up(manager, wallet, lock, &e);
+        let Some(pause) = again.and_then(|again| tries.take(again, Instant::now())) else {
             return Err(e);
-        }
-        again = true;
+        };
+        tokio::time::sleep(pause).await;
     }
 }
 
-/// Gives up on what `e` leaves behind, and says whether to sign again now.
+/// What makes signing it again help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Again {
+    /// Its InstantSend proof was refused: it goes over a ChainLock.
+    OverTheChainLock,
+    /// Platform has not seen its ChainLock yet.
+    Behind,
+    /// One without an answer was in the way.
+    Earlier,
+}
+
+/// What one [`register`] has tried, each reason counted by itself.
+#[derive(Default)]
+struct Tries {
+    over_the_chain_lock: bool,
+    behind_since: Option<Instant>,
+    earlier: u32,
+}
+
+impl Tries {
+    /// How long to wait before it goes again for `again`; `None` to tell its
+    /// error.
+    fn take(&mut self, again: Again, now: Instant) -> Option<Duration> {
+        match again {
+            Again::OverTheChainLock => {
+                (!std::mem::replace(&mut self.over_the_chain_lock, true)).then_some(Duration::ZERO)
+            }
+            Again::Behind => {
+                let since = *self.behind_since.get_or_insert(now);
+                (now.duration_since(since) < BEHIND_FOR).then_some(BEHIND_PAUSE)
+            }
+            Again::Earlier => {
+                self.earlier += 1;
+                (self.earlier <= MOST_EARLIER).then_some(Duration::ZERO)
+            }
+        }
+    }
+}
+
+/// Gives up on what `e` leaves behind, and says whether to sign again.
 fn give_up(
     manager: &Manager,
     wallet: &PlatformWallet,
     lock: OutPoint,
     e: &PlatformWalletError,
-) -> bool {
+) -> Option<Again> {
     let id = wallet.wallet_id();
     let ended = manager.pending_operations(&id).and_then(|sent| {
         let Some(ended) = given_up(e, lock, &sent, crate::events::unix_now()) else {
-            return Ok(false);
+            return Ok(None);
         };
         manager.abandon_pending_operation(&id, ended.operation, true)?;
         tracing::info!(%lock, error = %e, "a registration sent before is given up");
@@ -89,7 +169,7 @@ fn give_up(
     ended.unwrap_or_else(|e| {
         // It ended meanwhile: the next run reads how.
         tracing::info!(%lock, error = %e, "a registration sent before was not given up");
-        false
+        None
     })
 }
 
@@ -97,9 +177,8 @@ fn give_up(
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct GivenUp {
     pub operation: [u8; 16],
-    /// Whether the call goes again at once, over a ChainLock if this one had
-    /// an InstantSend proof. Otherwise its error is told first.
-    pub again: bool,
+    /// Why the call goes again, or its error is told.
+    pub again: Option<Again>,
 }
 
 /// Which of the wallet's `sent` operations to give up on, after the
@@ -126,7 +205,9 @@ pub(super) fn given_up(
     match error {
         Pw::Sdk(answer) => {
             let mut answer = answer;
-            while let dash_sdk::Error::StateTransitionResultUnconfirmed(inner) = answer {
+            while let dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+            | dash_sdk::Error::NoAvailableAddressesToRetry(inner) = answer
+            {
                 answer = inner;
             }
             // A used lock may have been used by this one: its outcome is read.
@@ -136,14 +217,18 @@ pub(super) fn given_up(
             let (refused, _) = open.find(|(_, identity)| *identity == identity_for(lock))?;
             Some(GivenUp {
                 operation: refused.id,
-                again: is_instant_lock_proof_invalid(answer),
+                again: if is_instant_lock_proof_invalid(answer) {
+                    Some(Again::OverTheChainLock)
+                } else {
+                    as_asset_lock_proof_cl_height_too_low(answer).map(|_| Again::Behind)
+                },
             })
         }
         Pw::PendingOperationInProgress { operation } => {
             let (earlier, _) = open.find(|(o, _)| hex::encode(o.id) == *operation)?;
             (now >= earlier.created_at.saturating_add(ANSWER)).then_some(GivenUp {
                 operation: earlier.id,
-                again: true,
+                again: Some(Again::Earlier),
             })
         }
         _ => None,
@@ -157,6 +242,7 @@ mod tests {
     use dpp::ProtocolError;
     use dpp::consensus::ConsensusError;
     use dpp::consensus::basic::identity::{
+        IdentityAssetLockTransactionIsNotFoundError,
         IdentityAssetLockTransactionOutPointAlreadyConsumedError,
         InvalidAssetLockProofCoreChainHeightError, InvalidInstantAssetLockProofSignatureError,
     };
@@ -198,7 +284,7 @@ mod tests {
         refusal(InvalidInstantAssetLockProofSignatureError::new())
     }
 
-    fn after(e: PlatformWalletError, waited: u64) -> Option<([u8; 16], bool)> {
+    fn after(e: PlatformWalletError, waited: u64) -> Option<([u8; 16], Option<Again>)> {
         let all = [sent(1), sent(2)];
         given_up(&e, lock(2), &all, SENT_AT + waited).map(|g| (g.operation, g.again))
     }
@@ -212,23 +298,75 @@ mod tests {
             [
                 proof_refused(),
                 Error::StateTransitionResultUnconfirmed(Box::new(proof_refused())),
+                Error::NoAvailableAddressesToRetry(Box::new(
+                    Error::StateTransitionResultUnconfirmed(Box::new(proof_refused())),
+                )),
             ]
         };
         for e in told() {
-            assert_eq!(after(e.into(), 0), Some(([2; 16], true)));
+            assert_eq!(
+                after(e.into(), 0),
+                Some(([2; 16], Some(Again::OverTheChainLock)))
+            );
         }
         for e in told() {
             let named = PlatformWalletError::RefusedBeforeDispatch {
                 source: Box::new(e.into()),
             };
-            assert_eq!(after(named, 0), Some(([2; 16], true)));
+            assert_eq!(
+                after(named, 0),
+                Some(([2; 16], Some(Again::OverTheChainLock)))
+            );
         }
+    }
+
+    /// Platform has not seen the ChainLock yet: nothing is wrong with it.
+    #[test]
+    fn a_chain_lock_platform_does_not_know_yet_goes_again() {
+        let behind = refusal(InvalidAssetLockProofCoreChainHeightError::new(9, 8));
+        assert_eq!(
+            after(behind.into(), 0),
+            Some(([2; 16], Some(Again::Behind)))
+        );
     }
 
     #[test]
     fn another_refusal_is_told_and_its_registration_given_up() {
-        let behind = refusal(InvalidAssetLockProofCoreChainHeightError::new(9, 8));
-        assert_eq!(after(behind.into(), 0), Some(([2; 16], false)));
+        let other = refusal(IdentityAssetLockTransactionIsNotFoundError::new([2; 32]));
+        assert_eq!(after(other.into(), 0), Some(([2; 16], None)));
+    }
+
+    /// Each reason has its own tries: one never uses up another's.
+    #[test]
+    fn each_reason_has_its_own_tries() {
+        let (mut tries, start) = (Tries::default(), Instant::now());
+        for _ in 0..MOST_EARLIER {
+            assert_eq!(tries.take(Again::Earlier, start), Some(Duration::ZERO));
+        }
+        assert_eq!(tries.take(Again::Earlier, start), None);
+        assert_eq!(
+            tries.take(Again::OverTheChainLock, start),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(tries.take(Again::OverTheChainLock, start), None);
+        let last = BEHIND_FOR - Duration::from_secs(1);
+        for waited in [Duration::ZERO, last] {
+            assert_eq!(
+                tries.take(Again::Behind, start + waited),
+                Some(BEHIND_PAUSE)
+            );
+        }
+        assert_eq!(tries.take(Again::Behind, start + BEHIND_FOR), None);
+    }
+
+    #[test]
+    fn a_wallet_has_one_registration_at_a_time() {
+        let all = Registering::default();
+        let first = all.turn([1; 32]);
+        assert!(first.is_some() && all.turn([1; 32]).is_none());
+        assert!(all.turn([2; 32]).is_some());
+        drop(first);
+        assert!(all.turn([1; 32]).is_some());
     }
 
     /// The registration may be what used the lock.
@@ -254,7 +392,7 @@ mod tests {
                 operation: hex::encode([n; 16]),
             };
             assert_eq!(after(busy(), ANSWER - 1), None);
-            assert_eq!(after(busy(), ANSWER), Some(([n; 16], true)));
+            assert_eq!(after(busy(), ANSWER), Some(([n; 16], Some(Again::Earlier))));
         }
     }
 

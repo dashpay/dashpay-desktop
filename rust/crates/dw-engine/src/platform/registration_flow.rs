@@ -4090,8 +4090,8 @@ impl PwLib {
         }
     }
 
-    /// The identity Platform has at `lock` with `keys`, now recorded at
-    /// `index`: a registration sent before went through after all.
+    /// The identity Platform has at `lock` with `keys`, now held at `index`: a
+    /// registration sent before went through after all.
     async fn adopt(
         &self,
         lock: OutPoint,
@@ -4103,7 +4103,8 @@ impl PwLib {
         let identity = found.ok()?.filter(|found| carries_keys(found, keys))?;
         let id = b58(&identity.id());
         self.record_claimed(identity, index).await;
-        Some(id)
+        let held = self.identities().await.ok()?;
+        held.contains(&(index, id.clone())).then_some(id)
     }
 
     /// The library of wallet `wallet_id`, with the manager holding it.
@@ -4824,7 +4825,7 @@ impl RegistrationLib for PwLib {
         let manager = self.session.manager()?;
         let signers = (&identity_signer, &funding_signer);
         let registered = Box::pin(super::registration_sent::register(
-            (&manager, &self.wallet),
+            (&manager, &self.wallet, &self.session.platform.registering),
             (outpoint, identity_index),
             &keys,
             signers,

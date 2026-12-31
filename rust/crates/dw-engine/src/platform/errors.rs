@@ -1317,11 +1317,12 @@ fn wallet_leaf(e: platform_wallet::PlatformWalletError) -> PlatformError {
         Pw::WalletLocked => PlatformError::SignerUnavailable,
         Pw::SeedMismatch { .. } => PlatformError::SeedMismatch,
         Pw::SeedBindingUnanswered { .. } | Pw::FinalityTimeout(_) => PlatformError::Timeout,
-        // An earlier send of the same registration has no known outcome yet, or
-        // its record was closed without one: the next try learns it, or sends.
-        Pw::PendingOperationInProgress { .. } | Pw::EarlierOperationUnattributed { .. } => {
-            PlatformError::Timeout
-        }
+        // An earlier registration has no known outcome yet, was found to have
+        // executed, or its record was closed without one: the next try learns
+        // it, or sends.
+        Pw::PendingOperationInProgress { .. }
+        | Pw::EarlierOperationExecuted { .. }
+        | Pw::EarlierOperationUnattributed { .. } => PlatformError::Timeout,
         Pw::IdentityNotFound(_) => PlatformError::Identity(IdentityError::NotFound),
         Pw::ContactSyncUnreachable { .. } => PlatformError::Unavailable,
         Pw::InvalidParameter(detail) => PlatformError::InvalidArgument { detail },
@@ -1732,6 +1733,9 @@ mod mapping_tests {
                     operation: "1".into(),
                 },
                 PlatformWalletError::EarlierOperationUnattributed {
+                    operation: "1".into(),
+                },
+                PlatformWalletError::EarlierOperationExecuted {
                     operation: "1".into(),
                 },
             ]

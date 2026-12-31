@@ -14,14 +14,18 @@ use dpp::ProtocolError;
 use dpp::address_funds::AddressWitness;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::consensus::ConsensusError;
-use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;
+use dpp::consensus::basic::identity::{
+    InvalidAssetLockProofCoreChainHeightError, InvalidInstantAssetLockProofSignatureError,
+};
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::{AssetLockProof, InstantAssetLockProof};
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
+use dpp::prelude::UserFeeIncrease;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
@@ -151,9 +155,20 @@ impl Registering {
     }
 
     /// From here on the node refuses this registration over the InstantSend
-    /// proof as it arrives. Its signatures are the same each time.
+    /// proof as it arrives.
     fn refuses_the_proof(&self, call: &Call) {
-        let refusal: ConsensusError = InvalidInstantAssetLockProofSignatureError::new().into();
+        let refusal = InvalidInstantAssetLockProofSignatureError::new();
+        self.refuses(call, (self.proof(), 0), refusal.into());
+    }
+
+    /// From here on the node answers this registration, over `proof` and signed
+    /// for the `nth` time, with `refusal`. Its signatures are the same each time.
+    fn refuses(
+        &self,
+        call: &Call,
+        (proof, nth): (AssetLockProof, UserFeeIncrease),
+        refusal: ConsensusError,
+    ) {
         let version = self.fx.sdk.version();
         let fx = &self.fx;
         let request = fx.engine.block_on(async {
@@ -168,12 +183,12 @@ impl Registering {
             let identity = identity(call.keys.clone());
             let signed = IdentityCreateTransition::try_from_identity_with_signers(
                 &identity,
-                self.proof(),
+                proof,
                 &path,
                 &call.signer,
                 &funding,
                 &dpp::native_bls::NativeBlsModule,
-                0,
+                nth,
                 version,
             );
             checked_broadcast_request(&signed.await.unwrap(), version).unwrap()
@@ -299,13 +314,14 @@ async fn executes(sdk: &dash_sdk::Sdk, lock: OutPoint, keys: Keys) {
     mock.set_response_core_chain_locked_height(TIP + 1);
 }
 
-/// The vault's signer, at whose first signature after a registration was given
-/// up Platform executes what is being signed.
+/// The vault's signer, at whose first signature after `after` registrations were
+/// given up Platform executes what is being signed.
 #[derive(Debug)]
 struct ExecutedWhileSigned<'a> {
     call: &'a Call,
     sdk: dash_sdk::Sdk,
     lock: OutPoint,
+    after: usize,
     done: tokio::sync::Mutex<bool>,
 }
 
@@ -319,7 +335,9 @@ impl ExecutedWhileSigned<'_> {
     fn gave_up(&self) -> bool {
         let manager = self.call.lib.session.manager().unwrap();
         let all = manager.pending_operations(&self.call.lib.wallet_id.0);
-        (all.unwrap().iter()).any(|o| o.status == PendingOperationStatus::Abandoned)
+        let all = all.unwrap();
+        let given_up = all.iter().filter(|o| o.status == GIVEN_UP).count();
+        given_up >= self.after
     }
 }
 
@@ -354,20 +372,32 @@ impl Signer<IdentityPublicKey> for ExecutedWhileSigned<'_> {
 /// The registration as the app makes it, at whose second signing Platform takes
 /// it.
 async fn registered(reg: &Registering, call: &Call) -> Result<Identity, PlatformWalletError> {
+    registered_after(1, reg, call).await
+}
+
+/// [`registered`], at whose signing after `after` given up ones Platform takes
+/// it.
+async fn registered_after(
+    after: usize,
+    reg: &Registering,
+    call: &Call,
+) -> Result<Identity, PlatformWalletError> {
     let manager = reg.fx.session.manager().unwrap();
     let wallet: &PlatformWallet = &call.lib.wallet;
     let signer = ExecutedWhileSigned {
         call,
         sdk: reg.fx.sdk.clone(),
         lock: reg.lock(),
+        after,
         done: Default::default(),
     };
     let funding = call.permit.lease().uncounted_funding_signer().unwrap();
     let seed = call.permit.lease().call_registration_seed().unwrap();
     let seed = move || Ok(seed.seed().unwrap());
     let at = (reg.lock(), 0);
+    let turns = &reg.fx.session.platform.registering;
     register(
-        (&manager, wallet),
+        (&manager, wallet, turns),
         at,
         &call.keys,
         (&signer, &funding),
@@ -454,6 +484,37 @@ fn a_registration_with_a_refused_proof_goes_over_the_chain_lock_in_the_same_call
 #[test]
 fn a_registration_with_a_refused_proof_waits_long_for_the_chain_lock() {
     goes_again_over_the_chain_lock(Duration::from_secs(ANSWER + 2));
+}
+
+/// The node has not seen the ChainLock yet when the registration goes over it,
+/// twice: it goes again until it has.
+#[test]
+fn a_registration_waits_for_platform_to_know_its_chain_lock() {
+    let reg = Registering::new();
+    let call = reg.call();
+    reg.refuses_the_proof(&call);
+    for nth in [1, 2] {
+        let proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: TIP + 1,
+            out_point: reg.lock(),
+        });
+        let behind = InvalidAssetLockProofCoreChainHeightError::new(TIP + 1, TIP);
+        reg.refuses(&call, (proof, nth), behind.into());
+    }
+    beside(&reg, registered_after(3, &reg, &call), |made, _| {
+        eventually("the refused one is given up", || reg.sent() == [GIVEN_UP]);
+        reg.assert_goes_on();
+        reg.chain_locked();
+        assert_eq!(made().unwrap().id(), identity_for(reg.lock()));
+    });
+    let sent = reg.sent();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert_eq!(sent[..3], [GIVEN_UP; 3]);
+    assert!(
+        matches!(sent[3], PendingOperationStatus::Landed { .. }),
+        "{sent:?}"
+    );
+    call.permit.finish(true);
 }
 
 /// The app ends after the refusal and before the second signing.
