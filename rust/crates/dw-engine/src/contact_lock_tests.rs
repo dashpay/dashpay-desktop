@@ -1352,3 +1352,31 @@ fn a_check_without_the_times_frees_nobody() {
         assert!(!wallet.waits());
     }
 }
+
+/// Only what became of its own coins settles a payment: another one to the same
+/// address says nothing about it.
+#[test]
+fn a_payment_of_other_coins_to_the_same_address_says_nothing() {
+    for older in [false, true] {
+        for closed in [false, true] {
+            let wallet = Wallet::new();
+            wallet.has_the_contact();
+            let to = contact_address(0);
+            let pays = vec![(to.script_pubkey(), COIN / 2)];
+            let first = super::super::spend_of(wallet.coins[0], pays);
+            wallet.lock_contact_at(&first, (!older).then(|| to.clone()));
+            wallet.spent_with(1, &[&to.to_string()], Some(COIN / 8));
+            wallet.chain_locked();
+            if closed {
+                wallet.restart();
+            }
+            let case = format!("older: {older}, closed: {closed}");
+            assert_eq!(wallet.evidence(&first), LockResolution::Unknown, "{case}");
+            assert!(wallet.waits(), "{case}");
+            wallet.spent_with(0, &[OTHER], Some(COIN / 8));
+            wallet.chain_locked();
+            assert_eq!(wallet.evidence(&first), LockResolution::NotSent, "{case}");
+            assert!(!wallet.waits(), "{case}");
+        }
+    }
+}
