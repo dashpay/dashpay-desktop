@@ -13,6 +13,7 @@ use crate::instance::RefusalDialog;
 
 static DREW: AtomicBool = AtomicBool::new(false);
 static EVER_DREW: AtomicBool = AtomicBool::new(false);
+static EXITING: AtomicBool = AtomicBool::new(false);
 static LAST_DEATH: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// A death this soon after the previous one counts as one that never drew.
@@ -28,6 +29,11 @@ pub fn renderer_drew() {
 /// A page load started: the renderer has not drawn it yet.
 pub fn page_load_started() {
     DREW.store(false, Ordering::SeqCst);
+}
+
+/// Suppress renderer recovery while the application is deliberately exiting.
+pub fn begin_exit() {
+    EXITING.store(true, Ordering::SeqCst);
 }
 
 /// Whether the previous death was within [`REPEAT`]; records this one.
@@ -100,7 +106,9 @@ pub fn install<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
         webview
             .inner()
             .connect_web_process_terminated(move |view, reason| {
-                if reason == WebProcessTerminationReason::TerminatedByApi {
+                if EXITING.load(Ordering::SeqCst)
+                    || reason == WebProcessTerminationReason::TerminatedByApi
+                {
                     return;
                 }
                 let settings = WebViewExt::settings(view);

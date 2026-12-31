@@ -35,6 +35,24 @@ const WEBKIT_EXIT_LIMIT: Duration = Duration::from_secs(2);
 /// does not start.
 #[cfg(desktop)]
 pub fn end_if_stuck(limit: Duration) {
+    #[cfg(target_os = "linux")]
+    {
+        std::thread::Builder::new()
+            .name("quit-limit".into())
+            .spawn(move || {
+                std::thread::sleep(limit + EXIT_GRACE - WEBKIT_EXIT_LIMIT);
+                stop_webviews_for_exit();
+                // SAFETY: this is the same forced-exit path as dw-desktop's
+                // process bound, after the AppImage helpers were signalled.
+                unsafe { libc::_exit(dw_desktop::process::STUCK_EXIT) }
+            })
+            .map(|_| ())
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "no thread to bound the quit");
+            });
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
     dw_desktop::process::end_within(limit + EXIT_GRACE);
 }
 
@@ -101,66 +119,146 @@ pub fn hide_for_exit<R: Runtime>(app: &AppHandle<R>) {
 /// squashfs. WebKit maps its bundled libraries in the helpers, so letting the
 /// runtime unmount first can leave them with a SIGBUS (#1858).
 #[cfg(target_os = "linux")]
-pub fn stop_webviews_for_exit<R: Runtime>(app: &AppHandle<R>) {
-    use gtk::glib::MainContext;
-    use gtk::prelude::WidgetExtManual;
-    use webkit2gtk::WebViewExt;
-
-    let helper_pids = webkit_helper_pids();
-    for window in app.webview_windows().values() {
-        if let Err(e) = window.with_webview(|webview| {
-            let view = webview.inner();
-            view.stop_loading();
-            view.terminate_web_process();
-            // Destroy the WebView on the GTK thread, then keep dispatching GLib
-            // teardown events until the helper processes have exited or the
-            // bound ends. The WebView does not own the network process.
-            unsafe { view.destroy() };
-            drop(view);
-        }) {
-            eprintln!("dw-app: WebKitGTK exit cleanup: {e}");
-        }
+pub fn stop_webviews_for_exit() {
+    if !mounted_appimage() {
+        return;
     }
-    let context = MainContext::default();
-    let deadline = Instant::now() + WEBKIT_EXIT_LIMIT;
-    while Instant::now() < deadline && helper_pids.iter().any(|pid| process_exists(*pid)) {
-        while context.pending() && Instant::now() < deadline {
-            context.iteration(false);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    if helper_pids.iter().any(|pid| process_exists(*pid)) {
-        eprintln!("dw-app: WebKitGTK helper teardown reached its 2s bound");
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn process_exists(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
-}
-
-#[cfg(target_os = "linux")]
-fn webkit_helper_pids() -> Vec<u32> {
     let root = std::process::id();
+    let helpers = webkit_helper_pids(root);
+    terminate_helper_pids(
+        &helpers,
+        WEBKIT_EXIT_LIMIT,
+        |pid| is_live_helper(root, pid),
+        |pid, signal| signal_if_helper(root, pid, signal),
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn mounted_appimage() -> bool {
+    let Some((_, appdir)) = crate::shell::appimage::current(
+        std::env::var_os("APPIMAGE").map(Into::into),
+        std::env::var_os("APPDIR").map(Into::into),
+        std::env::current_exe().ok(),
+    ) else {
+        return false;
+    };
+    let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        return false;
+    };
+    mountinfo.lines().any(|line| {
+        let Some((before, after)) = line.split_once(" - ") else {
+            return false;
+        };
+        let fields: Vec<_> = before.split_whitespace().collect();
+        let Some(mountpoint) = fields.get(4).and_then(|path| unescape_mountinfo(path)) else {
+            return false;
+        };
+        let fstype = after.split_whitespace().next().unwrap_or_default();
+        mountpoint == appdir && fstype.starts_with("fuse.")
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo(path: &str) -> Option<std::path::PathBuf> {
+    let mut unescaped = String::with_capacity(path.len());
+    let mut chars = path.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            unescaped.push(ch);
+            continue;
+        }
+        let code: String = chars.by_ref().take(3).collect();
+        match code.as_str() {
+            "040" => unescaped.push(' '),
+            "011" => unescaped.push('\t'),
+            "134" => unescaped.push('\\'),
+            _ => return None,
+        }
+    }
+    Some(unescaped.into())
+}
+
+#[cfg(target_os = "linux")]
+fn webkit_helper_pids(root: u32) -> Vec<u32> {
+    descendant_helpers(root, child_pids, is_webkit_helper)
+}
+
+#[cfg(target_os = "linux")]
+fn descendant_helpers(
+    root: u32,
+    mut children: impl FnMut(u32) -> Vec<u32>,
+    mut is_helper: impl FnMut(u32) -> bool,
+) -> Vec<u32> {
     let mut pending = vec![root];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::from([root]);
     let mut helpers = Vec::new();
     while let Some(parent) = pending.pop() {
-        let children = std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
-            .unwrap_or_default();
-        for child in children
-            .split_whitespace()
-            .filter_map(|pid| pid.parse::<u32>().ok())
-            .filter(|pid| seen.insert(*pid))
-        {
-            let comm = std::fs::read_to_string(format!("/proc/{child}/comm")).unwrap_or_default();
-            if matches!(comm.trim(), "WebKitWebProcess" | "WebKitNetworkProcess") {
+        for child in children(parent) {
+            if !seen.insert(child) {
+                continue;
+            }
+            if is_helper(child) {
                 helpers.push(child);
             }
             pending.push(child);
         }
     }
     helpers
+}
+
+#[cfg(target_os = "linux")]
+fn child_pids(parent: u32) -> Vec<u32> {
+    std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn is_webkit_helper(pid: u32) -> bool {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let comm = comm.trim();
+    comm.starts_with("WebKitWebProces") || comm.starts_with("WebKitNetworkPr")
+}
+
+#[cfg(target_os = "linux")]
+fn is_live_helper(root: u32, pid: u32) -> bool {
+    webkit_helper_pids(root).contains(&pid)
+}
+
+#[cfg(target_os = "linux")]
+fn signal_if_helper(root: u32, pid: u32, signal: i32) {
+    if !is_live_helper(root, pid) {
+        return;
+    }
+    // SAFETY: the signal is sent only to a current descendant whose process
+    // name identifies it as one of this app's WebKit helpers.
+    unsafe {
+        libc::kill(pid as libc::pid_t, signal);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn terminate_helper_pids(
+    pids: &[u32],
+    limit: Duration,
+    mut is_live: impl FnMut(u32) -> bool,
+    mut signal: impl FnMut(u32, i32),
+) {
+    for &pid in pids {
+        signal(pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if pids.iter().all(|pid| !is_live(*pid)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for &pid in pids {
+        signal(pid, libc::SIGKILL);
+    }
 }
 
 #[cfg(test)]
@@ -249,5 +347,53 @@ mod tests {
         assert_eq!(held.code_str(), AppCode::AlreadyRunning.as_str());
         let ended = close_engine(app.handle(), PROBE_LIMIT);
         std::process::exit(if ended { 0 } else { 3 });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_selection_stays_below_this_process() {
+        let children = |pid| match pid {
+            1 => vec![2, 3, 8],
+            2 => vec![4],
+            3 => vec![5],
+            _ => vec![],
+        };
+        let helpers = descendant_helpers(1, children, |pid| matches!(pid, 3 | 4 | 99));
+        assert_eq!(helpers, vec![3, 4]);
+        assert!(
+            !helpers.contains(&8),
+            "a foreign helper is not a descendant"
+        );
+        assert!(!helpers.contains(&99), "a gone pid is not selected");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_wait_ends_as_soon_as_helpers_end() {
+        let mut signals = Vec::new();
+        let mut checks = 0;
+        terminate_helper_pids(
+            &[7],
+            Duration::from_secs(1),
+            |_| {
+                checks += 1;
+                checks == 1
+            },
+            |pid, signal| signals.push((pid, signal)),
+        );
+        assert_eq!(signals, vec![(7, libc::SIGTERM)]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_wait_kills_what_survives_the_bound() {
+        let mut signals = Vec::new();
+        terminate_helper_pids(
+            &[7],
+            Duration::from_millis(1),
+            |_| true,
+            |pid, signal| signals.push((pid, signal)),
+        );
+        assert_eq!(signals, vec![(7, libc::SIGTERM), (7, libc::SIGKILL)]);
     }
 }
