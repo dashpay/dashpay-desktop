@@ -563,6 +563,13 @@ fn a_finalized_spend_stays_unselectable_after_a_behind_rescan() {
     let dp = session.dashpay(wallet);
     let balance = engine.block_on(dp.shielded_status()).unwrap().balance;
     assert_eq!(balance, VALUE);
+    let rows = engine.block_on(dp.shielded_history(0, 10)).unwrap();
+    let row = (rows.iter()).find(|r| r.id == hex::encode(spend().activity_id));
+    assert_eq!(
+        row.unwrap().status,
+        crate::platform::shielded::ShieldedActivityStatus::Pending,
+        "a scan behind the spend's block does not fail the payment"
+    );
     let to = engine
         .block_on(dp.shielded_receive_address())
         .unwrap()
