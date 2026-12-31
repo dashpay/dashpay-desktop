@@ -43,8 +43,8 @@ function maxCoins(w: World, coins: Array<Partial<Utxo> & { amount: number }>): W
 }
 
 function heldReason(w: World, reason: FixtureMaxHeldReason): World {
-  if (reason === "dust" || reason === "denomination" || reason === "masternode") w.maxHeldReason = reason;
-  const held = reason === "userLocked" ? { userLocked: true } : reason === "reserved" ? { reserved: true } : reason === "denomination" ? { coinjoinDenominated: true } : reason === "unavailable" ? { assetLockSpendable: false } : {};
+  if (reason === "denomination") w.maxHeldReason = reason;
+  const held = reason === "userLocked" ? { userLocked: true } : reason === "dust" ? { userLocked: true, dustLocked: true } : reason === "masternode" ? { masternodeHeld: true } : reason === "reserved" ? { reserved: true } : reason === "denomination" ? { coinjoinDenominated: true } : reason === "unavailable" ? { assetLockSpendable: false } : {};
   return maxCoins(w, [{ amount: 200_000 }, { amount: 10_000_100, ...held }]);
 }
 
@@ -99,7 +99,7 @@ export function transferScenarios(base: Base) {
     "transfer-max-tiny": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 500 }]),
     /** The Dash wallet's only coin, 0.002 DASH, is one the user locked: Max is not offered, as with no coin. */
     "transfer-max-locked-only": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 200_000, userLocked: true }]),
-    /** A free coin covers Max, while another coin is held for each reason shown by the UI. */
+    /** A free coin beside a locked or held one, which Max leaves; a mixed or an unavailable one refuses it. */
     "transfer-max-held-user": (t: ThemeName | null) => heldReason(base(t), "userLocked"),
     "transfer-max-held-dust": (t: ThemeName | null) => heldReason(base(t), "dust"),
     "transfer-max-held-masternode": (t: ThemeName | null) => heldReason(base(t), "masternode"),

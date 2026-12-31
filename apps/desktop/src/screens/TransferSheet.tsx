@@ -118,7 +118,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     // On a phone what is in CoinJoin is said apart, beside the action that frees it.
     coreGapText: captionText(gapParts, phone),
     coreGapCoinJoin: phone ? (gapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null,
-    coreCoins: coins.isError ? undefined : (coins.data?.filter((c) => !c.reserved && (!c.userLocked || (c.confirmations === 0 && !c.instantLocked && c.excluded === null))).reduce((n, c) => n + c.amount, 0) ?? null),
+    coreCoins: coins.isError ? undefined : (coins.data?.filter((c) => !c.reserved && !c.dustLocked && (!c.userLocked || (c.confirmations === 0 && !c.instantLocked && c.excluded === null))).reduce((n, c) => n + c.amount, 0) ?? null),
     coreCoinRows: coinRows,
     coreBalance: split?.core,
     corePending: pendingCoreDuffs(balance),

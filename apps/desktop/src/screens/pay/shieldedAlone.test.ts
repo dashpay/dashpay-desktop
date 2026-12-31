@@ -31,7 +31,7 @@ const quoteOf = (credits: string, transitions = 1): ShieldedSpendQuote => ({
   grant: { maxDuffs: 0, maxCredits: String(BigInt(credits) + 275_000_000n) }, transitions,
 });
 const coin = (vout: number, amount: number, over: Partial<Utxo> = {}) =>
-  ({ outpoint: { txid: "ab".repeat(32), vout }, address: OWN, amount, spendable: true, confirmations: 0, instantLocked: false, chainLocked: false, receivedUnconfirmed: false, coinjoinDenominated: false, ...over }) as Utxo;
+  ({ outpoint: { txid: "ab".repeat(32), vout }, address: OWN, amount, spendable: true, confirmations: 0, instantLocked: false, chainLocked: false, dustLocked: false, receivedUnconfirmed: false, coinjoinDenominated: false, ...over }) as Utxo;
 const outcome = (state: "done" | "pending" | "stopped" = "done", movedCredits = "0", address = OWN) =>
   ({ view: { id: null, to: "core", address, credits: "1", feeCredits: "1", movedCredits, leftCredits: "5", remainingCredits: "0", state }, balance: "1", stopped: state === "stopped" ? "shielded.spend_refused" : null, unresolved: null, pendingReason: null, record: null }) as unknown as ShieldedMoveOutcome;
 const paid = { fee: 200_000, totalSent: AMOUNT, change: null, inputCount: 1 } as TxEstimate;
@@ -264,7 +264,7 @@ describe("paying from Shielded alone", () => {
 
   it("leaves out a coin someone else sent that is not confirmed", async () => {
     const landed = coin(0, AMOUNT + FEE_ROOM);
-    const foreign = coin(1, AMOUNT, { receivedUnconfirmed: true });
+    const foreign = coin(1, AMOUNT, { dustLocked: false, receivedUnconfirmed: true });
     const w = world([], { utxos: vi.fn<() => Promise<Utxo[]>>().mockResolvedValueOnce([foreign]).mockResolvedValue([foreign, landed]) });
     await run(w);
     expect(w.draft.spendOnly.mock.calls).toEqual([[[landed.outpoint]]]);

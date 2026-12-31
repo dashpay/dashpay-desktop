@@ -54,6 +54,6 @@ it.each([
 });
 
 it("keeps the network minimum when Max cannot move enough", () => {
-  const error = appError("credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, otherArrivingDuffs: 0 });
+  const error = appError("credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, heldDuffs: 0, otherArrivingDuffs: 0 });
   expect(coreMaxRefusal(error, true, dash, shown.masked())).toBe(`Max can move only ${shown.masked()}, which is less than the smallest amount, 0.00056001 tDASH.`);
 });

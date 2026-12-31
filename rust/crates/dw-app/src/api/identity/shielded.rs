@@ -326,13 +326,17 @@ impl From<FundAmount> for engine::FundAmount {
 }
 
 /// What a Max quote adds: the coins it spends, and what stays in the Dash
-/// wallet (CoinJoin coins, coins still arriving).
+/// wallet (CoinJoin coins, coins still arriving, locked and held ones).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreMax {
     pub inputs: u32,
     pub left_duffs: u64,
     pub arriving_duffs: u64,
+    pub held_duffs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub held_reason: Option<String>,
     pub coin_set: String,
     pub mixed_duffs: u64,
 }
@@ -343,6 +347,8 @@ impl From<engine::CoreMax> for CoreMax {
             inputs,
             left_duffs,
             arriving_duffs,
+            held_duffs,
+            held_reason,
             coin_set,
             mixed_duffs,
         } = m;
@@ -350,6 +356,8 @@ impl From<engine::CoreMax> for CoreMax {
             inputs,
             left_duffs,
             arriving_duffs,
+            held_duffs,
+            held_reason: held_reason.map(|r| r.as_str().to_owned()),
             coin_set: hex::encode(coin_set),
             mixed_duffs,
         }
@@ -1460,6 +1468,8 @@ mod tests {
             inputs: 2,
             left_duffs: 0,
             arriving_duffs: 0,
+            held_duffs: 0,
+            held_reason: None,
             coin_set,
             mixed_duffs: 0,
         });

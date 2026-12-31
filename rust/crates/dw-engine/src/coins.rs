@@ -945,6 +945,8 @@ pub struct CoinInfo {
     pub instant_locked: bool,
     pub chain_locked: bool,
     pub user_locked: bool,
+    /// Dust protection locked it (`user_locked` too), not the person.
+    pub dust_locked: bool,
     pub reserved: bool,
     pub label: Option<String>,
     pub is_change: bool,
@@ -1482,8 +1484,9 @@ impl NetworkSession {
         }));
     }
 
-    /// Keeps the explicit funding policy exclusions and denominations out of
-    /// the library's selection until `fence` drops.
+    /// Keeps the explicit funding policy exclusions, denominations and the
+    /// CoinJoin account's coins that dust protection locked out of the
+    /// library's selection until `fence` drops.
     pub(crate) async fn exclude_funding_under_fence(
         &self,
         fence: &CoinFence,
@@ -1492,7 +1495,10 @@ impl NetworkSession {
         let denoms = snapshot
             .coins
             .iter()
-            .filter(|c| c.send_account && (c.counted_denomination || c.excluded.is_some()))
+            .filter(|c| {
+                (c.send_account && (c.counted_denomination || c.excluded.is_some()))
+                    || (c.coinjoin_account && c.dust_locked)
+            })
             .map(|c| c.utxo.outpoint);
         self.lock_under_fence(
             fence,
@@ -2033,6 +2039,7 @@ impl NetworkSession {
                         instant_locked: u.is_instantlocked,
                         chain_locked: c.chain_locked,
                         user_locked: c.user_locked,
+                        dust_locked: c.dust_locked,
                         reserved: c.reserved,
                         is_change: c.is_change,
                         is_coinbase: u.is_coinbase,

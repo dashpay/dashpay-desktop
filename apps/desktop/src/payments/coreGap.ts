@@ -49,7 +49,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
     let confirming = arriving;
     let blocked = false;
     for (const coin of coins ?? []) {
-      if (coin.excluded !== null) continue;
+      if (coin.excluded !== null || coin.dustLocked) continue;
       if (coin.reserved || coin.userLocked) {
         // A hold on even a small ordinary coin blocks the asset-lock builder.
         if (!coin.coinjoinAccount) blocked = true;

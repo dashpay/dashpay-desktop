@@ -34,7 +34,7 @@ function utxo(n: number, amount: number, patch: Partial<Utxo> = {}): Utxo {
     spendable: true,
     excluded: null,
     pendingUnproven: false,
-    receivedUnconfirmed: false,
+    dustLocked: false, receivedUnconfirmed: false,
     assetLockSpendable: true,
     ...patch,
   };
@@ -238,7 +238,7 @@ describe("Coin Selection (QT-069…074)", () => {
   });
 
   it("toggleAll leaves a coin not locked yet for its own tick", () => {
-    const pending = { confirmations: 0, blockHeight: null, chainLocked: false, receivedUnconfirmed: true };
+    const pending = { confirmations: 0, blockHeight: null, chainLocked: false, dustLocked: false, receivedUnconfirmed: true };
     const { m } = selection([utxo(1, 1000), utxo(2, 2000, pending)]);
     m.toggleAll();
     expect(m.selected).toEqual([key(1)]);

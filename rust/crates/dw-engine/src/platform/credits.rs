@@ -15,7 +15,7 @@ use super::platform_moves;
 use super::topup;
 use super::withdrawal::{self, SdkWithdrawals};
 
-/// Why a Core Max cannot use one of the wallet's held coins.
+/// Why one of the wallet's coins is held: it stays, or refuses a Core Max.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MaxHeldReason {
@@ -37,6 +37,26 @@ impl MaxHeldReason {
             Self::Denomination => 4,
             Self::Unavailable => 5,
         }
+    }
+
+    pub(crate) fn of(hold: crate::coins::CoinHold) -> Self {
+        use crate::coins::CoinHold as H;
+        match hold {
+            H::UserLock => Self::UserLocked,
+            H::DustLock => Self::Dust,
+            H::Masternode => Self::Masternode,
+            H::Reserved | H::UnresolvedLock | H::AwaitingHistory => Self::Reserved,
+            H::Denomination => Self::Denomination,
+            H::Unavailable => Self::Unavailable,
+        }
+    }
+
+    /// The first of two by priority.
+    pub(crate) fn first(self, other: Option<Self>) -> Self {
+        other.map_or(self, |other| match other.priority() < self.priority() {
+            true => other,
+            false => self,
+        })
     }
 
     pub fn as_str(self) -> &'static str {
@@ -227,6 +247,10 @@ pub struct CoreMax {
     pub left_duffs: u64,
     /// Coins of the funding accounts not final yet, which stay.
     pub arriving_duffs: u64,
+    /// Coins of the funding accounts that are locked or held, which stay, and
+    /// why: the first reason by priority. None that dust protection locked.
+    pub held_duffs: u64,
+    pub held_reason: Option<MaxHeldReason>,
     /// Identifier of the final outpoints used by this quote.
     pub coin_set: [u8; 32],
     /// The CoinJoin account's coins in the plan (`AllWithMixed` only;
@@ -258,6 +282,9 @@ pub struct CoreMaxShort {
     /// lock's fee bound over all the coins. False with nothing arriving.
     pub arriving_clears: bool,
     pub arriving_block: Option<CoreMaxArrivalBlock>,
+    /// As [`CoreMax`]'s: coins of the funding accounts that are locked or held.
+    pub held_duffs: u64,
+    pub held_reason: Option<MaxHeldReason>,
     /// Coins still arriving in the accounts Max does not fund from.
     pub other_arriving_duffs: u64,
 }

@@ -263,6 +263,8 @@ fn core_max_fund_refuses_below_the_floor() {
             arriving_duffs: 8_000,
             arriving_clears: true,
             arriving_block: None,
+            held_duffs: 0,
+            held_reason: None,
             other_arriving_duffs: 0,
         }),
     };

@@ -33,7 +33,7 @@ const free = () => !isHeld(WALLET_A, "yMoved");
 /** A Shielded balance of 1.25 DASH, and a move whose coin lands once `land` is called. */
 function world() {
   let landed = false;
-  const coin = { outpoint: { txid: "ab".repeat(32), vout: 0 }, address: "yMoved", amount: AMOUNT + FEE_ROOM, spendable: true, receivedUnconfirmed: false, confirmations: 1, instantLocked: true, chainLocked: false } as Utxo;
+  const coin = { outpoint: { txid: "ab".repeat(32), vout: 0 }, address: "yMoved", amount: AMOUNT + FEE_ROOM, spendable: true, dustLocked: false, receivedUnconfirmed: false, confirmations: 1, instantLocked: true, chainLocked: false } as Utxo;
   const kept: (PurchaseMove & Pick<PurchaseIntent, "provider" | "order">)[] = [];
   const answer = { view: { id: null, to: "core", address: "yMoved", credits: "1", feeCredits: "1", movedCredits: "0", leftCredits: "5", remainingCredits: "0", state: "done" }, balance: "1", stopped: null, unresolved: null, pendingReason: null, record: null };
   /** The engine keeps each move with the payment it was made for. */

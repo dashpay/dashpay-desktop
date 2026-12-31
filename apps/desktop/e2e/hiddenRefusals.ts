@@ -299,12 +299,30 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
     });
     test("Platform Max minimum", async ({ page }) => {
       await open(page);
-      await fail(page, "platform_fund_quote", "credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, otherArrivingDuffs: 0 });
+      await fail(page, "platform_fund_quote", "credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, heldDuffs: 0, otherArrivingDuffs: 0 });
       await openTransfer(page, "coreToPlatform");
       await page.getByTestId("transfer-max").click();
       const words = (n: string) => `Max can move only ${n}, which is less than the smallest amount, 0.00056001 tDASH.`;
       await check(page.getByTestId("transfer-fee"), words(mask), words("0.00003852 tDASH"), "0.00003852");
     });
+    test("Platform Max minimum beside held Dash", async ({ page }) => {
+      await open(page);
+      await fail(page, "platform_fund_quote", "credits.below_minimum", { kind: "maxMinimum", min: 56001, duffs: 3852, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, heldDuffs: 700000, heldReason: "userLocked", otherArrivingDuffs: 0 });
+      await openTransfer(page, "coreToPlatform");
+      await page.getByTestId("transfer-max").click();
+      const words = (n: string, held: string) => `Max can move only ${n}, which is less than the smallest amount, 0.00056001 tDASH. Another ${held} is locked or held. You can unlock coins in Coin selection.`;
+      await check(page.getByTestId("transfer-fee"), words(mask, mask), words("0.00003852 tDASH", "0.007 tDASH"), "0.007");
+    });
+    for (const [route, go] of [["coreToPlatform", "platform-fund-go"], ["coreToShielded", "shielded-go"]] as const)
+      test(`what Max leaves, in the review: ${route}`, async ({ page }) => {
+        await open(page, "transfer-max-held-user");
+        await openTransfer(page, route);
+        await page.getByTestId("transfer-max").click();
+        await page.getByTestId("transfer-continue").click();
+        await expect(page.getByTestId(go)).toBeEnabled();
+        const words = (n: string) => `${n} stays in your Dash wallet because it's locked or held. You can unlock coins in Coin selection.`;
+        await check(page.getByTestId("core-max-note"), words(mask), words("0.100001 tDASH"), "0.100001");
+      });
     test("Shielded spend minimum", async ({ page }) => {
       await open(page);
       await fail(page, "unshield_quote", "shielded.below_minimum", { kind: "number", value: 1190000 });

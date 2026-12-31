@@ -25,6 +25,8 @@ pub struct Utxo {
     pub chain_locked: bool,
     /// Locked by the user (dash-qt "Lock unspent").
     pub user_locked: bool,
+    /// Locked by dust protection, not by the user (`user_locked` is set too).
+    pub dust_locked: bool,
     /// Reserved by a prepared, not yet broadcast transaction.
     pub reserved: bool,
     pub label: Option<String>,
@@ -88,6 +90,7 @@ impl From<CoinInfo> for Utxo {
             instant_locked,
             chain_locked,
             user_locked,
+            dust_locked,
             reserved,
             label,
             is_change,
@@ -111,6 +114,7 @@ impl From<CoinInfo> for Utxo {
             instant_locked,
             chain_locked,
             user_locked,
+            dust_locked,
             reserved,
             label,
             is_change,

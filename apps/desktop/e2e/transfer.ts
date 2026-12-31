@@ -258,7 +258,6 @@ async function secondArrival(page: Page, route: "coreToShielded" | "coreToPlatfo
   await expect(page.getByTestId("transfer-fee")).toHaveText(MAX_ALL_ARRIVING);
 }
 
-const MAX_ARRIVING_LOCKED = "Max can't run yet: some arriving Dash is held. Try Max again once it confirms.";
 const maxArrivingCantMove = (amount: string) => `Your Dash is still arriving (${amount} tDASH), and Max can't move it as it is.`;
 
 const MAX_ALL_ARRIVING = "Your Dash is still arriving (0.002 tDASH). Max can move it once it's confirmed.";
@@ -276,6 +275,8 @@ async function maxContact(page: Page, route: "coreToShielded" | "coreToPlatform"
   await expect(page.getByTestId("transfer-sheet").getByText(/payments from contacts|nothing to move|stays in your Dash wallet/)).toHaveCount(0);
 }
 const MAX_EMPTY = "There's nothing in your Dash wallet to move.";
+const UNLOCK = "You can unlock coins in Coin selection.";
+const ARRIVING_LOCKED = `0.002 tDASH stays in your Dash wallet because it's locked or held. ${UNLOCK}`;
 const NO_CORE_BALANCE = "Nothing in your Dash wallet to move yet.";
 const HELD_CORE_BALANCE = "Your Dash is locked or held for another payment.";
 
@@ -326,7 +327,7 @@ function arrivingStates(route: "coreToShielded" | "coreToPlatform"): TransferSta
       scenario: `transfer-max-arriving-${state}`,
       go: async (page: Page) => {
         await openTransfer(page, route);
-        await maxRefused(page, MAX_ARRIVING_LOCKED);
+        await maxRefused(page, state === "locked" ? ARRIVING_LOCKED : `${MAX_NOTHING} Another 0.002 tDASH is locked or held. ${UNLOCK}`);
       },
     })),
     { id: `${route}-max-arriving-cap`, scenario: "transfer-max-arriving-cap", go: (page) => maxZero(page, route, maxArrivingCantMove("0.102")) },

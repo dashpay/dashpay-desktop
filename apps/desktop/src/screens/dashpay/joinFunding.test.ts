@@ -52,7 +52,7 @@ const SCANNING = { ...NO_SHIELDED, ready: false, scanning: true };
 const coin = (amount: number, over: Partial<Utxo> = {}): Utxo => ({
   outpoint: { txid: "7a".repeat(32), vout: 0 }, address: "yXbH3JxbVWgEzq6aZDyEbNQx5PtUfZvvXZ", amount, confirmations: 6, blockHeight: 1, timestamp: 1, instantLocked: true, chainLocked: true,
   userLocked: false, reserved: false, label: null, isChange: false, isCoinbase: false, coinjoinDenominated: false, coinjoinRounds: null, coinjoinAccount: false, spendable: true, assetLockSpendable: true, excluded: null,
-  pendingUnproven: false, receivedUnconfirmed: false, ...over,
+  pendingUnproven: false, dustLocked: false, receivedUnconfirmed: false, ...over,
 });
 const LOCKED = { userLocked: true, spendable: false, assetLockSpendable: false } as const;
 const UNSEEN = { confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, spendable: false, assetLockSpendable: false } as const;

@@ -175,6 +175,7 @@ const STATES: Record<string, State> = {
   },
   "shielded-confirm": { scenario: "funded", routeHeader: true, go: (page) => confirm(page, "coreToShielded") },
   "shielded-max-confirm": { scenario: "coinjoin-move", routeHeader: true, go: (page) => maxConfirm(page, "coreToShielded") },
+  "shielded-max-held-confirm": { scenario: "transfer-max-held-user", routeHeader: true, go: (page) => maxConfirm(page, "coreToShielded") },
   "shielded-max-below": { scenario: "transfer-max-dust", routeHeader: true, go: (page) => maxBelow(page, "coreToShielded") },
   "shielded-max-below-left": { scenario: "transfer-max-dust-left", routeHeader: true, go: (page) => maxBelow(page, "coreToShielded") },
   "shielded-max-all-arriving": { scenario: "transfer-max-arriving", routeHeader: true, go: (page) => maxBelow(page, "coreToShielded") },
@@ -202,6 +203,7 @@ const STATES: Record<string, State> = {
   "toPlatform-may-be-out": { scenario: "funded", extra: "&fail=unshield_to_platform:artifact", routeHeader: true, go: (page) => run(page, "shieldedToPlatform") },
   "fund-confirm": { scenario: "funded", routeHeader: true, go: (page) => confirm(page, "coreToPlatform") },
   "fund-max-confirm": { scenario: "coinjoin-move", routeHeader: true, go: (page) => maxConfirm(page, "coreToPlatform") },
+  "fund-max-held-confirm": { scenario: "transfer-max-held-user", routeHeader: true, go: (page) => maxConfirm(page, "coreToPlatform") },
   "fund-progress": {
     scenario: "funded",
     routeHeader: true,

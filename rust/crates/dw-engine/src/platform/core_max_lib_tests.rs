@@ -120,9 +120,13 @@ fn read_marks_an_ordinary_bip44_denomination_as_held() {
 }
 
 fn read(w: &Wallet) -> CoreCoins {
-    w.engine.block_on(async {
-        let fence = w.session.coin_fence(w.wallet).await.unwrap();
-        core_max::read(&w.session, &fence, false).await.unwrap()
+    read_of(&w.engine, &w.session, w.wallet)
+}
+
+fn read_of(engine: &crate::Engine, session: &NetworkSession, wallet: WalletId) -> CoreCoins {
+    engine.block_on(async {
+        let fence = session.coin_fence(wallet).await.unwrap();
+        core_max::read(session, &fence, false).await.unwrap()
     })
 }
 
@@ -274,10 +278,39 @@ impl Route {
 /// The engine's Core Max of the wallet as it stands on `route`: its
 /// CoinJoin claim, the read of BIP44 account 0 and the plan of that read.
 fn max_plan(w: &Wallet, route: Route) -> Result<MaxPlan, MaxRefusal> {
-    let claim = core_max::claim(&w.session, w.wallet)?;
-    let plan = core_max::plan(read(w), route.floor(), None);
+    max_plan_of(&w.engine, &w.session, w.wallet, route)
+}
+
+fn max_plan_of(
+    engine: &crate::Engine,
+    session: &NetworkSession,
+    wallet: WalletId,
+    route: Route,
+) -> Result<MaxPlan, MaxRefusal> {
+    let claim = core_max::claim(session, wallet)?;
+    let plan = core_max::plan(read_of(engine, session, wallet), route.floor(), None);
     drop(claim);
     plan
+}
+
+/// The coins that a Max of `wallet` on `route` signs away, or why it is refused.
+pub(crate) fn max_spends(
+    engine: &crate::Engine,
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    route: Route,
+) -> Result<Vec<OutPoint>, MaxRefusal> {
+    let plan = max_plan_of(engine, session, wallet, route)?;
+    let built = build_of(engine, session, wallet, route, &plan);
+    // No SPV client runs: a build that is signed stops at the broadcast.
+    assert!(
+        matches!(built.result, Err(FundError::Rejected(_))),
+        "{:?}",
+        built.result
+    );
+    let tx = built.tx.unwrap();
+    assert_eq!(built.signatures, tx.input.len() as u64);
+    Ok(tx.input.iter().map(|i| i.previous_output).collect())
 }
 
 /// What one Core Max build signed: the call's result, the signatures
@@ -295,20 +328,30 @@ struct Built {
 /// credit script, under the call's drain signer, on a lease of a fresh
 /// `PlatformOp` grant of exactly the plan's total, as the quote asks.
 fn build(w: &Wallet, route: Route, plan: &MaxPlan) -> Built {
+    build_of(&w.engine, &w.session, w.wallet, route, plan)
+}
+
+fn build_of(
+    engine: &crate::Engine,
+    session: &Arc<NetworkSession>,
+    wallet: WalletId,
+    route: Route,
+    plan: &MaxPlan,
+) -> Built {
     let total = plan.total_duffs;
-    let grant = (w.session.vault())
+    let grant = (session.vault())
         .authorize(
             dw_vault::GrantPurpose::PlatformOp {
                 max_duffs: total,
                 max_credits: 0,
             },
-            Some(&w.wallet.0),
+            Some(&wallet.0),
             dw_vault::Credential::None,
         )
         .unwrap()
         .id;
-    let (s, wallet, coins) = (Arc::clone(&w.session), w.wallet, plan.coins.clone());
-    w.engine.block_on(async move {
+    let (s, coins) = (Arc::clone(session), plan.coins.clone());
+    engine.block_on(async move {
         let lease = (s.begin_lease(wallet, route.kind(), &[grant]).await).unwrap();
         assert!(s.leases.refresh_funding(wallet).await);
         let step = route.step(&s, wallet);
@@ -578,20 +621,237 @@ fn an_arriving_coin_is_reported_and_is_all_that_stays() {
     assert_drained(&w, &plan, &built, COIN / 5);
 }
 
-/// A held coin of account 0 (here reserved by another spend) refuses Max
-/// before any build.
+/// What holds a coin of the wallet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// The person locked it.
+    Locked,
+    /// Dust protection locked it.
+    Dust,
+    /// An unfinished payment uses it.
+    Reserved,
+}
+
+impl Hold {
+    const ALL: [Self; 3] = [Self::Locked, Self::Dust, Self::Reserved];
+
+    fn owner() -> crate::send::SpendOwner {
+        crate::send::SpendOwner::Tx(dashcore::Txid::from_byte_array([0x99; 32]))
+    }
+
+    fn set(self, w: &Wallet, coin: OutPoint) {
+        let (engine, s) = (&w.engine, &w.session);
+        match self {
+            Self::Locked => {
+                let locked = engine.block_on(s.lock_outpoints(w.wallet, vec![coin]));
+                locked.unwrap();
+            }
+            Self::Dust => {
+                let protects = engine.block_on(s.set_dust_protection(Some(DUST)));
+                protects.unwrap();
+            }
+            Self::Reserved => {
+                s.spends.reserve(w.wallet, Self::owner(), [coin]);
+            }
+        }
+    }
+
+    fn free(self, w: &Wallet, coin: OutPoint) {
+        match self {
+            Self::Locked | Self::Dust => {
+                let unlocked =
+                    (w.engine).block_on(w.session.unlock_outpoints(w.wallet, vec![coin]));
+                unlocked.unwrap();
+            }
+            Self::Reserved => {
+                w.session.spends.release(&w.wallet, Self::owner());
+            }
+        }
+    }
+
+    /// What Max says stays, and why.
+    fn said(self, value: u64) -> (u64, Option<MaxHeldReason>) {
+        match self {
+            Self::Locked => (value, Some(MaxHeldReason::UserLocked)),
+            Self::Dust => (0, None),
+            Self::Reserved => (value, Some(MaxHeldReason::Reserved)),
+        }
+    }
+}
+
+const DUST: u64 = COIN / 200;
+
+/// Whether each of the wallet's coins is locked or held.
+fn is_held(w: &Wallet, coin: OutPoint) -> bool {
+    let snapshot = w.engine.block_on(async {
+        let fence = w.session.coin_fence(w.wallet).await.unwrap();
+        w.session.fenced_coins(&fence).await.unwrap()
+    });
+    !snapshot.free_outpoints().contains(&coin)
+}
+
+fn sorted(mut coins: Vec<OutPoint>) -> Vec<OutPoint> {
+    coins.sort_unstable();
+    coins
+}
+
+/// Max moves every free coin and leaves a locked or held one, which stays
+/// locked or held. It says how much stays, but for a coin dust protection
+/// locked.
 #[test]
-fn a_held_coin_refuses_max_before_any_build() {
-    let w = wallet_with_coins();
-    let held = account_0(&w)[0].0;
-    let owner = crate::send::SpendOwner::Tx(dashcore::Txid::from_byte_array([0x99; 32]));
-    w.session.spends.reserve(w.wallet, owner, [held]);
-    assert_eq!(
-        max_plan(&w, Route::Shield),
-        Err(MaxRefusal::CoinsHeld(MaxHeldReason::Reserved))
-    );
-    w.session.spends.release(&w.wallet, owner);
-    assert!(max_plan(&w, Route::Shield).is_ok(), "released, Max runs");
+fn max_leaves_a_held_coin_and_moves_the_others() {
+    for route in [Route::Shield, Route::Fund] {
+        for hold in Hold::ALL {
+            let case = format!("{route:?} {hold:?}");
+            let w = wallet_fixture(false);
+            let free = vec![w.credit(0x81, COIN), w.credit(0x82, COIN / 2)];
+            let kept = w.credit(0x83, DUST);
+            hold.set(&w, kept);
+            let plan = max_plan(&w, route).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(plan.total_duffs, COIN + COIN / 2, "{case}");
+            let said = (plan.max.held_duffs, plan.max.held_reason);
+            assert_eq!(said, hold.said(DUST), "{case}");
+            let built = build(&w, route, &plan);
+            assert_drained(&w, &plan, &built, DUST);
+            let spent = built.tx.unwrap();
+            let spent = spent.input.iter().map(|i| i.previous_output).collect();
+            assert_eq!(sorted(spent), sorted(free), "{case}");
+            assert!(is_held(&w, kept), "{case}");
+        }
+    }
+}
+
+/// The same with a contact's coin in the plan, where the lock is the pooled
+/// one, and with the contact's coin held.
+#[test]
+fn max_with_a_contacts_coin_leaves_a_held_one() {
+    for contacts in [false, true] {
+        for hold in [Hold::Locked, Hold::Reserved] {
+            let case = format!("the contact's {contacts}, {hold:?}");
+            let w = wallet_fixture(false);
+            let own = w.credit(0x81, COIN / 2);
+            let contact = credit_contact(&w, 0x92, COIN / 2);
+            let second = credit_contact(&w, 0x93, COIN);
+            let (kept, free) = match contacts {
+                true => (contact, vec![own, second]),
+                false => (own, vec![contact, second]),
+            };
+            hold.set(&w, kept);
+            let plan = max_plan(&w, Route::Shield).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(plan.max.held_duffs, COIN / 2, "{case}");
+            let planned = plan.coins.iter().map(|c| c.outpoint).collect();
+            assert_eq!(sorted(planned), sorted(free), "{case}");
+            let (result, signatures, ..) = fund(&w, &plan.coins);
+            assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
+            assert_eq!(signatures, 2, "{case}: only the planned coins");
+            assert!(is_held(&w, kept), "{case}");
+        }
+    }
+}
+
+/// What was reviewed is what goes out: a coin locked, held or freed since
+/// then changes the coins, and nothing is signed. Another reason to hold
+/// one that stays changes nothing.
+#[test]
+fn a_coin_held_or_freed_after_the_review_asks_again() {
+    let again = |w: &Wallet, plan: &MaxPlan| {
+        core_max::plan(read(w), Route::Shield.floor(), Some(plan.max.coin_set))
+    };
+    for hold in [Hold::Locked, Hold::Reserved] {
+        let w = wallet_with_coins();
+        let coin = account_0(&w)[0].0;
+        let reviewed = max_plan(&w, Route::Shield).unwrap();
+        hold.set(&w, coin);
+        assert_eq!(again(&w, &reviewed), Err(MaxRefusal::CoinsChanged));
+        let fewer = max_plan(&w, Route::Shield).unwrap();
+        assert!(fewer.total_duffs < reviewed.total_duffs, "{hold:?}");
+
+        let other = match hold {
+            Hold::Locked => Hold::Reserved,
+            _ => Hold::Locked,
+        };
+        other.set(&w, coin);
+        assert!(again(&w, &fewer).is_ok(), "{hold:?}: it stays either way");
+        other.free(&w, coin);
+
+        hold.free(&w, coin);
+        assert_eq!(again(&w, &fewer), Err(MaxRefusal::CoinsChanged));
+        assert_eq!(max_plan(&w, Route::Shield), Ok(reviewed), "{hold:?}");
+    }
+}
+
+/// Where the history was read in part, nothing says for certain what holds a
+/// coin: Max is refused, and moves everything once it is free.
+#[test]
+fn a_held_coin_refuses_max_where_the_history_was_read_in_part() {
+    for hold in [Hold::Locked, Hold::Reserved] {
+        let w = wallet_with_coins();
+        let coin = account_0(&w)[0].0;
+        (w.session.hub.history).with_wallet(w.wallet, |h| h.load_incomplete = true);
+        hold.set(&w, coin);
+        assert_eq!(
+            max_plan(&w, Route::Shield),
+            Err(MaxRefusal::CoinsHeld(MaxHeldReason::Unavailable)),
+            "{hold:?}"
+        );
+        hold.free(&w, coin);
+        assert!(max_plan(&w, Route::Shield).is_ok(), "{hold:?}");
+    }
+}
+
+/// With everything held there is no Max of nothing: the refusal says how much
+/// is held, but for what dust protection locked.
+#[test]
+fn everything_held_is_no_max() {
+    for hold in Hold::ALL {
+        let w = wallet_fixture(false);
+        let coin = w.credit(0x81, DUST);
+        hold.set(&w, coin);
+        let refused = max_plan(&w, Route::Fund).unwrap_err();
+        let MaxRefusal::BelowMinimum { max, .. } = refused else {
+            panic!("{hold:?}: {refused:?}");
+        };
+        let said = (max.held_duffs, max.held_reason);
+        assert_eq!((max.duffs, said), (0, hold.said(DUST)), "{hold:?}");
+    }
+}
+
+/// A coin of 1,000 or 4,000 DASH the person locked stays, for an amount and
+/// for Max alike. One that is only reserved refuses both, and Max takes a
+/// free one.
+#[test]
+fn a_coin_of_a_masternodes_size_stays_for_an_amount_and_max_alike() {
+    for size in [1_000 * COIN, 4_000 * COIN] {
+        for route in [Route::Shield, Route::Fund] {
+            let w = wallet_fixture(false);
+            let kept = w.credit(0x81, size);
+            w.session.hub.history.hold_funding(w.wallet, kept.txid);
+            let free = w.credit(0x82, COIN);
+            Hold::Locked.set(&w, kept);
+            let (engine, session) = (&w.engine, &w.session);
+            assert_eq!(max_spends(engine, session, w.wallet, route), Ok(vec![free]));
+            let spent = amount_spends(engine, session, w.wallet, route, COIN / 2);
+            assert_eq!(spent, [free]);
+            assert!(is_held(&w, kept));
+
+            let w = wallet_fixture(false);
+            let kept = w.credit(0x81, size);
+            w.session.hub.history.hold_funding(w.wallet, kept.txid);
+            w.credit(0x82, COIN);
+            let all = max_plan(&w, route).unwrap();
+            assert_eq!(all.total_duffs, size + COIN, "free, it goes too");
+            Hold::Reserved.set(&w, kept);
+            assert_eq!(
+                max_plan(&w, route),
+                Err(MaxRefusal::CoinsHeld(MaxHeldReason::Reserved))
+            );
+            let refused = w.engine.block_on(async {
+                let (_, lib) = PwLib::open(&w.session, w.wallet).await.unwrap();
+                lib.fence().await.err()
+            });
+            assert_eq!(refused, Some(FundError::CoinsLocked));
+        }
+    }
 }
 
 /// 51 coins in account 0 refuse Max before any build; at 50 the lock takes
@@ -642,7 +902,7 @@ fn credit_contact(w: &Wallet, seed: u8, value: u64) -> OutPoint {
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     let network = dashcore::Network::Regtest;
-    let (user, friend) = ([0x11; 32], [0x22; 32]);
+    let (user, friend) = ([0x11; 32], [seed; 32]);
     let account_type = AccountType::DashpayReceivingFunds {
         index: 0,
         user_identity_id: user,

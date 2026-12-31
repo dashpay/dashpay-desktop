@@ -5,7 +5,7 @@
 
 import { isAppError, type Backend } from "../api/backend";
 import type { CoreMax, FundAmount, PlatformFundQuote, PlatformShieldQuote, ShieldedSpendQuote, ShieldQuote, Utxo, WithdrawAmount } from "../api/generated/types";
-import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
+import { CREDITS_PER_DUFF, creditsToDuffs, maxHeldText, SHIELDED_CODES } from "../api/pending";
 import { RESCAN_HOLD_TEXT } from "../app/rescanHold";
 import { messageTable, t } from "../i18n";
 import { Model } from "../onboarding/model";
@@ -237,7 +237,8 @@ export interface Pools {
 export function coreUnavailable(pools: Pools): string | null {
   if (pools.rescanHold) return RESCAN_HOLD_TEXT.text;
   if (pools.core !== 0 || !pools.coreCoinRows) return null;
-  const coins = pools.coreCoinRows;
+  // One that dust protection keeps out is ignored: it is no locked Dash.
+  const coins = pools.coreCoinRows.filter((c) => !c.dustLocked);
   if (pools.mixed?.duffs || pools.mixed?.movable || pools.mixed?.mixing || coins.some((c) => c.coinjoinDenominated)) return t("transfer.mixedCore");
   if (coins.some((c) => c.reserved || c.userLocked || c.pendingUnproven || c.excluded !== null)) return t("transfer.heldCore");
   if (coins.some((c) => c.confirmations === 0 && !c.instantLocked)) return t("transfer.confirmingCore");
@@ -691,16 +692,17 @@ export function shieldedRest(pools: Pick<Pools, "shieldedMost" | "shieldedRest">
 export const HOLDS_LIMIT: ReadonlySet<RouteId> = new Set<RouteId>(["shieldedToCore", "shieldedToPlatform", "coreToShielded", "platformToShielded"]);
 
 /** The routes funded from the Dash wallet: their Max is the engine's Core Max (`{kind: "all"}`), one
- * lock of every coin in the wallet's account 0 with the fee out of it, so no change stays behind. */
+ * lock of every coin there but the locked and held ones, with the fee out of it, so no change stays behind. */
 export type CoreRouteId = "coreToShielded" | "coreToPlatform";
 
 export const isCoreRoute = (route: RouteId): route is CoreRouteId => route === "coreToShielded" || route === "coreToPlatform";
 
-/** What a Core Max leaves in the Dash wallet, with its amount: the coins still arriving. A Max that
- * includes mixed coins names that leg too: it moves in its own step, first. */
+/** What a Core Max leaves in the Dash wallet, with its amount: the coins still arriving, and the
+ * locked and held ones. A Max that includes mixed coins names that leg too: it moves in its own step, first. */
 export function coreMaxNotes(max: CoreMax | null | undefined, fmt: (d: number) => string): string[] {
   const notes: string[] = [];
   if (max && max.arrivingDuffs > 0) notes.push(t("transfer.maxArriving", { arriving: fmt(max.arrivingDuffs) }));
+  if (max && max.heldDuffs > 0) notes.push(maxHeldText(max, fmt));
   if (max && max.mixedDuffs > 0) notes.push(t("transfer.maxMixed", { amount: fmt(max.mixedDuffs) }));
   return notes;
 }

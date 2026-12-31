@@ -46,6 +46,13 @@ describe("Dash wallet coins held until a rescan", () => {
     expect(coreUnavailable(pools())).toBeNull();
   });
 
+  it("Transfer calls a coin the person locked held, and one that dust protection keeps out nothing at all", () => {
+    const row = { coinjoinDenominated: false, reserved: false, userLocked: true, pendingUnproven: false, excluded: null, confirmations: 6, instantLocked: false };
+    const said = (dustLocked: boolean) => coreUnavailable(pools({ coreCoinRows: [{ ...row, dustLocked }] as unknown as Pools["coreCoinRows"] }));
+    expect(said(false)).toBe("Your Dash is locked or held for another payment.");
+    expect(said(true)).toBe("Nothing in your Dash wallet to move yet.");
+  });
+
   it("the top-up's Dash wallet source names the hold, and its refusal routes to Repair", () => {
     expect(topUpSources(sources({ coreHeld: true }))[0]).toMatchObject({ source: "core", reason: HELD() });
     expect(topUpSources(sources({}))[0].reason).toBeNull();
