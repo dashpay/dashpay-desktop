@@ -15,7 +15,7 @@ import { failureText, Model } from "../../onboarding/model";
 import { moveErrorText } from "../../platform/move";
 import { withRestart, type SyncOff } from "./paymentSync";
 import { routeOpen, SHIELDED_CODES, type RefusalMasks } from "../../api/pending";
-import { refusedForEarlier, shieldedErrorText } from "../../shielded/flow";
+import { refusedForEarlier, shieldedErrorText, shieldedSettled } from "../../shielded/flow";
 import { GrantModel, namedElsewhere, PAYMENT_PROMPT, type NamedRequest } from "../../tools/grant";
 import type { StepSummary } from "../../components/stepSummary";
 import { takenDuffs } from "../../components/ReviewSummary";
@@ -271,6 +271,7 @@ export class SendRouteFlow extends Model {
         throw error;
       } finally {
         this.sending = false;
+        if (submitted && quote.source === "shielded") shieldedSettled();
       }
     });
   }

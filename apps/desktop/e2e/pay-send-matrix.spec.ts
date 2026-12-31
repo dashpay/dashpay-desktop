@@ -247,7 +247,8 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("pay-amount").fill("0.1");
     await page.getByTestId("pay-address").fill(ADDRESSES.core);
     await page.getByTestId("pay-from-shielded").getByRole("radio").check();
-    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    // The first payment's change comes back with the refresh after it.
+    await expect(page.getByTestId("pay-continue")).toBeEnabled({ timeout: 15_000 });
     await page.getByTestId("pay-continue").click();
     await page.evaluate(() => {
       (window as unknown as { releaseStart: () => void }).releaseStart = window.__dwFixture!.hold("send_route_start");

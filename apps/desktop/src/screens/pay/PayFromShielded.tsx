@@ -65,9 +65,19 @@ export function useShieldedPay({
   const credits = active && to !== null && settled && typeof duffs === "number" && duffs > 0 ? String(BigInt(duffs) * CREDITS_PER_DUFF) : null;
   const request = credits !== null && to !== null && why === null ? shieldedPayRequest(to, credits, null) : null;
   const quote = useShieldedQuote(walletId, request);
+  // A refusal is of the balance it was asked for: once that has changed, it is asked again and says nothing meanwhile.
+  const basis = status ? `${status.ready} ${status.balance} ${status.unseen}` : null;
+  const askedFor = useRef(basis);
+  const { isError: refusedNow, refetch: requote } = quote;
+  useEffect(() => {
+    if (askedFor.current === basis) return;
+    askedFor.current = basis;
+    if (refusedNow) void requote();
+  }, [basis, refusedNow, requote]);
+  const refused = request && quote.isError && !quote.isFetching && askedFor.current === basis ? quote.error : null;
   const q = request && quote.data?.kind === "spend" ? quote.data.quote : null;
   const errorText = (e: unknown, max = fromMax) => platformHoldText(e, false) ?? shieldedErrorText(e, fmt.credits, fmt.duffs, "send", shieldedWait(status), false, spendsOff, false, { balance: fmt.mask, needed: max ? fmt.mask : undefined });
-  const problem = !active ? null : (why ?? (longMemo ? t("pay.shielded.memoTooLong") : request && quote.isError ? errorText(quote.error) : null));
+  const problem = !active ? null : (why ?? (longMemo ? t("pay.shielded.memoTooLong") : refused !== null ? errorText(refused) : null));
 
   const target = useRef({ to, coreRecipient, contact });
   target.current = { to, coreRecipient, contact };
@@ -106,7 +116,7 @@ export function useShieldedPay({
     /** Why Shielded can't pay now, whatever the amount. */
     why,
     /** The quote's refusal, while the amount it was asked for stands. */
-    refused: request && quote.isError ? quote.error : null,
+    refused,
     incomplete: active && credits === null && why === null && !maxPending,
     maxPending,
     ready: active && q !== null && !quote.isFetching && problem === null,
