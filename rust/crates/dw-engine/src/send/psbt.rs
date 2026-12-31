@@ -1172,14 +1172,20 @@ impl NetworkSession {
                     Err(e) => Some(e),
                 };
                 if let Some(e) = failed {
+                    let mut undone = true;
                     for m in marked {
-                        if !m.undo(&this, txid).await
-                            && let Some(again) = m.again
-                        {
-                            this.hold_until_a_start(m.wallet, again, false).await;
+                        if !m.undo(&this, txid).await {
+                            undone = false;
+                            if let Some(again) = m.again {
+                                this.hold_until_a_start(m.wallet, again, false).await;
+                            }
                         }
                     }
-                    return Err(e);
+                    let Some((payer, _)) = payment.as_ref().filter(|_| undone) else {
+                        return Err(e);
+                    };
+                    let payment = hardware::device_claim(&psbt);
+                    return Err(this.stopped(*payer, payment, txid, e).await);
                 }
             }
             drop(paying);
