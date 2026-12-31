@@ -245,6 +245,35 @@ async fn resumes_tracked_rows_once_spv_started() {
     assert_eq!(gate(&t, W2), None);
 }
 
+/// Platform did not answer what the library asks it before a send: with no
+/// other trigger the pass runs again until it does, one at a time, and not
+/// once SPV has stopped. The row does not block funding meanwhile.
+#[tokio::test]
+async fn a_pass_platform_did_not_answer_runs_again() {
+    let (t, f, _j) = setup().await;
+    f.set_rows(W, vec![row(1, 1, R::Built)]);
+    f.set_outcome(1, Some(Resumed::PlatformSilent));
+    assert!(t.refresh_funding(W).await);
+    t.spv_started();
+    until(|| f.calls_of(W, 1) == 1).await;
+    idle(&t, &[W]).await;
+    assert_eq!(gate(&t, W), None, "it blocks funding");
+    until(|| f.calls_of(W, 1) == 3).await;
+
+    f.set_outcome(1, Some(Resumed::Ran));
+    until(|| f.calls_of(W, 1) == 4).await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(f.calls_of(W, 1), 4, "again after an answer");
+
+    f.set_outcome(1, Some(Resumed::PlatformSilent));
+    t.request_resume(Some(W));
+    until(|| f.calls_of(W, 1) == 5).await;
+    idle(&t, &[W]).await;
+    t.spv_stopped();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(f.calls_of(W, 1), 5, "again after SPV stopped");
+}
+
 /// A wallet with no rows, or not loaded: the pass does nothing and ends.
 #[tokio::test]
 async fn a_pass_with_no_rows_is_harmless() {

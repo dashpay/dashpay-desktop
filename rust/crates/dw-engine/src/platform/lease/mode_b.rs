@@ -2518,7 +2518,10 @@ impl Resumer for SessionTracked {
                 // The attempt ran (pin semantics); the row stays tracked and
                 // the next pass resumes it again.
                 tracing::info!(wallet_id = %wallet, %txid, error = %e, "the catch-up's resume of a tracked asset lock did not settle it");
-                Resumed::Ran
+                match crate::platform::errors::library_reason(e) {
+                    E::Sdk(_) => Resumed::PlatformSilent,
+                    _ => Resumed::Ran,
+                }
             }
         }
     }

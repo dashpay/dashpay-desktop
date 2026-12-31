@@ -29,7 +29,9 @@
 //! peers 0 → >0 transition ([`LeaseTable::request_resume`] from the hub)
 //! and after the dispatch journal recovers from a write failure (the first
 //! write that succeeds after one failed, `Effects::resume`), and for one
-//! wallet when it is opened again ([`LeaseTable::wallet_opened`]).
+//! wallet when it is opened again ([`LeaseTable::wallet_opened`]), and for
+//! one half a minute after Platform did not answer what the library asks it
+//! before it sends a transfer to Shielded ([`Resumed::PlatformSilent`]).
 //!
 //! **No send before a durable record** (§2a.7, review OD-01). The library
 //! tracks a funding call's lock `Built` before its store reaches the
@@ -55,6 +57,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use dashcore::Txid;
@@ -69,12 +72,25 @@ pub(crate) enum Resumed {
     /// The library made its attempt (whatever it returned), or the row is
     /// no longer tracked: it stops blocking the wallet's funding calls.
     Ran,
+    /// As [`Self::Ran`], but Platform did not answer what the library asks
+    /// it before it sends the lock: the pass runs again
+    /// ([`PLATFORM_RETRY`]).
+    PlatformSilent,
     /// The row has a durable Abandon and must not block unrelated funding.
     Suppressed,
     /// The attempt could not start: the row keeps blocking until a later
     /// pass runs it.
     NotRun,
 }
+
+/// How long after a pass that Platform did not answer
+/// ([`Resumed::PlatformSilent`]) the next one runs. SPV connects before
+/// Platform's proofs can be checked, so the first pass of a start often
+/// gets no answer, and no other trigger may follow.
+const PLATFORM_RETRY: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(30),
+};
 
 /// How the pass reaches the library. The real one is
 /// [`super::mode_b::SessionTracked`]; tests use a fake.
@@ -106,6 +122,8 @@ pub(crate) struct Passes {
     /// Wallets whose pass skipped an unrecorded lock of a funding call
     /// (§2a.7): the call's end runs their pass again.
     deferred: HashSet<WalletId>,
+    /// Wallets whose next pass waits for [`PLATFORM_RETRY`], one each.
+    retries: HashMap<WalletId, AbortHandle>,
 }
 
 impl Passes {
@@ -121,6 +139,9 @@ impl Passes {
 
     /// Ends `wallet`'s pass (a close or removal of the wallet).
     pub(super) fn end(&mut self, wallet: &WalletId) {
+        if let Some(retry) = self.retries.remove(wallet) {
+            retry.abort();
+        }
         if let Some(task) = self.running.remove(wallet).and_then(|p| p.task) {
             task.abort();
         }
@@ -128,6 +149,9 @@ impl Passes {
 
     /// Ends every pass (an SPV stop, close).
     pub(super) fn abort_all(&mut self) {
+        for (_, retry) in self.retries.drain() {
+            retry.abort();
+        }
         for (_, p) in self.running.drain() {
             if let Some(task) = p.task {
                 task.abort();
@@ -265,6 +289,7 @@ impl LeaseTable {
             let mut resumes = JoinSet::new();
             // `None`: the wallet is not loaded, so it has no rows to resume.
             let mut loaded = false;
+            let mut silent = false;
             if let Some((tracked, resumer)) = &source
                 && let Some(rows) = tracked.rows(wallet).await
             {
@@ -288,7 +313,11 @@ impl LeaseTable {
             }
             while let Some(done) = resumes.join_next().await {
                 match done {
-                    Ok((txid, Resumed::Ran | Resumed::Suppressed)) => {
+                    Ok((
+                        txid,
+                        ran @ (Resumed::Ran | Resumed::PlatformSilent | Resumed::Suppressed),
+                    )) => {
+                        silent |= ran == Resumed::PlatformSilent;
                         if !self.note_resumed_by(wallet, txid, id) {
                             // Ended: nothing more.
                             return;
@@ -320,9 +349,32 @@ impl LeaseTable {
                 }
             });
             if !again {
+                if silent {
+                    self.retry_later(wallet);
+                }
                 return;
             }
         }
+    }
+
+    /// Runs `wallet`'s pass again after [`PLATFORM_RETRY`], unless SPV stops
+    /// or the wallet is closed before.
+    fn retry_later(self: &Arc<Self>, wallet: WalletId) {
+        let table = Arc::downgrade(self);
+        self.with_j(|i, _| {
+            let passes = &mut i.mode_b.passes;
+            if i.closed || !passes.armed || passes.retries.contains_key(&wallet) {
+                return;
+            }
+            let retry = self.rt.spawn(async move {
+                tokio::time::sleep(PLATFORM_RETRY).await;
+                if let Some(table) = table.upgrade() {
+                    table.with_j(|i, _| i.mode_b.passes.retries.remove(&wallet));
+                    table.start_pass(wallet);
+                }
+            });
+            passes.retries.insert(wallet, retry.abort_handle());
+        });
     }
 
     /// The step a funding call of this process signed pending row `row`
