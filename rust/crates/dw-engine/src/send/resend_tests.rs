@@ -250,12 +250,15 @@ fn resend_that_finds_no_peer_says_so() {
     let (one, two) = (Peer::new(), Peer::new());
     let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
     let txid = f.sent_and_taken([&one, &two], 6, 79);
+    let sending = f.session.hand_over.again();
     let pressed = f.resend(txid);
-    let run = f.run();
-    until("the client stops", || {
-        f.run() > run || pressed.is_finished()
-    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!pressed.is_finished(), "it waits");
     drop((one, two));
+    until("the peers are gone", || {
+        f.session.sync_snapshot().unwrap().connected_peers == 0
+    });
+    drop(sending);
     let said = f.engine.block_on(pressed).unwrap();
     assert!(matches!(said, Err(EngineError::NoPeers)), "{said:?}");
     let entry = f.session.hub.history.get(&f.wallet, &txid).unwrap();
@@ -673,11 +676,13 @@ fn counted(f: &Fixture, pressed: &tokio::task::JoinHandle<Result<(), EngineError
 #[test]
 fn a_resend_without_a_peer_holds_up_nothing_after_it() {
     cancel_goes_at_once_after("no peer", |f, txid, peers| {
+        let before = times(&[&peers[0], &peers[1]], txid);
         let pressed = f.resend(txid);
-        counted(f, &pressed);
+        until("a peer has it again", || {
+            times(&[&peers[0], &peers[1]], txid) > before
+        });
         peers.clear();
-        let said = f.engine.block_on(pressed).unwrap();
-        assert!(matches!(said, Err(EngineError::NoPeers)), "{said:?}");
+        nobody_can_tell(&f.engine.block_on(pressed).unwrap());
     });
 }
 
@@ -696,13 +701,179 @@ fn a_resend_that_waited_too_long_holds_up_nothing_after_it() {
 
 #[test]
 fn a_resend_whose_client_stops_holds_up_nothing_after_it() {
-    cancel_goes_at_once_after("the client stops", |f, txid, _| {
+    cancel_goes_at_once_after("the client stops", |f, txid, peers| {
+        let before = times(&[&peers[0], &peers[1]], txid);
         let pressed = f.resend(txid);
-        counted(f, &pressed);
+        until("a peer has it again", || {
+            times(&[&peers[0], &peers[1]], txid) > before
+        });
         f.engine.block_on(f.session.stop_spv()).unwrap();
-        let said = f.engine.block_on(pressed).unwrap();
-        assert!(matches!(said, Err(EngineError::SpvNotRunning)), "{said:?}");
+        nobody_can_tell(&f.engine.block_on(pressed).unwrap());
     });
+}
+
+fn nobody_can_tell(said: &Result<(), EngineError>) {
+    let unknown = matches!(
+        said,
+        Err(EngineError::Send(SendFailure::BroadcastUnknown { .. }))
+    );
+    assert!(unknown, "{said:?}");
+}
+
+/// Another client replaces the one that has the payment before it is known to
+/// have gone out.
+#[test]
+fn a_resend_whose_client_is_replaced_says_that_nobody_can_tell() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
+    let txid = f.sent_and_taken([&one, &two], 6, 79);
+    let pressed = f.resend(txid);
+    counted(&f, &pressed);
+    f.session.request_rebroadcast_rebuild();
+    nobody_can_tell(&f.engine.block_on(pressed).unwrap());
+}
+
+/// Resend gives up before its own hand-off, and the app has sent the payment
+/// again by itself meanwhile, as it does once the client ran anew.
+#[test]
+fn a_resend_that_gives_up_after_the_app_sent_the_payment_says_that_nobody_can_tell() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
+    let txid = f.sent_and_taken([&one, &two], 6, 79);
+    *f.session.hand_over.waits.lock().unwrap() = Some(Duration::from_secs(2));
+    let sending = f.session.hand_over.again();
+    let said = f.engine.block_on(f.resend(txid)).unwrap();
+    assert_eq!(refusal(said), "busy");
+    *f.session.hand_over.waits.lock().unwrap() = Some(Duration::from_secs(10));
+    let pressed = f.resend(txid);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!pressed.is_finished(), "it waits");
+    f.session.hand_over.note(txid, Some(f.run() + 1));
+    nobody_can_tell(&f.engine.block_on(pressed).unwrap());
+    drop(sending);
+}
+
+/// What the library can come back with at once while the client runs and has
+/// peers. Only a refused hand-off is one that did not happen, and only an
+/// accepted one is sent again; the payment stays as it was in each case.
+#[test]
+fn an_answer_at_once_is_sent_not_sent_or_not_known() {
+    use platform_wallet::PlatformWalletError as Pw;
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
+    let txid = f.sent_and_taken([&one, &two], 6, 79);
+    let (run, before) = (f.run(), times(&[&one, &two], txid));
+    let earlier = Some(run - 1);
+    let state = || {
+        let coins = (f.engine)
+            .block_on((f.session).utxos(f.wallet, crate::coins::CoinFilter::default()))
+            .unwrap();
+        let entry = f.session.hub.history.get(&f.wallet, &txid).unwrap();
+        let marked = (f.engine).block_on(f.session.read_abandon_mark(f.wallet, txid));
+        let coins: Vec<_> = (coins.iter())
+            .map(|c| (c.outpoint, c.amount, c.reserved, c.user_locked))
+            .collect();
+        (
+            coins,
+            f.session.hub.announced_at(&txid),
+            f.session.spends.snapshot(&f.wallet),
+            entry.is_abandoned(),
+            marked.unwrap(),
+        )
+    };
+    let was = state();
+    let says = |says: Pw| {
+        // Sent by an earlier run: this one has not got it.
+        f.session.hand_over.note(txid, earlier);
+        *f.session.hand_over.library_says.lock().unwrap() = Some(Err(says));
+        let said = f.engine.block_on(f.resend(txid)).unwrap();
+        assert_eq!(state(), was, "{said:?}");
+        assert_eq!(f.run(), run);
+        assert_eq!(f.session.sync_snapshot().unwrap().connected_peers, 2);
+        (said, f.session.hand_over.run_of(&txid))
+    };
+    let (said, noted) = says(Pw::TransactionBroadcast("no connected peers".into()));
+    assert!(matches!(said, Err(EngineError::NoPeers)), "{said:?}");
+    assert_eq!(noted, earlier, "this run did not get it");
+    for unclear in [
+        Pw::TransactionBroadcastUnconfirmed("the client stops".into()),
+        Pw::SpvError("an error nobody listed".into()),
+    ] {
+        let (said, noted) = says(unclear);
+        nobody_can_tell(&said);
+        assert_eq!(noted, Some(run), "this run can have it");
+    }
+    assert_eq!(times(&[&one, &two], txid), before);
+    // The next press has the client run anew, and a peer gets it.
+    f.engine.block_on(f.resend(txid)).unwrap().unwrap();
+    until("a peer has it again", || {
+        times(&[&one, &two], txid) > before
+    });
+    assert_eq!(f.run(), run + 1);
+}
+
+/// The app sends a payment by itself while Resend hands it over: a refused
+/// hand-off takes back its own note alone.
+#[test]
+fn a_refused_hand_off_leaves_the_note_of_another() {
+    let txid: Txid = "11".repeat(32).parse().unwrap();
+    let noted = |second_refused: bool, first_refused: bool| {
+        let hand_over = crate::hand_over::HandOver::default();
+        hand_over.begins(txid, 1);
+        let (first, second) = (hand_over.begins(txid, 2), hand_over.begins(txid, 2));
+        if first_refused {
+            hand_over.refused(txid, first);
+        }
+        if second_refused {
+            hand_over.refused(txid, second);
+        }
+        hand_over.run_of(&txid)
+    };
+    assert_eq!(noted(false, false), Some(2));
+    assert_eq!(noted(false, true), Some(2), "the second got through");
+    assert_eq!(noted(true, false), Some(2), "the first got through");
+    let hand_over = crate::hand_over::HandOver::default();
+    let only = hand_over.begins(txid, 2);
+    hand_over.refused(txid, only);
+    assert_eq!(hand_over.run_of(&txid), None);
+}
+
+/// An ordinary payment: the client that runs counts as having it unless the
+/// hand-off was refused.
+#[test]
+fn send_notes_a_hand_off_unless_it_was_refused() {
+    use platform_wallet::PlatformWalletError as Pw;
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
+    for (n, (says, noted)) in [
+        (Err(Pw::TransactionBroadcast("no peer".into())), false),
+        (
+            Err(Pw::TransactionBroadcastUnconfirmed("no answer".into())),
+            true,
+        ),
+        (Ok(()), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let what = format!("{says:?}");
+        let n = u8::try_from(n).unwrap();
+        tip_at(
+            &f,
+            6 + u32::from(n),
+            vec![funding(&f.own_address(), 90 + n, EXPECTED)],
+        );
+        f.relock_and_unlock();
+        let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+        let prepared = (f.engine)
+            .block_on(draft.prepare(f.spend_grant(AMOUNT + FEE_ROOM)))
+            .unwrap();
+        let txid: Txid = prepared.summary().txid.parse().unwrap();
+        *f.session.hand_over.library_says.lock().unwrap() = Some(says);
+        let _ = f.engine.block_on(draft.broadcast(prepared));
+        assert!(f.session.hand_over.library_says.lock().unwrap().is_none());
+        assert_eq!(f.session.hand_over.run_of(&txid).is_some(), noted, "{what}");
+    }
 }
 
 #[test]

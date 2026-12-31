@@ -2610,9 +2610,9 @@ impl NetworkSession {
         self.spends
             .reserve(wallet_id, owner, coins.iter().map(|c| c.coin.utxo.outpoint));
         drop(fence.take());
-        self.note_handed(tx.txid());
         let _sending = self.hand_over.again();
-        match wallet.core().broadcast_transaction(&tx).await {
+        let sent = self.handing(tx.txid(), wallet.core().broadcast_transaction(&tx));
+        match sent.await {
             Ok(txid) => {
                 self.hub.note_announced(txid);
                 if let Ok(manager) = self.manager() {
@@ -2713,6 +2713,14 @@ impl NetworkSession {
             }
         }
         Ok(false)
+    }
+
+    /// Tests: makes collaterals of the wallet's coins, as mixing does.
+    #[cfg(test)]
+    pub(crate) async fn makes_collaterals(&self, wallet_id: WalletId) -> Result<bool, EngineError> {
+        let mut fence = Some(self.coin_fence(wallet_id).await?);
+        let view = self.mix_view(fence.as_ref().unwrap()).await?;
+        (self.make_collateral_amounts(&mut fence, wallet_id, &view)).await
     }
 
     /// `CreateCollateralTransaction` (client.cpp:2149-2191): one random
@@ -4858,13 +4866,9 @@ async fn broadcast_sweep(
     if let Some(hook) = sweep_hooks(session).broadcast {
         return hook(tx);
     }
-    session.note_handed(tx.txid());
     let _sending = session.hand_over.again();
-    wallet
-        .core()
-        .broadcast_transaction(tx)
-        .await
-        .map_err(Box::new)
+    let sent = session.handing(tx.txid(), wallet.core().broadcast_transaction(tx));
+    sent.await.map_err(Box::new)
 }
 
 /// How a sweep that stopped at a chunk's broadcast ends.

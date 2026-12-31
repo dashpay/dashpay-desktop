@@ -922,9 +922,9 @@ impl Governance {
             if let Some(seam) = seam {
                 return seam.broadcast(&saved.fee, false).await;
             }
-            self.session.note_handed(saved.fee.txid());
             let _sending = self.session.hand_over.again();
-            handle.core().broadcast_transaction(&saved.fee).await
+            let sent = handle.core().broadcast_transaction(&saved.fee);
+            self.session.handing(saved.fee.txid(), sent).await
         }
         .await;
         // A repeat: whatever it ran into, the bytes may be out already.

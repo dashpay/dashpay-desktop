@@ -4,11 +4,12 @@
 //! Activity's Resend.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dashcore::Txid;
+use platform_wallet::PlatformWalletError;
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
@@ -26,8 +27,10 @@ const LOOK: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(crate) struct HandOver {
-    /// The run of the SPV client that got each transaction last.
-    runs: Mutex<HashMap<Txid, u64>>,
+    /// The run of the SPV client that got each transaction last, and which
+    /// hand-off noted it.
+    runs: Mutex<HashMap<Txid, (u64, u64)>>,
+    hand_offs: AtomicU64,
     /// One at a time: another's restart of the client would end the wait for an
     /// answer.
     pub(crate) one: Arc<tokio::sync::Mutex<()>>,
@@ -35,9 +38,18 @@ pub(crate) struct HandOver {
     /// and somebody waits for the answer. Send counts its own
     /// ([`NetworkSession::payment_broadcasts`]).
     again: Arc<AtomicUsize>,
+    /// Tests: what the next hand-off comes back with at once, sending nothing.
+    #[cfg(test)]
+    pub(crate) library_says: Mutex<Option<Result<(), PlatformWalletError>>>,
     /// Tests: how long to wait for what else is being sent.
     #[cfg(test)]
     pub(crate) waits: Mutex<Option<Duration>>,
+}
+
+/// A hand-off that began: its own note, and the one before it.
+pub(crate) struct Began {
+    own: u64,
+    had: Option<(u64, u64)>,
 }
 
 /// Counts as a transaction that is being sent until dropped.
@@ -50,21 +62,47 @@ impl Drop for Again {
 }
 
 impl HandOver {
-    fn runs(&self) -> MutexGuard<'_, HashMap<Txid, u64>> {
+    fn runs(&self) -> MutexGuard<'_, HashMap<Txid, (u64, u64)>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The run of the SPV client that got `txid` last, in this session.
     pub(crate) fn run_of(&self, txid: &Txid) -> Option<u64> {
-        self.runs().get(txid).copied()
+        self.runs().get(txid).map(|(run, _)| *run)
     }
 
-    /// Notes that the run `run` got `txid`; `None`: none did.
+    #[cfg(test)]
+    pub(crate) fn noted(&self) -> HashMap<Txid, u64> {
+        (self.runs().iter())
+            .map(|(txid, (run, _))| (*txid, *run))
+            .collect()
+    }
+
+    /// Notes that the run `run` gets `txid`.
+    pub(crate) fn begins(&self, txid: Txid, run: u64) -> Began {
+        let own = self.hand_offs.fetch_add(1, Ordering::SeqCst);
+        let had = self.runs().insert(txid, (run, own));
+        Began { own, had }
+    }
+
+    /// `began` certainly did not go out: what was noted before it counts again,
+    /// unless another hand-off of `txid` began since.
+    pub(crate) fn refused(&self, txid: Txid, began: Began) {
+        let mut runs = self.runs();
+        if runs.get(&txid).is_some_and(|(_, own)| *own == began.own) {
+            match began.had {
+                Some(had) => runs.insert(txid, had),
+                None => runs.remove(&txid),
+            };
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn note(&self, txid: Txid, run: Option<u64>) {
-        match run {
-            Some(run) => self.runs().insert(txid, run),
-            None => self.runs().remove(&txid),
-        };
+        self.runs().remove(&txid);
+        if let Some(run) = run {
+            self.begins(txid, run);
+        }
     }
 
     pub(crate) fn again(&self) -> Again {
@@ -78,11 +116,29 @@ impl HandOver {
 }
 
 impl NetworkSession {
-    /// Notes that the SPV client that runs now gets `txid`.
-    pub(crate) fn note_handed(&self, txid: Txid) {
-        if let Ok(manager) = self.manager() {
-            self.hand_over.note(txid, Some(manager.spv().run_session()));
+    /// Hands `txid` over with `send` and notes that the SPV client that runs now
+    /// got it, unless it certainly did not.
+    #[expect(clippy::result_large_err, reason = "the library's own answer")]
+    pub(crate) async fn handing(
+        &self,
+        txid: Txid,
+        send: impl Future<Output = Result<Txid, PlatformWalletError>>,
+    ) -> Result<Txid, PlatformWalletError> {
+        let run = self.manager().map(|manager| manager.spv().run_session());
+        let began = (run.ok()).map(|run| self.hand_over.begins(txid, run));
+        #[cfg(test)]
+        let says = self.hand_over.library_says.lock().unwrap().take();
+        #[cfg(test)]
+        let sent = match says {
+            Some(says) => says.map(|()| txid),
+            None => send.await,
+        };
+        #[cfg(not(test))]
+        let sent = send.await;
+        if let (Some(began), Err(PlatformWalletError::TransactionBroadcast(_))) = (began, &sent) {
+            self.hand_over.refused(txid, began);
         }
+        sent
     }
 
     /// Waits for its turn to have the client run anew. Ends when the session

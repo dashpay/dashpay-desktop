@@ -3361,6 +3361,11 @@ impl Facts {
     }
 }
 
+/// A hand-off had begun and ended without an answer: neither sent nor not sent.
+fn nobody_can_tell(reason: String) -> EngineError {
+    crate::send::SendFailure::BroadcastUnknown { reason }.into()
+}
+
 /// Why Activity's Abandon or Resend of a transaction refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActivityRefusal {
@@ -7110,9 +7115,9 @@ impl NetworkSession {
     /// dash-qt "Resend transaction" (QT-091): hands the stored transaction
     /// to the network again, having the SPV client run anew first where it has
     /// the transaction already. Returns once it is handed to a client that runs
-    /// and has a peer, `NoPeers` or `SpvNotRunning` otherwise; the network's
-    /// verdict is only logged. The send continues only while the session stays
-    /// open.
+    /// and has a peer, `NoPeers` or `SpvNotRunning` where it was not, and
+    /// `BroadcastUnknown` where nobody can tell; the network's verdict is only
+    /// logged. The send continues only while the session stays open.
     pub async fn resend_transaction(
         self: &Arc<Self>,
         wallet: WalletId,
@@ -7167,10 +7172,32 @@ impl NetworkSession {
                     "Check the gift card order in Spend & buy before paying it again.".into(),
                 ));
             }
-            this.resend_transaction_inner(wallet, txid, None, invoice.is_some(), answer)
-                .await
+            let noted = this.hand_over.run_of(&txid);
+            let said = this
+                .resend_transaction_inner(wallet, txid, None, invoice.is_some(), answer)
+                .await;
+            match said {
+                // The app sent it itself meanwhile, as it does once a client that
+                // it had run anew finds a peer.
+                Err(e)
+                    if invoice.is_none()
+                        && !matches!(e, EngineError::TxActionRefused(_))
+                        && this.hand_over.run_of(&txid) != noted =>
+                {
+                    Err(nobody_can_tell(e.to_string()))
+                }
+                said => said,
+            }
         })
         .await
+    }
+
+    /// [`Self::client_runs_anew`] with Resend's own error.
+    async fn resend_runs_anew(&self, had: Option<u64>) -> Result<(), EngineError> {
+        (self.client_runs_anew(had).await).map_err(|e| match e {
+            EngineError::Send(crate::send::SendFailure::NoPeers) => EngineError::NoPeers,
+            e => e,
+        })
     }
 
     async fn resend_transaction_inner(
@@ -7186,6 +7213,15 @@ impl NetworkSession {
         let (entry, f) = self.tx_facts(&manager, wallet, txid, false).await?;
         let pressed = replay_generation.is_none() && !invoice;
         if pressed && self.can_restart_abandoned_sweep(wallet, txid, &f).await {
+            // It stays abandoned until the client that got it before is gone.
+            let had = self.hand_over.run_of(&txid);
+            let _one = if had == Some(manager.spv().run_session()) {
+                let one = self.hand_over_turn().await?;
+                self.resend_runs_anew(had).await?;
+                Some(one)
+            } else {
+                None
+            };
             return self.restart_abandoned_sweep(wallet, txid).await;
         }
         let refusal = |f: &Facts| {
@@ -7222,12 +7258,7 @@ impl NetworkSession {
                 Some(one) => one,
                 None => self.hand_over_turn().await?,
             };
-            self.client_runs_anew(Some(had))
-                .await
-                .map_err(|e| match e {
-                    EngineError::Send(crate::send::SendFailure::NoPeers) => EngineError::NoPeers,
-                    e => e,
-                })?;
+            self.resend_runs_anew(Some(had)).await?;
             // It can be in a block or abandoned by now.
             let (_, f) = self.tx_facts(&manager, wallet, txid, false).await?;
             if let Some(r) = refusal(&f) {
@@ -7286,14 +7317,15 @@ impl NetworkSession {
         let handle = self.wallet(&wallet).await?;
         #[cfg(test)]
         let wire = self.hub.resend_wire.lock().unwrap().clone();
+        #[cfg(test)]
+        let says = (pressed.then(|| self.hand_over.library_says.lock().unwrap().take())).flatten();
         // platform-wallet's only broadcast entry point waits for the
         // network's acceptance (up to dash-spv's 60 s timeout). The send
         // itself happens at once, so the call returns after a short
         // hand-off window and leaves the wait to a background task; a
         // send dash-spv refuses outright (no connection) is reported.
         let run = manager.spv().run_session();
-        let noted = self.hand_over.run_of(&txid);
-        self.hand_over.note(txid, Some(run));
+        let began = self.hand_over.begins(txid, run);
         let mut task = tokio::spawn(async move {
             let (_gate, _answered) = (gate, answered);
             #[cfg(test)]
@@ -7302,8 +7334,14 @@ impl NetworkSession {
                 if let Some(answer) = answer {
                     let _ = answer.send(true);
                 }
-                return Ok(true);
+                return Ok(());
             }
+            #[cfg(test)]
+            let outcome = match says {
+                Some(says) => says.map(|()| txid),
+                None => handle.core().broadcast_transaction(&transaction).await,
+            };
+            #[cfg(not(test))]
             let outcome = handle.core().broadcast_transaction(&transaction).await;
             if let Some(answer) = answer {
                 let _ = answer.send(outcome.is_ok());
@@ -7314,16 +7352,13 @@ impl NetworkSession {
                     tracing::info!(%txid, error = %e, "resent transaction: no acceptance seen")
                 }
             }
-            let took = outcome.is_ok();
             match outcome {
-                Err(error) if invoice => Err(crate::send::SendFailure::BroadcastUnknown {
-                    reason: error.to_string(),
-                }
-                .into()),
-                Err(platform_wallet::PlatformWalletError::TransactionBroadcast(_)) => {
+                Ok(_) => Ok(()),
+                // It certainly did not go out.
+                Err(platform_wallet::PlatformWalletError::TransactionBroadcast(_)) if !invoice => {
                     Err(EngineError::NoPeers)
                 }
-                _ => Ok(took),
+                Err(error) => Err(nobody_can_tell(error.to_string())),
             }
         });
         {
@@ -7335,25 +7370,25 @@ impl NetworkSession {
         match tokio::time::timeout(RESEND_HANDOFF, &mut task).await {
             Ok(Ok(Err(error))) => {
                 if !matches!(error, EngineError::Send(_)) {
-                    self.hand_over.note(txid, noted);
+                    self.hand_over.refused(txid, began);
                 }
                 return Err(error);
             }
-            // The client stopped, and the hand-off with it.
+            // The client stopped, and the hand-off with it, which had begun.
+            Ok(Err(e)) if pressed => return Err(nobody_can_tell(e.to_string())),
             Ok(Err(e)) if e.is_cancelled() => return Err(EngineError::SpvNotRunning),
             Ok(Err(e)) => return Err(e.into()),
-            Ok(Ok(Ok(true))) => {}
-            // No answer: it went to the peers of this client, if that still runs
-            // and has one.
-            Ok(Ok(Ok(false))) | Err(_) if pressed => {
-                if manager.spv().run_session() != run || !manager.spv().is_started() {
-                    return Err(EngineError::SpvNotRunning);
-                }
-                if self.hub.tracker().snapshot().connected_peers == 0 {
-                    return Err(EngineError::NoPeers);
+            Ok(Ok(Ok(()))) => {}
+            // Still waiting for the answer: the client has it, and sends it until
+            // a peer gets it, if it still runs and has one.
+            Err(_) if pressed => {
+                let runs = manager.spv().run_session() == run && manager.spv().is_started();
+                if !runs || self.hub.tracker().snapshot().connected_peers == 0 {
+                    let reason = "the client stopped or lost its peers during the hand-off";
+                    return Err(nobody_can_tell(reason.into()));
                 }
             }
-            Ok(Ok(Ok(false))) | Err(_) => {}
+            Err(_) => {}
         }
         drop(again);
         self.hub.note_announced(txid);
