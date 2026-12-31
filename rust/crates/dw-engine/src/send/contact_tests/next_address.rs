@@ -328,23 +328,35 @@ fn no_payment_goes_past_what_the_contacts_wallet_watches() {
     assert_eq!(f.offered(), 8, "it no longer counts as in a block");
 }
 
-/// Two payments that take an address at the same moment, one from the Dash
-/// wallet and one from the Platform balance, get two.
+/// Payments that take an address at the same moment, on several threads, get
+/// one each.
 #[test]
-fn two_payments_at_the_same_moment_take_two_addresses() {
+fn payments_at_the_same_moment_take_one_address_each() {
     let f = stored_fixture();
-    for round in 0..4 {
+    for round in 0..2 {
         let (s, w) = (Arc::clone(&f.session), f.wallet);
-        let both = f.with_wallet(move |wallet| async move {
+        let taken = f.with_wallet(move |wallet| async move {
             let pair = (id(ME), id(BOB));
-            let crypto = s.background_crypto(w).await;
-            let next = || s.next_contact_address(w, &wallet, pair, crypto.as_ref());
-            let (one, other) = tokio::join!(next(), next());
-            [one.unwrap(), other.unwrap()]
+            let all = [(); 5].map(|()| {
+                let (s, wallet) = (Arc::clone(&s), Arc::clone(&wallet));
+                tokio::spawn(async move {
+                    let crypto = s.background_crypto(w).await;
+                    (s.next_contact_address(w, &wallet, pair, crypto.as_ref())
+                        .await)
+                        .unwrap()
+                })
+            });
+            let mut taken = Vec::new();
+            for one in all {
+                taken.push(one.await.unwrap());
+            }
+            taken
         });
-        let mut both = both.map(|a| f.index_from(contact_xpub(BOB), &a.to_string()));
-        both.sort();
-        assert_eq!(both, [2 * round, 2 * round + 1]);
+        let mut taken: Vec<u32> = (taken.iter())
+            .map(|a| f.index_from(contact_xpub(BOB), &a.to_string()))
+            .collect();
+        taken.sort();
+        assert_eq!(taken, (5 * round..5 * round + 5).collect::<Vec<_>>());
     }
 }
 
@@ -360,13 +372,56 @@ fn a_payment_that_comes_in_between_counts() {
     assert_eq!(f.reserved(BOB).unwrap(), address_at(contact_xpub(BOB), 1));
 }
 
+/// So does a payment that the library recorded and the history doesn't have
+/// yet, as one from a phone with the same phrase.
+#[test]
+fn a_payment_that_only_the_library_saw_counts() {
+    let f = stored_fixture();
+    f.block_pays(150, 0);
+    f.block_pays(151, 1);
+    (f.session.hub.history).with_wallet(f.wallet, |h| h.txs.clear());
+    assert_eq!(f.offered(), 2);
+}
+
+/// A contact whose newest request came through a key exchange gives no address
+/// in the Dash chain: the account of the request it replaced isn't paid. Nor is
+/// one without an account.
+#[test]
+fn a_contact_without_a_dash_address_is_refused() {
+    for replaced in [true, false] {
+        let f = stored_fixture();
+        match replaced {
+            true => {
+                let newest = ContactRequest::new(id(BOB), id(ME), 0, 0, 1, Vec::new(), 0, 9);
+                assert!(newest.came_through_key_exchange());
+                f.with_me(move |me| me.apply_established_contact(bobs_contact(newest, None)));
+            }
+            false => f.tear_down_paying_account(BOB),
+        }
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let refused = f.with_wallet(move |wallet| async move {
+            let crypto = s.background_crypto(w).await;
+            let pair = (id(ME), id(BOB));
+            s.next_contact_address(w, &wallet, pair, crypto.as_ref())
+                .await
+        });
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("no address to pay the contact at"),
+            "{refused}"
+        );
+        let drawn = (f.session.platform.payments).drawn(f.wallet, (id(ME), id(BOB)));
+        assert!(drawn.is_empty() && f.reserved(BOB).is_none());
+    }
+}
+
 /// The app is killed again and again after an address was taken and before
 /// anything was paid: the next payment is still one that Bob's wallet watches,
 /// and that this one watches too.
 #[test]
 fn kills_before_the_payment_leave_no_gap() {
     let mut f = stored_fixture();
-    let sent = f.paid_in_blocks(10, 2);
+    let sent = f.paid_in_blocks(10, 12);
     let watched = |f: &Fixture, address: &Address| {
         let (manager, w) = (f.session.manager().unwrap(), f.wallet);
         let script = address.script_pubkey();
@@ -380,17 +435,19 @@ fn kills_before_the_payment_leave_no_gap() {
     for kill in 0..12 {
         f.starts();
         f.in_blocks(&all(&sent));
-        assert_eq!(f.offered(), 2, "kill {kill}");
-        assert!(watched(&f, &address_at(contact_xpub(BOB), 2)), "{kill}");
+        assert_eq!(f.offered(), 12, "kill {kill}");
+        assert!(watched(&f, &address_at(contact_xpub(BOB), 12)), "{kill}");
     }
     // The same at their new account.
     f.stored(bobs_rotated_request(), contact_xpub(CAROL));
     f.verify_contacts();
+    let after = f.paid_in_blocks(60, 11);
     for kill in 0..3 {
-        assert_eq!(f.offered(), 0, "kill {kill}, at the new account");
-        assert!(watched(&f, &address_at(contact_xpub(CAROL), 0)), "{kill}");
+        assert_eq!(f.offered(), 11, "kill {kill}, at the new account");
+        assert!(watched(&f, &address_at(contact_xpub(CAROL), 11)), "{kill}");
         f.starts();
         f.in_blocks(&all(&sent));
+        f.in_blocks(&all(&after));
     }
 }
 
@@ -417,6 +474,15 @@ fn an_address_that_is_not_stored_is_not_taken() {
             .await
     });
     assert_eq!(refused.unwrap_err().code(), "storage");
+    let marked = f.with_wallet(|wallet| async move {
+        let state = wallet.state().await;
+        let accounts = &state.core_wallet.accounts.dashpay_external_accounts;
+        let pools = accounts[&paying_account_key(BOB)]
+            .managed_account_type()
+            .address_pools();
+        (pools.iter()).any(|pool| pool.addresses().values().any(|a| a.is_used()))
+    });
+    assert!(!marked, "nor is it marked in memory");
     refuse("DROP TRIGGER no_marks");
     assert_eq!(f.offered(), 0);
 }

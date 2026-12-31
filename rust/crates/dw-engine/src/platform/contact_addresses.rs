@@ -111,12 +111,18 @@ struct Known {
     whole: bool,
     /// Where it hasn't: the addresses the wallet's store has as used.
     marks: HashSet<ScriptBuf>,
-    /// The addresses that payments of this run were given.
-    given: Vec<ScriptBuf>,
     /// How many payouts to the contact don't say which address they paid.
     unknown: usize,
     /// What the history's payments make of each address they pay.
     payments: HashMap<ScriptBuf, Use>,
+}
+
+/// What this run did to a contact's addresses, read as one is chosen.
+struct Since {
+    /// Those that a payment was given.
+    given: HashSet<Address>,
+    /// Those that were taken, whether a payment was given one or not.
+    drawn: HashSet<Address>,
 }
 
 /// The contact's addresses by index, with what is known of each.
@@ -178,9 +184,12 @@ impl NetworkSession {
             });
         };
         let payments = &self.platform.payments;
+        let since = Since {
+            given: payments.given(id, pair),
+            drawn: payments.drawn(id, pair),
+        };
         let mut marked = managed.clone();
-        let drawn = payments.drawn(id, pair);
-        let address = known.take_next(&mut marked, account.account_xpub, &drawn)?;
+        let address = known.take_next(&mut marked, account.account_xpub, &since)?;
         let changes = PlatformWalletChangeSet {
             account_address_pools: pool_entries(&pair, &marked),
             ..Default::default()
@@ -269,7 +278,6 @@ impl NetworkSession {
                     .map_err(|e| unread(e.to_string()))?
             }
         };
-        let given = self.platform.payments.given(id, pair);
         let mut payments = self.hub.history.read_wallet(&id, paid_scripts);
         for (script, of) in &others {
             count(&mut payments, script, *of);
@@ -277,7 +285,6 @@ impl NetworkSession {
         Ok(Known {
             whole,
             marks,
-            given: given.iter().map(Address::script_pubkey).collect(),
             unknown,
             payments,
         })
@@ -292,9 +299,9 @@ impl Known {
         &self,
         contact: &mut ManagedCoreFundsAccount,
         xpub: ExtendedPubKey,
-        drawn: &HashSet<Address>,
+        since: &Since,
     ) -> Result<Address, PlatformError> {
-        let Addresses { all, uses } = self.uses(contact, xpub, drawn)?;
+        let Addresses { all, uses } = self.uses(contact, xpub, since)?;
         let Some(Next::New(next) | Next::Again(next)) = choose(&uses) else {
             return Err(unread("no address of the contact's is free"));
         };
@@ -319,14 +326,20 @@ impl Known {
         &self,
         contact: &ManagedCoreFundsAccount,
         xpub: ExtendedPubKey,
-        drawn: &HashSet<Address>,
+        since: &Since,
     ) -> Result<Addresses, PlatformError> {
         let pools = contact.managed_account_type().address_pools();
         let mut pool = (*pools.first().ok_or_else(|| unread("no addresses"))?).clone();
         let source = KeySource::Public(xpub);
         let taken: HashSet<u32> = (pool.addresses().values())
-            .filter(|a| drawn.contains(&a.address))
+            .filter(|a| since.drawn.contains(&a.address))
             .map(|a| a.index)
+            .collect();
+        // A payment the library saw first, as one of the same phrase on a phone,
+        // comes to the history later.
+        let seen: Vec<ScriptBuf> = (contact.transactions().values())
+            .flat_map(|r| r.transaction.output.iter())
+            .map(|o| o.script_pubkey.clone())
             .collect();
         let mut indexes: HashMap<ScriptBuf, u32> = HashMap::new();
         let mut paid: BTreeMap<u32, Use> = BTreeMap::new();
@@ -347,10 +360,11 @@ impl Known {
                 .filter_map(|(script, index)| Some((*index, *self.payments.get(script)?)))
                 .collect();
             // What says by which payment one is used comes before these.
-            let given = self.given.iter().map(|s| (s, Use::Open(u64::MAX)));
-            let marks = self.marks.iter().map(|s| (s, Use::Marked));
-            for (script, of) in given.chain(marks) {
-                if let Some(index) = indexes.get(script) {
+            let given = since.given.iter().map(Address::script_pubkey);
+            let open = (seen.iter().cloned().chain(given)).map(|s| (s, Use::Open(u64::MAX)));
+            let marks = self.marks.iter().map(|s| (s.clone(), Use::Marked));
+            for (script, of) in open.chain(marks) {
+                if let Some(index) = indexes.get(&script) {
                     paid.entry(*index).or_insert(of);
                 }
             }

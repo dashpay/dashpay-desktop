@@ -483,7 +483,7 @@ impl NetworkSession {
         Ok(address)
     }
 
-    /// A new address of `pair`'s contact from the library (DP3-01 D7).
+    /// A new address of `pair`'s contact (DP3-01 D7).
     async fn reserve_payout(
         &self,
         wallet: WalletId,
