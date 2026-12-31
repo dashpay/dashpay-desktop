@@ -363,6 +363,14 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: the identity scan holds the master key inside the engine",
     ),
     (
+        "Vault::registration_seed",
+        "internal: a username's registration reads the seed inside the engine's lease, under its grant",
+    ),
+    (
+        "Vault::registration_seed_held",
+        "internal: a username's registration reads the seed inside the engine's lease, under its grant",
+    ),
+    (
         "Vault::store_wallet_secret",
         "internal: `importWallet` and the backup restore store seeds, never the host directly",
     ),
