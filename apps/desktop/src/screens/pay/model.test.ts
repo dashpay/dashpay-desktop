@@ -778,7 +778,7 @@ describe("paysWithUnmixed", () => {
   const status = (state: CoinJoinStatus["state"], fullyMixed: number) =>
     ({ state, balances: { fullyMixed }, amountAndRounds: { rounds: 4 } }) as unknown as CoinJoinStatus;
   const coin = (vout: number, denominated: boolean, rounds: number | null, amount = 100_000_000) =>
-    ({ outpoint: { txid: "aa".repeat(32), vout }, amount, coinjoinDenominated: denominated, coinjoinRounds: rounds, spendable: true, confirmations: 3, assetLockSpendable: !denominated, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, receivedUnconfirmed: false }) as unknown as Utxo;
+    ({ outpoint: { txid: "aa".repeat(32), vout }, amount, coinjoinDenominated: denominated, coinjoinRounds: rounds, spendable: true, confirmations: 3, assetLockSpendable: !denominated, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, dustLocked: false, receivedUnconfirmed: false }) as unknown as Utxo;
   const key = (vout: number) => `${"aa".repeat(32)}:${vout}`;
   const coins = [coin(0, false, null), coin(1, true, 4), coin(2, true, 7), coin(3, true, 2), coin(4, true, null)];
   const selected = (...vouts: number[]) => ({ ...DEFAULT_ADVANCED, coins: "selected" as const, selected: vouts.map(key) });
@@ -835,7 +835,7 @@ describe("paysWithUnmixed", () => {
 
 describe("Choose coins' Select all", () => {
   const coin = (vout: number, more: Partial<Utxo> = {}) =>
-    ({ outpoint: { txid: "bb".repeat(32), vout }, amount: 100_000_000, coinjoinDenominated: false, coinjoinRounds: null, spendable: true, confirmations: 3, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, receivedUnconfirmed: false, ...more }) as unknown as Utxo;
+    ({ outpoint: { txid: "bb".repeat(32), vout }, amount: 100_000_000, coinjoinDenominated: false, coinjoinRounds: null, spendable: true, confirmations: 3, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, dustLocked: false, receivedUnconfirmed: false, ...more }) as unknown as Utxo;
   const key = (vout: number) => `${"bb".repeat(32)}:${vout}`;
   const mixed = [4, 1, 0, null].map((coinjoinRounds, i) => coin(10 + i, { coinjoinDenominated: true, coinjoinRounds }));
   const plain = [coin(0), coin(1)];

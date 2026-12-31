@@ -860,6 +860,15 @@ describe("fixture Shield Max with mixed coins included", () => {
     }
   });
 
+  it("leaves a small CoinJoin coin that dust protection locked, as moving mixed coins alone does", async () => {
+    const { w, b, id } = coinjoinWallet();
+    const before = await b.shieldQuote(id, { kind: "allWithMixed" });
+    const [small] = w.coins.filter((u) => u.coinjoinRounds !== null);
+    w.coins.push({ ...small, amount: 1_000, outpoint: { ...small.outpoint, vout: 99 }, spendable: false, userLocked: true, dustLocked: true } as typeof small);
+    expect(await b.shieldQuote(id, { kind: "allWithMixed" })).toEqual(before);
+    expect((await b.shieldMixedQuote(id)).inputs).toBe(w.coins.filter((u) => u.coinjoinRounds !== null).length - 1);
+  });
+
   it("says whether you locked the held CoinJoin coin or something unfinished holds it", async () => {
     for (const [change, reason] of [[{ userLocked: true }, "userLocked"], [{ reserved: true }, "reserved"]] as const) {
       const { w, b, id } = coinjoinWallet();
@@ -876,6 +885,54 @@ it("adds a typed amount to Shielded from free coins when another coin is locked"
   const grant = await backend.authorize({ kind: "platformOp", maxDuffs: quote.totalDuffs, maxCredits: "0" }, W, { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE });
   await backend.shieldFromCore(W, { kind: "duffs", duffs: 1_000_000 }, grant.id);
   expect(locked.userLocked).toBe(true);
+});
+
+describe("fixture Core Max beside a locked or held coin", () => {
+  const quotes = (scenario: NonNullable<Parameters<typeof installFixture>[0]>["scenario"]) => {
+    clearMocks();
+    installFixture({ scenario });
+    const b = new IpcBackend("fixture");
+    return [b.shieldQuote(W, { kind: "all" }), b.platformFundQuote(W, { kind: "all" })];
+  };
+
+  it("leaves it and says how much, but for a small coin that dust protection locked", async () => {
+    for (const [scenario, heldDuffs, heldReason] of [
+      ["transfer-max-held-user", 10_000_100, "userLocked"],
+      ["transfer-max-held-reserved", 10_000_100, "reserved"],
+      ["transfer-max-held-masternode", 10_000_100, "masternode"],
+      ["transfer-max-held-dust", 0, undefined],
+    ] as const)
+      for (const quote of quotes(scenario)) {
+        const q = await quote;
+        expect(q.totalDuffs, scenario).toBe(200_000);
+        expect(q.max, scenario).toMatchObject({ inputs: 1, heldDuffs });
+        expect(q.max!.heldReason, scenario).toBe(heldReason);
+      }
+  });
+
+  it("lists a coin that dust protection locked with its mark", async () => {
+    clearMocks();
+    installFixture({ scenario: "transfer-max-held-dust" });
+    const coins = await new IpcBackend("fixture").utxos(W, { includeLocked: true, fullyMixedOnly: false, minConfirmations: null });
+    expect(coins.map((c) => [c.userLocked, c.dustLocked])).toEqual([[false, false], [true, true]]);
+  });
+
+  it("leaves a masternode's own 1,000 or 4,000, and is refused for one that is only held, without a reason", async () => {
+    for (const amount of [100_000_000_000, 400_000_000_000]) {
+      for (const [scenario, stays] of [["transfer-max-held-masternode", true], ["transfer-max-held-user", true], ["transfer-max-held-reserved", false]] as const) {
+        clearMocks();
+        installFixture({ scenario }).world.wallets[0].coins[1].amount = amount;
+        const quote = new IpcBackend("fixture").platformFundQuote(W, { kind: "all" });
+        if (stays) expect((await quote).max, `${scenario} ${amount}`).toMatchObject({ inputs: 1, heldDuffs: amount });
+        else await expect(quote, scenario).rejects.toMatchObject({ code: "credits.coins_locked", data: null });
+      }
+    }
+  });
+
+  it("is refused for a mixed coin in the Dash wallet and for an unavailable one", async () => {
+    for (const reason of ["denomination", "unavailable"] as const)
+      for (const quote of quotes(`transfer-max-held-${reason}`)) await expect(quote).rejects.toMatchObject({ data: { kind: "reason", reason } });
+  });
 });
 
 describe("fixture Core Max of coins still arriving", () => {
@@ -895,7 +952,7 @@ describe("fixture Core Max of coins still arriving", () => {
     const fee = 1_148;
     for (const [route, floor] of [["shield", 10_001], ["fund", 56_001]] as const) {
       for (const [amount, arrivingClears] of [[floor + fee, true], [floor + fee - 1, false]] as const) {
-        expect(await maxOfArriving(route, amount), `${route} ${amount}`).toEqual({ kind: "maxMinimum", min: floor, duffs: 0, leftDuffs: 0, arrivingDuffs: amount, arrivingClears, arrivingBlock: null, otherArrivingDuffs: 0 });
+        expect(await maxOfArriving(route, amount), `${route} ${amount}`).toEqual({ kind: "maxMinimum", min: floor, duffs: 0, leftDuffs: 0, arrivingDuffs: amount, arrivingClears, arrivingBlock: null, heldDuffs: 0, otherArrivingDuffs: 0 });
       }
     }
   });

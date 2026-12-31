@@ -8,7 +8,7 @@ import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierSta
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
-import { coinJoinAccount, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
+import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
@@ -380,7 +380,8 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
 const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_INPUTS);
 
 /** A Core Max's plan (`core_max.rs`): one lock of every final coin of the funding accounts (BIP44, BIP32,
- * DashPay receiving: not a CoinJoin coin), the fee out of it. The CoinJoin coins stay (`leftDuffs`) unless mixed coins are
+ * DashPay receiving: not a CoinJoin coin), the fee out of it. A locked or held coin stays (`heldDuffs`, without a small one
+ * that dust protection locked), but a coin of 1,000 or 4,000 that is only held refuses Max. The CoinJoin coins stay (`leftDuffs`) unless mixed coins are
  * included (`includeMixed`), as do
  * the funding coins not final yet (`arrivingDuffs`). Refused as the engine refuses, each code under
  * `domain` (the shield's `shielded.*`, the fund's `credits.*`); below `floor` it names what Max would
@@ -389,13 +390,17 @@ const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_
 export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shielded" | "credits", floor: number, includeMixed = false) {
   if (mixerBusy(world, walletId)) raise(`${domain}.mixing_active`, "stop mixing first");
   const w = wallet(world, walletId);
-  const held = w.coins.find((u) => u.coinjoinRounds === null && (u.confirmations > 0 || u.instantLocked) && (u.userLocked || u.reserved || u.assetLockSpendable === false));
-  if (held) {
-    const reason = held.reserved ? "reserved" : held.userLocked ? "userLocked" : held.coinjoinDenominated ? "denomination" : "unavailable";
-    raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason });
-  }
-  const main = w.coins.filter((u) => u.coinjoinRounds === null && !u.coinjoinDenominated);
-  const coreFinal = main.filter((u) => u.confirmations > 0 || u.instantLocked);
+  const isFinal = (u: Utxo) => u.confirmations > 0 || u.instantLocked;
+  const funding = w.coins.filter((u) => u.coinjoinRounds === null && u.excluded === null);
+  const stays = new Set(funding.filter((u) => u.userLocked || u.reserved || u.masternodeHeld));
+  if ([...stays].some((u) => isFinal(u) && u.reserved && !u.userLocked && (u.amount === 100_000_000_000 || u.amount === 400_000_000_000))) raise(`${domain}.coins_locked`, "coins locked");
+  const blocks = funding.find((u) => isFinal(u) && !stays.has(u) && u.assetLockSpendable === false);
+  if (blocks) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: blocks.coinjoinDenominated ? "denomination" : "unavailable" });
+  const said = [...stays].filter((u) => !u.dustLocked);
+  const heldDuffs = said.reduce((n, u) => n + u.amount, 0);
+  const heldReason = (["userLocked", "masternode", "reserved"] as const).find((reason) => said.some((u) => (u.masternodeHeld ? "masternode" : u.reserved ? "reserved" : "userLocked") === reason));
+  const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u));
+  const coreFinal = main.filter(isFinal);
   if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
   // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
@@ -403,7 +408,7 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   // so the input cap is the core leg's (to Platform with the outputs the sweep returns) and each leg bounds its own fee.
   const sweep = () => w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
   const drain = () => {
-    const coins = coinJoinAccount(w, world);
+    const coins = coinJoinMovable(w, world);
     if (coins.some((u) => u.userLocked && !u.reserved)) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: "userLocked" });
     if (coins.some((u) => u.reserved)) raise(`${domain}.coins_locked`, "coins reserved", { kind: "reason", reason: "reserved" });
     const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
@@ -422,20 +427,19 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const feeOf = (core: number) => (mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core));
   const feeDuffs = feeOf(coreFinal.length);
   const duffs = Math.max(0, totalDuffs - feeDuffs);
-  const leftDuffs = w.coins.filter((u) => !main.includes(u) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);
-  // A coin the engine withholds counts nowhere, not even as arriving.
-  const arriving = main.filter((u) => !final.includes(u) && u.excluded === null);
+  const leftDuffs = w.coins.filter((u) => !funding.includes(u) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);
+  const arriving = main.filter((u) => !final.includes(u));
   const arrivingDuffs = arriving.reduce((n, u) => n + u.amount, 0);
   if (duffs < floor) {
     const inputs = coreFinal.length + arriving.length;
-    const arrivingBlock = arriving.some((u) => u.userLocked || u.reserved) ? "held" : inputs > SHIELD_LOCK_INPUTS ? "inputCap" : null;
+    const arrivingBlock = inputs > SHIELD_LOCK_INPUTS ? "inputCap" : null;
     const arrivingClears = arriving.length > 0 && arrivingBlock === null && totalDuffs + arrivingDuffs - feeOf(inputs) >= floor;
-    const otherArrivingDuffs = w.coins.filter((u) => !main.includes(u) && u.confirmations === 0 && !u.instantLocked && u.excluded === null).reduce((n, u) => n + u.amount, 0);
-    raise(`${domain}.below_minimum`, "below the minimum", { kind: "maxMinimum", min: floor, duffs, leftDuffs, arrivingDuffs, arrivingClears, arrivingBlock, otherArrivingDuffs });
+    const otherArrivingDuffs = w.coins.filter((u) => !funding.includes(u) && u.confirmations === 0 && !u.instantLocked && u.excluded === null).reduce((n, u) => n + u.amount, 0);
+    raise(`${domain}.below_minimum`, "below the minimum", { kind: "maxMinimum", min: floor, duffs, leftDuffs, arrivingDuffs, arrivingClears, arrivingBlock, heldDuffs, ...(heldReason && { heldReason }), otherArrivingDuffs });
   }
   // Each leg is its own lock: a shield of both pays the pool fee twice.
   const locks = mixedFinal.length > 0 && coreFinal.length > 0 ? 2 : 1;
-  return { totalDuffs, feeDuffs, duffs, locks, max: { inputs: final.length, leftDuffs, arrivingDuffs, coinSet, mixedDuffs } };
+  return { totalDuffs, feeDuffs, duffs, locks, max: { inputs: final.length, leftDuffs, arrivingDuffs, heldDuffs, ...(heldReason && { heldReason }), coinSet, mixedDuffs } };
 }
 
 /** A shield's quote of `amount`: an amount with the fee on top, or a Core Max. */
@@ -459,7 +463,7 @@ function drainQuote(ctx: Ctx, walletId: string, call: string): { quote: MixedShi
   if (mixerBusy(ctx.world, walletId)) raise(SHIELDED_CODES.mixingActive, "stop mixing first");
   const blocking = s.pendingShields.find((p) => !p.consumptionUnknown);
   if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
-  const coins = coinJoinAccount(wallet(ctx.world, walletId));
+  const coins = coinJoinMovable(wallet(ctx.world, walletId));
   if (coins.some((u) => u.reserved)) raise(SHIELDED_CODES.coinsLocked, "coins locked");
   const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
   if (unconfirmed > 0) raise(SHIELDED_CODES.coinsUnconfirmed, `${unconfirmed} mixed coins are not confirmed yet`, { kind: "number", value: unconfirmed });

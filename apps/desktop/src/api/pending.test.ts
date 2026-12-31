@@ -27,33 +27,50 @@ describe("integration of the shielded codes (m4 v47)", () => {
   });
 });
 
-describe("Core Max held-coin reasons", () => {
-  const error = (reason: string) => ({
-    code: "credits.coins_locked",
-    message: "held",
-    data: { kind: "reason", reason },
+describe("what refuses a Core Max", () => {
+  const error = (reason?: string) => ({ code: "credits.coins_locked", message: "held", data: reason ? { kind: "reason", reason } : null });
+  const said = (reason?: string) => coreMaxRefusal(error(reason), true, String);
+
+  it("a coin that is set aside has the words a typed amount has: none of Max's own", () => {
+    expect(said()).toBeNull();
   });
 
-  it("keeps user locks on the locked-coins message", () => {
-    expect(coreMaxRefusal(error("userLocked"), true, String)).toContain("locked");
-  });
-
-  it("uses the reserved-coins message for reservations", () => {
-    expect(coreMaxRefusal(error("reserved"), true, String)).toContain("unfinished");
+  it("mixed coins that are locked or held, where Max includes them", () => {
+    expect(said("userLocked")).toContain("Unlock them in Coin selection");
+    expect(said("reserved")).toContain("unfinished");
     expect(coreMaxRefusal(error("reserved"), false, String)).toBeNull();
   });
 
-  it("explains masternode-held coins without offering an unlock", () => {
-    expect(coreMaxRefusal(error("masternode"), true, String)).toContain("masternode");
-    expect(coreMaxRefusal(error("masternode"), true, String)).not.toContain("Coin selection");
+  it("mixed coins in the Dash wallet are kept apart", () => {
+    expect(said("denomination")).toContain("mixed coins");
   });
 
-  it("explains mixed denominations as kept apart", () => {
-    expect(coreMaxRefusal(error("denomination"), true, String)).toContain("mixed coins");
+  it("a coin that can't be moved now", () => {
+    expect(said("unavailable")).toContain("unavailable");
   });
 
-  it("explains dust and unavailable coins without blaming CoinJoin", () => {
-    expect(coreMaxRefusal(error("dust"), true, String)).toContain("protection");
-    expect(coreMaxRefusal(error("unavailable"), true, String)).toContain("unavailable");
+  describe("with too little free beside what is locked or held", () => {
+    const short = (duffs: number, heldDuffs: number, heldReason?: string) => ({
+      code: "shielded.below_minimum",
+      message: "below the minimum",
+      data: { kind: "maxMinimum", min: 56_001, duffs, leftDuffs: 0, arrivingDuffs: 0, arrivingClears: false, arrivingBlock: null, heldDuffs, heldReason, otherArrivingDuffs: 0 },
+    });
+    const dash = (d: number) => `${d} duffs`;
+    const NOTHING = "There's nothing in your Dash wallet to move.";
+
+    it("says how much is held, beside what Max could move as a typed amount does, never a Max of 0", () => {
+      expect(coreMaxRefusal(short(0, 7_000, "userLocked"), true, dash)).toBe("7000 duffs stays in your Dash wallet because it's locked or held. You can unlock coins in Coin selection.");
+      expect(coreMaxRefusal(short(0, 7_000, "reserved"), true, dash)).toBe("7000 duffs stays in your Dash wallet because it's locked or held.");
+      expect(coreMaxRefusal(short(3_000, 7_000, "userLocked"), true, dash)).toBe("Max can move only 3000 duffs, which is less than the smallest amount, 56001 duffs. Another 7000 duffs is locked or held. You can unlock coins in Coin selection.");
+    });
+
+    it("says nothing of a small coin that dust protection keeps out", () => {
+      expect(coreMaxRefusal(short(0, 0), true, dash)).toBe(NOTHING);
+    });
+
+    it("shows no amount while balances are hidden", () => {
+      expect(coreMaxRefusal(short(3_000, 7_000, "userLocked"), true, dash, "••••")).toBe("Max can move only ••••, which is less than the smallest amount, 56001 duffs. Another •••• is locked or held. You can unlock coins in Coin selection.");
+      expect(coreMaxRefusal(short(0, 7_000, "reserved"), true, dash, "••••")).toBe("•••• stays in your Dash wallet because it's locked or held.");
+    });
   });
 });

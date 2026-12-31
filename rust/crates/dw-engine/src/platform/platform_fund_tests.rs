@@ -3141,7 +3141,7 @@ fn revoked_before_the_apply(
 
 /// Closes the fixture's session and opens it again over the same
 /// `app.sqlite`, `wallet.sqlite` and journal (a restart).
-fn reopen(fx: &mut Fixture) {
+pub(super) fn reopen(fx: &mut Fixture) {
     (fx.engine)
         .block_on(fx.engine.close_network(crate::DashNetwork::Regtest))
         .unwrap();
