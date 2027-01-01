@@ -5,6 +5,7 @@ import { payFromDashWallet } from "./dashpay";
 import { fixtureUrl, network, sendFromDash } from "./helpers";
 import { BOB, expectStill, moveName, watchPlaces } from "./payeeName";
 import { syncRuns, WAITS } from "./searchWaits";
+import { voteIs } from "./voteClosed";
 
 async function open(page: Page, scenario: string, route: "pay" | "joinDashPay") {
   await page.goto(fixtureUrl(scenario, "light"));
@@ -210,3 +211,49 @@ for (const gone of ["the app isn't ready", "the connection is gone"] as const)
       await page.waitForTimeout(300);
       expect(await times(page, "name_availability")).toBe(2);
     });
+
+test("an instant username whose lookup answers that it couldn't be read is read once the app is ready", async ({ page }) => {
+  const go = await open(page, "dashpay-no-identity", "joinDashPay");
+  await go();
+  await page.getByTestId("join-create").click();
+  await payFromDashWallet(page);
+  await page.getByTestId("registration-name-field").fill("alice");
+  await page.getByTestId("registration-next").and(page.locator(":enabled")).click();
+  await page.getByTestId("instant-offer-create").click();
+  await syncRuns(page, false);
+  await page.evaluate(() => void (window.__dwFixture!.world.dashpay.searchOffline = true));
+  const asked = await times(page, "name_availability");
+  await page.getByTestId("registration-instant-field").fill("alice-77");
+  const line = page.getByTestId("registration-instant-check");
+  await expect(line).toHaveText(UNKNOWN);
+  await page.evaluate(() => void (window.__dwFixture!.world.dashpay.searchOffline = false));
+  await syncRuns(page, true);
+  await expect(line).toHaveText(AVAILABLE);
+  expect(await times(page, "name_availability")).toBe(asked + 2);
+});
+
+test("an open vote whose end can't be read is asked about once for each change, and no more while that stays so", async ({ page }) => {
+  const go = await open(page, "dashpay-no-identity", "joinDashPay");
+  await go();
+  await page.getByTestId("join-create").click();
+  await payFromDashWallet(page);
+  await peers(page, 0);
+  await page.getByTestId("registration-name-field").fill("oscar");
+  const line = page.getByTestId("registration-availability");
+  await expect(line).toContainText("couldn't be checked");
+  await expect.poll(() => times(page, "name_availability")).toBe(1);
+  for (const asked of [2, 3]) {
+    await peers(page, 8);
+    await expect.poll(() => times(page, "name_availability")).toBe(asked);
+    await page.waitForTimeout(1_500);
+    expect(await times(page, "name_availability")).toBe(asked);
+    await expect(line).toContainText("couldn't be checked");
+    await peers(page, 0);
+    await page.waitForTimeout(300);
+  }
+  await voteIs(page, "oscar", "open");
+  await peers(page, 8);
+  await expect(line).not.toContainText("couldn't be checked");
+  await expect(page.getByTestId("registration-next")).toBeEnabled();
+  expect(await times(page, "name_availability")).toBe(4);
+});
