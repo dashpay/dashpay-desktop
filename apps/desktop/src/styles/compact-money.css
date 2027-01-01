@@ -2780,8 +2780,14 @@
 }
 
 /* The row's name keeps its line; an address value gives way, elided in its middle. */
-[data-layout="compact"] .coin-control-rows > .ph-item > .choice-row-title.ph-item-title {
+[data-layout="compact"] .coin-control-rows > .ph-item:not([data-value-under]) > .choice-row-title.ph-item-title {
   flex: 1 0 auto;
+}
+
+/* These values take all the room beside the name ("1 coin · 20.00 DASH"): they change while Advanced is open, and
+   no row should grow for one that fits. */
+[data-layout="compact"] .coin-control-rows > .ph-item > .choice-row-value.ph-item-value {
+  max-width: none;
 }
 
 [data-layout="compact"] .coin-control-rows .choice-row-value:has(> .address-line) {
@@ -2789,6 +2795,10 @@
   flex: 1 1 auto;
   justify-content: flex-end;
   max-width: none;
+}
+
+[data-layout="compact"] .coin-control-rows > .ph-item[data-value-under] > .choice-row-value:has(> .address-line) {
+  justify-content: flex-start;
 }
 
 [data-layout="compact"] .coin-control-rows .choice-row-value > .address-line {
