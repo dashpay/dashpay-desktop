@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+use dashcore::address::Payload;
 use dashcore::{Address, ScriptBuf, Txid};
 use dw_appdb::DpContactPayoutRow;
 use key_wallet::ChildIndex;
@@ -305,6 +306,12 @@ impl Known {
         let Some(Next::New(next) | Next::Again(next)) = choose(&uses) else {
             return Err(unread("no address of the contact's is free"));
         };
+        // Every DIP-15 address is P2PKH: the planned output's length.
+        if !matches!(all[next].payload(), Payload::PubkeyHash(_)) {
+            return Err(PlatformError::Internal {
+                detail: format!("the contact's payment address {} is not P2PKH", all[next]),
+            });
+        }
         let used = uses.iter().rposition(|of| *of != Use::Free);
         derive_to(
             contact,
