@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Suivi des problèmes",
   "settings.about.links.issues": "Signaler un problème",
   "settings.about.links.issuesHint": "Les signalements sont publics. N’y incluez jamais votre phrase de récupération, votre phrase de passe ou vos clés privées, et ne les envoyez jamais à quiconque les demande.",
-  "settings.about.links.issuesHint@mobile": "Les signalements sont publics : n’y incluez jamais votre phrase de récupération ni vos clés.",
+  "settings.about.links.issuesHint@mobile": "Vous choisissez où va le rapport. La page des tickets d’assistance est publique. N’incluez jamais dans le rapport votre phrase de récupération, votre phrase de passe ou vos clés privées, et ne les envoyez jamais à quiconque les demande.",
   "settings.about.links.sourceCode": "Code source",
   "settings.about.links.title": "Aide et code source",
   "settings.about.links.website": "Site web de Dash",

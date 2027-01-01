@@ -393,6 +393,9 @@ pub(crate) enum AutoBackup {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Origin {
     CreatedHere,
+    /// Imported with a phrase the host just generated
+    /// ([`NetworkSession::import_generated_wallet`]).
+    Generated,
     Imported,
 }
 
@@ -1093,6 +1096,31 @@ impl NetworkSession {
         .await
     }
 
+    /// [`Self::import_wallet`] for a phrase this host generated and adds for
+    /// the first time: nothing was paid to the wallet before, so what the
+    /// first read of its Platform addresses finds came since (#3242). It
+    /// steers nothing else: the user has seen the phrase and may have used it
+    /// in another app, so an identity is searched as for any import.
+    pub async fn import_generated_wallet(
+        self: &Arc<Self>,
+        phrase: Zeroizing<Vec<u8>>,
+        bip39_passphrase: Zeroizing<Vec<u8>>,
+        options: ImportOptions,
+    ) -> Result<WalletId, EngineError> {
+        let core_compat = options.core_compat;
+        self.import_secret_inner(
+            options,
+            move || {
+                mnemonic::derive_secret(&phrase, &bip39_passphrase, core_compat)
+                    .map_err(mnemonic_error)
+            },
+            AutoBackup::Schedule,
+            Origin::Generated,
+            ImportedState::default(),
+        )
+        .await
+    }
+
     /// [`Self::import_wallet`] for a secret built by `make_secret` (a phrase,
     /// a raw seed from a Dash Core file, a restored backup). `make_secret`
     /// runs on the blocking pool; everything after it follows the same
@@ -1172,7 +1200,7 @@ impl NetworkSession {
         origin: Origin,
         state: ImportedState,
     ) -> Result<WalletId, EngineError> {
-        if origin == Origin::Imported {
+        if origin != Origin::CreatedHere {
             self.require_journal()?;
         }
         let Checked {
@@ -1605,6 +1633,9 @@ impl NetworkSession {
             if let Err(e) = self.mark_coinjoin_handoffs_tracked(wallet_id).await {
                 tracing::warn!(%wallet_id, error = %e, "could not mark the wallet's CoinJoin inputs as tracked");
             }
+        }
+        if origin == Origin::Generated {
+            self.mark_generated_here(wallet_id).await;
         }
         self.list_on_startup(held, wallet_id, true).await;
         self.load_added_wallet(wallet_id).await;

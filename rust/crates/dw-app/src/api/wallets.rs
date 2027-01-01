@@ -606,7 +606,7 @@ commands! {
     /// Adds the wallet of a phrase and BIP39 passphrase (seed-safety order:
     /// the vault stores and reads back the secrets before the wallet is
     /// registered). Returns the wallet id.
-    #[facade("NetworkSession::import_wallet")]
+    #[facade("NetworkSession::import_wallet", "NetworkSession::import_generated_wallet")]
     fn import_wallet(
         state,
         mnemonic: String,
@@ -629,7 +629,13 @@ commands! {
             }
             None => None,
         };
-        let id = match session.import_wallet(mnemonic, bip39_passphrase, options.into()).await {
+        // A new wallet's phrase comes from `generate_mnemonic` and has no birth date.
+        let imported = if options.birth_height.is_none() && phrase_backup::is_new(dir, &phrase) {
+            session.import_generated_wallet(mnemonic, bip39_passphrase, options.into()).await
+        } else {
+            session.import_wallet(mnemonic, bip39_passphrase, options.into()).await
+        };
+        let id = match imported {
             Ok(id) => id.to_string(),
             Err(e) => {
                 if let Some((id, earlier)) = recorded

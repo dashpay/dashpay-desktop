@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Registro de incidencias",
   "settings.about.links.issues": "Informar de un problema",
   "settings.about.links.issuesHint": "Los informes son públicos. No incluyas nunca tu frase de recuperación, tu contraseña ni tus claves privadas, y no se las envíes nunca a nadie que te las pida.",
-  "settings.about.links.issuesHint@mobile": "Los informes son públicos: no incluyas nunca tu frase de recuperación ni tus claves.",
+  "settings.about.links.issuesHint@mobile": "Tú eliges adónde va el informe. La página de incidencias de soporte es pública. No incluyas nunca tu frase de recuperación, tu contraseña ni tus claves privadas, y no se las envíes nunca a nadie que te las pida.",
   "settings.about.links.sourceCode": "Código fuente",
   "settings.about.links.title": "Ayuda y código fuente",
   "settings.about.links.website": "Sitio web de Dash",

@@ -47,7 +47,7 @@ import { connectHandlers, connectRoute, takeConnect } from "./connect";
 import { signHandlers, signRoute, takeSign } from "./sign";
 import { intake, routeLink, stashRoute } from "./links";
 import { normalizePhrase } from "../onboarding/words";
-import { paymentTerms, receiveAddress, sendHandlers, type Pair, type SendDeps } from "./send";
+import { paymentTerms, receiveAddress, refusesFunding, sendHandlers, type Pair, type SendDeps } from "./send";
 import { toolsHandlers } from "./tools";
 import { trezorHandlers } from "./trezor";
 import { landHeldTopUp as landTopUp, topUpHandlers, type TopUpDeps } from "./topup";
@@ -1634,6 +1634,7 @@ export const HANDLERS: Handlers = {
     }
     if (funding.kind === "existingIdentity") return existingNameQuote(dashpay(world, walletId), request);
     if (funding.kind === "platformAddresses") return platformQuote(label, world.pending.platform, !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration), dashpay(world, walletId), request.temporaryLabel);
+    if (funding.kind === "coreBalance" && wallet(world, walletId).coins.some(refusesFunding)) throw fail("registration.coins_locked", "coins locked");
     const { contested, lockDuffs, feeDuffs, totalDuffs } = costs(label, request.temporaryLabel);
     const credits = request.identityOnly ? CREATE_CREDITS : newNamesCost(label, request.temporaryLabel).credits;
     return {
