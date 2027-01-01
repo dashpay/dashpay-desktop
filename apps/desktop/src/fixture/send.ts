@@ -477,10 +477,13 @@ export function limitDust(world: World): void {
   }
 }
 
-/** As the engine's funding policy: a coin of a masternode's size that something unfinished holds, and the user did not
- * lock, refuses the funding. */
-export const refusesFunding = (coin: Utxo) =>
-  isSendAccount(coin) && coin.excluded === null && (coin.amount === 100_000_000_000 || coin.amount === 400_000_000_000) && !coin.userLocked && !coin.dustLocked && !isAssetLockSpendable(coin) && Boolean(coin.reserved || coin.pendingUnproven);
+/** As the engine's funding policy: a coin of a masternode's size that something unfinished holds refuses the funding,
+ * unless the user locked it. `operationHold` (a masternode's operation or shared session not finished) refuses all the same. */
+export const refusesFunding = (coin: Utxo & { operationHold?: boolean }) =>
+  isSendAccount(coin) &&
+  coin.excluded === null &&
+  (coin.amount === 100_000_000_000 || coin.amount === 400_000_000_000) &&
+  (Boolean(coin.operationHold) || (!coin.userLocked && !coin.dustLocked && !isAssetLockSpendable(coin) && Boolean(coin.reserved || coin.pendingUnproven)));
 
 /** The engine's `mixing_idle`: no session mixing, and none still winding down. */
 const mixerIdle = (world: World, wallet: FixtureWallet) => {
