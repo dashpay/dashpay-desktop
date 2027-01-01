@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./base";
+import { IDENTITY } from "../../src/fixture/dashpay";
 import { openPhone, settle } from "./phone";
 import { sendFromDash } from "../helpers";
 
@@ -282,10 +283,11 @@ test("at the PIN step the review closes by its ×, the scrim and system back; Se
 
 /** A payment's review on a PIN wallet without biometrics, at text size 1.3, with these coins: the mixed-coin
  * payment's (one 0.5 coin and twelve fully mixed ones), paid from mixed coins, gives the longest review. */
-async function longReview(page: Page, width: number, height: number, insets: string, system: "ios" | "android", how: { mixed?: boolean; payees?: string[]; amount?: string; payeeAmount?: string; scale?: string }) {
+async function longReview(page: Page, width: number, height: number, insets: string, system: "ios" | "android", how: { mixed?: boolean; payees?: string[]; amount?: string; payeeAmount?: string; scale?: string; username?: string; lang?: string }) {
   await page.setViewportSize({ width, height });
   await page.addInitScript(watchPad, safeArea(insets));
-  await openPhone(page, "funded", "light", `&unlock=pin-nobio${insets}&textScale=${how.scale ?? "1.3"}`, system);
+  await openPhone(page, how.username ? "dashpay-registered" : "funded", "light", `&unlock=pin-nobio${insets}&textScale=${how.scale ?? "1.3"}${how.lang ? `&lang=${how.lang}` : ""}`, system);
+  if (how.username) await page.evaluate(([id, username]) => void (window.__dwFixture!.world.dashpay.directory.find((d) => d.identity === id)!.username = username), [IDENTITY.mallory, how.username] as const);
   if (how.mixed) {
     await page.evaluate(`(() => {
       const f = window.__dwFixture;
@@ -306,7 +308,7 @@ async function longReview(page: Page, width: number, height: number, insets: str
   }
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
-  await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await page.getByTestId("pay-address").fill(how.username ? `dashpay://user?id=${IDENTITY.mallory}&username=${how.username}` : "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
   await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
@@ -365,6 +367,22 @@ for (const [width, height, insets] of [[360, 640, "&safeTop=24&safeBottom=16"], 
     expect(frames.filter((f) => !f.whole || !f.facts).length, `frames without every key, who is paid and Total whole (scrolls ${frames.map((f) => f.scroll).join(",")})`).toBe(0);
     expect([...new Set(frames.flatMap((f) => f.cut))], `nothing cut where the review scrolls under its facts (scrolls ${[...new Set(frames.map((f) => f.scroll))].join(",")})`).toEqual([]);
   });
+
+// A username paid at a public address: the review says so under their name, longest in French and for the longest name.
+for (const [width, height, insets] of SIZES)
+  for (const [name, username, lang] of [["a username", "mallory", "en"], ["the longest username, in French", "w".repeat(63), "fr"]] as const)
+    test(`${name} paid at a public address on a ${width} × ${height} phone at text size 1.3: Total and every key whole when the pad takes a digit`, async ({ page }, info) => {
+      await longReview(page, width, height, insets, os(info.project.name), { username, lang });
+      await expect(page.getByTestId("review-public-recipient")).toContainText(`@${username}`);
+      const body = page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
+      await body.evaluate((b) => b.scrollTo({ top: b.scrollHeight }));
+      await page.waitForTimeout(400);
+      expect(await seen(page, ["pay-confirm-fee", "pay-confirm-total"])).toEqual({ "pay-confirm-fee": true, "pay-confirm-total": true });
+      expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
+      const frames = await padFrames(page);
+      expect(frames.length, "frames with the pad").toBeGreaterThan(0);
+      expect(frames.filter((f) => f.someKey && !f.money).length, "frames with a key showing and Total or the fee not whole").toBe(0);
+    });
 
 // What lies above the pad growing after the sheet settled (a note whose figures arrive late): the pad is fitted
 // again, every key whole, Total whole.

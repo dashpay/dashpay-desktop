@@ -50,6 +50,7 @@ import { Avatar } from "../contacts/Avatar";
 import { useActionToast } from "../contacts/afterAction";
 import { targetTitle } from "./CoinControl";
 import { KeepsRoom, reviewStands, type ReviewedPayee } from "./payeeName";
+import { PublicRecipient } from "./PublicRecipient";
 import { AcceptFailed, acceptFailedText, acceptUnderLease, acceptedText, reviewNames } from "./contact";
 import { syncRefusalText } from "./paymentSync";
 import { usePaymentSyncHold } from "./usePaymentSyncHold";
@@ -1239,6 +1240,7 @@ export function ConfirmSheet({
           ) : tip ? (
             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-user">
               <span className="confirm-label verbatim">{tipName(tip)}</span>
+              <PublicRecipient tip={tip} inRow />
             </DetailRow>
           ) : wallet ? (
             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-wallet">
