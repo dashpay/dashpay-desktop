@@ -5068,7 +5068,8 @@ fn a_cancel_as_the_approval_is_spent_has_one_winner() {
         let call = fx.s.rt.spawn(async move {
             let on = Arc::clone(&s);
             let lease = async move {
-                let lease = on.begin_lease(wallet, FlowKind::ShieldedSpend, &[asks]);
+                let asks = [asks];
+                let lease = on.begin_lease(wallet, FlowKind::ShieldedSpend, &asks);
                 lease.await.map(|lease| lease.end()).is_ok()
             };
             let task = move_progress::inherit(async move {
