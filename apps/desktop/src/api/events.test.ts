@@ -234,6 +234,23 @@ describe("event bridge", () => {
     expect(client.getQueryData(keys.lastLockReport)).toEqual(newer);
   });
 
+  it("a top-up that ends while the list of stuck ones is first read has it read anew", async () => {
+    const client = new QueryClient();
+    let emit: (e: AppEvent) => void = () => undefined;
+    const fake = { onEvent: async (l: (e: AppEvent) => void) => ((emit = l), () => undefined) } as unknown as Backend;
+    await bridged(fake, client, "testnet");
+    const answers: ((v: string) => void)[] = [];
+    const queryKey = profileKeys.stuckTopUps("w");
+    const observer = new QueryObserver(client, { queryKey, queryFn: () => new Promise<string>((r) => answers.push(r)), retry: false });
+    bridges.push(observer.subscribe(() => undefined));
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    emit({ kind: "leaseChanged", network: "testnet", lease: { flow: "topUp" } as never });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[0]("still running");
+    answers[1]("ended");
+    await vi.waitFor(() => expect(client.getQueryData(queryKey)).toBe("ended"));
+  });
+
   it("a steady stream of events still reconciles, and unsubscribing drops a pending one", async () => {
     vi.useFakeTimers();
     try {
@@ -1130,6 +1147,25 @@ describe("a payment while the app locks", () => {
     answers[1]("after");
     await soon();
     expect(p.client.getQueryData(keys.payoutUnlocks("w"))).toBe("after");
+  });
+
+  it("a lock that fails reads the list of stuck top-ups anew when one ended during its first read", async () => {
+    const p = await page();
+    const answers: ((v: string) => void)[] = [];
+    const queryKey = profileKeys.stuckTopUps("w");
+    const observer = new QueryObserver(p.client, { queryKey, queryFn: () => new Promise<string>((r) => answers.push(r)), retry: false });
+    bridges.push(observer.subscribe(() => undefined));
+    await soon();
+    expect(answers).toHaveLength(1);
+    p.lock();
+    p.event({ kind: "leaseChanged", lease: { flow: "topUp" } });
+    await p.fails();
+    answers[0]("still running");
+    await soon();
+    expect(answers).toHaveLength(2);
+    answers[1]("ended");
+    await soon();
+    expect(p.client.getQueryData(queryKey)).toBe("ended");
   });
 
   it("the receiving address is read again when a payment comes in while the app locks, and stays for the lock screen", async () => {
