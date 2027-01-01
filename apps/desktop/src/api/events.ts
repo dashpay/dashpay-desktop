@@ -117,8 +117,10 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
     // invalidations are coalesced (RECONCILE_COALESCE_MS).
     // A registration lease revoked or parked moves its row's `waiting` without a Platform
     // signal; a passphrase change revokes it without a `vaultLockState` (DP1-09 D14).
+    // A top-up's lease changes when its call ends too, which no other signal says after a reload of the page.
     case "leaseChanged":
-      return event.lease.flow === "registration" ? [keys.lockReconcile, dashpayKeys.registrationsAll] : [keys.lockReconcile];
+      if (event.lease.flow === "registration") return [keys.lockReconcile, dashpayKeys.registrationsAll];
+      return event.lease.flow === "topUp" ? [keys.lockReconcile, profileKeys.stuckTopUpsAll] : [keys.lockReconcile];
     case "lockReconcileChanged":
       return [keys.lockReconcile];
     // A top-up's funding step that settled leaves the stuck list (DP1-10 D3).

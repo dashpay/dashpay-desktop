@@ -20,7 +20,7 @@ import { usePageStack, useSubPageTitle } from "../../app/navigation";
 import { useCompact } from "../../app/layout";
 import { InsetGroup } from "../../components/InsetGroup";
 import { CopyValue, DetailRow } from "../../components/detail";
-import { canAddUsername, creditBalance, creditsModel, headerModel, holdsTopUp, outcomeRows, pageModel, primaryErrorText, PROFILE_COPY, requestModel, type CreditsModel } from "../../dashpay/profile";
+import { canAddUsername, creditBalance, creditsModel, headerModel, holdsTopUp, outcomeRows, pageModel, primaryErrorText, PROFILE_COPY, requestModel, stuckAsRead, type CreditsModel } from "../../dashpay/profile";
 import { editProfileFor, type EditProfileModel } from "../../dashpay/editProfile";
 import { profileAvatarKey, useAvatarUploadAvailable, useContactPictures, useContest, useCostTable, useOutcomeEvents, usePendingTopUps, useProfileLimits, useRefreshBalanceOnVisit, useStuckTopUps } from "../../dashpay/profileQueries";
 import { useKeysFirst } from "../../app/useKeysFirst";
@@ -630,7 +630,7 @@ function Ready({ walletId, network, main, contests, inputs }: { walletId: string
   const model = creditsModel(main, {
     costs: costs.data,
     pending: pending.data ?? [],
-    stuck: stuck.data ?? [],
+    stuck: stuckAsRead(stuck),
     toppingUp: flow.running || flow.rowRunning !== null,
     unseen: flow.unseenFor(main.identity),
     answeredUnknown: flow.answeredUnknown,

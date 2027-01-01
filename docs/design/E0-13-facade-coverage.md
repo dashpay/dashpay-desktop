@@ -417,6 +417,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::revoking_vault_op` | dw-engine/src/platform/lease/session.rs | `destroy_vault` |
 | `NetworkSession::rotate_peers` | dw-engine/src/sync.rs | `rotate_peers` |
 | `NetworkSession::route_auto_finish` | dw-engine/src/send/route.rs | excluded (identity): event-driven: the engine-event observer (state.rs) runs a two-step payment's automatic step 2; no command |
+| `NetworkSession::route_auto_runs` | dw-engine/src/send/route.rs | `send_routes` |
 | `NetworkSession::route_begin` | dw-engine/src/send/route.rs | `send_route_start` |
 | `NetworkSession::route_cancel` | dw-engine/src/send/route.rs | `send_route_cancel` |
 | `NetworkSession::route_check_recipient` | dw-engine/src/send/route.rs | `send_route_quote` |

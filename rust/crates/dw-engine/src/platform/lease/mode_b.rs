@@ -2160,6 +2160,20 @@ impl LeaseTable {
         self.stuck_steps(wallet, "topup/", top_up_step_order, |_, _, _| true)
     }
 
+    /// The tracked lock of funding `step` while the call that signed it runs.
+    /// `None` once it ended, however it did, and where the step's lock isn't
+    /// known.
+    pub(crate) fn lock_worked_on(&self, wallet: WalletId, step: &str) -> Option<Txid> {
+        self.with_j(|i, _| {
+            let [lock] = i.fence.signed_locks(&wallet, step) else {
+                return None;
+            };
+            let tracked =
+                (i.mode_b.snapshots.get(&wallet)?.rows.iter()).any(|r| r.txid == lock.txid);
+            (tracked && funding_call_of(i, wallet, step)).then_some(lock.txid)
+        })
+    }
+
     /// `wallet`'s shield funding steps (`shield/<k>/funding`, a shield's or
     /// a drain's) that the funding gate holds as possibly sent, as
     /// [`Self::stuck_top_up_steps`]: each refuses every later shield and
