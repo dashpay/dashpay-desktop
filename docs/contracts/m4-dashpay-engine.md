@@ -2073,6 +2073,7 @@ pub enum ShieldedError {
     CoinsLocked,
     MaxHeld { reason: MaxHeldReason },
     ShieldPending { txid: String },
+    EarlierStep { artifact: String, sending: bool },
     TooManyInputs { inputs: u64, max: u64 },
     TooManyNotes { notes: u64, max: u64, most: u64 },
     MoveUnderMinimum { min: u64, most: u64 },
@@ -3889,7 +3890,7 @@ available}` and so on); a binding forwards them as parameters, as m1's review ru
 | `ConnectError` | `connect.network`, `connect.unsupported`, `connect.invalid`, `connect.stale`, `connect.protocol`, `connect.no_identity`, `connect.hint`, `connect.owner`, `connect.answered`, `connect.credits`, `connect.plan_changed`, `connect.send_failed`, `connect.failed` |
 | `SignError` | `sign.network`, `sign.unsupported`, `sign.invalid`, `sign.stale`, `sign.unknown_identity`, `sign.wrong_wallet`, `sign.no_eligible_key`, `sign.fee_too_high`, `sign.answered`, `sign.credits`, `sign.broadcast_failed`, `sign.outcome_unknown`, `sign.nothing_to_retry`, `sign.rejected` |
 | `CreditsError` | `credits.funding_insufficient`, `credits.below_minimum`, `credits.coins_locked`, `credits.top_up_pending`, `credits.withdrawal_out_of_range`, `credits.withdrawal_landed`, `credits.move_pending`, `credits.recipient_invalid`, `credits.send_out_of_range`, `credits.fund_pending`, `credits.too_many_inputs`, `credits.quote_changed`, `credits.tip_changed`, `credits.coins_changed`, `credits.mixing_active`, `credits.move_running`, `credits.preflight_refused`, `credits.rules_unsupported` |
-| `ShieldedError` | `shielded.not_active`, `shielded.not_synced`, `shielded.invalid_address`, `shielded.insufficient_funds`, `shielded.funding_insufficient`, `shielded.below_minimum`, `shielded.coins_locked`, `shielded.shield_pending`, `shielded.too_many_inputs`, `shielded.too_many_notes`, `shielded.pool_too_small`, `shielded.unrecorded_spend`, `shielded.tip_pending`, `shielded.earlier_open`, `shielded.earlier_unconfirmed`, `shielded.earlier_arrived`, `shielded.earlier_unchecked`, `shielded.paid_since`, `shielded.paid_since_unread`, `shielded.spend_pending`, `shielded.spend_refused`, `shielded.mixing_active`, `shielded.nothing_to_move`, `shielded.coins_unconfirmed`, `shielded.move_running`, `shielded.coins_changed`, `shielded.store_closed` |
+| `ShieldedError` | `shielded.not_active`, `shielded.not_synced`, `shielded.invalid_address`, `shielded.insufficient_funds`, `shielded.funding_insufficient`, `shielded.below_minimum`, `shielded.coins_locked`, `shielded.shield_pending`, `shielded.earlier_step`, `shielded.too_many_inputs`, `shielded.too_many_notes`, `shielded.pool_too_small`, `shielded.unrecorded_spend`, `shielded.tip_pending`, `shielded.earlier_open`, `shielded.earlier_unconfirmed`, `shielded.earlier_arrived`, `shielded.earlier_unchecked`, `shielded.paid_since`, `shielded.paid_since_unread`, `shielded.spend_pending`, `shielded.spend_refused`, `shielded.mixing_active`, `shielded.nothing_to_move`, `shielded.coins_unconfirmed`, `shielded.move_running`, `shielded.coins_changed`, `shielded.store_closed` |
 
 - `PlatformError` carries the m1 common codes (`invalid_argument`, `network_not_open`, `wallet_not_found`, `storage`,
   `internal`), unprefixed as in m1 §4. m1's common `not_implemented` is `platform.not_implemented{call}` here, so a

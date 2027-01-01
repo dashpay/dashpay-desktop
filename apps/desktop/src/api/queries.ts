@@ -500,13 +500,13 @@ export function usePendingPlatformFunds(walletId: string, enabled = true) {
 const STEP_ENDED: readonly string[] = [SHIELDED_CODES.fundingInsufficient, SHIELDED_CODES.coinsLocked, SHIELDED_CODES.belowMinimum, SHIELDED_CODES.tooManyInputs];
 
 /** While `refused` is a payment's from the Dash wallet to a Shielded address, refused for an earlier step: quotes `pay`
- * again and again, and tells `changed` once the quote answers otherwise: for another step, or that step's new state
+ * again and again, and tells `changed` each time the quote answers otherwise: for another step, or that step's new state
  * (`now`), or with none in the way (`null`). No event says that a step was settled. */
 export function useEarlierStep(walletId: string, pay: { recipient: string | null; duffs: number | null; coins: OutPoint[] | null }, refused: unknown, changed: (now: AppError | null) => void) {
   const b = useBackend();
   const { recipient, duffs, coins } = pay;
   const said = isAppError(refused) && refused.code === SHIELDED_CODES.earlierStep && recipient !== null && duffs !== null ? JSON.stringify(refused.data) : null;
-  const { data } = useQuery({
+  const { data, dataUpdatedAt } = useQuery({
     queryKey: ["earlierStep", walletId, recipient, duffs, coins, said],
     queryFn: () => b.shieldPaymentQuote(walletId, recipient!, duffs!, coins).then(
       () => ({ changed: true, now: null }),
@@ -516,7 +516,8 @@ export function useEarlierStep(walletId: string, pay: { recipient: string | null
       },
     ),
     enabled: said !== null,
-    refetchInterval: (q) => (q.state.data?.changed ? false : SEND_ROUTE_POLL_MS),
+    // Also past a change that was told: the payment can be refused for the same step again.
+    refetchInterval: SEND_ROUTE_POLL_MS,
     retry: false,
     gcTime: 0,
   });
@@ -527,7 +528,7 @@ export function useEarlierStep(walletId: string, pay: { recipient: string | null
   });
   useEffect(() => {
     if (answer) tell.current(answer.now);
-  }, [answer]);
+  }, [answer, dataUpdatedAt]);
 }
 
 /** A two-step payment's quote for `duffs` to `recipient` from `source`; `null` arguments: none yet.

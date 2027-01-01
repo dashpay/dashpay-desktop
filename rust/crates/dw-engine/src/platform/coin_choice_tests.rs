@@ -613,6 +613,11 @@ fn a_payment_short_of_the_coins_an_earlier_one_holds_names_that_one() {
 /// Leaves `step` in doubt, whatever else is open.
 fn leave_in_doubt(fx: &Fixture, lib: &Arc<FakeShielded>, step: &str, quote: &ShieldQuote) {
     *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
+    fund_under(fx, lib, step, quote);
+}
+
+/// Funds `quote`'s lock under `step`, and nothing after it.
+fn fund_under(fx: &Fixture, lib: &Arc<FakeShielded>, step: &str, quote: &ShieldQuote) {
     let (wallet, step, quote) = (fx.wallet, step.to_owned(), *quote);
     let grant = grant_of(fx, &quote);
     run(fx, lib, move |s, lib| async move {
@@ -778,4 +783,94 @@ fn a_payment_that_waited_for_one_without_a_result_is_refused_for_it_by_name() {
         assert_eq!(end(same), doubt);
         assert!(lib.funded.lock().unwrap().is_empty());
     }
+}
+
+/// A payment made by a version whose steps had a random value, as the app was
+/// updated before it ended. Returns its step.
+fn recorded_by_an_older_version(fx: &Fixture) -> String {
+    let wallet = fx.wallet;
+    let value = format!("{}:{}", "5e".repeat(16), to());
+    let step = pool::payment_step(&value);
+    let key = step.clone();
+    let recorded = fx.s.appdb_op(move |db| {
+        let scope = format!("shield-dispatch:{wallet}");
+        let marked = crate::platform::earlier_payment::marked_key(&key);
+        let payee = serde_json::to_string(&alice()).unwrap();
+        db.set_scoped_settings_durable(&[
+            (&scope, &key, Some(&value)),
+            (&scope, &marked, Some("1")),
+            (&scope, &pool::payee_key(&key), Some(&payee)),
+        ])
+    });
+    fx.engine.block_on(recorded).unwrap();
+    step
+}
+
+/// One of those without a result is an earlier one to every new payment, and
+/// still says who it paid.
+#[test]
+fn an_older_versions_payment_without_a_result_is_an_earlier_one() {
+    let mut fx = Fixture::new(0);
+    let lib = chooser(&fx, chosen(&[COIN, COIN]));
+    let quotes = [None, Some(vec![coin(0)])].map(|coins| {
+        let quote = quote_from(&fx, &lib, coins.clone()).unwrap();
+        (coins, quote)
+    });
+    let step = recorded_by_an_older_version(&fx);
+    leave_in_doubt(&fx, &lib, &step, &quotes[0].1);
+    super::unfinished::reopen(&mut fx, &lib);
+    let standing = left(&fx);
+    for (coins, quote) in quotes {
+        let named = (step.clone(), false);
+        assert_eq!(earlier(quote_from(&fx, &lib, coins.clone())), named);
+        let grant = grant_of(&fx, &quote);
+        assert_eq!(earlier(pay_from(&fx, &lib, grant.clone(), coins)), named);
+        unused(&fx, &grant);
+        assert_eq!(left(&fx), standing);
+    }
+    let wallet = fx.wallet;
+    let paid = run(&fx, &lib, move |s, _| async move {
+        pool::payment_recipient(&s, wallet, Txid::from_byte_array([0x70; 32])).await
+    });
+    assert_eq!(paid.unwrap(), Some(stranger()));
+}
+
+/// One whose lock is out is listed with who it pays, pays them once it is
+/// finished, and then names them in Activity.
+#[test]
+fn an_older_versions_open_payment_still_pays_and_names_who_it_was_for() {
+    use crate::history::TxPurpose;
+    let mut fx = Fixture::new(0);
+    let lib = chooser(&fx, chosen(&[COIN, COIN]));
+    let quote = quote_from(&fx, &lib, None).unwrap();
+    let step = recorded_by_an_older_version(&fx);
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::ProofTimeout);
+    fund_under(&fx, &lib, &step, &quote);
+    super::unfinished::reopen(&mut fx, &lib);
+    *lib.applies.lock().unwrap() = Some(Ok(Applied::Done));
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, lib| async move {
+        let status = pool::status(&*lib).await.unwrap();
+        let status = pool::marked_status(&s, wallet, &*lib, status)
+            .await
+            .unwrap();
+        let [open] = &status.pending_shields[..] else {
+            panic!("{:?}", status.pending_shields);
+        };
+        let named = alice().counterparty();
+        assert_eq!(open.recipient, Some(to()));
+        assert_eq!(open.recipient_user.as_ref(), Some(&named));
+        let grant = payment_grant(&s, wallet, 1, open.payment_plan);
+        pool::resume(&s, wallet, &*lib, &open.txid, &grant)
+            .await
+            .unwrap();
+        assert_eq!(*lib.recipients.lock().unwrap(), [Some(stranger())]);
+        let appdb = Arc::clone(&s.live().unwrap().appdb);
+        let labels = s.labels(&appdb, wallet).await.unwrap();
+        assert!(matches!(
+            labels.purpose.get(&open.txid),
+            Some(TxPurpose::ShieldPayment { .. })
+        ));
+        assert_eq!(labels.payees.get(&open.txid), Some(&named));
+    });
 }
