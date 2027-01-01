@@ -516,6 +516,8 @@ pub(crate) struct PlatformRuntime {
     pub(crate) registrations: Arc<super::registration_flow::Flows>,
     /// The quoted Platform sends not yet sent (`platform_moves::SendOps`).
     pub(crate) send_ops: super::platform_moves::SendOps,
+    /// What the grants issued for a payment pay.
+    pub(crate) grant_terms: super::grant_terms::GrantTerms,
     /// When each move to Shielded was first read done (`incoming.rs`).
     pub(crate) incoming: super::incoming::Handovers,
     /// A test's network for the invitation checks (DP5-02).
@@ -936,6 +938,7 @@ impl PlatformRuntime {
             avatars: Default::default(),
             registrations: Default::default(),
             send_ops: Default::default(),
+            grant_terms: Default::default(),
             incoming: Default::default(),
             #[cfg(test)]
             invitation_net: Mutex::new(None),

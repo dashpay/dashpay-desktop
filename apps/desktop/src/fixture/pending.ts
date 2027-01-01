@@ -417,10 +417,14 @@ export function contactPayoutQuote(world: Ctx["world"], walletId: string, credit
 
 /** `contact_pay` from the Platform balance under `grant`: as `nextPayout` says, sent (the debit and
  * a `contactPayment` row), unknown (a pending row that holds the balance) or not sent (nothing). */
-export function contactPayout(world: Ctx["world"], walletId: string, credits: string, grant: string, contact: TxCounterparty): { reference: string; state: PayoutStateName } {
+export function contactPayout(world: Ctx["world"], walletId: string, pair: { identity: string; contact: string }, credits: string, grant: string, contact: TxCounterparty): { reference: string; state: PayoutStateName } {
   const q = contactPayoutQuote(world, walletId, credits);
   const g = checkGrant(world, grant, walletId, ["platformOp"]);
   if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
+  // Only the grant issued for this payment pays it.
+  const to = g.grant.purpose.to;
+  if (to?.kind !== "contact" || to.identity !== pair.identity || to.contact !== pair.contact || to.credits !== credits || to.source !== "platform")
+    throw fail("platform.grant_invalid", "grant invalid");
   if (BigInt(g.grant.purpose.maxCredits) < BigInt(q.grant.maxCredits))
     throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: q.grant.maxCredits, remaining: g.grant.purpose.maxCredits });
   useGrant(world, grant);
@@ -889,7 +893,7 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     const counterparty = { identity: contact, username: c.summary.username, displayName: c.summary.displayName, avatarUrl: c.profile?.avatarUrl ?? null };
     const out = payment.source === "shielded"
       ? shieldedPayout(ctx, walletId, payment.credits, grant, counterparty, payment.confirmUnrecorded)
-      : contactPayout(ctx.world, walletId, payment.credits, grant, counterparty);
+      : contactPayout(ctx.world, walletId, pair, payment.credits, grant, counterparty);
     payoutOnContact(ctx, walletId, pair, c, out, payment.credits, payment.source);
     const p = ctx.world.pending.platform;
     if (p?.loseReply) {

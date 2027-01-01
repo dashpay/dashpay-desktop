@@ -502,6 +502,10 @@ fn begin_flow_takes_the_payment_source() {
         max_duffs: 0,
         max_credits: 10_000_000,
     });
+    let source = PaymentSource::Platform;
+    let payment =
+        crate::platform::PlatformPayment::contact(&b58(ME), &b58(BOB), 1_000_000, source).unwrap();
+    f.session.bind_platform_grant(f.wallet, &fresh, payment);
     let s = Arc::clone(&f.session);
     let lease = (f.engine)
         .block_on(async move {

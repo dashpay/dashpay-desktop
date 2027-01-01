@@ -4216,6 +4216,15 @@ impl SendOps {
         })
     }
 
+    /// Whether `flow` may redeem `grants`: none pays a quoted send it does not
+    /// make.
+    pub(crate) fn admit(&self, flow: FlowKind, grants: &[String]) -> bool {
+        flow == FlowKind::PlatformAddressSend
+            || !(self.ops().iter())
+                .filter_map(|(_, op)| op.grant.as_ref())
+                .any(|g| grants.contains(g))
+    }
+
     /// Whether the quoted send `id` of `wallet` is a held send's retry;
     /// `false` for none.
     pub(super) fn retries(&self, id: &str, wallet: WalletId) -> bool {

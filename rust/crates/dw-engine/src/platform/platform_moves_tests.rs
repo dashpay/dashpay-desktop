@@ -1266,6 +1266,16 @@ impl World {
         (self.f.engine).block_on(dp.on_wallet(move |s, _, w| body(net, s, w, id)))
     }
 
+    /// A grant of `credits` issued for a payment to a contact.
+    fn payout_grant(&self, credits: u64) -> String {
+        use crate::platform::{PaymentSource, PlatformPayment};
+        let grant = self.f.grant(credits);
+        let pair = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+        let payment = PlatformPayment::to_contact(pair, credits, PaymentSource::Platform);
+        (self.f.s).bind_platform_grant(self.f.wallet, &grant, payment);
+        grant
+    }
+
     pub(crate) fn address(&self, n: usize) -> PlatformAddress {
         self.pool[n]
     }
@@ -4451,7 +4461,7 @@ fn a_contact_payment_lease_neither_moves_nor_sends() {
     let (_, to) = w.theirs(9);
     let one = WithdrawAmount::Credits { credits: DASH };
     let lease = || {
-        let grants = vec![w.f.grant(20 * DASH)];
+        let grants = vec![w.payout_grant(20 * DASH)];
         let flow = FlowKind::ContactPayFromBalance;
         let source = Some(crate::platform::PaymentSource::Platform);
         (w.f.engine)

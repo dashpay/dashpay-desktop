@@ -358,7 +358,13 @@ impl NetworkSession {
             (FlowKind::AcceptAndPay, None | Some(PaymentSource::Core)) => {}
             (FlowKind::ContactPayFromBalance, Some(PaymentSource::Shielded)) => {}
             (FlowKind::ContactPayFromBalance, Some(PaymentSource::Platform))
-                if super::contact_payout::refuse_on_mainnet(self).is_ok() => {}
+                if super::contact_payout::refuse_on_mainnet(self).is_ok() =>
+            {
+                self.check_funds_gate(wallet_id, flow)?;
+                if !self.platform.grant_terms.all_named(wallet_id, &grants) {
+                    return Err(PlatformError::GrantInvalid);
+                }
+            }
             (FlowKind::AcceptAndPay | FlowKind::ContactPayFromBalance, Some(source)) => {
                 return Err(payout_source(source));
             }
@@ -380,6 +386,7 @@ impl NetworkSession {
         // Dropping the owning handle ends it.
         self.require_wallet(&wallet_id).map_err(engine)?;
         let id = lease.id_string();
+        self.platform.grant_terms.carry(&grants, &id);
         // The session owns it until `end_flow`; owners of leases that ended
         // otherwise go now. A lease a lock revoked keeps its owner, so the
         // host can still read the cause, until the reaper ends it an idle

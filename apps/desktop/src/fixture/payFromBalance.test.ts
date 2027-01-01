@@ -29,9 +29,12 @@ afterEach(() => {
 
 const refusal = (p: Promise<unknown>) => p.then(() => null, (e: cmd.AppError) => e.code);
 
+/** The payment a grant is asked for. */
+const to = (contact = BOB, credits = CREDITS, source: "platform" | "shielded" = "platform") => ({ kind: "contact" as const, identity: ME, contact, credits, source });
+
 async function pay(credits = CREDITS) {
   const q = await cmd.contactPayQuote(W, ME, BOB, credits, "platform");
-  const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: q.grant.maxDuffs, maxCredits: q.grant.maxCredits }], W, PASS);
+  const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: q.grant.maxDuffs, maxCredits: q.grant.maxCredits, to: to(BOB, credits) }], W, PASS);
   return cmd.contactPay(W, ME, BOB, { credits, source: "platform", note: "lunch", confirmUnrecorded: false, payee: knownContact(BOB), acceptEarlier: [] }, grant.id);
 }
 
@@ -148,8 +151,18 @@ describe("fixture contact payment from a balance", () => {
   });
 
   it("refuses a grant smaller than the quote's", async () => {
-    const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: 0, maxCredits: CREDITS }], W, PASS);
+    const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: 0, maxCredits: CREDITS, to: to() }], W, PASS);
     expect(await refusal(cmd.contactPay(W, ME, BOB, { credits: CREDITS, source: "platform", note: null, confirmUnrecorded: false, payee: knownContact(BOB), acceptEarlier: [] }, grant.id))).toBe("platform.grant_exceeded");
+  });
+
+  it("pays only under a grant issued for this contact, amount and balance", async () => {
+    const q = await cmd.contactPayQuote(W, ME, BOB, CREDITS, "platform");
+    const args = { credits: CREDITS, source: "platform" as const, note: null, confirmUnrecorded: false, payee: knownContact(BOB), acceptEarlier: [] };
+    for (const other of [undefined, to(IDENTITY.grace), to(BOB, "9999999999"), to(BOB, CREDITS, "shielded")]) {
+      const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits, ...(other && { to: other }) }], W, PASS);
+      expect(await refusal(cmd.contactPay(W, ME, BOB, args, grant.id))).toBe("platform.grant_invalid");
+    }
+    expect((await pay()).state).toBe("sent");
   });
 });
 

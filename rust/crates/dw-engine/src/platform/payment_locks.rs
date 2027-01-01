@@ -26,6 +26,7 @@ use super::attribution::Payees;
 use super::contacts_model::identifier;
 use super::errors::{ContactError, PlatformError};
 use super::flows::DispatchState;
+use super::grant_terms::PlatformPayment;
 use super::lease::ArtifactId;
 use super::money_gate::Subject;
 use super::payments::{
@@ -1147,6 +1148,10 @@ impl NetworkSession {
                 detail: "grant is empty".into(),
             }
             .into());
+        }
+        if call.source == PaymentSource::Platform {
+            let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
+            (self.platform.grant_terms).check(&call.grant, id, &payment)?;
         }
         check_payee(self.payee_state_live(id, &pair).await?, false)?;
         self.check_payment_lock(id, &pair, None)?;

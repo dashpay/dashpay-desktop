@@ -20,7 +20,7 @@ use crate::platform::platform_moves::tests::{Act, FakeMoves};
 use crate::platform::platform_moves::{self, Limits, MoveKind, MoveRecord};
 use crate::platform::{
     ActivityFilter, ContactPayOutcome, PaymentSource, PayoutState, PlatformActivity,
-    PlatformActivityKind, PlatformActivityState,
+    PlatformActivityKind, PlatformActivityState, PlatformPayment,
 };
 
 /// One Dash in credits.
@@ -88,7 +88,31 @@ impl Fixture {
         self.engine.block_on(task).ok()
     }
 
+    /// Makes `grant` the one issued for a payment of `credits` to `to`, as the
+    /// app does when it issues it.
+    pub(super) fn approve(&self, grant: &str, to: u8, credits: u64) {
+        self.approve_from(grant, to, credits, PaymentSource::Platform);
+    }
+
+    fn approve_from(&self, grant: &str, to: u8, credits: u64, source: PaymentSource) {
+        let payment = PlatformPayment::contact(&b58(ME), &b58(to), credits, source).unwrap();
+        (self.session).bind_platform_grant(self.wallet, grant, payment);
+    }
+
+    /// Pays `to` under `grant`, issued for that payment.
     fn platform_pay(
+        &self,
+        net: &Arc<FakeMoves>,
+        to: u8,
+        credits: u64,
+        grant: &str,
+    ) -> Option<Result<ContactPayOutcome, ContactError>> {
+        self.approve(grant, to, credits);
+        self.pay_under(net, to, credits, grant)
+    }
+
+    /// Pays `to` under `grant` as it is.
+    fn pay_under(
         &self,
         net: &Arc<FakeMoves>,
         to: u8,
@@ -121,6 +145,33 @@ impl Fixture {
     ) -> Result<ContactPayOutcome, ContactError> {
         self.platform_pay(net, to, credits, grant)
             .expect("the process runs on")
+    }
+
+    /// A quoted send of `credits` to someone's Platform address.
+    fn quoted_send(&self, net: &Arc<FakeMoves>, credits: u64) -> String {
+        let (net, id) = (Arc::clone(net), self.wallet);
+        self.on_platform(move |s, w| async move {
+            let to = PlatformAddress::P2pkh([9; 20]).to_bech32m_string(s.vault.network());
+            let ask = (to.as_str(), WithdrawAmount::Credits { credits }, None);
+            (platform_moves::send_quote(&*net, &s, &w, id, ask).await)
+                .unwrap()
+                .operation
+        })
+        .unwrap()
+    }
+
+    fn send_quoted(
+        &self,
+        net: &Arc<FakeMoves>,
+        operation: &str,
+        grant: &str,
+    ) -> Result<crate::platform::PlatformSendOutcome, crate::platform::CreditsError> {
+        let (net, id) = (Arc::clone(net), self.wallet);
+        let (operation, grant) = (operation.to_owned(), grant.to_owned());
+        self.on_platform(move |s, w| async move {
+            platform_moves::send(&*net, &s, &w, id, &operation, &grant, None).await
+        })
+        .unwrap()
     }
 
     fn platform_quote(
@@ -606,12 +657,14 @@ fn one_taken_nonce_settles_a_multi_input_payout() {
 fn a_contact_pay_from_balance_lease_pays_once() {
     let f = fixture(false);
     let (net, _) = f.funded(DASH);
+    let grant = f.op_grant(4 * debit());
+    f.approve(&grant, BOB, PAY);
     let lease = f
         .engine
         .block_on(f.session.begin_flow(
             f.wallet,
             FlowKind::ContactPayFromBalance,
-            vec![f.op_grant(4 * debit())],
+            vec![grant],
             Some(PaymentSource::Platform),
         ))
         .unwrap();
@@ -620,6 +673,64 @@ fn a_contact_pay_from_balance_lease_pays_once() {
     let again = f.paid(&net, BOB, PAY, &lease).unwrap_err();
     assert_eq!(code(&again), "platform.lease_expired", "{again:?}");
     assert_eq!(net.sent().len(), 1, "signed once");
+}
+
+/// #576: a payout is paid only under a grant issued for it: this contact, this
+/// amount, this balance. One issued for no payment, for another one or for a
+/// quoted send to a Platform address is refused, as a grant and as a lease,
+/// before it is redeemed or an address taken. Each still pays what it was issued
+/// for, and a payout's grant moves and sends nothing else.
+#[test]
+fn a_payout_takes_only_the_grant_issued_for_it() {
+    let f = fixture(false);
+    let (net, _) = f.funded(8 * DASH);
+    let grant = || f.op_grant(4 * debit());
+    let (unnamed, other_contact, other_amount, other_source) = (grant(), grant(), grant(), grant());
+    f.approve(&other_contact, CAROL, PAY);
+    f.approve(&other_amount, BOB, PAY - 1);
+    f.approve_from(&other_source, BOB, PAY, PaymentSource::Shielded);
+    let (send, to_send) = (grant(), f.quoted_send(&net, PAY));
+    (f.engine)
+        .block_on((f.session.dashpay(f.wallet)).platform_send_bind(to_send.clone(), send.clone()))
+        .unwrap();
+
+    for refused in [
+        &unnamed,
+        &other_contact,
+        &other_amount,
+        &other_source,
+        &send,
+    ] {
+        let e = f.pay_under(&net, BOB, PAY, refused).unwrap().unwrap_err();
+        assert_eq!(code(&e), "platform.grant_invalid");
+        assert!(f.unused_grant(refused));
+    }
+    let begin = |grant: &String| {
+        let flow = FlowKind::ContactPayFromBalance;
+        let source = Some(PaymentSource::Platform);
+        (f.engine).block_on((f.session).begin_flow(f.wallet, flow, vec![grant.clone()], source))
+    };
+    for refused in [&unnamed, &send] {
+        assert_eq!(begin(refused).unwrap_err().code(), "platform.grant_invalid");
+        assert!(f.unused_grant(refused));
+    }
+    let lease = begin(&other_amount).unwrap();
+    let e = f.pay_under(&net, BOB, PAY, &lease).unwrap().unwrap_err();
+    assert_eq!(code(&e), "platform.grant_invalid");
+    assert!(net.sent().is_empty(), "nothing signed");
+    assert!(f.reserved(BOB).is_none() && f.lock(BOB).is_none());
+    assert!(f.payout_states().is_empty() && f.move_records().is_empty());
+
+    let own = grant();
+    f.approve(&own, BOB, PAY);
+    let moved = f.move_home(&net, &own).unwrap_err();
+    assert_eq!(moved.code(), "platform.grant_invalid");
+    assert!(f.unused_grant(&own));
+    let paid = f.pay_under(&net, BOB, PAY, &own).unwrap().unwrap();
+    assert_eq!(paid.state, PayoutState::Sent);
+    let sent = f.send_quoted(&net, &to_send, &send).unwrap();
+    assert_eq!(sent.state, PlatformActivityState::Done);
+    assert_eq!(net.sent().len(), 2);
 }
 
 /// A Shielded payout's flow lease holds no Platform address signer: a
@@ -961,6 +1072,7 @@ fn lock_order_contact_pay() {
         payee: None,
         accept_earlier: Vec::new(),
     };
+    f.approve(&call.grant, BOB, PAY);
     let (n, s) = (Arc::clone(&net), Arc::clone(&f.session));
     let paying = f.session.rt.spawn(async move {
         let w = s.wallet(&id).await.unwrap();
@@ -1019,6 +1131,9 @@ fn two_payouts_at_once_sign_once() {
     let (net, _) = f.funded(2 * DASH);
     net.then(Act::Lost);
     let grants = [f.op_grant(debit()), f.op_grant(debit())];
+    for grant in &grants {
+        f.approve(grant, BOB, PAY);
+    }
     let spawn = |grant: &String| {
         let call = PayCall {
             identity: b58(ME),
