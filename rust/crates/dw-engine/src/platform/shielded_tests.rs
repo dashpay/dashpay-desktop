@@ -75,6 +75,8 @@ mod unfinished;
 
 const LATEST: u32 = 15;
 const NOTE: u64 = 300_000_000;
+/// The fee quote of a lock, of one coin.
+const LOCK_FEE: u64 = 41_200;
 /// Lane V's reference: iOS and Android show this shielded address for
 /// "abandon … about" on mainnet.
 pub(super) const ABANDON_MAINNET: &str =
@@ -2075,7 +2077,7 @@ impl ShieldedLib for FakeShielded {
     }
 
     async fn fee_bound(&self, _duffs: u64) -> Result<u64, PlatformError> {
-        Ok(1_000)
+        Ok(LOCK_FEE)
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
@@ -2461,7 +2463,7 @@ fn fake_drain_build(coins: &[DrainCoin]) -> (dashcore::Transaction, Vec<key_wall
         })
         .collect();
     let total: u64 = coins.iter().map(|c| c.value).sum();
-    let credit = total.saturating_sub(crate::fees::asset_lock_fee_bound(coins.len()));
+    let credit = total.saturating_sub(crate::fees::asset_lock_drain_fee(coins.len()));
     let tx = dashcore::Transaction {
         version: 3,
         lock_time: 0,
@@ -4237,9 +4239,15 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     let pool_fee = pool::shield_pool_fee(version(LATEST)).unwrap();
     let min = pool_fee / 1_000 + 1;
     let q = quote(FakeShielded::default(), 1_000_000).unwrap();
-    assert_eq!((q.fee_duffs, q.total_duffs), (1_000, 1_001_000));
+    assert_eq!(
+        (q.fee_duffs, q.total_duffs),
+        (LOCK_FEE, 1_000_000 + LOCK_FEE)
+    );
     assert_eq!(q.credits, 1_000_000_000 - pool_fee);
-    assert_eq!((q.grant.max_duffs, q.grant.max_credits), (1_001_000, 0));
+    assert_eq!(
+        (q.grant.max_duffs, q.grant.max_credits),
+        (1_000_000 + LOCK_FEE, 0)
+    );
 
     assert_eq!(
         quote(FakeShielded::default(), min - 1).unwrap_err(),
@@ -4269,7 +4277,7 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     assert_eq!(
         quote(short, 1_000_000).unwrap_err(),
         ShieldedError::FundingInsufficient {
-            needed: 1_001_000,
+            needed: 1_000_000 + LOCK_FEE,
             available: 1_000_500,
             held: Some(0),
             held_reason: None,
@@ -4358,7 +4366,7 @@ fn finish_lock_reports_broadcast_only_with_matching_fund_evidence() {
     use super::flows::PendingDispatch;
     let fx = Fixture::new(0);
     let wallet = fx.wallet;
-    let grant = shield_grant(&fx, 1_001_000);
+    let grant = shield_grant(&fx, 1_000_000 + LOCK_FEE);
     let pending = lock(1, LockStatus::Broadcast);
     let outpoint = pending.outpoint;
     let lib = Arc::new(FakeShielded {
@@ -9098,8 +9106,8 @@ fn a_shield_lock_of_51_coins_is_refused_by_its_signer_and_leaves_nothing() {
             identity_index: 0,
             account: 0,
         };
-        // More than 50 coins' worth: all 51 are needed.
-        let duffs = 50 * COIN_DUFFS + COIN_DUFFS / 2;
+        // 50 coins pay it, but not its fee: all 51 are needed.
+        let duffs = 50 * COIN_DUFFS;
         let permit = (lib.funding_permit(&lease, step.clone(), key, duffs).await).unwrap();
         let funded = lib.fund(duffs, &permit).await;
         let released = permit.signatures().released();
@@ -9362,7 +9370,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let lease = (s2.begin_lease(wallet2, FlowKind::Shield, &[grant2]).await).unwrap();
         assert!(s2.leases.refresh_funding(wallet2).await);
         let step = pool::next_step(&s2, wallet2).unwrap();
-        let permit = (lib.funding_permit(&lease, step, key, d - 1_000).await).unwrap();
+        let permit = (lib.funding_permit(&lease, step, key, d - 100_000).await).unwrap();
         let address = (wh2.core().next_receive_address_for_account(0).await).unwrap();
         let late = OutPoint::new(Txid::from_byte_array([0xd3; 32]), 0);
         let mut utxo = key_wallet::Utxo::new(
@@ -9385,7 +9393,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
             .unwrap()
             .utxos
             .insert(late, utxo);
-        let funded = lib.fund(d - 1_000, &permit).await;
+        let funded = lib.fund(d - 100_000, &permit).await;
         let released = permit.signatures().released();
         (funded, permit.finish(false), released)
     });
@@ -10467,7 +10475,7 @@ fn a_late_shortfall_reports_the_held_coin_on_a_shield() {
     assert_eq!(
         shield_with(&fx, &Arc::new(lib)).unwrap_err(),
         ShieldedError::FundingInsufficient {
-            needed: 1_001_000,
+            needed: 1_000_000 + LOCK_FEE,
             available: 0,
             held: Some(100_000_000),
             held_reason: Some(super::MaxHeldReason::UserLocked)

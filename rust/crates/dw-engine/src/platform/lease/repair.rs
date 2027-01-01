@@ -618,8 +618,10 @@ mod tests {
             script_pubkey: address.script_pubkey(),
         };
         let outpoint = OutPoint::new(Txid::from_byte_array([seed; 32]), 0);
+        let mut utxo = key_wallet::Utxo::new(outpoint, txout, address, 1, false);
+        utxo.is_confirmed = true;
         WalletCoin {
-            utxo: key_wallet::Utxo::new(outpoint, txout, address, 1, false),
+            utxo,
             send_account: true,
             coinjoin_account: false,
             counted_denomination: denomination,
@@ -756,6 +758,8 @@ mod tests {
         assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1, 3, 2]);
         coins[4].user_locked = false;
         assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1, 5]);
+        coins[4].utxo.is_confirmed = false;
+        assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1, 3, 2]);
     }
 
     /// The largest way back a draft builds pays less than the most a payment
@@ -764,7 +768,7 @@ mod tests {
     fn the_largest_way_back_stays_below_the_highest_fee() {
         let n = crate::send::plan::MAX_INPUTS;
         let fee = super::fee_of(n).unwrap();
-        assert_eq!((n, fee), (500, 7_404_500));
+        assert_eq!((n, fee), (500, 7_404_600));
         assert!(fee < crate::MAX_TX_FEE);
     }
 
@@ -801,12 +805,14 @@ mod tests {
     fn locks_of_both_kinds_take_their_inputs() {
         for rows in [
             [row(1, &[1, 4]), row(2, &[4])],
-            [row(2, &[4]), row(1, &[1, 4])],
             [row(1, &[1]), row(2, &[4])],
             [row(2, &[4]), row(1, &[1])],
         ] {
             assert_eq!(picked(&wallet(), &rows).unwrap(), [1, 4], "{rows:?}");
         }
+        // The first one's denomination conflicts with the other too.
+        let rows = [row(2, &[4]), row(1, &[1, 4])];
+        assert_eq!(picked(&wallet(), &rows).unwrap(), [4]);
     }
 
     /// F-D: the fallback takes no spent and no user-locked input.

@@ -936,7 +936,7 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
     assert_eq!(
         with(|l| l.coins = vec![20_000; 60]).unwrap_err(),
         CreditsError::TooManyInputs {
-            inputs: 51,
+            inputs: 53,
             max: 50
         }
     );

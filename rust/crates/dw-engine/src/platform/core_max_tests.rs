@@ -122,7 +122,7 @@ fn core_max_quote_and_execute_agree() {
     let lib = maxer(&fx, account());
     let quote = quote_of(&fx, &lib).unwrap();
     let total = sum(&account().coins);
-    let fee = crate::fees::asset_lock_fee_bound(3);
+    let fee = crate::fees::asset_lock_drain_fee(3);
     assert_eq!(
         quote,
         ShieldQuote {
@@ -374,7 +374,7 @@ fn core_max_refuses_coins_changed_since_the_quote() {
 fn core_max_refuses_below_the_floor() {
     let fx = Fixture::new(0);
     let floor = drain::drain_floor(pool_fee());
-    let fee = crate::fees::asset_lock_fee_bound(1);
+    let fee = crate::fees::asset_lock_drain_fee(1);
     let one = |v: u64, left_duffs: u64| CoreCoins {
         coins: vec![bip44(0, v)],
         left_duffs,
@@ -443,7 +443,7 @@ fn core_max_says_whether_the_arriving_coins_would_clear() {
         }
     };
     let clears = |coins, arriving| readiness(coins, arriving).0;
-    let at = |n: usize| floor + crate::fees::asset_lock_fee_bound(n);
+    let at = |n: usize| floor + crate::fees::asset_lock_drain_fee(n);
     assert!(!clears(vec![], vec![]));
     assert!(!clears(vec![bip44(0, 1_000)], vec![]));
     assert!(!clears(vec![], vec![late(0, 5_000)]));
@@ -988,7 +988,7 @@ fn mixed_coin(i: u32, value: u64) -> DrainCoin {
 /// mixed coins in the read the plan is the core plan, one lock's fee.
 #[test]
 fn mixed_max_plan_names_both_legs() {
-    let bound = crate::fees::asset_lock_fee_bound;
+    let bound = crate::fees::asset_lock_drain_fee;
     let core = vec![bip44(0, 300_000_000), bip44(1, 50_000_000)];
     let plain = core_max::plan(
         CoreCoins {
@@ -1030,7 +1030,7 @@ fn mixed_max_plan_names_both_legs() {
 /// the cap still refuses, however few mixed coins ride along.
 #[test]
 fn mixed_max_plan_caps_only_the_core_leg() {
-    let bound = crate::fees::asset_lock_fee_bound;
+    let bound = crate::fees::asset_lock_drain_fee;
     let cap = crate::platform::shielded_pool::MAX_LOCK_INPUTS;
     let many: Vec<DrainCoin> = (0..cap as u32 + 10)
         .map(|i| mixed_coin(i, 1_000_000))

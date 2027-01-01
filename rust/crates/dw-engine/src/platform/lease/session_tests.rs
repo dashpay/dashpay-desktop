@@ -2605,16 +2605,14 @@ fn the_chain_settles_no_registration() {
 }
 
 /// E0-04 §6.5 (C9), commit 7, on a real session: Repair's "Resolve stuck
-/// funding" spends every coin of the funding accounts of a wallet holding
-/// no denomination, the inputs of a tracked `Built` lock included, to a
-/// fresh address of the wallet. Its
-/// txid is in the journal before the library sees the transaction, and the
+/// funding" spends the coin of the step's lock, though a tracked `Built` lock
+/// holds it, and no other, to a fresh address of the wallet. Its txid is in the journal before the library sees the transaction, and the
 /// step stays `MaybeSent` (no ChainLock yet). The exemption is the
-/// repair's alone: plain coin control still refuses the lock's input, a
-/// user-locked coin makes the repair refuse, and a step that is not stuck
-/// is refused before anything is signed.
+/// repair's alone: plain coin control still refuses the lock's input. A coin
+/// of no lock that the user locked doesn't stop it, and a step that is not
+/// stuck is refused before anything is signed.
 #[test]
-fn repair_self_spends_every_coin_recorded_before_its_broadcast() {
+fn repair_self_spends_the_locks_coin_recorded_before_its_broadcast() {
     use platform_wallet::{AssetLockFundingType, AssetLockStatus};
     const STEP: &str = "registration/1/funding";
     let f = fixture(false);
@@ -2695,15 +2693,12 @@ fn repair_self_spends_every_coin_recorded_before_its_broadcast() {
         SendFailure::OutpointUnavailable(a)
     );
 
-    // A coin the user locked is not exempt: the repair refuses it.
+    // The repair takes none of it.
     f.engine
         .block_on(s.lock_outpoints(f.wallet, vec![b]))
         .unwrap();
     let draft = repair_draft().unwrap();
-    assert_eq!(
-        send_failure(f.engine.block_on(draft.estimate())),
-        SendFailure::OutpointUnavailable(b)
-    );
+    f.engine.block_on(draft.estimate()).unwrap();
     f.engine
         .block_on(s.unlock_outpoints(f.wallet, vec![b]))
         .unwrap();
@@ -2729,14 +2724,10 @@ fn repair_self_spends_every_coin_recorded_before_its_broadcast() {
         vec![ArtifactId::from_txid(&txid).0],
         "recorded before the library saw it"
     );
-    let mut inputs: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
-    inputs.sort();
-    let mut every = vec![a, b];
-    every.sort();
-    assert_eq!(inputs, every, "every coin, the lock's input included");
+    let inputs: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+    assert_eq!(inputs, [a], "the lock's input alone");
     assert_eq!(tx.output.len(), 1, "one output, no change");
-    let fee = COIN + COIN / 2 - tx.output[0].value;
-    assert!(fee > 0 && fee < 10_000, "{fee}");
+    assert_eq!(COIN - tx.output[0].value, 19_200, "100 duffs a byte");
     let own = f.engine.block_on(s.on_runtime({
         let (s, w, script) = (Arc::clone(s), f.wallet, tx.output[0].script_pubkey.clone());
         async move {
@@ -3053,7 +3044,7 @@ fn repair_leaves_a_counted_denomination_out_of_the_self_spend() {
     const STEP: &str = "registration/1/funding";
     let f = fixture(false);
     let a = f.credit(1, COIN);
-    let b = f.credit(2, COIN / 2);
+    f.credit(2, COIN / 2);
     let denomination = f.credit(3, dw_coinjoin::denoms::DENOMINATIONS[2]);
     f.stuck_signing(STEP, 51, &[a]);
     f.track_lock(51, 0, &[a], platform_wallet::AssetLockStatus::Built);
@@ -3062,7 +3053,7 @@ fn repair_leaves_a_counted_denomination_out_of_the_self_spend() {
 
     let inputs: std::collections::HashSet<OutPoint> =
         tx.input.iter().map(|i| i.previous_output).collect();
-    assert_eq!(inputs, std::collections::HashSet::from([a, b]));
+    assert_eq!(inputs, std::collections::HashSet::from([a]));
     assert!(!inputs.contains(&denomination));
 }
 
@@ -3111,13 +3102,13 @@ fn repair_leaves_out_a_denomination_another_steps_lock_spends() {
 
 /// An ordinary coin another step's tracked lock spends stays out of the
 /// repair, and is not exempt from that lock: the self-spend takes the step's
-/// own locked coin and the free ones.
+/// own locked coin.
 #[test]
 fn repair_leaves_out_an_ordinary_coin_another_steps_lock_spends() {
     const STEP: &str = "registration/1/funding";
     let f = fixture(false);
     let a = f.credit(1, COIN);
-    let free = f.credit(2, COIN / 4);
+    f.credit(2, COIN / 4);
     let other = f.credit(3, COIN / 2);
     f.stuck_signing(STEP, 51, &[a]);
     f.track_lock(51, 0, &[a], platform_wallet::AssetLockStatus::Built);
@@ -3127,7 +3118,7 @@ fn repair_leaves_out_an_ordinary_coin_another_steps_lock_spends() {
 
     let inputs: std::collections::HashSet<OutPoint> =
         tx.input.iter().map(|i| i.previous_output).collect();
-    assert_eq!(inputs, std::collections::HashSet::from([a, free]));
+    assert_eq!(inputs, std::collections::HashSet::from([a]));
 }
 
 /// E0-04 §6.5 (C9): a self-spend the journal fails to record is released
@@ -3140,7 +3131,7 @@ fn an_unrecorded_self_spend_is_released_unsent() {
     f.credit(2, COIN / 2);
     let s = &f.session;
     // The step's lock, Built and withheld: a known lock to conflict with.
-    // It holds `a`; the self-spend takes the other coin too.
+    // It holds `a`.
     f.stuck_signing(STEP, 51, &[a]);
     f.track_lock(51, 0, &[a], platform_wallet::AssetLockStatus::Built);
     let draft = f
@@ -4866,11 +4857,10 @@ fn a_shield_drain_lease_signs_coinjoin_inputs_and_its_credit_key_only_while_it_h
     ));
 }
 
-/// Round 4, 8: a user-locked denomination no lock of the step spent stops
-/// Repair, with main's refusal, as it stopped main's draft of every coin,
-/// though the lock's own denomination alone would repair it.
+/// A user-locked denomination no lock of the step spent doesn't stop Repair:
+/// the lock's own alone repairs it.
 #[test]
-fn repair_refuses_while_an_unrelated_coin_is_locked_as_main_did() {
+fn an_unrelated_locked_coin_does_not_stop_repair() {
     const STEP: &str = "registration/1/funding";
     let f = fixture(false);
     f.credit(1, COIN);
@@ -4890,8 +4880,6 @@ fn repair_refuses_while_an_unrelated_coin_is_locked_as_main_did() {
     let draft = (f.engine)
         .block_on(f.session.stuck_funding_draft(f.wallet, STEP))
         .unwrap();
-    assert_eq!(
-        send_failure(f.engine.block_on(draft.estimate())),
-        crate::send::SendFailure::OutpointUnavailable(locked)
-    );
+    let estimate = f.engine.block_on(draft.estimate()).unwrap();
+    assert_eq!(estimate.input_count, 1);
 }

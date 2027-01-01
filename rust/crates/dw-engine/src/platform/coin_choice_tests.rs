@@ -76,15 +76,15 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
 
     // The lock and its fee bound need more of the coins than one lock
     // spends.
-    let many = chosen(&[10_000; 60]);
+    let many = chosen(&[100_000; 60]);
     assert_eq!(
-        coin_choice::plan(&many, 550_000),
+        coin_choice::plan(&many, 5_000_000),
         Err(ShieldedError::TooManyInputs {
-            inputs: (550_000 + fee(60)).div_ceil(10_000),
+            inputs: 58,
             max: 50,
         })
     );
-    assert!(coin_choice::plan(&many, 400_000).is_ok());
+    assert_eq!(coin_choice::plan(&many, 4_000_000).unwrap().coins.len(), 48);
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn a_chosen_payment_is_quoted_from_its_coins_and_bound_to_them() {
     let duffs = AMOUNT + pool_fee.div_ceil(1000);
     assert_eq!(two.duffs, duffs);
     assert_eq!(two.credits / 1000, AMOUNT);
-    assert_eq!(two.fee_duffs, crate::fees::asset_lock_fee_bound(2));
+    assert_eq!(two.fee_duffs, crate::fees::asset_lock_fee_bound(1));
     assert_eq!(two.total_duffs, duffs + two.fee_duffs);
     assert_eq!(two.grant.max_duffs, two.total_duffs);
     assert_eq!(
@@ -215,7 +215,8 @@ fn a_chosen_payment_funds_from_its_coins_under_its_own_grant() {
     );
     assert_eq!(
         lib.chosen_funded.lock().unwrap().clone(),
-        [(coins.clone(), quote.duffs)]
+        [(vec![coin(0)], quote.duffs)],
+        "one of them pays it"
     );
     assert_eq!(
         lib.chosen_reads.lock().unwrap().last().unwrap(),

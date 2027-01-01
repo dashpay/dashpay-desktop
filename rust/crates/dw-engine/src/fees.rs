@@ -217,10 +217,11 @@ pub(crate) fn asset_lock_drain_fee(inputs: usize) -> u64 {
 }
 
 /// The most an asset lock of a fixed amount from `inputs` coins costs: with a
-/// change output, or with the rest the builder gives to the fee instead.
+/// change output, or with the rest the builder gives to the fee instead. From
+/// none it names what one would cost, for a refusal.
 pub(crate) fn asset_lock_fee_bound(inputs: usize) -> u64 {
     let rest = at_lock_rate(MAX_REST_BYTES).max(dust_threshold(CHANGE_SCRIPT_LEN));
-    asset_lock_drain_fee(inputs).saturating_add(rest)
+    asset_lock_drain_fee(inputs.max(1)).saturating_add(rest)
 }
 
 /// How many of coins worth `values`, largest first, pay for an asset lock of

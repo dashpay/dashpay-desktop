@@ -100,7 +100,7 @@ fn core_max_fund_quote_and_execute_agree() {
     let fx = Fixture::new(0);
     let lib = maxer(&fx, account());
     let quote = max_quote(&fx, &lib).unwrap();
-    let lock_fee = crate::fees::asset_lock_fee_bound(2);
+    let lock_fee = crate::fees::asset_lock_drain_fee(2);
     assert_eq!(
         (quote.total_duffs, quote.fee_duffs, quote.duffs),
         (TOTAL, lock_fee, TOTAL - lock_fee)
@@ -246,12 +246,12 @@ fn core_max_fund_refuses_before_signing() {
 fn core_max_fund_refuses_below_the_floor() {
     let fx = Fixture::new(0);
     let floor = fee() / 1_000 + 1;
-    let fee = crate::fees::asset_lock_fee_bound(1);
+    let fee = crate::fees::asset_lock_drain_fee(1);
     let read = CoreCoins {
         coins: vec![bip44(0, floor + fee - 1)],
         left_duffs: 3_000,
-        arriving_duffs: 8_000,
-        arriving: vec![late(1, 8_000)],
+        arriving_duffs: 80_000,
+        arriving: vec![late(1, 80_000)],
         ..CoreCoins::default()
     };
     let lib = maxer(&fx, read);
@@ -260,7 +260,7 @@ fn core_max_fund_refuses_below_the_floor() {
         max: Some(CoreMaxShort {
             duffs: floor - 1,
             left_duffs: 3_000,
-            arriving_duffs: 8_000,
+            arriving_duffs: 80_000,
             arriving_clears: true,
             arriving_block: None,
             held_duffs: 0,
@@ -297,7 +297,7 @@ fn core_max_fund_says_whether_the_arriving_coins_would_clear() {
         }
     };
     let clears = |coins, arriving| readiness(coins, arriving).0;
-    let at = |n: usize| floor + crate::fees::asset_lock_fee_bound(n);
+    let at = |n: usize| floor + crate::fees::asset_lock_drain_fee(n);
     assert!(!clears(vec![], vec![]));
     assert!(!clears(vec![bip44(0, 1_000)], vec![]));
     assert!(!clears(vec![], vec![late(0, 5_000)]));
@@ -402,7 +402,7 @@ fn core_max_fund_takes_mixed_coins_only_when_included_and_never_funds_them() {
         (TOTAL + 40_000_000, 3, 40_000_000)
     );
     assert_eq!(both_max.left_duffs, 3_000);
-    let bound = crate::fees::asset_lock_fee_bound;
+    let bound = crate::fees::asset_lock_drain_fee;
     assert_eq!(both.fee_duffs, bound(1) + bound(2));
     assert_ne!(both_max.coin_set, core_max.coin_set);
 

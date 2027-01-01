@@ -294,9 +294,9 @@ fn builds_sign_only_the_free_coin_and_preserve_each_hold() {
 fn a_shortfall_never_names_dust() {
     for reserved in [false, true] {
         let f = fixture(false);
-        let small = credit(&f, 700, true);
-        let by_hand = credit(&f, 900, true);
-        let paying = credit(&f, 500, true);
+        let small = credit(&f, 70_000, true);
+        let by_hand = credit(&f, 90_000, true);
+        let paying = credit(&f, 50_000, true);
         let (_, coin) = f.coin();
         let funding = Funding::new(&f, ACTIONS[0]);
         let read = || {
@@ -304,9 +304,9 @@ fn a_shortfall_never_names_dust() {
             let read = read.unwrap();
             (read.duffs, read.held_duffs, read.held_reason)
         };
-        assert_eq!(read(), (COIN + 700 + 900 + 500, 0, None), "off");
+        assert_eq!(read(), (COIN + 70_000 + 90_000 + 50_000, 0, None), "off");
 
-        protects(&f, Some(1_000));
+        protects(&f, Some(100_000));
         assert_eq!(read(), (COIN, 0, None));
         manual(&f, by_hand);
         assert_eq!(read(), (COIN, 0, None), "locked by hand too");
@@ -334,17 +334,17 @@ fn a_shortfall_never_names_dust() {
 
         // The limit set now decides, whatever was locked before.
         let user = Some(MaxHeldReason::UserLocked);
-        protects(&f, Some(700));
+        protects(&f, Some(70_000));
         assert_eq!(read().0, 0);
-        protects(&f, Some(699));
-        assert_eq!(read(), (700, COIN + 900, user), "a lower limit");
+        protects(&f, Some(69_999));
+        assert_eq!(read(), (70_000, COIN + 90_000, user), "a lower limit");
         let locks = f.engine.block_on(f.session.locked_outpoints(f.wallet));
         let locks = locks.unwrap();
         assert!(!locks.contains(&small) && locks.contains(&by_hand));
-        protects(&f, Some(1_000));
+        protects(&f, Some(100_000));
         assert_eq!(read(), (0, COIN, Some(why)));
         protects(&f, None);
-        assert_eq!(read(), (700, COIN + 900 + 500, user), "off again");
+        assert_eq!(read(), (70_000, COIN + 90_000 + 50_000, user), "off again");
     }
 }
 
@@ -422,10 +422,10 @@ fn an_arriving_coin_reports_the_late_shortfall_before_signing() {
                     .unwrap()
                     .utxos;
                 coins.get_mut(&arriving).unwrap().is_confirmed = false;
-                coins.get_mut(&free).unwrap().txout.value = 10_000;
+                coins.get_mut(&free).unwrap().txout.value = 20_000;
             }
             let before = RegistrationLib::spendable(&funding.lib).await.unwrap();
-            assert_eq!(before.duffs, COIN + 10_000);
+            assert_eq!(before.duffs, COIN + 20_000);
             f.session
                 .lock_outpoints(f.wallet, vec![held])
                 .await
@@ -438,8 +438,8 @@ fn an_arriving_coin_reports_the_late_shortfall_before_signing() {
             assert_eq!(
                 funded,
                 Err(FundError::Insufficient {
-                    available: 10_000,
-                    needed: flow::LOCK_DUFFS + flow::fee_bound_worst(before.inputs),
+                    available: 20_000,
+                    needed: flow::LOCK_DUFFS + flow::fee_bound_worst(1),
                 }),
                 "{action:?}"
             );
@@ -591,8 +591,10 @@ fn a_coin_locked_only_by_the_library_stays_locked_through_funding() {
     }
 }
 
+/// The permit itself keeps a held coin from the library, also where the
+/// funding's own fence didn't.
 #[test]
-fn without_exclusion_the_signer_rejects_a_held_input_unsigned() {
+fn a_permit_alone_keeps_a_held_coin_out() {
     for action in ACTIONS {
         let f = fixture(false);
         let (_, coin) = f.coin();
@@ -615,7 +617,14 @@ fn without_exclusion_the_signer_rejects_a_held_input_unsigned() {
                 .await
                 .unwrap();
             let funded = funding.fund(&call).await;
-            assert_eq!(funded, Err(FundError::CoinsChanged), "{action:?}");
+            assert_eq!(
+                funded,
+                Err(FundError::Insufficient {
+                    available: 0,
+                    needed: flow::LOCK_DUFFS + flow::fee_bound_worst(0),
+                }),
+                "{action:?}"
+            );
             assert_eq!(call.signatures().released(), 0);
             call.finish_funded(&funded).await;
             assert!(
