@@ -1339,7 +1339,7 @@ test.describe("Shielded", () => {
     await page.getByTestId("shielded-back").click();
     await page.getByTestId("transfer-amount").fill("0.004");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("shielded-fee-warning")).toHaveText("Fees are 13% of this amount.");
+    await expect(page.getByTestId("shielded-fee-warning")).toHaveText("Fees are 12% of this amount.");
   });
 
   test("Move to Dash wallet pays out, and shows in Activity", async ({ page }) => {
