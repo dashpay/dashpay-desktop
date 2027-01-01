@@ -813,9 +813,9 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// `state` read at `height` (#1066): the next one, and never one another write
 /// of this wallet may still take. `credits.move_pending` while a transfer, a
 /// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
-/// what this session signed or saw used. Past the nonce of a request a person
-/// approved in DashPay Sign and can still send again: Platform takes that one
-/// afterwards too. One that changes the identity's keys itself is waited for
+/// what this session signed or saw used. It leaves out the nonce of a request a
+/// person approved in DashPay Sign and can still send again: Platform takes
+/// that one before or after this. One that changes the identity's keys itself is waited for
 /// while its revision is still ahead of `revision`, the identity's: both would
 /// take the same. Nothing is signed or redeemed yet.
 async fn update_nonce(
@@ -869,17 +869,16 @@ async fn update_nonce(
             }
         }
     }
-    for held in session.platform.app_sign.held_nonces(wallet_id, identity) {
-        if !takes(state, held.nonce, identity) {
-            continue;
+    let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
+    kept.retain(|k| takes(state, k.nonce, identity));
+    if let Some(k) = (kept.iter()).find(|k| k.revision.is_some_and(|r| r > revision)) {
+        return Err(CreditsError::MovePending {
+            id: hex::encode(k.transition_hash),
         }
-        if held.revision.is_some_and(|r| r > revision) {
-            return Err(CreditsError::MovePending {
-                id: hex::encode(held.transition_hash),
-            }
-            .into());
-        }
-        nonce = nonce.max(held.nonce.saturating_add(1));
+        .into());
+    }
+    while kept.iter().any(|k| k.nonce == nonce) {
+        nonce = nonce.saturating_add(1);
     }
     if !takes(state, nonce, identity) {
         return Err(PlatformError::Unavailable.into());

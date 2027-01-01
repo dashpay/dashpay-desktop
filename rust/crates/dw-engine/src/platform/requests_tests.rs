@@ -2625,7 +2625,7 @@ fn confirmed_keys_that_cannot_be_stored_are_said_so() {
 }
 
 /// A transfer approved in DashPay Sign that can still be sent keeps its nonce:
-/// the update signs at the next one, and Platform still takes the transfer
+/// the update signs at the next free one, and Platform still takes the transfer
 /// afterwards. A kept change of the keys is waited for while it can still
 /// take the next revision. Mutants: leave either out.
 #[test]
@@ -2647,6 +2647,11 @@ fn enabling_keys_leaves_a_kept_sign_requests_nonce() {
 
     sign.keep(f.wallet, id(BOB), kept(8, None));
     sign.keep(f.wallet, id(ME), kept(5, None));
+    let ahead = HeldNonce {
+        transition_hash: [8; 32],
+        ..kept(28, None)
+    };
+    sign.keep(f.wallet, id(ME), ahead);
     f.enable_keys(&grant).unwrap();
     assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [6]);
 
@@ -2654,6 +2659,7 @@ fn enabling_keys_leaves_a_kept_sign_requests_nonce() {
     let missing = 1 << dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES;
     assert!(super::super::withdrawal::takes(6 | missing, 5, id(ME)));
     assert!(!super::super::withdrawal::takes(6, 5, id(ME)), "once used");
+    assert!(super::super::withdrawal::takes(6 | missing, 28, id(ME)));
 }
 
 /// A failed update whose keys are there proves nothing about its own nonce:
