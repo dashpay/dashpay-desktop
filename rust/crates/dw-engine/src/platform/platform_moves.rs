@@ -1678,20 +1678,13 @@ impl MoveRecord {
         }
     }
 
-    /// The done move's debit as its plan estimates it, as the balances read
-    /// after it did not verify.
+    /// The done move's fee and its group's debit are not known, as the balances
+    /// read with it did not verify. What its inputs fell by stays that read's: the
+    /// same read explains the fall it shows.
     fn debit_unknown(&mut self) {
         self.fee_taken = None;
         if let Some(group) = &mut self.group {
             group.debit = None;
-        }
-        for input in &mut self.inputs {
-            let fee = if input.fee_source && !self.fee_from_output {
-                self.fee_credits
-            } else {
-                0
-            };
-            input.unseen = input.credits + fee;
         }
     }
 

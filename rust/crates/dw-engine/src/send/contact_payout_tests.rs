@@ -929,6 +929,7 @@ fn a_sent_payouts_fee_is_an_estimate_unless_its_balances_verified() {
     for verified in [true, false] {
         let f = fixture(false);
         let (net, _) = f.funded(DASH);
+        net.set_fee(2 * estimate());
         net.then(Act::Lost);
         let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
         assert!(net.execute_sent(0));
@@ -945,7 +946,7 @@ fn a_sent_payouts_fee_is_an_estimate_unless_its_balances_verified() {
             .unwrap();
         assert_eq!(paid.state, PlatformActivityState::Done);
         assert_eq!(paid.estimated, !verified);
-        assert_eq!(rows.len(), 1, "no fall without a payment: {rows:?}");
+        assert_eq!(rows.len(), 1, "the fee above the estimate is its own: {rows:?}");
     }
 }
 
