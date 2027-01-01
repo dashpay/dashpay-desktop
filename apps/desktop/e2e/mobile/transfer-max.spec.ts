@@ -1,4 +1,4 @@
-import { armed } from "../helpers";
+import { armed, oneCoinJoinCoin } from "../helpers";
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
 
@@ -329,4 +329,18 @@ test("Max on, then the route changes: the new route's Max is off until it is pre
   await takeMax(page);
   await route(page, "shielded", "core");
   await expect(max(page)).toHaveAttribute("aria-pressed", "false");
+});
+
+test("Max to Shielded with a CoinJoin coin too small to move goes on with the Dash wallet's own coins", async ({ page }, info) => {
+  await openPhone(page, "coinjoin-move", "light", "", os(info.project.name));
+  await oneCoinJoinCoin(page, 10_000);
+  await page.getByTestId("shortcut-transfer").tap();
+  await page.getByTestId("amount-keypad").waitFor();
+  await settle(page);
+  await route(page, "core", "shielded");
+  await page.getByTestId("transfer-include-mixed").check();
+  await takeMax(page);
+  await page.getByTestId("transfer-continue").tap();
+  await expect(page.getByTestId("shielded-go")).toBeEnabled();
+  await expect(page.getByTestId("move-mixed-sheet")).toHaveCount(0);
 });

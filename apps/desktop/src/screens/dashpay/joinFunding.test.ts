@@ -228,9 +228,9 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
   });
 
   it.each([
-    [2_002_300, "join-receive"],
-    [2_002_590, "join-receive"],
-    [2_002_591, "join-move"],
+    [2_056_000, "join-receive"],
+    [2_056_281, "join-receive"],
+    [2_056_282, "join-move"],
   ])("checks the sweep fee and the new funding input at %i unmixed duffs", async (plain, action) => {
     const app = start("empty-activity");
     app.dash([mixed(1_000_010), coin(plain, { outpoint: { txid: "81".repeat(32), vout: 0 } })], plain + 1_000_010);

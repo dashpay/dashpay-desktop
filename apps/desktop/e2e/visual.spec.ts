@@ -344,7 +344,7 @@ for (const theme of THEMES) {
     await expect(sheet).toHaveScreenshot(`${theme}-tools-repair-stuck-shield-confirm.png`, { animations: "disabled", caret: "hide" });
   });
 
-  // A shield from the main balance: Repair sends every spendable coin of it.
+  // A shield from the main balance: Repair sends one coin of it.
   test(`visual tools-repair-stuck-shield-plain ${theme}`, async ({ page }) => {
     await page.goto(fixtureUrl("coinjoin-move", theme));
     await page.getByTestId("toolbar").waitFor();

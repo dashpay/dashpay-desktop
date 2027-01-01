@@ -149,6 +149,17 @@ export async function setShielded(page: Page, world: Record<string, unknown>) {
   }, world);
 }
 
+/** The main wallet's Dash as `count` coins of 60,000 duffs, each spendable. */
+export async function splitDash(page: Page, count: number) {
+  await setDash(page, count * 60_000);
+  await page.evaluate((count) => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    w.coins = Array.from({ length: count }, (_, vout) => ({ ...w.coins[0], outpoint: { ...w.coins[0].outpoint, vout }, amount: 60_000 }));
+    f.emit({ kind: "balances", walletId: w.summary.walletId, network: f.world.launch.network.dirName, balances: w.summary.balances! });
+  }, count);
+}
+
 /** The Dash wallet holds `duffs` alone: spendable, still confirming as a payment that arrives, or locked. */
 export async function setDash(page: Page, duffs: number, how: "spendable" | "confirming" | "locked" = "spendable", source: "plain" | "restored" | "mixed" = "plain") {
   await page.evaluate(({ duffs, how, source }) => {
