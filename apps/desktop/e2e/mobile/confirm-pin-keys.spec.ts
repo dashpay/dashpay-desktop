@@ -489,7 +489,7 @@ for (const from of [844, 915])
     expect(await at640()).toEqual(inTime);
   });
 
-// The PIN half typed as the screen gets shorter (a split screen, a rotation): the digits in stay in, the keys and Total
+// The PIN half typed as the screen gets shorter (Android's split screen): the digits in stay in, the keys and Total
 // stay on screen, and the next digit counts, typed on a keyboard with the focus still on the sheet's × or tapped.
 for (const by of ["keyboard", "finger"] as const)
   test(`three paid, two digits of the PIN in by ${by}, the screen 844 → 640 tall: the keys stay, and the next digit counts`, async ({ page }, info) => {
@@ -547,6 +547,29 @@ test("three paid, two digits of the PIN in, the screen shorter: who is paid is a
   expect(await at()).toEqual(tall);
   expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered on the tall screen").toEqual([]);
 });
+
+// Android's split screen on a 411 × 914 phone, halves alike: 452 is left, under the status bar in the upper half and over
+// the gesture bar in the lower one. A phone holds the app upright, so nothing else makes its window this short.
+for (const [who, payees] of [["one", []], ["three", REVIEWS["three paid"].payees]] as const)
+  for (const [half, top, bottom] of [["upper", 52, 0], ["lower", 0, 24]] as const)
+    test(`${who} paid, two digits of the PIN in, then the ${half} half of a split screen: the dots, every key and Total whole, and the next digit counts`, async ({ page }, info) => {
+      await longReview(page, 411, 914, "&safeTop=52&safeBottom=24", os(info.project.name), { payees: [...payees], scale: "1" });
+      await page.waitForTimeout(1000);
+      for (const d of "12") await page.getByTestId(`pay-confirm-pin-key-${d}`).tap();
+      const dots = page.getByTestId("pay-confirm-pin-dots");
+      await expect(dots).toHaveAttribute("data-count", "2");
+      await page.evaluate(({ top, bottom }) => {
+        document.documentElement.style.setProperty("--native-safe-top", `${top}px`);
+        document.documentElement.style.setProperty("--native-safe-bottom", `${bottom}px`);
+      }, { top, bottom });
+      await page.setViewportSize({ width: 411, height: 452 });
+      await page.waitForTimeout(1200);
+      await expect(dots).toHaveAttribute("data-count", "2");
+      expect(await ALL_KEYS(page, { top, bottom }), "keys or dots not whole or covered").toEqual([]);
+      expect(await seen(page, ["pay-confirm-total"])).toEqual({ "pay-confirm-total": true });
+      await page.getByTestId("pay-confirm-pin-key-3").tap();
+      await expect(dots).toHaveAttribute("data-count", "3");
+    });
 
 // The narrowest phone at the largest text, with little height: the dots and the keys come first, then Total, then the fee.
 for (const to of [568, 520, 480])
