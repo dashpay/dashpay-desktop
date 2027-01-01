@@ -209,7 +209,7 @@ describe("Home asks for attention only for what needs the user", () => {
 });
 
 describe("a two-step payment asks on Home only when in trouble", () => {
-  const route = (o: Partial<SendRouteView>): SendRouteView => ({ id: "r1", source: "platform", recipient: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", amountDuffs: 25_000_000, step1Credits: "1", step1FeeCredits: "1", step1ExpectedDuffs: 25_000_000, step2FeeDuffs: 226, ownAddress: "yOwn", createdAt: 1_800_000_000 - 60, state: { kind: "ready" }, arrivedDuffs: 25_000_226, step1Known: true, acceptEarlier: [], auto: { kind: "off" }, ...o });
+  const route = (o: Partial<SendRouteView>): SendRouteView => ({ id: "r1", source: "platform", recipient: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", amountDuffs: 25_000_000, step1Credits: "1", step1FeeCredits: "1", step1ExpectedDuffs: 25_000_000, step2FeeDuffs: 226, ownAddress: "yOwn", createdAt: 1_800_000_000 - 60, state: { kind: "ready" }, arrivedDuffs: 25_000_226, step1Known: true, cancelWaits: false, acceptEarlier: [], auto: { kind: "off" }, ...o });
 
   it.each<[string, Partial<SendRouteView>]>([
     ["ready, waiting on the user", {}],

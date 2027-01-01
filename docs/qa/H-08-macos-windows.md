@@ -1,7 +1,7 @@
 # H-08 by hand: install, upgrade, uninstall, DashPay and screen readers on macOS and Windows
 
 The steps a person runs on real Macs and PCs (or the VMs marked below) before the release candidate is called good.
-CI checks the upgrade path on Linux (`upgrade_path_tests`, see the H-08 section of [`PLAN-1.0.md`](../PLAN-1.0.md)).
+CI checks the upgrade path on Linux (`upgrade_path_tests`, see ["What runs by itself"](#what-runs-by-itself)).
 On hosted runners it installs the Windows NSIS installer silently, and on macOS it mounts the dmg, copies the app to
 a temporary folder and launches it there. It does not check what this script does: the interactive installer, an
 upgrade in place over an older release, each OS's default data root and secret store, uninstalling, and the first
@@ -13,6 +13,19 @@ The automated DashPay journeys (`apps/desktop/e2e-tauri/`) run on Linux only: th
 tauri-driver, and macOS has no WebDriver for its web view. The screen-reader walk is automated for Orca on Linux
 only. Sections 7 to 9 cover the rest by hand: the DashPay journeys on a Mac and on Windows, VoiceOver and Narrator,
 and the DashPay flows that only the browser suite's fixture tests cover, run in the real app on testnet.
+
+## What runs by itself
+
+Users of 0.1.0 (and of each later release) upgrade in place, so a data root an older release wrote must open with the
+same wallets, balances, history, labels, settings and keys. On Linux a test checks that.
+[`testdata/upgrade/<tag>/`](../../testdata/upgrade/README.md) holds a data root written by that release's own Linux
+binary and the release's answers to its read commands. `dw-app`'s `upgrade_path_tests` opens a copy twice with the
+current build and requires the same answers and the same message signatures, apart from the differences the test lists
+as known. Each committed `expected.json` is pinned by its SHA-256 in the test, so an answer cannot be edited to hide a
+difference. It runs in `cargo test --workspace`. The README there says how to add a release.
+
+It does not cover each system's installer upgrading in place, its default data root, its secret store, uninstalling or
+the first launch of a downloaded app. This page does.
 
 ## Rules for the whole run
 
@@ -175,7 +188,7 @@ Desktop. The 0.x installers in later sections are still named Dash Wallet, and t
 
 - [ ] Expected on the first launch: Welcome opens. Quit the app fully.
 - [ ] Second launch, timed: start the app from Applications (macOS) or the Start menu (Windows) and time, with a
-      stopwatch, from the click to the first window. Note it. The 1.0 target is two seconds (P5 in PLAN-1.0).
+      stopwatch, from the click to the first window. Note it. The target is two seconds.
 - [ ] Open **Advanced options** on Welcome and choose **Testnet** in the network picker. If the app says the choice applies after a restart,
       quit and open it again. Expected: Testnet is active.
 - [ ] Create a wallet with a passphrase. Write the recovery phrase on paper only. Expected: Home with a zero
@@ -749,8 +762,8 @@ have is marked so: record it **skipped (not in this build)**, never as a pass.
 An invitation link is a bearer secret: whoever holds it can claim it. Never put one in a screenshot, the worksheet,
 an issue or the results; refer to it as "link 1" or "link 2".
 
-- [ ] Creating an invitation: not in this build ("Cuts applied 2026-11-19" in [`PLAN-1.0.md`](../PLAN-1.0.md)
-      moves it to 1.0.x; claiming one stays). Skip and record **skipped (not in this build)**.
+- [ ] Creating an invitation: not in this build (["Cuts for 1.0"](../parity.md#cuts-for-10)
+      moved it to 1.0.x; claiming one stays). Skip and record **skipped (not in this build)**.
 - [ ] Opening one needs a testnet invitation link made outside this app, for example by a mobile Dash wallet that
       creates invitations on testnet; each link works once. With none, record **skipped (no invitation link)** for
       both results. With one link, run the steps below on whichever OS you have it on, and record the other OS's

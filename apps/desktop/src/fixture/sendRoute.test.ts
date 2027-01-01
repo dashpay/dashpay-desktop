@@ -32,6 +32,22 @@ const passphrase = { kind: "passphrase" as const, passphrase: FIXTURE_PASSPHRASE
 const refusal = (reason: string) => expect.objectContaining({ code: "send.route_refused", data: { kind: "reason", reason } });
 
 describe("fixture two-step payment", () => {
+  it("hands a refusal that came while the answer was held to its caller alone", async () => {
+    install("two-step-unknown");
+    const stray = vi.fn();
+    process.on("unhandledRejection", stray);
+    try {
+      const release = fixture.hold("send_route_cancel");
+      const cancelled = backend.sendRouteCancel(W, "route-1", "another").catch((e: unknown) => e);
+      await new Promise((later) => setTimeout(later, 20));
+      release();
+      expect(await cancelled).toEqual(refusal("unsure"));
+      expect(stray).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", stray);
+    }
+  });
+
   it("pays a started payment a moment later as the engine does, with its history event, and leaves a seeded one as it is", async () => {
     vi.useFakeTimers();
     try {
