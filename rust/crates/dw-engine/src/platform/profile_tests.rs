@@ -1557,6 +1557,46 @@ fn tip_edits_check_ownership_and_the_verified_revision_and_keep_other_fields() {
     );
 }
 
+/// Where Platform credits no P2PKH address, the profile publishes none: it is
+/// refused before the approval is used, and taking one off still works.
+#[test]
+fn a_profile_address_platform_does_not_credit_is_refused_before_the_approval() {
+    use super::{TipChange, TipKind};
+    let version = super::platform_moves::tests::no_p2pkh_receivers().protocol_version;
+    let f = Fixture::with_platform_at(version, u64::MAX / 2);
+    let network = f.s.vault.network();
+    let read = || super::tips::addresses(f.document().as_ref(), network);
+    let old = dpp::address_funds::PlatformAddress::P2pkh([7; 20]).to_bech32m_string(network);
+    f.publish(published(&f, None, Some(&old), None), 3);
+    assert_eq!(read().platform, Some(old));
+    let change = |address: Option<String>, grant: &str| {
+        let (net, wallet_id, grant) = (Arc::clone(&f.net), f.wallet, grant.to_owned());
+        let revision = read().revision;
+        let dp = f.s.dashpay(f.wallet);
+        f.engine.block_on(dp.on_wallet(move |s, _, w| async move {
+            let change = TipChange {
+                revision,
+                kind: TipKind::Platform,
+                address,
+            };
+            let who = (wallet_id, b58(&id(ME)));
+            update(&*net, &s, &w, (who.0, &who.1), change, grant).await
+        }))
+    };
+    let other = dpp::address_funds::PlatformAddress::P2pkh([8; 20]).to_bech32m_string(network);
+    let grant = f.grant(DOCUMENT_10K_CREDITS);
+    assert_eq!(
+        change(Some(other), &grant).unwrap_err(),
+        PlatformError::FeatureOff {
+            feature: "platform_addresses".into()
+        }
+    );
+    assert!(f.unused(&grant));
+    assert_eq!(f.net.writes(), 0);
+    change(None, &grant).unwrap();
+    assert_eq!(read().platform, None);
+}
+
 const FAR: u32 = 700;
 
 /// The address `FAR` past the wallet's receiving pool, and past its Platform

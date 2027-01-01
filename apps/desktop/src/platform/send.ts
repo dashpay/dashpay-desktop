@@ -7,7 +7,7 @@
 import { verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
-import type { AuthGrant, KnownPayee, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
+import type { AuthGrant, KnownPayee, PlatformActivity, PlatformAddressBalance, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
 import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 import { failureText, Model } from "../onboarding/model";
 import { t } from "../i18n";
@@ -220,10 +220,17 @@ export function recipientText(reason: string | undefined): string {
       return t("pay.platform.recipient.network");
     case "own":
       return t("pay.platform.recipient.own");
+    case "old_address":
+      return t("pay.platform.recipient.oldAddress");
     default:
       return t("pay.platform.recipient.invalid");
   }
 }
+
+/** Whether Platform pays `to` no more (`oldRecipientsRefused`), so Send says it as the address is entered. Every
+ * Platform address Send recognises is of the old types. One of the wallet's own gets the quote's own text. */
+export const paysNoMore = (balance: Pick<PlatformAddressBalance, "oldRecipientsRefused" | "addresses"> | null | undefined, to: string): boolean =>
+  balance?.oldRecipientsRefused === true && to !== "" && !balance.addresses.some((a) => a.address === to.trim().toLowerCase());
 
 /** A send's refusal, by code; the move's texts for the codes both share. `retryOf`: the held send this
  * one retried; while it still holds, a pre-check refusal says it may still land. */

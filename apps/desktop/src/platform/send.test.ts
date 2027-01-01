@@ -7,7 +7,7 @@ import type { PlatformActivity, PlatformSendOutcome, PlatformSendQuote } from ".
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { fakeVault } from "../tools/testApi";
 import { onMoveSettled } from "./move";
-import { canRetry, heldSend, PlatformSendFlow, recipientText, resetPlatformSends, retryAmount, retryAsks, SEND_COPY, sendAmount, sendCanRetry, sendErrorText, sendFor, sendOutcomeCopy, sendRefusalText, sendWent, settledBy, staleConfirm } from "./send";
+import { canRetry, heldSend, paysNoMore, PlatformSendFlow, recipientText, resetPlatformSends, retryAmount, retryAsks, SEND_COPY, sendAmount, sendCanRetry, sendErrorText, sendFor, sendOutcomeCopy, sendRefusalText, sendWent, settledBy, staleConfirm } from "./send";
 
 const TO = "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h";
 const QUOTE: PlatformSendQuote = {
@@ -385,6 +385,7 @@ describe("Pay from Platform", () => {
     expect(text("shielded")).toMatch(/shielded address/);
     expect(text("network")).toMatch(/another network/);
     expect(text("own")).toMatch(/your own Platform addresses/);
+    expect(text("old_address")).toMatch(/too old to receive/);
     expect(text("malformed")).toMatch(/not a valid Platform address/);
   });
 
@@ -412,5 +413,16 @@ describe("Pay from Platform", () => {
     expect(SEND_COPY.feeValue("a")).toBe("usually about a");
     expect(SEND_COPY.feeSource("a", "b")).toMatch(/usually about a, and at most b\./);
     expect(JSON.stringify(SEND_COPY).toLowerCase()).not.toMatch(/at most|expected/);
+  });
+});
+
+describe("an address Platform pays no more", () => {
+  const addresses = [{ address: "tdash1own", credits: "1" }] as never;
+  it("is told from the balance's word, except one of the wallet's own", () => {
+    expect(paysNoMore({ oldRecipientsRefused: true, addresses }, "tdash1theirs")).toBe(true);
+    expect(paysNoMore({ oldRecipientsRefused: true, addresses }, " TDASH1OWN ")).toBe(false);
+    expect(paysNoMore({ oldRecipientsRefused: false, addresses }, "tdash1theirs")).toBe(false);
+    expect(paysNoMore({ oldRecipientsRefused: true, addresses }, "")).toBe(false);
+    expect(paysNoMore(undefined, "tdash1theirs")).toBe(false);
   });
 });

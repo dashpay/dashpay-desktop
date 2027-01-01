@@ -804,11 +804,19 @@ function RequestSheet({ walletId, request: read, network, onClose }: { walletId:
   const fiat = useFiat();
   const discreet = useUi((s) => s.discreet);
   const title = t("receive.sheet.title");
+  const ended = useRequestEnded(walletId)(request);
+  const day = useRequestDay();
   return (
     <Sheet title={title} width="medium" testId="request-sheet" onClose={onClose}>
-      <div className="request-qr">
-        <Qr text={request.uri} label={t("receive.sheet.qrLabel", { address: request.address })} testId="request-qr" />
-      </div>
+      {ended ? (
+        <p className="form-problem" role="status" data-testid="request-ended">
+          {t("receive.sheet.ended")}
+        </p>
+      ) : (
+        <div className="request-qr">
+          <Qr text={request.uri} label={t("receive.sheet.qrLabel", { address: request.address })} testId="request-qr" />
+        </div>
+      )}
       <CompactOnly>
         {request.amount !== null && (
           <p className="request-ask" data-testid="request-ask">
@@ -816,18 +824,30 @@ function RequestSheet({ walletId, request: read, network, onClose }: { walletId:
             <FiatLine fiat={fiat} duffs={request.amount} hidden={discreet} className="request-ask-fiat" testId="request-ask-fiat" />
           </p>
         )}
-        <AddressCopy address={request.address} testId="request-copy-address" addressTestId="request-address-text" />
-        <VerifyAddress key={`${walletId}:${request.address}`} walletId={walletId} address={request.address} network={network} />
+        {!ended && (
+          <>
+            <AddressCopy address={request.address} testId="request-copy-address" addressTestId="request-address-text" />
+            <VerifyAddress key={`${walletId}:${request.address}`} walletId={walletId} address={request.address} network={network} />
+          </>
+        )}
       </CompactOnly>
       <dl className="detail-list card-l1" data-testid="request-facts">
-        <DetailRow label={t("receive.sheet.link")} testId="request-uri">
-          <CopyValue value={request.uri} action={t("receive.sheet.copyLink")} line />
-        </DetailRow>
-        <DetailRow label={t(`receive.sheet.address.${request.pool}`)} testId="request-address">
-          {request.pool === "dash"
-            ? <ReceiveAddress request key={`${walletId}:${request.address}`} walletId={walletId} address={request.address} network={network} />
-            : <CopyValue value={request.address} action={t("receive.copyAddress")} line />}
-        </DetailRow>
+        {ended ? (
+          <DetailRow label={t("receive.list.date")} testId="request-date">
+            {day(request)}
+          </DetailRow>
+        ) : (
+          <>
+            <DetailRow label={t("receive.sheet.link")} testId="request-uri">
+              <CopyValue value={request.uri} action={t("receive.sheet.copyLink")} line />
+            </DetailRow>
+            <DetailRow label={t(`receive.sheet.address.${request.pool}`)} testId="request-address">
+              {request.pool === "dash"
+                ? <ReceiveAddress request key={`${walletId}:${request.address}`} walletId={walletId} address={request.address} network={network} />
+                : <CopyValue value={request.address} action={t("receive.copyAddress")} line />}
+            </DetailRow>
+          </>
+        )}
         {request.amount !== null && (
           <DetailRow label={t("receive.sheet.amount")} testId="request-amount-value">
             <AmountText text={shown.exact(request.amount)} unitName={shown.name} glyph={false} />
@@ -857,18 +877,20 @@ function RequestSheet({ walletId, request: read, network, onClose }: { walletId:
         )}
         {/* Share, Remove under it: the shared footer of a primary and its secondary (B-39). */}
         <div className="ph-footer request-actions">
-          <ShareButton
-            testId="request-share"
-            title={title}
-            text={request.uri}
-            primary
-            label={t("receive.sheet.share")}
-            fallback={
-              <CopyDashButton variant="filledBlue" data-testid="request-copy-link" text={request.uri}>
-                {t("receive.sheet.copyLink")}
-              </CopyDashButton>
-            }
-          />
+          {!ended && (
+            <ShareButton
+              testId="request-share"
+              title={title}
+              text={request.uri}
+              primary
+              label={t("receive.sheet.share")}
+              fallback={
+                <CopyDashButton variant="filledBlue" data-testid="request-copy-link" text={request.uri}>
+                  {t("receive.sheet.copyLink")}
+                </CopyDashButton>
+              }
+            />
+          )}
           <DashButton
             variant="plainRed"
             className="request-remove"
@@ -885,6 +907,19 @@ function RequestSheet({ walletId, request: read, network, onClose }: { walletId:
       </CompactOnly>
     </Sheet>
   );
+}
+
+/** Whether nobody can pay a request any more, so its address is not given out: Platform pays an address of the old
+ * types no more. */
+function useRequestEnded(walletId: string) {
+  const old = usePlatformAddresses(walletId).data?.oldRecipientsRefused === true;
+  return (r: ReceiveRequest) => old && r.pool === "platform";
+}
+
+/** The day a request was made, as the list and its sheet say it. */
+function useRequestDay() {
+  const b = useBackend();
+  return (r: ReceiveRequest) => new Date(r.createdAt * 1000).toLocaleDateString(b.locale, { year: "numeric", month: "short", day: "numeric" });
 }
 
 /** Removes a stored request; `problem` says why one could not be. */
@@ -908,13 +943,13 @@ function useRemoveRequest(walletId: string) {
 
 function RequestList({ walletId, network, onShow }: { walletId: string; network: NetworkInfo; onShow: (r: ReceiveRequest) => void }) {
   const t = useT();
-  const b = useBackend();
   const requests = useReceiveRequests(walletId);
   const shown = useDisplay(network);
   const fiat = useFiat();
   const discreet = useUi((s) => s.discreet);
   const { remove, problem } = useRemoveRequest(walletId);
-  const day = (r: ReceiveRequest) => new Date(r.createdAt * 1000).toLocaleDateString(b.locale, { year: "numeric", month: "short", day: "numeric" });
+  const day = useRequestDay();
+  const ended = useRequestEnded(walletId);
   const rows = requests.data ?? [];
   return (
     <section className="requests" aria-labelledby="requests-title" data-testid="requests">
@@ -1008,7 +1043,7 @@ function RequestList({ walletId, network, onShow }: { walletId: string; network:
                     <DashButton variant="tintedBlue" size="small" data-testid={`request-show-${r.id}`} onClick={() => onShow(r)}>
                       {t("receive.list.show")}
                     </DashButton>
-                    <DashButton variant="plainRed" size="small" data-testid={`request-remove-${r.id}`} aria-label={t("receive.list.removeLabel", { request: r.label || shortAddress(r.address) })} onClick={() => void remove(r)}>
+                    <DashButton variant="plainRed" size="small" data-testid={`request-remove-${r.id}`} aria-label={t("receive.list.removeLabel", { request: r.label || (ended(r) ? day(r) : shortAddress(r.address)) })} onClick={() => void remove(r)}>
                       {t("receive.list.remove")}
                     </DashButton>
                   </td>

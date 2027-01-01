@@ -6,6 +6,7 @@
 // sheet can close while the call runs and reopen to its result.
 
 import type { Backend } from "../api/backend";
+import { hasCode } from "../api/backend";
 import type { AuthGrant, PlatformActivity, PlatformCancelQuote, PlatformSendOutcome } from "../api/generated/types";
 import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
@@ -33,6 +34,10 @@ export const CANCEL_COPY = {
   unknown: (kind: CancelKind) => t(kind === "payment" ? "pay.status.settledUnknown.text" : "transfer.status.settledUnknown.text"),
   /** The held item is too small to cancel (`credits.send_out_of_range`): Move to Dash wallet instead. */
   tooSmall: (kind: CancelKind, amount: string, recipient: string) => t(`platform.cancel.${kind}.tooSmall`, { amount, recipient }),
+  /** Platform no longer pays the address the cancel would go to: Move to Dash wallet instead. */
+  get closed() {
+    return t("platform.cancel.closed");
+  },
   get dismiss() {
     return t("platform.cancel.dismiss");
   },
@@ -106,6 +111,8 @@ export class PlatformCancelFlow extends Model {
       if (this.of === of && this.step === "confirm") this.quote = quote;
     } catch (e) {
       if (this.of === of) this.quoteError = e;
+      // The network's rules may have changed since the balance was read, which says what they refuse.
+      if (hasCode(e, "credits.preflight_refused")) onMoveSettledNotify();
     }
     this.changed();
   }

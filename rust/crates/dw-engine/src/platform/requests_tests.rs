@@ -458,7 +458,7 @@ impl Fixture {
 
     /// [`Self::new`] with the session on `network`.
     pub(crate) fn on(network: crate::DashNetwork, balance: u64) -> Self {
-        Self::build_on(network, keys(true), balance, true, true, |_| {})
+        Self::build_on((network, None), keys(true), balance, true, true, |_| {})
     }
 
     /// Our identity with `mine` as they are: keys the vault does not hold.
@@ -485,6 +485,12 @@ impl Fixture {
         Self::build(keys(true), balance, true, false, |_| {})
     }
 
+    /// [`Self::with_platform_balance`] with Platform at protocol `version`.
+    pub(crate) fn with_platform_at(version: u32, balance: u64) -> Self {
+        let at = (crate::DashNetwork::Regtest, Some(version));
+        Self::build_on(at, keys(true), balance, true, false, |_| {})
+    }
+
     fn build(
         mine: BTreeMap<KeyID, IdentityPublicKey>,
         balance: u64,
@@ -493,7 +499,7 @@ impl Fixture {
         adjust: impl FnOnce(&mut BTreeMap<KeyID, IdentityPublicKey>),
     ) -> Self {
         Self::build_on(
-            crate::DashNetwork::Regtest,
+            (crate::DashNetwork::Regtest, None),
             mine,
             balance,
             held,
@@ -503,7 +509,7 @@ impl Fixture {
     }
 
     fn build_on(
-        network: crate::DashNetwork,
+        (network, version): (crate::DashNetwork, Option<u32>),
         mine: BTreeMap<KeyID, IdentityPublicKey>,
         balance: u64,
         held: bool,
@@ -513,7 +519,7 @@ impl Fixture {
         let dir = dw_testutil::private_tempdir();
         let events = Arc::new(Recorder::default());
         let engine = engine(dir.path(), Arc::clone(&events) as Arc<dyn EventSink>);
-        let (s, wallet) = session_on(&engine, network, no_platform);
+        let (s, wallet) = session_on(&engine, network, no_platform, version);
         let mut mine = if held {
             vault_keys(&engine, &s, wallet, mine)
         } else {

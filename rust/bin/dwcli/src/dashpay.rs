@@ -2952,7 +2952,7 @@ mod tests {
         // Release 0.1 (lane E2): the Platform addresses.
         (
             "platform-addr status",
-            r#"{"ok":true,"result":{"credits":0,"movable_credits":0,"duffs":0,"addresses":[],"synced_at":null,"syncing":false,"sends_active":true,"sends_off":null}}"#,
+            r#"{"ok":true,"result":{"credits":0,"movable_credits":0,"duffs":0,"addresses":[],"synced_at":null,"syncing":false,"sends_active":true,"sends_off":null,"old_recipients_refused":false}}"#,
         ),
         ("platform-addr activity", r#"{"ok":true,"result":[]}"#),
         ("platform-addr incoming", r#"{"ok":true,"result":[]}"#),

@@ -100,6 +100,19 @@ impl<'a, L: FundLib> FundLocks<'a, L> {
         .await;
     }
 
+    /// Keeps that Platform proved the lock at `outpoint` used, and ends its
+    /// activity record.
+    async fn record_used(&self, outpoint: OutPoint, estimate: u64) {
+        // Kept first: a failed record write is retried from it.
+        let kind = LockKindId::PlatformAddress;
+        locks::record(self.session, self.wallet, kind, Mark::Used, outpoint).await;
+        let txid = outpoint.txid.to_string();
+        if let Err(e) = platform_moves::fund_used(self.session, self.wallet, &txid, estimate).await
+        {
+            tracing::warn!(%outpoint, error = %e, "could not record a used fund lock in the Platform activity");
+        }
+    }
+
     async fn settled_txids(&self) -> HashSet<Txid> {
         (self.session.leases.top_ups_settled(self.wallet).await).unwrap_or_else(|e| {
             tracing::warn!(wallet_id = %self.wallet, error = %e, "could not read the settled funds");
@@ -169,14 +182,24 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
     }
 
     async fn readiness(&self) -> Readiness {
-        if let Err(e) = fund::gate(self.lib).await {
-            return match e {
-                PlatformError::FeatureOff { .. } => Readiness::NotActive(e.code().into()),
-                e => Readiness::Held(e.code().into()),
-            };
+        let hold = || {
+            let hold = self.lib.funding_hold();
+            self.session.platform.ask_on_startup_hold(self.wallet, hold)
+        };
+        let rules = match fund::answered_gate(self.lib).await {
+            Ok(rules) => rules,
+            Err(e @ PlatformError::FeatureOff { .. }) => {
+                return Readiness::NotActive(e.code().into());
+            }
+            Err(e) => {
+                let why = hold().map_or(e, super::topup::held);
+                return Readiness::Held(why.code().into());
+            }
+        };
+        if let Err(code) = super::own_address_end::for_lock(rules) {
+            return Readiness::Ended(code);
         }
-        let hold = self.lib.funding_hold();
-        match self.session.platform.ask_on_startup_hold(self.wallet, hold) {
+        match hold() {
             Some(wait) => Readiness::Held(super::topup::held(wait).code().into()),
             None => Readiness::Ready,
         }
@@ -273,6 +296,20 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
             .await
     }
 
+    async fn used(&self, outpoint: OutPoint) -> bool {
+        let rows = self.lib.fund_lock_rows().await;
+        let Some(lock) = rows.iter().find(|l| l.info.outpoint == outpoint) else {
+            return false;
+        };
+        if self.lib.spent(outpoint).await != SpentRead::Consumed {
+            return false;
+        }
+        let estimate = fund::estimate(self.lib, lock.info.amount);
+        self.record_used(outpoint, estimate).await;
+        (self.session.hub.pump).mark_platform(self.wallet, [PlatformChange::PlatformAddresses]);
+        true
+    }
+
     async fn apply(
         &self,
         outpoint: OutPoint,
@@ -329,20 +366,7 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
                     tracing::warn!(%outpoint, ?spent, "Platform's unproved \"already consumed\" for a fund lock: Checking");
                     return reply;
                 }
-                // Kept first: a failed record write is retried from it.
-                locks::record(
-                    self.session,
-                    self.wallet,
-                    LockKindId::PlatformAddress,
-                    Mark::Used,
-                    outpoint,
-                )
-                .await;
-                if let Err(e) =
-                    platform_moves::fund_used(self.session, self.wallet, &txid, estimate).await
-                {
-                    tracing::warn!(%outpoint, error = %e, "could not record a used fund lock in the Platform activity");
-                }
+                self.record_used(outpoint, estimate).await;
             }
             _ => {}
         }

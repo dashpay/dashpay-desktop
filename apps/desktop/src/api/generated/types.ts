@@ -4027,7 +4027,13 @@ sendsActive: boolean,
  * (`platform.feature_off` with that feature), and `sendsActive` is
  * `false`. `null` where they are on: every network in this build.
  */
-sendsOff: string | null, };
+sendsOff: string | null,
+/**
+ * Platform pays no address of the old types (P2PKH, P2SH) any more, from
+ * protocol version 16: a send to one is `credits.recipient_invalid` with
+ * reason `old_address`, whatever the amount.
+ */
+oldRecipientsRefused: boolean, };
 
 /**
  * One funded Platform address (bech32m).

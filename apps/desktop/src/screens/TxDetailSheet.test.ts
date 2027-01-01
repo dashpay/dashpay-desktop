@@ -137,6 +137,12 @@ describe("a refused abandon", () => {
     );
   });
 
+  it("names Repair when Resend is refused for a transfer Platform takes no more", () => {
+    expect(actionProblem(refused("platformFunding", "engine text"), "resend")).toBe(
+      "Dash Platform no longer accepts this transfer, so the app won't send it. To get this Dash back, open Tools ▸ Repair.",
+    );
+  });
+
   it("says why a payment its seller confirmed meanwhile wasn't abandoned, from the catalog", () => {
     expect(actionProblem(refused("withSeller", "engine text"), "abandon")).toBe("The merchant confirmed the payment.");
   });

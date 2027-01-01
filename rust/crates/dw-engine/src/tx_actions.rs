@@ -33,6 +33,8 @@ use crate::history::{
     WalletHistory, Winner, amounts, beaten_unrecorded, chain_locked, chainlock_beaten, depth_of,
     filtered, gone_parents, instant_locked, orphaned_unmined, records_of, rival_heights, status_of,
 };
+use crate::platform::errors::CreditsError;
+use crate::platform::own_address_end;
 use crate::rescan_hold::{RescanHold, hold_marks};
 use crate::seller_posts::{Payment, Press};
 use crate::session::Manager;
@@ -2141,6 +2143,9 @@ struct Facts {
     /// An Abandon of it committed its mark (its sweep may not be stored
     /// yet): never resent.
     abandon_marked: bool,
+    /// It locks Dash for an Add that Platform credits no more, and the network
+    /// isn't known to have it: it is not sent again.
+    held_back: bool,
     /// Its asset lock is tracked ([`TxActionRefusal::PlatformFunding`]).
     platform_funding: bool,
     /// An asset unlock out of a block that a later block may still mine
@@ -3320,6 +3325,7 @@ fn facts(entry: &TxEntry, view: &ChainView<'_>, proof: &ChainProof) -> Facts {
             && pays_change(&entry.tx, view.owned),
         matures_in: status.matures_in,
         abandon_marked: false,
+        held_back: false,
         platform_funding: false,
         unlock_minable: unlock_minable(&entry.tx, entry.context.block_info().is_some(), view.tip),
     }
@@ -3379,6 +3385,8 @@ impl Facts {
             Some(TxActionRefusal::InstantLocked)
         } else if self.uncertain_fork {
             Some(TxActionRefusal::RescanFirst)
+        } else if self.held_back {
+            Some(TxActionRefusal::PlatformFunding)
         } else if self.from_me == 0 {
             Some(TxActionRefusal::NotSentByWallet)
         } else {
@@ -3492,6 +3500,9 @@ impl NetworkSession {
         });
         f.in_a_stored_block = self.in_a_stored_block(wallet).await.contains(&txid);
         f.awaits_its_scan = self.awaiting_their_scan(wallet).await?.contains(&txid);
+        f.held_back = (manager.wallet_manager_arc().read().await)
+            .get_wallet_info(&wallet.0)
+            .is_some_and(|i| own_address_end::held_back(self, i, &txid));
         // A restart would not lift these: the abandon names them first too.
         let named = offer || f.claims_over;
         if named {
@@ -7194,6 +7205,18 @@ impl NetworkSession {
                     "Check the gift card order in Spend & buy before paying it again.".into(),
                 ));
             }
+            if invoice.is_none() {
+                let handle = this.wallet(&wallet).await?;
+                own_address_end::for_sending(&this, &handle, txid)
+                    .await
+                    .map_err(|held| match held {
+                        CreditsError::PreflightRefused => {
+                            EngineError::TxActionRefused(TxActionRefusal::PlatformFunding)
+                        }
+                        // Platform doesn't answer: not sent now, as without a peer.
+                        _ => EngineError::NoPeers,
+                    })?;
+            }
             let noted = this.hand_over.run_of(&txid);
             let said = this
                 .resend_transaction_inner(wallet, txid, None, invoice.is_some(), answer)
@@ -8382,6 +8405,7 @@ mod tests {
             inputs_unresolved: false,
             matures_in: None,
             abandon_marked: false,
+            held_back: false,
             platform_funding: false,
             unlock_minable: false,
         }

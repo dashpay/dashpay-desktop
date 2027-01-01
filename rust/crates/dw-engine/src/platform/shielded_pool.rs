@@ -865,15 +865,6 @@ pub(super) async fn drain_gate(
     rules_at(active(lib.answered_protocol_version().await?)?)
 }
 
-/// `shielded.spend_refused` once Platform no longer credits the wallet's own
-/// addresses: no note is reserved for a spend it would refuse.
-pub(super) fn pays_platform(version: &PlatformVersion) -> Result<(), ShieldedError> {
-    match super::platform_moves::credits_own_addresses(version) {
-        true => Ok(()),
-        false => Err(ShieldedError::SpendRefused),
-    }
-}
-
 /// The pool's gates for a shield from the Platform addresses (C-routes
 /// C1-6), before anything else is read: [`keyset_closed`], [`priced_gate`],
 /// then the account's viewing keys bound (`shielded.not_synced{account}`).
@@ -2199,7 +2190,7 @@ async fn unshield_to_platform_plan(
     source: Option<u32>,
 ) -> Result<(u32, ShieldedSpendQuote), ShieldedError> {
     let version = priced_gate(lib).await?;
-    pays_platform(version)?;
+    super::own_address_end::for_shielded(version)?;
     if credits == 0 {
         return Err(ShieldedError::BelowMinimum { min: 1, max: None });
     }

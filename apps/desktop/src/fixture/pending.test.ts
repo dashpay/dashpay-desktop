@@ -526,6 +526,21 @@ describe("fixture pending commands", () => {
     expect(await backend.platformMoveToCore(W, { kind: "credits", credits: exit.withdrawalCredits }, exit.to, exit.exitOf, (await opGrant(exit.grant.maxCredits)).id)).toMatchObject({ state: "done" });
   });
 
+  it("where Platform pays no old address: no new send to one, no cancel, no receive address, and the exit still goes", async () => {
+    fixture = installFixture({ scenario: "platform-old-addresses" });
+    backend = new IpcBackend("fixture");
+    expect(await backend.platformAddresses(W)).toMatchObject({ oldRecipientsRefused: true, sendsActive: true });
+    await expect(backend.platformSendQuote(W, PLATFORM_PAYEE, { kind: "credits", credits: "1000000000" }, null)).rejects.toMatchObject({ code: "credits.recipient_invalid", data: { reason: "old_address" } });
+    await expect(backend.platformReceiveAddress(W)).rejects.toMatchObject({ code: "platform.feature_off" });
+    fixture = installFixture({ scenario: "platform-move-failed-may-land" });
+    backend = new IpcBackend("fixture");
+    platform().oldAddressesEnded = true;
+    await expect(backend.platformCancelQuote(W, "pm-held")).rejects.toMatchObject({ code: "credits.preflight_refused" });
+    const exit = await backend.platformMoveToCoreQuote(W, { kind: "all" });
+    expect(exit.exitOf).toBe("pm-held");
+    expect(await backend.platformMoveToCore(W, { kind: "credits", credits: exit.withdrawalCredits }, exit.to, exit.exitOf, (await opGrant(exit.grant.maxCredits)).id)).toMatchObject({ state: "done" });
+  });
+
   it("a held move or payment too small to cancel: no cancel, and the move quoted beside it is its exit", async () => {
     for (const [scenario, id] of [["platform-move-too-small-may-land", "pm-small"], ["platform-payout-too-small-may-land", "cp-small"]] as const) {
       fixture = installFixture({ scenario });

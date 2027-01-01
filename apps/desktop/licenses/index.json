@@ -1,5 +1,5 @@
 {
- "notice": "305eb81daaac129d8b22bbc0b77714425d397a57e6d4e252c2eafc6c4e9cadc6",
+ "notice": "853576c7d5229b1cc03dfa6ae8bd4cec9f5975e919f86f670316533f4acc6371",
  "pins": {
   "rust": "1.98.1",
   "webkitgtk": "2.54.5",
@@ -916,8 +916,8 @@
    "xattr 1.7.0",
    "yoke 0.8.3",
    "yoke-derive 0.8.2",
-   "zbus 5.19.2",
-   "zbus_macros 5.19.2",
+   "zbus 5.19.3",
+   "zbus_macros 5.19.3",
    "zbus_names 4.3.4",
    "zcash_note_encryption 0.4.1 git+https://github.com/dashpay/zcash_note_encryption?rev=9f7e93d#9f7e93d42cef839d02b9d75918117941d453f8cb",
    "zcash_spec 0.2.1",
