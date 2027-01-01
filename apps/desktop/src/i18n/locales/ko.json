@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "이슈 트래커",
   "settings.about.links.issues": "문제 신고",
   "settings.about.links.issuesHint": "신고 내용은 공개됩니다. 복원 문구, 암호 문구, 개인 키를 절대 포함하지 말고, 요청하는 누구에게도 보내지 마세요.",
-  "settings.about.links.issuesHint@mobile": "신고 내용은 공개됩니다. 복원 문구나 키를 절대 포함하지 마세요.",
+  "settings.about.links.issuesHint@mobile": "보고서를 보낼 곳은 직접 선택합니다. 지원 이슈 페이지는 공개됩니다. 복원 문구, 암호 문구, 개인 키를 절대 포함하지 말고, 요청하는 누구에게도 보내지 마세요.",
   "settings.about.links.sourceCode": "소스 코드",
   "settings.about.links.title": "도움말 및 소스",
   "settings.about.links.website": "Dash 웹사이트",
