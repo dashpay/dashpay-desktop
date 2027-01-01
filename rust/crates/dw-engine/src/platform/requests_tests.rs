@@ -158,13 +158,75 @@ pub(crate) struct FakeRequests {
     down_once_written: AtomicBool,
     /// They answer the identity as it was before that write.
     lags_once_written: AtomicBool,
+    /// A key upgrade stays in flight until [`FakeRequests::land_late`].
+    late: AtomicBool,
+    in_flight: Mutex<Vec<KeyChange>>,
+    /// How many key upgrades Platform charged for, refused ones included.
+    charged: AtomicU32,
     /// Exact nonces passed to `add_keys`.
     pub(crate) add_keys_nonces: Mutex<Vec<u64>>,
     /// The revisions `add_keys` built on.
     add_keys_revisions: Mutex<Vec<u64>>,
 }
 
+/// A key upgrade as sent: its identity, nonce, the revision it was built on and
+/// the keys.
+type KeyChange = (Identifier, u64, u64, Vec<IdentityPublicKey>);
+
+/// Drive's nonce state once `k` is taken at `state`: the newest, and above it
+/// a bit for each older one still missing.
+fn taken(state: u64, k: u64) -> u64 {
+    use dpp::identity::identity_nonce::{
+        IDENTITY_NONCE_VALUE_FILTER, IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES,
+    };
+    let (tip, missing) = (
+        state & IDENTITY_NONCE_VALUE_FILTER,
+        state >> IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES,
+    );
+    let (tip, missing) = if k > tip {
+        let ahead = k - tip;
+        (k, (missing << ahead) | ((1 << (ahead - 1)) - 1))
+    } else {
+        (tip, missing & !(1 << (tip - k - 1)))
+    };
+    tip | ((missing & 0xff_ffff) << IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)
+}
+
 impl FakeRequests {
+    /// Platform's answer to a key upgrade, as Drive decides it: a nonce it does
+    /// not take costs nothing; another revision than its own is refused with
+    /// the nonce used and a fee charged. Whether it executed.
+    fn land(&self, (id, nonce, revision, keys): KeyChange) -> bool {
+        let mut nonces = self.nonces.lock().unwrap();
+        let (state, height) = nonces.entry(id).or_insert((0, 1));
+        if !super::super::withdrawal::takes(*state, nonce, id) {
+            return false;
+        }
+        *state = taken(*state, nonce);
+        *height += 1;
+        self.charged.fetch_add(1, Ordering::SeqCst);
+        let mut platform = self.platform.lock().unwrap();
+        let copy = platform.get_mut(&id).unwrap();
+        if self.lags_once_written.load(Ordering::SeqCst) {
+            *self.lagging.lock().unwrap() = VecDeque::from(vec![copy.clone(); 8]);
+        }
+        copy.set_balance(copy.balance() - self.fee);
+        if copy.revision() != revision {
+            return false;
+        }
+        for k in keys {
+            copy.add_public_key(k);
+        }
+        copy.set_revision(revision + 1);
+        true
+    }
+
+    /// The key upgrades in flight reach Platform; how many executed.
+    fn land_late(&self) -> usize {
+        let all = std::mem::take(&mut *self.in_flight.lock().unwrap());
+        all.into_iter().filter(|c| self.land(c.clone())).count()
+    }
+
     pub(crate) fn with(identities: impl IntoIterator<Item = Identity>) -> Self {
         Self {
             platform: Mutex::new(identities.into_iter().map(|i| (i.id(), i)).collect()),
@@ -271,9 +333,24 @@ impl RequestNet for FakeRequests {
         }
         let mut state = wallet.state_mut().await;
         let managed = (state.identity_manager.managed_identity_mut(&id)).unwrap();
-        // As the library: an older answer leaves the newer copy.
+        // As the library: an older answer leaves the newer copy, and a failed
+        // store leaves the copy as it was.
         if copy.revision() >= managed.identity.revision() {
-            managed.identity = copy.clone();
+            let before = std::mem::replace(&mut managed.identity, copy.clone());
+            let known = before.public_keys();
+            let new: Vec<_> = (copy.public_keys().iter())
+                .filter(|(k, _)| !known.contains_key(k))
+                .map(|(_, key)| KeyWithBreadcrumb {
+                    key: key.clone(),
+                    breadcrumb: None,
+                })
+                .collect();
+            if !new.is_empty()
+                && let Err(e) = managed.store_keys_with_snapshot(new, wallet.persister())
+            {
+                managed.identity = before;
+                return Err(PlatformWalletError::PersisterStore(e).into());
+            }
         }
         Ok((lagging.unwrap_or(copy), height))
     }
@@ -352,27 +429,25 @@ impl RequestNet for FakeRequests {
         self.sign(id, signer).await?;
         self.add_keys_nonces.lock().unwrap().push(nonce);
         (self.add_keys_revisions.lock().unwrap()).push(identity.revision());
-        let landed = self.write();
-        if landed.is_ok() || self.landed.load(Ordering::SeqCst) {
-            let mut platform = self.platform.lock().unwrap();
-            let copy = platform.get_mut(&id).unwrap();
-            if self.lags_once_written.load(Ordering::SeqCst) {
-                *self.lagging.lock().unwrap() = VecDeque::from(vec![copy.clone(); 8]);
-            }
-            for k in keys {
-                copy.add_public_key(k);
-            }
-            copy.set_revision(identity.revision() + 1);
-            copy.set_balance(copy.balance() - self.fee);
-            let mut nonces = self.nonces.lock().unwrap();
-            let entry = nonces.entry(id).or_insert((0, 1));
-            entry.0 = entry.0.max(nonce);
-            entry.1 += 1;
-        }
+        let answer = self.write();
+        let change = (id, nonce, identity.revision(), keys);
+        let landed = if self.late.load(Ordering::SeqCst) {
+            self.in_flight.lock().unwrap().push(change);
+            true
+        } else if answer.is_ok() || self.landed.load(Ordering::SeqCst) {
+            self.land(change)
+        } else {
+            true
+        };
         if self.down_once_written.load(Ordering::SeqCst) {
             self.down.store(true, Ordering::SeqCst);
         }
-        landed
+        if !landed {
+            return Err(PlatformError::Internal {
+                detail: "refused by Platform".into(),
+            });
+        }
+        answer
     }
 
     /// As platform-wallet: the details saved with the contact first, the
@@ -2606,10 +2681,12 @@ fn confirmed_keys_are_kept_whatever_the_reads_after_answer() {
 /// without another update. Mutant: drop the store's error.
 #[test]
 fn confirmed_keys_that_cannot_be_stored_are_said_so() {
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    let mut f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
     f.net.lags_once_written.store(true, Ordering::SeqCst);
     let store = Arc::clone(&f.s.live().unwrap().store);
-    *store.fail_store.lock().unwrap() = Some(Box::new(|cs| cs.identity_keys.is_some()));
+    *store.fail_store.lock().unwrap() = Some(Box::new(|cs| {
+        (cs.identity_keys.as_ref()).is_some_and(|k| !k.upserts.is_empty())
+    }));
     let grant = f.grant(KEY_UPDATE_CREDITS);
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "storage");
     assert_eq!(f.me().revision(), 0, "the copy matches the disk");
@@ -2621,45 +2698,109 @@ fn confirmed_keys_that_cannot_be_stored_are_said_so() {
     f.enable_keys(&again).unwrap();
     assert!(f.unused(&again));
     assert_eq!(f.net.writes(), 1);
+    drop(store);
+    f.reopen();
     assert_eq!(f.eligibility(BOB).unwrap(), Eligibility::Ok);
+}
+
+/// A wallet that left the manager while its update was confirmed is an error;
+/// no panic.
+#[test]
+fn confirmed_keys_of_a_wallet_gone_from_the_manager_do_not_panic() {
+    use crate::wallet_read::gone_tests::assert_gone;
+    let f = Fixture::with_keys(keys(false), 0);
+    let w = f.detach();
+    let kept = keep_keys(&w, &f.pair(ME), 0, 1, Vec::new());
+    let r = f.engine.block_on(kept);
+    assert_gone(r.map_err(|e| e.code()));
+}
+
+/// An update whose outcome is not known is asked again at its own nonce, also
+/// when the kept requests changed in between: at most one of the two executes
+/// and Platform charges for one. One that never went out frees its nonce.
+/// Mutants: forget the first's nonce; keep it though nothing was sent.
+#[test]
+fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
+    use super::super::app_sign::HeldNonce;
+    let kept = HeldNonce {
+        transition_hash: [9; 32],
+        nonce: 5,
+        revision: None,
+    };
+    for kept_first in [false, true] {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        let sign = &f.s.platform.app_sign;
+        if kept_first {
+            sign.keep(f.wallet, id(ME), kept);
+        }
+        *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+        f.net.late.store(true, Ordering::SeqCst);
+        let grant = f.grant(KEY_UPDATE_CREDITS);
+        assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.timeout");
+        if kept_first {
+            sign.clear_wallet(f.wallet);
+        } else {
+            sign.keep(f.wallet, id(ME), kept);
+        }
+        *f.net.fails.lock().unwrap() = None;
+        f.net.late.store(false, Ordering::SeqCst);
+        let again = f.grant(KEY_UPDATE_CREDITS);
+        f.enable_keys(&again).unwrap();
+        let at = if kept_first { 6 } else { 5 };
+        assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [at, at]);
+        assert_eq!(f.net.land_late(), 0);
+        assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
+    }
+
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    *f.net.fails.lock().unwrap() = Some(PlatformError::SignerUnavailable);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&grant).unwrap_err();
+    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+    *f.net.fails.lock().unwrap() = None;
+    let again = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&again).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 6]);
 }
 
 /// A transfer approved in DashPay Sign that can still be sent keeps its nonce:
 /// the update signs at the next free one, and Platform still takes the transfer
-/// afterwards. A kept change of the keys is waited for while it can still
-/// take the next revision. Mutants: leave either out.
+/// afterwards. A kept key change on the same revision shares its nonce, so only
+/// one of the two can execute; one of a later revision keeps its own. Mutants:
+/// leave either out; share with every kept key change.
 #[test]
 fn enabling_keys_leaves_a_kept_sign_requests_nonce() {
     use super::super::app_sign::HeldNonce;
-    let kept = |nonce, revision| HeldNonce {
-        transition_hash: [9; 32],
+    use super::super::withdrawal::takes;
+    let kept = |n: u8, nonce, revision| HeldNonce {
+        transition_hash: [n; 32],
         nonce,
         revision,
     };
-    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
-    let sign = &f.s.platform.app_sign;
-    sign.keep(f.wallet, id(ME), kept(5, Some(1)));
-    let grant = f.grant(KEY_UPDATE_CREDITS);
-    assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
-    assert!(f.net.add_keys_nonces.lock().unwrap().is_empty());
-    assert!(f.unused(&grant));
-
-    sign.keep(f.wallet, id(BOB), kept(8, None));
-    sign.keep(f.wallet, id(ME), kept(5, None));
-    let ahead = HeldNonce {
-        transition_hash: [8; 32],
-        ..kept(28, None)
+    let signed_beside = |all: &[HeldNonce]| {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        let sign = &f.s.platform.app_sign;
+        sign.keep(f.wallet, id(BOB), kept(1, 6, None));
+        all.iter().for_each(|k| sign.keep(f.wallet, id(ME), *k));
+        let grant = f.grant(KEY_UPDATE_CREDITS);
+        f.enable_keys(&grant).unwrap();
+        let signed = f.net.add_keys_nonces.lock().unwrap()[0];
+        (signed, f.net.nonce(id(ME)).0)
     };
-    sign.keep(f.wallet, id(ME), ahead);
-    f.enable_keys(&grant).unwrap();
-    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [6]);
+    let transfers = [kept(2, 5, None), kept(3, 28, None), kept(4, 7, Some(2))];
+    let (signed, state) = signed_beside(&transfers);
+    assert_eq!(signed, 6);
+    for k in transfers {
+        assert!(takes(state, k.nonce, id(ME)), "{} afterwards", k.nonce);
+    }
+    assert!(!takes(taken(state, 5), 5, id(ME)), "once");
 
-    // Drive's state once the update took nonce 6 and 5 is missing below it.
-    let missing = 1 << dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES;
-    assert!(super::super::withdrawal::takes(6 | missing, 5, id(ME)));
-    assert!(!super::super::withdrawal::takes(6, 5, id(ME)), "once used");
-    assert!(super::super::withdrawal::takes(6 | missing, 28, id(ME)));
+    let (signed, state) = signed_beside(&[kept(2, 5, None), kept(3, 7, Some(1))]);
+    assert_eq!(signed, 7);
+    assert!(takes(state, 5, id(ME)) && !takes(state, 7, id(ME)));
 }
 
 /// A failed update whose keys are there proves nothing about its own nonce:

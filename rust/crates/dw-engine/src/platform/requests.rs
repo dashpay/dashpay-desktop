@@ -34,6 +34,7 @@ use dpp::system_data_contracts::dashpay_contract;
 use platform_wallet::changeset::KeyWithBreadcrumb;
 use platform_wallet::{AutoAcceptProofSource, ContactRequest, PlatformWallet, PlatformWalletError};
 
+use super::app_connect::refused_unsent;
 use super::balances::now_ms;
 use super::contacts::{Eligibility, RequestOutcome};
 use super::contacts_model::identifier;
@@ -815,9 +816,10 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
 /// what this session signed or saw used. It leaves out the nonce of a request a
 /// person approved in DashPay Sign and can still send again: Platform takes
-/// that one before or after this. One that changes the identity's keys itself is waited for
-/// while its revision is still ahead of `revision`, the identity's: both would
-/// take the same. Nothing is signed or redeemed yet.
+/// that one before or after this. A key change that may still execute on the
+/// same `revision`, an earlier one of this session or one kept in DashPay Sign,
+/// shares its nonce instead: only one of the two can execute, and Platform
+/// charges nothing for the other. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
@@ -871,11 +873,15 @@ async fn update_nonce(
     }
     let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
     kept.retain(|k| takes(state, k.nonce, identity));
-    if let Some(k) = (kept.iter()).find(|k| k.revision.is_some_and(|r| r > revision)) {
-        return Err(CreditsError::MovePending {
-            id: hex::encode(k.transition_hash),
-        }
-        .into());
+    let same_revision = (nonces.key_change_on(identity, revision))
+        .filter(|k| takes(state, *k, identity))
+        .or_else(|| {
+            let next = revision.checked_add(1);
+            let same = kept.iter().filter(|k| k.revision == next);
+            same.map(|k| k.nonce).min()
+        });
+    if let Some(nonce) = same_revision {
+        return Ok(nonce);
     }
     while kept.iter().any(|k| k.nonce == nonce) {
         nonce = nonce.saturating_add(1);
@@ -925,7 +931,7 @@ async fn keep_keys(
     revision: u64,
     keys: Vec<IdentityPublicKey>,
 ) -> Result<(), ContactError> {
-    let mut state = wallet.state_mut().await;
+    let mut state = (crate::wallet_read::info_mut_of(wallet).await).map_err(PlatformError::from)?;
     let managed = (state.identity_manager)
         .managed_identity_mut(&pair.identity)
         .ok_or_else(not_found)?;
@@ -1005,6 +1011,8 @@ pub(super) async fn enable_keys(
         })
     })?;
     let keys: Vec<IdentityPublicKey> = keys.into_values().collect();
+    let nonces = &session.withdrawal_nonces;
+    nonces.key_change_signed(identity, nonce, current.revision());
     let written = leased(
         &lease,
         net.add_keys(&current, master_key_id, keys.clone(), nonce, &signer),
@@ -1014,6 +1022,9 @@ pub(super) async fn enable_keys(
     permit.finish(written.is_ok());
     drop(lease);
     if let Err(e) = written {
+        if refused_unsent(&e) {
+            nonces.key_change_unsent(identity);
+        }
         // Whether it landed despite that: Platform's word on the keys.
         let (after, _) = match read_together(net, wallet, &pair).await {
             Ok(read) => read,
@@ -1028,7 +1039,7 @@ pub(super) async fn enable_keys(
         note_charge(&identity, before, after.balance());
         return Ok(());
     }
-    session.withdrawal_nonces.advance_floor(identity, nonce);
+    nonces.advance_floor(identity, nonce);
     keep_keys(wallet, &pair, index, current.revision() + 1, keys).await?;
     match read_together(net, wallet, &pair).await {
         Ok((after, _)) => note_charge(&identity, before, after.balance()),

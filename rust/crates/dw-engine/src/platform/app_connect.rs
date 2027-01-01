@@ -1365,7 +1365,7 @@ async fn earlier_approval(
 /// An update error that proves nothing was sent. Any other, the library's
 /// flattened broadcast failures included, may follow an accepted update,
 /// so its keys may still land.
-fn refused_unsent(e: &PlatformError) -> bool {
+pub(super) fn refused_unsent(e: &PlatformError) -> bool {
     matches!(
         e,
         PlatformError::SignerUnavailable

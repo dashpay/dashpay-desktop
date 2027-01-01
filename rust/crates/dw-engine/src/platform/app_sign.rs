@@ -36,6 +36,7 @@ use dpp::state_transition::identity_credit_transfer_transition::accessors::Ident
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dw_uri::sign::{SignAge, SignUri};
 use dw_vault::{GrantKind, GrantPurpose};
@@ -142,8 +143,8 @@ pub(super) struct HeldNonce {
 }
 
 impl HeldNonce {
-    /// `None` for a transition without an identity nonce (a batch takes one of
-    /// its contract's).
+    /// `None` for a transition without an identity nonce (a batch and the
+    /// changes of a contract take one of the contract's).
     fn of(st: &StateTransition, transition_hash: [u8; 32]) -> Option<Self> {
         let nonce = match st {
             StateTransition::IdentityCreditTransfer(t) => t.nonce(),
@@ -153,6 +154,7 @@ impl HeldNonce {
             StateTransition::IdentityKeyLimitsUpdate(t) => t.nonce(),
             StateTransition::ShieldFromIdentity(t) => t.nonce(),
             StateTransition::DataContractCreate(t) => t.identity_nonce(),
+            StateTransition::MasternodeVote(t) => t.nonce(),
             _ => return None,
         };
         Some(Self {
