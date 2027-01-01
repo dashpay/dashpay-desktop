@@ -4,6 +4,7 @@
 
 import { fixtureUrl } from "../helpers";
 import { expect, test, type Page } from "./base";
+import { fromMore, openPhone } from "./phone";
 
 const BACK = /reinstall|earlier version|version you used before/i;
 const KEEP = "Don't remove the app: that deletes the wallet data on this phone";
@@ -15,6 +16,7 @@ const SCREENS = [
   ["refusedRestore", "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused"],
   ["retiredBackup", "&openRefused=retiredBackup", "store-refused"],
   ["damaged", "&openRefused=damaged", "store-refused"],
+  ["notPrivate", "&notPrivate=otherWritable", "store-not-private"],
   ["retry", "&openRetry=yes", "store-retry"],
   ["incomplete", "&openRestore=incomplete:other", "store-restore"],
   ["notStarted", "&openRestore=notStarted:fileVanished", "store-restore"],
@@ -26,11 +28,20 @@ async function open(page: Page, project: string, extra: string, testId: string) 
   await page.getByTestId(testId).waitFor();
 }
 
+type Share = { supportLog?: boolean; text?: string };
+const recordShares = (page: Page) =>
+  page.addInitScript(() => {
+    const w = window as unknown as { __shared: unknown[] };
+    w.__shared = [];
+    navigator.share = async (data) => void w.__shared.push(data);
+  });
+const shares = (page: Page) => page.evaluate(() => (window as unknown as { __shared: Share[] }).__shared);
+
 for (const [name, extra, testId] of SCREENS)
   test(`${name}: says to keep the app, and every button can be reached on a small phone with large text`, async ({ page }, info) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await open(page, info.project.name, `${extra}&textScale=1.5`, testId);
-    const text = page.getByTestId(`${testId}-text`);
+    const text = page.getByTestId(testId);
     await expect(text).toContainText("Don't remove the app");
     await expect(text).not.toContainText(BACK);
     await expect(text).not.toContainText("DashPay Desktop");
@@ -43,18 +54,14 @@ for (const [name, extra, testId] of SCREENS)
   });
 
 test("a file only the earlier version opens offers the report with the app's log, and the share sheet takes it", async ({ page }, info) => {
-  await page.addInitScript(() => {
-    const w = window as unknown as { __shared: unknown[] };
-    w.__shared = [];
-    navigator.share = async (data) => void w.__shared.push(data);
-  });
+  await recordShares(page);
   await open(page, info.project.name, "&openRefused=refusedPrevious", "store-refused");
   await expect(page.getByTestId("store-refused-text")).toContainText(KEEP);
   await expect(page.getByTestId("store-refused").locator("button")).toHaveText(["Report a problem", "Quit"]);
   await page.getByTestId("store-refused-button-storeUpgrade.refused.report").tap();
   await expect(page.getByTestId("contact-support-diagnostics")).toContainText("Logs: attached.");
   await page.getByTestId("contact-support-share").tap();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __shared: { supportLog?: boolean }[] }).__shared.map((s) => s.supportLog))).toEqual([true]);
+  await expect.poll(async () => (await shares(page)).map((s) => s.supportLog)).toEqual([true]);
 });
 
 test("Restore earlier data says the app closes and the data is upgraded again", async ({ page }, info) => {
@@ -88,4 +95,27 @@ test("Shielded that couldn't open asks to close the app and open it again", asyn
   await page.getByTestId("shielded-closed-open").tap();
   await expect(page.getByTestId("shielded-closed-text")).toContainText("Close DashPay and open it again");
   await expect(page.getByTestId("shielded-closed-restart")).toHaveText("Close DashPay");
+});
+
+test("Shielded that couldn't open reports with the app's log too", async ({ page }, info) => {
+  await recordShares(page);
+  await page.goto(fixtureUrl("shielded-closed-failed", "light", `&device=${osOf(info.project.name)}`));
+  await page.getByTestId("shielded-closed-open").tap();
+  await page.getByTestId("shielded-closed-report").tap();
+  await page.getByTestId("contact-support-share").tap();
+  await expect.poll(async () => (await shares(page)).map((s) => s.supportLog)).toEqual([true]);
+});
+
+test("a network whose data is damaged is the one the report names, not the one still open", async ({ page }, info) => {
+  await recordShares(page);
+  await openPhone(page, "funded", "light", "", osOf(info.project.name));
+  await fromMore(page, "settings-advanced");
+  await page.getByTestId("settings-network-choice-row").tap();
+  await page.evaluate(() => void (window.__dwFixture!.world.networkSwitch = { damaged: "mainnet" }));
+  await page.getByTestId("settings-network-choice-mainnet").tap();
+  await page.getByTestId("network-switch-confirm").tap();
+  await page.getByTestId("store-refused-button-storeUpgrade.refused.report").tap();
+  const report = page.getByTestId("contact-support-diagnostics");
+  await expect(report).toContainText("Network: mainnet");
+  await expect(report).toContainText("Sync: unavailable");
 });

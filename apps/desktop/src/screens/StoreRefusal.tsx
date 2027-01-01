@@ -220,14 +220,14 @@ function useActions(folder?: string) {
 
 /** What a screen's Report a problem opens: on a phone Settings' report, which goes to the share sheet with
  * the app's log and needs no open wallet; on a computer the issues page, its log being a file there. */
-function useReport(actions: OpenFailureActions): [run: (action: ButtonAction, reopen: () => void) => void, sheet: ReactNode] {
+export function useReport(actions: OpenFailureActions, refused: ChosenNetwork | null = null): [run: (action: ButtonAction, reopen: () => void) => void, sheet: ReactNode] {
   const [open, setOpen] = useState(false);
   const run = (action: ButtonAction, reopen: () => void) => {
     if (action !== "report" || !device.info.mobile) return perform(actions, action, reopen);
     actions.clear();
     setOpen(true);
   };
-  return [run, open && <SupportSheet onClose={() => setOpen(false)} />];
+  return [run, open && <SupportSheet refused={refused} onClose={() => setOpen(false)} />];
 }
 
 /** Runs a screen button's action; `reopen` tries the open again. */
@@ -582,7 +582,7 @@ export interface OpenFailureScreenProps {
 
 export function StoreRefusalScreen({ refusal, onReopen, retrying, recoveryNetwork = null, onBack }: OpenFailureScreenProps & { refusal: StoreRefusedData; recoveryNetwork?: ChosenNetwork | null; onBack?: () => void }) {
   const exit = useActions(refusal.folder);
-  const [run, report] = useReport(exit);
+  const [run, report] = useReport(exit, recoveryNetwork);
   const offersRestore = refusal.screen.buttons.some((b) => buttonAction(b.key) === "restore");
   const restoreAvailable = useRestoreAvailable(offersRestore).data === true;
   const [confirming, setConfirming] = useState<"restore" | "recover" | null>(null);

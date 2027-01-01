@@ -33,11 +33,17 @@ export const storeUpgrade = {
   },
   notPrivate: {
     title: "DashPay Desktop can't use this data folder",
+    "title@mobile": "DashPay Desktop can't use its wallet data",
     text: "Other accounts on this computer can change files in {folder}. To keep your wallet safe, DashPay Desktop won't open it until only your account can change that folder.\n\nChange the folder's permissions so only you can write to it, then try again. Your wallet files weren't changed.",
+    "text@mobile":
+      "Something else on this phone can change DashPay Desktop's wallet data. To keep your wallet safe, DashPay Desktop won't open it. Your wallet data wasn't changed.\n\nDon't remove the app: that deletes the wallet data on this phone. Close DashPay Desktop and open it again. If you see this again, choose Report a problem.",
     reason: {
       groupWritable: "Your group can write to it.",
+      "groupWritable@mobile": "Its permissions let others write to it.",
       otherWritable: "Every account can write to it.",
+      "otherWritable@mobile": "Its permissions let others write to it.",
       otherOwner: "Another account owns it.",
+      "otherOwner@mobile": "It belongs to another account.",
     },
     retry: "Try again",
     report: "Report a problem",

@@ -211,8 +211,12 @@ describe("the store refusal screen", () => {
     it("names no restart, folder or hardware wallet, which a phone doesn't have", () => {
       const shown = (k: string) => ENGLISH.get(`${k}@mobile`) ?? ENGLISH.get(k);
       for (const key of ENGLISH.keys())
-        if (/^storeUpgrade\.(?:refused|retry|recover|restore\.(?:confirm|refused|noSpace|held|notStarted|incomplete|holdsUnchecked|foreign))\./.test(key) && variantBase(key) === null)
-          expect(shown(key), key).not.toMatch(/restart|\{folder\}|folder|hardware wallet|\bdisk\b/i);
+        if (/^storeUpgrade\.(?:refused|retry|recover|notPrivate|restore\.(?:confirm|refused|noSpace|held|notStarted|incomplete|holdsUnchecked|foreign))\./.test(key) && variantBase(key) === null)
+          expect(shown(key), key).not.toMatch(/restart|\{folder\}|folder|computer|hardware wallet|\bdisk\b/i);
+      for (const key of ["onboarding.failure.storage", "transfer.shielded.closed.inUse", "transfer.shielded.closed.failed"]) {
+        expect(ENGLISH.has(key), key).toBe(true);
+        expect(shown(key), key).not.toMatch(/restart/i);
+      }
     });
 
     it.each(["ios", "android"] as const)("says on every refusal not to remove the app (%s)", (os) => {
@@ -1187,7 +1191,7 @@ describe("the not-private screen", () => {
   it("keeps the copy: the folder in the text, a reason line per reason, Report a problem as Settings labels it", () => {
     expect(N.text).toContain("{folder}");
     expect(N.text.split("\n\n")).toHaveLength(2);
-    expect(Object.keys(N.reason)).toEqual([...NOT_PRIVATE_REASONS]);
+    expect(Object.keys(N.reason).filter((k) => variantBase(k) === null)).toEqual([...NOT_PRIVATE_REASONS]);
     expect(N.report).toBe(en.settings.about.links.issues);
     expect(N.retry).toBe(en.app.tryAgain);
   });

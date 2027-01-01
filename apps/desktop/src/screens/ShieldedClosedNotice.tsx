@@ -8,7 +8,7 @@ import { useModel } from "../onboarding/model";
 import { SHIELDED_CLOSED_TEXT, shieldedClosedReason, type ShieldedClosedReason } from "../shielded/flow";
 import { NoticeRow } from "./HomeNotice";
 import { FailedLink } from "./settings/About";
-import { OpenFailureActions } from "./StoreRefusal";
+import { OpenFailureActions, useReport } from "./StoreRefusal";
 
 /** Home's notice while the upgrade's move of the old Shielded records stopped: Shielded stays closed
  * this session; the rest of the wallet is open. Home says so in one line; its sheet says why, with
@@ -102,6 +102,7 @@ function InUseNotice({ actions }: { actions: OpenFailureActions }) {
 function ClosedSheetBody({ reason, actions }: { reason: ShieldedClosedReason; actions: OpenFailureActions }) {
   const tr = useT();
   useModel(actions);
+  const [run, sheet] = useReport(actions);
   const restart = reason === "in_use" || reason === "failed";
   const report = reason !== "in_use";
   return (
@@ -126,7 +127,7 @@ function ClosedSheetBody({ reason, actions }: { reason: ShieldedClosedReason; ac
           </DashButton>
         )}
         {report && (
-          <DashButton variant={restart ? "plainBlue" : "filledBlue"} size="large" data-testid="shielded-closed-report" disabled={actions.running} onClick={() => void actions.report()}>
+          <DashButton variant={restart ? "plainBlue" : "filledBlue"} size="large" data-testid="shielded-closed-report" disabled={actions.running} onClick={() => run("report", () => {})}>
             {tr("settings.about.links.issues")}
           </DashButton>
         )}
@@ -136,6 +137,7 @@ function ClosedSheetBody({ reason, actions }: { reason: ShieldedClosedReason; ac
           {tr("settings.about.links.issuesHint")}
         </p>
       )}
+      {sheet}
     </div>
   );
 }
