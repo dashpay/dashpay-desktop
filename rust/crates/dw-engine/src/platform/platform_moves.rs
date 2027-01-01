@@ -1679,6 +1679,16 @@ impl MoveRecord {
         }
     }
 
+    /// The done move's fee and its group's debit are not known, as the balances
+    /// read with it did not verify. What its inputs fell by stays that read's: the
+    /// same read explains the fall it shows.
+    fn debit_unknown(&mut self) {
+        self.fee_taken = None;
+        if let Some(group) = &mut self.group {
+            group.debit = None;
+        }
+    }
+
     /// Done for its group (module doc, Moves): the inputs' proved debit
     /// since this move's plan, no payout or fee attributed, and each
     /// input's fall the group's.
@@ -1865,7 +1875,9 @@ pub(crate) fn settle_with(moves: &mut [MoveRecord], seen: &Seen, exits: &Exits) 
         changed.extend(group);
     }
     for (i, m) in moves.iter_mut().enumerate() {
-        if !m.holds() {
+        // A payout's group has a way out only once a verified read shows its
+        // nonces unused.
+        if !m.holds() || (!seen.strict && paying.contains(&m.key())) {
             continue;
         }
         match m.seen_at {
@@ -1934,11 +1946,15 @@ pub(crate) fn payout_document(record: &MoveRecord, network: Network) -> Option<S
     withdrawal_id(record, network).map(|id| hex::encode(id.to_buffer()))
 }
 
-/// Whether what settles a payment to a contact must be verified as its payee
-/// is: also when the session can't say.
+/// Whether an answer that settles a move must be verified under `rule`: also
+/// when the session can't say.
+fn gated(session: &NetworkSession, rule: Rule5) -> bool {
+    rule == Rule5::Enforce && (session.live()).map_or(true, |l| l.provenance.fallback_used())
+}
+
+/// [`gated`] for what settles a payment to a contact, as its payee is.
 fn payouts_gated(session: &NetworkSession) -> bool {
-    session.trust.strict_rule_5() == Rule5::Enforce
-        && (session.live()).map_or(true, |l| l.provenance.fallback_used())
+    gated(session, session.trust.strict_rule_5())
 }
 
 /// A restored payout's document `id` (hex), verified ([`payouts_gated`]):
@@ -2089,6 +2105,9 @@ pub(crate) fn settle_payouts(
             }
             if unknown_winner.is_some() && present.contains(&i) {
                 moves[i].unattributed = true;
+            }
+            if !seen.strict && moves[i].state == PlatformActivityState::Done {
+                moves[i].debit_unknown();
             }
         }
         changed.extend(group);
@@ -3330,8 +3349,7 @@ async fn exits(
             continue;
         };
         let (read, tally) = trust::scoped(net.withdrawal_document(id)).await;
-        let gated = session.trust.rule_5() == Rule5::Enforce
-            && session.live().is_ok_and(|l| l.provenance.fallback_used());
+        let gated = gated(session, session.trust.rule_5());
         match read {
             Ok(_) if gated && !tally.verified() => {
                 tracing::info!(id = %exit.id, "an exit's document read was unverified");
@@ -3476,8 +3494,8 @@ async fn read(
         let used = provenance.fallback_used();
         let gated = session.trust.rule_5() == Rule5::Enforce && used;
         if !gated || tally.verified() {
-            let gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
-            break (read, !gated || tally.verified());
+            let payouts_gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
+            break (read, !payouts_gated || tally.verified());
         }
         if deadline.is_none_or(|end| tokio::time::Instant::now() + waits.retry >= end) {
             return Err(Refusal::Unverified.platform());
