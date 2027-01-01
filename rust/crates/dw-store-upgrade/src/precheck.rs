@@ -12,10 +12,10 @@ use platform_wallet_storage::{
 };
 
 use crate::adopters::Adopters;
-use crate::classify::{Classification, ForkState, classify};
+use crate::classify::{Classification, ForkState, REFINERY, classify};
 use crate::error::{Result, StoreUpgradeError};
 use crate::snapshot::{STORE_FILES, damaged};
-use crate::sql::{map_sqlite, open_existing, open_immutable};
+use crate::sql::{has_table, integrity_report, map_sqlite, open_existing, open_immutable};
 
 /// What a network directory's `wallet.sqlite` is to this build.
 #[derive(Debug)]
@@ -198,18 +198,50 @@ pub(crate) fn classify_file(
     opened: rusqlite::Result<rusqlite::Connection>,
     adopters: &Adopters,
 ) -> Result<Classification> {
-    match opened
-        .map_err(map_sqlite(context))
-        .and_then(|conn| classify(&conn, adopters))
-    {
-        Err(StoreUpgradeError::Sqlite { source, .. }) if damaged(&source) => Ok(
-            Classification::Refuse(StoreUpgradeError::SnapshotSourceDamaged {
-                store: STORE_FILES[0].into(),
-                detail: source.to_string(),
-            }),
-        ),
-        found => found,
+    let refuse = |detail: String| {
+        Classification::Refuse(StoreUpgradeError::SnapshotSourceDamaged {
+            store: STORE_FILES[0].into(),
+            detail,
+        })
+    };
+    let conn = opened.map_err(map_sqlite(context));
+    match conn.and_then(|conn| Ok((classify(&conn, adopters)?, conn))) {
+        Ok((Classification::Refuse(reason), _)) => Ok(Classification::Refuse(reason)),
+        Ok((found, conn)) => Ok(damage_inside(&conn).map_or(found, refuse)),
+        Err(StoreUpgradeError::Sqlite { source, .. }) if damaged(&source) => {
+            Ok(refuse(source.to_string()))
+        }
+        Err(e) => Err(e),
     }
+}
+
+/// What SQLite finds damaged in a file whose schema reads. Upstream's open
+/// asks the same of a file with a schema history and refuses every answer but
+/// "ok", but only once a log beside the file has been applied to it. What is no
+/// finding is left to that open.
+fn damage_inside(conn: &rusqlite::Connection) -> Option<String> {
+    if has_table(conn, REFINERY).ok()? {
+        finding(integrity_report(conn))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn finding(report: rusqlite::Result<Vec<String>>) -> Option<String> {
+    match report {
+        Ok(lines) if lines == ["ok"] || lines.iter().any(|l| unread_page(l)) => None,
+        Ok(lines) => Some(format!("integrity_check: {}", lines.join("; "))),
+        Err(e) => damaged(&e).then(|| e.to_string()),
+    }
+}
+
+/// Whether `line` of SQLite's report names a page the machine could not read:
+/// "Tree 8 page 9: unable to get the page. error code=266".
+fn unread_page(line: &str) -> bool {
+    use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_NOTADB};
+    line.rsplit_once("error code=")
+        .and_then(|(_, code)| code.trim().parse::<i32>().ok())
+        .is_some_and(|code| ![SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)))
 }
 
 /// What the rehearsal's copy can't show: upstream's real open refuses a

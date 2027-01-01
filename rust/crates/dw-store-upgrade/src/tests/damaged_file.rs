@@ -7,8 +7,8 @@ use super::review_fixes::hot_wal;
 use super::*;
 use crate::copy::ProvedState;
 use crate::error::StoreUpgradeError;
-use crate::precheck::{Precheck, classify_file, precheck_locked_with, precheck_with};
-use crate::sql::open_existing;
+use crate::precheck::{Precheck, classify_file, finding, precheck_locked_with, precheck_with};
+use crate::sql::{integrity_ok, open_existing, open_immutable};
 
 /// Writes to one table's page and no other: never to page 1, the file's header.
 const ONE_ROW: &str = "UPDATE refinery_schema_history SET applied_on = '2001-02-03T04:05:06Z' \
@@ -232,4 +232,119 @@ fn a_file_that_may_not_be_read_is_no_damaged_file() {
             assert_opens(&f, name);
         }
     }
+}
+
+/// Overwrites the first page of one table, or of one index, that no check of
+/// the schema reads.
+fn damage_page(f: &Fixture, kind: &str) {
+    let page: usize = Connection::open(f.wallet())
+        .unwrap()
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE type = ?1 AND rootpage > 0 \
+             AND tbl_name NOT LIKE '%schema_history%' ORDER BY rootpage LIMIT 1",
+            [kind],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut bytes = fs::read(f.wallet()).unwrap();
+    bytes[(page - 1) * 4096..page * 4096].fill(0x5a);
+    fs::write(f.wallet(), bytes).unwrap();
+}
+
+#[test]
+fn a_page_damaged_inside_the_file_is_refused_with_its_log_as_without() {
+    for with_log in [false, true] {
+        for kind in ["table", "index"] {
+            for (name, f) in stores() {
+                damage_page(&f, kind);
+                if with_log {
+                    hot_wal(&f, ONE_ROW);
+                }
+                assert_damaged(&f, &format!("{name}, {kind}, log {with_log}"));
+            }
+        }
+    }
+}
+
+/// Upstream opens a file without a schema history unasked, so it is not asked
+/// about here either.
+#[test]
+fn a_file_without_a_schema_history_is_not_read_through() {
+    let f = current();
+    fs::remove_file(f.wallet()).unwrap();
+    exec(
+        &f.wallet(),
+        "CREATE TABLE other (a TEXT); INSERT INTO other VALUES ('x')",
+    );
+    damage_page(&f, "table");
+    assert!(!integrity_ok(&open_immutable(&f.wallet()).unwrap()).unwrap_or(false));
+    assert!(matches!(checked(&f).unwrap(), Precheck::NotForked));
+}
+
+/// SQLite reports a page it could not read as a line of its answer.
+#[test]
+fn what_the_machine_could_not_read_is_no_damage() {
+    use rusqlite::ffi;
+    let line = |code: i32| {
+        vec![
+            "*** in database main ***".to_string(),
+            format!("Tree 8 page 9: unable to get the page. error code={code}"),
+        ]
+    };
+    for code in [
+        ffi::SQLITE_IOERR,
+        ffi::SQLITE_IOERR_READ,
+        ffi::SQLITE_NOMEM,
+        ffi::SQLITE_FULL,
+        ffi::SQLITE_BUSY,
+        ffi::SQLITE_PERM,
+        ffi::SQLITE_CANTOPEN,
+        ffi::SQLITE_INTERRUPT,
+    ] {
+        assert_eq!(finding(Ok(line(code))), None, "{code}");
+        let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert_eq!(finding(Err(failed)), None, "{code}");
+    }
+    for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_NOTADB] {
+        assert!(finding(Ok(line(code))).is_some(), "{code}");
+        let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert!(finding(Err(failed)).is_some(), "{code}");
+    }
+    assert!(finding(Ok(vec!["row 1 missing from index i".into()])).is_some());
+    assert_eq!(finding(Ok(vec!["ok".into()])), None);
+}
+
+/// The check calls a file damaged exactly when upstream's open refuses it, for
+/// damage anywhere behind the header's page.
+#[test]
+fn the_check_and_the_open_agree_on_random_damage() {
+    let whole = fs::read(current().wallet()).unwrap();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % n as u64).unwrap()
+    };
+    let (mut refused, mut opened) = (0, 0);
+    for i in 0..200 {
+        let f = current();
+        let mut bytes = whole.clone();
+        let at = 4096 + below(bytes.len() - 4096 - 16);
+        match i % 4 {
+            0 => bytes[at / 4096 * 4096..][..4096].fill(0),
+            1 => bytes[at..at + 16].fill_with(|| below(256) as u8),
+            2 => bytes[at] ^= 1 << below(8),
+            _ => bytes.truncate(at / 4096 * 4096),
+        }
+        fs::write(f.wallet(), &bytes).unwrap();
+        let damaged = matches!(checked(&f), Ok(Precheck::Refuse { .. }));
+        let opens = SqlitePersister::open(config(&f.net)).is_ok();
+        assert_eq!(damaged, !opens, "damage {i} at {at}");
+        *(if opens { &mut opened } else { &mut refused }) += 1;
+    }
+    assert!(
+        refused > 20 && opened > 20,
+        "{refused} refused, {opened} opened"
+    );
 }
