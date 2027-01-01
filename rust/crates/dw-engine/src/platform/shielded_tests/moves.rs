@@ -5029,7 +5029,7 @@ fn a_proof_takes_none_of_the_checks_time() {
                 true => move_progress::proving(long).await,
                 false => long.await,
             }
-            Ok::<_, ShieldedError>(move_progress::passes_check())
+            Ok::<_, ShieldedError>(move_progress::passes_check()())
         };
         let call = move_progress::limited(s, call);
         let ended =
