@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Archivo",
   "settings.backups.fileFormat": "Formato del archivo",
   "settings.backups.filePathLabel": "Ruta completa del archivo",
+  "settings.backups.files.alsoInCore": "Si también usas esta billetera en Dash Core, Dash Core puede no detectar pagos que hagas aquí. Entonces puede mostrar Dash de más, y un pago desde allí puede no confirmarse nunca. Antes de pagar desde Dash Core, desbloquea allí la billetera y elige Ventana ▸ Reparar ▸ Reescanear cadena.",
   "settings.backups.files.backupPassphrase": "Contraseña de la copia",
   "settings.backups.files.backupPassphraseHint": "Necesitas esta contraseña para restaurar la copia de seguridad.",
   "settings.backups.files.backupUnlocked": "La copia de seguridad está protegida con la contraseña de tu billetera.",

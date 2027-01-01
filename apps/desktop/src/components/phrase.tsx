@@ -348,6 +348,11 @@ export function PhraseInput({
           {PhraseText.coreConfirm}
         </label>
       )}
+      {coreConfirm?.checked && entry.valid && entry.coreOnly && (
+        <p className="form-hint" role="note" data-testid={`${testId}-also-in-core`}>
+          {t("settings.backups.files.alsoInCore")}
+        </p>
+      )}
     </div>
   );
 }

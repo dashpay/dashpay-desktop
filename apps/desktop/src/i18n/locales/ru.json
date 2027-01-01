@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Файл",
   "settings.backups.fileFormat": "Формат файла",
   "settings.backups.filePathLabel": "Полный путь к файлу",
+  "settings.backups.files.alsoInCore": "Если вы используете этот кошелёк и в Dash Core, Dash Core может не заметить платежи, сделанные здесь. Тогда он может показывать больше Dash, чем есть, а платёж из него может так и не подтвердиться. Прежде чем платить из Dash Core, разблокируйте там кошелёк и выберите «Окно ▸ Восстановление ▸ Пересканировать цепочку».",
   "settings.backups.files.backupPassphrase": "Парольная фраза копии",
   "settings.backups.files.backupPassphraseHint": "Эта парольная фраза понадобится для восстановления копии.",
   "settings.backups.files.backupUnlocked": "Копия защищена парольной фразой вашего кошелька.",
