@@ -434,6 +434,7 @@ fn a_platform_flow_lease_fails_closed_at_the_shielded_spend_key() {
     let lib = f.hooked();
     let s = Arc::clone(&f.session);
     let grants = vec![f.credits_grant()];
+    f.approve(&grants[0], BOB, credits());
     let lease = (f.engine)
         .block_on(async move {
             let flow = FlowKind::ContactPayFromBalance;

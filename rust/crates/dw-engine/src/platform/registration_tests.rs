@@ -5821,6 +5821,9 @@ fn a_payout_lease_starts_or_resumes_no_registration() {
         let f = fixture(false);
         let lib = f.fake();
         let g = f.grant(0, 1_000, Credential::None);
+        let pair = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+        let payment = crate::platform::PlatformPayment::to_contact(pair, 1_000, source);
+        f.session.bind_platform_grant(f.wallet, &g, payment);
         let s = Arc::clone(&f.session);
         let flow = FlowKind::ContactPayFromBalance;
         let id = (f.engine)
