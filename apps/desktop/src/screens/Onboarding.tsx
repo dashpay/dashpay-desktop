@@ -28,7 +28,7 @@ import { useModel } from "../onboarding/model";
 import { OnboardingModel, type OnboardingFlow, type OnboardingStep } from "../onboarding/onboarding";
 import { useT } from "../i18n";
 import { clearWelcomeIntent, saveWelcomeIntent, takeWelcomeIntent } from "../onboarding/welcomeIntent";
-import { saysHowToCopy } from "../settings/files";
+import { isCoreFile, saysHowToCopy } from "../settings/files";
 import { BackupMade, BackupOf, ListedBackupRows, OlderBackup, useBackupWallets } from "./settings/ListedBackups";
 import { bip39PassphraseProblem } from "../onboarding/passphrase";
 import { RecoveryText } from "../onboarding/recovery";
@@ -804,6 +804,11 @@ function FileDetails({ model, network }: { model: OnboardingModel; network: stri
                 {t("settings.backups.files.walletDatCopy")}
               </p>
             )}
+            {isCoreFile(plan.kind) && (
+              <p className="form-hint" role="note" data-testid="restore-file-also-in-core">
+                {t("settings.backups.files.alsoInCore")}
+              </p>
+            )}
             {plan.passphrase && (
               <div className="form-field">
                 <label htmlFor={`${id}-pass`}>{t(backup ? "onboarding.file.backupPassphrase" : "onboarding.file.walletDatPassphrase")}</label>
@@ -1332,10 +1337,17 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
           data-testid="restore-core-compat"
           checked={coreCompat}
           disabled={model.entry.coreOnly}
+          aria-describedby={coreCompat && !model.entry.coreOnly ? `${id}-also-in-core` : undefined}
           onChange={(e) => model.setCoreCompatible(e.target.checked)}
         />
         {t("onboarding.options.coreCompat")}
       </label>
+      {/* A phrase that only Dash Core takes says it under the phrase. */}
+      {coreCompat && !model.entry.coreOnly && (
+        <p id={`${id}-also-in-core`} className="form-hint" role="note" data-testid="restore-option-also-in-core">
+          {t("settings.backups.files.alsoInCore")}
+        </p>
+      )}
       <div className="scan-start" role="group" aria-labelledby={`${id}-scan-title`}>
         <span id={`${id}-scan-title`} className="scan-start-title">
           {t("onboarding.options.scanFrom")}
