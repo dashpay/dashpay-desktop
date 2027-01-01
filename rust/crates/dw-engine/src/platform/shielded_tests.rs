@@ -11626,7 +11626,12 @@ fn probe_pass(
 /// A regtest session with one bound wallet and the shielded store open, so
 /// [`pool::guarded_pass`] runs the engine's whole pass.
 fn pass_fixture() -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
-    let f = super::topup_tests::fixture(true);
+    ready_for_passes(super::topup_tests::fixture(true))
+}
+
+fn ready_for_passes(
+    f: super::topup_tests::Fixture,
+) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
     let manager = f.session.manager().unwrap();
     let (s, m) = (Arc::clone(&f.session), Arc::clone(&manager));
     f.engine.block_on(async move {
@@ -12117,8 +12122,15 @@ const STALLS: Duration = Duration::from_millis(400);
 
 /// [`pass_fixture`] with a note in the account, and [`STALLS`].
 fn note_fixture(value: u64) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
+    note_in(super::topup_tests::fixture(true), value)
+}
+
+fn note_in(
+    f: super::topup_tests::Fixture,
+    value: u64,
+) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
     use platform_wallet::wallet::shielded::{ShieldedStore, SubwalletId};
-    let (f, m) = pass_fixture();
+    let (f, m) = ready_for_passes(f);
     let (s, wallet) = (Arc::clone(&f.session), f.wallet);
     assert!(bound_address(&f.engine, &s, wallet).0.is_bound());
     let version = PlatformVersion::latest().protocol_version;
@@ -12181,19 +12193,32 @@ fn until_stopped(s: &Arc<NetworkSession>) -> impl Future<Output = ()> + Send + '
 /// end. Behind a node that does not answer, or a quorum SPV has not verified,
 /// that took minutes, and every screen that waits for the balance with it. The
 /// status after the cut is the one from before the scan, and says that it is
-/// not up to date. A watch-only wallet beside it, which has no Shielded account,
-/// changes nothing.
+/// not up to date. A watch-only wallet, which has no Shielded account, changes
+/// nothing, whether it was opened before this one or after.
 #[test]
 fn a_balance_read_ends_a_scan_that_reads_nothing() {
     const NOTE: u64 = 100_000_000_000;
-    for parked_on_a_quorum in [false, true] {
-        let (f, m) = note_fixture(NOTE);
-        (f.engine)
-            .block_on(
-                f.session
-                    .import_watch_only(watch_only_xpub(), crate::WatchOnlyOptions::default()),
-            )
-            .unwrap();
+    use super::topup_tests::{fixture_after, options};
+    let watch_only = |engine: &crate::Engine, session: &Arc<NetworkSession>| {
+        let options = crate::WatchOnlyOptions::default();
+        (engine.block_on(session.import_watch_only(watch_only_xpub(), options))).unwrap();
+    };
+    for (parked_on_a_quorum, beside) in [
+        (false, "nothing"),
+        (true, "nothing"),
+        (false, "one before"),
+        (false, "one after"),
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let f = fixture_after(dir, true, options(), |engine, session| {
+            if beside == "one before" {
+                watch_only(engine, session);
+            }
+        });
+        let (f, m) = note_in(f, NOTE);
+        if beside == "one after" {
+            watch_only(&f.engine, &f.session);
+        }
         let rig = QuorumRig::new();
         let (s, wallet, trust) = (Arc::clone(&f.session), f.wallet, Arc::clone(&rig.trust));
         f.engine.block_on(async move {
