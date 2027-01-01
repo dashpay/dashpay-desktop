@@ -505,13 +505,14 @@ fn a_payment_is_on_its_way_until_the_network_took_it() {
 }
 
 #[test]
-fn a_payment_no_peer_took_is_not_sent_and_goes_with_the_next_pass() {
+fn a_payment_no_peer_took_is_not_sent_and_goes_with_the_next_peer() {
     let (heard, f, record, done, another) =
         from_the_hand_off_to(refused_with("no peers connected"));
     assert!(heard.reads_again());
     assert!(done.contains("ready") && another.contains("open"));
     assert_eq!(f.state_of(&record.id), RouteState::Ready);
     assert_eq!(f.setting(&format!("{KEPT}{}", record.id)), None);
+    f.a_peer_comes();
     assert!(sent(&f.auto(), &record.id));
     assert!(f.auto().is_empty());
     assert_eq!(refusal(f.finish(&record.id)), "sent");
@@ -923,6 +924,78 @@ fn a_payment_whose_answer_never_comes_reads_unknown() {
     }
 }
 
+/// The sync goes on while a payment waits for its answer, also once the wallet is
+/// locked, and may stop when the wait is over: with an answer, without one, and
+/// after Resume. What else is being sent keeps it on only where its host says so.
+#[test]
+fn the_sync_may_stop_once_no_payment_waits_for_its_answer() {
+    let stops = |f: &Fixture| {
+        until("the sync may stop", || f.hold());
+        assert_eq!(f.session.spv_state().unwrap(), crate::SpvState::Stopped);
+    };
+    for answered in [true, false] {
+        let peer = Peer::new();
+        let wait = if answered { 600 } else { 60 };
+        let (f, record, txid) = handed_to(&[&peer], &Arc::default(), wait);
+        f.session.lock_vault_sync().unwrap();
+        assert!(!f.hold(), "locked, and it still waits");
+        if answered {
+            f.took(txid);
+        }
+        stops(&f);
+        let state = if answered { sent_as } else { unknown }(txid);
+        f.eventually("how it ended", &record.id, &state);
+    }
+
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    f.resume(&record.id).unwrap();
+    until("the peer has it again", || {
+        peer.got.lock().unwrap().len() > 1
+    });
+    f.session.lock_vault_sync().unwrap();
+    assert!(!f.hold(), "locked, and Resume waits");
+    f.took(txid);
+    stops(&f);
+    f.eventually("the network has it", &record.id, &sent_as(txid));
+
+    let f = fixture(false);
+    f.syncs();
+    let _other = f.session.hand_over.again();
+    assert!(f.hold(), "no payment of Send's");
+}
+
+/// Nor does it once the wallet of that payment is removed, or its network is left.
+#[test]
+fn the_sync_may_stop_once_the_wallet_or_the_network_is_gone() {
+    let peer = Peer::new();
+    let (f, _, _) = handed_to(&[&peer], &Arc::default(), 600);
+    f.relock_and_unlock();
+    assert!(!f.hold(), "locked meanwhile, and it still waits");
+    let wipe = (f.session.vault())
+        .authorize(
+            GrantPurpose::Wipe,
+            Some(&f.wallet.0),
+            Credential::Passphrase(PASS),
+        )
+        .unwrap();
+    let removal = f.session.remove_wallet(f.wallet, wipe.id);
+    f.engine.block_on(removal).unwrap();
+    let begun = Instant::now();
+    until("the sync may stop", || f.hold());
+    assert!(begun.elapsed() < Duration::from_secs(30));
+
+    let peer = Peer::new();
+    let (f, _, _) = handed_to(&[&peer], &Arc::default(), 600);
+    f.session.lock_vault_sync().unwrap();
+    assert!(!f.hold(), "locked, and it still waits");
+    let begun = Instant::now();
+    let f = f.reopen();
+    assert!(begun.elapsed() < Duration::from_secs(30));
+    assert!(!f.session.payment_is_waiting());
+    assert!(f.hold());
+}
+
 /// Nobody waits where the hand-off itself ended without an answer.
 #[test]
 fn a_hand_off_that_ends_without_an_answer_reads_unknown_at_once() {
@@ -974,7 +1047,8 @@ fn what_ends_the_app_waits_for_no_answer() {
 #[test]
 fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     let (one, two) = (Peer::new(), Peer::new());
-    let (f, first, unanswered) = unanswered_by(&[&one, &two], &Arc::default());
+    let heard = Arc::new(Heard::default());
+    let (f, first, unanswered) = unanswered_by(&[&one, &two], &heard);
     f.relock_and_unlock();
     *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(600));
     let second = route_with_approval(&f, Credential::Passphrase(PASS));
@@ -985,6 +1059,8 @@ fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     });
     let txid: Txid = f.bound(&second.id).unwrap().parse().unwrap();
     let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, first.id.clone());
+    std::thread::sleep(Duration::from_secs(1));
+    heard.0.lock().unwrap().clear();
     let cancel = (f.session.rt).spawn(async move {
         session
             .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(unanswered))
@@ -992,12 +1068,47 @@ fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     });
     std::thread::sleep(Duration::from_secs(1));
     assert!(!cancel.is_finished(), "Cancel waits");
+    let waits = |id: &str| f.view(id, Step1Evidence::Unknown).cancel_waits;
+    assert!(waits(&first.id) && !waits(&second.id));
+    let changed = |e: &crate::EngineEvent| matches!(e, crate::EngineEvent::Platform { .. });
+    assert!(heard.hears(changed), "the page reads that it waits");
     let has = |peer: &Peer| peer.got.lock().unwrap().contains(&txid);
     let other = if has(&one) { &two } else { &one };
     other.says(txid);
     let view = f.engine.block_on(cancel).unwrap().unwrap();
     assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    assert!(!view.cancel_waits && !waits(&first.id));
     f.eventually("the network has the second", &second.id, &sent_as(txid));
+}
+
+/// Of two Cancels of a payment one gives up: it still says that Cancel waits, until the
+/// other is over, too.
+#[test]
+fn a_cancel_that_gives_up_leaves_another_waiting() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, unanswered) = unanswered_by(&[&one, &two], &Arc::default());
+    let sending = f.session.payment_broadcasts();
+    let cancel = |wait| {
+        *f.session.hand_over.waits.lock().unwrap() = Some(Duration::from_secs(wait));
+        let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+        let cancel = (f.session.rt).spawn(async move {
+            session
+                .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(unanswered))
+                .await
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        cancel
+    };
+    let waits = || f.view(&record.id, Step1Evidence::Unknown).cancel_waits;
+    let first = cancel(4);
+    let second = cancel(600);
+    assert!(!first.is_finished() && waits());
+    assert!(f.engine.block_on(first).unwrap().is_err(), "it gives up");
+    assert!(!second.is_finished() && waits(), "the other waits");
+    drop(sending);
+    let view = f.engine.block_on(second).unwrap().unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    assert!(!view.cancel_waits && !waits());
 }
 
 /// A new payment to the same recipient goes out meanwhile.
@@ -1330,6 +1441,55 @@ fn a_removal_that_fails_says_nothing_of_a_payment_that_is_resumed() {
     });
     let f = f.reopen();
     assert_eq!(f.state_of(&record.id), unknown(txid));
+}
+
+/// Cancel says that it waits while another payment holds the route lock for its
+/// answer, and no longer once it is over.
+#[test]
+fn cancel_says_that_it_waits_for_another_payment() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let routes = f.engine.block_on(crate::send::route::hold_routes());
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+    let cancel = (f.session.rt).spawn(async move {
+        session
+            .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(txid))
+            .await
+    });
+    let says = || f.view(&record.id, Step1Evidence::Unknown).cancel_waits;
+    until("it says so", says);
+    assert!(!cancel.is_finished());
+    drop(routes);
+    let view = f.engine.block_on(cancel).unwrap().unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    assert!(!view.cancel_waits && !says());
+}
+
+/// A lock leaves a Cancel that waits alone: it goes on when its turn comes.
+#[test]
+fn a_cancel_that_waits_goes_on_while_the_wallet_is_locked() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    f.relock_and_unlock();
+    let routes = f.engine.block_on(crate::send::route::hold_routes());
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+    let cancel = (f.session.rt).spawn(async move {
+        session
+            .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(txid))
+            .await
+    });
+    let says = || f.view(&record.id, Step1Evidence::Unknown).cancel_waits;
+    until("it waits", says);
+    f.session.lock_vault_sync().unwrap();
+    assert!(says() && !cancel.is_finished());
+    drop(routes);
+    let view = f.engine.block_on(cancel).unwrap().unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    let f = f.reopen();
+    assert_eq!(
+        f.state_of(&record.id),
+        RouteState::Cancelled { moved: true }
+    );
 }
 
 fn until(what: &str, mut done: impl FnMut() -> bool) {
