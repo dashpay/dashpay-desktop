@@ -242,6 +242,10 @@ export function creditBalance(credits: string, costs: CostTable | undefined, dis
   return costs ? amount(creditsToDuffs(credits, costs)) : platformAmount(credits, amount);
 }
 
+/** The stuck top-ups as they were read. After a read that failed, none counts as still running. */
+export const stuckAsRead = ({ data = [], isError }: { data?: StuckTopUpFunding[]; isError: boolean }) =>
+  isError ? data.map((s) => ({ ...s, workedOn: null })) : data;
+
 /** The credits block (C1–C8). */
 export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsModel {
   const known = main.balance !== null;
@@ -268,6 +272,9 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
   const stuck = i.stuck
     .filter(ofIdentity(main))
     .map((s): StuckRow => ({ step: s.step, title: s.state === "willBeSent" ? PROFILE_COPY.stuck.willBeSent : PROFILE_COPY.stuck.maybeSent, text: PROFILE_COPY.stuck.text }));
+  // One whose own lock waits above, and whose top-up still runs, has nothing to repair.
+  const waits = new Set(i.pending.filter(ofIdentity(main)).flatMap((p) => (p.proved ? [] : [p.txid])));
+  const underWay = new Set(i.stuck.flatMap((s) => (s.workedOn !== null && waits.has(s.workedOn) ? [s.step] : [])));
   // A stuck funding or a pending lock refuses the next top-up (m4 §2.8): say so before Confirm.
   const reason = i.keyless ? t("home.keysFirst") : stuck.length > 0 ? stuck[0].title : pending.length > 0 ? PROFILE_COPY.credits.pendingFirst : i.toppingUp ? PROFILE_COPY.credits.toppingUp : null;
   return {
@@ -277,7 +284,7 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
     updating: known && main.balanceStale,
     warning,
     pending,
-    stuck,
+    stuck: stuck.filter((s) => !underWay.has(s.step)),
     topUp: { disabled: reason !== null, reason, primary: warning !== null },
     unseen: i.unseen,
   };
