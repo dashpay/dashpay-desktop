@@ -38,6 +38,19 @@ fn the_register_quote_signs_at_platforms_nonces_and_refuses_beside_a_hold() {
     assert_eq!(p.inputs, [(w.address(0), (2, FUNDING))].into());
 }
 
+/// #643: the quote refuses a read behind a done move, as the registration does,
+/// after one more read.
+#[test]
+fn the_register_quote_refuses_a_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    let refused = w.register_quote(FUNDING).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    let p = w.register_quote(FUNDING).unwrap();
+    assert_eq!(p.inputs, [(a, (2, FUNDING))].into());
+}
+
 /// A move whose outcome is unknown refuses the plan.
 #[test]
 fn the_register_quote_refuses_beside_a_pending_move() {

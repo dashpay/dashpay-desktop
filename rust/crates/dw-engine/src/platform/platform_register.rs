@@ -105,7 +105,7 @@ pub(crate) async fn register_fund<'w>(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, wallet_id, addresses, true).await?;
+    let seen = read_to_plan(session, net, wallet_id, addresses, &moves).await?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
