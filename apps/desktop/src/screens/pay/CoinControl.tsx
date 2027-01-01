@@ -205,7 +205,7 @@ function FeeFields({ advanced, onChange, network, onSettled }: Props & { onSettl
   const good = settled && rate !== null && rate !== undefined && rangeProblem === null && custom !== "" ? rate : null;
   // The parsed rate goes up once it settles; `null` holds the payment until it is valid.
   useEffect(() => {
-    if (advanced.fee.kind === "custom" && advanced.fee.duffsPerKb !== good) onChange({ ...advanced, fee: { kind: "custom", duffsPerKb: good } });
+    if (advanced.fee.kind === "custom" && advanced.fee.duffsPerKb !== good) onChange({ ...advanced, fee: { kind: "custom", duffsPerKb: good } }, true);
   }, [advanced, good, onChange]);
   // A phone's Done waits for a rate that can be used.
   useEffect(() => onSettled?.(!isCustom || good !== null), [onSettled, isCustom, good]);
@@ -257,7 +257,10 @@ function FeeFields({ advanced, onChange, network, onSettled }: Props & { onSettl
           placeholder={p ? exact(p.minRelayPerKb, false) : ""}
           aria-invalid={!!problem}
           aria-describedby={problem ? `${id}-rate-error` : undefined}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            onChange(advanced);
+          }}
         />
         <span className="field-error-slot">
           {problem && (
@@ -318,7 +321,8 @@ interface Props {
   walletId: string;
   network: NetworkInfo;
   advanced: Advanced;
-  onChange: (a: Advanced) => void;
+  /** `settled`: what was typed before has been read, and nothing was set just now. */
+  onChange: (a: Advanced, settled?: boolean) => void;
   /** Who the payment goes to, once every amount parses: coin control's summary pays them. */
   recipients: SummaryRecipient[];
   /** The coin list without dash-qt's summary: the payment is no ordinary transaction, and its fee is not that one's. */

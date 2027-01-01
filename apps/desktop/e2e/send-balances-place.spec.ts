@@ -385,17 +385,17 @@ for (const text of ["foo:bar", "0".repeat(30)])
   });
 
 for (const source of ["core", "platform"] as const)
-  test(`what Max filled in before a username stays as a balance is picked for them, while Shielded is still being bound: ${source}`, async ({ page }) => {
+  test(`Max taken before a username, while Shielded is still being bound, was of the Dash wallet alone: it goes as they are found, and stays away as a balance is picked: ${source}`, async ({ page }) => {
     await openPending(page, "isn't bound yet");
     await page.getByTestId("pay-max").click();
     const amount = page.getByTestId("pay-amount");
     await expect(amount).not.toHaveValue("");
-    const filled = await amount.inputValue();
     await page.getByTestId("pay-address").fill(USERNAME);
     await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
     await expect(from(page)).toHaveAttribute("data-source", "auto");
+    await expect(amount).toHaveValue("");
     await page.getByTestId(`pay-from-${source}`).click();
     await expect(from(page)).toHaveAttribute("data-source", source);
     await page.waitForTimeout(500);
-    await expect(amount).toHaveValue(filled);
+    await expect(amount).toHaveValue("");
   });

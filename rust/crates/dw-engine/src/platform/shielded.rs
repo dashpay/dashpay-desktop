@@ -174,6 +174,11 @@ pub struct ShieldedSyncInfo {
     /// one: before the account is established, its balance is worth waiting
     /// for. `None` while the records can't be read.
     pub used: Option<bool>,
+    /// A pass scanned all of the account on this device, in this session or
+    /// an earlier one: with nothing `used`, it found nothing. `None` while
+    /// the mark can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked_before: Option<bool>,
     /// A pass is running.
     pub syncing: bool,
     pub scan: Option<ShieldedScanProgress>,
