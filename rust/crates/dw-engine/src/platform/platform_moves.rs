@@ -1933,11 +1933,15 @@ pub(crate) fn payout_document(record: &MoveRecord, network: Network) -> Option<S
     withdrawal_id(record, network).map(|id| hex::encode(id.to_buffer()))
 }
 
-/// Whether what settles a payment to a contact must be verified as its payee
-/// is: also when the session can't say.
+/// Whether an answer that settles a move must be verified under `rule`: also
+/// when the session can't say.
+fn gated(session: &NetworkSession, rule: Rule5) -> bool {
+    rule == Rule5::Enforce && (session.live()).map_or(true, |l| l.provenance.fallback_used())
+}
+
+/// [`gated`] for what settles a payment to a contact, as its payee is.
 fn payouts_gated(session: &NetworkSession) -> bool {
-    session.trust.strict_rule_5() == Rule5::Enforce
-        && (session.live()).map_or(true, |l| l.provenance.fallback_used())
+    gated(session, session.trust.strict_rule_5())
 }
 
 /// A restored payout's document `id` (hex), verified ([`payouts_gated`]):
@@ -3289,8 +3293,7 @@ async fn exits(
             continue;
         };
         let (read, tally) = trust::scoped(net.withdrawal_document(id)).await;
-        let gated = session.trust.rule_5() == Rule5::Enforce
-            && session.live().is_ok_and(|l| l.provenance.fallback_used());
+        let gated = gated(session, session.trust.rule_5());
         match read {
             Ok(_) if gated && !tally.verified() => {
                 tracing::info!(id = %exit.id, "an exit's document read was unverified");

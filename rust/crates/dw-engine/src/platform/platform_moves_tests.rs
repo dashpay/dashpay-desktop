@@ -197,6 +197,21 @@ fn seen(height: u64, nonces: &[(&str, Option<u32>)]) -> Seen {
     }
 }
 
+/// An answer that settles a move must be verified where the rule enforces it, once
+/// reads that did not verify are possible and when the session can't say.
+#[test]
+fn a_closed_session_asks_for_verified_answers() {
+    let w = World::new();
+    let s = Arc::clone(&w.f.s);
+    let asks = || [Rule5::Enforce, Rule5::Probe, Rule5::Off].map(|rule| gated(&s, rule));
+    assert_eq!(asks(), [false; 3]);
+    *w.net.store.lock().unwrap() = None;
+    (w.f.engine)
+        .block_on(w.f.engine.close_network(crate::DashNetwork::Regtest))
+        .unwrap();
+    assert_eq!(asks(), [true, false, false]);
+}
+
 /// #577: a session that closes between the two reads that settle a payment to a
 /// contact can't say whether its document verified, so the document counts only
 /// if it did.

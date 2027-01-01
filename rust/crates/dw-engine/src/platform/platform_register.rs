@@ -304,8 +304,7 @@ async fn identity(
     seen: &Seen,
 ) -> Option<bool> {
     let (read, tally) = trust::scoped(net.identity_exists(id)).await;
-    let gated = session.trust.rule_5() == Rule5::Enforce
-        && session.live().is_ok_and(|l| l.provenance.fallback_used());
+    let gated = gated(session, session.trust.rule_5());
     match read {
         Ok(_) if gated && !tally.verified() => {
             tracing::info!(%id, "a registration's identity read was unverified");
