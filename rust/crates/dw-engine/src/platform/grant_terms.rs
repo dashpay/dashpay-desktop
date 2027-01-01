@@ -155,7 +155,8 @@ impl GrantTerms {
             .all(|b| b.payment.flow() == flow)
     }
 
-    /// `lease`, redeemed from `grants`, pays what they were issued for.
+    /// `lease`, redeemed from `grants`, pays what the first of them to be issued for
+    /// a payment names, and nothing else.
     pub(crate) fn carry(&self, grants: &[String], lease: &str) {
         if let Some(b) = (self.bound().iter_mut()).find(|b| grants.contains(&b.grant)) {
             b.grant = lease.to_owned();

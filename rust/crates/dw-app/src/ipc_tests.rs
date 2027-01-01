@@ -3002,6 +3002,14 @@ fn a_grant_is_issued_for_the_payment_it_names() {
         "source": "platform",
     });
     demo.err("authorize", authorize(bad), "invalid_argument");
+
+    // Without a wallet there is none to pay from: refused before the passphrase is read.
+    let purpose = named["purpose"].clone();
+    let typed = json!({ "kind": "passphrase", "passphrase": "not this one" });
+    let one = json!({ "purpose": purpose, "walletId": null, "credential": typed });
+    demo.err("authorize", one, "invalid_argument");
+    let set = json!({ "purposes": [purpose], "walletId": null, "credential": typed });
+    demo.err("authorize_set", set, "invalid_argument");
 }
 
 /// After a refused switch: the window, its session, its drafts and the
