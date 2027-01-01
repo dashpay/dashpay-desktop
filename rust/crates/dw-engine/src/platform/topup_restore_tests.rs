@@ -3,7 +3,7 @@
 //! bring-up finds the identity, its scan finds the lock transaction, and
 //! the lock must be tracked as that identity's top-up.
 
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
@@ -13,6 +13,7 @@ use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use dpp::identity::Identity;
 use dpp::identity::v0::IdentityV0;
+use dw_vault::VaultSigner;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::ManagedWalletInfo;
@@ -24,7 +25,8 @@ use platform_wallet::changeset::{
 use platform_wallet::key_wallet_manager::WalletInterface;
 use platform_wallet::manager::startup::{WalletStartupOutcome, WalletStartupStatus};
 use platform_wallet::{
-    AssetLockFundingType, AssetLockStatus, TrackedAssetLock, UNKNOWN_REGISTRATION_SLOT,
+    AssetLockFundingType, AssetLockStatus, PlatformWalletInfo, TrackedAssetLock,
+    UNKNOWN_REGISTRATION_SLOT,
 };
 
 use super::errors::PlatformError;
@@ -36,7 +38,8 @@ use super::restored_locks;
 use super::runtime::guard;
 use super::startup::StartupStatus;
 use super::topup::{TopUpLib, top_up_step};
-use super::topup_tests::{Fixture, PASS, PHRASE, fixture};
+use super::topup_tests::{Fixture, PASS, PHRASE, fixture, fixture_with, options};
+use crate::mempool_sync_tests::stuck_lock_repair_tests::never_sent::Peer;
 use crate::mempool_sync_tests::{deliver, mined};
 use crate::session::Manager;
 use crate::{EngineError, WalletId};
@@ -425,18 +428,65 @@ fn a_cut_off_top_up_after_unsent_ones_is_found() {
     f.stopped();
 }
 
+/// Which keys of the top-up account at `index` are used.
+fn used_keys(info: &PlatformWalletInfo, index: u32) -> Vec<bool> {
+    let account =
+        &info.core_wallet.accounts.identity_topup[&key_wallet::ChildIndex::new_const(index)];
+    let pools = account.managed_account_type().address_pools();
+    let keys = pools[0].addresses().values();
+    keys.map(|k| k.is_used()).collect()
+}
+
 impl Fixture {
     /// The keys of identity `index`'s top-up account in order: whether each
     /// is used.
     fn keys(&self, index: u32) -> Vec<bool> {
         self.engine.block_on(async {
             let wallet = self.session.wallet(&self.wallet).await.unwrap();
-            let state = wallet.state().await;
-            let account = &state.core_wallet.accounts.identity_topup
-                [&key_wallet::ChildIndex::new_const(index)];
-            let pools = account.managed_account_type().address_pools();
-            let keys = pools[0].addresses().values();
-            keys.map(|k| k.is_used()).collect()
+            used_keys(&*wallet.state().await, index)
+        })
+    }
+
+    /// [`Self::keys`] without waiting: `None` while another has the wallet.
+    fn keys_now(&self, index: u32) -> Option<Vec<bool>> {
+        let wallets = self.session.manager().unwrap().wallet_manager_arc();
+        let wallets = wallets.try_read().ok()?;
+        let info = wallets.get_wallet_info(&self.wallet.0).unwrap();
+        Some(used_keys(info, index))
+    }
+
+    /// Lets no DashPay pass start by itself, once the first one ended: that
+    /// one starts a while after the bring-up.
+    fn no_dashpay_passes(&self) {
+        let manager = self.session.manager().unwrap();
+        let passes = manager.dashpay_sync();
+        let ended = || passes.last_sync_unix_seconds().is_some();
+        assert!(eventually("the first DashPay pass", ended));
+        assert!(self.engine.block_on(passes.quiesce()));
+    }
+
+    /// The store of the next refused top-up's end waits: at the first
+    /// barrier it is reached, at the second it goes on.
+    fn hold_next_end(&self) -> Arc<(Barrier, Barrier)> {
+        let ends = |c: &PlatformWalletChangeSet| {
+            (c.asset_locks.as_ref()).is_some_and(|locks| !locks.removed.is_empty())
+        };
+        let held = Arc::new((Barrier::new(2), Barrier::new(2)));
+        let store = self.session.live().unwrap().store;
+        *store.hold_store.lock().unwrap() = Some((Box::new(ends), Arc::clone(&held)));
+        held
+    }
+
+    /// A top-up as the library runs it, without a permit; whether it was
+    /// refused, as no peer is there to take it.
+    fn refused(&self, lib: &PwLib, signer: &VaultSigner, index: u32) -> bool {
+        self.engine.block_on(async {
+            (restored_locks::add_keys(&self.session, self.wallet, index).await).unwrap();
+            let top_up = AssetLockFundingType::IdentityTopUp;
+            (lib.wallet.asset_locks())
+                .create_funded_asset_lock_proof(DUFFS, 0, top_up, index, signer)
+                .await
+                .is_err()
         })
     }
 
@@ -576,14 +626,14 @@ fn two_top_ups_at_once_take_two_keys() {
     f.bring_up(3);
     assert!(eventually("the account", || f.has_account(3)));
     f.sync_started();
+    f.no_dashpay_passes();
     for _ in 0..5 {
         f.sends(3, true);
     }
     assert_eq!(f.keys(3), [true; 5]);
     let (lease, lib) = f.engine.block_on(f.top_up_lease(2 * DUFFS));
     let signer = lease.uncounted_funding_signer().unwrap();
-    let (engine, session, id) = (&f.engine, &f.session, f.wallet);
-    let store = session.live().unwrap().store;
+    let store = f.session.live().unwrap().store;
     let paid = Arc::new(Mutex::new(Vec::new()));
     let pays = Arc::clone(&paid);
     *store.fail_store.lock().unwrap() = Some(Box::new(move |c| {
@@ -597,29 +647,17 @@ fn two_top_ups_at_once_take_two_keys() {
         }
         false
     }));
-    let dropped = Arc::new((Barrier::new(2), Barrier::new(2)));
-    let removes = |c: &PlatformWalletChangeSet| {
-        (c.asset_locks.as_ref()).is_some_and(|locks| !locks.removed.is_empty())
-    };
-    *store.hold_store.lock().unwrap() = Some((Box::new(removes), Arc::clone(&dropped)));
-    let refused = || {
-        engine.block_on(async {
-            restored_locks::add_keys(session, id, 3).await.unwrap();
-            let top_up = AssetLockFundingType::IdentityTopUp;
-            (lib.wallet.asset_locks())
-                .create_funded_asset_lock_proof(DUFFS, 0, top_up, 3, &signer)
-                .await
-                .is_err()
-        })
-    };
+    let held = f.hold_next_end();
+    let top_up = || f.refused(&lib, &signer, 3);
     let (a, b) = std::thread::scope(|t| {
-        let first = t.spawn(refused);
-        dropped.0.wait();
-        let second = t.spawn(refused);
+        let first = t.spawn(top_up);
+        held.0.wait();
+        let second = t.spawn(top_up);
+        // Without waiting, as the store is held until this ends.
         let taken = eventually("a key each", || {
-            f.keys(3).iter().filter(|used| **used).count() == 7
+            (f.keys_now(3)).is_some_and(|keys| keys.iter().filter(|used| **used).count() == 7)
         });
-        dropped.1.wait();
+        held.1.wait();
         assert!(taken);
         (first.join().unwrap(), second.join().unwrap())
     });
@@ -629,6 +667,94 @@ fn two_top_ups_at_once_take_two_keys() {
     assert_eq!(paid.len(), 2);
     assert_ne!(paid[0], paid[1], "a key each");
     assert_eq!(f.keys(3)[..5], [true; 5]);
+    f.stopped();
+}
+
+/// A store write that takes long holds up a read of the wallet only until it
+/// ends, also with another write waiting its turn behind it. The balance the
+/// app shows waits for neither.
+#[test]
+fn a_slow_store_holds_up_the_wallet_only_while_it_writes() {
+    let f = fixture(false);
+    let coin = pays(f.receive_script(), 1);
+    mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
+    f.bring_up(3);
+    assert!(eventually("the account", || f.has_account(3)));
+    f.sync_started();
+    f.no_dashpay_passes();
+    let before = f.keys(3);
+    let (lease, lib) = f.engine.block_on(f.top_up_lease(DUFFS));
+    let signer = lease.uncounted_funding_signer().unwrap();
+    let manager = f.session.manager().unwrap();
+    let held = f.hold_next_end();
+    let (balance_read, balance) = mpsc::channel();
+    let (keys_read, keys) = mpsc::channel();
+    std::thread::scope(|t| {
+        t.spawn(|| assert!(f.refused(&lib, &signer, 3), "no peer"));
+        held.0.wait();
+        t.spawn(|| f.engine.block_on(manager.dashpay_sync().sync_now()));
+        let has_wallet = eventually("the pass has the wallet", || {
+            (0..20).all(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                f.keys_now(3).is_none()
+            })
+        });
+        t.spawn(|| balance_read.send(f.session.balances(&f.wallet).unwrap()));
+        t.spawn(|| keys_read.send(f.keys(3)));
+        let shown = balance.recv_timeout(Duration::from_secs(10));
+        let early = keys.recv_timeout(Duration::from_millis(500));
+        held.1.wait();
+        let read = early.or_else(|_| keys.recv_timeout(Duration::from_secs(20)));
+        assert!(has_wallet);
+        assert!(shown.expect("no wait").is_some());
+        assert_eq!(read.expect("the write ended").len(), before.len());
+    });
+    assert_eq!(f.keys(3), before);
+    drop(lib);
+    f.stopped();
+}
+
+/// A top-up that no peer was there for has its key free again
+/// ([`Fixture::sends`]). One whose lock a peer was given without an answer
+/// keeps its key used, for no later top-up to pay it: while the answer is
+/// awaited, when the app stops then, when none came, and after a start.
+#[test]
+fn an_unanswered_top_up_keeps_its_key_used() {
+    let peer = Peer::new();
+    let opts = crate::SessionOptions {
+        spv_peers: vec![peer.at.to_string()],
+        ..options()
+    };
+    let mut f = fixture_with(false, opts);
+    let coin = pays(f.receive_script(), 1);
+    mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
+    f.bring_up(3);
+    assert!(eventually("the account", || f.has_account(3)));
+    f.sync_started();
+    let connected = || f.session.sync_snapshot().unwrap().connected_peers == 1;
+    assert!(eventually("the peer", connected));
+    let unused = f.keys(3).len();
+    assert_eq!(f.keys(3), vec![false; unused]);
+    let used = |f: &Fixture| {
+        let keys = f.keys(3);
+        assert!(keys[0], "{keys:?}");
+        assert!(keys[1..].iter().all(|used| !used), "{keys:?}");
+        assert_eq!(f.tracked().len(), 1, "its lock is known");
+    };
+    let (out, stopped) = std::thread::scope(|t| {
+        let funded = t.spawn(|| f.fund(3, true));
+        let out = eventually("the lock is out", || !peer.got().is_empty());
+        let stopped = out.then(|| f.crashed());
+        (funded.join().unwrap(), stopped)
+    });
+    let stopped = stopped.expect("the peer has the lock");
+    used(&stopped);
+    stopped.stopped();
+    assert!(out.is_err() && !not_sent(&out), "no answer: {out:?}");
+    used(&f);
+    let _ = f.engine.block_on(f.session.stop_spv());
+    f.reopen(None);
+    used(&f);
     f.stopped();
 }
 

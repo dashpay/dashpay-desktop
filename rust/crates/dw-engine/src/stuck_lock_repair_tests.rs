@@ -25,7 +25,7 @@ use crate::session::NetworkSession;
 use crate::{Engine, EngineError, WalletId};
 
 #[path = "never_sent_lock_tests.rs"]
-mod never_sent;
+pub(crate) mod never_sent;
 #[path = "overtaken_older_coins_tests.rs"]
 mod older_coins;
 

@@ -31,14 +31,14 @@ use crate::platform::{LockOrigin, UnfinishedState};
 use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
 
 /// A peer that takes whatever is sent to it, on every connection.
-struct Peer {
-    at: std::net::SocketAddr,
+pub(crate) struct Peer {
+    pub(crate) at: std::net::SocketAddr,
     got: Arc<Mutex<Vec<Txid>>>,
     connections: Arc<AtomicUsize>,
 }
 
 impl Peer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let at = socket.local_addr().unwrap();
@@ -70,7 +70,7 @@ impl Peer {
         self.connections.load(Ordering::SeqCst)
     }
 
-    fn got(&self) -> Vec<Txid> {
+    pub(crate) fn got(&self) -> Vec<Txid> {
         self.got.lock().unwrap().clone()
     }
 }
