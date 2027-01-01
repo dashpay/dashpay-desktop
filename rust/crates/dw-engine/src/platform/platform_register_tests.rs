@@ -583,7 +583,7 @@ fn a_tampered_plan_signs_nothing() {
 
 /// #643: a stored plan whose nonce a done move took is not signed on reads that
 /// show it free again: refused after one more, with nothing recorded. A current
-/// read drops the plan for a new one.
+/// read gives the plan up, as the nonce is taken and its identity absent.
 #[test]
 fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
     let (w, a) = moved_before();
@@ -609,7 +609,7 @@ fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
 
     w.net.lag(a, false);
     let current = w.pass(&mut row, true).unwrap();
-    assert!(matches!(current, RegisterOutcome::Replan(_)), "{current:?}");
+    assert_eq!(current, RegisterOutcome::PaidFailure);
     assert_eq!(w.net.sent.lock().unwrap().len(), sent);
 }
 
