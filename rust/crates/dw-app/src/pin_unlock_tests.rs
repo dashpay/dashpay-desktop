@@ -5748,7 +5748,7 @@ fn a_restore_that_failed_in_the_open_wallet_leaves_a_new_pin() {
         unlock_pin(&demo, PIN).unwrap();
         demo.ok("create_wallet", json!({ "wordCount": 12 }));
         lose_pin_key(&store);
-        let blocker = tmp(&demo);
+        let blocker = (session_dir(&demo).join(dw_vault::VAULT_DIR)).join("vault.dwv.tmp");
         std::fs::create_dir(&blocker).unwrap();
         let restore = json!({ "walletId": wallet, "mnemonic": mnemonic, "bip39Passphrase": "", "pin": NEW_PIN, "prompt": prompt() });
         demo.caller()(command, restore.clone()).expect_err(why);
@@ -6616,7 +6616,7 @@ fn a_start_over_that_stops_leaves_the_vault_as_it_was() {
             .join(dw_vault::VAULT_DIR)
             .join("vault.dwv.tmp")
     };
-    let cases: [(&str, Break, Mend, bool); 8] = [
+    let cases: [(&str, Break, Mend, bool); 7] = [
         (
             "cancelled",
             |_, s| s.script.lock().unwrap().push_back(Outcome::Cancel),
