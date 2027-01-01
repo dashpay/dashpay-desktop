@@ -18,6 +18,9 @@ use crate::send::CoinSource;
 use crate::session::WALLET_DB_FILE;
 use crate::store_repair::{Stop, arm, encode_outpoint, repair};
 
+#[path = "store_links_tests.rs"]
+mod store_links_tests;
+
 /// The fork's table, as its migration V3 created it (the same at both pins).
 const V3_SQL: &str = include_str!(
     "../../dw-store-upgrade/data/fork-c5917e6bd5/V3__dropped_unsigned_spends_recovery_record.sql"

@@ -5186,7 +5186,11 @@ auto: SendRouteAuto,
 /**
  * The earlier payments to them that the user was warned of at Start.
  */
-acceptEarlier: Array<string>, };
+acceptEarlier: Array<string>,
+/**
+ * Cancel was chosen and waits until another payment is sent.
+ */
+cancelWaits: boolean, };
 
 /**
  * Thousands separators (dash-qt `SeparatorStyle`), U+2009 thin spaces.
