@@ -4885,7 +4885,8 @@ fn a_cancelled_move_gets_no_lease_begun_before() {
     use super::super::shielded::move_progress;
     let fx = Fixture::new(0);
     let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
-    let begun = s.begin_lease(wallet, FlowKind::PlatformAddressMove, &[fx.grant(DASH)]);
+    let grants = [fx.grant(DASH)];
+    let begun = s.begin_lease(wallet, FlowKind::PlatformAddressMove, &grants);
     let begun = fx.engine.block_on(begun).unwrap();
     let id = begun.id_string();
     assert!(matches!(s.lease_for(&wallet, &id), Some(Ok(_))));
