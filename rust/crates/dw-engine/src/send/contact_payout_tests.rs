@@ -402,6 +402,9 @@ fn a_payout_on_a_read_behind_a_done_payout_is_refused() {
     assert_eq!(net.sent()[0][&pool[0]].0, 1);
 
     net.lag(pool[0], true);
+    // The quote too (#643): Confirm never shows a plan the payout refuses.
+    let quoted = f.platform_quote(&net, PAY).unwrap_err();
+    assert_eq!(code(&quoted), "platform.unavailable");
     let grant = f.op_grant(debit());
     let stale = f.paid(&net, BOB, PAY, &grant).unwrap_err();
     assert_eq!(code(&stale), "platform.unavailable");
