@@ -139,8 +139,8 @@
   background-position: 4px 50%, 9px 50%;
 }
 
-/* The export's three file formats share the sheet's width, a long name on two lines; at a large text size the last
-   goes below the others. Wider than the sheet, they moved all of it sideways. */
+/* The export's three file formats share the sheet's width, a long name on two lines; at a large text size they go onto
+   more rows. Wider than the sheet, they moved all of it sideways. One weight, so that a choice moves none of them. */
 [data-layout="compact"] .core-export-formats {
   flex-wrap: wrap;
 }
@@ -150,6 +150,10 @@
   min-height: var(--ph-target);
   padding-inline: 4px;
   white-space: normal;
+}
+
+[data-layout="compact"] .core-export-formats > .segment[aria-pressed] {
+  font-weight: var(--ph-weight-medium);
 }
 
 /* A segmented choice runs the width of its row, under the row's name. */

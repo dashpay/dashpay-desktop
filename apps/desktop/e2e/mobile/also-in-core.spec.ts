@@ -39,26 +39,52 @@ test("an export for Dash Core on a phone: each format has its own note, also onc
   await expect(notes(page)).toHaveText([ONLY_THESE_KEYS]);
 });
 
-test("the export's formats at the largest text size: all three whole, none beside the sheet", async ({ page }, info) => {
+test("the export's formats grow with the text, whole and in the sheet, and a choice moves none of them", async ({ page }, info) => {
   test.slow();
-  for (const width of [320, 360]) {
-    await page.setViewportSize({ width, height: 740 });
-    await openPhone(page, "funded", "light", "&textScale=1.5", os(info.project.name));
-    await fromMore(page, "settings-advanced");
-    await openExport(page);
-    for (const lang of ["en", "de", "fr", "ru"]) {
-      await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
-      await expect(page.locator("html")).toHaveAttribute("lang", lang);
-      for (const format of ["dumpwallet", "walletdat"] as const) {
-        await exportsAs(page, format);
-        await settle(page);
-        const wide = await page.getByTestId("settings-export-sheet").evaluate((sheet) =>
-          [sheet.querySelector(".sheet-body")!, ...sheet.querySelectorAll(".segment")].filter((el) => el.scrollWidth > el.clientWidth).map((el) => `${el.className} ${el.textContent!.slice(0, 20)}`),
-        );
-        expect(wide, `${lang} ${width} ${format}`).toEqual([]);
+  const target = os(info.project.name) === "android" ? 48 : 44;
+  for (const width of [320, 360])
+    for (const scale of [1, 1.5]) {
+      await page.setViewportSize({ width, height: 740 });
+      await openPhone(page, "funded", "light", `&textScale=${scale}`, os(info.project.name));
+      await fromMore(page, "settings-advanced");
+      await openExport(page);
+      for (const lang of ["en", "de", "fr", "ru"]) {
+        await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+        await expect(page.locator("html")).toHaveAttribute("lang", lang);
+        const look = async (format: "dumpwallet" | "walletdat") => {
+          await exportsAs(page, format);
+          await settle(page);
+          return page.getByTestId("settings-export-sheet").evaluate((sheet) => {
+            const body = sheet.querySelector(".sheet-body")!;
+            const group = sheet.querySelector(".core-export-formats")!.getBoundingClientRect();
+            return {
+              wide: body.scrollWidth > body.clientWidth,
+              names: [...sheet.querySelectorAll(".segment")].map((el) => {
+                const r = el.getBoundingClientRect();
+                return {
+                  size: parseFloat(getComputedStyle(el).fontSize),
+                  height: r.height,
+                  whole: el.scrollWidth <= el.clientWidth && r.left >= group.left && r.right <= group.right && r.bottom <= group.bottom,
+                  at: [Math.round(r.left - group.left), Math.round(r.top - group.top)],
+                };
+              }),
+            };
+          });
+        };
+        const where = `${lang} ${width} x${scale}`;
+        const [one, other] = [await look("dumpwallet"), await look("walletdat")];
+        for (const { wide, names } of [one, other]) {
+          expect(wide, where).toBe(false);
+          expect(names, where).toHaveLength(3);
+          for (const n of names) {
+            expect(n.whole, where).toBe(true);
+            expect(n.size, where).toBeCloseTo(13 * scale, 1);
+            expect(n.height, where).toBeGreaterThanOrEqual(target - 0.5);
+          }
+        }
+        expect(other.names.map((n) => n.at), where).toEqual(one.names.map((n) => n.at));
       }
     }
-  }
 });
 
 test("a phrase on a phone: only while it is taken as Dash Core's, in one place", async ({ page }, info) => {

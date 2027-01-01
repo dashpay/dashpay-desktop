@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type ComponentProps } from "react";
-import type { BackupSummary, CoreExportFormatName, WalletSummary } from "../../api/generated/types";
+import type { BackupSummary, WalletSummary } from "../../api/generated/types";
 import { backupsQuery, keys, useAutomaticBackupFailures, useAutomaticBackups, useBackend, useBackupDirectory, useBackupPolicy, useKnownBackups, useLockStatus, useRestored, useWallets } from "../../api/queries";
 import { useLaunch } from "../../app/App";
 import { chooseFilePath, fileErrorText } from "../../app/files";
@@ -680,7 +680,7 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
               </button>
             ))}
           </div>
-          <p className="form-hint" role="note" data-testid="settings-keys-also-in-core">
+          <p id={`${id}-also-in-core`} className="form-hint" role="note" data-testid="settings-keys-also-in-core">
             {FilesText.alsoInCore}
           </p>
           <div className="form-field">
@@ -690,6 +690,7 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
               id={`${id}-keys`}
               className="mono settings-textarea"
               data-testid="settings-keys-text"
+              aria-describedby={`${id}-also-in-core`}
               data-autofocus
               autoComplete="off"
               spellCheck={false}
@@ -728,7 +729,7 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
   useEffect(() => {
     if (model.step === "loading") void model.load();
   }, [model]);
-  const [format, setFormat] = useState<CoreExportFormatName>("dumpWallet");
+  const { format } = model;
   return (
     <Sheet
       title={t.rich("settings.backups.exportSheetTitle", { wallet: <WalletName className="verbatim" name={displayName} /> })}
@@ -746,7 +747,7 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
       {(model.step === "confirm" || model.step === "working") && (
         <>
           <div className="segmented core-export-formats" role="group" aria-label={t("settings.backups.fileFormat")}>
-            <button type="button" className="segment" data-testid="settings-export-dumpwallet" aria-pressed={format === "dumpWallet"} onClick={() => setFormat("dumpWallet")}>
+            <button type="button" className="segment" data-testid="settings-export-dumpwallet" aria-pressed={format === "dumpWallet"} disabled={model.busy} onClick={() => model.choose("dumpWallet")}>
               {t("settings.backups.formats.dumpWallet")}
             </button>
             <button
@@ -754,11 +755,11 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               className="segment"
               data-testid="settings-export-descriptors"
               aria-pressed={format === "importDescriptorsJson"}
-              onClick={() => setFormat("importDescriptorsJson")}
+              disabled={model.busy} onClick={() => model.choose("importDescriptorsJson")}
             >
               {t("settings.backups.formats.descriptors")}
             </button>
-            <button type="button" className="segment" data-testid="settings-export-walletdat" aria-pressed={format === "walletDat"} onClick={() => setFormat("walletDat")}>
+            <button type="button" className="segment" data-testid="settings-export-walletdat" aria-pressed={format === "walletDat"} disabled={model.busy} onClick={() => model.choose("walletDat")}>
               {t("settings.backups.formats.walletDat")}
             </button>
           </div>
@@ -781,13 +782,13 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               busy={model.busy}
               disabled={model.lock.blocked}
               submitLabel={t("settings.backups.exportAction")}
-              onSubmit={(p) => model.export(format, p)}
+              onSubmit={(p) => model.export(p)}
             />
           ) : (
             <>
               <Problem text={model.error} testId="settings-export-error" />
               {/* No autofocus: Enter on opening must not write the keys out (D35). */}
-              <DashButton variant="filledBlue" size="large" fill data-testid="settings-export-confirm" disabled={model.busy} onClick={() => void model.export(format, "")}>
+              <DashButton variant="filledBlue" size="large" fill data-testid="settings-export-confirm" disabled={model.busy} onClick={() => void model.export("")}>
                 {t("settings.backups.exportAction")}
               </DashButton>
             </>

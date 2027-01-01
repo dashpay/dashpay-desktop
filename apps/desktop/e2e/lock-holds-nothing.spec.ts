@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE, type World } from "../src/fixture/scenarios";
+import { ALSO_IN_CORE } from "./alsoInCore";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
@@ -300,6 +301,28 @@ test("an export the lock caught while it wrote the file says where it went after
   await expect(page.getByTestId("settings-export-done")).toBeVisible();
   await expect(page.getByTestId("settings-export-path")).toContainText("-descriptors.json");
   expect(errors).toEqual([]);
+});
+
+test("an export still being written after a lock and the unlock shows the format that is written", async ({ page }) => {
+  await page.goto(fixtureUrl("locked", "light"));
+  await unlock(page);
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "settings" }));
+  await page.getByTestId("settings-tabs-advanced").click();
+  await page.getByTestId("settings-export").click();
+  await page.getByTestId("settings-export-descriptors").click();
+  await page.getByTestId("settings-export-passphrase-field").fill(FIXTURE_PASSPHRASE);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("export_for_core"));
+  await page.getByTestId("settings-export-passphrase-submit").click();
+  await expect.poll(async () => (await calls(page)).includes("export_for_core")).toBe(true);
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+  await expect(page.getByTestId("lock-field")).toBeVisible();
+  await unlock(page);
+  await expect(page.getByTestId("settings-export-descriptors")).toHaveAttribute("aria-pressed", "true");
+  for (const format of ["dumpwallet", "descriptors", "walletdat"]) await expect(page.getByTestId(`settings-export-${format}`)).toBeDisabled();
+  await expect(page.getByTestId("settings-export-core-note")).toHaveText(ALSO_IN_CORE);
+  await release.evaluate((r) => r());
+  await expect(page.getByTestId("settings-export-done")).toBeVisible();
+  await expect(page.getByTestId("settings-export-done-core-note")).toHaveText(ALSO_IN_CORE);
 });
 
 const SEED = "0f".repeat(64);
