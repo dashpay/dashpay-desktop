@@ -219,6 +219,29 @@ impl Fixture {
             .block_on(self.session.load_payment_locks(self.wallet));
     }
 
+    /// The wallet restored from a `.dwbackup`: its payout rows come back, its
+    /// move records stay behind.
+    fn restore_without_move_records(&self) {
+        let w = self.wallet.to_string();
+        (self.engine)
+            .block_on(self.session.appdb_op(move |db| {
+                let rows = db.export_wallet_rows(&w)?;
+                db.delete_wallet(&w)?;
+                db.readmit_wallet(&w)?;
+                db.import_wallet_rows(&w, &rows)
+            }))
+            .unwrap();
+        self.reload_locks();
+        assert!(self.move_records().is_empty(), "the record stayed behind");
+    }
+
+    /// Reads that did not verify are possible from now on.
+    fn allow_unverified_reads(&self) {
+        (self.session.trust).set_mode(crate::platform::trust::TrustMode::Degraded);
+        let provenance = self.session.live().unwrap().provenance;
+        provenance.fallback_in_use().unwrap();
+    }
+
     fn contact_refs(&self, to: u8) -> Vec<String> {
         let dp = self.session.dashpay(self.wallet);
         let page = (self.engine)
@@ -656,17 +679,7 @@ fn a_restored_payout_settles_sent_on_its_document() {
     net.then(Act::Lost);
     let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
     assert_eq!(out.state, PayoutState::Pending);
-    let w = f.wallet.to_string();
-    (f.engine)
-        .block_on(f.session.appdb_op(move |db| {
-            let rows = db.export_wallet_rows(&w)?;
-            db.delete_wallet(&w)?;
-            db.readmit_wallet(&w)?;
-            db.import_wallet_rows(&w, &rows)
-        }))
-        .unwrap();
-    f.reload_locks();
-    assert!(f.move_records().is_empty(), "the record stayed behind");
+    f.restore_without_move_records();
     assert!(f.lock(BOB).is_some());
     assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
     // The lost broadcast reached a node after all.
@@ -802,6 +815,107 @@ fn a_taken_nonce_with_no_document_is_not_sent_only_on_a_fresh_proof() {
     assert!(f.lock(BOB).is_none());
     assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
     assert!(f.reserved(BOB).is_none(), "the address stays consumed");
+}
+
+/// #577: a payment to a contact stays open until both reads that settle it
+/// verified: the nonce's and the document's.
+#[test]
+fn a_payout_stays_open_until_its_outcome_is_verified() {
+    let f = fixture(false);
+    let (net, pool) = f.funded(DASH);
+    net.then(Act::Lost);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    net.take_nonce(pool[0]);
+    f.allow_unverified_reads();
+
+    net.set_unverified(true);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some(), "neither read verified");
+
+    net.unverify_next_read();
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some(), "the nonce read did not verify");
+    assert_eq!(
+        f.payout_states(),
+        [(out.reference.clone(), "pending".into())]
+    );
+
+    assert_eq!(f.check_again(&net, BOB), LockResolution::NotSent);
+    assert!(f.lock(BOB).is_none());
+    assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
+}
+
+/// #577: a restored payout stays open until its document is verified.
+#[test]
+fn a_restored_payout_stays_open_until_its_document_is_verified() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    net.then(Act::Lost);
+    f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    f.restore_without_move_records();
+    assert!(net.execute_sent(0));
+    f.allow_unverified_reads();
+    net.set_unverified(true);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some());
+    net.set_unverified(false);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Sent);
+    assert!(f.lock(BOB).is_none());
+}
+
+/// #577: nor does a document read settle it that is the first one not to verify,
+/// beside a nonce read that did.
+#[test]
+fn a_payout_stays_open_when_only_its_document_read_did_not_verify() {
+    let f = fixture(false);
+    let (net, pool) = f.funded(DASH);
+    net.then(Act::Lost);
+    f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    net.take_nonce(pool[0]);
+    let session = Arc::clone(&f.session);
+    net.after_next_read(move |net| {
+        net.set_unverified(true);
+        (session.live().unwrap().provenance)
+            .fallback_in_use()
+            .unwrap();
+    });
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some());
+    net.set_unverified(false);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::NotSent);
+}
+
+/// #577: a node's error after every signature of a held payout's exit proves
+/// nothing either. The exit keeps holding, and once its document is proved it
+/// is the one done, the payout not sent.
+#[test]
+fn a_held_payouts_exit_a_node_refused_settles_done_on_its_document() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    net.then(Act::Lost);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    f.platform_activity(&net);
+    net.tick();
+    f.platform_activity(&net);
+    net.then(Act::Invalid);
+    f.move_home(&net, &f.op_grant(DASH)).unwrap();
+    let held = |f: &Fixture| f.move_records().iter().all(MoveRecord::holds);
+    assert!(held(&f), "the node's error settles neither");
+    assert!(f.lock(BOB).is_some());
+
+    assert!(net.execute_sent(1), "the exit reached a node after all");
+    f.platform_activity(&net);
+    let records = f.move_records();
+    assert_eq!(
+        state_of(&records, MoveKind::ToCore),
+        (PlatformActivityState::Done, false)
+    );
+    assert_eq!(
+        state_of(&records, MoveKind::ToContact),
+        (PlatformActivityState::Failed, false)
+    );
+    assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
+    assert!(f.lock(BOB).is_none());
 }
 
 /// P8: the payout's fee input keeps three fee estimates. One credit short

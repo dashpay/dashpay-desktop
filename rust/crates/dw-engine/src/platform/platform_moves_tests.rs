@@ -189,11 +189,39 @@ fn record(id: &str, at: u64, inputs: &[(&str, u32)]) -> MoveRecord {
 
 fn seen(height: u64, nonces: &[(&str, Option<u32>)]) -> Seen {
     Seen {
+        strict: true,
         height,
         at: (nonces.iter())
             .map(|(a, n)| ((*a).to_owned(), n.map(|n| (n, 0))))
             .collect(),
     }
+}
+
+/// #577: a session that closes between the two reads that settle a payment to a
+/// contact can't say whether its document verified, so the document counts only
+/// if it did.
+#[test]
+fn a_document_read_as_the_session_closes_counts_only_if_it_verified() {
+    let w = World::new();
+    let address = bech32m(&w.address(0), w.f.s.vault.network());
+    let mut payout = record("p", 1, &[(&address, 4)]);
+    payout.kind = MoveKind::ToContact;
+    payout.to = w.to.clone();
+    let seen = seen(10, &[(&address, Some(4))]);
+    w.net.height.store(10, Ordering::SeqCst);
+    let (s, net) = (Arc::clone(&w.f.s), Arc::clone(&w.net));
+    *w.net.store.lock().unwrap() = None;
+    (w.f.engine)
+        .block_on(w.f.engine.close_network(crate::DashNetwork::Regtest))
+        .unwrap();
+    assert!(s.live().is_err());
+    let read = |unverified| {
+        net.set_unverified(unverified);
+        let payouts = [payout.clone()];
+        (w.f.engine).block_on(documents(&s, &*net, &payouts, &seen))
+    };
+    assert!(read(true).is_empty());
+    assert_eq!(read(false), [("p".to_owned(), false)].into());
 }
 
 /// Sol M1: no clock ages a move out. The first read after its call sets
@@ -265,6 +293,7 @@ fn a_done_move_takes_the_fee_on_its_fee_source() {
     ) = (1_000, 600, true);
     (r.inputs[1].before, r.inputs[1].credits) = (500, 500);
     let after = Seen {
+        strict: true,
         height: 3,
         at: [("a".into(), Some((1, 380))), ("b".into(), Some((1, 0)))].into(),
     };
@@ -319,6 +348,7 @@ fn done_contact_payout_reports_actual_debit_or_estimated_fee() {
 
     // Done with metered fee (20) differing from the reserve (150) and estimate (50).
     let after = Seen {
+        strict: true,
         height: 3,
         at: [("a".into(), Some((1, 380))), ("b".into(), Some((1, 0)))].into(),
     };
@@ -637,6 +667,22 @@ impl FakeMoves {
     pub(crate) fn take_nonce(&self, address: PlatformAddress) {
         self.state.lock().unwrap().get_mut(&address).unwrap().0 += 1;
         self.tick();
+    }
+
+    /// Whether reads use a key SPV does not verify from now on.
+    pub(crate) fn set_unverified(&self, unverified: bool) {
+        self.unverified.store(unverified, Ordering::SeqCst);
+    }
+
+    /// The next address read uses such a key, what is read after it does not.
+    pub(crate) fn unverify_next_read(&self) {
+        self.set_unverified(true);
+        self.after_next_read(|net| net.set_unverified(false));
+    }
+
+    /// Runs `act` right after the next address read.
+    pub(crate) fn after_next_read(&self, act: impl FnOnce(&Self) + Send + 'static) {
+        (self.after_reads.lock().unwrap()).push_back(Box::new(act));
     }
 
     /// A lagging node: reads prove `address` one nonce behind (`true`), or
@@ -2913,6 +2959,7 @@ fn differing_terms_settle_as_a_group() {
     ) = (true, Some(15), 9, 900);
     let mut moves = vec![f, r];
     let landed = Seen {
+        strict: true,
         height: 20,
         at: [("a".into(), Some((4, 300)))].into(),
     };
@@ -2954,6 +3001,7 @@ fn equal_terms_settle_attributed() {
     (r.answered, r.seen_at) = (true, Some(15));
     let mut moves = vec![f, r];
     let landed = Seen {
+        strict: true,
         height: 20,
         at: [("a".into(), Some((4, 300)))].into(),
     };
