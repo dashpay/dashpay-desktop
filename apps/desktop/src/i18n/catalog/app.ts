@@ -8,16 +8,25 @@ export const app = {
   /** The splash when the network cannot be opened. `error` is the engine's message. */
   openFailure: {
     tooNew: "A newer version of DashPay Desktop wrote this wallet. Open it with that version; nothing was changed. ({error})",
+    "tooNew@mobile":
+      "A newer version of DashPay Desktop wrote this wallet. Update DashPay Desktop to open it; nothing was changed. Don't remove the app: that deletes the wallet data on this phone. ({error})",
     failed: "DashPay Desktop could not open the wallet: {error}",
   },
   /** Instead of the wallet when the session before (a close, a network switch) still holds its data. */
   storageInUse: {
     title: "DashPay Desktop is still closing your wallet data",
     text: "DashPay Desktop is still closing your wallet data. Your funds are safe. Try again in a moment, or restart DashPay Desktop to finish.",
+    "text@mobile":
+      "DashPay Desktop is still closing your wallet data. Your funds are safe. Try again in a moment, or close DashPay Desktop and open it again to finish.",
     /** When trying again can't help until a restart. */
     textRestartOnly: "DashPay Desktop is still closing your wallet data. Your funds are safe. Restart DashPay Desktop to finish.",
+    "textRestartOnly@mobile":
+      "DashPay Desktop is still closing your wallet data. Your funds are safe. Close DashPay Desktop and open it again to finish.",
     tryAgain: "Try again",
     restart: "Restart DashPay Desktop",
+    "restart@mobile": "Close DashPay Desktop",
+    /** A phone, under the same title, after Quit or Close DashPay was tapped and until the app is gone. */
+    closing: "DashPay Desktop closes by itself when that's done. Your funds are safe.",
   },
   /** File ▸ Open URI… */
   openUri: {
