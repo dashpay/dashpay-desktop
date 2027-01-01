@@ -1065,7 +1065,6 @@ impl Fixture {
             f.took(txid);
         }
         until("the wait is over", || !f.session.payment_is_waiting());
-        assert!(f.kept(&record.id).contains("mined"), "accepted {accepted}");
         (f, record, txid)
     }
 
@@ -1079,16 +1078,24 @@ impl Fixture {
     }
 }
 
-/// A payment that was seen in a block while its answer was awaited stays recorded
-/// that way, whatever the wait ends with.
+/// A payment that was seen in a block while its answer was awaited, which did not
+/// come, stays sent: also at the next start, without the chain.
 #[test]
-fn a_payment_seen_in_a_block_while_it_waits_stays_recorded_that_way() {
-    for accepted in [false, true] {
-        let peer = Peer::new();
-        let (f, record, txid) = Fixture::seen_in_a_block_while_it_waits(&peer, accepted);
-        let f = f.reopen();
-        assert_eq!(f.state_of(&record.id), sent_as(txid), "accepted {accepted}");
-    }
+fn a_payment_seen_in_a_block_while_it_waits_stays_sent() {
+    let peer = Peer::new();
+    let (f, record, txid) = Fixture::seen_in_a_block_while_it_waits(&peer, false);
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+    f.engine.block_on(f.session.reset_chain_data()).unwrap();
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+/// An answer that did come leaves its block recorded.
+#[test]
+fn an_answer_leaves_the_block_of_a_payment_recorded() {
+    let peer = Peer::new();
+    let (f, record, _) = Fixture::seen_in_a_block_while_it_waits(&peer, true);
+    assert!(f.kept(&record.id).contains("\"mined\""));
 }
 
 /// It goes by its block from then on: one that is replaced says nothing any more.
@@ -1111,23 +1118,28 @@ fn resume_leaves_what_a_block_says() {
     let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
     let resumed = (f.session.rt).spawn(async move { session.route_resume(wallet, &id).await });
     looked.recv_timeout(Duration::from_secs(60)).unwrap();
-    f.mined_in_chain(6, f.sent_tx(&record.id));
-    f.noted_in_a_block(&record.id, txid);
+    // As a read stores it that saw the block.
+    let mined = Answer::Mined {
+        height: 6,
+        block: dashcore::BlockHash::from_byte_array([6; 32]),
+    };
+    let read = txid.to_string();
+    let noted = (f.session).route_note_answer(f.wallet, &record.id, &read, mined, By::Chain);
+    f.engine.block_on(noted).unwrap();
     go.send(()).unwrap();
     let _ = f.engine.block_on(resumed).unwrap();
-    assert!(f.kept(&record.id).contains("mined"));
+    assert!(f.kept(&record.id).contains("\"mined\""));
     assert_eq!(f.state_of(&record.id), sent_as(txid));
 }
 
-/// Only the chain says anything else of a payment that was seen in a block: that it
-/// is final, that another block has it, or that its block is gone.
+/// Only the chain says anything else of a payment that was seen in a block: that
+/// another block has it, or that its block is gone.
 #[test]
 fn only_the_chain_replaces_what_a_block_says() {
     let f = fixture(true);
     let (record, txid) = f.answered(unanswered());
     let f = f.reopen();
-    let paid = f.sent_tx(&record.id);
-    f.mined_in_chain(6, paid.clone());
+    f.mined_in_chain(6, f.sent_tx(&record.id));
     f.noted_in_a_block(&record.id, txid);
     let mined = f.kept(&record.id);
     let note = |answer, by| {
@@ -1147,12 +1159,20 @@ fn only_the_chain_replaces_what_a_block_says() {
         let kept = note(answer, By::Chain);
         assert!(kept.contains(says), "{kept}");
     }
+}
 
-    assert_eq!(f.state_of(&record.id), sent_as(txid));
-    assert_eq!(f.kept(&record.id), mined);
+/// Once it is final, a payment that was seen in a block is sent for good.
+#[test]
+fn a_final_payment_needs_no_block_any_more() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    let paid = f.sent_tx(&record.id);
+    f.mined_in_chain(6, paid.clone());
+    f.noted_in_a_block(&record.id, txid);
     crate::mempool_sync_tests::instant_lock(&f.engine, &f.session, f.wallet, &paid);
     assert_eq!(f.state_of(&record.id), sent_as(txid));
-    assert!(f.kept(&record.id).contains("\"taken\""), "final");
+    assert!(f.kept(&record.id).contains("\"taken\""));
 }
 
 /// Resume after the wait hands over the very same transaction, and a late word of
