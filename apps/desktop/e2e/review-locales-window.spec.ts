@@ -158,9 +158,17 @@ const STATES: Record<string, (page: Page, lang: string, width: number, height: n
       return { result: await measure(page, "pay-balance-body") };
     },
   ])),
-  // An unfinished payment: its Pending chip.
+  // An unfinished payment: that it waits for Resume.
   unfinished: async (page, lang, width, height) => {
     await open(page, "two-step-ready", lang, width, height);
+    await page.locator('[data-txid="route:route-1"]').click();
+    await page.getByTestId("route-sheet").getByTestId("route-sheet-to").waitFor();
+    await settled(page);
+    return { review: await measure(page, "route-sheet") };
+  },
+  // One that goes on by itself: its Pending chip.
+  underWay: async (page, lang, width, height) => {
+    await open(page, "two-step-ready-armed", lang, width, height);
     await page.locator('[data-txid="route:route-1"]').click();
     await page.getByTestId("route-sheet").getByTestId("route-sheet-to").waitFor();
     await settled(page);

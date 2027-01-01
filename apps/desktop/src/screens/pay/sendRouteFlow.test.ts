@@ -6,7 +6,7 @@ import type { SendRouteView } from "../../api/generated/types";
 import { fakeVault } from "../../tools/testApi";
 import { appError } from "../../onboarding/testWorld";
 import { routeOpen } from "../../api/pending";
-import { autoRefusalText, finishCap, refusesFigures, routeErrorText, routeProgress, routeText, routeWaitsForSync, SendRouteFlow, type SendRouteApi } from "./sendRouteFlow";
+import { autoRefusalText, finishCap, refusalAdds, refusesFigures, routeErrorText, routeProgress, routeText, routeWaitsForSync, SendRouteFlow, type SendRouteApi } from "./sendRouteFlow";
 
 const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "platform"): SendRouteView => ({
   id: "r1",
@@ -22,6 +22,7 @@ const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "
   state,
   arrivedDuffs: 0,
   step1Known: true,
+  cancelWaits: false,
   acceptEarlier: [],
   auto: { kind: "off" },
 });
@@ -110,6 +111,7 @@ describe("two-step payment words", () => {
     expect(routeErrorText(refused("changed"), "start", fmt)).toBe("The fees changed. Check the amounts and start again.");
     expect(routeErrorText(refused("moving"), "finish", fmt)).toBe("Payment pending. This can take a few minutes.");
     expect(routeErrorText(refused("sent"), "cancel", fmt)).toBe("Payment sent.");
+    expect(routeErrorText(refused("busy"), "cancel", fmt)).toBe("Not cancelled: another payment was still being sent. Try again.");
     expect(routeErrorText(refused("whatever"), "finish", fmt)).toBe("Payment unavailable. Try again in a moment.");
   });
 
@@ -417,6 +419,32 @@ describe("SendRouteFlow", () => {
     await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(3));
     expect(flow.forgetting).toBeNull();
     expect(flow.error).toEqual({ id: "r1", call: "dismiss", error: refused("open") });
+  });
+
+  it("says of a refused call how the payment stood then only while it stands so", () => {
+    const states: SendRouteView["state"][] = [{ kind: "moving" }, { kind: "ready" }, { kind: "sending", txid: "ab" }, { kind: "sent", txid: "ab" }, { kind: "unknown", txid: "ab", held: true }, { kind: "notMoved" }, { kind: "cancelled", moved: true }];
+    const shown = (reason: string) => states.filter((state) => refusalAdds(view(state), refused(reason))).map((state) => state.kind);
+    for (const stood of ["sent", "cancelled", "moving", "notMoved", "ready"]) expect(shown(stood), stood).toEqual([stood]);
+    expect(shown("unsure")).toEqual(["unknown"]);
+    for (const other of ["busy", "changed", "open"]) expect(shown(other), other).toEqual(states.map((state) => state.kind));
+  });
+
+  it("keeps why a Cancel was refused past other calls, and says so while it fits the payment", async () => {
+    const sendRouteCancel = vi.fn();
+    const api = { sendRouteCancel, sendRouteDismiss: vi.fn(async () => null), sendRouteResume: vi.fn(async () => view({ kind: "unknown", txid: "ab", held: true })) } as unknown as SendRouteApi;
+    const flow = new SendRouteFlow(api, "w");
+    const unknown = view({ kind: "unknown", txid: "ab", held: true });
+    const other = { ...view({ kind: "notMoved" }), id: "r2" };
+    for (const [error, says] of [[refused("sent"), false], [refused("busy"), true], [appError("spv_not_running"), true]] as const) {
+      sendRouteCancel.mockRejectedValueOnce(error);
+      await flow.cancel(unknown);
+      expect(flow.refusalOf("r1")).toEqual({ id: "r1", call: "cancel", error });
+      await flow.dismiss(other);
+      expect(flow.refusalOf("r1")).toEqual({ call: "cancel", error });
+      expect(refusalAdds(unknown, error)).toBe(says);
+    }
+    await flow.resume(unknown);
+    expect(flow.refusalOf("r1")).toBeNull();
   });
 
   it("runs one call at a time and keeps a refusal for its route", async () => {

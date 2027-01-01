@@ -34,6 +34,16 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     expect(errors).toEqual([]);
   });
 
+  test("ready, waiting on the user: the row's sheet says that Resume sends it, and not Pending", async ({ page }) => {
+    const errors = await open(page, "two-step-ready");
+    await page.locator(ROUTE_ROW).click();
+    const sheet = page.getByTestId("route-sheet");
+    await expect(sheet.getByTestId("route-sheet-text")).toHaveText("Resume this payment to send it to the recipient.");
+    await expect(sheet.getByTestId("route-sheet-pending")).toHaveCount(0);
+    await expect(sheet.getByTestId("route-sheet-finish")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
   test("armed, the engine sends it itself: pending, and nothing asks the user", async ({ page }) => {
     const errors = await open(page, "two-step-ready-auto");
     await expect(page.locator(ROUTE_ROW)).toContainText("Pending");
@@ -48,6 +58,7 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await page.locator(ROUTE_ROW).click();
     const sheet = page.getByTestId("route-sheet");
     await expect(sheet.getByTestId("route-sheet-facts")).toHaveAttribute("data-auto", "armed");
+    await expect(sheet.getByTestId("route-sheet-pending")).toHaveText("Pending");
     await expect(sheet.getByTestId("route-sheet-cancel")).toBeVisible();
     await expect(sheet.getByTestId("route-sheet-finish")).toHaveCount(0);
     expect(errors).toEqual([]);
