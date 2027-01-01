@@ -1018,23 +1018,26 @@ export function Pay({
   // The review names the balance that pays wherever another one could have: also one the wallet took by itself.
   // So does one that a press waited for: the form may have said another balance as Review was pressed.
   // An open review keeps what it says: Shielded can still answer behind it.
+  const pressWaited = useRef(false);
+  if (returning?.by) pressWaited.current = true;
   const payerNamed = useRef(false);
-  if (!sheets.held) payerNamed.current = shared || (choice === "core" && advanced.coins === "any" && usesShielded && external === null && (explicit !== null || returning?.by !== undefined || shieldedUnread || (shieldedHolds ?? 0) > 0 || !!coming?.start));
+  if (!sheets.held) payerNamed.current = shared || (pressWaited.current && choice === "mixed") || (choice === "core" && advanced.coins === "any" && usesShielded && external === null && (explicit !== null || pressWaited.current || shieldedUnread || (shieldedHolds ?? 0) > 0 || !!coming?.start));
   const namesPayer = payerNamed.current;
+  const byMixed = advanced.coins === "mixed";
   const sendDraft: DraftApi = useMemo(() => ({
     ...chosenDraft,
     paidFrom: undefined,
     ...(namesPayer && {
       paidParts: (shownAs: FundedEstimate) => {
         const plan = shownAs.fundedBy;
-        const of = (from: "shielded" | "core", part: number | null = null) => ({ source: from, label: sourceLabel(from), duffs: part });
-        if (!plan) return [of("core")];
+        const of = (from: "shielded" | "core" | "mixed", part: number | null = null) => ({ source: from, label: sourceLabel(from), duffs: part });
+        if (!plan) return [of(byMixed ? "mixed" : "core")];
         if (plan.alone) return [of("shielded")];
         const parts = paidParts(shownAs);
         return [of("shielded", parts?.shielded), of("core", parts?.core)];
       },
     }),
-  }), [chosenDraft, namesPayer]);
+  }), [chosenDraft, namesPayer, byMixed]);
   // Whom the payment is to, where the page knows it: the engine looks for an earlier one to them, whichever balance
   // pays and at whichever of their addresses.
   const knownPayee = useMemo<KnownPayee | null>(
@@ -1317,6 +1320,7 @@ export function Pay({
   };
   // Coins, a fee rate or a change address chosen under Advanced are the Dash wallet's: it pays then.
   const changeAdvanced = (next: Advanced) => {
+    changes();
     if (shared && choice === "shielded" && !isPlain(next)) setExplicitSource({ key: pickKey, source: "core", for: null });
     setAdvanced(next);
   };
@@ -1590,8 +1594,8 @@ export function Pay({
     ready,
     incomplete: !spec,
   };
-  // What the user entered and picked, whichever balance the form pays it from by itself.
-  const typedKey = JSON.stringify([walletId, address?.address ?? contact, who?.identity, explicit, amount.text, memo, advanced, subtractFee, more.map((r) => [r.recipient?.address, r.amount, r.subtractFee])]);
+  // What the user entered and picked, whichever balance the form pays it from by itself: Mixed, too, can be its own pick.
+  const typedKey = JSON.stringify([walletId, address?.address ?? contact, who?.identity, explicit, amount.text, memo, explicit === null && byMixed ? { ...advanced, coins: "any" } : advanced, subtractFee, more.map((r) => [r.recipient?.address, r.amount, r.subtractFee])]);
   // The same payment worked out again, as the wallet has news: Review stays on, and waits for it if pressed.
   const steady = useSteady(footer, typedKey, !waitsForShielded && !asksBalance && !locked && !held && !sheets.held && !balanceOpen && !shieldedFlow.running && routeConfirm === null);
   // A refresh that takes long holds back the balance and its quote alike.
@@ -1664,7 +1668,10 @@ export function Pay({
   });
   const form = useRef<HTMLFormElement>(null);
   /** What the user does next ends a press that waits. */
-  const changes = () => setReturning((r) => (r?.by ? null : r));
+  const changes = () => {
+    pressWaited.current = false;
+    setReturning((r) => (r?.by ? null : r));
+  };
   // Off while it checks, Review makes no click of its own: pressed again, it still waits.
   const changesAt = (e: { target: EventTarget }) => {
     if (!reviewButton.current?.contains(e.target as Node)) changes();
@@ -2223,7 +2230,10 @@ export function Pay({
         />
       )}
       {warned && warningStands && (
-        <EarlierWarning warns={warned.warns} waits={earlier.looking || !ownRead || (coreForm && !balancePays && !footer.ready)} several={dashTo.length > 1} to={earlier.to} walletId={walletId} network={network} who={who} amount={earlierAmount} hidden={discreet} onGo={warned.go} onClose={() => setWarned(null)} />
+        <EarlierWarning warns={warned.warns} waits={earlier.looking || !ownRead || (coreForm && !balancePays && !footer.ready)} several={dashTo.length > 1} to={earlier.to} walletId={walletId} network={network} who={who} amount={earlierAmount} hidden={discreet} onGo={warned.go} onClose={() => {
+          pressWaited.current = false;
+          setWarned(null);
+        }} />
       )}
       {duplicateAsk !== null && (
         <QuestionSheet

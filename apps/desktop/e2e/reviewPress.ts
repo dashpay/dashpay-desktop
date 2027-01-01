@@ -54,7 +54,10 @@ export async function balanceNews(page: Page) {
       (window as unknown as Held).__answer = () => go.forEach((g) => g());
       (window as unknown as { __news: number }).__news = performance.now();
       const s = f.world.pending.shielded!;
-      s.notes = Array.from({ length: (s.notes?.length ?? 9) + 1 }, () => "12000000000");
+      // A balance the form hasn't asked about yet: what it was told before isn't asked again.
+      const w = window as unknown as { __notes?: number };
+      w.__notes = (w.__notes ?? 9) + 1;
+      s.notes = Array.from({ length: w.__notes }, () => "12000000000");
       s.balance = String(12_000_000_000n * BigInt(s.notes.length));
     },
     QUOTES,
@@ -104,8 +107,10 @@ export async function pressedInTheGap(page: Page, { down, up, before = false }: 
     await page.waitForTimeout(700);
     await page.keyboard.press("Escape");
     await expect(reviews(page)).toHaveCount(0);
-    await expect(review(page)).toBeEnabled();
+    // As before the first try, or the fee would be the new one already.
+    await shieldedHolds(page, "125000000000");
     await page.waitForTimeout(700);
+    await expect(review(page)).toBeEnabled();
   }
   throw new Error("no press fell into the half second");
 }
@@ -123,3 +128,22 @@ export async function countReviews(page: Page) {
   }, '[data-testid="pay-balance-sheet"], [data-testid="shielded-sheet"], [data-testid="pay-route-sheet"], [data-testid="pay-confirm"]');
   return () => page.evaluate(() => (window as unknown as { __opened: number }).__opened);
 }
+
+/** All of the Dash wallet is in Mixed, in `coins-all-mixed`: one coin, which pays `AMOUNT` with its fee. */
+export const allMixed = (page: Page) =>
+  page.evaluate(() => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    const network = f.world.launch.network.dirName;
+    const { walletId } = w.summary;
+    f.world.coinjoin.mixers[walletId] = {
+      state: "mixing", stopReason: null, status: { kind: "idle" },
+      progress: { overallPercent: 100, denominatedPercent: 100, partiallyMixedPercent: 100, mixedPercent: 100, averageRounds: 4 },
+      sessions: [], queueSize: 0,
+    } as never;
+    Object.assign(w.summary.balances!, { unconfirmed: 0 });
+    w.rows = w.rows.filter((r) => r.status.kind !== "unconfirmed");
+    w.coins = w.coins.filter((c) => c.confirmations > 0).slice(0, 1).map((c) => ({ ...c, amount: 50_030_000 }));
+    f.emit({ kind: "coinJoin", network, walletId });
+    f.emit({ kind: "balances", network, walletId, balances: null });
+  });

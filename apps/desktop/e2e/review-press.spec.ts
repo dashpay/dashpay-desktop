@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seedEarlier } from "./earlierPayment";
 import { fixtureUrl } from "./helpers";
-import { AMOUNT, answer, balanceNews, countReviews, filled, pressedAtLook, pressedInTheGap, review, reviews, shieldedHolds, type To } from "./reviewPress";
+import { AMOUNT, allMixed, answer, balanceNews, countReviews, filled, pressedAtLook, pressedInTheGap, review, reviews, shieldedHolds, TO, type To } from "./reviewPress";
 
 const CHECKS = "Checking the payment…";
 const footer = (page: Page) => page.getByTestId("pay-footer");
@@ -21,9 +21,9 @@ for (const to of ["a contact", "a username"] as const) {
   for (const when of ["starts before the news and ends after it", "comes after the news"] as const)
     test(`a press on Review that ${when} opens the review with the new fee: to ${to}`, async ({ page }) => {
       await open(page, to);
+      const old = await fee(page);
       await over(page);
       await pressedInTheGap(page, { down: () => page.mouse.down(), up: () => page.mouse.up(), before: when.startsWith("starts") });
-      const old = await fee(page);
       const opened = await countReviews(page);
       await page.waitForTimeout(150);
       await expect(reviews(page)).toHaveCount(0);
@@ -165,6 +165,65 @@ for (const [to, left] of [["a contact", "30000000000"], ["a contact", "0"], ["a 
     await expect(page.getByTestId("pay-confirm")).toContainText("Dash wallet");
     await expect(page.getByTestId("pay-confirm")).toContainText(AMOUNT);
   });
+
+test("the review after the warning of an earlier payment names the balance too, where the form had said another one", async ({ page }) => {
+  await open(page, "a Dash address");
+  await expect(page.getByTestId("pay-from")).toContainText("Comes from your Shielded balance");
+  await page.evaluate((to) => void (window.__dwFixture!.world.send.abandoned = [{ txid: "ab".repeat(32), duffs: 50_000_000, to }]), TO["a Dash address"]);
+  await pressedAtLook(page);
+  await shieldedHolds(page, "0");
+  await page.waitForTimeout(250);
+  await answer(page);
+  await expect(page.getByTestId("earlier-warning-text")).toBeVisible();
+  await page.getByTestId("earlier-warning").getByRole("button", { name: "Send anyway" }).click();
+  await expect(page.getByTestId("pay-confirm")).toContainText("Dash wallet");
+});
+
+test("a press that waits goes on when the form picks Mixed by itself, and the review names it", async ({ page }) => {
+  await page.goto(fixtureUrl("coins-all-mixed", "light"));
+  await page.getByTestId("hero-amount").waitFor();
+  await allMixed(page);
+  await filled(page, "a Dash address", () => page.getByTestId("sidebar-pay").click());
+  await expect(page.getByTestId("pay-from")).toContainText("Comes from your Shielded balance");
+  await pressedAtLook(page);
+  await shieldedHolds(page, "0");
+  await expect(page.getByTestId("pay-from-mixed").getByRole("radio")).toBeChecked();
+  await answer(page);
+  await expect(page.getByTestId("pay-confirm-from-mixed")).toHaveText("Mixed");
+});
+
+test("Mixed picked by hand ends a press that waits", async ({ page }) => {
+  await page.goto(fixtureUrl("coins-all-mixed", "light"));
+  await page.getByTestId("hero-amount").waitFor();
+  await allMixed(page);
+  await filled(page, "a Dash address", () => page.getByTestId("sidebar-pay").click());
+  const opened = await countReviews(page);
+  await pressedAtLook(page);
+  await page.getByTestId("pay-from-mixed").getByRole("radio").check();
+  await answer(page);
+  await page.waitForTimeout(1_000);
+  expect(await opened()).toBe(0);
+  await review(page).click();
+  await expect(reviews(page)).toBeVisible();
+});
+
+test("a press meant for a username's Shielded address opens no review of a payment to their public one", async ({ page }) => {
+  await open(page, "a username");
+  const note = page.getByTestId("pay-recipient-note");
+  await expect(note).toContainText("privately in Shielded");
+  const opened = await countReviews(page);
+  await over(page);
+  await pressedInTheGap(page, { down: () => page.mouse.down(), up: () => page.mouse.up() });
+  const before = await opened();
+  await shieldedHolds(page, "30000000000");
+  await answer(page);
+  await expect(note).toContainText("at a public Dash address");
+  await expect(review(page)).toBeEnabled();
+  await page.waitForTimeout(1_000);
+  expect(await opened()).toBe(before);
+  await review(page).click();
+  await expect(page.getByTestId("pay-confirm")).toContainText("Dash wallet");
+});
 
 test("what an earlier payment asks comes first, with Review pressed before the look at it answered", async ({ page }) => {
   await open(page, "a username");
