@@ -1511,6 +1511,7 @@ fn a_funding_whose_outcome_is_unknown_is_listed_across_a_relaunch() {
         identity_index: 0,
         identity: Some(b58(identity())),
         state: DispatchState::MaybeSent,
+        worked_on: None,
     }];
     assert_eq!(stuck(&f, &lib), listed);
     // A relaunch reads it back from the journal.
