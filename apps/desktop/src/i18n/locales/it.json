@@ -6571,6 +6571,7 @@
   "settings.backups.file": "File",
   "settings.backups.fileFormat": "Formato file",
   "settings.backups.filePathLabel": "Percorso completo del file",
+  "settings.backups.files.alsoInCore": "Se usi questo portafoglio anche in Dash Core, Dash Core può non rilevare i pagamenti che fai qui. Può quindi mostrare più Dash del reale, e un pagamento da lì può non essere mai confermato. Prima di pagare da Dash Core, sblocca lì il portafoglio e scegli Finestra ▸ Riparazione ▸ Riscansiona la catena.",
   "settings.backups.files.backupPassphrase": "Passphrase del backup",
   "settings.backups.files.backupPassphraseHint": "Per ripristinare il backup ti serve questa passphrase.",
   "settings.backups.files.backupUnlocked": "Il backup è protetto con la passphrase del portafoglio.",
