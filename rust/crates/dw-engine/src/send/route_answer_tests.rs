@@ -1068,25 +1068,35 @@ impl Fixture {
         (f, record, txid)
     }
 
-    fn replaces_the_block(&self) {
+    /// The wallet goes back to before the block.
+    fn goes_back(&self) {
         crate::mempool_sync_tests::deliver(&self.engine, &self.session, self.wallet, |wm| {
             Box::pin(async move {
                 wm.truncate_above(5).unwrap();
             })
         });
+    }
+
+    fn replaces_the_block(&self) {
+        self.goes_back();
         self.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
     }
 }
 
 /// A payment that was seen in a block while its answer was awaited, which did not
-/// come, stays sent: also at the next start, without the chain.
+/// come, stays sent: also at a start at which the wallet has yet to read that block
+/// again and the chain is not there.
 #[test]
 fn a_payment_seen_in_a_block_while_it_waits_stays_sent() {
     let peer = Peer::new();
     let (f, record, txid) = Fixture::seen_in_a_block_while_it_waits(&peer, false);
-    f.engine.block_on(f.session.stop_spv()).unwrap();
-    f.engine.block_on(f.session.reset_chain_data()).unwrap();
+    f.goes_back();
     let f = f.reopen();
+    assert_eq!(
+        f.entry_of(txid),
+        Some((None, false)),
+        "in no block it knows"
+    );
     assert_eq!(f.state_of(&record.id), sent_as(txid));
 }
 
