@@ -27,7 +27,7 @@ import { FoldOnPhone } from "../../components/adaptive";
 import { useCompact } from "../../app/layout";
 import { CoinJoinFree } from "../../components/CoinJoinFree";
 import { AmountInput, useKeepsKeypad } from "../../components/AmountInput";
-import { FormField, PhoneAmountRow, type usePayAmount } from "./form";
+import { amountFields, type AmountFieldsProps, type AmountTools, FormField, PhoneAmountRow, type usePayAmount } from "./form";
 import { contactPayFor, fromErrorText, outcomeText, sourceLabel, totalText, totalWords, type ContactPayFlow, type FromRow, type PaySource } from "./fromBalance";
 import { contactsUpdatingNotice, type AmountLine } from "./model";
 import { platformHoldText } from "../../api/platformHold";
@@ -212,9 +212,7 @@ function FromValue({ row, id }: { row: FromRow<string>; id: string }) {
   );
 }
 
-/** The amount from a balance: what leaves it (P13), with no "subtract fee". A contact's payment has
- * no Max; a send from Shielded passes its `max` (PayFromShielded.tsx) and its refusal as `error`. */
-export function BalanceAmount({ mask, shown, amount: typed, inputRef, max, error = null, hint, line: typedLine = null, noticeId, disabled }: {
+type BalanceAmountProps = {
   shown: Shown;
   amount: ReturnType<typeof usePayAmount>;
   mask?: string;
@@ -229,9 +227,22 @@ export function BalanceAmount({ mask, shown, amount: typed, inputRef, max, error
   line?: AmountLine | null;
   noticeId?: string;
   disabled?: boolean;
-}) {
-  const t = useT();
-  const keepsKeypad = useKeepsKeypad();
+};
+
+/** The amount from a balance: what leaves it (P13), with no "subtract fee". A contact's payment has
+ * no Max; a send from Shielded passes its `max` (PayFromShielded.tsx) and its refusal as `error`. */
+export function BalanceAmount(props: BalanceAmountProps) {
+  return balanceAmount(props, { t: useT(), keepsKeypad: useKeepsKeypad() });
+}
+
+/** Send's amount, a balance's or the Dash wallet's with its coins: one field and one Max whichever it is, so a press or
+ * a key goes on where it began when the recipient read, or the balance picked, changes which. */
+export function SendAmount({ balance, dash }: { balance: BalanceAmountProps | null; dash: AmountFieldsProps }) {
+  const tools = { t: useT(), keepsKeypad: useKeepsKeypad() };
+  return balance ? balanceAmount(balance, tools) : amountFields(dash, tools);
+}
+
+function balanceAmount({ mask, shown, amount: typed, inputRef, max, error = null, hint, line: typedLine = null, noticeId, disabled }: BalanceAmountProps, { t, keepsKeypad }: AmountTools) {
   // Everything asked for: what was typed waits unseen, its value, its refusal and the other currency's switch with it.
   // The unit stays the one a key typed over it is read in.
   const amount = max?.everything ? { ...typed, duffs: null, error: null, fiat: { ...typed.fiat, dash: null, fiat: { ...typed.fiat.fiat, shown: false }, error: null, note: null, toggle: { ...typed.fiat.toggle, shown: false } } } : typed;
