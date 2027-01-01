@@ -657,7 +657,10 @@ fn a_registration_beside_a_payout_settled_by_the_same_read_waits_for_a_current_o
 
         let refused = w.pass(&mut row, true).unwrap_err();
         assert_eq!(refused.code(), "platform.unavailable", "stored: {stored}");
-        assert!(!w.moves().iter().any(MoveRecord::holds), "the payout is done");
+        assert!(
+            !w.moves().iter().any(MoveRecord::holds),
+            "the payout is done"
+        );
         assert_eq!(row.plan.is_some(), stored, "no plan written");
         assert!(w.registers().is_empty());
         assert_eq!(w.net.sent().len(), sent, "nothing signed");
