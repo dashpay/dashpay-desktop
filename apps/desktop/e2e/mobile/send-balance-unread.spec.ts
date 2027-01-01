@@ -69,7 +69,7 @@ for (const by of ["a press", "itself"] as const)
     await page.waitForTimeout(700);
     await expect(pad).toBeHidden();
     await page.touchscreen.tap(before.x + before.width / 2, before.y + before.height / 2);
-    await expect(page.getByTestId("pay-confirm")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Send from Shielded" })).toBeVisible();
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.01");
   });
 
