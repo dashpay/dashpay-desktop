@@ -18,9 +18,11 @@
 //!
 //! **Activity.** platform-wallet keeps balances, not transfers. Each read
 //! compares the proved balances with the baseline the last read stored, at
-//! its proof height (a read older than the baseline decides nothing), and
-//! records a row for each address whose balance rose (`incoming`) or fell
-//! (`outgoing`). On a restored/imported wallet (neither `created_here` nor
+//! its proof height (a read older than the baseline decides nothing; on a
+//! test network one [`RESTART_BLOCKS`] older is of a chain started over: it is
+//! the new baseline, and the moves done before it no longer say which nonces
+//! are used), and records a row for each address whose balance rose
+//! (`incoming`) or fell (`outgoing`). On a restored/imported wallet (neither `created_here` nor
 //! `generated_here`),
 //! the first read without a baseline seeds the current balances silently
 //! without emitting `incoming` rows, so pre-existing balances are never
@@ -2072,6 +2074,15 @@ pub(crate) struct Baseline {
     pub(crate) balances: Snapshot,
 }
 
+/// How far below the last read a read of the same chain cannot be.
+const RESTART_BLOCKS: u64 = 1_000;
+
+/// Whether a read at `height` after one at `last` is of a test network that
+/// was started over. Mainnet never is.
+fn restarted(network: Network, last: u64, height: u64) -> bool {
+    network != Network::Mainnet && height.saturating_add(RESTART_BLOCKS) < last
+}
+
 /// The change rows from `before` (`None`: no read yet) to `now`, read at
 /// `height`, and the snapshot to store. `held` (a pending move's inputs, an
 /// address a fund's apply pays while it runs) is not compared and keeps its
@@ -3328,6 +3339,7 @@ pub(crate) fn wallet_lock(wallet: WalletId) -> Arc<tokio::sync::Mutex<()>> {
 struct Store {
     appdb: Arc<dw_appdb::AppDb>,
     scope: String,
+    network: Network,
 }
 
 impl Store {
@@ -3335,6 +3347,7 @@ impl Store {
         Ok(Self {
             appdb: session.live()?.appdb,
             scope: dw_appdb::local_scope(&wallet.to_string()),
+            network: session.vault.network(),
         })
     }
 
@@ -3697,9 +3710,18 @@ async fn observe(
     let before = moves.to_vec();
     let funds_before = funds.to_vec();
     let shielded_before = shielded.to_vec();
+    let mut baseline = store.baseline().await?;
+    if baseline
+        .as_ref()
+        .is_some_and(|b| restarted(store.network, b.height, seen.height))
+    {
+        baseline = None;
+        for m in (moves.iter_mut()).filter(|m| m.state == PlatformActivityState::Done) {
+            m.inputs.clear();
+        }
+    }
     settle_with(moves, seen, exits);
     settle_payouts(moves, seen, docs);
-    let baseline = store.baseline().await?;
     let seed_silently = store.seeds_silently(baseline.as_ref()).await?;
     let mut writes = Vec::new();
     let mut rows = 0;

@@ -4753,7 +4753,10 @@ fn a_send_on_a_read_behind_a_done_move_is_refused() {
 /// A wallet with a done move from its first address, which then holds 5 Dash
 /// more.
 fn moved_before() -> (World, PlatformAddress) {
-    let w = World::new();
+    moved_before_in(World::new())
+}
+
+fn moved_before_in(w: World) -> (World, PlatformAddress) {
     let a = w.address(0);
     w.net.fee.store(1, Ordering::SeqCst);
     w.net.fund(a, 5 * DASH);
@@ -4821,6 +4824,37 @@ fn one_read_behind_is_read_again() {
     let sent = w.net.sent();
     assert_eq!(sent.len(), before + 1);
     assert_eq!(sent[before][&a].0, 2, "the nonce after the done move's");
+}
+
+/// #643: a test network started over counts its addresses' nonces from 0 again.
+/// The first activity read of it lets go of what the old chain's moves say, and
+/// the addresses pay again. A node a thousand blocks behind is no new chain, nor
+/// is anything on mainnet: a read behind a done move stays refused.
+#[test]
+fn a_test_network_started_over_takes_moves_again() {
+    use crate::DashNetwork::{Mainnet, Regtest};
+    for (network, height, again) in [
+        (Regtest, 10, true),
+        (Regtest, 4_000, false),
+        (Mainnet, 10, false),
+    ] {
+        let (w, a) = moved_before_in(World::on(network));
+        w.net.height.store(5_000, Ordering::SeqCst);
+        w.activity();
+        w.net.height.store(height, Ordering::SeqCst);
+        w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+        w.activity();
+        let quote = w.quote(WithdrawAmount::All);
+        if !again {
+            assert_eq!(quote.unwrap_err().code(), "platform.unavailable");
+            continue;
+        }
+        let grant = w.f.grant(quote.unwrap().credits);
+        let moved = w.move_all(&grant).unwrap();
+        assert_eq!(moved.state, PlatformActivityState::Done);
+        assert_eq!(w.net.sent().last().unwrap()[&a].0, 1, "its first nonce");
+        assert_eq!(w.moves().len(), 2, "the history keeps both");
+    }
 }
 
 /// A named retry of a send that landed answers that send's outcome on a read
