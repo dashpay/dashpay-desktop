@@ -5,10 +5,11 @@
 use super::copy_table::{assert_damaged_screen, damage_header};
 use super::review_fixes::hot_wal;
 use super::*;
+use crate::classify::Classification;
 use crate::copy::ProvedState;
 use crate::error::StoreUpgradeError;
 use crate::precheck::{Precheck, classify_file, finding, precheck_locked_with, precheck_with};
-use crate::sql::{integrity_ok, open_existing, open_immutable};
+use crate::sql::{integrity_ok, integrity_report, open_existing, open_immutable};
 
 /// Writes to one table's page and no other: never to page 1, the file's header.
 const ONE_ROW: &str = "UPDATE refinery_schema_history SET applied_on = '2001-02-03T04:05:06Z' \
@@ -161,7 +162,7 @@ fn assert_tries_again(code: i32) {
         rusqlite::ffi::Error::new(code),
         None,
     ));
-    let err = classify_file("open the wallet.sqlite copy", failed, build()).unwrap_err();
+    let err = classify_file("open the wallet.sqlite copy", failed, build(), None).unwrap_err();
     assert!(
         matches!(err, StoreUpgradeError::Sqlite { .. }) && !err.is_refusal(),
         "{err:?}"
@@ -267,6 +268,126 @@ fn a_page_damaged_inside_the_file_is_refused_with_its_log_as_without() {
     }
 }
 
+/// The read before the checks says nothing: where it fails, they answer as
+/// without it.
+#[test]
+fn a_file_that_can_not_be_read_in_order_is_checked_all_the_same() {
+    let missing = PathBuf::from("nowhere").join("wallet.sqlite");
+    for damage in [false, true] {
+        let f = current();
+        if damage {
+            damage_page(&f, "table");
+        }
+        let folder = f.net.clone();
+        for first in [None, Some(&*missing), Some(&*folder), Some(&*f.wallet())] {
+            let found = classify_file("open", open_immutable(&f.wallet()), build(), first);
+            let refused = matches!(found.unwrap(), Classification::Refuse(_));
+            assert_eq!(refused, damage, "{first:?}");
+        }
+    }
+}
+
+/// Some bytes that no wallet and no transaction of the file has.
+const NOBODY: &str = "x'0707070707070707070707070707070707070707070707070707070707070707'";
+
+/// What SQLite says of the links of the file with its log applied.
+fn links(f: &Fixture) -> rusqlite::Result<usize> {
+    let copy = private_tempdir();
+    for side in ["", "-wal"] {
+        let name = format!("wallet.sqlite{side}");
+        let _ = fs::copy(f.net.join(&name), copy.path().join(&name));
+    }
+    let conn = open_existing(&copy.path().join("wallet.sqlite"))?;
+    assert!(integrity_ok(&conn)?);
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = stmt.query([])?;
+    let mut n = 0;
+    while rows.next()?.is_some() {
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// A row that names a wallet the file doesn't have: upstream refuses it at
+/// every open.
+#[test]
+fn a_row_without_its_wallet_is_refused_with_its_log_as_without() {
+    for with_log in [false, true] {
+        let f = current();
+        let row =
+            format!("INSERT INTO core_dismissed_txids (wallet_id, txid) VALUES ({NOBODY}, x'08')");
+        let row = format!("PRAGMA foreign_keys = OFF; {row}");
+        match with_log {
+            true => hot_wal(&f, &row),
+            false => exec(&f.wallet(), &row),
+        }
+        assert_eq!(links(&f).unwrap(), 1);
+        assert_damaged(&f, &format!("log {with_log}"));
+        assert!(SqlitePersister::open(config(&f.net)).is_err());
+    }
+}
+
+/// A link of a table the store repair writes, one reported without its row or
+/// for a table that isn't there, and a question SQLite can't answer.
+#[test]
+fn a_link_that_says_nothing_sure_is_left_to_the_open() {
+    let repaired = [
+        "core_instant_locks (wallet_id, txid, islock_blob) VALUES (NOBODY, x'08', x'00')",
+        "core_transactions (wallet_id, txid, finalized) VALUES (NOBODY, x'08', 0)",
+        "core_transaction_inputs (wallet_id, txid, outpoint) VALUES (NOBODY, x'08', x'09')",
+        "core_utxos (wallet_id, outpoint, value, script, spent) VALUES (NOBODY, x'09', 1, x'00', 0)",
+    ];
+    let more = [
+        "CREATE TABLE more (w BLOB, t BLOB, FOREIGN KEY (w, t) REFERENCES core_transactions(wallet_id, txid)); \
+         INSERT INTO more VALUES (NOBODY, x'08')",
+        "CREATE TABLE more (w BLOB PRIMARY KEY REFERENCES wallets(wallet_id)) WITHOUT ROWID; \
+         INSERT INTO more VALUES (NOBODY)",
+        "CREATE TABLE more (w BLOB REFERENCES nowhere(w)); INSERT INTO more VALUES (NOBODY)",
+    ];
+    let unanswered = "CREATE TABLE of (w BLOB); CREATE TABLE more (w BLOB REFERENCES of(w)); \
+         INSERT INTO more VALUES (NOBODY)";
+    let dropped = format!(
+        "{}; INSERT INTO core_dropped_unsigned_spends \
+            (wallet_id, txid, record_blob, deleted_outputs, released_coins) \
+         VALUES (NOBODY, x'08', x'00', '[]', '[]')",
+        include_str!("../../data/fork-c5917e6bd5/V3__dropped_unsigned_spends_recovery_record.sql")
+    );
+    let written = (repaired.iter().map(|row| format!("INSERT INTO {row}")))
+        .chain([dropped])
+        .chain(more.iter().map(ToString::to_string));
+    for sql in written.chain([unanswered.to_owned()]) {
+        let f = current();
+        let sql = sql.replace("NOBODY", NOBODY);
+        exec(&f.wallet(), &format!("PRAGMA foreign_keys = OFF; {sql}"));
+        match sql.contains(" of(") {
+            true => assert!(links(&f).is_err(), "{sql}"),
+            false => assert_eq!(links(&f).unwrap(), 1, "{sql}"),
+        }
+        assert_opens(&f, &sql);
+    }
+}
+
+/// A file this build upgrades is opened by the rehearsal, which says more.
+#[test]
+fn the_links_of_a_file_to_upgrade_are_left_to_its_rehearsal() {
+    let f = fixture("v0.1.0");
+    exec(
+        &f.wallet(),
+        "PRAGMA foreign_keys = OFF; DELETE FROM wallets",
+    );
+    assert!(links(&f).unwrap() > 0);
+    let found = checked(&f);
+    assert!(
+        !matches!(
+            &found,
+            Ok(Precheck::Refuse {
+                reason: StoreUpgradeError::SnapshotSourceDamaged { .. }
+            })
+        ),
+        "{found:?}"
+    );
+}
+
 /// Upstream opens a file without a schema history unasked, so it is not asked
 /// about here either.
 #[test]
@@ -322,7 +443,8 @@ fn what_the_machine_could_not_read_is_no_damage() {
 }
 
 /// Damage anywhere behind the header's page: a file that upstream still opens is
-/// never refused, and one that SQLite finds damaged always is.
+/// never refused, and one that SQLite finds damaged always is, unless it names
+/// a page it could not read.
 #[test]
 fn a_file_that_opens_is_not_refused_whatever_random_damage_it_has() {
     let f = current();
@@ -348,11 +470,16 @@ fn a_file_that_opens_is_not_refused_whatever_random_damage_it_has() {
             _ => bytes.truncate(at / 4096 * 4096),
         }
         fs::write(f.wallet(), &bytes).unwrap();
-        let sound = integrity_ok(&open_immutable(&f.wallet()).unwrap()).unwrap_or(false);
+        let report = integrity_report(&open_immutable(&f.wallet()).unwrap());
+        let sound = report.as_ref().is_ok_and(|rows| rows == &["ok"]);
+        let unread = finding(report).is_none();
         let damaged = matches!(checked(&f), Ok(Precheck::Refuse { .. }));
         let opens = SqlitePersister::open(config(&f.net)).is_ok();
         assert!(!(opens && damaged), "damage {i} at {at} opens");
-        assert!(sound || damaged, "damage {i} at {at} is not refused");
+        assert!(
+            sound || damaged || unread,
+            "damage {i} at {at} is not refused"
+        );
         opened += usize::from(opens);
         refused += usize::from(damaged);
     }

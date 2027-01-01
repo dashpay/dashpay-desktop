@@ -91,8 +91,8 @@ fn crate_source_never_calls_wallet_removal() {
 }
 
 /// Q93 T2: before P8 nothing in the crate writes `core_dropped_unsigned_spends`:
-/// outside the tests it is named only by the fork constants and read by the
-/// shape check.
+/// outside the tests it is named only by the fork constants, read by the shape
+/// check and left out of the check for broken links.
 #[test]
 fn crate_source_never_writes_the_v3_table() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -106,6 +106,7 @@ fn crate_source_never_writes_the_v3_table() {
         let allowed: &[&str] = match name.as_str() {
             "fork.rs" => &["core_dropped_unsigned_spends", "DROPPED_SPENDS", "V3_SQL"],
             "shapes.rs" => &["DROPPED_SPENDS", "V3_SQL"],
+            "precheck.rs" => &["DROPPED_SPENDS"],
             _ => &[],
         };
         for needle in ["core_dropped_unsigned_spends", "DROPPED_SPENDS", "V3_SQL"] {
