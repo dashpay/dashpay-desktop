@@ -12,6 +12,12 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "unmaintained, merged into zbus 6; tauri-plugin-single-instance still requires zbus 5" },
     { id = "RUSTSEC-2026-0371", reason = "unmaintained, merged into zbus 6; tauri-plugin-single-instance still requires zbus 5" },
     { id = "RUSTSEC-2026-0372", reason = "unmaintained, merged into zbus 6; tauri-plugin-single-instance still requires zbus 5" },
+    # zbus 5.19.2: a D-Bus service can stop answering for good if it registers, unregisters or looks up
+    # objects while it answers a call. Linux only. The app has one service, the one-copy check of
+    # tauri-plugin-single-instance 2.5: it registers its object before its connection starts, and its only
+    # method calls back into the app and uses no object server. The other service in the workspace is in
+    # dw-app's tests (portal.rs). Fixed in 5.19.3; remove this with the update to it.
+    { id = "RUSTSEC-2026-0752", reason = "deadlock only in services that register, unregister or look up objects while answering a call; the app's one service does not; fixed in zbus 5.19.3" },
     # chrono and chrono-tz are unmaintained (added 2026-11-17; no safe upgrade).
     # None of our crates uses them. chrono comes in through the platform pin (dpp, dash-sdk,
     # platform-wallet-storage, rs-dapi-client), tenderdash-proto, the rust-dashcore pin (dash-spv,
