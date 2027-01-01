@@ -5566,7 +5566,7 @@ fn a_test_network_started_over_takes_moves_again() {
 fn a_read_behind_is_no_network_started_over() {
     use crate::DashNetwork::{Mainnet, Regtest};
     for (network, height) in [(Mainnet, 10), (Regtest, 3_000), (Regtest, 5_000)] {
-        let (w, _) = read_again_at(network, height, 0);
+        let (w, _) = read_again_at(network.clone(), height, 0);
         w.activity();
         assert_eq!(
             w.quote(WithdrawAmount::All).unwrap_err().code(),
