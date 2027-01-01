@@ -62,6 +62,10 @@ export const FilesText = {
   get exportWarning() {
     return t("settings.backups.files.exportWarning");
   },
+  /** dashpay/dash#8692. */
+  get alsoInCore() {
+    return t("settings.backups.files.alsoInCore");
+  },
   /** D30, D47: a lower count deletes files at each wallet's next automatic backup, not when it is saved. */
   get keepTitle() {
     return t("settings.backups.files.keepTitle");
@@ -292,6 +296,12 @@ export function importPlan(info: WalletFileInfo, network: string): ImportPlan {
       return { ...base, refusal: FilesText.unknownFile, summary: t("settings.backups.files.summaryUnknown") };
   }
 }
+
+/** Whether Dash Core goes on making addresses of an export's wallet. A dumpwallet file is only the keys in it: payments
+ * from later addresses are missing there too, but no spent coin comes back as spendable, and a rescan finds nothing more. */
+export const followedByCore = (format: CoreExportFormatName): boolean => format !== "dumpWallet";
+
+export const isCoreFile = (kind: WalletFileInfo["kind"]): boolean => kind === "dumpWallet" || kind === "walletDatSqlite" || kind === "walletDatBdb";
 
 /** Whether to say how a wallet.dat has to be copied: a computer reads it where it is and refuses one that Dash
  * Core has not finished writing, a phone gets the file alone. */

@@ -2,20 +2,23 @@ name: iOS TestFlight testers
 
 # Brings a build that App Store Connect already has to the TestFlight testers (docs/release/MOBILE-CANDIDATES.md,
 # "TestFlight"). By hand only: ios-testflight.yml does this for every release. It builds and uploads nothing.
-# It uses the App Store Connect key and none of the signing secrets.
+# It uses the App Store Connect key and none of the signing secrets. With `only_read` it changes nothing and prints how many
+# testers have installed the app, and how many opened it.
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Version, X.Y.Z (a candidate's too, without -rc.N)
         type: string
-        required: true
       build_number:
         description: Build number that App Store Connect already has, for example 10002003
         type: string
-        required: true
+      only_read:
+        description: Change nothing, only print the testers' state and counts (needs no version or build number)
+        type: boolean
+        default: false
 
-run-name: iOS TestFlight testers ${{ inputs.version }} (${{ inputs.build_number }})
+run-name: iOS TestFlight testers ${{ inputs.only_read && '(only read)' || format('{0} ({1})', inputs.version, inputs.build_number) }}
 
 permissions:
   contents: read
@@ -49,6 +52,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
           SIGNING_NAME_DENYLIST: ${{ secrets.SIGNING_NAME_DENYLIST }}
+          MODE: ${{ inputs.only_read && 'preflight' || 'post' }}
           APP_VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
           KEEP_NOTES: 'true'
@@ -60,4 +64,4 @@ jobs:
           trap 'rm -f "$ASC_KEY_PATH"' EXIT
           printf '%s' "$ASC_PRIVATE_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
           unset ASC_PRIVATE_KEY_BASE64
-          node ci/github/ios-testflight-asc.mjs post | tee -a "$GITHUB_STEP_SUMMARY"
+          node ci/github/ios-testflight-asc.mjs "$MODE" | tee -a "$GITHUB_STEP_SUMMARY"

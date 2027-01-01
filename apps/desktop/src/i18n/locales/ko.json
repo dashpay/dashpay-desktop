@@ -6571,6 +6571,7 @@
   "settings.backups.file": "파일",
   "settings.backups.fileFormat": "파일 형식",
   "settings.backups.filePathLabel": "파일의 전체 경로",
+  "settings.backups.files.alsoInCore": "이 지갑을 Dash Core에서도 사용하는 경우, 여기서 한 결제를 Dash Core가 놓칠 수 있습니다. 그러면 Dash가 실제보다 많게 표시될 수 있고, Dash Core에서 보낸 결제가 영영 확인되지 않을 수도 있습니다. Dash Core에서 결제하기 전에 그곳에서 지갑을 잠금 해제한 다음 창 ▸ 복구 ▸ 체인 재스캔을 선택하세요.",
   "settings.backups.files.backupPassphrase": "백업 암호 문구",
   "settings.backups.files.backupPassphraseHint": "백업을 복원하려면 이 암호 문구가 필요합니다.",
   "settings.backups.files.backupUnlocked": "백업은 지갑 암호 문구로 보호됩니다.",
