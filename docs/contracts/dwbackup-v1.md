@@ -209,7 +209,9 @@ the asset lock is the inviter's.
 
 ## 4. Automatic backups (QT-116)
 
-- File: `<network dir>/backups/<wallet id>.YYYY-MM-DD-HH-MM.dwbackup` (UTC), mode 0600.
+- File: `<network dir>/backups/<wallet id>.YYYY-MM-DD-HH-MM.dwbackup` (UTC), mode 0600; another one of
+  the same minute is `<wallet id>.YYYY-MM-DD-HH-MM-<n>.dwbackup`, `<n>` from 2 to 99. Versions up to 1.0.3
+  neither list nor rotate nor re-key a file with a number; they never delete it.
 - Written when a wallet is added (create, import, restore, keys attached), and for every wallet
   once per session: when it opens, or for an encrypted vault that is locked then, in the background
   after its first unlock. A wallet that finds the vault locked again ends that run, and the next
@@ -219,7 +221,7 @@ the asset lock is the inviter's.
   credential it replaced. Written only if the policy keeps any and the DEK is available (vault
   unlocked or unencrypted); otherwise skipped silently, as dash-qt backs up only what it can. A
   DashPay registration that reaches `FundingSent` also triggers one (§3.1), so the newest backup
-  carries its asset-lock outpoint. A user backup that succeeds triggers one for a wallet whose
+  carries its asset-lock outpoint: that one is written also where the minute already has a backup. A user backup that succeeds triggers one for a wallet whose
   latest automatic backup failed, before it returns. None is written while the vault opens with a
   secret only the device keeps (a phone's PIN, biometric or lock,
   `NetworkSession::set_device_bound`): it would open nowhere else. That is asked again once the file's
@@ -254,18 +256,18 @@ the asset lock is the inviter's.
   Anything but a regular file (a FIFO, a directory; a symlink is followed, and one whose target is
   missing is there, not complete) is not complete and is never opened. A file that cannot be read (other than missing) is not taken for incomplete: at
   this minute's name it fails the backup.
-- A complete backup of the same name (an automatic backup of the same minute) is left as it is and
-  counts as this minute's backup, whether it was there before or appears while the backup is
-  built. One that appears while the backup is built deletes a failure record. One found before the
-  backup is built deletes it only if its header time is in this minute or not before the recorded
-  failure (for a record whose time cannot be read, only if in this minute), and only once the file
-  and its folder are synced (a backup whose folder sync failed is accepted only when it is
-  durable), so a file whose header
-  is older than the failure, for example from a clock stepped back during a run or a file copied
-  in, does not hide it. A backup written while the clock was ahead takes its name and header time
-  from that clock, so once the clock reaches that minute it still clears the record. A file of that name that is not a complete backup is renamed
+- A complete backup is never written over. One of the same minute counts as this minute's backup, whether
+  it was there before or appears while the backup is built, only if it opens as one written now would, by
+  what the file says of itself: with the passphrase slot the vault has today, or, with an unencrypted vault,
+  with that vault's own key. Without one (the vault was encrypted, its passphrase changed or its vault
+  replaced in that minute), where the latest automatic backup failed, and after `FundingSent`, the new one is
+  written beside it under the next number. A failure record is deleted only by a backup written after it.
+  A file at a name of this minute that is not a complete backup is renamed
   `<name>.incomplete` (or `<name>.incomplete-<n>`) and the backup is written; if it cannot be
   renamed, the backup fails.
+- A written backup is read back before it counts: one that holds something else is renamed the same way,
+  and the backup fails. None is deleted at rotation unless the one just written opens with what opens
+  the vault then: a passphrase changed while it was written leaves every older one until the next.
   A written backup, and a failure record deleted, send `EngineEvent::Backups`.
 - Files that are not complete backups, and `.incomplete` files, are never deleted. A temporary
   file in the automatic backups folder is deleted at rotation once it is over an hour old and a
@@ -280,7 +282,7 @@ the asset lock is the inviter's.
   own temporary file and the name it links it to.
 - The newest `keep` per wallet are kept (`backup_policy`, 0..=10, default 10, dw-appdb setting
   `backup.keep`); lowering `keep` deletes nothing at once: a wallet's oldest go when its next
-  automatic backup is written, and with `keep` 0 none is. Newest is by header time, except that
+  automatic backup is written, and with `keep` 0 none is. Newest is by header time, then by number, except that
   the backup just written always ranks first, and one whose header time is later than now
   (written while the clock was ahead) ranks after every other.
 - A failure sends `Notice{BackupFailed}` with the wallet id and cause, and records its time in the
