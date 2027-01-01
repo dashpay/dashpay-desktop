@@ -735,7 +735,7 @@ fn a_payout_takes_only_the_grant_issued_for_it() {
     assert!(f.reserved(BOB).is_none() && f.lock(BOB).is_none());
     assert!(f.payout_states().is_empty() && f.move_records().is_empty());
 
-    let own = grant();
+    let own = f.op_grant(8 * DASH);
     f.name_payment(&own, BOB, PAY);
     let moved = f.move_home(&net, &own).unwrap_err();
     assert_eq!(moved.code(), "platform.grant_invalid");
