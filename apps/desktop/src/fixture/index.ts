@@ -13,7 +13,7 @@ import { agreeToServices } from "../services/agreed";
 import { grantActivity } from "../tools/grant";
 import { emit } from "@tauri-apps/api/event";
 import { COMMANDS, ENGINE_EVENT, LOCKED_COMMANDS, SHELL_EVENT, type AppError, type AppEvent, type CommandName, type ShellEvent } from "../api/generated/commands";
-import type { ConnectStep, HeldTransaction, PaymentSyncName, ConnectStepStatus, LinkRoute, MoveProgressStatus, MoveStage, MoveToCoreOutcome, PlatformFundOutcome, ShieldOutcome, ShieldedMoveOutcome, ShieldedSpendOutcome, ShellCommand, ThemeName, NetworkKind, UpdatePhase } from "../api/generated/types";
+import type { ConnectStep, HeldTransaction, PaymentSyncName, ConnectStepStatus, LinkRoute, MoveProgressStatus, MoveStage, MoveToCoreOutcome, PlatformFundOutcome, ShieldOutcome, ShieldedMoveOutcome, ShieldedSpendOutcome, ShellCommand, ThemeName, NetworkKind, UpdatePhase, SendRouteView } from "../api/generated/types";
 import { NOT_PRIVATE_REASONS, type NotPrivateReason } from "../api/storeOpen";
 import { startingPhase, UPDATE_FAULTS, type UpdateFault, type UpdatesWorld } from "./updates";
 import {
@@ -39,7 +39,7 @@ import { buildWorld, DEFAULT_SCENARIO, FIXTURE_WALLET_ID, isScenario, type Scena
 import { withPrices } from "./rates";
 import { lockPayment, receivePayment, type PaymentSource } from "./send";
 import { moveAlias } from "./shielded";
-import { payRoute } from "./sendRoute";
+import { answerRoute, payRoute } from "./sendRoute";
 import { replaceWalletConnectProposals } from "./walletconnect";
 import { FIXTURE_NOW } from "./wallet";
 import { pageLanded } from "../app/shellBridge";
@@ -198,6 +198,8 @@ export interface FixtureHandle {
   /** The engine's automatic step 2 pays the two-step payment `id` (`sendRoute.ts`); `false` when
    * no such payment is armed and on its way. */
   payRoute(id: string, walletId?: string): boolean;
+  /** The hand-off of two-step payment `id` ends: it reads `state` and `auto`. */
+  answerRoute(id: string, state: SendRouteView["state"], auto?: SendRouteView["auto"], walletId?: string): void;
   /** Platform takes a held send after all (its row becomes `done`, the credits are debited), with
    * no signal to the app, as the engine settles it between two reads. */
   landPlatformSend(id: string): void;
@@ -488,7 +490,8 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         if (cls) throw typeof cls === "string" ? sampleError(cls) : cls;
         const prompts = trezorPromptsFor(world, cmd, payload);
         if (prompts) await prompts;
-        answer = { result: handler(payload ?? {}, callContext) };
+        // A command that answers nothing answers `null` over the app's IPC.
+        answer = { result: handler(payload ?? {}, callContext) ?? null };
       } catch (error) {
         answer = { error };
       }
@@ -589,6 +592,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
     deferArrivals: () => void (world.incoming = { defer: true, arrivals: world.incoming?.arrivals ?? [] }),
     landIncoming: () => landIncoming(ctx),
     payRoute: (id, walletId = FIXTURE_WALLET_ID) => payRoute(ctx, walletId, id),
+    answerRoute: (id, state, auto, walletId = FIXTURE_WALLET_ID) => answerRoute(ctx, walletId, id, state, auto),
     landPlatformSend: (id) => {
       if (world.pending.platform) landSend(world.pending.platform, id);
     },

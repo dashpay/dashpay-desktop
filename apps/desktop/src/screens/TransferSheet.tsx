@@ -118,7 +118,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     // On a phone what is in CoinJoin is said apart, beside the action that frees it.
     coreGapText: captionText(gapParts, phone),
     coreGapCoinJoin: phone ? (gapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null,
-    coreCoins: coins.isError ? undefined : (coins.data?.filter((c) => !c.reserved && (!c.userLocked || (c.confirmations === 0 && !c.instantLocked && c.excluded === null))).reduce((n, c) => n + c.amount, 0) ?? null),
+    coreCoins: coins.isError ? undefined : (coins.data?.filter((c) => !c.reserved && !c.dustLocked && (!c.userLocked || (c.confirmations === 0 && !c.instantLocked && c.excluded === null))).reduce((n, c) => n + c.amount, 0) ?? null),
     coreCoinRows: coinRows,
     coreBalance: split?.core,
     corePending: pendingCoreDuffs(balance),
@@ -734,7 +734,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const most = from === "shielded" && (to === "core" || to === "platform") ? pools.shieldedMost?.[to] : undefined;
   const maxBound = coreCoinRows ? coreCoinRows.filter((c) => c.assetLockSpendable).map((c) => `${c.outpoint.txid}:${c.outpoint.vout}`).sort().join(",") : most === undefined ? null : String(most);
   const canMax = !!coins && probe !== null;
-  const unavailable = why === null && isCoreRoute(route) ? coreUnavailable(pools) : null;
+  const unavailable = why === null && isCoreRoute(route) ? coreUnavailable(pools, discreet ? () => mask : shown.withUnit) : null;
   // The fee line follows the amount once it is read, and the source balance; nothing is quoted while
   // the route can't run.
   useEffect(() => {
@@ -769,7 +769,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
       : null;
   const maxRefused = line.state.kind === "refused" && (line.state.whole === true || coreMax);
   const fromMax = hidden || maxRefused || (line.state.kind === "refused" && line.state.max);
-  const masks = discreet ? { balance: mask, needed: fromMax ? mask : undefined } : {};
+  const masks = { chain: shown.chain, balance: discreet ? mask : undefined, needed: discreet && fromMax ? mask : undefined };
   const credits = (c: string) => shown.withUnit(creditsToDuffs(c));
   const refusal =
     line.state.kind !== "refused"

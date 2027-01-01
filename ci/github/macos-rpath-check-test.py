@@ -3,6 +3,7 @@
 
 import json
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -49,6 +50,8 @@ class Check(unittest.TestCase):
         for name, data in {
             "system libraries": half(ARM, SYSTEM, (LOAD, "/usr/lib/swift/libswiftCore.dylib")),
             "Swift with its folder": half(INTEL, SYSTEM, CORE, (RPATH, "/usr/lib/swift")),
+            "an optional Swift library that older systems lack": half(ARM, SYSTEM, (WEAK, "/usr/lib/swift/libswiftSpatial.dylib")),
+            "a framework of the system": half(ARM, SYSTEM, (LOAD, "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit")),
             "both halves": universal(half(INTEL, SYSTEM), half(ARM, SYSTEM)),
         }.items():
             with self.subTest(name):
@@ -60,6 +63,12 @@ class Check(unittest.TestCase):
             "an optional Swift library without a folder": half(INTEL, SYSTEM, (WEAK, "@rpath/libswiftDarwin.dylib")),
             "Swift with another folder": half(INTEL, SYSTEM, CORE, (RPATH, "@executable_path/../Frameworks")),
             "another library beside Swift's folder": half(ARM, SYSTEM, (LOAD, "@rpath/libother.dylib"), (RPATH, "/usr/lib/swift")),
+            "a library of Homebrew's": half(ARM, SYSTEM, (LOAD, "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib")),
+            "an optional library of Homebrew's": half(INTEL, SYSTEM, (WEAK, "/usr/local/lib/libhidapi.0.dylib")),
+            "a library beside the program": half(ARM, SYSTEM, (LOAD, "@executable_path/../Frameworks/libother.dylib")),
+            "a way out of the system's folders": half(ARM, SYSTEM, (LOAD, "/usr/lib/../local/lib/libother.dylib")),
+            "a Swift library that older systems lack": half(ARM, SYSTEM, (LOAD, "/usr/lib/swift/libswift_Concurrency.dylib")),
+            "the same through its folder": half(INTEL, SYSTEM, (LOAD, "@rpath/libswift_Concurrency.dylib"), (RPATH, "/usr/lib/swift")),
         }.items():
             with self.subTest(name):
                 self.assertEqual(self.run_check(data)[0], 1)
@@ -72,15 +81,23 @@ class Check(unittest.TestCase):
         self.assertEqual(self.run_check(half(ARM, SYSTEM), half(INTEL, SYSTEM, CORE))[0], 1)
 
     def test_no_answer_is_a_failure(self):
-        for name, data in {"empty": b"", "a script": b"#!/bin/sh\n" * 9, "no library": half(ARM), "cut off": half(INTEL, SYSTEM)[:60],
+        for name, data in {"empty": b"", "a script": b"#!/bin/sh\n" * 9, "no library": half(ARM), "no half": universal(), "cut off": half(INTEL, SYSTEM)[:60],
                            "32-bit half": universal(half(ARM, SYSTEM), struct.pack("<8I", 0xFEEDFACE, 7, 3, 2, 0, 0, 0, 0))}.items():
             with self.subTest(name):
                 self.assertEqual(self.run_check(data)[0], 1)
         self.assertEqual(self.run_check()[0], 2)
 
     def test_the_app_is_built_for_a_system_that_has_swift(self):
-        conf = json.loads((ROOT / "rust/crates/dw-app/tauri.conf.json").read_text())
-        self.assertGreaterEqual(tuple(map(int, conf["bundle"]["macOS"]["minimumSystemVersion"].split("."))), (11, 0))
+        # Three places say which macOS is the oldest: the bundle, Cargo's C code and linker, and dw-desktop's Swift.
+        floor = json.loads((ROOT / "rust/crates/dw-app/tauri.conf.json").read_text())["bundle"]["macOS"]["minimumSystemVersion"]
+        self.assertGreaterEqual(tuple(map(int, floor.split("."))), (11, 0))
+        cargo = (ROOT / "rust/.cargo/config.toml").read_text()
+        self.assertEqual(re.findall(r'^MACOSX_DEPLOYMENT_TARGET = \{ value = "([^"]*)"', cargo, re.M), [floor])
+        swift = (ROOT / "rust/crates/dw-desktop/build.rs").read_text()
+        self.assertEqual(re.findall(r"-apple-macosx([\d.]+)", swift), [floor])
+        paths = (ROOT / ".github/workflows/release.yml").read_text().split("\n  pull_request:\n")[1].split("\n  schedule:\n")[0]
+        for path in ("rust/crates/dw-app/tauri.conf.json", "rust/.cargo/config.toml", "rust/crates/dw-desktop/build.rs", ".github/workflows/macos-qa.yml"):
+            self.assertIn(f"      - {path}\n", paths + "\n")
 
     def test_an_intel_run_counts_for_no_release(self):
         workflow = (ROOT / ".github/workflows/macos-qa.yml").read_text()
@@ -104,6 +121,7 @@ class Check(unittest.TestCase):
         self.assertIn("macos-launch-screenshot.sh launch-macos-arm64", build)
         bundle = jobs.split("\n  macos:\n")[1].split("\n  macos-sign:\n")[0]
         self.assertIn("    runs-on: macos-15-intel\n", bundle)
+        self.assertIn('python3 -I ci/github/macos-rpath-check.py "$app/Contents/MacOS/dashpay-desktop"', bundle)
         self.assertIn('macos-launch-screenshot.sh launch-macos "$RUNNER_TEMP/launch" 30 "$APP"', bundle)
 
     def test_a_stable_tags_app_is_packed_where_it_is_packed_again(self):

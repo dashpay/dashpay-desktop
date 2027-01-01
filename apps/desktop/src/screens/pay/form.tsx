@@ -21,7 +21,7 @@ import { fieldAmount, type useDisplay } from "../../format/display";
 import { pendingShortfall } from "../../format/spendable";
 import { useT, t } from "../../i18n";
 import { askAgainMs, availableLabel, changePolicy, coinSource, DEFAULT_ADVANCED, DEFAULT_TARGET_BLOCKS, estimateRefusal, feeMode, incompleteText, isContact, mixedFeeText, outpointOf, PayFundingUnread, pendingLine, pendingRefusal, sendErrorText, withSubtractFee, type Advanced, type AmountLine, type CoinChoice, type Confirmed, type Outcome, type PayForm, type PayNotice, type PayRecipient, type Sending } from "./model";
-import type { Recipient } from "../../api/generated/types";
+import type { KnownPayee, Recipient } from "../../api/generated/types";
 import { unsentKeeper, type Unsent } from "./unsent";
 import type { DraftApi, DraftSpec } from "./useDraft";
 
@@ -328,11 +328,12 @@ export function FormField({
 
 /** The draft paying `recipient` (and the added `more`) with the Advanced choices; `null` while
  * any is incomplete (`more` is `null` while an added recipient is). */
-export function draftSpec(recipient: PayRecipient | null, a: Advanced, more: Recipient[] | null = []): DraftSpec | null {
+/** `payee`: whom `recipient` is, where the page knows it (`DraftSpec`). */
+export function draftSpec(recipient: PayRecipient | null, payee: KnownPayee | null, a: Advanced, more: Recipient[] | null = []): DraftSpec | null {
   const fee = feeMode(a);
   const change = changePolicy(a);
   const noCoins = a.coins === "selected" && a.selected.length === 0;
-  return recipient && more && fee && change && !noCoins ? { recipient, more, source: coinSource(a), fee, change } : null;
+  return recipient && more && fee && change && !noCoins ? { recipient, payee, more, source: coinSource(a), fee, change } : null;
 }
 
 /** The amount field: the text, and once it settled the engine's parse of it (`undefined` while
@@ -527,20 +528,24 @@ export function useMax(
   recipientRevision = "",
   acceptResult: () => boolean = () => true,
   offer: (max: number) => number = (max) => max,
+  choice = "",
 ) {
   const b = useBackend();
-  const [refusal, setRefusal] = useState<{ cause: unknown } | { asked: number; pending: number; max: number } | null>(null);
+  const [refused, setRefused] = useState<{ of: string; why: { cause: unknown } | { asked: number; pending: number; max: number } } | null>(null);
   const balance = useUi((s) => s.discreet) ? shown.masked : shown.withUnit;
   const fee = feeMode(advanced);
   const source = coinSource(advanced);
   const pending = usePaymentPending(walletId).confirming;
   const scope = JSON.stringify([walletId, source, fee, shown.unit, recipientRevision]);
+  // A refusal is said only of the coins and the balance (`choice`) it was made for.
+  const refusedOf = JSON.stringify([walletId, source, choice]);
+  const refusal = refused?.of === refusedOf ? refused.why : null;
   const currentScope = useRef(scope);
   currentScope.current = scope;
   const seq = useRef(0);
   const clearError = () => {
     seq.current += 1;
-    setRefusal(null);
+    setRefused(null);
   };
   // The added recipients' total now: an answer for another total is dropped.
   const others = useRef(othersTotal);
@@ -548,7 +553,7 @@ export function useMax(
   const accept = useRef(acceptResult);
   accept.current = acceptResult;
   const run = async () => {
-    setRefusal(null);
+    setRefused(null);
     if (!fee || othersPending) return;
     const asked = others.current;
     const started = ++seq.current;
@@ -560,11 +565,11 @@ export function useMax(
       if (max > asked) {
         set(fieldAmount(shown, max - asked));
       } else {
-        setRefusal({ asked, max, pending: advanced.coins === "any" ? pending : 0 });
+        setRefused({ of: refusedOf, why: { asked, max, pending: advanced.coins === "any" ? pending : 0 } });
       }
     } catch (e) {
       if (!current()) return;
-      setRefusal({ cause: e });
+      setRefused({ of: refusedOf, why: { cause: e } });
     }
   };
   let error = null;
@@ -579,7 +584,9 @@ export function useMax(
     error = shortfall ?? t(asked > 0 ? "pay.error.exceedsBalance" : "common.noSpendable");
     line = shortfall ? pendingLine(pending, balance) : { line: t(asked > 0 ? "pay.amountLine.moreThanCanSend" : "pay.amountLine.noDash") };
   }
-  return { run, error, line, clearError, disabled: !fee || othersPending };
+  /** Refused because these coins hold nothing to send now, not even beside other recipients. */
+  const nothing = refusal !== null && !("cause" in refusal) && refusal.asked === 0;
+  return { run, error, line, clearError, nothing, disabled: !fee || othersPending };
 }
 
 /** The amount with Max, then Subtract fee (U-03), and the fiat toggle with the other unit under it
@@ -948,6 +955,7 @@ export function PayFooter({
   above,
   heldBy,
   waitsFor,
+  show,
 }: {
   reviewLabel?: string;
   /** What an incomplete form still needs. */
@@ -973,10 +981,21 @@ export function PayFooter({
   heldBy?: string;
   /** What a complete form waits for, where that is known. */
   waitsFor?: string;
+  /** Opens the move that the form waits for, or that holds it back. */
+  show?: { label: string; run: () => void } | null;
 }) {
   const t = useT();
   const fiat = usePhoneFiat(shown.phone);
   const waiting = incomplete ? incompleteText(form) : (waitsFor ?? t("pay.checking"));
+  // Outside #pay-reason, so Review's description stays the reason alone.
+  const shows = show && !incomplete && (
+    <>
+      {" "}
+      <DashButton variant="tintedBlue" size="small" data-testid="pay-show-move" onClick={show.run}>
+        {show.label}
+      </DashButton>
+    </>
+  );
   return (
     <div className="pay-footer" data-testid="pay-footer">
       {above}
@@ -987,7 +1006,7 @@ export function PayFooter({
             <span className="form-problem" id="pay-reason" data-testid="pay-problem">
               {problem}
             </span>
-            {/* Outside #pay-reason, so Review's description stays the reason alone. */}
+            {shows}
             {offer && (
               <span className="form-problem" data-testid="pay-offer">
                 {" "}
@@ -1014,9 +1033,12 @@ export function PayFooter({
             )}
           </span>
         ) : !ready ? (
-          <span className="field-hint" id="pay-reason" data-testid="pay-incomplete">
-            {waiting}
-          </span>
+          <>
+            <span className="field-hint" id="pay-reason" data-testid="pay-incomplete" data-waits={!incomplete && waitsFor ? "" : undefined}>
+              {waiting}
+            </span>
+            {shows}
+          </>
         ) : null}
       </div>
       <DashButton ref={reviewRef} type="submit" variant="filledBlue" size="large" data-testid="pay-continue" disabled={!ready} aria-describedby={heldBy} why={problem ?? (heldBy ? null : waiting)} whyId="pay-reason">

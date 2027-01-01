@@ -488,7 +488,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     expect(calls).not.toContain("shielded_send");
   });
 
-  test(`an unconfirmed payment to a username holds their Shielded address, not the Dash address they publish · ${theme}`, async ({ page }) => {
+  test(`an unconfirmed payment to a username is asked about at whichever address of theirs is paid · ${theme}`, async ({ page }) => {
     await page.goto(fixtureUrl("dashpay-registered", theme));
     await page.getByTestId("toolbar").waitFor();
     await page.evaluate((identity) => {
@@ -503,9 +503,13 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("pay-amount").fill("0.01");
     await expect(page.getByTestId("earlier-text")).toHaveText(/^Did @mallory get your earlier payment of/);
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
-    // From the Dash wallet it goes to their Dash address, as it does without an earlier payment.
-    await payFrom(page, "core");
-    await page.getByTestId("pay-continue").click();
+    // From the Dash wallet it goes to their Dash address: the same person, and the same question.
+    await page.getByTestId("pay-from-core").getByRole("radio").check();
+    await expect(page.getByTestId("pay-recipient-note")).toContainText("at a public Dash address");
+    await expect(page.getByTestId("earlier-text")).toHaveText(/^Did @mallory get your earlier payment of/);
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await page.getByTestId("earlier-not-arrived").click();
+    await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
     await expect(page.getByTestId(reviewButton("core"))).toBeVisible();
     await expect(page.getByRole("dialog")).toContainText("@mallory");
   });
@@ -556,11 +560,12 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("pay-amount").fill("0.01");
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-route-confirm-to")).toHaveText("@mallory");
-    // No event tells the form: only the status read as the payment is authorized shows it.
+    // No event tells the form: only the engine's own check, once the payment is authorized, finds it.
     await page.evaluate(() => { window.__dwFixture!.world.pending.shielded!.unresolved.push({ activityId: "earlier", transition: "a".repeat(64), attempts: 1 }); });
+    const pending = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.length);
     await authorize(page, page.getByTestId("pay-route-go"));
-    await expect(page.getByTestId("pay-route-refused")).toHaveText(/An earlier Shielded payment may still go through/);
-    expect(await page.evaluate(() => window.__dwFixture!.calls)).not.toContain("shield_payment");
+    await expect(page.getByTestId("pay-route-refused")).toHaveText(/An earlier payment may still go through. Review this payment again before sending/);
+    expect(await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.length)).toBe(pending);
   });
 
   test(`a Dash wallet payment whose result is unknown offers no contact request · ${theme}`, async ({ page }) => {

@@ -6,8 +6,10 @@
 // `strings-dashpay.xml`), adapted where the desktop differs (DP1-08 D-rows).
 
 import type { DashPayStatus, IdentitySummary, LockStateName, RegistrationFailure, RegistrationPhaseName, RegistrationRequest, RegistrationStatus, RegistrationWaitName, ShieldedCheckName, ShieldedReadiness, StartupStatus } from "../api/generated/types";
+import { type FundingDisplay, fundingMask, fundingSetAside, heldText } from "../api/errorText";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import type { ShieldedHold } from "../api/queries";
+import { stoppedText } from "../api/stoppedText";
 import { RESCAN_TEXT } from "../app/rescan";
 import { wholePercent } from "../format/sync";
 import { messageTable, t } from "../i18n";
@@ -90,6 +92,7 @@ export interface CardModel {
 }
 
 export interface StatusInputs {
+  display?: FundingDisplay;
   status: DashPayStatus | undefined;
   /** The status read failed. */
   statusError: boolean;
@@ -281,7 +284,7 @@ export const CLAIM_REFUSAL = {
 };
 
 /** D5: why a registration stopped, by its failure's code. */
-export function failureText(failure: RegistrationFailure, amount: (duffs: number) => string, discreet = false, fromPlatform = false, fromShielded = false, identityOnly = false): string {
+export function failureText(failure: RegistrationFailure, amount: (duffs: number) => string, discreet = false, fromPlatform = false, fromShielded = false, identityOnly = false, display?: FundingDisplay): string {
   switch (failure.code) {
     // C-funding F10, F12: a create that executed as a paid failure, from either balance.
     case "registration.refunded":
@@ -300,14 +303,24 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
     case "registration.quote_changed":
       return t("dashpay.failure.quoteChanged");
     case "registration.funding_insufficient":
-      if (identityOnly) return failure.needed === null ? t("dashpay.identityOnly.insufficient") : t("dashpay.identityOnly.short", { amount: amount(Number(failure.needed)) });
+      if (identityOnly) {
+        const base = failure.needed === null
+          ? t("dashpay.identityOnly.insufficient")
+          : t("dashpay.identityOnly.short", { amount: amount(Number(failure.needed)) });
+        const held = heldText(failure.held === null ? null : Number(failure.held), failure.heldReason, amount, fundingMask(discreet, display));
+        return held === null ? base : `${base} ${held}`;
+      }
       if (failure.needed === null) return t("dashpay.failure.fundingShort");
       // What the wallet holds stays hidden in discreet mode.
-      return failure.available === null || discreet
+      const base = failure.available === null || discreet
         ? t("dashpay.failure.fundingNeeded", { needed: amount(Number(failure.needed)) })
         : t("dashpay.failure.fundingNeededAvailable", { needed: amount(Number(failure.needed)), available: amount(Number(failure.available)) });
+      const held = heldText(failure.held === null ? null : Number(failure.held), failure.heldReason, amount, fundingMask(discreet, display));
+      return held === null ? base : `${base} ${held}`;
     case "registration.coins_locked":
-      return t("dashpay.failure.coinsLocked");
+      return fundingSetAside(display?.chain);
+    case "registration.coins_changed":
+      return t("errors.changed");
     case "registration.islock_timeout":
       return t("dashpay.failure.islockTimeout");
     case "registration.not_synced":
@@ -345,7 +358,7 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
     case "invitation.invalid":
       return CLAIM_REFUSAL.invalid;
     default:
-      return t("dashpay.failure.stoppedWith", { code: failure.code });
+      return stoppedText("dashpay.failure.stoppedWith", failure.code);
   }
 }
 
@@ -420,7 +433,7 @@ function registeringCard(r: RegistrationStatus | undefined, i: StatusInputs): Ca
     });
   if (checksAgain(r)) return card("creatingPaused", "problem", title, [t("dashpay.wait.paymentUnknownShieldedIdle")], { step, action: action("continue", COPY.continue) });
   if (r.failure || awaitsContinue(r)) {
-    const why = r.failure ? failureText(r.failure, i.amount, i.discreet, r.fromPlatform, r.fromShielded, r.identityOnly) : WAITS.authorize;
+    const why = r.failure ? failureText(r.failure, i.amount, i.discreet, r.fromPlatform, r.fromShielded, r.identityOnly, i.display) : WAITS.authorize;
     return card("creatingPaused", "problem", title, [COPY.paused, why], { step, action: action("continue", COPY.continue) });
   }
   if (r.waiting === "unlock") {

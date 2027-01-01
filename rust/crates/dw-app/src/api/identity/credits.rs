@@ -264,6 +264,9 @@ pub struct StuckTopUpFunding {
     pub identity: Option<String>,
     /// `maybeSent` or `willBeSent`.
     pub state: DispatchStateName,
+    /// Its lock's txid while the top-up that signed it runs: a pending
+    /// top-up with nothing to repair.
+    pub worked_on: Option<String>,
 }
 
 impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
@@ -273,12 +276,14 @@ impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
             identity_index,
             identity,
             state,
+            worked_on,
         } = s;
         StuckTopUpFunding {
             step,
             identity_index,
             identity,
             state: state.into(),
+            worked_on,
         }
     }
 }

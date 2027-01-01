@@ -10,7 +10,7 @@
 import type { AppError } from "../api/generated/commands";
 import type { ContestStatus, CostTable, PendingTopUp, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
 import { FIXTURE_NOW } from "./wallet";
-import { classifyAddress } from "./send";
+import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
 import { fundable } from "./registration";
@@ -238,7 +238,11 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
     if (pending) throw fail("credits.top_up_pending", "a top-up is pending", { kind: "txid", txid: pending.txid });
     const totalDuffs = duffs + TOP_UP_FEE_DUFFS;
     const available = fundable(d.wallet(world, walletId));
-    if (available < totalDuffs) throw fail("credits.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available });
+    if (available < totalDuffs) {
+      const held = fundingHeld(world, d.wallet(world, walletId));
+      throw fail("credits.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available, ...held });
+    }
+    if (d.wallet(world, walletId).coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
     return { dp, me, c, totalDuffs };
   }
 
@@ -282,7 +286,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       if (c.next === "broadcastUnknown") {
         c.locks += 1;
         const step = topUpStep(me.index, c.locks);
-        c.stuck = [...c.stuck, { step, identityIndex: me.index, identity, state: "maybeSent" }];
+        c.stuck = [...c.stuck, { step, identityIndex: me.index, identity, state: "maybeSent", workedOn: null }];
         throw fail("platform.broadcast_unknown", "funding outcome unknown", { kind: "artifact", artifact: step });
       }
       c.locks += 1;

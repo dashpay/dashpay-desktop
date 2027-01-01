@@ -30,6 +30,7 @@ mod bringup;
 #[cfg(test)]
 mod close_unload_gate_tests;
 mod coin_choice;
+mod contact_addresses;
 mod contact_names;
 pub(crate) mod contact_payout;
 mod contacts;
@@ -75,11 +76,13 @@ mod notifications;
 #[cfg(test)]
 mod notifications_tests;
 mod old_identity;
+mod open_sends;
 pub(crate) mod payment_locks;
 mod payment_sync;
 mod payments;
 #[cfg(test)]
 mod payments_tests;
+mod payout_blocks;
 mod platform_addresses;
 pub(crate) mod platform_fund;
 #[cfg(test)]
@@ -108,9 +111,21 @@ mod registration_look;
 pub(crate) mod registration_platform;
 mod registration_rows;
 mod registration_shielded;
+pub(crate) use payout_blocks::{PaidInBlock, paid_in_blocks};
 pub(crate) use registration_shielded::preserve_consumed_proofs;
+pub(crate) mod abandoned_payment;
+pub use abandoned_payment::AbandonedPayment;
 mod earlier_payment;
-pub(crate) use earlier_payment::forget_wallet as forget_earlier_payments;
+pub use earlier_payment::KnownPayee;
+pub(crate) use earlier_payment::{
+    Admitted, Payee, admit_payee, admit_payee_past_locks, admit_under_lock,
+    forget_wallet as forget_earlier_payments, payee_paid, turn_to,
+};
+#[cfg(test)]
+pub(crate) use earlier_payment::{Makes, arrived_untold};
+#[cfg(test)]
+pub(crate) use open_sends::Sends;
+pub(crate) use open_sends::after_sends;
 #[cfg(test)]
 mod own_unlock_tests;
 #[cfg(test)]
@@ -198,12 +213,11 @@ pub use contacts::{
     ContactSummary, ContactsPage, Eligibility, PrivateDetails, PublishState, Relation,
     RequestOutcome, ScannedCode, ScannedContact,
 };
-pub use credits::MaxHeldReason;
 pub use credits::{
-    CoreMax, CoreMaxArrivalBlock, CoreMaxShort, CostTable, CreditLevel, FundAmount, PendingTopUp,
-    StuckTopUpFunding, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, TopUpQuote,
-    TopUpState, WithdrawAmount, WithdrawOutcome, WithdrawQuote, WithdrawToPlatformOutcome,
-    WithdrawToPlatformQuote, Withdrawal, WithdrawalStatus,
+    CoreMax, CoreMaxArrivalBlock, CoreMaxShort, CostTable, CreditLevel, FundAmount, MaxHeldReason,
+    PendingTopUp, StuckTopUpFunding, TopUpFromPlatformOutcome, TopUpFromPlatformQuote,
+    TopUpOutcome, TopUpQuote, TopUpState, WithdrawAmount, WithdrawOutcome, WithdrawQuote,
+    WithdrawToPlatformOutcome, WithdrawToPlatformQuote, Withdrawal, WithdrawalStatus,
 };
 pub use dashpay::{BearerSecret, DashPay};
 pub use errors::{
@@ -255,7 +269,7 @@ pub use registration::{
 };
 pub use shielded::{
     EarlierPayment, EarlierState, FinishReview, HeldSpend, LaterPayment, MixedShieldQuote,
-    PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
+    PaidFrom, PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
     ShieldOutcome, ShieldPayee, ShieldQuote, ShieldRepairCost, ShieldState, ShieldedAccount,
     ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus, ShieldedAddress,
     ShieldedDirection, ShieldedFundraising, ShieldedInvoice, ShieldedPendingReason,

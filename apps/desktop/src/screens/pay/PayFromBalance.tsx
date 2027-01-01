@@ -19,7 +19,8 @@ import { Sheet } from "../../components/sheet";
 import type { Display as Shown } from "../../format/display";
 import { FiatSecondary, FiatToggle } from "../../fiat/entry";
 import { t as tNow, useT } from "../../i18n";
-import { isCode, SHIELDED_COPY } from "../../shielded/flow";
+import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
+import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
 import { quoteLessFee } from "../../shielded/lessFee";
 import { GrantSheet } from "../tools/common";
 import { FoldOnPhone } from "../../components/adaptive";
@@ -39,7 +40,7 @@ import { nextMoveText } from "./sendMatrix";
 const FREES: ReadonlySet<string> = new Set(["core", "auto"]);
 
 /** The sources as one row of tiles, each a radio with its name and, quieter under it, its balance
- * (P16). Every tile can be picked. What the picked source needs said sits in one line under the
+ * (P16). Every tile can be picked, but for one that is `off` for now. What the picked source needs said sits in one line under the
  * tiles, whose room is kept: why it cannot pay (it holds Review), what part of it can be sent, the
  * move that comes first when it pays through another balance (`onNext`), or that the form started
  * on it (`chosenForYou`), so the choice is never a silent one. A tile that is not picked keeps its
@@ -93,11 +94,12 @@ export function FromStep<S extends string = PaySource>({ rows, source, onChange,
         {rows.map((r) => {
           const picked = source === r.source;
           return (
-            <label key={r.source} className="pay-from-row" data-testid={`pay-from-${r.source}`} data-blocked={r.reason !== null || undefined} title={picked ? undefined : (r.reason ?? r.detail)}>
+            <label key={r.source} className="pay-from-row" data-testid={`pay-from-${r.source}`} data-blocked={r.reason !== null || undefined} data-disabled={r.off || undefined} title={picked ? undefined : (r.reason ?? r.detail)}>
               <input
                 type="radio"
                 name={`${id}-source`}
                 checked={picked}
+                disabled={r.off}
                 aria-describedby={[r.reason !== null && `${id}-${r.source}-reason`, r.detail && (r.reason === null || r.source === "core") && `${id}-${r.source}-detail`].filter(Boolean).join(" ") || undefined}
                 onChange={() => {
                   onChange(r.source);
@@ -305,6 +307,7 @@ export function useBalancePay({
   const flow = identity !== null && contact !== null ? contactPayFor(b, walletId, identity, contact) : null;
   useSyncExternalStore(flow?.subscribe ?? emptySubscribe, flow?.version ?? emptyVersion);
   const [confirmed, setConfirmed] = useState<ContactPayQuoteInfo | null>(null);
+  const [accepted, setAccepted] = useState<string[]>([]);
   const [retrying, setRetrying] = useState(false);
   const active = flow !== null && source !== "core";
   const credits = active && blocked === null && settled && typeof duffs === "number" && duffs > 0 ? String(BigInt(duffs) * CREDITS_PER_DUFF) : null;
@@ -350,9 +353,13 @@ export function useBalancePay({
     incomplete: credits === null && blocked === null,
     ready: q !== null && !quote.isFetching && problem === null && !open,
     fee: q ? creditsToDuffs(q.feeCredits) : null,
-    review: () => {
-      if (q) setConfirmed(q);
+    /** `acceptEarlier`: the earlier payments to them that the user was warned of. */
+    review: (acceptEarlier: string[]) => {
+      if (!q) return;
+      setConfirmed(q);
+      setAccepted(acceptEarlier);
     },
+    accepted,
     close,
     retry,
     retrying,
@@ -377,6 +384,8 @@ export function BalancePaySheet({
   onClose,
   retrying,
   onRetry,
+  acceptEarlier,
+  onReviewAgain,
 }: {
   fromMax: boolean;
   flow: ContactPayFlow;
@@ -388,6 +397,10 @@ export function BalancePaySheet({
   onClose: (paid: boolean) => void;
   retrying: boolean;
   onRetry: () => void;
+  /** The earlier payments to them that the user was warned of (txids). */
+  acceptEarlier: string[];
+  /** Looks at the earlier payments anew, then reviews it again. */
+  onReviewAgain: () => void;
 }) {
   const t = useT();
   const sync = useShownSync(useBackend());
@@ -418,6 +431,7 @@ export function BalancePaySheet({
   // A Shielded payment refused because one from before a restart may still go through: the user
   // may send anyway, as Transfer and a send from Shielded offer (DEC-1057).
   const unrecorded = step === "refused" && quote?.source === "shielded" && isCode(flow.error, SHIELDED_CODES.unrecordedSpend) ? quote : null;
+  const reviewsAgain = refusedForEarlier(flow.error);
   // What a payment of `q` approves, as its review says it; Send anyway, asked from the refusal, says it too.
   const payeeWords = (q: ContactPayQuoteInfo) => ({
     head: t("components.pinStep.action.send", { amount: clear(q.credits) }),
@@ -451,7 +465,7 @@ export function BalancePaySheet({
                 <DashButton variant="tintedGray" size="large" data-testid="pay-balance-cancel" disabled={flow.running} onClick={() => onClose(false)}>
                   {t("common.cancel")}
                 </DashButton>
-                <DashButton variant="filledBlue" size="large" data-testid="pay-balance-go" arm disabled={flow.running} onClick={() => void flow.pay(quote, note)}>
+                <DashButton variant="filledBlue" size="large" data-testid="pay-balance-go" arm disabled={flow.running} onClick={() => void flow.pay(quote, note, acceptEarlier)}>
                   {t("pay.confirm.send")}
                 </DashButton>
               </div>
@@ -529,15 +543,21 @@ export function BalancePaySheet({
             <>
               <p className="form-problem" role="alert" data-testid="pay-balance-refusal">
                 {fromErrorText(flow.error, quote?.credits ?? null, clear, null, masks)}
+                <ArrivalSeen walletId={flow.walletId} txid={arrivedAfterAll(flow.error)} />
               </p>
               <p className="sheet-text">{t("pay.contact.nothingPaid")}</p>
               {unrecorded && <p className="sheet-text" data-testid="pay-balance-unrecorded">{SHIELDED_COPY.unrecorded.text}</p>}
               <div className="sheet-actions">
-                <DashButton variant={unrecorded ? "tintedGray" : "filledBlue"} size="large" data-testid="pay-balance-close" onClick={() => onClose(false)}>
+                <DashButton variant={unrecorded || reviewsAgain ? "tintedGray" : "filledBlue"} size="large" data-testid="pay-balance-close" onClick={() => onClose(false)}>
                   {t("pay.result.close")}
                 </DashButton>
+                {reviewsAgain && (
+                  <DashButton variant="filledBlue" size="large" data-testid="pay-balance-review-again" onClick={() => (onClose(false), onReviewAgain())}>
+                    {t("pay.form.review")}
+                  </DashButton>
+                )}
                 {unrecorded && (
-                  <DashButton variant="filledBlue" size="large" data-testid="pay-balance-anyway" arm onClick={() => void flow.pay(unrecorded, note, true, payeeWords(unrecorded))}>
+                  <DashButton variant="filledBlue" size="large" data-testid="pay-balance-anyway" arm onClick={() => void flow.pay(unrecorded, note, acceptEarlier, true, payeeWords(unrecorded))}>
                     {SHIELDED_COPY.unrecorded.go.send}
                   </DashButton>
                 )}

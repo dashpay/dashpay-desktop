@@ -1845,6 +1845,8 @@ pub(crate) struct WalletHistory {
     /// (`add_unrecorded_sends`) signed, which a later record of it may not
     /// name.
     pub marked: HashMap<Txid, BTreeSet<OutPoint>>,
+    /// The sent marks without a transaction that reads, since the start.
+    pub(crate) unread_sends: HashSet<Txid>,
     /// The coins abandons and drops gave back that wait for their rescan
     /// (`crate::rescan_hold`), from their marks at the open and as each
     /// gives one back; one released goes.
@@ -1916,6 +1918,11 @@ pub(crate) struct WalletHistory {
     /// The sent marks could not be read at the last load: every send waits
     /// for a restart.
     pub marks_unread: bool,
+    /// The abandoned payments could not be read at the last load: the history
+    /// may lack any of them.
+    pub(crate) abandoned_unread: bool,
+    /// The abandoned payments whose kept copy the last load could not read.
+    pub(crate) abandoned_uncopied: BTreeSet<Txid>,
     /// The claims the store's repair put back pending, as the last load
     /// read them ([`crate::store_repair::store_restored`]).
     pub put_back: HashSet<Txid>,
@@ -2056,6 +2063,19 @@ impl WalletHistory {
             .map(|r| r.txid)
             .collect();
         self.truncate(&forked, &[], &[], lock_overflow);
+    }
+
+    /// Whether another transaction spends a coin of the payment `txid` in a
+    /// processed block, or with an InstantSend lock that is known to be right.
+    pub(crate) fn spent_by_another(&self, txid: &Txid) -> bool {
+        let Some(e) = self.txs.get(txid) else {
+            return false;
+        };
+        let coins: BTreeSet<OutPoint> = e.tx.input.iter().map(|i| i.previous_output).collect();
+        let in_a_block = (coins.iter())
+            .filter_map(|coin| self.block_spends.get(coin))
+            .any(|spend| spend.spender_txid != *txid);
+        in_a_block || self.certain_other_spends(txid, &coins)
     }
 
     /// Notes the coins of the wallet processed blocks spent. Returns whether one is a
@@ -2226,12 +2246,16 @@ impl WalletHistory {
     pub(crate) fn is_over(&self, txid: &Txid, coins: &BTreeSet<OutPoint>) -> bool {
         let its = self.txs.get(txid);
         its.is_some_and(|e| e.is_abandoned() || e.context.block_info().is_some())
-            || (self.txs.iter())
-                .filter(|(t, e)| *t != txid && e.network_has())
-                .filter(|(t, e)| {
-                    e.context.block_info().is_some() || !self.fork_unverified.contains(*t)
-                })
-                .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
+            || self.certain_other_spends(txid, coins)
+    }
+
+    /// Whether a payment other than `txid`, in a block or with an InstantSend lock that is
+    /// known to be right, spends one of `coins`.
+    fn certain_other_spends(&self, txid: &Txid, coins: &BTreeSet<OutPoint>) -> bool {
+        (self.txs.iter())
+            .filter(|(t, e)| *t != txid && e.network_has())
+            .filter(|(t, e)| e.context.block_info().is_some() || !self.fork_unverified.contains(*t))
+            .any(|(_, e)| (e.tx.input.iter()).any(|i| coins.contains(&i.previous_output)))
     }
 
     /// Whether [`Self::mined_by_spends`] put the payment `txid` in its block.
@@ -2480,6 +2504,12 @@ impl WalletHistory {
         new
     }
 
+    /// Whether the user abandoned the listed payment `txid`, whose kept copy may
+    /// not read.
+    pub(crate) fn was_abandoned(&self, txid: &Txid) -> bool {
+        self.abandoned_uncopied.contains(txid) || self.txs.get(txid).is_some_and(|e| e.abandoned)
+    }
+
     /// Marks the transactions the app database holds abandoned: gone from
     /// wallet.sqlite, they are kept there so the history still shows them.
     pub fn mark_abandoned(&mut self, abandoned: &[(Txid, Transaction)]) {
@@ -2548,7 +2578,10 @@ impl WalletHistory {
                 }
                 continue;
             }
-            let Some(tx) = &mark.tx else { continue };
+            let Some(tx) = &mark.tx else {
+                self.unread_sends.insert(*txid);
+                continue;
+            };
             if stored.contains(txid) {
                 continue;
             }
@@ -2736,6 +2769,7 @@ impl WalletHistory {
         network: Network,
     ) {
         self.abandoned_here.remove(&txid);
+        self.abandoned_uncopied.remove(&txid);
         self.swept.remove(&txid);
         self.session_held.remove(&txid);
         let sent = crate::tx_actions::Sent::from([(txid, mark.clone())]);

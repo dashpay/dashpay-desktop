@@ -339,6 +339,19 @@ test("Trezor Send: switching wallets during submission warns that the payment ma
   expect(errors).toEqual([]);
 });
 
+test("Trezor Send: one that an earlier payment stopped is reviewed again and paid", async ({ page }) => {
+  const errors = await reviewTrezor(page, "light");
+  await page.evaluate((txid) => window.__dwFixture!.fail("broadcast_psbt", { code: "shielded.earlier_open", message: "an earlier payment", data: { kind: "txid", txid } }), "ab".repeat(32));
+  await approveTrezor(page);
+  await expect(page.getByTestId("pay-result-text")).toHaveText("An earlier payment may still go through. Review this payment again before sending.");
+  await page.evaluate(() => window.__dwFixture!.fail("broadcast_psbt", null));
+  await page.getByTestId("pay-result-review").click();
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await approveTrezor(page);
+  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("Trezor Send: a local storage refusal allows a new payment after review", async ({ page }) => {
   const errors = await reviewTrezor(page, "light");
   await page.evaluate(() => window.__dwFixture!.fail("broadcast_psbt", "notDispatched"));

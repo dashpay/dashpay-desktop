@@ -80,6 +80,7 @@ export function directEstimate(duffs: number, quote: ShieldedSpendQuote): Direct
     leftOver: 0,
     waitsForIncoming: false,
     spendsFullyMixed: false,
+    earlier: [],
     directGrant: quote.grant,
   };
 }

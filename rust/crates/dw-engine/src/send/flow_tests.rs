@@ -2549,7 +2549,7 @@ fn dust_locks_are_applied_only_under_the_fence() {
     let fence = f.engine.block_on(f.session.coin_fence(f.wallet)).unwrap();
     let snapshot = f.engine.block_on(f.session.fenced_coins(&fence)).unwrap();
     let mut held: Vec<_> = snapshot
-        .held_funding_coins()
+        .funding_held_coins()
         .map(|h| (h.outpoint, h.hold))
         .collect();
     held.sort();
@@ -2995,7 +2995,7 @@ fn a_coin_our_unconfirmed_transaction_spends_is_held() {
         let fence = f.session.coin_fence(f.wallet).await.unwrap();
         let snapshot = f.session.fenced_coins(&fence).await.unwrap();
         snapshot
-            .held_funding_coins()
+            .funding_held_coins()
             .map(|h| h.outpoint)
             .collect::<Vec<_>>()
     });
@@ -5896,18 +5896,19 @@ impl Fixture {
             .unwrap();
     }
 
-    /// What an asset-lock funding's policy check finds held
-    /// (`held_funding_coins`; any refuses it with `CoinsLocked`).
-    fn funding_holds(&self) -> Vec<(OutPoint, crate::coins::CoinHold)> {
+    fn funding_snapshot(&self) -> crate::coins::CoinSnapshot {
         let fence = self
             .engine
             .block_on(self.session.coin_fence(self.wallet))
             .unwrap();
-        let snapshot = self
-            .engine
+        self.engine
             .block_on(self.session.fenced_coins(&fence))
-            .unwrap();
-        (snapshot.held_funding_coins())
+            .unwrap()
+    }
+
+    fn funding_holds(&self) -> Vec<(OutPoint, crate::coins::CoinHold)> {
+        self.funding_snapshot()
+            .held_funding_coins()
             .map(|h| (h.outpoint, h.hold))
             .collect()
     }
@@ -6033,8 +6034,7 @@ fn a_record_holding_another_transaction_keeps_a_recordless_collateral_sized_coin
 /// written before platform-wallet stopped persisting those, with no record
 /// of its own in key-wallet, no masternode list and no lock: after a
 /// reopen the history shows nothing of it, yet its own collateral (1000
-/// and 4000 DASH) is locked, so a payment cannot spend it and an
-/// asset-lock funding refuses it.
+/// and 4000 DASH) has a lock row and stays out of funding.
 #[test]
 fn a_contacts_stored_registration_locks_its_collateral_after_a_reopen() {
     use crate::masternodes::provider_fixtures::{null, registration};
@@ -6071,9 +6071,20 @@ fn a_contacts_stored_registration_locks_its_collateral_after_a_reopen() {
             (f.session.hub.history).read(&f.wallet, |txs| !txs.contains_key(&reg.txid())),
             "{what}: not in the history"
         );
+        let snapshot = f.funding_snapshot();
         assert_eq!(
-            f.funding_holds(),
-            vec![(coin.outpoint, crate::coins::CoinHold::UserLock)],
+            snapshot
+                .funding_held_coins()
+                .map(|c| (c.outpoint, c.hold))
+                .collect::<Vec<_>>(),
+            vec![(coin.outpoint, crate::coins::CoinHold::Masternode)],
+            "{what}"
+        );
+        assert_eq!(
+            f.engine
+                .block_on(f.session.locked_outpoints(f.wallet))
+                .unwrap(),
+            vec![coin.outpoint],
             "{what}"
         );
         let draft = f.draft(vec![pay(FOREIGN, 10_000_000)]);
@@ -10389,6 +10400,175 @@ fn trezor_send_draft_with_change_reaches_broadcast_with_the_signed_txid() {
     }
 }
 
+/// A payment signed on the device that an earlier one stops leaves its coin to
+/// the next one from Send. One that may have been sent keeps it, as does one
+/// stopped by something else.
+#[test]
+fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
+    use platform_wallet::broadcaster::BroadcastError;
+    struct Accepts;
+    impl super::psbt::PsbtBroadcaster for Accepts {
+        fn broadcast(
+            &self,
+            tx: &dashcore::Transaction,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, BroadcastError>> + Send>>
+        {
+            Box::pin(std::future::ready(Ok(tx.txid())))
+        }
+    }
+    let mut f = fixture_on(DashNetwork::Testnet, false);
+    let software = f.wallet;
+    let device = f.import_watch_only(&f.first_xpub()).unwrap();
+    f.wallet = device;
+    f.remember_previous(f.credit_with_prev(110, COIN));
+    let abandoned = |duffs: u64| {
+        let to: Address<_> = FOREIGN.parse().unwrap();
+        let (s, to) = (Arc::clone(&f.session), to.assume_checked());
+        f.engine.block_on(async move {
+            crate::platform::abandoned_payment::left(&s, device, "", &to, duffs).await
+        })
+    };
+    let signed = |accepted: &[Txid]| {
+        let draft = f.draft(vec![pay(FOREIGN, COIN / 2)]);
+        let accepted = accepted.iter().map(ToString::to_string).collect();
+        draft.set_payee(None, accepted).unwrap();
+        let payment = f.engine.block_on(draft.create_unsigned())?;
+        let total = f.engine.block_on(draft.estimate())?.fee + COIN / 2;
+        let session = Arc::clone(&f.session);
+        let grant = |wallet: WalletId| {
+            let purpose = GrantPurpose::Spend { max_duffs: total };
+            let grant = session
+                .vault()
+                .authorize(purpose, Some(&wallet.0), Credential::None);
+            grant.unwrap().id
+        };
+        let key = f
+            .session
+            .sign_psbt(software, payment.clone(), grant(software));
+        let mut signed = f.engine.block_on(key)?;
+        assert!(dw_psbt::finalize(&mut signed));
+        let on_device = f.session.sign_device_payment(
+            device,
+            payment,
+            grant(device),
+            "send".into(),
+            move |_, _, _, _, _| Ok(signed),
+        );
+        f.engine.block_on(on_device).map(|signed| (draft, signed))
+    };
+    let held = |signed: &dw_psbt::PartiallySignedTransaction| {
+        let payment = SpendOwner::Device(dw_psbt::unsigned_txid(signed));
+        f.session.spends.held_by(&device, payment).len()
+    };
+    let stops = |draft: &TxDraft, signed, code: &str| {
+        let refused = f.engine.block_on(draft.broadcast_psbt(signed));
+        assert!(
+            matches!(&refused, Err(EngineError::Contact(e)) if e.code() == code),
+            "{refused:?}"
+        );
+    };
+
+    let first = abandoned(7_000);
+    let (draft, payment) = signed(&[first]).unwrap();
+    assert_eq!(held(&payment), 1);
+    let second = abandoned(8_000);
+    stops(&draft, payment.clone(), "shielded.earlier_open");
+    assert_eq!(held(&payment), 0);
+
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let to: Address<_> = FOREIGN.parse().unwrap();
+    let to = crate::platform::abandoned_payment::To {
+        addresses: vec![to.assume_checked()],
+        ..Default::default()
+    };
+    let sending = crate::platform::Sends::to(&f.session, device, to);
+    stops(&draft, payment.clone(), "shielded.earlier_unchecked");
+    drop(sending);
+    assert_eq!(held(&payment), 0);
+
+    // Not sent for another reason: the coin stays with it.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let offline = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+    assert_eq!(psbt_failure(offline), PsbtFailure::NoPeers);
+    assert_eq!(held(&payment), 1);
+    f.session.spends.forget_wallet(&device);
+
+    // Whom it is to can't be stored: it is signed anew after another review.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    {
+        let mut held = draft.psbt_payment.lock().unwrap();
+        let asks = held.as_mut().unwrap().asks.as_mut().unwrap();
+        asks.to.identity = Some("someone".into());
+    }
+    let path = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let fault = crate::platform::abandoned_payment::RECIPIENT_FAULT;
+    for _ in 0..2 {
+        dw_appdb::fault::arm(&path, fault, dw_appdb::fault::Stage::Before);
+    }
+    let unstored = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+    assert!(
+        matches!(unstored, Err(EngineError::Storage(_))),
+        "{unstored:?}"
+    );
+    assert_eq!(held(&payment), 0);
+
+    // An earlier try of it may have reached the network.
+    let (draft, payment) = signed(&[first, second]).unwrap();
+    let third = abandoned(9_000);
+    let mark = |payment: &dw_psbt::PartiallySignedTransaction, to: Option<&'static str>| {
+        let key = format!("sent:{}", dw_psbt::extract(payment).unwrap().txid());
+        let scope = device.to_string();
+        let set = (f.session).appdb_op(move |db| db.set_setting_durable(&scope, &key, to));
+        f.engine.block_on(set).unwrap();
+    };
+    mark(&payment, Some("1"));
+    stops(&draft, payment.clone(), "shielded.earlier_open");
+    assert_eq!(held(&payment), 1);
+    mark(&payment, None);
+    f.session.spends.forget_wallet(&device);
+
+    // That it is sent can't be stored: its coin goes back, unless an earlier
+    // try was, or what this one stored can't be taken back.
+    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Accepts));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let refuse = |change: &str, row: &str, of: WalletId| {
+        let when = format!("{row}.scope = '{of}' AND {row}.key LIKE 'sent%'");
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse_{change} BEFORE {change} ON settings_kv WHEN {when} \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+    };
+    // The wallet that signed it owns the coin too, and is marked with it.
+    let (marked, refused) = (device.min(software), device.max(software));
+    let unstored = |sent_before: bool, stays: bool| {
+        let (draft, payment) = signed(&[first, second, third]).unwrap();
+        if sent_before {
+            mark(&payment, Some("1"));
+        }
+        refuse("INSERT", "NEW", refused);
+        if stays {
+            refuse("DELETE", "OLD", marked);
+        }
+        let sent = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+        assert!(matches!(sent, Err(EngineError::Storage(_))), "{sent:?}");
+        db.execute_batch(
+            "DROP TRIGGER refuse_INSERT; DROP TRIGGER IF EXISTS refuse_DELETE; \
+             DELETE FROM settings_kv WHERE key LIKE 'sent%';",
+        )
+        .unwrap();
+        let kept = held(&payment);
+        f.session.spends.forget_wallet(&device);
+        kept
+    };
+    assert_eq!(unstored(false, false), 0);
+    assert_eq!(unstored(true, false), 1);
+    assert_eq!(unstored(false, true), 1);
+
+    let (draft, payment) = signed(&[first, second, third]).unwrap();
+    f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
+}
+
 fn signed_trezor_payment(
     fee: u64,
 ) -> (
@@ -11420,7 +11600,7 @@ fn trezor_psbt_refuses_a_coin_held_for_a_masternode() {
 }
 
 #[path = "route_tests.rs"]
-mod route_tests;
+pub(crate) mod route_tests;
 
 #[path = "approval_tests.rs"]
 mod approval_tests;

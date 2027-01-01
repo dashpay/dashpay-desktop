@@ -25,7 +25,7 @@ import type { StepSummary } from "../../components/stepSummary";
 import { platformHoldText } from "../../api/platformHold";
 import type { CoinChoice } from "./model";
 import { nextMove, pairNote, pairRoute, type SendDest } from "./sendMatrix";
-import { kindFrom, publishedKinds, type Published } from "../../dashpay/tips";
+import { kindFrom, knownContact, publishedKinds, type Published } from "../../dashpay/tips";
 import { routeOf } from "../../transfer/model";
 
 export type PaySource = PaymentSourceName | "mixed";
@@ -104,8 +104,10 @@ export interface FromRow<S extends string = PaySource> {
   duffs?: number;
   /** Said in the balance's place while it is unread. */
   waits?: string;
-  /** Why this source cannot pay now; `null` when it can. Every row stays selectable: a picked row
-   * with a reason holds Review and says it. */
+  /** Listed, but not to be picked yet. */
+  off?: boolean;
+  /** Why this source cannot pay now; `null` when it can. It stays selectable all the same: a
+   * picked row with a reason holds Review and says it. */
   reason: string | null;
   detail?: string;
   /** A phone's row takes a second line for a long `detail` instead of cutting it. */
@@ -185,7 +187,8 @@ export function fromRows(i: FromInputs): FromRow[] {
   const pool = (source: "shielded" | "platform", reading: PoolReading): FromRow => {
     const duffs = typeof reading === "number" ? reading : reading === "absent" ? 0 : undefined;
     const most = source === "shielded" && !i.discreet && duffs !== undefined ? (i.shieldedMost ?? null) : null;
-    const balance = most !== null && duffs !== undefined ? ofBalance(i.amount, most, duffs) : shown(duffs);
+    // A figure read before the balance fell says nothing about it.
+    const balance = most !== null && duffs !== undefined && most < duffs ? ofBalance(i.amount, most, duffs) : shown(duffs);
     const waits = source === "shielded" && i.shieldedSyncs ? t("shell.sync.items.syncing") : undefined;
     return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), waits, next: routed(source).next };
   };
@@ -249,6 +252,8 @@ export function fromErrorText(e: unknown, credits: string | null, amount: (credi
       return t("pay.contact.from.notOffered");
     case "contact.payment_locked":
       return t("pay.contact.banner.paymentLock");
+    case "platform.grant_invalid":
+      return t("pay.error.grantInvalid");
     default:
       return moveErrorText(e, amount, undefined, undefined, masks);
   }
@@ -397,9 +402,9 @@ export class ContactPayFlow extends Model {
     this.changed();
   }
 
-  /** `confirmUnrecorded`: the user chose to send although a Shielded payment from before a restart may
-   * still go through. */
-  async pay(quote: ContactPayQuoteInfo, note: string | null, confirmUnrecorded = false, said?: StepSummary): Promise<void> {
+  /** `acceptEarlier`: the earlier payments to the contact that the user was warned of (txids). `confirmUnrecorded`: they
+   * chose to send although a Shielded payment from before a restart may still go through. */
+  async pay(quote: ContactPayQuoteInfo, note: string | null, acceptEarlier: string[], confirmUnrecorded = false, said?: StepSummary): Promise<void> {
     // What the press that starts this named (or the words its caller passed), taken before anything
     // else is awaited.
     const named = said ? namedElsewhere(said) : this.grants.pressed();
@@ -422,7 +427,7 @@ export class ContactPayFlow extends Model {
         this.changed();
         if (listed) known = await listed;
         ran = true;
-        const pay = () => this.api.contactPay(this.walletId, this.identity, this.contact, { credits: quote.credits, source: quote.source, note, confirmUnrecorded }, g.id);
+        const pay = () => this.api.contactPay(this.walletId, this.identity, this.contact, { credits: quote.credits, source: quote.source, note, confirmUnrecorded, payee: knownContact(this.contact), acceptEarlier }, g.id);
         return shielded ? outsideShieldedSpend(this.walletId, pay) : pay();
       }, undefined, undefined, named);
       if (got) {

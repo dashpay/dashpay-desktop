@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# A TestFlight upload or a release tag's Release run, when GitHub had no free machine for one of its jobs. GitHub then drops
+# A TestFlight upload, a release tag's Release run or a candidate's start on macOS, when GitHub had no free machine for one of its jobs. GitHub then drops
 # the job before any step of it ran, and nothing starts it again. A run can only be repeated once it has ended, so this takes
 # two workflows:
 #
-#   ios-testflight-again.sh check                 ios-testflight.yml and release.yml (again): writes dropped and again to $GITHUB_OUTPUT.
+#   ios-testflight-again.sh check                 ios-testflight.yml, release.yml and macos-start.yml (again): writes dropped and
+#                                                 again to $GITHUB_OUTPUT.
 #                                                 again=true: it has started ios-testflight-again.yml for this run;
 #                                                 if it could not, the report still says that the job was dropped.
 #   ios-testflight-again.sh rerun RUN ATTEMPT     ios-testflight-again.yml: waits for the run's end and repeats its failed jobs
@@ -52,7 +53,7 @@ check)
     if ((attempt >= TRIES)); then
       echo "- GitHub had no free machine for a job, $TRIES times. It is not started again." >> "$GITHUB_STEP_SUMMARY"
     elif gh workflow run ios-testflight-again.yml -R "$GITHUB_REPOSITORY" --ref main \
-      -f run="$run" -f attempt="$attempt" -f subject="${SUBJECT:?}" -f event="${GITHUB_EVENT_NAME:?}"; then
+      -f run="$run" -f attempt="$attempt" -f subject="${SUBJECT:?}" -f event="${REPEAT_AS:-${GITHUB_EVENT_NAME:?}}"; then
       again=true
       echo "- GitHub had no free machine for a job (attempt $attempt of $TRIES). It is started again." >> "$GITHUB_STEP_SUMMARY"
     else
@@ -67,7 +68,7 @@ rerun)
   for ((look = 1; ; look++)); do
     state=$(ask "$repo/actions/runs/$run" --jq '"\(.path) \(.run_attempt) \(.status)"')
     read -r path current status <<<"$state"
-    [[ "$path" =~ ^\.github/workflows/(ios-testflight|release)\.yml$ ]] || { echo "::error::run $run is not an iOS TestFlight or Release run"; exit 1; }
+    [[ "$path" =~ ^\.github/workflows/(ios-testflight|release|macos-start)\.yml$ ]] || { echo "::error::run $run is not an iOS TestFlight, Release or macOS start run"; exit 1; }
     [[ "$current" == "$attempt" ]] || { echo "Nothing to do: the run is at attempt $current already"; exit 0; }
     [[ "$status" != completed ]] || break
     ((look < 80)) || { echo "::error::run $run did not end"; exit 1; }

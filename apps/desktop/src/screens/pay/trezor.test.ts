@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { PsbtAnalysis } from "../../api/generated/types";
 import { RESCAN_HOLD_TEXT } from "../../app/rescanHold";
+import { refusedForEarlier } from "../../shielded/flow";
 import { SESSION_BROADCASTS } from "../../tools/psbt";
 import { confirmedOf, recipientOf } from "./model";
 import { sendOnTrezor } from "./trezor";
@@ -9,7 +10,7 @@ const amount = 50_000_000;
 const fee = 226;
 const confirmed = confirmedOf(
   recipientOf({ address: "payee", amount, subtractFee: false, label: "", message: "" }),
-  { fee, sizeBytes: 226, inputCount: 1, change: 5000, totalSent: amount, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false },
+  { fee, sizeBytes: 226, inputCount: 1, change: 5000, totalSent: amount, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false },
   { kind: "auto" },
 );
 const before: PsbtAnalysis = {
@@ -33,6 +34,7 @@ function payment() {
   const send = () => sendOnTrezor({
     api, walletId: "wallet", grantId: "grant", confirmed, create: async () => ({ psbt: "draft", broadcast: api.broadcastPsbt }),
     signal: controller.signal, stage: vi.fn(), broadcasting,
+    stopped: (e) => (refusedForEarlier(e) ? { kind: "failed", text: "earlier", review: true } : null),
   });
   return { api, send, controller, broadcasting };
 }
@@ -129,6 +131,14 @@ it.each(["storage", "psbt.invalid", "psbt.coin_held", "psbt.coin_spent", "psbt.c
   expect(SESSION_BROADCASTS.get(before.unsignedTxid)).toBeNull();
   expect(await send()).toMatchObject({ kind: "sent" });
   expect(api.trezorSignPsbt).toHaveBeenCalledTimes(2);
+});
+
+it.each(["shielded.earlier_open", "shielded.earlier_arrived"])("one stopped for an earlier payment is reviewed again (%s)", async (code) => {
+  const { api, send } = payment();
+  api.broadcastPsbt.mockRejectedValueOnce({ code, message: "", data: { kind: "txid", txid: "ef".repeat(32) } });
+  expect(await send()).toEqual({ kind: "failed", text: "earlier", review: true });
+  expect(SESSION_BROADCASTS.get(before.unsignedTxid)).toBeNull();
+  expect(await send()).toMatchObject({ kind: "sent" });
 });
 
 it.each(["storage", "psbt.broadcast_unknown"])("an ambiguous error keeps the duplicate guard (%s)", async (code) => {

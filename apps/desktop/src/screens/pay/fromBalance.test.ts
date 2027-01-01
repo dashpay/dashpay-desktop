@@ -23,6 +23,13 @@ const amount = (d: number) => `${d / 1e8} tDASH`;
 const credits = (c: string) => amount(Number(BigInt(c) / 1000n));
 const base: FromInputs = { coreDuffs: 5e8, mixedDuffs: 1e8, mixedAvailable: 1e8, shielded: 2e8, platform: 3e8, amount, discreet: false, acceptsToo: false };
 
+it("Shielded says how much of it one payment can move, and only while that is less than it holds", () => {
+  const says = (shielded: number, shieldedMost: number) => fromRows({ ...base, shielded, shieldedMost }).find((r) => r.source === "shielded")!.balance;
+  expect(says(2e8, 1e8)).toBe("1 of 2 tDASH");
+  expect(says(1e8, 2e8)).toBe("1 tDASH");
+  expect(says(0, 0)).toBe("0 tDASH");
+});
+
 describe("the From step for a payment to a username", () => {
   const address = { ...base, directAddress: true };
   const reasons = (i: FromInputs) => Object.fromEntries(fromRows(i).map((r) => [r.source, [r.reason, r.next ?? null]]));
@@ -208,6 +215,7 @@ describe("a Shielded payment waiting on a hold", () => {
 
   it("more notes than one move carries says how much fits", () => {
     const many = appError("shielded.too_many_notes", { kind: "spendNotes", notes: 7, max: 6, most: "59940000000" });
+    expect(fromErrorText(appError("platform.grant_invalid"), "70000000000", credits)).toBe("The authorization expired. Send again.");
     expect(fromErrorText(many, "70000000000", credits)).toBe(`That's too many Shielded amounts for one move. Move up to ${credits("59940000000")} first, then the rest.`);
   });
 
@@ -282,27 +290,27 @@ describe("a payment from a balance's flow", () => {
 
   it("a failure after the call was sent may have paid: unknown, never 'nothing was paid'", async () => {
     const lost = payFlow(() => Promise.reject(new Error("the connection to the engine closed")));
-    await lost.pay(QUOTE, null);
+    await lost.pay(QUOTE, null, []);
     expect(lost.step).toBe("lost");
     const internal = payFlow(() => Promise.reject(appError("internal")));
-    await internal.pay(QUOTE, null);
+    await internal.pay(QUOTE, null, []);
     expect(internal.step).toBe("lost");
   });
 
   it("an outcome the engine could not confirm may already be out: unknown and held, never 'nothing was paid'", async () => {
     for (const code of ["platform.broadcast_unknown", "platform.will_be_sent"] as const) {
       const flow = payFlow(() => Promise.reject(appError(code)));
-      await flow.pay(QUOTE, null);
+      await flow.pay(QUOTE, null, []);
       expect([code, flow.step, flow.unresolved !== null]).toEqual([code, "lost", true]);
     }
     const refused = payFlow(() => Promise.reject(appError("platform.insufficient_credits")));
-    await refused.pay(QUOTE, null);
+    await refused.pay(QUOTE, null, []);
     expect([refused.step, refused.unresolved]).toEqual(["refused", null]);
   });
 
   it("a lost reply keeps the contact held after the sheet closes, until a later read settles it", async () => {
     const flow = payFlow(() => Promise.reject(appError("internal")));
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     flow.reset();
     expect([flow.step, flow.unresolved !== null]).toEqual(["confirm", true]);
     const { lostAt, since } = flow.unresolved!;
@@ -319,7 +327,7 @@ describe("a payment from a balance's flow", () => {
     expect(flow.unresolved).toBeNull();
     // With no list from when it started, only a row's time tells it from an older payment's.
     const again = payFlow(() => Promise.reject(new Error("closed")), undefined, () => Promise.reject(new Error("offline")));
-    await again.pay(QUOTE, null);
+    await again.pay(QUOTE, null, []);
     const at = again.unresolved!.lostAt + 1;
     const older = row({ at: again.unresolved!.since - 60 });
     const other = row({ contact: { identity: "carol", username: null, displayName: null, avatarUrl: null } });
@@ -328,11 +336,11 @@ describe("a payment from a balance's flow", () => {
 
   it("payout rows the read before the attempt listed say nothing of it; a new one does, named or not", async () => {
     const flow = payFlow(() => Promise.reject(appError("internal")), undefined, () => Promise.resolve([payout({ id: "move-1" })]));
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     const at = flow.unresolved!.lostAt;
     expect(flow.reconcile([payout({ id: "move-1" })], at)).toBe("notSent");
     const again = payFlow(() => Promise.reject(appError("internal")), undefined, () => Promise.resolve([payout({ id: "move-1" })]));
-    await again.pay(QUOTE, null);
+    await again.pay(QUOTE, null, []);
     expect(again.reconcile([payout({ id: "move-1" }), payout({ id: "move-2", state: "pending", mayLand: true, contact: undefined })], at)).toBeNull();
     expect(again.reconcile([payout({ id: "move-1" }), payout({ id: "move-2", contact: undefined })], again.unresolved!.lostAt)).toBe("sent");
   });
@@ -341,22 +349,22 @@ describe("a payment from a balance's flow", () => {
     // Its row landed after the screen last read the activity: the read as this one starts lists it.
     let rows = [payout({ id: "move-1", at: Math.floor(Date.now() / 1000) + 5 })];
     const flow = payFlow(() => Promise.reject(appError("internal")), undefined, () => Promise.resolve(rows));
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     expect(await flow.recheck()).toBe("notSent");
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     rows = [payout({ id: "move-2" }), ...rows];
     expect(await flow.recheck()).toBe("sent");
     // Another contact's, which the engine can no longer name after a reload, isn't this one's either.
     const alice = payout({ id: "move-1", contact: { identity: "alice", username: null, displayName: null, avatarUrl: null } });
     rows = [alice];
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     rows = [{ ...alice, contact: undefined }];
     expect(await flow.recheck()).toBe("notSent");
     // That read failed: the payment still goes out, and the rows' times tell them apart.
     let offline = true;
     const contactPay = vi.fn(() => Promise.reject(appError("internal")));
     const blind = payFlow(contactPay, undefined, () => (offline ? Promise.reject(new Error("offline")) : Promise.resolve(rows)));
-    await blind.pay(QUOTE, null);
+    await blind.pay(QUOTE, null, []);
     offline = false;
     expect(contactPay).toHaveBeenCalledTimes(1);
     rows = [payout({ id: "move-1", at: blind.unresolved!.since - 60 })];
@@ -368,7 +376,7 @@ describe("a payment from a balance's flow", () => {
     try {
       const contactPay = vi.fn(() => Promise.reject(appError("internal")));
       const flow = payFlow(contactPay, undefined, () => new Promise(() => {}));
-      const paid = flow.pay(QUOTE, null);
+      const paid = flow.pay(QUOTE, null, []);
       await vi.advanceTimersByTimeAsync(4900);
       expect([flow.step, contactPay.mock.calls.length]).toEqual(["running", 0]);
       await vi.advanceTimersByTimeAsync(200);
@@ -382,7 +390,7 @@ describe("a payment from a balance's flow", () => {
   it("Check again reads after the loss; a failed read settles nothing", async () => {
     let rows: Promise<PlatformActivity[] | null> = Promise.resolve([]);
     const flow = payFlow(() => Promise.reject(appError("internal")), undefined, () => rows);
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     rows = Promise.reject(new Error("offline"));
     expect(await flow.recheck()).toBeNull();
     expect(flow.unresolved).not.toBeNull();
@@ -396,7 +404,7 @@ describe("a payment from a balance's flow", () => {
   it("a lost reply's result takes how it settled while it is still shown, from the same reads, and drops it with the sheet", async () => {
     let rows: Promise<PlatformActivity[] | null> = Promise.resolve([]);
     const flow = payFlow(() => Promise.reject(appError("internal")), undefined, () => rows);
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     rows = Promise.reject(new Error("offline"));
     expect([flow.step, flow.settled]).toEqual(["lost", null]);
     expect(await flow.recheck()).toBeNull();
@@ -409,12 +417,12 @@ describe("a payment from a balance's flow", () => {
     flow.reset();
     expect([flow.step, flow.settled]).toEqual(["confirm", null]);
     const failed = payFlow(() => Promise.reject(appError("internal")), undefined, readsAfterPaying([payout({ state: "failed", mayLand: false })]));
-    await failed.pay(QUOTE, null);
+    await failed.pay(QUOTE, null, []);
     expect(await failed.recheck()).toBe("notSent");
     expect(failed.settled).toBe("notSent");
     // Settled after its sheet closed: nothing is shown, so nothing is kept.
     const later = payFlow(() => Promise.reject(appError("internal")), undefined, readsAfterPaying([payout({})]));
-    await later.pay(QUOTE, null);
+    await later.pay(QUOTE, null, []);
     later.reset();
     expect(await later.recheck()).toBe("sent");
     expect(later.settled).toBeNull();
@@ -422,26 +430,26 @@ describe("a payment from a balance's flow", () => {
 
   it("a reply lost again after an earlier one settled shows unknown, never the earlier settlement", async () => {
     const flow = payFlow(() => Promise.reject(appError("internal")), undefined, readsAfterPaying([payout({ state: "failed", mayLand: false })]));
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     expect(await flow.recheck()).toBe("notSent");
     expect([flow.step, flow.settled, flow.unresolved]).toEqual(["lost", "notSent", null]);
     // Paid again from there, with no reset in between: this reply is lost too and nothing has settled it.
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     expect([flow.step, flow.settled, flow.unresolved !== null]).toEqual(["lost", null, true]);
   });
 
   it("no payment starts while a lost reply is unsettled", async () => {
     const contactPay = vi.fn(() => Promise.reject(appError("internal")));
     const flow = new ContactPayFlow({ ...fakeVault({ encrypted: false }).api, ...noContactReads, contactPay, platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     flow.reset();
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     expect(contactPay).toHaveBeenCalledTimes(1);
   });
 
   it("a lost Shielded reply never settles from Platform activity, which never lists Shielded payouts", async () => {
     const flow = payFlow(() => Promise.reject(appError("platform.broadcast_unknown")));
-    await flow.pay(SHIELDED_QUOTE, null);
+    await flow.pay(SHIELDED_QUOTE, null, []);
     expect(flow.unresolved?.source).toBe("shielded");
     expect(flow.reconcile([], flow.unresolved!.lostAt + 1)).toBeNull();
     expect(flow.unresolved).not.toBeNull();
@@ -458,7 +466,7 @@ describe("a payment from a balance's flow", () => {
     };
     const make = () => new ContactPayFlow({ ...fakeVault({ encrypted: false }).api, ...reads, contactPay: vi.fn(() => Promise.reject(appError("internal"))), platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
     const flow = make();
-    await flow.pay(SHIELDED_QUOTE, null);
+    await flow.pay(SHIELDED_QUOTE, null, []);
     // The engine's lock holds: so does the form, whatever the payments say.
     items = [item("sh-new"), item("sh-old")];
     expect(await flow.recheck()).toBeNull();
@@ -469,11 +477,11 @@ describe("a payment from a balance's flow", () => {
     // The lock gone and only the payouts listed before the attempt: not sent.
     items = [item("sh-old")];
     const again = make();
-    await again.pay(SHIELDED_QUOTE, null);
+    await again.pay(SHIELDED_QUOTE, null, []);
     expect(await again.recheck()).toBe("notSent");
     // A read that fails, or one that started before the loss, settles nothing.
     const failed = make();
-    await failed.pay(SHIELDED_QUOTE, null);
+    await failed.pay(SHIELDED_QUOTE, null, []);
     reads.dashpayContact.mockImplementationOnce(() => Promise.reject(new Error("offline")));
     expect(await failed.recheck()).toBeNull();
     expect(failed.reconcileShielded(null, [], failed.unresolved!.lostAt - 1)).toBeNull();
@@ -485,47 +493,47 @@ describe("a payment from a balance's flow", () => {
     const contactPay = vi.fn(() => Promise.reject(appError("internal")));
     const contactActivity = vi.fn(() => Promise.reject(appError("platform.unavailable")));
     const flow = new ContactPayFlow({ ...fakeVault({ encrypted: false }).api, ...noContactReads, contactActivity, contactPay, platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
-    await flow.pay(SHIELDED_QUOTE, null);
+    await flow.pay(SHIELDED_QUOTE, null, []);
     expect([flow.step, flow.unresolved]).toEqual(["refused", null]);
     expect(contactPay).not.toHaveBeenCalled();
     // And a lost reply with no list from before the attempt never reads as not sent.
     const lost = payFlow(() => Promise.reject(appError("internal")));
-    await lost.pay(SHIELDED_QUOTE, null);
+    await lost.pay(SHIELDED_QUOTE, null, []);
     lost.unresolved = { ...lost.unresolved!, known: null };
     expect(lost.reconcileShielded(null, [], lost.unresolved.lostAt + 1)).toBeNull();
   });
 
   it("a Shielded payout refused for the pool's note floor may be held by the engine: lost, not refused", async () => {
     const flow = payFlow(() => Promise.reject(appError("shielded.pool_too_small")));
-    await flow.pay(SHIELDED_QUOTE, null);
+    await flow.pay(SHIELDED_QUOTE, null, []);
     expect([flow.step, flow.unresolved?.source]).toEqual(["lost", "shielded"]);
   });
 
   it("passes the user's choice to send although an unrecorded Shielded payment may still go through", async () => {
     const contactPay = vi.fn((_w: string, _i: string, _c: string, _p: { confirmUnrecorded: boolean }) => Promise.reject(appError("shielded.unrecorded_spend")));
     const flow = new ContactPayFlow({ ...fakeVault({ encrypted: false }).api, ...noContactReads, contactPay: contactPay as never, platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
-    await flow.pay(SHIELDED_QUOTE, null);
+    await flow.pay(SHIELDED_QUOTE, null, []);
     expect(flow.step).toBe("refused");
-    await flow.pay(SHIELDED_QUOTE, null, true);
+    await flow.pay(SHIELDED_QUOTE, null, [], true);
     expect(contactPay.mock.calls.map((c) => c[3].confirmUnrecorded)).toEqual([false, true]);
   });
 
   it("a payout the engine never recorded was not sent", async () => {
     const flow = payFlow(() => Promise.reject(appError("internal")));
-    await flow.pay(QUOTE, null);
+    await flow.pay(QUOTE, null, []);
     expect(flow.reconcile([], flow.unresolved!.lostAt + 1)).toBe("notSent");
   });
 
   it("a coded refusal is one: nothing was paid", async () => {
     const refused = payFlow(() => Promise.reject(appError("credits.move_pending")));
-    await refused.pay(QUOTE, null);
+    await refused.pay(QUOTE, null, []);
     expect([refused.step, refused.unresolved]).toEqual(["refused", null]);
   });
 
   it("a prompt cancelled (the sheet went with a lock) leaves the flow idle, nothing sent", async () => {
     const send = vi.fn(() => Promise.reject(new Error("never called")));
     const flow = payFlow(send, { encrypted: true });
-    const paying = flow.pay(QUOTE, null);
+    const paying = flow.pay(QUOTE, null, []);
     await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
     flow.grants.cancel();
     await paying;
@@ -574,11 +582,18 @@ describe("the Shielded estimate beside a contact payment", () => {
     expect(shieldedEstimate(WALLET_A)?.duffs).toBe(150_000_000);
   }
 
+  it("says whom it pays, and what the user was warned of", async () => {
+    const contactPay = vi.fn((..._: unknown[]) => Promise.resolve({} as never));
+    const flow = new ContactPayFlow({ ...fakeVault({ encrypted: false }).api, ...noContactReads, contactPay: contactPay as never, platformActivity: vi.fn(() => Promise.resolve([])) }, WALLET_A, "me", "bob");
+    await flow.pay(QUOTE, null, ["warned"]);
+    expect(contactPay.mock.calls[0][3]).toMatchObject({ payee: { identity: "bob", shielded: null, dash: null }, acceptEarlier: ["warned"] });
+  });
+
   it("drops it once a payment from Shielded runs; a payment from Platform keeps it", async () => {
     await estimated();
-    await payFlow(() => Promise.resolve({} as never)).pay(QUOTE, null);
+    await payFlow(() => Promise.resolve({} as never)).pay(QUOTE, null, []);
     expect(shieldedEstimate(WALLET_A)?.duffs).toBe(150_000_000);
-    await payFlow(() => Promise.resolve({} as never)).pay({ ...QUOTE, source: "shielded" }, null);
+    await payFlow(() => Promise.resolve({} as never)).pay({ ...QUOTE, source: "shielded" }, null, []);
     expect(shieldedEstimate(WALLET_A)).toBeNull();
   });
 });

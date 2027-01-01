@@ -160,6 +160,13 @@ describe("the top-up sheet (IOS-069, AND-078)", () => {
     expect(outcomeText({ txid: "a", state: { kind: "consumptionUnknown", balance: null } }, balance).title).toBe("Check your DashPay balance");
   });
 
+  it("shows the network unit and masks the held amount on a top-up", () => {
+    const display = { chain: "test" as const, masked: () => "••••" };
+    expect(topUpErrorText(appError("credits.coins_locked"), amount, true, display)).toContain("1,000 or 4,000 tDASH");
+    const short = appError("credits.funding_insufficient", { kind: "duffs", needed: 5_002_260, available: 1_000_000, held: 50_000, heldReason: "unavailable" });
+    expect(topUpErrorText(short, amount, true, display)).toBe("Not enough Dash: 0.0500226 tDASH needed. Another •••• isn't available yet. Try again later.");
+  });
+
   it("D17: refusal copy by code, DP3-04's gate codes included; discreet hides what is available", () => {
     const insufficient = appError("credits.funding_insufficient", { kind: "duffs", needed: 5_002_260, available: 1_000_000 });
     expect(topUpErrorText(insufficient, amount)).toBe("Not enough Dash: 0.0500226 tDASH needed, 0.01 tDASH available.");

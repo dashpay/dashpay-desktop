@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::coins::OutPoint;
+use crate::api::identity::PaidFrom;
 use crate::dto::mirror_enum;
 use crate::error::AppError;
 
@@ -185,6 +186,53 @@ pub struct TxEstimate {
     pub waits_for_incoming: bool,
     /// It would spend a fully mixed CoinJoin denomination.
     pub spends_fully_mixed: bool,
+    /// The abandoned payments to its recipients that may still go through
+    /// beside it, or arrived and are to be told (`acceptEarlier`).
+    pub earlier: Vec<AbandonedPayment>,
+}
+
+/// An abandoned payment to a recipient of a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AbandonedPayment {
+    pub txid: String,
+    /// What it pays them, `null` where that is not known.
+    pub duffs: Option<u64>,
+    /// The recipient's address that it pays; `null` where it is to another one
+    /// of the contact's or username's.
+    pub to: Option<String>,
+    /// It confirmed after all: the new one waits until the user saw that
+    /// (`answerEarlierPayment`).
+    pub arrived: bool,
+    pub from: PaidFrom,
+    /// The wallet's records don't say that it was to them.
+    pub unsure: bool,
+    /// The records of the open payments from the Shielded balance can't be
+    /// read: this stands for whatever they say.
+    pub unread: bool,
+}
+
+impl From<dw_engine::platform::AbandonedPayment> for AbandonedPayment {
+    fn from(p: dw_engine::platform::AbandonedPayment) -> Self {
+        let dw_engine::platform::AbandonedPayment {
+            txid,
+            duffs,
+            to,
+            arrived,
+            from,
+            unsure,
+            unread,
+        } = p;
+        Self {
+            txid,
+            duffs,
+            to,
+            arrived,
+            from: from.into(),
+            unsure,
+            unread,
+        }
+    }
 }
 
 impl From<EngineTxEstimate> for TxEstimate {
@@ -198,6 +246,7 @@ impl From<EngineTxEstimate> for TxEstimate {
             left_over,
             waits_for_incoming,
             spends_fully_mixed,
+            earlier,
         } = e;
         TxEstimate {
             fee,
@@ -208,6 +257,7 @@ impl From<EngineTxEstimate> for TxEstimate {
             left_over,
             waits_for_incoming,
             spends_fully_mixed,
+            earlier: earlier.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -461,8 +511,7 @@ mod tests {
         let any: CoinSource = serde_json::from_str(r#"{"kind":"fullyMixedOnly"}"#).unwrap();
         assert_eq!(any.into_engine().unwrap(), EngineCoinSource::FullyMixedOnly);
 
-        let fee: FeeMode =
-            serde_json::from_str(r#"{"kind":"perKb","duffsPerKb":2000}"#).unwrap();
+        let fee: FeeMode = serde_json::from_str(r#"{"kind":"perKb","duffsPerKb":2000}"#).unwrap();
         assert_eq!(EngineFeeMode::from(fee), EngineFeeMode::PerKb(2000));
         let fee: FeeMode =
             serde_json::from_str(r#"{"kind":"recommended","targetBlocks":6}"#).unwrap();
@@ -486,7 +535,10 @@ mod tests {
                 vout: 0,
             }],
         };
-        assert_eq!(src.into_engine().unwrap_err().code_str(), "invalid_argument");
+        assert_eq!(
+            src.into_engine().unwrap_err().code_str(),
+            "invalid_argument"
+        );
     }
 
     #[test]

@@ -95,6 +95,8 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
         [...mnKeys.detailAll, event.walletId],
         // A two-step payment's step 2 sent on its own (dw-engine `route_auto_finish`) sends no event of its own.
         keys.sendRoutes(event.walletId),
+        // One abandoned, sent again or settled asks Send another thing.
+        keys.abandonedPaymentsOf(event.walletId),
         keys.payoutUnlocks(event.walletId),
         keys.shieldLocks(event.walletId),
       ];
@@ -115,8 +117,10 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
     // invalidations are coalesced (RECONCILE_COALESCE_MS).
     // A registration lease revoked or parked moves its row's `waiting` without a Platform
     // signal; a passphrase change revokes it without a `vaultLockState` (DP1-09 D14).
+    // A top-up's lease changes when its call ends too, which no other signal says after a reload of the page.
     case "leaseChanged":
-      return event.lease.flow === "registration" ? [keys.lockReconcile, dashpayKeys.registrationsAll] : [keys.lockReconcile];
+      if (event.lease.flow === "registration") return [keys.lockReconcile, dashpayKeys.registrationsAll];
+      return event.lease.flow === "topUp" ? [keys.lockReconcile, profileKeys.stuckTopUpsAll] : [keys.lockReconcile];
     case "lockReconcileChanged":
       return [keys.lockReconcile];
     // A top-up's funding step that settled leaves the stuck list (DP1-10 D3).
@@ -617,6 +621,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   // 0.1: a Platform-address move or a shielded call that ended moved the pools and Activity's rows.
   const stopMoves = onMoveSettled(readDashpayAgain);
   const stopShielded = onShieldedSettled((confirmed) => {
+    // What a pass is to find of the call is known once the status is read again, which can wait for a pass.
+    client.setQueriesData<ShieldedStatus | null>({ queryKey: keys.shieldedStatusAll }, (prev) => (prev && prev.active && prev.ready ? { ...prev, unseen: null } : prev));
     if (confirmed) {
       void client.cancelQueries({ queryKey: keys.shieldedStatus(confirmed.walletId) });
       client.setQueryData<ShieldedStatus | null>(keys.shieldedStatus(confirmed.walletId), (prev) =>

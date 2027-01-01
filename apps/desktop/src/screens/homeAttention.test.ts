@@ -60,7 +60,7 @@ beforeEach(() => {
   resetRecovery();
   resetTransfers();
   resetPendingFinishers();
-  reads.shielded = { active: true, protocolVersion: 13, activationVersion: 12, ready: true, balance: "125000000000", pending: "0", pendingShields: [], unresolvedSpends: [], heldSpends: [], held: "0", unrecordedSpends: [], syncedIndex: 4096, lastSyncAt: 1, syncing: false, proverReady: true, spendsAvailable: true, account: "bound", scan: null, lastPassFailed: false };
+  reads.shielded = { active: true, protocolVersion: 13, activationVersion: 12, ready: true, balance: "125000000000", unseen: "0", pending: "0", pendingShields: [], unresolvedSpends: [], heldSpends: [], held: "0", unrecordedSpends: [], syncedIndex: 4096, lastSyncAt: 1, syncing: false, proverReady: true, spendsAvailable: true, account: "bound", scan: null, lastPassFailed: false };
   reads.funds = [];
   reads.activity = [];
   reads.activityRead = { isPending: false, isError: false };
@@ -209,7 +209,7 @@ describe("Home asks for attention only for what needs the user", () => {
 });
 
 describe("a two-step payment asks on Home only when in trouble", () => {
-  const route = (o: Partial<SendRouteView>): SendRouteView => ({ id: "r1", source: "platform", recipient: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", amountDuffs: 25_000_000, step1Credits: "1", step1FeeCredits: "1", step1ExpectedDuffs: 25_000_000, step2FeeDuffs: 226, ownAddress: "yOwn", createdAt: 1_800_000_000 - 60, state: { kind: "ready" }, arrivedDuffs: 25_000_226, step1Known: true, auto: { kind: "off" }, ...o });
+  const route = (o: Partial<SendRouteView>): SendRouteView => ({ id: "r1", source: "platform", recipient: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", amountDuffs: 25_000_000, step1Credits: "1", step1FeeCredits: "1", step1ExpectedDuffs: 25_000_000, step2FeeDuffs: 226, ownAddress: "yOwn", createdAt: 1_800_000_000 - 60, state: { kind: "ready" }, arrivedDuffs: 25_000_226, step1Known: true, acceptEarlier: [], auto: { kind: "off" }, ...o });
 
   it.each<[string, Partial<SendRouteView>]>([
     ["ready, waiting on the user", {}],

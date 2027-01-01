@@ -22,15 +22,17 @@ pub(crate) mod uri;
 
 use std::sync::Arc;
 
+use dw_engine::platform::{ContactError, PlatformError, ShieldedError};
 use dw_engine::{EngineError, PreparedTx, PsbtFailure, SendFailure, TxDraft};
 
 use self::coins::{CoinSelectionSummary, FeePolicy, OutPoint, SummaryRecipient, Utxo, UtxoFilter};
-pub(crate) use self::draft::BroadcastOutcome;
+pub(crate) use self::draft::{AbandonedPayment, BroadcastOutcome};
 use self::draft::{
     ChangePolicy, CoinSource, ContactRecipient, FeeMode, PreparedTxHandle, PreparedTxSummary,
     PsbtAnalysis, Recipient, TxEstimate,
 };
 use self::uri::{AddressClass, QrMatrix, UriParse};
+use super::identity::KnownPayee;
 use crate::error::{AppError, ErrorData};
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};
@@ -64,9 +66,18 @@ pub(super) fn prepared_of(
 }
 
 /// Whether a failed first broadcast released the transaction (the engine's
-/// `settle`): it can never be sent, so its handle is dropped.
+/// `settle`): it can never be sent, so its handle is dropped. So is one that
+/// an earlier payment stopped at the last moment.
 fn released(e: &EngineError) -> bool {
-    matches!(
+    let earlier = matches!(
+        e,
+        EngineError::Contact(ContactError::Shielded(
+            ShieldedError::EarlierOpen { .. }
+                | ShieldedError::EarlierArrived { .. }
+                | ShieldedError::EarlierUnchecked { .. }
+        ))
+    );
+    earlier || matches!(
         e,
         EngineError::Send(
             SendFailure::NoPeers
@@ -137,6 +148,7 @@ fn draft_psbt_error(error: EngineError) -> AppError {
         )
         | EngineError::Send(SendFailure::OutpointUnavailable(_))
         | EngineError::Storage(_)
+        | EngineError::Contact(ContactError::Platform(PlatformError::Storage { .. }))
         | EngineError::WalletNotFound(_)
         | EngineError::Restored
         | EngineError::NetworkNotOpen(_) => AppError::from(error).with(ErrorData::NotDispatched),
@@ -188,10 +200,24 @@ commands! {
 
     /// Replaces the recipient list. Validates addresses (network, Platform
     /// rejection), amounts and duplicates; errors carry the recipient index.
-    #[facade("TxDraft::set_recipients")]
-    fn draft_set_recipients(state, draft: u64, recipients: Vec<Recipient>) -> () {
+    /// `payee`: whom the first recipient is, where the page knows it;
+    /// `acceptEarlier`: the earlier payments the user was warned of, by txid;
+    /// `null` for an order's own address.
+    #[facade("TxDraft::set_recipients", "TxDraft::set_payee")]
+    fn draft_set_recipients(
+        state,
+        draft: u64,
+        recipients: Vec<Recipient>,
+        payee: Option<KnownPayee>,
+        accept_earlier: Option<Vec<String>>,
+    ) -> () {
         let recipients = recipients.into_iter().map(Into::into).collect();
-        Ok(draft_of(&state, draft)?.set_recipients(recipients)?)
+        let draft = draft_of(&state, draft)?;
+        draft.set_recipients(recipients)?;
+        match accept_earlier {
+            Some(accepted) => Ok(draft.set_payee(payee.map(Into::into), accepted)?),
+            None => Ok(()),
+        }
     }
 
     /// Makes a DashPay contact the draft's one recipient (DP3-01), checked
@@ -199,9 +225,18 @@ commands! {
     /// "Accept and pay"), its channel not broken, no payment to it locked.
     /// `draftPrepare` reserves its address; refusals carry `contact.*`,
     /// `identity.*` or `platform.*` codes.
-    #[facade("TxDraft::set_contact_recipient")]
-    fn draft_set_contact_recipient(state, draft: u64, recipient: ContactRecipient) -> () {
-        Ok(draft_of(&state, draft)?.set_contact_recipient(recipient.into())?)
+    /// `payee`: the same contact; `acceptEarlier` as for `draftSetRecipients`.
+    #[facade("TxDraft::set_contact_recipient", "TxDraft::set_payee")]
+    fn draft_set_contact_recipient(
+        state,
+        draft: u64,
+        recipient: ContactRecipient,
+        payee: KnownPayee,
+        accept_earlier: Vec<String>,
+    ) -> () {
+        let draft = draft_of(&state, draft)?;
+        draft.set_contact_recipient(recipient.into())?;
+        Ok(draft.set_payee(Some(payee.into()), accept_earlier)?)
     }
 
     /// Sets the coin source. Whether coin-control outpoints are spendable is
@@ -494,6 +529,7 @@ fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
         EngineError::Psbt(PsbtFailure::FeeRateTooHigh { duffs_per_kb: 10_000_001 }),
         EngineError::Psbt(PsbtFailure::FeeUnknown),
         EngineError::Storage("sent mark".into()),
+        EngineError::Contact(ContactError::Platform(PlatformError::Storage { detail: "abandoned".into() })),
         EngineError::WalletNotFound("payer".into()),
         EngineError::Restored,
         EngineError::NetworkNotOpen("testnet".into()),
@@ -513,5 +549,19 @@ fn draft_psbt_errors_distinguish_local_refusals_from_lost_receipts() {
         EngineError::Internal("task ended".into()),
     ] {
         assert_ne!(draft_psbt_error(error).data, Some(ErrorData::NotDispatched));
+    }
+}
+
+/// One that an earlier payment stopped at the last moment can never be sent.
+#[test]
+fn a_payment_stopped_for_an_earlier_one_is_let_go() {
+    let stopped = |e: ShieldedError| released(&EngineError::Contact(ContactError::Shielded(e)));
+    let txid = || "ab".repeat(32);
+    assert!(stopped(ShieldedError::EarlierOpen { txid: txid() }));
+    assert!(stopped(ShieldedError::EarlierArrived { txid: txid() }));
+    assert!(stopped(ShieldedError::EarlierUnchecked { txid: txid() }));
+    for e in [ShieldedError::EarlierOpen { txid: txid() }, ShieldedError::EarlierArrived { txid: txid() }] {
+        let signed_elsewhere = draft_psbt_error(EngineError::Contact(ContactError::Shielded(e)));
+        assert_eq!(signed_elsewhere.data, Some(ErrorData::Txid { txid: txid() }));
     }
 }

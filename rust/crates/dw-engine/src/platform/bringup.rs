@@ -837,21 +837,28 @@ impl NetworkSession {
     /// that outlives their budget is reported (`UncleanShutdown`). Nothing
     /// drops it partway. Its count read holds neither the session nor the
     /// manager, and the pass starts only if the loops of `epoch` still run
-    /// (`shielded_pool::periodic_pass`).
-    fn kick_shielded_pass(self: &Arc<Self>, manager: &Arc<Manager>, epoch: u64) {
+    /// (`shielded_pool::periodic_pass`). Notes that the session's first scan
+    /// has not found of an operation from before the start are looked for again
+    /// (`shielded_pool::look_for_own_notes`).
+    pub(super) fn kick_shielded_pass(self: &Arc<Self>, manager: &Arc<Manager>, epoch: u64) {
         let (this, manager) = (Arc::clone(self), Arc::clone(manager));
+        let session = Arc::downgrade(self);
         self.rt.spawn(async move {
             if !this.platform.loops_run(epoch) || this.enter().await.is_err() {
                 return;
             }
             let runs = move |s: &Self| s.platform.loops_run(epoch);
-            super::shielded_pool::periodic_pass(this, manager, runs).await;
+            let first = !this.platform.shielded_scanned.load(Ordering::Acquire);
+            if super::shielded_pool::periodic_pass(this, manager, runs).await && first {
+                super::shielded_pool::look_for_own_notes(session, epoch).await;
+            }
         });
     }
 
     /// [`Self::kick_shielded_pass`] for a confirmed move's background
     /// refresh (`PlatformSignal::ShieldedRefresh`): forced, and it ends
-    /// the session's refreshing mark however it ends.
+    /// the session's refreshing mark however it ends. Notes of the move it
+    /// has not found are looked for again (`shielded_pool::look_for_own_notes`).
     pub(super) fn kick_shielded_refresh(
         self: &Arc<Self>,
         manager: &Arc<Manager>,
@@ -859,9 +866,10 @@ impl NetworkSession {
         ask: RefreshAsk,
     ) {
         let (this, manager) = (Arc::clone(self), Arc::clone(manager));
-        let _refreshing = EndsRefreshing(Arc::downgrade(self), ask);
+        let session = Arc::downgrade(self);
+        let refreshing = EndsRefreshing(Weak::clone(&session), ask);
         self.rt.spawn(async move {
-            let _refreshing = _refreshing;
+            let refreshing = refreshing;
             if !this.platform.loops_run(epoch) || this.enter().await.is_err() {
                 return;
             }
@@ -874,6 +882,8 @@ impl NetworkSession {
                 elapsed_ms,
                 "a move's background shielded refresh ended"
             );
+            drop(refreshing);
+            super::shielded_pool::look_for_own_notes(session, epoch).await;
         });
     }
 
@@ -1107,6 +1117,7 @@ impl NetworkSession {
             return;
         }
 
+        self.watch_given_addresses(manager, id).await;
         let mut startup = DashPayStartup::new(StartupStatus::NotRun, false);
         startup.startup = match ended {
             Ended::Done(Ok(outcome)) => {
@@ -1472,7 +1483,8 @@ impl NetworkSession {
         }
     }
 
-    async fn reconcile_rescan(&self, manager: &Manager, id: WalletId) {
+    pub(crate) async fn reconcile_rescan(&self, manager: &Manager, id: WalletId) {
+        self.watch_given_addresses(manager, id).await;
         let Some(wallet) = manager.get_wallet(&id.0).await else {
             return;
         };

@@ -211,10 +211,14 @@ async fn settled(
     at: OutPoint,
     scan: Scan,
 ) -> Settled {
-    let shown = match payee(session, wallet, lib, at).await {
-        Ok(None) => Ok(Shown::Arrived),
-        Ok(Some(to)) => payment(session, wallet, lib, at, to, scan).await,
-        Err(e) => Err(e),
+    let shown = match pool::lock_recipient(session, wallet, at.txid).await {
+        // Only the user can say whether it arrived.
+        Ok(Recipient::Lost) => payment(session, wallet, lib, at, None, scan).await,
+        _ => match payee(session, wallet, lib, at).await {
+            Ok(None) => Ok(Shown::Arrived),
+            Ok(to) => payment(session, wallet, lib, at, to, scan).await,
+            Err(e) => Err(e),
+        },
     };
     let shown = shown.unwrap_or_else(|error| {
         tracing::warn!(%at, %error, "whether a used lock's payment arrived could not be checked");
@@ -272,15 +276,15 @@ pub(super) fn delivers(lib: &impl ShieldedLib, duffs: u64) -> Option<u64> {
     Some(note / CREDITS_PER_DUFF)
 }
 
-/// What the pool shows of the payment to `to` by the lock at `at`, used:
-/// read after a pass that began once the lock was used. Links the note that
+/// What the pool shows of the payment to `to`, where that is known, by the lock
+/// at `at`, used: read after a pass that began once the lock was used. Links the note that
 /// paid it, first, so a stop before the lock is settled loses nothing.
 async fn payment(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &impl ShieldedLib,
     at: OutPoint,
-    to: [u8; 43],
+    to: Option<[u8; 43]>,
     scan: Scan,
 ) -> Result<Shown, PlatformError> {
     let linked = lib.linked_payments().await?;
@@ -295,6 +299,9 @@ async fn payment(
     if !scanned {
         return Ok(Shown::Unscanned);
     }
+    let Some(to) = to else {
+        return Ok(Shown::Nothing);
+    };
     let settled = lib.recorded_settled().await?;
     let order = (session.leases.shield_payment_order(wallet)).ok_or(PlatformError::Unavailable)?;
     let locks = lib.shield_locks().await;

@@ -448,7 +448,16 @@ pub enum ErrorData {
     },
     /// A duff shortfall (`*.funding_insufficient`, `send.amount_exceeds_balance`,
     /// `send.insufficient_mixed_funds`, …).
-    Duffs { needed: Option<u64>, available: u64 },
+    Duffs {
+        needed: Option<u64>,
+        available: u64,
+        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held: Option<u64>,
+        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_reason: Option<String>,
+    },
     /// `connect.failed`: where an approved login stopped.
     ConnectFailure { failure: ConnectFailureName },
     /// `connect.network` / `sign.network`: the network the request is for.
@@ -510,6 +519,10 @@ pub enum ErrorData {
         arriving_clears: bool,
         #[ts(type = "\"held\" | \"inputCap\" | null")]
         arriving_block: Option<dw_engine::platform::CoreMaxArrivalBlock>,
+        held_duffs: u64,
+        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_reason: Option<String>,
         other_arriving_duffs: u64,
     },
     /// `send.absurd_fee`, `send.amount_with_fee_exceeds_balance`, `psbt.absurd_fee`.

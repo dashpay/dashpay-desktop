@@ -63,7 +63,7 @@ env:
 
 jobs:
   decide:
-    name: Skip if this commit already passed Nightly
+    name: Skip if this commit already passed Nightly, or main had today's
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -71,6 +71,7 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.check.outputs.run }}
+      today: ${{ steps.check.outputs.today }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -806,12 +807,13 @@ jobs:
         if: ${{ always() && steps.build.outcome != 'success' }}
         run: echo "CACHE_ON_FAILURE=false" >> "$GITHUB_ENV"
 
-  # While a scheduled run is red, one open issue labelled nightly-failure names its failed jobs;
+  # While the nightly of main is red, one open issue labelled nightly-failure names its failed jobs;
   # the next green run closes it, and so does one that `decide` skipped, because its commit passed.
+  # A scheduled run skipped because main already had its nightly that day reports nothing: that one does.
   # A job somebody cancelled is no failure; one that ran out of time is (ci/github/nightly-result.sh).
   report:
     name: Report the nightly's result
-    if: ${{ always() && github.event_name == 'schedule' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.decide.outputs.today != 'true' }}
     needs: [decide, regtest, release-check, fee-bounds, fuzz, kill9, ui-playwright-webkit, phone-ui, tauri-regtest, deep-links, macos, windows]
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
@@ -833,16 +835,4 @@ jobs:
           RUN: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          # An older night, rerun or still running beside a newer one of another commit, must not open,
-          # update or close the issue of the newer one.
-          if ! latest=$(gh api "repos/$GH_REPO/actions/workflows/nightly.yml/runs?event=schedule&per_page=1" \
-            --jq '.workflow_runs[0].id') || [[ ! $latest =~ ^[0-9]+$ ]]; then
-            echo "the latest scheduled run could not be read: the issue is left as it is" >&2
-            exit 1
-          fi
-          if [ "$latest" != "$RUN" ]; then
-            echo "run $latest is newer: nothing reported for this one"
-            exit 0
-          fi
-          ci/github/nightly-result.sh
+        run: ci/github/nightly-result.sh

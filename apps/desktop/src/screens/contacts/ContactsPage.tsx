@@ -415,6 +415,7 @@ function ContactsView({ walletId, identity, network, onEmptyCard }: { walletId: 
           {found !== "off" && !nobody && !(found === "done" && hits.count === 0) && (
             <NetworkResults
               state={found}
+              waits={net.waits}
               slow={hasCode(net.error, "platform.timeout")}
               shown={hits.shown}
               more={hits.more}

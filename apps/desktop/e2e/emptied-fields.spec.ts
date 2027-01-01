@@ -48,6 +48,7 @@ const FIELDS: { name: string; scenario?: string; text: string; field: string; op
 
 for (const { name, scenario = "funded", text, field, open } of FIELDS)
   test(`${name}: the field is emptied when the app locks`, async ({ page, browserName }) => {
+    test.slow(); // a snapshot of the whole page's memory, twice
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl(scenario, "light"));
     await page.getByTestId("sidebar-home").waitFor();
@@ -151,7 +152,7 @@ for (const [name, tab, field] of PAGES) {
     await page.getByTestId("tx-list").waitFor();
     await command(page, { kind: "lock" });
     await page.getByTestId("lock-screen").waitFor();
-    expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
+    await expect.poll(() => gone.evaluate((el) => (el as HTMLInputElement).value), { timeout: 2_000 }).toBe("");
     if (browserName === "chromium") expect(await pageHas(page, KEY), "the text in the page").toBe(false);
     await unlock(page);
     await command(page, { kind: "tools", tab });

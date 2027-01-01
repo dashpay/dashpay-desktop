@@ -26,7 +26,9 @@
 //! - selection for a subtract-fee payment targets the amounts alone, because
 //!   the fee comes out of them.
 
-use dashcore::ScriptBuf;
+use std::collections::HashSet;
+
+use dashcore::{OutPoint, ScriptBuf};
 use key_wallet::Utxo;
 use key_wallet::wallet::managed_wallet_info::coin_selection::{
     CoinSelector, SelectionError, SelectionStrategy,
@@ -92,6 +94,11 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// The coins to spend.
+    pub fn coins(&self) -> HashSet<OutPoint> {
+        self.inputs.iter().map(|u| u.outpoint).collect()
+    }
+
     pub fn total_in(&self) -> u64 {
         self.inputs.iter().map(Utxo::value).sum()
     }

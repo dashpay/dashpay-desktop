@@ -791,7 +791,7 @@ class Again(unittest.TestCase):
         return self.job(ident, "cancelled", 0, 0)
 
     def run_script(self, *args, jobs=None, notes=None, ok=True, runs=(".github/workflows/ios-testflight.yml 1 completed",),
-                   broken="", attempt="1", now="1"):
+                   broken="", attempt="1", now="1", repeat_as=""):
         jobs = [self.job(1), self.dropped_job(), self.job(3, None, status="in_progress", steps=1)] if jobs is None else jobs
         notes = {2: [self.DROPPED, "capacity constraints"], **(notes or {})}
         with tempfile.TemporaryDirectory() as temp:
@@ -814,7 +814,7 @@ esac
             (temp / "gh").chmod(0o755)
             env = {"PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "77", "SUBJECT": "v1.0.3",
                    "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(temp / "out"), "GITHUB_STEP_SUMMARY": str(temp / "summary"),
-                   "GITHUB_EVENT_NAME": "workflow_run", "NOW": now, "RETRY_SECONDS": "0", "POLL_SECONDS": "0"}
+                   "GITHUB_EVENT_NAME": "workflow_run", "REPEAT_AS": repeat_as, "NOW": now, "RETRY_SECONDS": "0", "POLL_SECONDS": "0"}
             if broken:
                 env["BROKEN"] = broken
             done = subprocess.run([str(ROOT / "ci/github/ios-testflight-again.sh"), *args], env=env, capture_output=True, text=True, timeout=60)
@@ -865,7 +865,12 @@ esac
         self.assertEqual(self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", now="2")[1], [])
         self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", ok=False)
 
-    def test_only_these_two_workflows_can_be_repeated(self):
+    def test_a_start_on_macos_is_repeated_under_its_own_name(self):
+        self.assertIn("-f event=macos-start", self.run_script("check", repeat_as="macos-start")[1][0])
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=[self.dropped_job()], runs=[".github/workflows/macos-start.yml 1 completed"])[1],
+                         ["rerun api -X POST repos/o/r/actions/runs/77/rerun-failed-jobs --silent"])
+
+    def test_only_these_workflows_can_be_repeated(self):
         for path in ("ci.yml", "release-sign.yml", "ios-testflight-testers.yml", "releaseXyml"):
             with self.subTest(path):
                 self.assertEqual(self.run_script("rerun", "77", "1", ok=False, runs=[f".github/workflows/{path} 1 completed"])[1], [])
@@ -924,18 +929,18 @@ esac
         self.assertEqual(list(other["on"]), ["workflow_dispatch"])
         self.assertNotIn("secrets.", json.dumps(other))
         self.assertNotIn("environment", other["jobs"]["again"])
-        self.assertEqual(other["jobs"]["report"]["if"], "${{ always() && github.ref == 'refs/heads/main' && inputs.event == "
-                         "'workflow_run' && needs.again.result != 'success' }}")
+        self.assertEqual(other["jobs"]["report"]["if"], "${{ always() && github.ref == 'refs/heads/main' && (inputs.event == "
+                         "'workflow_run' || inputs.event == 'macos-start') && needs.again.result != 'success' }}")
 
 
 class Issue(unittest.TestCase):
-    def run_script(self, result, open_titles):
+    def run_script(self, result, open_titles, *more):
         with tempfile.TemporaryDirectory() as temp:
             gh = Path(temp) / "gh"
             listed = json.dumps([{"number": 7, "title": t} for t in open_titles])
             gh.write_text(f"#!/bin/sh\necho \"$1 $2\" >> {temp}/log; echo \"$*\" >> {temp}/all\n[ \"$2\" = list ] && echo '{listed}'\nexit 0\n")
             gh.chmod(0o755)
-            subprocess.run([str(ROOT / "ci/github/ios-testflight-issue.sh"), result, "S", "The build", "https://x"], check=True,
+            subprocess.run([str(ROOT / "ci/github/ios-testflight-issue.sh"), result, "S", "The build", "https://x", *more], check=True,
                            capture_output=True, env={"PATH": f"{temp}:{os.environ['PATH']}", "GH_REPO": "o/r"})
             self.said = (Path(temp) / "all").read_text()
             return [line for line in (Path(temp) / "log").read_text().split("\n") if line and line != "issue list"]
@@ -944,7 +949,13 @@ class Issue(unittest.TestCase):
         self.assertEqual(self.run_script("failure", []), ["issue create"])
         self.assertEqual(self.run_script("skipped", ["Nightly failure: other"]), ["issue create"])
         self.assertEqual(self.run_script("dropped", []), ["issue create"])
-        self.assertIn("GitHub had no free machine", self.said)
+        self.assertIn("The build did not reach the TestFlight testers. GitHub had no free machine", self.said)
+        self.assertEqual(self.run_script("failure", [], "did not start"), ["issue create"])
+        self.assertIn("The build did not start. The run's summary", self.said)
+        self.assertEqual(self.run_script("failure", ["Nightly failure: S"], "did not start"), ["issue comment"])
+        self.assertEqual(self.run_script("failure", ["Nightly failure: S"], ""), [])
+        self.assertEqual(self.run_script("failure", [], ""), ["issue create"])
+        self.assertIn("did not reach the TestFlight testers", self.said)
         self.assertEqual(self.run_script("failure", ["Nightly failure: S"]), [])
         self.assertEqual(self.run_script("success", ["Nightly failure: S"]), ["issue close"])
         self.assertEqual(self.run_script("success", []), [])

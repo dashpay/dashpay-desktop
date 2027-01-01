@@ -57,6 +57,7 @@ codes! {
         InProgress = "registration.in_progress",
         FundingInsufficient = "registration.funding_insufficient",
         CoinsLocked = "registration.coins_locked",
+        CoinsChanged = "registration.coins_changed",
         IslockTimeout = "registration.islock_timeout",
         Recoverable = "registration.recoverable",
         AlreadyHasUsername = "registration.already_has_username",
@@ -223,11 +224,18 @@ impl From<ShieldedError> for AppError {
                 ShieldedCode::InsufficientFunds,
                 Some(ErrorData::Credits { needed, available }),
             ),
-            S::FundingInsufficient { needed, available } => (
+            S::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 ShieldedCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             S::BelowMinimum { min, max } => (
@@ -240,6 +248,8 @@ impl From<ShieldedError> for AppError {
                         arriving_duffs: m.arriving_duffs,
                         arriving_clears: m.arriving_clears,
                         arriving_block: m.arriving_block,
+                        held_duffs: m.held_duffs,
+                        held_reason: m.held_reason.map(|r| r.as_str().to_owned()),
                         other_arriving_duffs: m.other_arriving_duffs,
                     },
                     None => ErrorData::Number { value: min },
@@ -444,14 +454,22 @@ impl From<RegistrationError> for AppError {
                 RegistrationCode::InProgress,
                 Some(ErrorData::Draft { draft }),
             ),
-            R::FundingInsufficient { needed, available } => (
+            R::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 RegistrationCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             R::CoinsLocked => (RegistrationCode::CoinsLocked, None),
+            R::CoinsChanged => (RegistrationCode::CoinsChanged, None),
             R::IslockTimeout => (RegistrationCode::IslockTimeout, None),
             R::Recoverable { draft } => (
                 RegistrationCode::Recoverable,
@@ -748,11 +766,18 @@ impl From<CreditsError> for AppError {
         use CreditsError as C;
         let message = e.to_string();
         let (code, data) = match e {
-            C::FundingInsufficient { needed, available } => (
+            C::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 CreditsCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             C::BelowMinimum { min, max } => (
@@ -765,6 +790,8 @@ impl From<CreditsError> for AppError {
                         arriving_duffs: m.arriving_duffs,
                         arriving_clears: m.arriving_clears,
                         arriving_block: m.arriving_block,
+                        held_duffs: m.held_duffs,
+                        held_reason: m.held_reason.map(|r| r.as_str().to_owned()),
                         other_arriving_duffs: m.other_arriving_duffs,
                     },
                     None => ErrorData::Limit { duffs: min },
@@ -917,6 +944,8 @@ mod tests {
             RegistrationError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             RegistrationError::CoinsLocked,
             RegistrationError::IslockTimeout,
@@ -1009,6 +1038,8 @@ mod tests {
             CreditsError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             CreditsError::BelowMinimum { min: 5, max: None },
             CreditsError::CoinsLocked,
@@ -1070,6 +1101,8 @@ mod tests {
             ShieldedError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             ShieldedError::BelowMinimum { min: 5, max: None },
             ShieldedError::CoinsLocked,
@@ -1349,11 +1382,14 @@ mod tests {
             arriving_duffs: 5_000,
             arriving_clears: false,
             arriving_block: Some(dw_engine::platform::CoreMaxArrivalBlock::Held),
+            held_duffs: 7_000,
+            held_reason: Some(dw_engine::platform::MaxHeldReason::UserLocked),
             other_arriving_duffs: 10_000,
         });
         let max = serde_json::json!({
             "kind": "maxMinimum", "min": 30_000, "duffs": 1_200, "leftDuffs": 40_000,
-            "arrivingDuffs": 5_000, "arrivingClears": false, "arrivingBlock": "held", "otherArrivingDuffs": 10_000
+            "arrivingDuffs": 5_000, "arrivingClears": false, "arrivingBlock": "held",
+            "heldDuffs": 7_000, "heldReason": "userLocked", "otherArrivingDuffs": 10_000
         });
         let below = [
             (

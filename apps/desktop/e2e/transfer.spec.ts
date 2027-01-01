@@ -187,7 +187,7 @@ for (const route of ["coreToShielded", "coreToPlatform"] as const) {
     await expect(hint).toHaveText("Your CoinJoin funds are kept apart from this transfer.");
 
     await setCoin("held");
-    await expect(hint).toHaveText("Your Dash is locked or held for another payment.");
+    await expect(hint).toHaveText("0.50 tDASH stays in your Dash wallet because it's locked or held.");
   });
 }
 
