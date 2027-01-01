@@ -84,10 +84,21 @@ test("a page of switches open while its width changes fits its names again, with
   await fromMore(page, "settings-security");
   const rows = () =>
     page.locator("main .checkbox-row, main .stepper-row").evaluateAll((all) =>
-      (all as HTMLElement[]).map((row) => ({
-        fit: Number(row.style.getPropertyValue("--name-fit") || 1),
-        breaks: row.hasAttribute("data-breaks"),
-      })),
+      (all as HTMLElement[]).map((row) => {
+        const name = row.querySelector<HTMLElement>(":scope > .ph-item-title")!;
+        const end = row.getBoundingClientRect().right;
+        // The longest word at the size drawn, against the room it has.
+        name.style.cssText = "flex: none; width: min-content; overflow-wrap: normal; hyphens: manual";
+        const word = name.getBoundingClientRect().width;
+        name.removeAttribute("style");
+        return {
+          fit: Number(row.style.getPropertyValue("--name-fit") || 1),
+          breaks: row.hasAttribute("data-breaks"),
+          size: getComputedStyle(name).fontSize,
+          whole: word <= name.getBoundingClientRect().width + 0.5,
+          inside: [...row.children].every((part) => part.getBoundingClientRect().right <= end + 1),
+        };
+      }),
     );
   for (const lang of ["pl", "uk"]) {
     await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
@@ -95,13 +106,20 @@ test("a page of switches open while its width changes fits its names again, with
     for (const width of [430, 320, 430, 320]) {
       await page.setViewportSize({ width, height: 740 });
       await settle(page);
-      const fitted = async () => (await rows()).some((row) => row.fit < 1 || row.breaks);
-      await expect.poll(fitted, { message: `${lang} ${width}` }).toBe(width === 320);
+      // Every row is fitted to this width: its words whole, or marked as too long; and wide again, no name is smaller.
+      const state = async () => {
+        const all = await rows();
+        return {
+          astray: all.filter((row) => !row.inside || row.whole === row.breaks),
+          fitted: all.some((row) => row.fit < 1 || row.breaks),
+          sizes: width === 430 ? new Set(all.map((row) => row.size)).size : 1,
+          // A name too long even at its smallest breaks instead.
+          breaks: lang === "uk" && all.some((row) => row.breaks),
+        };
+      };
+      const narrow = width === 320;
+      await expect.poll(state, { message: `${lang} ${width}` }).toEqual({ astray: [], fitted: narrow, sizes: 1, breaks: narrow && lang === "uk" });
     }
-    const narrow = await rows();
-    for (const row of narrow) expect(row.fit, lang).toBeGreaterThanOrEqual(0.85);
-    // A name too long even at its smallest breaks instead.
-    if (lang === "uk") expect(narrow.some((row) => row.breaks)).toBe(true);
   }
   expect(await page.evaluate(() => (window as unknown as { __errors: string[] }).__errors)).toEqual([]);
 });
