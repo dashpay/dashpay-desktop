@@ -147,34 +147,54 @@ const watchFrames = (page: Page) =>
     requestAnimationFrame(frame);
   });
 
-// The web font, arriving after Home is drawn, widens the amounts: they step down in the frame it arrives in, and the
-// browser reports no loop of the observer that fits them. In every frame drawn with them, before it and after, they fit.
+const drawn = (page: Page) => page.evaluate(() => (window as unknown as { __strip: { drawn: number; wrong: string[] } }).__strip);
+
+/** Opens Home with the web font held back until it is drawn without it; `arriving` runs between the two. */
+async function fontLate(page: Page, width: number, extra: string, arriving?: () => Promise<void>) {
+  const waiting: (() => void)[] = [];
+  let held = true;
+  await page.route(/\.woff2?(\?|$)/, async (route) => {
+    if (held) await new Promise<void>((go) => waiting.push(go));
+    await route.continue();
+  });
+  await page.setViewportSize({ width, height: 568 });
+  // The page's load waits for the font: Home is drawn before it.
+  const opened = openPhone(page, "funded", "light", extra);
+  await expect(page.getByTestId("breakdown-platform")).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(400);
+  expect(waiting.length, "fonts held back").toBeGreaterThan(0);
+  await arriving?.();
+  held = false;
+  for (const go of waiting.splice(0)) go();
+  await opened;
+  await settle(page);
+  // An idle WebKit draws nothing, and fits nothing, until it has to: a picture makes it.
+  await page.screenshot();
+}
+
+// The web font, arriving after Home is drawn, widens the amounts and they step down. The browser reports no loop of the
+// observer that fits them (`failOnResizeLoops`). Apart from the test below: what watches the frames there hides a loop.
+for (const width of [320, 360])
+  test(`a web font that arrives late fits the balances again, with no resize loop, ${width} wide`, async ({ page }) => {
+    const amount = page.getByTestId("hero-breakdown").locator(".breakdown-amount").first();
+    const wide = () => amount.evaluate((el) => `${getComputedStyle(el).fontSize} ${el.getBoundingClientRect().width.toFixed(1)}`);
+    let before = "";
+    await fontLate(page, width, "&textScale=1.3", async () => void (before = await wide()));
+    expect(await wide(), "drawn in the web font").not.toBe(before);
+    expect((await read(page)).wrong).toEqual([]);
+  });
+
+// In every frame drawn with the balances they fit, before the web font and from the frame it is first drawn in.
 for (const width of [320, 360])
   for (const scale of SCALES)
     for (const unit of ["dash", "milliDash"])
-      test(`a web font that arrives late: the balances fit in every frame, ${width} wide, text ×${scale}, ${unit}`, async ({ page }) => {
-        const waiting: (() => void)[] = [];
-        let held = true;
-        await page.route(/\.woff2?(\?|$)/, async (route) => {
-          if (held) await new Promise<void>((go) => waiting.push(go));
-          await route.continue();
-        });
+      test(`the balances fit in every frame, the web font late, ${width} wide, text ×${scale}, ${unit}`, async ({ page }, info) => {
         await watchFrames(page);
-        await page.setViewportSize({ width, height: 568 });
-        // The page's load waits for the font: Home is drawn before it.
-        const opened = openPhone(page, "funded", "light", `&textScale=${scale}${unit === "dash" ? "" : `&unit=${unit}`}`);
-        await expect(page.getByTestId("breakdown-platform")).toBeVisible({ timeout: 20_000 });
-        await page.waitForTimeout(400);
-        const frames = () => page.evaluate(() => (window as unknown as { __strip: { drawn: number; wrong: string[] } }).__strip);
-        const before = (await frames()).drawn;
-        expect(waiting.length, "fonts held back").toBeGreaterThan(0);
-        held = false;
-        for (const go of waiting.splice(0)) go();
-        await opened;
-        await settle(page);
-        const { drawn, wrong } = await frames();
-        expect(before, "frames before the font").toBeGreaterThan(0);
-        expect(drawn, "frames after it").toBeGreaterThan(before);
-        expect(wrong).toEqual([]);
+        let before = 0;
+        await fontLate(page, width, `&textScale=${scale}${unit === "dash" ? "" : `&unit=${unit}`}`, async () => void (before = (await drawn(page)).drawn));
+        const frames = await drawn(page);
+        if (info.project.name.startsWith("android")) expect(before, "frames before the font").toBeGreaterThan(0);
+        expect(frames.drawn, "frames after it").toBeGreaterThan(before);
+        expect(frames.wrong).toEqual([]);
         expect((await read(page)).wrong).toEqual([]);
       });
