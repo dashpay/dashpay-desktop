@@ -56,8 +56,9 @@ impl MoveFor {
     }
 }
 
-/// What the quote the user approved takes and brings, and in how many parts. A move that would come to
-/// anything else by now, more or less, is refused before its grant is spent.
+/// What the quote the user approved takes and brings, and in how many parts. A
+/// move that would come to anything else by now, more or less, is refused
+/// before its grant is spent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewedMove {
     pub total_credits: u64,

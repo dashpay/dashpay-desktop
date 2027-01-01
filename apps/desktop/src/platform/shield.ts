@@ -131,8 +131,8 @@ export class PlatformShieldFlow extends Model {
   }
 
   recordProgress(event: MoveProgressEvent) {
-    this.check.heard(event);
-    if (this.progress.record(event)) this.changed();
+    const ended = this.check.heard(event);
+    if (this.progress.record(event) || ended) this.changed();
   }
 
   /** Whether Cancel may still stop the move that runs: nothing of it is signed yet. */

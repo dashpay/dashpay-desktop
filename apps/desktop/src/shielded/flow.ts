@@ -773,7 +773,7 @@ export class ShieldedFlow extends Model {
   }
 
   recordProgress(progress: MoveProgressUpdate) {
-    this.check.heard(progress);
+    if (this.check.heard(progress)) this.changed();
     if (progress.progressId !== this.progressId || !this.stages.includes(progress.stage)) return;
     const wasRefreshing = this.refreshingInBackground;
     this.progress = progress;

@@ -310,8 +310,8 @@ export class PlatformFundFlow extends Model {
   }
 
   recordProgress(event: MoveProgressEvent) {
-    this.check.heard(event);
-    if (this.progress.record(event)) this.changed();
+    const ended = this.check.heard(event);
+    if (this.progress.record(event) || ended) this.changed();
   }
 
   /** Opens the sheet: at a fresh form, or where a running or unseen call is. */

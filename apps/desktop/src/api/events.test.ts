@@ -174,8 +174,14 @@ describe("event bridge", () => {
     const check = (canCancel: boolean) => emit({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage: "checkTransfer", status: { kind: "running" }, canCancel });
     check(true);
     expect(flow.canCancel).toBe(true);
+    const told = vi.fn();
+    flow.subscribe(told);
+    // Overtaken by a later stage: no step to show any more, but Cancel goes.
+    emit({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage: "platformSubmission", status: { kind: "running" }, canCancel: true });
+    told.mockClear();
     check(false);
     expect(flow.canCancel).toBe(false);
+    expect(told).toHaveBeenCalled();
     resetPlatformShields();
   });
 

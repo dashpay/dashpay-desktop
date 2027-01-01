@@ -47,11 +47,13 @@ export class MoveCheck {
     this.known = false;
   }
 
-  /** What the engine says of the move that runs: once nothing stops it, no later or earlier word changes that. */
-  heard({ progressId, canCancel }: MoveProgressUpdate) {
-    if (progressId !== this.id) return;
+  /** What the engine says of the move that runs: once nothing stops it, no later or earlier word changes that. Whether
+   * it ends Cancel now. */
+  heard({ progressId, canCancel }: MoveProgressUpdate): boolean {
+    if (progressId !== this.id) return false;
     this.known = true;
-    if (!canCancel) this.past = true;
+    if (canCancel || this.past) return false;
+    return (this.past = true);
   }
 
   /** Whether Cancel may still stop the move that runs. */

@@ -458,8 +458,8 @@ export class PlatformMoveFlow extends Model {
   }
 
   recordProgress(event: MoveProgressEvent) {
-    this.check.heard(event);
-    if (this.progress.record(event)) this.changed();
+    const ended = this.check.heard(event);
+    if (this.progress.record(event) || ended) this.changed();
   }
 
   /** A result that came while the sheet was hidden, not yet seen. */
