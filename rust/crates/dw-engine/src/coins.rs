@@ -595,23 +595,43 @@ struct TempUtxoLocks {
     rt: tokio::runtime::Handle,
 }
 
-/// Runs `change`, which locks or unlocks coins of `core`, with the coins set
-/// aside. The library recounts every balance for each coin it holds whose lock
-/// changes, seconds for thousands of them; the one recount here gives each coin
-/// its flag from the lock set.
+/// The coins of every account of `core` the library counts, set aside until
+/// this is dropped, by a panic too.
+struct CoinsAside<'a> {
+    core: &'a mut ManagedWalletInfo,
+    coins: Vec<std::collections::BTreeMap<OutPoint, key_wallet::Utxo>>,
+}
+
+impl<'a> CoinsAside<'a> {
+    fn new(core: &'a mut ManagedWalletInfo) -> Self {
+        let coins = (core.accounts.all_funding_accounts_mut().into_iter())
+            .map(|a| std::mem::take(&mut a.utxos))
+            .collect();
+        Self { core, coins }
+    }
+}
+
+impl Drop for CoinsAside<'_> {
+    fn drop(&mut self) {
+        let accounts = self.core.accounts.all_funding_accounts_mut();
+        for (account, coins) in accounts.into_iter().zip(self.coins.drain(..)) {
+            account.utxos = coins;
+        }
+        self.core.update_balance();
+    }
+}
+
+/// Runs `change`, which only locks or unlocks coins of `core`, with the coins
+/// set aside. The library recounts every balance for each coin it holds whose
+/// lock changes, seconds for thousands of them; the one recount at the end
+/// gives each coin its flag from the lock set. `core` stays under the caller's
+/// guard, so nobody reads it in between.
 fn with_one_recount<R>(
     core: &mut ManagedWalletInfo,
     change: impl FnOnce(&mut ManagedWalletInfo) -> R,
 ) -> R {
-    let coins: Vec<_> = (core.accounts.all_funding_accounts_mut().into_iter())
-        .map(|a| std::mem::take(&mut a.utxos))
-        .collect();
-    let changed = change(core);
-    for (account, coins) in (core.accounts.all_funding_accounts_mut().into_iter()).zip(coins) {
-        account.utxos = coins;
-    }
-    core.update_balance();
-    changed
+    let aside = CoinsAside::new(core);
+    change(&mut *aside.core)
 }
 
 /// Takes `outpoints` out of wallet `wallet_id`'s lock set, held or spent
@@ -2693,41 +2713,153 @@ mod tests {
         assert_eq!(balance.1, balance.0);
     }
 
-    /// Locks and unlocks with one recount leave the wallet as the library's own
-    /// do, which recount for each coin.
-    #[test]
-    fn one_recount_leaves_what_one_for_each_coin_does() {
+    /// A wallet with a coin in an account of every kind, and the coins.
+    fn a_coin_in_every_account() -> (ManagedWalletInfo, Vec<OutPoint>) {
+        use key_wallet::account::account_collection::DashpayAccountKey;
+        use key_wallet::managed_account::managed_account_collection::ManagedAccountCollection;
         let f = crate::platform::lease::session_tests::fixture(false);
-        let coins = [
-            f.credit(1, 100_000_000),
-            f.credit(2, DENOMINATION),
-            f.credit(3, 70_000),
-            OutPoint::new(Txid::from_byte_array([9; 32]), 0),
-        ];
+        f.credit(1, 100_000_000);
         let (s, w) = (Arc::clone(&f.session), f.wallet);
         let inner = Arc::clone(&s);
-        let core = (f.engine)
+        let mut core = (f.engine)
             .block_on(s.on_runtime(async move {
                 let wallet = inner.wallet(&w).await.unwrap();
                 Ok(wallet.state().await.core_wallet.clone())
             }))
             .unwrap();
-        let seen = |core: &ManagedWalletInfo| {
-            let utxos: Vec<_> = (core.accounts.all_funding_accounts().into_iter())
-                .flat_map(|a| a.utxos.values().map(|u| (u.outpoint, u.is_locked)))
-                .collect();
-            let (locked, balance) = (core.locked_outpoints().clone(), core.balance());
-            (utxos, locked, format!("{balance:?}"))
+        // Each field by name: a new kind of account does not compile here until
+        // it has its coin.
+        let ManagedAccountCollection {
+            standard_bip44_accounts,
+            standard_bip32_accounts,
+            coinjoin_accounts,
+            dashpay_receival_accounts,
+            dashpay_external_accounts,
+            identity_registration: _,
+            identity_topup: _,
+            identity_topup_not_bound: _,
+            identity_invitation: _,
+            asset_lock_address_topup: _,
+            asset_lock_shielded_address_topup: _,
+            provider_voting_keys: _,
+            provider_owner_keys: _,
+            provider_operator_keys: _,
+            provider_platform_keys: _,
+            platform_payment_accounts: _,
+        } = &mut core.accounts;
+        let main = standard_bip44_accounts[&0].clone();
+        let (_, coin) = main.utxos.iter().next().unwrap();
+        let mut made = 0;
+        let mut account = || {
+            made += 1;
+            let mut account = main.clone();
+            account.utxos.clear();
+            for vout in 0..2 {
+                let mut coin = coin.clone();
+                coin.outpoint = OutPoint::new(Txid::from_byte_array([made; 32]), vout);
+                coin.txout.value = u64::from(made) * 10 + u64::from(vout) + 1_000_000;
+                account.utxos.insert(coin.outpoint, coin);
+            }
+            account
         };
-        let (mut one, mut each) = (core.clone(), core);
-        let took = with_one_recount(&mut one, |c| coins.map(|o| c.lock_outpoint(o)));
-        assert_eq!(took, coins.map(|o| each.lock_outpoint(o)));
-        assert_eq!(took, [true; 4]);
-        assert_eq!(seen(&one), seen(&each));
-        assert_eq!(seen(&one).0.iter().filter(|u| u.1).count(), 3);
-        with_one_recount(&mut one, |c| c.unlock_outpoint(&coins[1]));
-        each.unlock_outpoint(&coins[1]);
-        assert_eq!(seen(&one), seen(&each));
+        let contact = DashpayAccountKey {
+            index: 0,
+            user_identity_id: [1; 32],
+            friend_identity_id: [2; 32],
+        };
+        standard_bip44_accounts.insert(0, account());
+        standard_bip44_accounts.insert(7, account());
+        standard_bip32_accounts.insert(0, account());
+        coinjoin_accounts.insert(0, account());
+        dashpay_receival_accounts.insert(contact, account());
+        dashpay_external_accounts.insert(contact, account());
+        core.update_balance();
+        let coins = (1..=made)
+            .flat_map(|n| [0, 1].map(|vout| OutPoint::new(Txid::from_byte_array([n; 32]), vout)))
+            .collect();
+        (core, coins)
+    }
+
+    /// Everything a lock changes: each coin's flag, each account's balance, the
+    /// lock set and the wallet's balance.
+    fn lock_state(core: &ManagedWalletInfo) -> impl PartialEq + std::fmt::Debug + use<> {
+        let a = &core.accounts;
+        let accounts = (a.standard_bip44_accounts.values())
+            .chain(a.standard_bip32_accounts.values())
+            .chain(a.coinjoin_accounts.values())
+            .chain(a.dashpay_receival_accounts.values())
+            .chain(a.dashpay_external_accounts.values());
+        let accounts: Vec<_> = accounts
+            .map(|a| {
+                let coins = (a.utxos.iter()).map(|(o, u)| (*o, u.outpoint, u.is_locked, u.value()));
+                (coins.collect::<Vec<_>>(), format!("{:?}", a.balance))
+            })
+            .collect();
+        (
+            accounts,
+            core.locked_outpoints().clone(),
+            format!("{:?}", core.balance()),
+        )
+    }
+
+    /// Locks and unlocks with one recount leave the wallet as the library's own
+    /// do, which recount for each coin: in accounts of every kind, for a coin
+    /// locked before, one the wallet does not have and one named twice.
+    #[test]
+    fn one_recount_leaves_what_one_for_each_coin_does() {
+        let (mut one, coins) = a_coin_in_every_account();
+        assert_eq!(coins.len(), 12);
+        let theirs = coins[1];
+        let unknown = OutPoint::new(Txid::from_byte_array([99; 32]), 0);
+        assert!(one.lock_outpoint(theirs));
+        let mut each = one.clone();
+
+        let mut asked: Vec<_> = (coins.iter().copied()).filter(|o| o.vout == 0).collect();
+        asked.extend([theirs, unknown, coins[0], unknown]);
+        let lock = |core: &mut ManagedWalletInfo| -> Vec<OutPoint> {
+            (asked.iter().copied())
+                .filter(|o| core.lock_outpoint(*o))
+                .collect()
+        };
+        let (took, expected) = (with_one_recount(&mut one, lock), lock(&mut each));
+        assert_eq!(took, expected);
+        assert!(!took.contains(&theirs));
+        assert_eq!(took.len(), 7);
+        assert_eq!(lock_state(&one), lock_state(&each));
+        assert_ne!(one.balance().confirmed(), 0);
+
+        // What a build releases is what it locked: the earlier lock stays.
+        let again = [took.as_slice(), &[took[0], unknown, coins[3]]].concat();
+        let unlock = |core: &mut ManagedWalletInfo| -> Vec<bool> {
+            again.iter().map(|o| core.unlock_outpoint(o)).collect()
+        };
+        let (freed, expected) = (with_one_recount(&mut one, unlock), unlock(&mut each));
+        assert_eq!(freed, expected);
+        assert_eq!(freed.iter().filter(|f| **f).count(), took.len());
+        assert_eq!(one.locked_outpoints().iter().collect::<Vec<_>>(), [&theirs]);
+        assert_eq!(lock_state(&one), lock_state(&each));
+    }
+
+    /// A panic while the coins are set aside gives them back.
+    #[test]
+    fn coins_set_aside_come_back_after_a_panic() {
+        let (mut core, coins) = a_coin_in_every_account();
+        let mut expected = core.clone();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_one_recount(&mut core, |c| {
+                assert!(
+                    c.accounts
+                        .all_funding_accounts()
+                        .iter()
+                        .all(|a| a.utxos.is_empty())
+                );
+                c.lock_outpoint(coins[0]);
+                panic!("in the middle");
+            })
+        }));
+        assert!(panicked.is_err());
+        expected.lock_outpoint(coins[0]);
+        assert_eq!(lock_state(&core), lock_state(&expected));
     }
 
     /// A denomination the wallet's lock set already held before a funding

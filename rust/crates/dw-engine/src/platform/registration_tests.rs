@@ -5661,7 +5661,9 @@ fn a_funding_step_of_too_many_coins_pays_nothing() {
     );
     assert_eq!(lib.w().funds, 0);
     lib.w().too_many = None;
-    f.drive(&lib, draft, Some(f.lease()), false);
+    let grant = f.grant(COIN, 10 * COIN * 1000, Credential::None);
+    resume(&f, &lib, draft, Some(grant));
+    f.settle(draft);
     assert_eq!((phase(&f.row(draft)), lib.w().funds), (Phase::Done, 1));
 }
 
