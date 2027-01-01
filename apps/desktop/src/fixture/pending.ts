@@ -55,9 +55,10 @@ export type MoveResult = "done" | "pending" | "broadcast" | "refused" | "unprove
  * with its approval ended before the apply (`approvalEnded`: `notApplied` with `platform.lease_revoked`). */
 export type FundResult = "done" | "proofWaiting" | "checking" | "notApplied" | "approvalEnded";
 
-/** What the next `resume_platform_fund` comes to: applied, or refused `platform.needs_grant` before
- * its apply, the lock still waiting (`needsGrant`). */
-export type ResumeResult = "done" | "needsGrant";
+/** What the next `resume_platform_fund` comes to: applied, proved taken before (`alreadyAdded`), or, the
+ * lock still waiting, refused `platform.needs_grant` before its apply (`needsGrant`) or not applied under
+ * rules this version does not know (`rulesUnsupported`). */
+export type ResumeResult = "done" | "alreadyAdded" | "needsGrant" | "rulesUnsupported";
 
 /** The step of the add `fundUnknown` leaves possibly sent. */
 export const FUND_STEP = "paddr/0/funding";
@@ -1146,10 +1147,12 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
       p.nextResume = "done";
       throw fail("platform.needs_grant", "needs a grant", { kind: "needsGrant", purpose: "funding" });
     }
+    if (p.nextResume === "rulesUnsupported") return { txid, state: { kind: "notApplied", error: "credits.rules_unsupported" } };
     const credits = fundCredits(fund.duffs);
     p.nextFund = "done";
     moveStage?.("creditPlatform");
     applyFund(p, txid, credits);
+    if (p.nextResume === "alreadyAdded") return { txid, state: { kind: "alreadyAdded" } };
     return { txid, state: { kind: "applied", credits: String(credits) } };
   },
   platform_move_to_core_quote: ({ walletId, amount }: { walletId: string; amount: WithdrawAmount }, ctx: Ctx) => quote(ctx, walletId, amount),

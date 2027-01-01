@@ -265,15 +265,36 @@ impl NetworkSession {
 
     /// [`Self::refresh_protocol_version`] for what Platform must answer first:
     /// `platform.unavailable` when that read fails.
+    pub(crate) async fn asked_protocol_version(self: &Arc<Self>) -> Result<u32, PlatformError> {
+        let (version, answer) = self.protocol_version_now().await?;
+        answer.map(|_| version).ok_or(PlatformError::Unavailable)
+    }
+
+    /// [`Self::asked_protocol_version`] for what pays or publishes one of the
+    /// wallet's own addresses, which newer rules may credit no more:
+    /// `credits.rules_unsupported` above every version this build knows. Read
+    /// under a key SPV has not verified, such a version proves nothing and
+    /// counts as no answer.
     pub(crate) async fn answered_protocol_version(self: &Arc<Self>) -> Result<u32, PlatformError> {
-        match self.protocol_version_now().await? {
-            (version, true) => Ok(version),
-            (_, false) => Err(PlatformError::Unavailable),
+        let (version, answer) = self.protocol_version_now().await?;
+        self.rules_known()?;
+        (answer.filter(|&v| v <= PlatformVersion::latest().protocol_version))
+            .map(|_| version)
+            .ok_or(PlatformError::Unavailable)
+    }
+
+    /// `credits.rules_unsupported` once this session proved a version above
+    /// every one this build knows. In-memory read.
+    pub(crate) fn rules_known(&self) -> Result<(), PlatformError> {
+        let latest = PlatformVersion::latest().protocol_version;
+        match self.platform.protocol.observed() {
+            Some(proved) if proved > latest => Err(PlatformError::RulesUnsupported),
+            _ => Ok(()),
         }
     }
 
-    /// The version to go by, and whether the read answered.
-    async fn protocol_version_now(self: &Arc<Self>) -> Result<(u32, bool), PlatformError> {
+    /// The version to go by, and what the read answered, if it did.
+    async fn protocol_version_now(self: &Arc<Self>) -> Result<(u32, Option<u32>), PlatformError> {
         let this = Arc::clone(self);
         Ok(self
             .on_runtime(async move {
@@ -288,7 +309,7 @@ impl NetworkSession {
                     () = this.gate.until_closed() => return Err(this.not_open()),
                     answer = this.platform.protocol.fetch(&sdk) => answer,
                 };
-                Ok((sdk.protocol_version_number(), answer.is_some()))
+                Ok((sdk.protocol_version_number(), answer))
             })
             .await?)
     }
@@ -341,7 +362,7 @@ pub(crate) fn platform_version(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::platform::ProtocolCompatibility;
     use crate::{Engine, EngineConfig, EngineEvent, EventSink, SessionOptions};
@@ -364,7 +385,7 @@ mod tests {
         })
     }
 
-    fn verified_fetch(version: u32) -> TestProtocolFetch {
+    pub(crate) fn verified_fetch(version: u32) -> TestProtocolFetch {
         fetch_under(&[true], version)
     }
 
@@ -535,6 +556,41 @@ mod tests {
         assert_eq!(runtime.observed(), Some(learned));
     }
 
+    /// What pays an own address is judged by the version Platform answers,
+    /// never by the last one this build knows: the SDK keeps that one when it
+    /// reads a newer one. A newer one read under a key SPV has not verified
+    /// proves nothing, and is no answer either.
+    #[test]
+    fn a_version_this_build_does_not_know_is_no_answer_for_an_own_address() {
+        let (_dir, engine, _sink) = test_engine();
+        let supported = PlatformVersion::latest().protocol_version;
+        let opts = SessionOptions {
+            dapi_addresses: vec!["https://127.0.0.1:1".into()],
+            quorum_url: Some("https://127.0.0.1:1".into()),
+            spv_peers: vec!["127.0.0.1:1".into()],
+            ..Default::default()
+        };
+        let session = engine
+            .block_on(engine.open_network(DashNetwork::Regtest, opts))
+            .unwrap();
+        let answers = |fetch| {
+            *session.platform.protocol.test_fetch.lock().unwrap() = Some(fetch);
+            engine.block_on(session.answered_protocol_version())
+        };
+        assert!(answers(verified_fetch(supported)).is_ok());
+        assert_eq!(
+            answers(fetch_under(&[true, false], supported + 1)),
+            Err(PlatformError::Unavailable)
+        );
+        assert!(answers(verified_fetch(supported)).is_ok());
+        assert_eq!(
+            answers(verified_fetch(supported + 1)),
+            Err(PlatformError::RulesUnsupported)
+        );
+        assert!(session.protocol_version().unwrap() <= supported);
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+
     #[test]
     fn protocol_compatibility_tracks_unknown_equal_upgraded_no_platform_and_close() {
         let (_dir, engine, _sink) = test_engine();
@@ -645,11 +701,16 @@ mod tests {
             session.protocol_compatibility().unwrap().network_version,
             Some(upgraded)
         );
-        // What needs the answer is told that there was none.
+        // What needs the answer is told that there was none. Once newer rules
+        // than this build's are proved, what pays an own address waits for an
+        // update, whatever a later read says.
+        let asked = || engine.block_on(session.asked_protocol_version());
         let answered = || engine.block_on(session.answered_protocol_version());
-        assert_eq!(answered().unwrap_err().code(), "platform.unavailable");
+        assert_eq!(asked().unwrap_err().code(), "platform.unavailable");
+        assert_eq!(answered().unwrap_err(), PlatformError::RulesUnsupported);
         *session.platform.protocol.test_fetch.lock().unwrap() = Some(verified_fetch(supported));
-        answered().unwrap();
+        asked().unwrap();
+        assert_eq!(answered().unwrap_err(), PlatformError::RulesUnsupported);
 
         engine
             .block_on(engine.close_network(DashNetwork::Regtest))

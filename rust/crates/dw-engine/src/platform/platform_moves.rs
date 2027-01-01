@@ -6093,6 +6093,7 @@ pub(super) fn tip_address_open(session: &NetworkSession) -> Result<(), PlatformE
         });
     }
     address_sends_open_for(session, session.vault.network())?;
+    session.rules_known()?;
     super::own_address_end::for_receiving(session.manager()?.sdk_arc().version())
 }
 

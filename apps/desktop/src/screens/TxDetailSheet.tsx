@@ -464,6 +464,7 @@ export function actionProblem(e: unknown, what: "abandon" | "resend", wallets: r
     if (e.data.refusal === "rescanFirst") return t("activity.abandon.rescanFirst");
     if (e.data.refusal === "lockAwaited") return t("activity.abandon.lockAwaited");
     if (e.data.refusal === "settledDescendant") return t("activity.abandon.settledChild");
+    if (e.data.refusal === "platformRules") return t("platform.preflight.rulesUnsupported");
     if (e.data.refusal === "platformFunding") return t(what === "resend" ? "platform.preflight.addEnded" : "activity.abandon.platformFunding");
     if (e.data.refusal === "restored") return t("activity.abandon.restoredGate");
     if (e.data.refusal === "withSeller") return t("pay.request.ack.acknowledged");

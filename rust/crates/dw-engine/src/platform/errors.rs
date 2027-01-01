@@ -99,6 +99,11 @@ pub enum PlatformError {
     /// delist of an unlisted name.
     #[error("the name is not for sale")]
     NotForSale,
+    /// Platform runs rules newer than any this build knows, proved under
+    /// quorum keys SPV verified: what they do with a new payment or address
+    /// can't be told from the last version this build knows.
+    #[error("Platform's rules are newer than this build")]
+    RulesUnsupported,
     #[error("identity: {0}")]
     Identity(IdentityError),
     #[error("profile: {0}")]
@@ -147,6 +152,7 @@ impl PlatformError {
             Self::NotImplemented { .. } => "platform.not_implemented",
             Self::PriceChanged { .. } => "platform.price_changed",
             Self::NotForSale => "platform.not_for_sale",
+            Self::RulesUnsupported => "credits.rules_unsupported",
             Self::Identity(e) => e.code(),
             Self::Profile(e) => e.code(),
             Self::InvalidArgument { .. } => "invalid_argument",

@@ -1,6 +1,7 @@
 use super::*;
 use crate::coins::{CoinHold, CoinSnapshot};
 use crate::platform::MaxHeldReason;
+use crate::platform::lease::mode_b::ResumedOnce;
 use crate::platform::platform_fund::{self, FundLib, PwFund};
 use crate::platform::shielded_pool::{self, PwShielded, ShieldedLib};
 use crate::platform::topup::{self, TopUpLib};
@@ -881,12 +882,11 @@ fn a_reopened_tracked_input_keeps_its_lock_and_resumes_after_funding() {
                     )));
                     row.status = platform_wallet::AssetLockStatus::InstantSendLocked;
                 }
-                f.session
+                let resumed = (f.session)
                     .resume_asset_lock_once(Arc::clone(wallet), point, Duration::ZERO)
                     .await
-                    .unwrap()
-                    .unwrap()
                     .unwrap();
+                assert!(matches!(resumed, ResumedOnce::Ran(Ok(()))), "{resumed:?}");
             });
         }
     }

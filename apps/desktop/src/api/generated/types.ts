@@ -4113,7 +4113,7 @@ max: CoreMax | null, };
 /**
  * Where an "Add from Dash wallet" stands.
  */
-export type PlatformFundState = { "kind": "applied", credits: string, } | { "kind": "proofWaiting" } | { "kind": "notApplied", error: string, } | { "kind": "consumptionUnknown" };
+export type PlatformFundState = { "kind": "applied", credits: string, } | { "kind": "proofWaiting" } | { "kind": "notApplied", error: string, } | { "kind": "consumptionUnknown" } | { "kind": "alreadyAdded" };
 
 export type PlatformNodeChoice = { "kind": "given", nodeId: string, } | { "kind": "keychain", index: number, } | { "kind": "next_unused" };
 
@@ -6531,7 +6531,7 @@ export type TrezorPrompt = { "kind": "pin", promptId: string, } | { "kind": "pas
 /**
  * Why `abandon_transaction` or `resend_transaction` refused (QT-105).
  */
-export type TxActionRefusalName = "confirmed" | "instantLocked" | "lockAwaited" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "restored" | "withSeller" | "changed";
+export type TxActionRefusalName = "confirmed" | "instantLocked" | "lockAwaited" | "alreadyAbandoned" | "coinbase" | "inMempool" | "notSentByWallet" | "rescanFirst" | "settledDescendant" | "recordUnreadable" | "platformFunding" | "platformRules" | "restored" | "withSeller" | "changed";
 
 /**
  * iOS history filter categories (IOS-028).

@@ -278,6 +278,11 @@ pub(super) async fn others(
 }
 
 impl TipChange {
+    /// Whether the change publishes one of the wallet's Platform addresses.
+    pub(super) fn sets_platform(&self) -> bool {
+        self.kind == TipKind::Platform && self.address.is_some()
+    }
+
     /// Refuses an address that [`Self::reserve`] would refuse at this version
     /// of Platform, before the approval is used.
     pub(super) fn open(&self, session: &NetworkSession) -> Result<(), PlatformError> {

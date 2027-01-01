@@ -217,10 +217,10 @@ impl From<engine::UnfinishedTransfers> for UnfinishedTransfers {
 pub enum LockFinish {
     /// Platform's proved execution: finished.
     Applied,
-    /// Platform answered "already consumed" for this lock's exact output,
-    /// unproved (type 4, and a restored type-5 lock): taken as finished
-    /// elsewhere, the lock leaves the lists and nothing is settled. This
-    /// device's own shield locks read `Checking` instead.
+    /// The lock was used before: Platform proves it (type 4), or answered
+    /// "already consumed" for its exact output, unproved (a restored type-5
+    /// lock): taken as finished elsewhere, it leaves the lists and nothing is
+    /// settled. This device's own shield locks read `Checking` instead.
     ReportedUsed,
     /// The apply may have executed, unproved ("Checking").
     Checking,

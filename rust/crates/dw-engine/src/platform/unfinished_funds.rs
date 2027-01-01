@@ -186,21 +186,31 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
             let hold = self.lib.funding_hold();
             self.session.platform.ask_on_startup_hold(self.wallet, hold)
         };
+        // A network's version never goes down: what is known to end it does,
+        // whether Platform answers or not.
+        let ended = || {
+            let known = PlatformVersion::get(self.lib.protocol_version()).ok()?;
+            super::own_address_end::for_lock(known).err()
+        };
+        if let Some(code) = ended() {
+            return Readiness::Ended(code);
+        }
         let rules = match fund::answered_gate(self.lib).await {
             Ok(rules) => rules,
+            Err(e @ PlatformError::RulesUnsupported) => return Readiness::Ended(e.code().into()),
             Err(e @ PlatformError::FeatureOff { .. }) => {
                 return Readiness::NotActive(e.code().into());
             }
             Err(e) => {
                 let why = hold().map_or(e, super::topup::held);
-                return Readiness::Held(why.code().into());
+                return Readiness::Unread(why.code().into());
             }
         };
         if let Err(code) = super::own_address_end::for_lock(rules) {
             return Readiness::Ended(code);
         }
         match hold() {
-            Some(wait) => Readiness::Held(super::topup::held(wait).code().into()),
+            Some(wait) => Readiness::Unread(super::topup::held(wait).code().into()),
             None => Readiness::Ready,
         }
     }
@@ -290,24 +300,30 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
             .unspent()
     }
 
-    async fn wait_proof(&self, outpoint: OutPoint) -> bool {
-        (self.session)
-            .proved_unless_closed(self.lib.wait_proof(outpoint, locks::PROOF_WAIT))
-            .await
+    async fn wait_proof(&self, outpoint: OutPoint) -> Option<locks::LockFinish> {
+        let wait = self.lib.wait_proof(outpoint, locks::PROOF_WAIT);
+        let held = fund::proof_wait(self.session, wait).await.err()?;
+        Some(match held {
+            Some(why) => locks::LockFinish::NotApplied {
+                error: why.code().into(),
+            },
+            None => locks::LockFinish::ProofWaiting,
+        })
     }
 
-    async fn used(&self, outpoint: OutPoint) -> bool {
+    async fn used(&self, outpoint: OutPoint) -> SpentRead {
         let rows = self.lib.fund_lock_rows().await;
         let Some(lock) = rows.iter().find(|l| l.info.outpoint == outpoint) else {
-            return false;
+            return SpentRead::Unread;
         };
-        if self.lib.spent(outpoint).await != SpentRead::Consumed {
-            return false;
+        let spent = self.lib.spent(outpoint).await;
+        if spent != SpentRead::Consumed {
+            return spent;
         }
         let estimate = fund::estimate(self.lib, lock.info.amount);
         self.record_used(outpoint, estimate).await;
         (self.session.hub.pump).mark_platform(self.wallet, [PlatformChange::PlatformAddresses]);
-        true
+        spent
     }
 
     async fn apply(

@@ -303,6 +303,9 @@ pub(crate) enum Readiness {
     /// Held back for now (not synced, not bound, Platform unavailable):
     /// the refusal's code.
     Held(String),
+    /// As [`Self::Held`], of a kind that says of a lock that reads Checking
+    /// what Platform proves and nothing else: that was not read.
+    Unread(String),
     /// Platform takes no apply of the kind any more: the refusal's code. A
     /// lock that one took before is still settled ([`LockKind::used`]).
     Ended(String),
@@ -673,17 +676,17 @@ pub(crate) trait LockKind: Send + Sync {
         HashSet::new()
     }
     /// Waits, bounded ([`PROOF_WAIT`]), for the proof of the restored lock
-    /// at `outpoint`, which a restore read back with none; whether it came.
-    /// No wait by default.
-    fn wait_proof(&self, _outpoint: OutPoint) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    /// at `outpoint`, which a restore read back with none; how the finish
+    /// ends when it did not come. No wait by default.
+    fn wait_proof(&self, _outpoint: OutPoint) -> impl Future<Output = Option<LockFinish>> + Send {
+        std::future::ready(Some(LockFinish::ProofWaiting))
     }
-    /// Whether Platform proves the lock at `outpoint` used, read with no lease
-    /// and no signature while the kind reads [`Readiness::Ended`], its records
-    /// then kept as after an apply answered "already consumed". Never by
-    /// default.
-    fn used(&self, _outpoint: OutPoint) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    /// What Platform proves of the lock at `outpoint`, read with no lease and
+    /// no signature while the kind reads [`Readiness::Ended`]: one proved used
+    /// has its records kept as after an apply answered "already consumed".
+    /// Unused by default.
+    fn used(&self, _outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
+        std::future::ready(SpentRead::Unspent)
     }
     /// The script of the credit output at `outpoint` (the lock's payload
     /// `credit_outputs[vout]`), as the library tracks the lock's
@@ -1125,17 +1128,36 @@ where
     {
         return Ok(Some(result));
     }
+    // Without an answer the lock's own state decides: an earlier finish of a
+    // Checking one may have been taken.
+    let unanswered = |error: String| match unfinished.state {
+        UnfinishedState::Checking => LockFinish::Checking,
+        _ => LockFinish::NotApplied { error },
+    };
     match readiness {
         Readiness::Ready => {}
-        Readiness::Ended(_) if kind.used(outpoint).await => {
-            return Ok(Some(LockFinish::ReportedUsed));
+        Readiness::Ended(code) => {
+            return Ok(Some(match kind.used(outpoint).await {
+                SpentRead::Consumed => LockFinish::ReportedUsed,
+                SpentRead::Unread => unanswered(code),
+                SpentRead::Unspent | SpentRead::Remaining { .. } => {
+                    LockFinish::NotApplied { error: code }
+                }
+            }));
         }
-        Readiness::NotActive(code) | Readiness::Held(code) | Readiness::Ended(code) => {
+        Readiness::Unread(code) => return Ok(Some(unanswered(code))),
+        Readiness::NotActive(code) | Readiness::Held(code) => {
             return Ok(Some(LockFinish::NotApplied { error: code }));
         }
     }
-    if !lock.proved() && !(wait_proof && kind.wait_proof(outpoint).await) {
-        return Ok(Some(LockFinish::ProofWaiting));
+    if !lock.proved() {
+        let waits = match wait_proof {
+            true => kind.wait_proof(outpoint).await,
+            false => Some(LockFinish::ProofWaiting),
+        };
+        if waits.is_some() {
+            return Ok(waits);
+        }
     }
     if let Some(result) = kind.before_apply(outpoint, &unfinished).await {
         return Ok(Some(result));

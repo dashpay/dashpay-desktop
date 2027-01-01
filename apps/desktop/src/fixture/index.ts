@@ -270,7 +270,7 @@ function moveOutcome(answer: FixtureAnswer): MoveProgressStatus | null {
     const confirmed = state === "done" && (!("winnerKnown" in result) || result.winnerKnown !== false);
     return { kind: confirmed ? "done" : "pending" };
   }
-  if (state.kind === "applied") return { kind: "done" };
+  if (state.kind === "applied" || state.kind === "alreadyAdded") return { kind: "done" };
   if (state.kind === "notApplied") return { kind: "failed", code: state.error };
   return { kind: "pending" };
 }

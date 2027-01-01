@@ -127,6 +127,8 @@ pub(crate) struct FakeRequests {
     writes: AtomicU32,
     /// Runs inside each write, before it lands.
     pub(crate) during: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Runs as a write's cost is checked, before its approval is used.
+    pub(crate) pricing: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Runs as a failed write's request is read back, before the answer.
     pub(crate) reading: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// What a key upgrade costs.
@@ -225,6 +227,9 @@ impl RequestNet for FakeRequests {
 
     async fn balance(&self, id: Identifier) -> Result<Option<u64>, PlatformError> {
         self.up()?;
+        if let Some(pricing) = &*self.pricing.lock().unwrap() {
+            pricing();
+        }
         Ok(self.platform_copy(id).map(|i| i.balance()))
     }
 
@@ -483,6 +488,13 @@ impl Fixture {
 
     pub(crate) fn with_platform_balance(balance: u64) -> Self {
         Self::build(keys(true), balance, true, false, |_| {})
+    }
+
+    /// Platform answers with the version the session holds.
+    pub(crate) fn platform_answers(&self) {
+        let fetch =
+            crate::platform::protocol::tests::verified_fetch(self.s.protocol_version().unwrap());
+        *self.s.platform.protocol.test_fetch.lock().unwrap() = Some(fetch);
     }
 
     /// [`Self::with_platform_balance`] with Platform at protocol `version`.

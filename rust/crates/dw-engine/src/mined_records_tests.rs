@@ -20,6 +20,7 @@ use super::own_spend_disk_tests::{
 use super::{balances, block_with, engine_wallet, mined, relay, reopen, rows, signed_by_wallet};
 use crate::history::TxStatusKind;
 use crate::mined_records::put_back;
+use crate::platform::lease::mode_b::ResumedOnce;
 use crate::session::NetworkSession;
 use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
 use crate::{Engine, WalletId};
@@ -378,7 +379,7 @@ impl Fx {
                 let ran = s
                     .resume_asset_lock_once(Arc::clone(&wallet), point, Duration::ZERO)
                     .await?;
-                assert!(ran.is_some());
+                assert!(matches!(ran, ResumedOnce::Ran(_)), "{ran:?}");
             }
             Ok(())
         });

@@ -485,12 +485,14 @@ pub enum PlatformFundState {
     NotApplied { error: String },
     /// The apply may have executed, unproved: the apply failed after its
     /// transition was signed, and the lock stays pending
-    /// (`consumption_unknown`, "Checking") until a proved apply; or
-    /// Platform answered that the lock is already consumed (any node can
-    /// say it), and the lock is taken as finished elsewhere: no longer
-    /// pending, its activity ending as an unproved report does. Neither
-    /// blocks a new fund.
+    /// (`consumption_unknown`, "Checking") until a proved apply, or Platform
+    /// gave no proved answer whether it took the lock. Blocks no new fund.
     ConsumptionUnknown,
+    /// Platform proves the lock used, by no proved apply of this call: no
+    /// longer pending, its activity ended. An earlier call's apply, this
+    /// one's whose answer was lost, or another device's with the same
+    /// recovery phrase.
+    AlreadyAdded,
 }
 
 /// An "Add from Dash wallet" outcome.

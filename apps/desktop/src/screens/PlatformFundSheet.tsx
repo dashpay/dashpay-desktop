@@ -154,11 +154,19 @@ function Outcome({ flow, fmt, balanceFmt, pending, network }: { flow: PlatformFu
       onDone={() => flow.close()}
     />;
   }
+  if (s.kind === "alreadyAdded") {
+    return <TransferOutcome
+      success kind={network.kind} prefix="platform-fund"
+      title={C.done.applied.title} text={tr("onboarding.unfinished.sheet.done.reportedUsed")}
+      details={progress} identifiers={[{ value: o.txid, transaction: true }]}
+      onDone={() => flow.close()}
+    />;
+  }
   const duffs = lockDuffs(flow, pending, o.txid);
   const ended = s.kind === "notApplied" ? endedBeforeApply(s.error, duffs === undefined ? null : fmt.duffs(duffs)) : null;
   const { title, text } = s.kind === "consumptionUnknown"
     ? C.done.checking
-    : { title: C.done.notApplied.title, text: ended ?? C.done.notApplied.text(s.error) };
+    : { title: C.done.notApplied.title, text: ended ?? (s.error === "credits.rules_unsupported" ? tr("errors.credits.rules_unsupported") : C.done.notApplied.text(s.error)) };
   const failed = steps.some((stage) => stage.state === "failed");
   return (
     <div>

@@ -224,10 +224,11 @@ impl<L: ShieldedLib> LockKind for ShieldLocks<'_, L> {
             .unspent()
     }
 
-    async fn wait_proof(&self, outpoint: OutPoint) -> bool {
-        (self.session)
+    async fn wait_proof(&self, outpoint: OutPoint) -> Option<LockFinish> {
+        let proved = (self.session)
             .proved_unless_closed(self.lib.wait_proof(outpoint, locks::PROOF_WAIT))
-            .await
+            .await;
+        (!proved).then_some(LockFinish::ProofWaiting)
     }
 
     async fn credit_script(&self, outpoint: OutPoint) -> Option<ScriptBuf> {

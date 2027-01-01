@@ -2510,8 +2510,11 @@ impl Resumer for SessionTracked {
         }
         match own_address_end::for_sending(&session, &w, txid).await {
             Ok(()) => {}
-            Err(CreditsError::PreflightRefused) => {
-                tracing::debug!(wallet_id = %wallet, %txid, "an Add's lock is not sent: Platform credits what it pays no more");
+            Err(
+                CreditsError::PreflightRefused
+                | CreditsError::Platform(PlatformError::RulesUnsupported),
+            ) => {
+                tracing::debug!(wallet_id = %wallet, %txid, "an Add's lock is not sent: Platform credits what it pays no more, or runs rules this build does not know");
                 return Resumed::Suppressed;
             }
             Err(CreditsError::Platform(PlatformError::Unavailable)) => {
@@ -2544,6 +2547,17 @@ impl Resumer for SessionTracked {
     }
 }
 
+/// What [`NetworkSession::resume_asset_lock_once`] did.
+#[derive(Debug)]
+pub(crate) enum ResumedOnce {
+    /// The lock was abandoned.
+    Stopped,
+    /// An Add's lock that Platform doesn't credit, or doesn't answer for
+    /// ([`own_address_end::for_sending`]).
+    Held(CreditsError),
+    Ran(Result<(), Box<platform_wallet::PlatformWalletError>>),
+}
+
 impl NetworkSession {
     /// A saved abandon leaves the row tracked for Repair and SPV events. It
     /// stands no longer once the network has settled the lock all the same.
@@ -2558,25 +2572,23 @@ impl NetworkSession {
         Ok(open.then_some(gate))
     }
 
-    /// One resume of the lock at `outpoint`; `None` when it is not to be
-    /// sent: abandoned, or an Add's that Platform doesn't credit or answer
-    /// for ([`own_address_end::for_sending`]).
+    /// One resume of the lock at `outpoint`, unless it is not to be sent.
     pub(crate) async fn resume_asset_lock_once(
         self: &Arc<Self>,
         wallet: Arc<platform_wallet::PlatformWallet>,
         outpoint: dashcore::OutPoint,
         timeout: std::time::Duration,
-    ) -> Result<Option<Result<(), platform_wallet::PlatformWalletError>>, crate::EngineError> {
+    ) -> Result<ResumedOnce, crate::EngineError> {
         let Some(gate) = self
             .asset_lock_resume_gate(WalletId(wallet.wallet_id()), outpoint.txid)
             .await?
         else {
-            return Ok(None);
+            return Ok(ResumedOnce::Stopped);
         };
         self.recall(&wallet, outpoint.txid).await?;
         if let Err(held) = own_address_end::for_sending(self, &wallet, outpoint.txid).await {
             tracing::info!(%outpoint, error = %held, "an Add's lock is not sent");
-            return Ok(None);
+            return Ok(ResumedOnce::Held(held));
         }
         await_asset_lock_resume(gate, async move {
             wallet
@@ -2586,7 +2598,7 @@ impl NetworkSession {
                 .map(drop)
         })
         .await
-        .map(Some)
+        .map(|ran| ResumedOnce::Ran(ran.map_err(Box::new)))
     }
 
     /// E0-04 §2a.3's `fee_bound_worst` for `wallet_id`: the fee of an asset

@@ -143,6 +143,12 @@ describe("a refused abandon", () => {
     );
   });
 
+  it("names the update when Resend is refused under rules this version doesn't know", () => {
+    expect(actionProblem(refused("platformRules", "engine text"), "resend")).toBe(
+      "Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.",
+    );
+  });
+
   it("says why a payment its seller confirmed meanwhile wasn't abandoned, from the catalog", () => {
     expect(actionProblem(refused("withSeller", "engine text"), "abandon")).toBe("The merchant confirmed the payment.");
   });

@@ -79,7 +79,8 @@ pub(crate) enum Resumed {
     /// ([`PLATFORM_RETRY`]).
     PlatformSilent,
     /// The row has a durable Abandon, or is an Add's that Platform credits
-    /// no more, and must not block unrelated funding.
+    /// no more or whose credit its rules, newer than this build, leave open,
+    /// and must not block unrelated funding.
     Suppressed,
     /// The attempt could not start: the row keeps blocking until a later
     /// pass runs it.

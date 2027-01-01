@@ -24,9 +24,13 @@ use super::*;
 use crate::DashNetwork;
 use crate::history::TxStatusKind;
 use crate::platform::errors::{CreditsError, PlatformError};
+use crate::platform::lease::mode_b::{ResumedOnce, SessionTracked};
+use crate::platform::lease::resume::{Resumed, Resumer};
 use crate::platform::lease::session_tests::{
     learn_the_version, sdk_knowing_the_version, sdk_not_knowing_the_version,
 };
+use crate::platform::platform_fund::{FundLib, PwFund};
+use crate::platform::registration_flow::FundError;
 use crate::platform::{LockOrigin, UnfinishedState};
 use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
 
@@ -679,7 +683,8 @@ fn assert_nothing_sends(fx: &Fx) {
         let limit = std::time::Duration::from_secs(2);
         s.resume_asset_lock_once(wallet, at, limit).await
     });
-    assert!(fx.engine.block_on(waited).unwrap().is_none());
+    let waited = fx.engine.block_on(waited).unwrap();
+    assert!(matches!(waited, ResumedOnce::Held(_)), "{waited:?}");
     let grant = (fx.session.vault)
         .authorize(
             dw_vault::GrantPurpose::PlatformOp {
@@ -700,6 +705,46 @@ fn assert_nothing_sends(fx: &Fx) {
     let kind = dw_vault::GrantKind::PlatformOp;
     let unused = (fx.session.vault).grant_purpose(&grant, kind, Some(&fx.id.0));
     assert!(unused.is_ok(), "the approval is unused");
+    assert_eq!(fx.peer.got(), [], "sent by a press");
+}
+
+/// Under rules this build does not know an Add's lock that the network does
+/// not have stays here, at a connection and at a press: the version the SDK
+/// still holds credits what it pays, and is not asked.
+#[test]
+fn an_adds_lock_is_not_sent_under_rules_this_build_does_not_know() {
+    let fx = Fx::new(Kind::PlatformAddress);
+    let newer = dpp::version::PlatformVersion::latest().protocol_version + 1;
+    let fetch = crate::platform::protocol::tests::verified_fetch(newer);
+    *fx.session.platform.protocol.test_fetch.lock().unwrap() = Some(fetch);
+    fx.connect();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(fx.peer.got(), [], "sent by the connection");
+    let refused = fx.resend();
+    assert!(
+        matches!(
+            refused,
+            EngineError::TxActionRefused(TxActionRefusal::PlatformRules)
+        ),
+        "{refused:?}"
+    );
+    let (s, id, at) = (Arc::clone(&fx.session), fx.id, OutPoint::new(fx.txid(), 0));
+    let asked = fx.session.on_runtime(async move {
+        let tracked = SessionTracked {
+            session: Arc::downgrade(&s),
+        };
+        let pass = tracked.resume(id, at.txid).await;
+        let lib = PwFund::open(&s, id).await.unwrap();
+        let limit = std::time::Duration::from_secs(2);
+        Ok((pass, lib.wait_proof(at, limit).await))
+    });
+    let (pass, waited) = fx.engine.block_on(asked).unwrap();
+    assert!(
+        matches!(pass, Resumed::Suppressed),
+        "{pass:?} blocks other payments"
+    );
+    let newer = CreditsError::Platform(PlatformError::RulesUnsupported);
+    assert_eq!(waited, Err(FundError::Held(Box::new(newer))));
     assert_eq!(fx.peer.got(), [], "sent by a press");
 }
 
