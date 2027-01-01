@@ -1415,18 +1415,16 @@ fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
         let steps: DerivationPath = path.parse().unwrap();
         ExtendedPubKey::from_priv(&master.derive_priv(&steps).unwrap())
     };
-    let watched = account("m/44'/1'/1'").to_string();
-    let watched = engine
-        .block_on(session.import_watch_only(watched, Default::default()))
-        .unwrap();
-    let (path, key) = ("m/44'/1'/0'", account("m/44'/1'/0'"));
-    *session.pending_trezor.lock().unwrap() = Some((
-        dw_hw::Account::new(path.parse().unwrap(), key).unwrap(),
-        std::time::Instant::now(),
-    ));
-    let device = engine
-        .block_on(session.import_trezor_account(key.to_string()))
-        .unwrap();
+    let add = |path: &str| {
+        let key = account(path).to_string();
+        let added = session.import_watch_only(key, Default::default());
+        engine.block_on(added).unwrap()
+    };
+    let (watched, device) = (add("m/44'/1'/1'"), add("m/44'/1'/0'"));
+    // No device pairs on regtest: the mark a pairing stores.
+    let (row, mark) = (device.to_string(), crate::multiwallet::TREZOR_SETTING);
+    let pair = session.appdb_op(move |db| db.set_settings_durable(&row, &[(mark, Some("1"))]));
+    engine.block_on(pair).unwrap();
     assert!(session.wallet_info(&device).unwrap().trezor);
 
     for wallet in [watched, device] {
