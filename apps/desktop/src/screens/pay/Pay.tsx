@@ -1665,9 +1665,13 @@ export function Pay({
   const form = useRef<HTMLFormElement>(null);
   /** What the user does next ends a press that waits. */
   const changes = () => setReturning((r) => (r?.by ? null : r));
-  // Off while it checks, Review makes no click of its own: pressed again, it still waits. A key presses a button with a click alone.
+  // Off while it checks, Review makes no click of its own: pressed again, it still waits.
   const changesAt = (e: { target: EventTarget }) => {
     if (!reviewButton.current?.contains(e.target as Node)) changes();
+  };
+  // Not at the click: drawn again before a balance's own handler, its radio would be set back.
+  const changesByKey = (e: { key: string; target: EventTarget }) => {
+    if ((e.key === "Enter" || e.key === " ") && (e.target as Element).closest("button")) changesAt(e);
   };
   const backToReview = () => {
     const asked = { of: formSays, looked: false };
@@ -1731,7 +1735,7 @@ export function Pay({
   return (
     <div ref={pageKeep}>
       <NotKept when={sheets.inFlight || shieldedSending || platformSendMayLand(walletId)} />
-      <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={(e) => (setScanReview(false), changesAt(e))} onClickCapture={changesAt} onInput={changes} onSubmit={(e) => {
+      <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={(e) => (setScanReview(false), changesAt(e))} onKeyDown={changesByKey} onInput={changes} onSubmit={(e) => {
         e.preventDefault();
         if (sheets.held || lookingAgain || waitsForShielded || asksBalance) return;
         if ((earlier.quiet ? steady.ready : steady.again && !earlier.holds) && !external && !moveFirst && !platform) return setReturning({ of: typedKey, looked: true, by: "submit" });
