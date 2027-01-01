@@ -12258,6 +12258,41 @@ fn a_balance_read_ends_a_scan_that_reads_nothing() {
     }
 }
 
+/// A scan that was stopped leaves the account behind, whether a read, a
+/// payment's quote or the close stopped it, and also where it had a result by
+/// then. Only a scan that ends by itself ends that, or an idle check.
+#[test]
+fn a_scan_that_was_stopped_never_counts_as_ended() {
+    const NOTE: u64 = 100_000_000_000;
+    for by in ["a read", "a quote", "the close"] {
+        let (f, m) = note_fixture(NOTE);
+        let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+        f.engine.block_on(async move {
+            let dp = s.dashpay(wallet);
+            let behind = || s.platform.shielded_behind.load(Ordering::SeqCst);
+            assert!(!behind());
+            let pass = pass_that_holds_the_store(&s, &m, until_stopped(&s)).await;
+            let stops = async {
+                match by {
+                    "a read" => drop(dp.shielded_status().await.unwrap()),
+                    "a quote" => {
+                        let quote = dp.shielded_move_quote(super::ShieldedMoveTo::Core, NOTE / 10);
+                        drop(quote.await.unwrap());
+                    }
+                    _ => pool::end_scans_at_close(&s),
+                }
+            };
+            (tokio::time::timeout(TAKES_THE_TURN, stops).await).expect(by);
+            pass.await.unwrap();
+            assert!(behind(), "{by}");
+            pool::a_pass_ends(&s, true);
+            assert!(behind(), "{by}: stopped with a result");
+            pool::a_pass_ends(&s, false);
+            assert!(!behind(), "{by}: one that ended by itself");
+        });
+    }
+}
+
 /// Several reads that wait for one scan end it once, and the next scan runs to
 /// its end though a read waits for it all the while and it reads nothing for
 /// just as long: reads every few seconds never keep the sync from ending, nor

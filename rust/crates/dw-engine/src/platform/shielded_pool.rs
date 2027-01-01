@@ -9917,6 +9917,20 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
         .len()
 }
 
+/// Tests: what the end of a pass with a result does, after a scan that was
+/// `stopped` or one that ended by itself.
+#[cfg(test)]
+pub(crate) fn a_pass_ends(session: &NetworkSession, stopped: bool) {
+    let turn = PassTurn {
+        session,
+        preempt: None,
+        reads: false,
+        owed: false,
+        stopped: AtomicBool::new(stopped),
+    };
+    turn.ran_its_course();
+}
+
 /// Tests: [`PassPreempt::cut_for_a_read`], set to `to` from what it was; a
 /// stand-in scan reports nothing, so no pass over one runs its course.
 #[cfg(test)]
