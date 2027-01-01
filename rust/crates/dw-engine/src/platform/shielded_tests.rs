@@ -12065,6 +12065,9 @@ fn note_fixture(value: u64) -> (super::topup_tests::Fixture, Arc<crate::session:
         };
         store.save_note(sub, &note).unwrap();
         store.set_last_synced_note_index(sub, 1).unwrap();
+        drop(store);
+        let status = s.dashpay(wallet).shielded_status().await.unwrap();
+        assert!(status.ready, "looked through before");
     });
     (f, m)
 }
@@ -12093,84 +12096,247 @@ async fn pass_that_holds_the_store(
     pass
 }
 
-/// The balance is read from the note store, which a pass's scan holds to its
-/// end. Behind a node that does not answer, or a quorum SPV has not verified,
-/// that took minutes, and every screen that waits for the balance with it.
-#[test]
-fn a_balance_read_takes_the_turn_of_a_scan_that_reads_nothing() {
-    const NOTE: u64 = 100_000_000_000;
-    let (f, m) = note_fixture(NOTE);
-    let rig = QuorumRig::new();
-    let (s, wallet, trust) = (Arc::clone(&f.session), f.wallet, Arc::clone(&rig.trust));
-    f.engine.block_on(async move {
-        let dp = s.dashpay(wallet);
-        let stopped = Arc::clone(&s);
-        let pass = pass_that_holds_the_store(&s, &m, async move {
-            stopped.platform.scan_stopped.notified().await;
-        })
-        .await;
-        let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
-            .await
-            .expect("the balance was read")
-            .unwrap();
-        assert_eq!((status.ready, status.balance), (true, NOTE));
-        assert!(pass.await.unwrap());
-        assert_eq!(pool::spends_waiting(&s), 0);
-
-        let pass = pass_that_holds_the_store(&s, &m, async move {
-            let waited = QuorumRig::lookup(&trust, 1);
-            assert!(waited.is_err(), "{waited:?}");
-        })
-        .await;
-        let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
-            .await
-            .expect("the balance was read")
-            .unwrap();
-        assert_eq!((status.ready, status.balance), (true, NOTE));
-        assert!(pass.await.unwrap());
-    });
+/// A scan that is held until the pass stops it.
+fn until_stopped(s: &Arc<NetworkSession>) -> impl Future<Output = ()> + Send + 'static + use<> {
+    let s = Arc::clone(s);
+    async move { s.platform.scan_stopped.notified().await }
 }
 
-/// A scan that gets on is waited for, however long it takes: each batch
-/// gives it its time again. A pass that is owed its full run keeps it too.
+/// The balance is read from the note store, which a pass's scan holds to its
+/// end. Behind a node that does not answer, or a quorum SPV has not verified,
+/// that took minutes, and every screen that waits for the balance with it. The
+/// status after the cut is the one from before the scan, and says that it is
+/// not up to date.
 #[test]
-fn a_balance_read_waits_out_a_scan_that_gets_on() {
+fn a_balance_read_ends_a_scan_that_reads_nothing() {
     const NOTE: u64 = 100_000_000_000;
-    let (f, m) = note_fixture(NOTE);
-    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
-    f.engine.block_on(async move {
-        let dp = s.dashpay(wallet);
-        for owed in [false, true] {
-            if owed {
-                pool::owe_a_full_pass(&s);
-            }
-            let (ended, how) = tokio::sync::oneshot::channel();
-            let scan = Arc::clone(&s);
+    for parked_on_a_quorum in [false, true] {
+        let (f, m) = note_fixture(NOTE);
+        let rig = QuorumRig::new();
+        let (s, wallet, trust) = (Arc::clone(&f.session), f.wallet, Arc::clone(&rig.trust));
+        f.engine.block_on(async move {
+            let dp = s.dashpay(wallet);
+            let before = dp.shielded_status().await.unwrap();
+            assert!(!before.syncing);
+            let stopped = until_stopped(&s);
             let pass = pass_that_holds_the_store(&s, &m, async move {
-                let batches = async {
-                    for _ in 0..12 {
-                        tokio::time::sleep(STALLS / 4).await;
-                        if !owed {
-                            scan.hub.note_shielded_batch();
-                        }
-                    }
-                };
-                let whole = tokio::select! {
-                    biased;
-                    () = scan.platform.scan_stopped.notified() => false,
-                    () = batches => true,
-                };
-                let _ = ended.send(whole);
+                if parked_on_a_quorum {
+                    let waited = QuorumRig::lookup(&trust, 1);
+                    assert!(waited.is_err(), "{waited:?}");
+                } else {
+                    stopped.await;
+                }
             })
             .await;
             let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
                 .await
                 .expect("the balance was read")
                 .unwrap();
-            assert!(how.await.unwrap(), "the scan was cut");
             assert_eq!((status.ready, status.balance), (true, NOTE));
+            assert_eq!(status.last_sync_at, before.last_sync_at);
             assert!(pass.await.unwrap());
+            if !parked_on_a_quorum {
+                let info = dp.shielded_sync_info().await.unwrap();
+                let status = dp.shielded_status().await.unwrap();
+                assert!(status.syncing && info.syncing, "it is not up to date");
+            }
+        });
+    }
+}
+
+/// Several reads that wait for one scan end it once, and the next scan runs to
+/// its end though a read waits for it all the while and it reads nothing for
+/// just as long: reads every few seconds never keep the sync from ending. Once
+/// one has, a later scan that stalls ends for a read again.
+#[test]
+fn reads_end_one_scan_once_and_the_next_runs_its_course() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let dp = s.dashpay(wallet);
+        let reads = |n: usize| {
+            (0..n)
+                .map(|_| {
+                    let dp = s.dashpay(wallet);
+                    tokio::spawn(async move { dp.shielded_status().await.unwrap().balance })
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..2 {
+            let pass = pass_that_holds_the_store(&s, &m, until_stopped(&s)).await;
+            for read in reads(5) {
+                let read = tokio::time::timeout(TAKES_THE_TURN, read).await;
+                assert_eq!(read.expect("the balance was read").unwrap(), NOTE);
+            }
+            assert!(pass.await.unwrap());
+
+            let (ended, how) = tokio::sync::oneshot::channel();
+            let scan = Arc::clone(&s);
+            let pass = pass_that_holds_the_store(&s, &m, async move {
+                let whole = tokio::select! {
+                    biased;
+                    () = scan.platform.scan_stopped.notified() => false,
+                    () = tokio::time::sleep(STALLS * 4) => true,
+                };
+                let _ = ended.send(whole);
+            })
+            .await;
+            let waiting = reads(5);
+            assert!(how.await.unwrap(), "the scan after a cut was cut too");
+            for read in waiting {
+                assert_eq!(read.await.unwrap(), NOTE);
+            }
+            assert!(pass.await.unwrap());
+            pool::a_pass_ran_its_course(&s);
         }
+        drop(dp);
+    });
+}
+
+/// A scan that gets on is waited for, however long it takes: each batch gives
+/// it its time again.
+#[test]
+fn a_balance_read_waits_out_a_scan_that_gets_on() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let (ended, how) = tokio::sync::oneshot::channel();
+        let scan = Arc::clone(&s);
+        let pass = pass_that_holds_the_store(&s, &m, async move {
+            let batches = async {
+                for _ in 0..12 {
+                    tokio::time::sleep(STALLS / 4).await;
+                    scan.hub.note_shielded_batch();
+                }
+            };
+            let whole = tokio::select! {
+                biased;
+                () = scan.platform.scan_stopped.notified() => false,
+                () = batches => true,
+            };
+            let _ = ended.send(whole);
+        })
+        .await;
+        let status = tokio::time::timeout(TAKES_THE_TURN, s.dashpay(wallet).shielded_status())
+            .await
+            .expect("the balance was read")
+            .unwrap();
+        assert!(how.await.unwrap(), "the scan was cut");
+        assert_eq!((status.ready, status.balance), (true, NOTE));
+        assert!(pass.await.unwrap());
+    });
+}
+
+/// The journal's open record of a payment whose result is not known.
+fn unknown_payment(engine: &crate::Engine, session: &Arc<NetworkSession>, wallet: crate::WalletId) {
+    let payment = NewShieldedArtifact {
+        source_account: 0,
+        activity: [0x71; 32],
+        origin: ArtifactOrigin::Dispatched,
+        st_hash: Some([0x72; 32]),
+        kind: Some(ArtifactKind::Transfer),
+        anchor: Some([0x73; 32]),
+        identity_id: None,
+        selected: vec![[0x74; 32]],
+        published: vec![[0x74; 32]],
+    };
+    engine
+        .block_on(session.leases.record_shielded_artifact(wallet, payment))
+        .unwrap();
+}
+
+/// A pass that may settle a payment is never cut for a read, as no close cuts
+/// it: one of a payment whose result is not known, and one the user asked for.
+#[test]
+fn a_balance_read_waits_out_a_scan_that_may_settle_a_payment() {
+    const NOTE: u64 = 100_000_000_000;
+    for forced in [false, true] {
+        let (f, m) = note_fixture(NOTE);
+        let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+        if !forced {
+            unknown_payment(&f.engine, &s, wallet);
+        }
+        f.engine.block_on(async move {
+            let coordinator = m.shielded_coordinator().await.unwrap();
+            let (scanning, in_scan) = tokio::sync::oneshot::channel();
+            let (ended, how) = tokio::sync::oneshot::channel();
+            let scan = Arc::clone(&s);
+            *s.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+                Box::pin(async move {
+                    let _held = coordinator.store().write().await;
+                    let _ = scanning.send(());
+                    let whole = tokio::select! {
+                        biased;
+                        () = scan.platform.scan_stopped.notified() => false,
+                        () = tokio::time::sleep(STALLS * 4) => true,
+                    };
+                    let _ = ended.send(whole);
+                })
+            }));
+            let pass = tokio::spawn({
+                let (s, m) = (Arc::clone(&s), Arc::clone(&m));
+                async move { pool::guarded_pass(&s, &m, forced).await }
+            });
+            in_scan.await.unwrap();
+            let status = tokio::time::timeout(TAKES_THE_TURN, s.dashpay(wallet).shielded_status())
+                .await
+                .expect("the balance was read")
+                .unwrap();
+            assert!(how.await.unwrap(), "forced: {forced}");
+            assert!(status.ready);
+            assert!(pass.await.unwrap());
+        });
+    }
+}
+
+/// A call that runs its own scan is not kept from it by a stall: the look a
+/// payment takes before it pays someone again. Its first scan meets a node that
+/// does not answer; the one after it runs.
+#[test]
+fn a_call_goes_on_with_a_scan_of_its_own_after_one_stalled() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let coordinator = m.shielded_coordinator().await.unwrap();
+        let (again, second) = tokio::sync::oneshot::channel();
+        let scan = Arc::clone(&s);
+        *s.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let next = Arc::clone(&scan);
+                *scan.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+                    Box::pin(async move {
+                        let whole = tokio::select! {
+                            biased;
+                            () = next.platform.scan_stopped.notified() => false,
+                            () = tokio::time::sleep(STALLS * 3) => true,
+                        };
+                        let _ = again.send(whole);
+                    })
+                }));
+                let _held = coordinator.store().write().await;
+                scan.platform.scan_stopped.notified().await;
+            })
+        }));
+        let looks = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move {
+                pool::on_pool(&s, wallet, move |_, lib| async move {
+                    let looked = lib.sync_within(Duration::from_secs(20));
+                    let (_, read) = tokio::join!(looked, lib.unspent());
+                    Ok(read?.len())
+                })
+                .await
+            }
+        });
+        let whole = tokio::time::timeout(TAKES_THE_TURN, second)
+            .await
+            .expect("the call scanned again")
+            .unwrap();
+        assert!(whole, "its own scan was cut");
+        looks.abort();
     });
 }
 

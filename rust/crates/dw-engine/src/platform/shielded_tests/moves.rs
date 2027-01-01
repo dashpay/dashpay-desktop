@@ -4722,6 +4722,7 @@ fn moving(
     fx.s.rt.spawn(async move {
         let own = (false, crate::platform::MovePurpose::Own);
         let call = moves::start(&s, wallet, &*lib, (To::Core, None), credits, &grant, own);
+        let call = move_progress::limited(&s, call);
         move_progress::report_move(&s, wallet, Some(7), call, move_progress::move_outcome).await
     })
 }
@@ -4876,4 +4877,42 @@ fn a_cancelled_move_gets_no_lease_from_any_flow() {
         );
         assert!(fx.unused(&grant), "{flow:?}");
     }
+}
+
+/// A Cancel in the very moment the approval is spent: one of the two wins.
+/// Either the move gets its lease and the cancel says that it came too late,
+/// or the cancel holds, nothing is signed and the approval stays unused.
+#[test]
+fn a_cancel_as_the_approval_is_spent_has_one_winner() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let mut won = [0, 0];
+    for round in 0..60u64 {
+        let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+        let grant = fx.grant(DASH);
+        let (ready, at_the_line) = tokio::sync::oneshot::channel::<()>();
+        let asks = grant.clone();
+        let call = fx.s.rt.spawn(async move {
+            let on = Arc::clone(&s);
+            let task = async move {
+                let _ = ready.send(());
+                tokio::time::sleep(Duration::from_micros(round * 7 % 200)).await;
+                let lease = on
+                    .begin_lease(wallet, FlowKind::ShieldedSpend, &[asks])
+                    .await;
+                Ok::<_, ShieldedError>(lease.map(|lease| lease.end()).is_ok())
+            };
+            move_progress::report_move(&s, wallet, Some(7), task, |_| None).await
+        });
+        let cancelled = fx.engine.block_on(async {
+            at_the_line.await.unwrap();
+            tokio::time::sleep(Duration::from_micros(round * 13 % 200)).await;
+            fx.s.dashpay(wallet).cancel_move_check(7).unwrap()
+        });
+        let went = matches!(fx.engine.block_on(call).unwrap(), Ok(true));
+        assert_ne!(cancelled, went, "round {round}");
+        assert_eq!(fx.unused(&grant), cancelled, "round {round}");
+        won[usize::from(went)] += 1;
+    }
+    assert!(won[0] > 0 && won[1] > 0, "both orders were met: {won:?}");
 }

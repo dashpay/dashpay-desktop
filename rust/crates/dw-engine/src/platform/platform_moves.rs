@@ -5719,9 +5719,8 @@ pub(crate) async fn run(
     let mut proved = match target {
         Target::Shielded(to) => {
             let claims = shield_claims(inputs.clone(), planned.fee);
-            let built = net
-                .prove_shield(to, planned.credits(), claims, version)
-                .await;
+            let proof = net.prove_shield(to, planned.credits(), claims, version);
+            let built = super::shielded::move_progress::proving(proof).await;
             Some(built.map_err(|e| check_refusal(e, target.kind(), version, proved_version))?)
         }
         _ => {

@@ -6381,8 +6381,8 @@ where
 /// a background pass's turn as a spend does ([`SpendWaits`]), as a pass holds
 /// the note store through its scan. Not at once for Max, nor for the reads the
 /// renderer refetches on every Shielded event (a pass's first batch sends
-/// one): they would stop the passes that event came from. Those take only the
-/// turn of a scan that has stalled ([`past_a_stalled_scan`]).
+/// one): they would stop the passes that event came from. Those end only a
+/// scan that has stalled ([`past_a_stalled_scan`]).
 pub(crate) async fn on_pool_notes<T, F, Fut>(
     session: &Arc<NetworkSession>,
     wallet_id: WalletId,
@@ -6498,35 +6498,28 @@ where
             let _asks = SpendWaits::enter(&session);
             return work.await;
         }
-        if signing {
-            return work.await;
-        }
         past_a_stalled_scan(&session, work).await
     }))
     .await
     .map_err(|e| PlatformError::from(crate::EngineError::from(e)))?
 }
 
-/// Runs a read that waits out a pass's scan as long as the scan gets on. One
-/// that has read nothing for [`SCAN_STALLS`] gives the read its turn, as it
-/// gives a quote one ([`SpendWaits`]): a node that does not answer, or a
-/// quorum SPV has not verified, holds the note store for minutes.
-async fn past_a_stalled_scan<F: Future>(session: &NetworkSession, read: F) -> F::Output {
-    let mut read = std::pin::pin!(read);
+/// Runs a call that waits out a pass's scan as long as the scan gets on, and
+/// ends one that has read nothing for [`SCAN_STALLS`]: a node that does not
+/// answer, or a quorum SPV has not verified, holds the note store for minutes.
+/// Ended is that one scan, once for all the calls that wait for it, and the
+/// next runs to its end whatever waits ([`PassPreempt::cut_for_a_read`]).
+async fn past_a_stalled_scan<F: Future>(session: &NetworkSession, call: F) -> F::Output {
+    let mut call = std::pin::pin!(call);
     loop {
         let looks = scan_stalls_at(session)
             .unwrap_or_else(|| tokio::time::Instant::now() + session.platform.scan_stalls());
         tokio::select! {
             biased;
-            out = &mut read => return out,
-            () = tokio::time::sleep_until(looks) => {}
-        }
-        if scan_stalls_at(session).is_some_and(|at| at <= tokio::time::Instant::now()) {
-            break;
+            out = &mut call => return out,
+            () = tokio::time::sleep_until(looks) => end_a_stalled_scan(session),
         }
     }
-    let _asks = SpendWaits::enter(session);
-    read.await
 }
 
 /// Tests: makes [`keyset_spends`] answer `on` in `session`, whatever this
@@ -6632,7 +6625,7 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
     let pass_runs = session
         .manager()
         .is_ok_and(|m| m.shielded_sync().is_syncing());
-    info.syncing = pass_runs || session.platform.shielded_refreshes.active();
+    info.syncing = pass_runs || session.platform.shielded_sync_due();
     // Progress is the running pass's own: a refresh ask alone shows none.
     info.scan = hub.shielded_scan().filter(|_| pass_runs);
     info.last_pass_failed = hub.shielded_pass_failed(pw.wallet_id);
@@ -7194,14 +7187,15 @@ impl ShieldedLib for PwShielded {
 
     /// `last_sync_at`: the last pass's end, or a later skip's proof that
     /// the pool is unchanged ([`periodic_pass`]). `syncing` from a move's
-    /// ask for a refresh on ([`Self::refresh_later`]).
+    /// ask for a refresh on ([`Self::refresh_later`]), and after a scan that was
+    /// cut short until one has gone through: what it holds may be old.
     fn sync_state(&self) -> SyncState {
         let sync = self.manager.shielded_sync();
         let platform = &self.pw.session.platform;
         let checked = (platform.shielded_checked_at).load(Ordering::Acquire);
         let pass_runs = sync.is_syncing();
         SyncState {
-            syncing: pass_runs || platform.shielded_refreshes.active(),
+            syncing: pass_runs || platform.shielded_sync_due(),
             last_sync_at: (sync.last_sync_unix_seconds()).max((checked != 0).then_some(checked)),
             scan: self.pw.session.hub.shielded_scan().filter(|_| pass_runs),
             last_pass_failed: self.pw.session.hub.shielded_pass_failed(self.pw.wallet_id),
@@ -9713,7 +9707,7 @@ pub(crate) async fn drain_passes(passes: &tokio::sync::RwLock<()>, fence: &HookF
 const SPEND_PASS_WAIT: Duration = Duration::from_secs(60);
 
 /// How long a pass's scan may read nothing before a read that waits for the
-/// note store takes its turn ([`past_a_stalled_scan`]). Past the longest a
+/// note store ends it ([`past_a_stalled_scan`]). Past the longest a
 /// node gets for one answer: its connection's limit and then the request's.
 pub(crate) const SCAN_STALLS: Duration = Duration::from_secs(15);
 
@@ -9733,8 +9727,17 @@ pub(crate) struct PassPreempt {
     /// The preemptible passes in flight: more than one while passes overlap
     /// before the library's slot.
     active: Vec<Arc<super::trust::Preempt>>,
-    /// Those of them in the library's scan, and since when.
+    /// The passes in the library's scan that may end for a read that waits,
+    /// and since when: of those that yield to a spend, the ones that can settle
+    /// no payment ([`settles_nothing`]), over accounts looked through before in
+    /// this session. Before that a read has nothing to say of the balance, and
+    /// who asks would take "not ready" for an answer.
     scanning: Vec<(Arc<super::trust::Preempt>, tokio::time::Instant)>,
+    /// A scan ended for a read, and no background pass has run its course
+    /// since: the next one does. Reads that come every few seconds, on a
+    /// network that answers slowly, so never keep the sync from ending. It may
+    /// still end for a spend or a quote, as ever.
+    cut_for_a_read: bool,
     /// Spends waiting in [`hold_passes`] and quotes in [`on_pool_notes`],
     /// and how many of them ask the passes for their turn (none while a
     /// move's refresh is asked for).
@@ -9798,7 +9801,7 @@ impl Drop for SpendWaits<'_> {
 pub(crate) fn end_scans_at_close(session: &NetworkSession) {
     let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
     state.closing = true;
-    state.closable.iter().for_each(|p| p.close());
+    state.closable.iter().for_each(|p| p.end());
 }
 
 /// Whether a pass over `wallets` can settle no spend of the Shielded
@@ -9839,13 +9842,28 @@ async fn settles_nothing(
 
 /// When the library's scan that runs now counts as stalled: [`SCAN_STALLS`]
 /// after it began, or after its last batch. `None` while no scan runs that
-/// gives up its turn.
+/// ends for a read.
 fn scan_stalls_at(session: &NetworkSession) -> Option<tokio::time::Instant> {
     let scans = super::runtime::guard(&session.platform.shielded_pass_preempt);
     let began = scans.scanning.iter().map(|(_, since)| *since).min()?;
     drop(scans);
     let last = session.hub.last_shielded_batch().max(Some(began))?;
     Some(last + session.platform.scan_stalls())
+}
+
+/// Ends the library's scan for the reads that wait for it, if it has stalled.
+fn end_a_stalled_scan(session: &NetworkSession) {
+    if scan_stalls_at(session).is_none_or(|at| at > tokio::time::Instant::now()) {
+        return;
+    }
+    let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    let scans = std::mem::take(&mut state.scanning);
+    if scans.is_empty() {
+        return;
+    }
+    state.cut_for_a_read = true;
+    scans.iter().for_each(|(pass, _)| pass.end());
+    tracing::info!("a shielded scan that read nothing ended for a read that waits");
 }
 
 /// Tests: the spends waiting in [`hold_passes`] and the quotes in
@@ -9863,28 +9881,36 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
         .len()
 }
 
-/// Tests: the next background pass runs to its end, as after one that a spend
-/// or a quote cut short.
+/// Tests: a background pass ran its course, whose stand-in scan reported
+/// nothing.
 #[cfg(test)]
-pub(crate) fn owe_a_full_pass(session: &NetworkSession) {
-    super::runtime::guard(&session.platform.shielded_pass_preempt).owed_a_full_pass = true;
+pub(crate) fn a_pass_ran_its_course(session: &NetworkSession) {
+    super::runtime::guard(&session.platform.shielded_pass_preempt).cut_for_a_read = false;
 }
 
 /// A pass's preemptible read phases (#2295). Only a background pass
 /// (periodic, on a receive, or a check's) with no stored spend to redrive, while no
 /// move's refresh is asked for, and not owed a full pass, is preemptible.
-/// Any pass that [`settles_nothing`] ends at a close.
+/// Any pass that [`settles_nothing`] ends at a close. Only one that is both
+/// ends for a read ([`end_a_stalled_scan`]).
 struct PassTurn<'a> {
     session: &'a NetworkSession,
     preempt: Option<Arc<super::trust::Preempt>>,
-    /// A spend or a quote may take its turn, not a close alone.
-    yields: bool,
+    /// Its scan may end for a read.
+    reads: bool,
     owed: bool,
+    /// Its scan was stopped.
+    stopped: AtomicBool,
 }
 
 impl<'a> PassTurn<'a> {
     /// `None` for a `closable` pass once the session closes.
-    fn enter(session: &'a NetworkSession, preemptible: bool, closable: bool) -> Option<Self> {
+    fn enter(
+        session: &'a NetworkSession,
+        preemptible: bool,
+        closable: bool,
+        established: bool,
+    ) -> Option<Self> {
         let preemptible = preemptible && !session.platform.shielded_refreshes.active();
         let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
         if closable && state.closing {
@@ -9892,6 +9918,7 @@ impl<'a> PassTurn<'a> {
         }
         let owed = preemptible && state.owed_a_full_pass;
         let yields = preemptible && !owed;
+        let reads = yields && closable && established && !state.cut_for_a_read;
         let preempt = (yields || closable).then(|| {
             let preempt = Arc::new(super::trust::Preempt::default());
             if yields {
@@ -9908,8 +9935,9 @@ impl<'a> PassTurn<'a> {
         Some(Self {
             session,
             preempt,
-            yields,
+            reads,
             owed,
+            stopped: AtomicBool::new(false),
         })
     }
 
@@ -9940,7 +9968,7 @@ impl<'a> PassTurn<'a> {
             return scan.await;
         };
         let batches = self.session.hub.shielded_batches();
-        if self.yields {
+        if self.reads {
             (super::runtime::guard(&self.session.platform.shielded_pass_preempt).scanning)
                 .push((Arc::clone(preempt), tokio::time::Instant::now()));
         }
@@ -9951,9 +9979,20 @@ impl<'a> PassTurn<'a> {
                 if self.session.hub.shielded_batches() != batches {
                     preempt.cut_a_progressing_scan();
                 }
+                self.stopped.store(true, Ordering::Release);
+                (self.session.platform.shielded_behind).store(true, Ordering::Release);
                 stop();
                 scan.await
             }
+        }
+    }
+
+    /// The pass's scan ran to its end, or failed by itself: reads may end a
+    /// later one again.
+    fn ran_its_course(&self) {
+        if !self.stopped.load(Ordering::Acquire) {
+            super::runtime::guard(&self.session.platform.shielded_pass_preempt).cut_for_a_read =
+                false;
         }
     }
 }
@@ -10501,7 +10540,8 @@ async fn pass(
         background && no_pending_redrives(&*coordinator.store().read().await, &wallets);
     let (orphaned, _) = orphaned_dispatches(session, &coordinator, &wallets).await;
     let closable = settles_nothing(session, manager, &wallets, &orphaned).await;
-    let Some(turn) = PassTurn::enter(session, preemptible, closable) else {
+    let established = (wallets.iter()).all(|&w| session.hub.shielded_established(WalletId(w)));
+    let Some(turn) = PassTurn::enter(session, preemptible, closable, established) else {
         return PassRun::Stopped;
     };
     let heightless = orphaned
@@ -10573,6 +10613,9 @@ async fn pass(
             summary
         })
         .await;
+    if !summary.is_empty() {
+        turn.ran_its_course();
+    }
     drop(turn);
     end_unreported_scan(session, manager);
     phases.library_sync_ms = lap.next();
@@ -10584,6 +10627,7 @@ async fn pass(
     }
     let wallets = pass_wallets(manager, &coordinator).await;
     if scan_ended(&session.platform, began, &summary) {
+        (session.platform.shielded_behind).store(false, Ordering::Release);
         note_given_up(session, &wallets, before).await;
     }
     lap.next();

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -23,6 +24,9 @@ struct MoveProgress {
     id: u32,
     stage: Mutex<MoveStage>,
     check: watch::Sender<Check>,
+    /// This device works on a proof: no wait for an answer, so its time is not
+    /// the check's.
+    proving: AtomicBool,
 }
 
 /// Where a move's check against the wallet as it is now stands: the last
@@ -137,6 +141,48 @@ pub(in crate::platform) async fn while_checked<F: Future>(wait: F) -> Option<F::
     }
 }
 
+/// The call of a move between the wallet's own balances that the user has just
+/// approved: its check ends by itself after [`CHECK_LIMIT`], as a cancel ends
+/// it ([`MoveChecks::cancel`]).
+pub(in crate::platform) async fn limited<T, E>(
+    session: &NetworkSession,
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let Some(progress) = current() else {
+        return call.await;
+    };
+    let late = async {
+        let step = session.platform.move_checks.limit() / 60;
+        let mut waited = 0;
+        while waited < 60 {
+            tokio::time::sleep(step).await;
+            waited += u32::from(!progress.proving.load(Ordering::Acquire));
+        }
+        progress.end_check(Check::Cancelled);
+        std::future::pending::<std::convert::Infallible>().await
+    };
+    tokio::select! {
+        biased;
+        out = call => out,
+        never = late => match never {},
+    }
+}
+
+/// `proof`, which this device makes inside a move's check, however long it
+/// takes: the check's limit is for answers that do not come.
+pub(in crate::platform) async fn proving<F: Future>(proof: F) -> F::Output {
+    let progress = current();
+    let set = |on: bool| {
+        if let Some(progress) = &progress {
+            progress.proving.store(on, Ordering::Release);
+        }
+    };
+    set(true);
+    let proved = proof.await;
+    set(false);
+    proved
+}
+
 pub(in crate::platform) fn advance(stage: MoveStage) {
     let _ = MOVE_PROGRESS.try_with(|progress| {
         if let Some(progress) = progress {
@@ -224,6 +270,7 @@ where
         id,
         stage: Mutex::new(MoveStage::CheckTransfer),
         check: watch::Sender::new(Check::Running),
+        proving: AtomicBool::new(false),
     });
     let checks = &session.platform.move_checks;
     checks
@@ -234,17 +281,10 @@ where
     // The call may go on in its own task after a cancel: it ends before its
     // grant is spent (`passes_check`).
     let call = MOVE_PROGRESS.scope(Some(Arc::clone(&progress)), call);
-    let late = async {
-        tokio::time::sleep(checks.limit()).await;
-        if !progress.end_check(Check::Cancelled) {
-            std::future::pending::<()>().await;
-        }
-    };
     let result = tokio::select! {
         biased;
         out = call => out,
         () = progress.cancelled() => Err(PlatformError::Cancelled.into()),
-        () = late => Err(PlatformError::Cancelled.into()),
     };
     let stage = *progress
         .stage

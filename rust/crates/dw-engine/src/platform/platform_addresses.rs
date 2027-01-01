@@ -593,6 +593,12 @@ impl DashPay {
             })
             .await
         };
+        let call = async {
+            match purpose {
+                super::MovePurpose::Own => move_progress::limited(&self.session, call).await,
+                super::MovePurpose::Payment => call.await,
+            }
+        };
         let moved =
             move_progress::report_credits(&self.session, wallet_id, progress_id, call, |outcome| {
                 if outcome.state == PlatformActivityState::Done && !outcome.unattributed {
@@ -829,6 +835,7 @@ impl DashPay {
             let ask = (amount, to);
             platform_moves::shield(&net, &session, &wallet, wallet_id, ask, &grant).await
         });
+        let call = move_progress::limited(&self.session, call);
         move_progress::report_credits(&self.session, wallet_id, progress_id, call, |outcome| {
             if outcome.state == PlatformActivityState::Done {
                 MoveProgressStatus::Done
@@ -876,6 +883,7 @@ impl DashPay {
                 platform_fund::fund(&session, wallet, &lib, amount, &grant).await
             },
         );
+        let call = move_progress::limited(&self.session, call);
         move_progress::report_credits(
             &self.session,
             wallet,

@@ -681,6 +681,12 @@ impl FakeMoves {
         self.tick();
     }
 
+    /// Another device paid `credits` from `address`.
+    pub(crate) fn lose(&self, address: PlatformAddress, credits: u64) {
+        self.state.lock().unwrap().get_mut(&address).unwrap().1 -= credits;
+        self.tick();
+    }
+
     pub(crate) fn tick(&self) {
         self.height.fetch_add(1, Ordering::SeqCst);
     }
@@ -1290,6 +1296,15 @@ impl World {
             )
             .await
         })
+    }
+
+    pub(crate) fn quote_of(&self, amount: WithdrawAmount) -> Result<MoveToCoreQuote, CreditsError> {
+        self.call(move |net, s, w, id| async move { quote(&*net, &s, &w, id, amount).await })
+    }
+
+    /// The wallet's own Core address its moves pay.
+    pub(crate) fn receives_at(&self) -> String {
+        self.to.clone()
     }
 
     pub(crate) fn move_all(&self, grant: &str) -> Result<MoveToCoreOutcome, CreditsError> {

@@ -296,6 +296,9 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
     /// A pass has scanned a wallet.
     pub(crate) shielded_scanned: AtomicBool,
+    /// The last scan was cut short, and none has gone through since: the
+    /// balance, its notes and what is pending are as the scan before left them.
+    pub(crate) shielded_behind: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the
     /// sync reads say syncing from an ask on, before its pass starts.
     pub(crate) shielded_refreshes: ShieldedRefreshes,
@@ -855,6 +858,7 @@ impl PlatformRuntime {
             shielded_scan_began: AtomicU64::new(0),
             shielded_missed: Mutex::default(),
             shielded_scanned: AtomicBool::new(false),
+            shielded_behind: AtomicBool::new(false),
             shielded_refreshes: ShieldedRefreshes::default(),
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
@@ -1016,8 +1020,14 @@ impl PlatformRuntime {
         self.enabled && guard(&self.supervisor).as_ref().is_some_and(|s| s.running)
     }
 
-    /// How long a pass's scan may read nothing before a waiting read takes
-    /// its turn ([`super::shielded_pool::SCAN_STALLS`]).
+    /// A scan is asked for, or the last one was cut short: the account is not
+    /// up to date though no pass runs.
+    pub(super) fn shielded_sync_due(&self) -> bool {
+        self.shielded_refreshes.active() || self.shielded_behind.load(Ordering::Acquire)
+    }
+
+    /// How long a pass's scan may read nothing before a waiting read ends
+    /// it ([`super::shielded_pool::SCAN_STALLS`]).
     pub(super) fn scan_stalls(&self) -> Duration {
         #[cfg(test)]
         if let Some(stalls) = *guard(&self.scan_stalls) {

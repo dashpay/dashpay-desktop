@@ -461,3 +461,77 @@ fn a_kill_right_after_the_cut_loses_nothing() {
 fn a_whole_scan_is_read_again_by_the_next_start_too() {
     start_again_after("whole");
 }
+
+/// The library's first scan of the session, silent once it has read one of its
+/// two chunks, or both with only requests left that nobody answers, while the
+/// balance is read every few moments. No read ends it: the balance has no
+/// reading before it, and nothing may say that Shielded was looked through.
+/// Once it gets on it finds everything once.
+#[cfg(unix)]
+#[test]
+fn no_read_ends_the_first_scan_of_a_session() {
+    for chunks in [1, 2] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let options = crate::SessionOptions {
+            sdk: Some(two_chunks()),
+            ..options()
+        };
+        let (session, wallet) = unbound_launch_with(&engine, options);
+        assert!(bind(&engine, &session, wallet));
+        *session.platform.scan_stalls.lock().unwrap() = Some(Duration::from_millis(100));
+        let (silent, reached) = std::sync::mpsc::channel();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        stands_after(&session, chunks, silent, gone);
+        let m = session.manager().unwrap();
+        *session.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let scan = tokio::spawn(async move { m.shielded_sync().sync_now(true).await });
+                assert!(!scan.await.unwrap().is_empty(), "the scan was cut");
+            })
+        }));
+        let scan = pass(&session, false);
+        reached.recv_timeout(Duration::from_secs(60)).unwrap();
+        let dashpay = session.dashpay(wallet);
+        let reads: Vec<_> = (0..3)
+            .map(|_| {
+                let s = Arc::clone(&session);
+                (session.rt).spawn(async move { s.dashpay(wallet).shielded_status().await })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(reads.iter().all(|read| !read.is_finished()));
+        let info = engine.block_on(dashpay.shielded_sync_info()).unwrap();
+        assert_eq!((info.established, info.used), (false, Some(false)));
+        let appdb = session.live().unwrap().appdb;
+        assert!(!pool::read_rest_clock(&appdb, wallet).unwrap().scanned);
+        go.send(()).unwrap();
+        for read in reads {
+            let status = engine.block_on(read).unwrap().unwrap();
+            assert_eq!((status.ready, status.balance), (true, 2 * VALUE));
+        }
+        engine.block_on(scan).unwrap();
+        assert!(engine.block_on(pass(&session, true)).unwrap());
+        assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2));
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
+/// The library's scan says on `silent` that it has read `chunks` of them, and
+/// stands until `gone`.
+#[cfg(unix)]
+fn stands_after(
+    session: &Arc<NetworkSession>,
+    chunks: u64,
+    silent: std::sync::mpsc::Sender<()>,
+    gone: std::sync::mpsc::Receiver<()>,
+) {
+    let s = Arc::clone(session);
+    *session.hub.shielded_batch_probe.lock().unwrap() = Some(Box::new(move || {
+        if chunks > 1 {
+            return stands_after(&s, chunks - 1, silent, gone);
+        }
+        silent.send(()).unwrap();
+        tokio::task::block_in_place(|| gone.recv_timeout(AT_ONCE)).unwrap();
+    }));
+}

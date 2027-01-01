@@ -1245,7 +1245,7 @@ impl DashPay {
             &self.session,
             wallet,
             progress_id,
-            call,
+            move_progress::limited(&self.session, call),
             move_progress::shield_outcome,
         )
         .await
@@ -1550,6 +1550,12 @@ impl DashPay {
             )
             .await
         });
+        let call = async {
+            match purpose {
+                super::MovePurpose::Own => move_progress::limited(&self.session, call).await,
+                super::MovePurpose::Payment => call.await,
+            }
+        };
         let moved = move_progress::report_move(
             &self.session,
             wallet,
@@ -1588,8 +1594,9 @@ impl DashPay {
     /// while it is still checked against the wallet as it is now (the stage
     /// `checkTransfer`): `true` when nothing of it was signed, and nothing
     /// will be; its own call then ends `platform.cancelled`, the grant kept.
-    /// `false` once its grant is spent, and where no such move runs. A check
-    /// that takes longer than a minute ends the same way by itself.
+    /// `false` once its grant is spent, and where no such move runs. The check
+    /// of a move the user has just approved for the wallet's own balances ends
+    /// the same way by itself after a minute.
     pub fn cancel_move_check(&self, progress_id: u32) -> Result<bool, ShieldedError> {
         let _op = self
             .session

@@ -474,3 +474,67 @@ fn the_platform_shield_is_gated_by_protocol_version_only() {
         assert_eq!(out.state, PlatformActivityState::Done, "{network:?}");
     }
 }
+
+/// Everything on the Platform addresses, moved as the figure its quote showed:
+/// the same inputs and debit as `All` gives while the balance stands, what was
+/// approved and no less once it has grown, and nothing at all, the approval
+/// unused, once it has fallen (`All` would sign the smaller rest).
+#[test]
+fn a_whole_balance_moved_as_its_quoted_figure_is_what_was_approved_or_nothing() {
+    for to_core in [true, false] {
+        for change in [0i64, 1, -1] {
+            let w = world(World::new());
+            let (a, b) = (w.address(0), w.address(1));
+            w.net.fund(a, 3 * DASH);
+            w.net.fund(b, 2 * DASH);
+            let all = WithdrawAmount::All;
+            let (figure, debit) = if to_core {
+                let quote = w.quote_of(all).unwrap();
+                let exact = w.quote_of(credits(quote.withdrawal_credits)).unwrap();
+                assert_eq!(
+                    (
+                        exact.withdrawal_credits,
+                        exact.credits,
+                        exact.expected_duffs
+                    ),
+                    (
+                        quote.withdrawal_credits,
+                        quote.credits,
+                        quote.expected_duffs
+                    )
+                );
+                (quote.withdrawal_credits, quote.grant.max_credits)
+            } else {
+                let quote = w.shield_quote(all).unwrap();
+                let exact = w.shield_quote(credits(quote.credits)).unwrap();
+                assert_eq!(
+                    (exact.credits, exact.debit_credits, &exact.inputs),
+                    (quote.credits, quote.debit_credits, &quote.inputs)
+                );
+                (quote.credits, quote.grant.max_credits)
+            };
+            let grant = w.f.grant(debit);
+            match change {
+                1 => w.net.fund(b, DASH),
+                -1 => w.net.lose(b, DASH),
+                _ => {}
+            }
+            let moved = if to_core {
+                let to = w.receives_at();
+                w.move_to(credits(figure), &to, &grant)
+                    .map(|out| out.credits)
+            } else {
+                w.shield_as(credits(figure), &grant).map(|out| out.credits)
+            };
+            if change < 0 {
+                assert_eq!(moved.unwrap_err().code(), "platform.insufficient_credits");
+                assert!(w.net.sent().is_empty(), "nothing was signed");
+                assert!(w.f.unused(&grant));
+            } else {
+                moved.unwrap();
+                let taken: u64 = w.net.sent()[0].values().map(|(_, c)| *c).sum();
+                assert_eq!(taken, if to_core { figure } else { figure + pool_fee() });
+            }
+        }
+    }
+}
