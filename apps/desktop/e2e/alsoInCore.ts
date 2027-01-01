@@ -8,7 +8,11 @@ import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 export const ALSO_IN_CORE =
   "If you use this wallet in Dash Core too, Dash Core can miss payments you make here. It can then show too much Dash, and a payment from it may never confirm. Before you pay from Dash Core, unlock the wallet there and choose Window ▸ Repair ▸ Rescan Chain.";
 
-export const notes = (page: Page) => page.locator('[data-testid$="also-in-core"]');
+/** In their place for an export as a dumpwallet file. */
+export const ONLY_THESE_KEYS =
+  "This file holds only the keys your wallet has now. Dash Core won't see Dash at addresses the wallet makes later. To use the wallet in both, export it in another format.";
+
+export const notes = (page: Page) => page.locator('[data-testid$="also-in-core"], [data-testid$="core-note"]');
 
 export const openExport = async (page: Page) => {
   await page.getByTestId("settings-export").click();
@@ -53,7 +57,7 @@ export const ordinaryPhrase = (page: Page) => page.getByTestId("restore-input").
 
 /** Each place, from where the app starts. `settings`: opens that page of Settings. `answer`: a phone's PIN.
  * `button`: what goes on from there, or what is under the note in a phone's sheet of options. */
-export const places = (settings: (page: Page, tab: "backups" | "advanced") => Promise<unknown>, answer?: Go): Record<string, { scenario: string; go: Go; note: string; button: string }> => {
+export const places = (settings: (page: Page, tab: "backups" | "advanced") => Promise<unknown>, answer?: Go): Record<string, { scenario: string; go: Go; note: string; button: string; says?: string }> => {
   const toRestoreFile = async (page: Page) => {
     if (answer) await page.getByTestId("onboarding-advanced").click();
     await page.getByTestId("onboarding-restore-file").click();
@@ -62,15 +66,22 @@ export const places = (settings: (page: Page, tab: "backups" | "advanced") => Pr
   return {
     export: {
       scenario: "funded",
-      note: "settings-export-also-in-core",
+      note: "settings-export-core-note",
       button: answer ? "settings-export-passphrase-pin-key-0" : "settings-export-passphrase-submit",
       go: async (page) => (await settings(page, "advanced"), await openExport(page), await exportsAs(page, "walletdat")),
     },
     exported: {
       scenario: "funded",
-      note: "settings-export-done-also-in-core",
+      note: "settings-export-done-core-note",
       button: "settings-export-close",
       go: async (page) => (await settings(page, "advanced"), await openExport(page), await exportsAs(page, "descriptors"), await exported(page, answer)),
+    },
+    "export-dumpwallet": {
+      scenario: "funded",
+      note: "settings-export-core-note",
+      button: answer ? "settings-export-passphrase-pin-key-0" : "settings-export-passphrase-submit",
+      says: ONLY_THESE_KEYS,
+      go: async (page) => (await settings(page, "advanced"), await openExport(page)),
     },
     import: {
       scenario: "funded",

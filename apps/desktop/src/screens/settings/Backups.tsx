@@ -24,7 +24,7 @@ import { detailDate } from "../../format/tx";
 import { walletDisplayName } from "../../format/walletName";
 import { formatLocale, useT } from "../../i18n";
 import { failureText, useModel } from "../../onboarding/model";
-import { BackupModel, deletedByKeep, ExportModel, FilesText, folderErrorText, followedByCore, ImportFileModel, ImportKeysModel, isCoreFile, keepAsks, KEY_KINDS, saysHowToCopy, type ImportDone, type KeyKind } from "../../settings/files";
+import { BackupModel, coreExportNote, deletedByKeep, ExportModel, FilesText, folderErrorText, ImportFileModel, ImportKeysModel, isCoreFile, keepAsks, KEY_KINDS, saysHowToCopy, type ImportDone, type KeyKind } from "../../settings/files";
 import { needsItsKeys } from "../../app/needsItsKeys";
 import { useLockTimer } from "../LockScreen";
 import { BackupOutcome } from "./BackupOutcome";
@@ -770,11 +770,9 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               {FilesText.warnings[w]}
             </p>
           ))}
-          {followedByCore(format) && (
-            <p className="sheet-warning" role="note" data-testid="settings-export-also-in-core">
-              {FilesText.alsoInCore}
-            </p>
-          )}
+          <p className="sheet-warning" role="note" data-testid="settings-export-core-note">
+            {coreExportNote(format)}
+          </p>
           {model.encrypted ? (
             <PassphrasePrompt
               testId="settings-export-passphrase"
@@ -804,11 +802,9 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               {FilesText.warnings[w]}
             </p>
           ))}
-          {followedByCore(model.done.format) && (
-            <p className="sheet-warning" role="note" data-testid="settings-export-done-also-in-core">
-              {FilesText.alsoInCore}
-            </p>
-          )}
+          <p className="sheet-warning" role="note" data-testid="settings-export-done-core-note">
+            {coreExportNote(model.done.format)}
+          </p>
           {device.info.capabilities.fileManager && (
             <dl className="detail-list card-l1">
               <DetailRow label={t("settings.backups.file")} testId="settings-export-path">

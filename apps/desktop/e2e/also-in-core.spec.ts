@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ALSO_IN_CORE, coreOnlyPhrase, exported, exportsAs, importFile, notes, openExport, ordinaryPhrase, places, restoreFile } from "./alsoInCore";
+import { ALSO_IN_CORE, coreOnlyPhrase, exported, exportsAs, importFile, notes, ONLY_THESE_KEYS, openExport, ordinaryPhrase, places, restoreFile } from "./alsoInCore";
 import { fixtureUrl } from "./helpers";
 
 // dashpay/dash#8692: with the same wallet in both, Dash Core can miss what was paid here. The app says so where it hands
@@ -19,7 +19,7 @@ for (const [name, place] of Object.entries(PLACES))
     await open(page, place.scenario);
     await place.go(page);
     await expect(notes(page)).toHaveCount(1);
-    await expect(page.getByTestId(place.note)).toHaveText(ALSO_IN_CORE);
+    await expect(page.getByTestId(place.note)).toHaveText(place.says ?? ALSO_IN_CORE);
     const button = page.getByTestId(place.button);
     for (const lang of ["de", "fr", "ru", "uk", "ar"]) {
       await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
@@ -29,19 +29,16 @@ for (const [name, place] of Object.entries(PLACES))
     }
   });
 
-test("an export: for the formats Dash Core goes on with, before and after, never for a dumpwallet file", async ({ page }) => {
+test("an export: each format has its own note, swapped at once, before and after it", async ({ page }) => {
   await open(page, "funded");
   await settings(page, "advanced");
   await openExport(page);
-  await expect(notes(page)).toHaveCount(0);
-  for (const format of ["descriptors", "walletdat"] as const) {
+  for (const [format, says] of [["dumpwallet", ONLY_THESE_KEYS], ["descriptors", ALSO_IN_CORE], ["walletdat", ALSO_IN_CORE], ["dumpwallet", ONLY_THESE_KEYS]] as const) {
     await exportsAs(page, format);
-    await expect(notes(page)).toHaveText([ALSO_IN_CORE]);
+    expect(await notes(page).allTextContents(), format).toEqual([says]);
   }
-  await exportsAs(page, "dumpwallet");
-  await expect(notes(page)).toHaveCount(0);
   await exported(page);
-  await expect(notes(page)).toHaveCount(0);
+  await expect(notes(page)).toHaveText([ONLY_THESE_KEYS]);
   await page.keyboard.press("Escape");
   await openExport(page);
   await exportsAs(page, "walletdat");
