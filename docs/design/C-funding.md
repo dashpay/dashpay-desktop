@@ -1,6 +1,6 @@
 # C-funding: registration from Platform or Shielded (D-C4), and paying a contact from any balance (D-C5)
 
-Design notes for PLAN-1.0 lane C, items 4 and 5. They settle what the engine slices C4a, C4b, C5a, C5b and the renderer
+Design notes for 1.0's Shielded and Platform work (its plan's lane C), items 4 and 5. They settle what the engine slices C4a, C4b, C5a, C5b and the renderer
 slices C4c, C5c build (split as the "Slices" section lists). D-C4 is an addendum to
 [DP1-02](DP1-02-ownership-model.md) and
 [DP1-09](DP1-09-registration-wizard.md). D-C5 is an addendum to [DP3-01](DP3-01-notes.md) and
