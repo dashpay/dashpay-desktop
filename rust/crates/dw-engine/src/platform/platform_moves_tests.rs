@@ -3477,6 +3477,10 @@ fn reload_derived_to(w: &World, last: u32) {
 
 /// The library loads a stored balance of `address`.
 fn load_balance(w: &World, address: PlatformAddress) {
+    load_credits(w, address, 9 * DASH);
+}
+
+fn load_credits(w: &World, address: PlatformAddress, credits: u64) {
     w.call(move |_, _, wallet, _| async move {
         let PlatformAddress::P2pkh(hash) = address else {
             panic!("the account's addresses are P2PKH");
@@ -3487,10 +3491,111 @@ fn load_balance(w: &World, address: PlatformAddress) {
             .platform_payment_managed_account_at_index_mut(0)
             .unwrap()
             .address_balances
-            .insert(PlatformP2PKHAddress::new(hash), 9 * DASH);
+            .insert(PlatformP2PKHAddress::new(hash), credits);
         Ok(())
     })
     .unwrap();
+}
+
+/// The payment account's addresses at `indices`, derived or not.
+fn addresses_at<const N: usize>(w: &World, indices: [u32; N]) -> [PlatformAddress; N] {
+    w.call(move |_, _, wallet, _| async move {
+        let all = with_payment_pool(&wallet, |pool, source| {
+            let mut ahead = pool.clone();
+            let last = *indices.iter().max().unwrap();
+            ahead.generate_addresses(last + 1, source).unwrap();
+            Ok(indices.map(|i| {
+                let address = ahead.address_at_index(i).unwrap();
+                PlatformAddress::try_from(address).unwrap()
+            }))
+        });
+        Ok(all.await?)
+    })
+    .unwrap()
+}
+
+/// The derived addresses below `end` that are free to hand out.
+fn free_below(w: &World, end: u32) -> Vec<u32> {
+    w.call(move |_, _, wallet, _| async move {
+        let free = with_payment_pool(&wallet, |pool, _| {
+            let all = pool.addresses().range(..end);
+            Ok(all
+                .filter(|(_, info)| info.is_available())
+                .map(|(i, _)| *i)
+                .collect())
+        });
+        Ok(free.await?)
+    })
+    .unwrap()
+}
+
+/// #588: the address last handed out has credits when the wallet opens again:
+/// Receive moves on, though the account derives that one from its own record.
+#[test]
+fn receive_moves_on_from_a_funded_address_after_a_restart() {
+    let w = World::new();
+    assert_eq!(w.receive_address().index, 0);
+    let [first] = addresses_at(&w, [0]);
+    for last in [0, 3] {
+        reload_derived_to(&w, last);
+        load_balance(&w, first);
+        assert_eq!(w.receive_address().index, 1);
+    }
+}
+
+/// #588: a stored zero is no sign that an address was used: it can be read and
+/// spent from, and is still free to hand out. One with credits beside it is not.
+#[test]
+fn an_address_loaded_with_nothing_stays_free_to_receive_on() {
+    let w = World::new();
+    let [empty, funded] = addresses_at(&w, [3, 5]);
+    reload_derived_to(&w, 0);
+    load_credits(&w, empty, 0);
+    load_balance(&w, funded);
+    w.net.fund(empty, 2 * DASH);
+    w.net.fund(funded, 3 * DASH);
+    assert_eq!(w.quote(WithdrawAmount::All).unwrap().credits, 5 * DASH);
+    assert_eq!(free_below(&w, 6), [0, 1, 2, 3, 4]);
+}
+
+/// #588: an account with a long history: the search goes on past one window as
+/// long as it finds addresses, in one call.
+#[test]
+fn every_loaded_address_within_reach_of_another_pays() {
+    let w = World::new();
+    let far = addresses_at(&w, [1_000, 1_001, 2_900]);
+    reload_derived_to(&w, 0);
+    for address in far {
+        load_balance(&w, address);
+        w.net.fund(address, 2 * DASH);
+    }
+    assert_eq!(w.quote(WithdrawAmount::All).unwrap().credits, 6 * DASH);
+}
+
+/// #588: an address the search does not find keeps no other from paying, and is
+/// not looked for again at every quote, but is in a search for another.
+#[test]
+fn a_loaded_address_out_of_reach_is_looked_for_once() {
+    let w = World::new();
+    let [own, lost, step] = addresses_at(&w, [0, 1_500, 700]);
+    reload_derived_to(&w, 0);
+    w.net.fund(own, 2 * DASH);
+    w.net.fund(lost, 2 * DASH);
+    load_balance(&w, lost);
+    let id = w.f.wallet.0;
+    let looked_to = |a| NOT_FOUND.lock().unwrap().get(&(id, a)).copied();
+    for _ in 0..2 {
+        assert_eq!(w.quote(WithdrawAmount::All).unwrap().credits, 2 * DASH);
+        assert_eq!(looked_to(lost), Some(1_001));
+    }
+    (NOT_FOUND.lock().unwrap()).insert((id, step), 1_001);
+    load_balance(&w, step);
+    w.net.fund(step, 2 * DASH);
+    let quoted = || w.quote(WithdrawAmount::All).unwrap().credits;
+    assert_eq!(quoted(), 2 * DASH, "both are known not to be there");
+    NOT_FOUND.lock().unwrap().remove(&(id, step));
+    assert_eq!(quoted(), 6 * DASH, "one found leads to the other");
+    NOT_FOUND.lock().unwrap().remove(&(id, lost));
 }
 
 /// #588: with every derived address used, the next one to receive on is past an
@@ -3516,7 +3621,6 @@ fn an_address_loaded_from_disk_is_not_the_next_to_receive_on() {
 /// the stored ones, and it is never handed out to receive on.
 #[test]
 fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
-    use key_wallet::managed_account::address_pool::AddressState;
     let w = World::new();
     let far = (w.pool.iter().copied())
         .find(|a| index_of(&w, bech32m(a, w.network())) == Some(5))
@@ -3536,15 +3640,8 @@ fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
     assert_eq!(sent[0].keys().collect::<Vec<_>>(), vec![&far]);
     assert_eq!(sent[0][&far].0, 1, "the proof's nonce, and one");
     assert_eq!(w.net.credits(them), DASH);
-    let free = w.call(|_, _, wallet, _| async move {
-        let free = with_payment_pool(&wallet, |pool, _| {
-            let unused = |i: &u32| pool.addresses()[i].state == AddressState::Available;
-            Ok((0..=5).filter(unused).collect::<Vec<_>>())
-        });
-        Ok(free.await?)
-    });
     assert_eq!(
-        free.unwrap(),
+        free_below(&w, 6),
         [0, 1, 2, 3, 4],
         "never given out to receive on"
     );

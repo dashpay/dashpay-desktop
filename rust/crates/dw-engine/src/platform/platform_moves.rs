@@ -3725,55 +3725,51 @@ async fn cached(wallet: &PlatformWallet) -> BTreeMap<PlatformAddress, u64> {
 /// derived, and those the library loaded a balance of from disk that lie past
 /// it, derived first. The library's own selection takes both
 /// (`candidate_address_set`), so a reopened wallet can spend from an address no
-/// sync has derived again yet (#588). Balances and nonces are never read from
-/// here: every plan takes them from its proof.
+/// sync has derived again yet (#588). One with credits is marked used, derived or
+/// not before, so Receive passes over it; a stored zero says nothing of that, as
+/// the library keeps one for every address it looked at. Balances and nonces are
+/// never read from here: every plan takes them from its proof.
 pub(crate) async fn pool(
     wallet: &PlatformWallet,
 ) -> Result<BTreeMap<PlatformAddress, DerivationPath>, PlatformError> {
-    let (pool, loaded) = derived_and_loaded(wallet).await?;
-    let missing: BTreeSet<PlatformAddress> = (loaded.into_iter())
-        .filter(|a| !pool.contains_key(a))
+    let account = loaded_account(wallet).await?;
+    if account.missing.is_empty() && account.unmarked.is_empty() {
+        return Ok(account.derived);
+    }
+    let found = search(wallet, account.missing.keys().copied().collect()).await?;
+    let used: BTreeSet<u32> = (found.iter())
+        .filter(|(address, _)| account.missing[address] > 0)
+        .map(|(_, index)| *index)
+        .chain(account.unmarked)
         .collect();
-    if missing.is_empty() {
-        return Ok(pool);
+    if found.is_empty() && used.is_empty() {
+        return Ok(account.derived);
     }
     with_payment_pool(wallet, |pool, source| {
-        derive_to(pool, source, &missing)?;
-        // Platform has seen them: none is an unused receive address.
-        let used: Vec<u32> = (pool.addresses().iter())
-            .filter(|(_, info)| {
-                PlatformAddress::try_from(info.address.clone()).is_ok_and(|a| missing.contains(&a))
-            })
-            .map(|(index, _)| *index)
-            .collect();
-        for index in used {
-            mark_index_used(pool, index)?;
+        if let Some(deepest) = found.values().max() {
+            let next = pool.highest_generated().map_or(0, |h| h + 1);
+            (pool.generate_addresses((deepest + 1).saturating_sub(next), source)).map_err(|e| {
+                PlatformError::Internal {
+                    detail: e.to_string(),
+                }
+            })?;
         }
-        Ok(())
+        (used.into_iter()).try_for_each(|index| mark_index_used(pool, index))
     })
     .await?;
-    let (pool, _) = derived_and_loaded(wallet).await?;
-    let lost = missing.iter().filter(|a| !pool.contains_key(a)).count();
-    if lost > 0 {
-        tracing::warn!(
-            lost,
-            "addresses with a stored balance are not this account's within the search window"
-        );
-    }
-    Ok(pool)
+    Ok(loaded_account(wallet).await?.derived)
 }
 
-/// The payment account's derived addresses with their paths, and every address
-/// the library holds a balance of.
-async fn derived_and_loaded(
-    wallet: &PlatformWallet,
-) -> Result<
-    (
-        BTreeMap<PlatformAddress, DerivationPath>,
-        Vec<PlatformAddress>,
-    ),
-    PlatformError,
-> {
+/// What [`pool`] finds in the payment account.
+struct LoadedAccount {
+    derived: BTreeMap<PlatformAddress, DerivationPath>,
+    /// The stored balance of each address not derived.
+    missing: BTreeMap<PlatformAddress, u64>,
+    /// The derived ones with credits and still free to hand out.
+    unmarked: BTreeSet<u32>,
+}
+
+async fn loaded_account(wallet: &PlatformWallet) -> Result<LoadedAccount, PlatformError> {
     let wm = wallet.wallet_manager().read().await;
     let info = wm
         .get_wallet_info(&wallet.wallet_id())
@@ -3784,16 +3780,89 @@ async fn derived_and_loaded(
         .ok_or_else(|| PlatformError::Internal {
             detail: "the wallet has no Platform payment account".into(),
         })?;
-    let derived = (account.addresses.addresses().values())
-        .filter_map(|a| {
-            let p2pkh = PlatformP2PKHAddress::from_address(&a.address).ok()?;
-            Some((PlatformAddress::P2pkh(p2pkh.to_bytes()), a.path.clone()))
-        })
+    let mut missing: BTreeMap<PlatformAddress, u64> = (account.address_balances.iter())
+        .map(|(a, credits)| (PlatformAddress::P2pkh(a.to_bytes()), *credits))
         .collect();
-    let loaded = (account.address_balances.keys())
-        .map(|a| PlatformAddress::P2pkh(a.to_bytes()))
-        .collect();
-    Ok((derived, loaded))
+    let (mut derived, mut unmarked) = (BTreeMap::new(), BTreeSet::new());
+    for (index, info) in account.addresses.addresses() {
+        let Ok(p2pkh) = PlatformP2PKHAddress::from_address(&info.address) else {
+            continue;
+        };
+        let address = PlatformAddress::P2pkh(p2pkh.to_bytes());
+        if missing.remove(&address).is_some_and(|credits| credits > 0) && info.is_available() {
+            unmarked.insert(*index);
+        }
+        derived.insert(address, info.path.clone());
+    }
+    Ok(LoadedAccount {
+        derived,
+        missing,
+        unmarked,
+    })
+}
+
+/// How far each address [`search`] did not find was looked for. An account's
+/// addresses never change, so nothing is derived for it again until the pool has
+/// grown past that.
+static NOT_FOUND: std::sync::Mutex<BTreeMap<([u8; 32], PlatformAddress), u32>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The indices of `missing` past what the payment account has derived, on a copy
+/// of its pool and off the wallet's lock: round after round of
+/// [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW) while each finds one. The
+/// rest are said in the log, and the account goes on without them.
+async fn search(
+    wallet: &PlatformWallet,
+    mut missing: BTreeSet<PlatformAddress>,
+) -> Result<BTreeMap<PlatformAddress, u32>, PlatformError> {
+    use crate::restore::SEARCH_WINDOW;
+    let id = wallet.wallet_id();
+    let (mut ahead, source) =
+        with_payment_pool(wallet, |pool, source| Ok((pool.clone(), source.clone()))).await?;
+    let next = ahead.highest_generated().map_or(0, |h| h + 1);
+    let searched = {
+        let known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        let far = |a| (known.get(&(id, a))).is_some_and(|end| *end >= next + SEARCH_WINDOW);
+        missing.iter().all(|a| far(*a))
+    };
+    if searched {
+        return Ok(BTreeMap::new());
+    }
+    let (found, missing, end) = tokio::task::spawn_blocking(move || {
+        let (mut found, mut end) = (BTreeMap::new(), next);
+        loop {
+            ahead.generate_addresses(SEARCH_WINDOW, &source)?;
+            let before = found.len();
+            for (index, info) in ahead.addresses().range(end..) {
+                if let Ok(address) = PlatformAddress::try_from(info.address.clone())
+                    && missing.remove(&address)
+                {
+                    found.insert(address, *index);
+                }
+            }
+            end += SEARCH_WINDOW;
+            if missing.is_empty() || found.len() == before {
+                return Ok::<_, key_wallet::Error>((found, missing, end));
+            }
+        }
+    })
+    .await
+    .map_err(|e| PlatformError::Internal {
+        detail: e.to_string(),
+    })?
+    .map_err(|e| PlatformError::Internal {
+        detail: e.to_string(),
+    })?;
+    if !missing.is_empty() {
+        tracing::warn!(
+            lost = missing.len(),
+            end,
+            "addresses with a stored balance are not this account's as far as it was searched"
+        );
+        let mut known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        known.extend(missing.into_iter().map(|a| ((id, a), end)));
+    }
+    Ok(found)
 }
 
 /// `DashPay::platform_addresses`: the cached balances; `movable_credits`
@@ -6086,7 +6155,7 @@ pub(crate) async fn next_receive(
 ) -> Result<(PlatformAddress, u32), PlatformError> {
     let _issue = session.address_issue.lock().await;
     let handed_out = retire_handed_out(session, wallet).await?;
-    // Marks the addresses a balance was loaded of as used.
+    // Marks the addresses with loaded credits used.
     pool(wallet).await?;
     let key = key_wallet::account::account_collection::PlatformPaymentAccountKey {
         account: ACCOUNT,
