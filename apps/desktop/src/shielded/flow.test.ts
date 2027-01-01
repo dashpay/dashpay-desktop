@@ -1028,7 +1028,8 @@ describe("a move of several transitions", () => {
   });
 
   it("asks for a grant for the payment to someone else, and names none for a move of its own", async () => {
-    const { flow, vault } = setup();
+    const { flow, api, vault } = setup();
+    api.shieldedSend.mockResolvedValue(SPEND);
     const asked = async (kind: "out" | "send", request: ShieldedRequest) => {
       flow.close();
       flow.begin(kind);
