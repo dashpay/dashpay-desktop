@@ -1021,8 +1021,16 @@ fn an_exit_on_a_read_behind_its_landed_top_up_is_answered_changed() {
     assert_eq!(w.sent(), 1, "nothing signed");
     assert_eq!(w.moves().len(), 1, "nothing recorded");
 
+    // Nor is another move quoted on that read, and one quoted on a current read
+    // is refused on it.
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    w.net.lag(a, false);
     let again = w.quote(WithdrawAmount::All).unwrap();
     assert_eq!(again.exit_of, None);
+    w.net.lag(a, true);
     assert_eq!(
         w.exit(&again, &w.f.grant(again.credits))
             .unwrap_err()
