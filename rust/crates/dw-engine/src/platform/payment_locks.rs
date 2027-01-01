@@ -1134,8 +1134,8 @@ impl NetworkSession {
     }
 
     /// [`Self::contact_pay_of`]'s gates before any source's (C-funding P2):
-    /// the arguments, the live payee, the pair's lock and rule 5 on the
-    /// payee. Nothing is taken: a refusal keeps the grant and every address.
+    /// the arguments, the live payee, the pair's lock, rule 5 on the payee and
+    /// what the grant was issued for. Nothing is taken: a refusal keeps the grant and every address.
     pub(crate) async fn pay_gates(
         &self,
         id: WalletId,
@@ -1149,14 +1149,14 @@ impl NetworkSession {
             }
             .into());
         }
-        if call.source == PaymentSource::Platform {
-            let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
-            (self.platform.grant_terms).check(&call.grant, id, &payment)?;
-        }
         check_payee(self.payee_state_live(id, &pair).await?, false)?;
         self.check_payment_lock(id, &pair, None)?;
         (self.money_gate(Subject::Payee(id, pair)).await)
             .map_err(|refusal| ContactError::Platform(refusal.platform()))?;
+        if call.source == PaymentSource::Platform {
+            let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
+            (self.platform.grant_terms).check(&call.grant, id, &payment)?;
+        }
         Ok(pair)
     }
 

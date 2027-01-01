@@ -668,11 +668,25 @@ fn a_contact_pay_from_balance_lease_pays_once() {
             Some(PaymentSource::Platform),
         ))
         .unwrap();
-    let out = f.paid(&net, BOB, PAY, &lease).unwrap();
-    assert_eq!(out.state, PayoutState::Sent);
-    let again = f.paid(&net, BOB, PAY, &lease).unwrap_err();
+    let pay = || f.pay_under(&net, BOB, PAY, &lease).unwrap();
+    assert_eq!(pay().unwrap().state, PayoutState::Sent);
+    let again = pay().unwrap_err();
     assert_eq!(code(&again), "platform.lease_expired", "{again:?}");
     assert_eq!(net.sent().len(), 1, "signed once");
+}
+
+/// Past the newest named grants kept, an older one is revoked: it never turns
+/// into a grant that pays anything else.
+#[test]
+fn a_named_grant_no_longer_kept_is_revoked() {
+    let f = fixture(false);
+    let first = f.op_grant(debit());
+    f.name_payment(&first, BOB, PAY);
+    for n in 0..256 {
+        assert!(f.unused_grant(&first), "{n}");
+        f.name_payment(&format!("another {n}"), BOB, PAY);
+    }
+    assert!(!f.unused_grant(&first));
 }
 
 /// #576: a payout is paid only under a grant issued for it: this contact, this

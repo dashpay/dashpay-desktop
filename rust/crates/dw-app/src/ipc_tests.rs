@@ -2961,6 +2961,43 @@ fn platform_grant(demo: &Demo, wallet: &Value) -> Value {
         .clone()
 }
 
+/// A `platformOp` grant asked for a payment is that payment's: a flow that pays
+/// contacts from a balance begins from it and from no grant asked for nothing.
+#[test]
+fn a_grant_is_issued_for_the_payment_it_names() {
+    let demo = launched_on_mainnet();
+    demo.ok("switch_network", json!({ "network": "testnet" }));
+    let (wallet, _) = mainnet_wallet_and_draft(&demo);
+    let (me, them) = ("11111111111111111111111111111112", "11111111111111111111111111111113");
+    let authorize = |to: Value| {
+        let mut purpose = json!({ "kind": "platformOp", "maxDuffs": 0, "maxCredits": "1000" });
+        if !to.is_null() {
+            purpose["to"] = to;
+        }
+        let credential = json!({ "kind": "unencrypted" });
+        json!({ "purpose": purpose, "walletId": wallet, "credential": credential })
+    };
+    let begin = |grant: &Value| {
+        json!({
+            "walletId": wallet, "flow": "contactPayFromBalance", "grants": [grant["id"]],
+            "source": "platform",
+        })
+    };
+    let plain = demo.ok("authorize", authorize(Value::Null));
+    demo.err("begin_flow", begin(&plain), "platform.grant_invalid");
+    let to = json!({
+        "kind": "contact", "identity": me, "contact": them, "credits": "900", "source": "platform",
+    });
+    let named = demo.ok("authorize", authorize(to));
+    let lease = demo.ok("begin_flow", begin(&named));
+    demo.ok("end_flow", json!({ "lease": lease }));
+    let bad = json!({
+        "kind": "contact", "identity": me, "contact": "nobody", "credits": "900",
+        "source": "platform",
+    });
+    demo.err("authorize", authorize(bad), "invalid_argument");
+}
+
 /// After a refused switch: the window, its session, its drafts and the
 /// choice are as they were, and the vault was not locked (a grant issued
 /// before still opens a flow).
