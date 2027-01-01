@@ -171,6 +171,8 @@ export function SupportSheet({ onClose, refused = null }: { onClose: () => void;
   const sync = useSyncStatus().raw;
   const compact = useCompact();
   const logs = useLogsFolder();
+  const [links] = useState(() => new LinkOpener(backend));
+  useModel(links);
   const [kind, setKind] = useState<"issue" | "feature">("issue");
   const kindId = useId();
   const kindMenu = (
@@ -257,9 +259,14 @@ export function SupportSheet({ onClose, refused = null }: { onClose: () => void;
         )}
       </div>
       {device.info.capabilities.fileManager && <LogsFolderNote failed={logs.failed} />}
-      <DashButton variant="plainBlue" onClick={() => void backend.openProjectLink("issues")} data-testid="contact-support-issues">
+      <DashButton variant="plainBlue" onClick={() => void links.open("issues")} data-testid="contact-support-issues">
         {t("settings.about.support.issues")}
       </DashButton>
+      {links.failed && (
+        <p className="form-problem" role="alert" data-testid="contact-support-link-failed">
+          {links.failed.url === null ? t("onboarding.error.generic") : <FailedLink url={links.failed.url} />}
+        </p>
+      )}
     </Sheet>
   );
 }

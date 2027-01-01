@@ -18,12 +18,14 @@ const ALLOWED_LINK_ELEMENTS = new Set([
   "screens/TxDetailSheet.tsx\0tx-detail-explorer",
 ]);
 
-// plainBlue that is not itself the external-opener call: About's three project links,
+// plainBlue that is not itself the external-opener call: About's three project links
+// and the one in its report,
 // the transfer explorer (it clears an error, then opens), and the store-refusal report button.
 const ALLOWED_PLAIN_BLUE = new Set([
   "screens/settings/About.tsx\0settings-link-issues",
   "screens/settings/About.tsx\0settings-link-sourceCode",
   "screens/settings/About.tsx\0settings-link-website",
+  "screens/settings/About.tsx\0contact-support-issues",
   "components/TransferOutcome.tsx\0explorerTestId",
   "screens/StoreRefusal.tsx\0`${testId}-button-${b.key}`",
 ]);

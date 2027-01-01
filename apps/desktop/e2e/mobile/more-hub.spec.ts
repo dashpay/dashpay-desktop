@@ -204,6 +204,19 @@ test("Report a problem shares the report with the app's log, a feature request w
   await expect.poll(() => page.evaluate(() => (window as unknown as { __shared: { supportLog?: boolean }[] }).__shared.map((s) => s.supportLog))).toEqual([true, false]);
 });
 
+test("Report a problem names the issues page when the browser doesn't open", async ({ page }) => {
+  await openPhone(page);
+  await page.evaluate(() => (window.__dwFixture!.world.linkOpenFails = true));
+  await fromMore(page, "help-contact");
+  await expect(page.getByTestId("contact-support-link-failed")).toHaveCount(0);
+  await page.getByTestId("contact-support-issues").tap();
+  await expect(page.getByTestId("contact-support-link-failed")).toContainText("github.com/dashpay/dashpay-desktop/issues");
+  await page.evaluate(() => (window.__dwFixture!.world.linkOpenFails = false));
+  await page.getByTestId("contact-support-issues").tap();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.linksOpened)).toEqual(["issues", "issues"]);
+  await expect(page.getByTestId("contact-support-link-failed")).toHaveCount(0);
+});
+
 test("the top bar: nothing for one wallet without DashPay, the profile once joined, the switcher for two", async ({ page }) => {
   await openPhone(page);
   await expect(page.getByTestId("hero")).toBeVisible();
