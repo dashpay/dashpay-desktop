@@ -33,7 +33,7 @@ import { TrezorPromptHost } from "../components/TrezorPrompt";
 import { bootAgain, takeSwitchNote } from "../network/switch";
 import { LockScreen, UnlockSheet } from "../screens/LockScreen";
 import { Onboarding } from "../screens/Onboarding";
-import { StorageInUseScreen, StoreNotPrivateScreen, StoreRefusalScreen, StoreRestoreScreen, StoreRetryScreen } from "../screens/StoreRefusal";
+import { ClosingView, StorageInUseScreen, StoreNotPrivateScreen, StoreRefusalScreen, StoreRestoreScreen, StoreRetryScreen } from "../screens/StoreRefusal";
 import { walletConnectNetworkSupported, walletConnectPlatformSupported } from "../walletconnect/model";
 import { ReceivedToaster } from "../screens/notifications/Received";
 import { unreadReceived, useReceived } from "../payments/received";
@@ -959,6 +959,7 @@ export function App() {
   // or the switch is refused; what is under its card takes no input (row 74).
   const switching = useUi((s) => s.switching) !== null;
   const switchRefusal = useUi((s) => s.switchRefusal);
+  const leaving = useUi((s) => s.leaving);
   const trezorPrompt = useTrezorPrompt() !== null;
   // Onboarding and the error screens are the first frame worth showing; the lock screen and the
   // pages say so themselves.
@@ -969,7 +970,9 @@ export function App() {
   return (
     <div className="app" data-testid="app-shell">
       <div className="app-under-switch" inert={switching || restartRequired || trezorPrompt}>
-        {switchRefusal ? (
+        {leaving ? (
+          <ClosingView />
+        ) : switchRefusal ? (
           <StoreRefusalScreen refusal={switchRefusal.refusal} recoveryNetwork={switchRefusal.network} retrying={false}
             onReopen={() => void bootAgain()} onBack={() => void bootAgain()} />
         ) : firstRun ? (

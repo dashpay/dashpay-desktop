@@ -15,6 +15,7 @@ import type { Backend } from "../api/backend";
 import { BackendContext, keys } from "../api/queries";
 import { NOT_PRIVATE_REASONS, RESTORE_CAUSES, RESTORE_HOLD_CAUSES, type NotPrivateData, type RestoreState, type StoreRefusedData, type StoreRestoreData, type StoreScreen } from "../api/storeOpen";
 import { App } from "../app/App";
+import { installDeviceBridge, webDeviceInfo } from "../app/device";
 import { DEFAULT_PREFS, ui } from "../app/ui";
 import {
   notPrivateFailure,
@@ -36,6 +37,7 @@ import { pendingHandlers } from "../fixture/pending";
 import { buildWorld } from "../fixture/scenarios";
 import { t } from "../i18n";
 import { flatten } from "../i18n/core";
+import { variantBase } from "../i18n/deviceCopy";
 import { en } from "../i18n/en";
 import {
   buttonAction,
@@ -184,10 +186,79 @@ describe("the store refusal screen", () => {
 
   it("has every refusal line and button copy.rs names in its catalog, verbatim", () => {
     const named = new Map([...COPY_RS.matchAll(/(?:line|button)\(\s*"(storeUpgrade\.refused\.[\w.]+)",\s*"((?:[^"\\]|\\.)*)",?\s*\)/g)].map((m) => [m[1], m[2]]));
-    const catalog = [...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.refused."));
+    const catalog = [...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.refused.") && variantBase(k) === null);
     expect(named.size).toBeGreaterThan(20);
     expect(catalog.sort()).toEqual([...named.keys()].sort());
     for (const [key, english] of named) expect(ENGLISH.get(key), key).toBe(english);
+  });
+
+  describe("on a phone, where removing the app deletes the wallet data", () => {
+    const back = /reinstall|install (?:that|the latest) version|(?:an|any) earlier version|earlier versions|version you used before/i;
+    const phone = (os: "ios" | "android") => installDeviceBridge({ info: webDeviceInfo("", `?device=${os}`) });
+    afterEach(() => installDeviceBridge({ info: webDeviceInfo("", "") }));
+
+    it("never sends the person back to an earlier version", () => {
+      const texts = (k: string) => [ENGLISH.get(k)].filter((m): m is string => typeof m === "string");
+      const sending = [...ENGLISH.keys()].filter((k) => /^(?:storeUpgrade|app\.openFailure)\./.test(k) && variantBase(k) === null && texts(k).some((m) => back.test(m) || /open it with that version/i.test(m)));
+      expect(sending.length).toBeGreaterThan(8);
+      for (const key of sending) {
+        const [text] = texts(`${key}@mobile`);
+        expect(text, key).toBeDefined();
+        expect(text, key).not.toMatch(back);
+      }
+    });
+
+    it("names no restart, folder or hardware wallet, which a phone doesn't have", () => {
+      const shown = (k: string) => ENGLISH.get(`${k}@mobile`) ?? ENGLISH.get(k);
+      for (const key of ENGLISH.keys())
+        if (/^storeUpgrade\.(?:refused|retry|recover|notPrivate|restore\.(?:confirm|refused|noSpace|held|notStarted|incomplete|holdsUnchecked|foreign))\./.test(key) && variantBase(key) === null)
+          expect(shown(key), key).not.toMatch(/restart|\{folder\}|folder|computer|hardware wallet|\bdisk\b/i);
+      for (const key of ["onboarding.failure.storage", "transfer.shielded.closed.inUse", "transfer.shielded.closed.failed"]) {
+        expect(ENGLISH.has(key), key).toBe(true);
+        expect(shown(key), key).not.toMatch(/restart/i);
+      }
+    });
+
+    it.each(["ios", "android"] as const)("says on every refusal not to remove the app (%s)", (os) => {
+      phone(os);
+      for (const [name, refusal] of FIXTURES) {
+        const html = renderRefusal(refusal);
+        expect(html, name).toContain(escaped("Don't remove the app: that deletes the wallet data on this phone"));
+        expect(html, name).not.toMatch(back);
+        expect(html, name).not.toContain("DashPay Desktop");
+      }
+    });
+
+    it("shows that the app closes once Quit or Close is taken, never after a failure or on a computer", async () => {
+      const act = async (ok: boolean) => {
+        const call = vi.fn(() => (ok ? Promise.resolve(null) : Promise.reject(new Error("no"))));
+        const actions = new OpenFailureActions({ quitApp: call, restartApp: call, requestRestore: async () => null, recoverInFreshFolder: async () => null } as unknown as Backend);
+        const seen: boolean[] = [];
+        for (const leave of [actions.quit, actions.restart, actions.restore, actions.recover]) {
+          ui.set({ leaving: false });
+          await leave();
+          seen.push(ui.get().leaving);
+        }
+        ui.set({ leaving: false });
+        expect(call).toHaveBeenCalledTimes(4);
+        return seen;
+      };
+      expect(await act(true)).toEqual([false, false, false, false]);
+      phone("ios");
+      expect(await act(true)).toEqual([true, true, true, true]);
+      expect(await act(false)).toEqual([false, false, false, false]);
+    });
+
+    it("offers Report a problem where a computer's way out is the earlier version", () => {
+      const refusal = STORE_SCREENS.refusedPrevious(FOLDER);
+      const report = "store-refused-button-storeUpgrade.refused.report";
+      expect(button(renderRefusal(refusal), report)).toBeNull();
+      phone("android");
+      const html = renderRefusal(refusal);
+      expect(button(html, report)?.label).toBe("Report a problem");
+      expect(html.indexOf(report)).toBeLessThan(html.indexOf("store-refused-button-storeUpgrade.refused.quit"));
+      expect(html).toContain('data-testid="store-refused-issues-hint"');
+    });
   });
 
   it("marks the keys copy.rs lists as pending MG as pending in its catalog", () => {
@@ -329,7 +400,7 @@ describe("the retry screen", () => {
     const key = (name: string) => new RegExp(`const ${name}: Button = button\\("([^"]+)"`).exec(COPY_RS)?.[1];
     expect(RETRY_BUTTONS).toEqual([key("REPORT"), key("QUIT")]);
     for (const k of RETRY_BUTTONS) expect(buttonAction(k), k).not.toBeNull();
-    expect([...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.retry.")).sort()).toEqual(["storeUpgrade.retry.noSpace.text", "storeUpgrade.retry.noSpace.title"]);
+    expect([...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.retry.") && variantBase(k) === null).sort()).toEqual(["storeUpgrade.retry.noSpace.text", "storeUpgrade.retry.noSpace.title"]);
   });
 
   for (const theme of THEMES)
@@ -636,7 +707,7 @@ describe("the restore screens", () => {
     expect(buttonsOf("restore_no_space")).toEqual(RESTORE_BUTTONS.noSpace.map((k) => `noSpace.${k}`));
     expect(buttonsOf("restore_not_started")).toEqual(RESTORE_BUTTONS.notStarted.map((k) => `notStarted.${k}`));
     expect(RESTORE_BUTTONS.notStarted).toEqual(["restart", "cancel", "report", "quit"]);
-    expect([...ENGLISH.keys()].filter((k) => /^storeUpgrade\.restore\.(refused|noSpace)\./.test(k)).sort()).toEqual([
+    expect([...ENGLISH.keys()].filter((k) => /^storeUpgrade\.restore\.(refused|noSpace)\./.test(k) && variantBase(k) === null).sort()).toEqual([
       "storeUpgrade.restore.noSpace.ok",
       "storeUpgrade.restore.noSpace.text",
       "storeUpgrade.restore.noSpace.title",
@@ -1120,7 +1191,7 @@ describe("the not-private screen", () => {
   it("keeps the copy: the folder in the text, a reason line per reason, Report a problem as Settings labels it", () => {
     expect(N.text).toContain("{folder}");
     expect(N.text.split("\n\n")).toHaveLength(2);
-    expect(Object.keys(N.reason)).toEqual([...NOT_PRIVATE_REASONS]);
+    expect(Object.keys(N.reason).filter((k) => variantBase(k) === null)).toEqual([...NOT_PRIVATE_REASONS]);
     expect(N.report).toBe(en.settings.about.links.issues);
     expect(N.retry).toBe(en.app.tryAgain);
   });
@@ -1256,7 +1327,7 @@ describe("Set up from recovery phrase (Q107 C1)", () => {
   });
 
   it("the confirm carries MG's copy, word for word", () => {
-    expect(RC.confirm).toEqual({ title: "Set up your wallets again?", text: CONFIRM_TEXT, confirm: "Restart and set up", cancel: "Cancel" });
+    expect(RC.confirm).toMatchObject({ title: "Set up your wallets again?", text: CONFIRM_TEXT, confirm: "Restart and set up", cancel: "Cancel" });
   });
 
   const renderConfirm = (busy = false, problem: string | null = null) => renderToStaticMarkup(createElement(RecoverConfirmView, { folder: FOLDER, busy, problem, onConfirm: noop, onClose: noop }));
