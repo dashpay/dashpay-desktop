@@ -2783,6 +2783,47 @@ fn reload_derived_to(w: &World, last: u32) {
     .unwrap();
 }
 
+/// #588: a reopened wallet knows the credits of an address from disk before a
+/// sync derives it again. When only that address can pay, every quote and the
+/// spend itself draw on it, at the amount and nonce the proof shows and not at
+/// the stored ones, and it is never handed out to receive on.
+#[test]
+fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
+    let w = World::new();
+    let far = (w.pool.iter().copied())
+        .find(|a| index_of(&w, bech32m(a, w.network())) == Some(5))
+        .unwrap();
+    w.net.fund(far, 5 * DASH);
+    reload_derived_to(&w, 0);
+    w.call(move |_, _, wallet, _| async move {
+        let PlatformAddress::P2pkh(hash) = far else {
+            panic!("the account's addresses are P2PKH");
+        };
+        let mut wm = wallet.wallet_manager().write().await;
+        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        (info.core_wallet)
+            .platform_payment_managed_account_at_index_mut(0)
+            .unwrap()
+            .address_balances
+            .insert(PlatformP2PKHAddress::new(hash), 9 * DASH);
+        Ok(())
+    })
+    .unwrap();
+
+    let moved = w.quote(WithdrawAmount::All).unwrap();
+    assert_eq!(moved.credits, 5 * DASH, "the proved balance");
+    let (them, to) = w.theirs(9);
+    let one = WithdrawAmount::Credits { credits: DASH };
+    let paid = w.send(one, &to, &w.f.grant(2 * DASH)).unwrap();
+    assert_eq!(paid.state, PlatformActivityState::Done);
+    let sent = w.net.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].keys().collect::<Vec<_>>(), vec![&far]);
+    assert_eq!(sent[0][&far].0, 1, "the proof's nonce, and one");
+    assert_eq!(w.net.credits(them), DASH);
+    assert_eq!(w.receive_address().index, 0);
+}
+
 /// C-funding F13: a fallback and the addresses handed out below the
 /// highest are skipped even before a reload derives them again. Mutant:
 /// mark them without deriving them first.

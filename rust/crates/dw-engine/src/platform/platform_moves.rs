@@ -3557,10 +3557,59 @@ async fn cached(wallet: &PlatformWallet) -> BTreeMap<PlatformAddress, u64> {
     .collect()
 }
 
-/// The payment account's addresses and their DIP-17 paths.
+/// The payment account's addresses and their DIP-17 paths: those its pool has
+/// derived, and those the library loaded a balance of from disk that lie past
+/// it, derived first. The library's own selection takes both
+/// (`candidate_address_set`), so a reopened wallet can spend from an address no
+/// sync has derived again yet (#588). Balances and nonces are never read from
+/// here: every plan takes them from its proof.
 pub(crate) async fn pool(
     wallet: &PlatformWallet,
 ) -> Result<BTreeMap<PlatformAddress, DerivationPath>, PlatformError> {
+    let (pool, loaded) = derived_and_loaded(wallet).await?;
+    let missing: BTreeSet<PlatformAddress> = (loaded.into_iter())
+        .filter(|a| !pool.contains_key(a))
+        .collect();
+    if missing.is_empty() {
+        return Ok(pool);
+    }
+    with_payment_pool(wallet, |pool, source| {
+        derive_to(pool, source, &missing)?;
+        // Platform has seen them: none is an unused receive address.
+        let used: Vec<u32> = (pool.addresses().iter())
+            .filter(|(_, info)| {
+                PlatformAddress::try_from(info.address.clone()).is_ok_and(|a| missing.contains(&a))
+            })
+            .map(|(index, _)| *index)
+            .collect();
+        for index in used {
+            mark_index_used(pool, index)?;
+        }
+        Ok(())
+    })
+    .await?;
+    let (pool, _) = derived_and_loaded(wallet).await?;
+    let lost = missing.iter().filter(|a| !pool.contains_key(a)).count();
+    if lost > 0 {
+        tracing::warn!(
+            lost,
+            "addresses with a stored balance are not this account's within the search window"
+        );
+    }
+    Ok(pool)
+}
+
+/// The payment account's derived addresses with their paths, and every address
+/// the library holds a balance of.
+async fn derived_and_loaded(
+    wallet: &PlatformWallet,
+) -> Result<
+    (
+        BTreeMap<PlatformAddress, DerivationPath>,
+        Vec<PlatformAddress>,
+    ),
+    PlatformError,
+> {
     let wm = wallet.wallet_manager().read().await;
     let info = wm
         .get_wallet_info(&wallet.wallet_id())
@@ -3571,12 +3620,16 @@ pub(crate) async fn pool(
         .ok_or_else(|| PlatformError::Internal {
             detail: "the wallet has no Platform payment account".into(),
         })?;
-    Ok((account.addresses.addresses().values())
+    let derived = (account.addresses.addresses().values())
         .filter_map(|a| {
             let p2pkh = PlatformP2PKHAddress::from_address(&a.address).ok()?;
             Some((PlatformAddress::P2pkh(p2pkh.to_bytes()), a.path.clone()))
         })
-        .collect())
+        .collect();
+    let loaded = (account.address_balances.keys())
+        .map(|a| PlatformAddress::P2pkh(a.to_bytes()))
+        .collect();
+    Ok((derived, loaded))
 }
 
 /// `DashPay::platform_addresses`: the cached balances; `movable_credits`
