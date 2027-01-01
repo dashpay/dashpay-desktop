@@ -581,9 +581,8 @@ fn a_cancelled_shield_lets_go_of_the_wallet() {
         let ended = call.await.unwrap();
         assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
         let lock = wallet_lock(wallet);
-        tokio::time::timeout(Duration::from_secs(20), lock.lock())
-            .await
-            .expect("the wallet's next move goes ahead");
+        let next = tokio::time::timeout(Duration::from_secs(20), lock.lock()).await;
+        assert!(next.is_ok(), "the wallet's next move goes ahead");
     });
     assert!(w.net.sent().is_empty() && w.moves().is_empty());
     assert!(w.f.unused(&grant));
