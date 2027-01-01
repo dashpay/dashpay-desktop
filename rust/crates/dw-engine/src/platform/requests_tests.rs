@@ -2477,7 +2477,7 @@ fn enabling_keys_never_takes_a_disconnects_nonce() {
     let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
     let record = |pending, conflict| {
         let record: ConnectRecord = serde_json::from_value(serde_json::json!({
-            "request": "42", "app_id": b58(&id(ME)), "label": "App", "identity": b58(&id(ME)),
+            "request": "42", "app_id": b58(ME), "label": "App", "identity": b58(ME),
             "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
             "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
             "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
