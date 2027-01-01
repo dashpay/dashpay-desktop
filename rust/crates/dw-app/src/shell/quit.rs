@@ -10,6 +10,10 @@
 //! which nobody can see, would hold the data root's lock against every
 //! relaunch.
 
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 #[cfg(target_os = "linux")]
@@ -26,8 +30,13 @@ pub const ENGINE_LIMIT: Duration = crate::state::QUIT_LIMIT;
 #[cfg(desktop)]
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
+/// The longest the helpers' clean-up takes in all ([`stop_webviews_for_exit`]).
 #[cfg(target_os = "linux")]
 const WEBKIT_EXIT_LIMIT: Duration = Duration::from_secs(2);
+
+/// The end of [`WEBKIT_EXIT_LIMIT`], kept for what SIGTERM did not end.
+#[cfg(target_os = "linux")]
+const WEBKIT_KILL_SHARE: Duration = Duration::from_millis(500);
 
 /// From the exit's start: the process ends by itself, or it is ended once the engine had `limit`. Of
 /// several calls the earliest end counts.
@@ -113,48 +122,53 @@ pub fn hide_for_exit<R: Runtime>(app: &AppHandle<R>) {
 /// Stops WebKitGTK's helper processes before an AppImage runtime unmounts its
 /// squashfs. WebKit maps its bundled libraries in the helpers, so letting the
 /// runtime unmount first can leave them with a SIGBUS (#1858).
+///
+/// Only helpers that run from this image's own mount: a browser opened from
+/// the app can be a descendant too, with WebKit helpers of its own.
 #[cfg(target_os = "linux")]
 pub fn stop_webviews_for_exit() {
-    if !mounted_appimage() {
+    let Some(mount) = own_mount() else {
         return;
-    }
-    let root = std::process::id();
-    let helpers = webkit_helper_pids(root);
-    terminate_helper_pids(
-        &helpers,
-        WEBKIT_EXIT_LIMIT,
-        |pid| is_live_helper(root, pid),
-        |pid, signal| signal_if_helper(root, pid, signal),
-    );
+    };
+    stop_helpers(std::process::id(), &mount);
 }
 
+/// Where the AppImage runtime mounted the image this process runs from;
+/// `None` for an installed package or an extracted image. The image's file
+/// does not count: it can be moved or deleted while the app runs.
 #[cfg(target_os = "linux")]
-fn mounted_appimage() -> bool {
-    let Some((_, appdir)) = crate::shell::appimage::current(
-        std::env::var_os("APPIMAGE").map(Into::into),
-        std::env::var_os("APPDIR").map(Into::into),
-        std::env::current_exe().ok(),
-    ) else {
-        return false;
-    };
-    let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") else {
-        return false;
-    };
-    mountinfo.lines().any(|line| {
+fn own_mount() -> Option<PathBuf> {
+    fuse_mount(
+        &PathBuf::from(std::env::var_os("APPDIR")?),
+        &std::env::current_exe().ok()?,
+        &std::fs::read_to_string("/proc/self/mountinfo").ok()?,
+    )
+}
+
+/// `appdir`, canonical as the kernel names it, when `exe` lies in it and
+/// `mountinfo` has a FUSE mount there.
+#[cfg(target_os = "linux")]
+fn fuse_mount(appdir: &Path, exe: &Path, mountinfo: &str) -> Option<PathBuf> {
+    if !crate::shell::appimage::in_appdir(appdir, Some(exe)) {
+        return None;
+    }
+    let appdir = std::fs::canonicalize(appdir).ok()?;
+    let mounted = mountinfo.lines().any(|line| {
         let Some((before, after)) = line.split_once(" - ") else {
             return false;
         };
-        let fields: Vec<_> = before.split_whitespace().collect();
-        let Some(mountpoint) = fields.get(4).and_then(|path| unescape_mountinfo(path)) else {
-            return false;
-        };
+        let mountpoint = before
+            .split_whitespace()
+            .nth(4)
+            .and_then(unescape_mountinfo);
         let fstype = after.split_whitespace().next().unwrap_or_default();
-        mountpoint == appdir && (fstype == "fuse" || fstype.starts_with("fuse."))
-    })
+        mountpoint.as_ref() == Some(&appdir) && (fstype == "fuse" || fstype.starts_with("fuse."))
+    });
+    mounted.then_some(appdir)
 }
 
 #[cfg(target_os = "linux")]
-fn unescape_mountinfo(path: &str) -> Option<std::path::PathBuf> {
+fn unescape_mountinfo(path: &str) -> Option<PathBuf> {
     let mut unescaped = String::with_capacity(path.len());
     let mut chars = path.chars();
     while let Some(ch) = chars.next() {
@@ -174,8 +188,8 @@ fn unescape_mountinfo(path: &str) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn webkit_helper_pids(root: u32) -> Vec<u32> {
-    descendant_helpers(root, child_pids, is_webkit_helper)
+fn webkit_helper_pids(root: u32, mount: &Path) -> Vec<u32> {
+    descendant_helpers(root, child_pids, |pid| is_webkit_helper(pid, mount))
 }
 
 #[cfg(target_os = "linux")]
@@ -229,65 +243,111 @@ fn child_pids(parent: u32) -> Vec<u32> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_webkit_helper(pid: u32) -> bool {
+fn is_webkit_helper(pid: u32, mount: &Path) -> bool {
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    let comm = comm.trim();
-    comm.starts_with("WebKitWebProces") || comm.starts_with("WebKitNetworkPr")
+    let named = comm.starts_with("WebKitWebProces") || comm.starts_with("WebKitNetworkPr");
+    named && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe.starts_with(mount))
+}
+
+/// A process held by its pidfd, so that no signal reaches another process
+/// that was given its number.
+#[cfg(target_os = "linux")]
+struct Helper {
+    pid: u32,
+    fd: OwnedFd,
 }
 
 #[cfg(target_os = "linux")]
-fn is_live_helper(root: u32, pid: u32) -> bool {
-    webkit_helper_pids(root).contains(&pid)
-        && process_state(pid).is_some_and(|state| state != 'Z' && state != 'X')
-}
-
-#[cfg(target_os = "linux")]
-fn process_state(pid: u32) -> Option<char> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(") ")?.1.chars().next()
-}
-
-#[cfg(target_os = "linux")]
-fn signal_if_helper(root: u32, pid: u32, signal: i32) {
-    if !is_live_helper(root, pid) {
-        return;
+impl Helper {
+    /// `None` when the process is gone or the kernel has no pidfds.
+    fn open(pid: u32) -> Option<Self> {
+        // SAFETY: takes no pointers and returns a new descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+        let fd = i32::try_from(fd).ok().filter(|fd| *fd >= 0)?;
+        // SAFETY: the kernel just returned `fd`, and nothing else owns it.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        Some(Self { pid, fd })
     }
-    // SAFETY: the signal is sent only to a current descendant whose process
-    // name identifies it as one of this app's WebKit helpers.
-    unsafe {
-        libc::kill(pid as libc::pid_t, signal);
-    }
-}
 
-#[cfg(target_os = "linux")]
-fn terminate_helper_pids(
-    pids: &[u32],
-    limit: Duration,
-    mut is_live: impl FnMut(u32) -> bool,
-    mut signal: impl FnMut(u32, i32),
-) {
-    for &pid in pids {
-        signal(pid, libc::SIGTERM);
-    }
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if pids.iter().all(|pid| !is_live(*pid)) {
-            return;
+    fn signal(&self, signal: i32) {
+        let info = std::ptr::null::<libc::siginfo_t>();
+        // SAFETY: `fd` is an open pidfd; a null siginfo is what `kill` sends.
+        unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.fd.as_raw_fd(),
+                signal,
+                info,
+                0,
+            );
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    for &pid in pids {
-        signal(pid, libc::SIGKILL);
+
+    /// Waits for the process to end, until `deadline` at most; whether it
+    /// did. A process its parent has not collected yet has ended.
+    fn ended_by(&self, deadline: Instant) -> bool {
+        let mut poll = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // SAFETY: one valid `pollfd`, for the length of the call.
+            let ready = unsafe { libc::poll(&mut poll, 1, left.as_millis() as libc::c_int) };
+            let interrupted = ready < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+            if !interrupted {
+                return ready > 0;
+            }
+        }
     }
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < deadline && pids.iter().any(|pid| is_live(*pid)) {
-        std::thread::sleep(Duration::from_millis(10));
+}
+
+/// Ends the WebKit helpers below `root` that run from `mount`.
+#[cfg(target_os = "linux")]
+fn stop_helpers(root: u32, mount: &Path) {
+    let started = Instant::now();
+    let is_ours = |helper: &Helper| webkit_helper_pids(root, mount).contains(&helper.pid);
+    let helpers: Vec<Helper> = webkit_helper_pids(root, mount)
+        .into_iter()
+        .filter_map(Helper::open)
+        .filter(is_ours)
+        .collect();
+    term_then_kill(
+        started,
+        |signal| {
+            for helper in helpers.iter().filter(|helper| is_ours(helper)) {
+                helper.signal(signal);
+            }
+        },
+        |deadline| helpers.iter().all(|helper| helper.ended_by(deadline)),
+    );
+}
+
+/// SIGTERM, then SIGKILL for what is left, both within [`WEBKIT_EXIT_LIMIT`]
+/// of `started`. `ended_by` waits until a deadline for every helper's end.
+#[cfg(target_os = "linux")]
+fn term_then_kill(
+    started: Instant,
+    mut signal: impl FnMut(i32),
+    mut ended_by: impl FnMut(Instant) -> bool,
+) {
+    let end = started + WEBKIT_EXIT_LIMIT;
+    signal(libc::SIGTERM);
+    if !ended_by(end - WEBKIT_KILL_SHARE) {
+        signal(libc::SIGKILL);
+        ended_by(end);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
+    #[cfg(target_os = "linux")]
+    use std::process::{Child, Command, Stdio};
     use std::time::Instant;
 
     use super::*;
@@ -393,36 +453,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn helper_wait_ends_as_soon_as_helpers_end() {
-        let mut signals = Vec::new();
-        let mut checks = 0;
-        terminate_helper_pids(
-            &[7],
-            Duration::from_secs(1),
-            |_| {
-                checks += 1;
-                checks == 1
-            },
-            |pid, signal| signals.push((pid, signal)),
-        );
-        assert_eq!(signals, vec![(7, libc::SIGTERM)]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn helper_wait_kills_what_survives_the_bound() {
-        let mut signals = Vec::new();
-        terminate_helper_pids(
-            &[7],
-            Duration::from_millis(1),
-            |_| true,
-            |pid, signal| signals.push((pid, signal)),
-        );
-        assert_eq!(signals, vec![(7, libc::SIGTERM), (7, libc::SIGKILL)]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     fn helper_selection_reads_children_started_by_another_thread() {
         let (pid_tx, pid_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -445,24 +475,167 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// A shell under a WebKit helper's name in `dir`, which must not be on a
+    /// `noexec` mount. It runs `script`, says so, and waits for its input's
+    /// end, so none outlives the test.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn a_killed_unwaited_helper_is_ended_while_it_is_a_zombie() {
-        let mut child = std::process::Command::new("sleep")
-            .arg("10")
+    fn helper(dir: &Path, name: &str, script: &str) -> Child {
+        let exe = shell_as(dir, name);
+        started(Command::new(exe).args(["-c", &format!("{script}\necho up\nread x")]))
+    }
+
+    /// `cp` copies it: a file this process writes can't be run while another
+    /// test's new child still holds it open.
+    #[cfg(target_os = "linux")]
+    fn shell_as(dir: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let exe = dir.join(name);
+        let copied = Command::new("cp").arg("/bin/sh").arg(&exe).status();
+        assert!(copied.unwrap().success());
+        exe
+    }
+
+    /// Starts `command` and waits until it, or its child, printed a line.
+    #[cfg(target_os = "linux")]
+    fn started(command: &mut Command) -> Child {
+        use std::io::BufRead;
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let pid = child.id();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "up\n");
+        child
+    }
+
+    /// The signal that ended `child`; without one it ends by its input's end.
+    #[cfg(target_os = "linux")]
+    fn signal_of(child: &mut Child) -> Option<i32> {
+        child.wait().unwrap().signal()
+    }
+
+    /// `xdg-open` may wait for the browser it started: a WebKit browser's own
+    /// helpers are then below this process, under the same names.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_browsers_helper_below_a_launcher_is_left_alone() {
+        let dir = dw_testutil::private_tempdir();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (mount, browser) = (root.join("mount"), root.join("mount-of-a-browser"));
+        let mut ours = helper(&mount, "WebKitWebProcess", "");
+        let theirs = shell_as(&browser, "WebKitWebProcess");
+        let mut launcher = started(
+            Command::new("/bin/sh")
+                .args(["-c", "\"$0\" -c 'echo up; read x; exit 7'; exit $?"])
+                .arg(&theirs),
+        );
+
+        let found = webkit_helper_pids(std::process::id(), &mount);
+        stop_helpers(std::process::id(), &mount);
+
+        assert_eq!(found, vec![ours.id()]);
+        assert_eq!(signal_of(&mut ours), Some(libc::SIGTERM));
+        assert!(launcher.try_wait().unwrap().is_none(), "the browser ended");
+        drop(launcher.stdin.take());
+        assert_eq!(launcher.wait().unwrap().code(), Some(7));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helpers_end_by_sigterm_and_the_rest_by_sigkill() {
+        let dir = dw_testutil::private_tempdir();
+        let mount = std::fs::canonicalize(dir.path()).unwrap();
+        let mut web = helper(&mount, "WebKitWebProcess", "");
+        let mut network = helper(&mount, "WebKitNetworkProcess", "trap '' TERM");
+        let mut other = helper(&mount, "SomethingElse", "");
+
+        stop_helpers(std::process::id(), &mount);
+
+        assert_eq!(signal_of(&mut web), Some(libc::SIGTERM));
+        assert_eq!(signal_of(&mut network), Some(libc::SIGKILL));
+        assert!(other.try_wait().unwrap().is_none(), "not a WebKit helper");
+        drop(other.stdin.take());
+        other.wait().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_whole_clean_up_has_one_limit() {
+        let started = Instant::now();
+        let mut signals = Vec::new();
+        let mut deadlines = Vec::new();
+        term_then_kill(
+            started,
+            |signal| signals.push(signal),
+            |deadline| {
+                deadlines.push(deadline - started);
+                false
+            },
+        );
+        assert_eq!(signals, vec![libc::SIGTERM, libc::SIGKILL]);
+        assert_eq!(
+            deadlines,
+            vec![Duration::from_millis(1500), Duration::from_secs(2)]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_is_killed_or_waited_for_once_the_helpers_ended() {
+        let mut signals = Vec::new();
+        let mut waits = 0;
+        term_then_kill(
+            Instant::now(),
+            |signal| signals.push(signal),
+            |_| {
+                waits += 1;
+                true
+            },
+        );
+        assert_eq!((signals, waits), (vec![libc::SIGTERM], 1));
+    }
+
+    /// Its parent, this process, has not collected it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_killed_uncollected_helper_has_ended() {
+        let dir = dw_testutil::private_tempdir();
+        let mut child = helper(dir.path(), "WebKitWebProcess", "");
+        let held = Helper::open(child.id()).unwrap();
+        assert!(!held.ended_by(Instant::now()));
         child.kill().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while process_state(pid) != Some('Z') {
-            assert!(
-                Instant::now() < deadline,
-                "the child was not observed as a zombie"
-            );
-            std::thread::sleep(Duration::from_millis(5));
+        assert!(held.ended_by(Instant::now() + Duration::from_secs(60)));
+        assert_eq!(signal_of(&mut child), Some(libc::SIGKILL));
+        assert!(Helper::open(child.id()).is_none(), "collected");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_mounted_image_counts_with_or_without_its_file() {
+        let dir = dw_testutil::private_tempdir();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("a b");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let exe = real.join("usr/bin/dashpay-desktop");
+        let line = |fstype: &str| {
+            let at = real.to_str().unwrap().replace(' ', "\\040");
+            format!(
+                "36 1 0:33 / /proc rw - proc proc rw\n98 36 0:77 / {at} ro,nosuid shared:9 - {fstype} x ro\n"
+            )
+        };
+        for fstype in ["fuse", "fuse.DashPay.AppImage"] {
+            for appdir in [&real, &link] {
+                assert_eq!(fuse_mount(appdir, &exe, &line(fstype)), Some(real.clone()));
+            }
         }
-        assert_eq!(process_state(pid), Some('Z'));
-        child.wait().unwrap();
+        assert_eq!(fuse_mount(&real, &exe, ""), None, "an extracted image");
+        assert_eq!(fuse_mount(&real, &exe, &line("ext4")), None);
+        let installed = Path::new("/usr/bin/dashpay-desktop");
+        assert_eq!(fuse_mount(&real, installed, &line("fuse")), None);
     }
 }
