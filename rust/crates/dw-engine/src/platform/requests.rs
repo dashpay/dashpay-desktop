@@ -31,7 +31,8 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, Securi
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use dpp::system_data_contracts::dashpay_contract;
-use platform_wallet::{AutoAcceptProofSource, ContactRequest, PlatformWallet};
+use platform_wallet::changeset::KeyWithBreadcrumb;
+use platform_wallet::{AutoAcceptProofSource, ContactRequest, PlatformWallet, PlatformWalletError};
 
 use super::balances::now_ms;
 use super::contacts::{Eligibility, RequestOutcome};
@@ -812,11 +813,16 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// `state` read at `height` (#1066): the next one, and never one another write
 /// of this wallet may still take. `credits.move_pending` while a transfer, a
 /// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
-/// what this session signed or saw used. Nothing is signed or redeemed yet.
+/// what this session signed or saw used. Past the nonce of a request a person
+/// approved in DashPay Sign and can still send again: Platform takes that one
+/// afterwards too. One that changes the identity's keys itself is waited for
+/// while its revision is still ahead of `revision`, the identity's: both would
+/// take the same. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
     identity: Identifier,
+    revision: u64,
     (state, height): (u64, u64),
 ) -> Result<u64, ContactError> {
     use super::app_connect::{DisconnectNonceKind, pending_disconnects_for_identity};
@@ -863,27 +869,83 @@ async fn update_nonce(
             }
         }
     }
+    for held in session.platform.app_sign.held_nonces(wallet_id, identity) {
+        if !takes(state, held.nonce, identity) {
+            continue;
+        }
+        if held.revision.is_some_and(|r| r > revision) {
+            return Err(CreditsError::MovePending {
+                id: hex::encode(held.transition_hash),
+            }
+            .into());
+        }
+        nonce = nonce.max(held.nonce.saturating_add(1));
+    }
     if !takes(state, nonce, identity) {
         return Err(PlatformError::Unavailable.into());
     }
     Ok(nonce)
 }
 
-/// The identity from Platform, no older than `height`: its revision goes with
-/// the nonce read there. `platform.unavailable` when every read is older.
-async fn refresh_since(
+/// The identity and its nonce from Platform as of one state: read at the same
+/// height, or with the nonce unchanged on both sides of the identity's read.
+/// The wallet's own copy is at the same revision, so an update is built on the
+/// newest one known. `platform.unavailable` when no read answers so.
+async fn read_together(
     net: &impl RequestNet,
     wallet: &PlatformWallet,
-    identity: Identifier,
-    height: u64,
-) -> Result<Identity, PlatformError> {
+    pair: &Pair,
+) -> Result<(Identity, (u64, u64)), ContactError> {
+    let mut nonce = net.identity_nonce(pair.identity).await?;
     for _ in 0..=super::app_connect::CONSISTENT_READ_RETRIES {
-        let (current, at) = net.refresh(wallet, identity).await?;
-        if at >= height {
-            return Ok(current);
+        let (current, at) = net.refresh(wallet, pair.identity).await?;
+        let agreed = Own::of(wallet, pair).await?.identity.revision() == current.revision();
+        if agreed && at == nonce.1 {
+            return Ok((current, nonce));
+        }
+        let after = net.identity_nonce(pair.identity).await?;
+        if agreed && nonce.0 == after.0 && (nonce.1..=after.1).contains(&at) {
+            return Ok((current, after));
+        }
+        if after.1 >= nonce.1 {
+            nonce = after;
         }
     }
-    Err(PlatformError::Unavailable)
+    Err(PlatformError::Unavailable.into())
+}
+
+/// Puts `keys` of an update Platform confirmed at `revision` into the wallet's
+/// own copy and stores them: what they are is known from the update itself. A
+/// copy already at that revision or past it keeps the keys as it has them.
+/// `platform.storage` when they can't be stored, with the copy as it was, so
+/// the next read stores them.
+async fn keep_keys(
+    wallet: &PlatformWallet,
+    pair: &Pair,
+    index: u32,
+    revision: u64,
+    keys: Vec<IdentityPublicKey>,
+) -> Result<(), ContactError> {
+    let mut state = wallet.state_mut().await;
+    let managed = (state.identity_manager)
+        .managed_identity_mut(&pair.identity)
+        .ok_or_else(not_found)?;
+    let before = managed.identity.clone();
+    if before.revision() < revision {
+        managed.identity.set_revision(revision);
+    }
+    let keys = (keys.into_iter())
+        .map(|key| KeyWithBreadcrumb {
+            breadcrumb: Some((pair.wallet.0, index, key.id())),
+            key: before.public_keys().get(&key.id()).cloned().unwrap_or(key),
+        })
+        .collect();
+    managed
+        .store_keys_with_snapshot(keys, wallet.persister())
+        .map_err(|e| {
+            managed.identity = before;
+            PlatformError::from(PlatformWalletError::PersisterStore(e)).into()
+        })
 }
 
 /// `DashPay::enable_dashpay_keys` (F9): adds the DashPay keys the identity
@@ -908,9 +970,8 @@ pub(super) async fn enable_keys(
     let _write = locks.write.lock().await;
     let own = Own::of(wallet, &pair).await?;
     let local_max_id = own.identity.public_keys().keys().max().copied();
-    let (nonce_state, nonce_height) = net.identity_nonce(identity).await?;
     // Platform's key set, revision and balance, into the library's copy too.
-    let current = refresh_since(net, wallet, identity, nonce_height).await?;
+    let (current, read) = read_together(net, wallet, &pair).await?;
     let specs = upgrade_specs(current.public_keys().values(), local_max_id);
     if specs.is_empty() {
         return Ok(());
@@ -918,7 +979,7 @@ pub(super) async fn enable_keys(
     let index = own.index()?;
     let before = current.balance();
     cover(before, KEY_UPDATE_CREDITS)?;
-    let nonce = update_nonce(session, wallet_id, identity, (nonce_state, nonce_height)).await?;
+    let nonce = update_nonce(session, wallet_id, identity, current.revision(), read).await?;
     let lease = write_lease(
         session,
         wallet_id,
@@ -944,37 +1005,35 @@ pub(super) async fn enable_keys(
             purpose: KeyPurpose::Authentication,
         })
     })?;
+    let keys: Vec<IdentityPublicKey> = keys.into_values().collect();
     let written = leased(
         &lease,
-        net.add_keys(
-            wallet,
-            &current,
-            master_key_id,
-            keys.into_values().collect(),
-            nonce,
-            &signer,
-        ),
+        net.add_keys(&current, master_key_id, keys.clone(), nonce, &signer),
     )
     .await;
     drop(signer);
     permit.finish(written.is_ok());
     drop(lease);
-    // Platform's word on the keys, and the balance after.
-    let after = net.refresh(wallet, identity).await.map(|(after, _)| after);
     if let Err(e) = written {
-        let keys = |a: &Identity| missing_dashpay_purposes(a.public_keys().values()).is_empty();
-        if !after.as_ref().is_ok_and(keys) {
+        // Whether it landed despite that: Platform's word on the keys.
+        let (after, _) = match read_together(net, wallet, &pair).await {
+            Ok(read) => read,
+            Err(_) => return Err(e.into()),
+        };
+        if !missing_dashpay_purposes(after.public_keys().values()).is_empty() {
             return Err(e.into());
         }
         // An earlier update may have added them, so this one's nonce may
         // still be free.
         tracing::info!("the key upgrade landed despite: {e}");
-    } else {
-        session.withdrawal_nonces.advance_floor(identity, nonce);
+        note_charge(&identity, before, after.balance());
+        return Ok(());
     }
-    match after {
-        Ok(after) => note_charge(&identity, before, after.balance()),
-        Err(e) => tracing::info!("keys added; the refresh after failed: {e}"),
+    session.withdrawal_nonces.advance_floor(identity, nonce);
+    keep_keys(wallet, &pair, index, current.revision() + 1, keys).await?;
+    match read_together(net, wallet, &pair).await {
+        Ok((after, _)) => note_charge(&identity, before, after.balance()),
+        Err(e) => tracing::info!("keys added; the read after failed: {}", e.code()),
     }
     Ok(())
 }

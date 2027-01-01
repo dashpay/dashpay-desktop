@@ -30,6 +30,13 @@ use dpp::state_transition::batch_transition::batched_transition::token_base_tran
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dw_uri::sign::{SignAge, SignUri};
 use dw_vault::{GrantKind, GrantPurpose};
 use serde::{Deserialize, Serialize};
@@ -125,6 +132,40 @@ pub struct SignDone {
     pub transaction_id: String,
 }
 
+/// The identity nonce of a signed transition a person can still send again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HeldNonce {
+    pub(super) transition_hash: [u8; 32],
+    pub(super) nonce: u64,
+    /// The revision it gives the identity, for a change of its keys.
+    pub(super) revision: Option<u64>,
+}
+
+impl HeldNonce {
+    /// `None` for a transition without an identity nonce (a batch takes one of
+    /// its contract's).
+    fn of(st: &StateTransition, transition_hash: [u8; 32]) -> Option<Self> {
+        let nonce = match st {
+            StateTransition::IdentityCreditTransfer(t) => t.nonce(),
+            StateTransition::IdentityCreditTransferToAddresses(t) => t.nonce(),
+            StateTransition::IdentityCreditWithdrawal(t) => t.nonce(),
+            StateTransition::IdentityUpdate(t) => t.nonce(),
+            StateTransition::IdentityKeyLimitsUpdate(t) => t.nonce(),
+            StateTransition::ShieldFromIdentity(t) => t.nonce(),
+            StateTransition::DataContractCreate(t) => t.identity_nonce(),
+            _ => return None,
+        };
+        Some(Self {
+            transition_hash,
+            nonce,
+            revision: match st {
+                StateTransition::IdentityUpdate(t) => Some(t.revision()),
+                _ => None,
+            },
+        })
+    }
+}
+
 #[derive(Clone)]
 struct PendingSign {
     wallet: WalletId,
@@ -133,6 +174,8 @@ struct PendingSign {
     key_id: KeyID,
     transaction_id: String,
     signed_bytes: Vec<u8>,
+    /// The identity nonce it takes, if it takes one.
+    nonce: Option<HeldNonce>,
     /// True once at least one broadcast attempt ended with an ambiguous /
     /// unconfirmed outcome (timeout, network error, unconfirmed wait), meaning
     /// the transition may already have committed on Platform.
@@ -205,6 +248,31 @@ impl PendingSignBroadcasts {
     fn is_ambiguous(&self, wallet: WalletId, transition_hash: [u8; 32]) -> bool {
         let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         guard.ambiguous.contains(&(wallet, transition_hash))
+    }
+
+    /// The identity nonces of `owner`'s transitions that can still be sent.
+    pub(super) fn held_nonces(&self, wallet: WalletId, owner: Identifier) -> Vec<HeldNonce> {
+        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (guard.pending.iter())
+            .filter(|e| e.wallet == wallet && e.owner == owner)
+            .filter_map(|e| e.nonce)
+            .collect()
+    }
+
+    /// Keeps a transition of `owner` holding `nonce`, as one that could not be
+    /// sent is kept.
+    #[cfg(test)]
+    pub(super) fn keep(&self, wallet: WalletId, owner: Identifier, nonce: HeldNonce) {
+        self.put(PendingSign {
+            wallet,
+            transition_hash: nonce.transition_hash,
+            owner,
+            key_id: 0,
+            transaction_id: String::new(),
+            signed_bytes: Vec::new(),
+            nonce: Some(nonce),
+            may_have_landed: true,
+        });
     }
 
     pub(crate) fn clear_wallet(&self, wallet: WalletId) {
@@ -844,6 +912,7 @@ pub(crate) async fn approve_with_net(
             key_id: key.id(),
             transaction_id: tx_id,
             signed_bytes,
+            nonce: HeldNonce::of(&st, transition_hash),
             may_have_landed: prior_ambiguous,
         },
     )

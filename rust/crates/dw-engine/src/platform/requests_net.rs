@@ -86,10 +86,10 @@ pub(crate) trait RequestNet: Send + Sync {
         id: Identifier,
     ) -> impl Future<Output = Result<(u64, u64), PlatformError>> + Send;
     /// An IdentityUpdate adding `keys` to `identity` at its next revision and
-    /// exactly `nonce`, signed with `master_key_id`.
+    /// exactly `nonce`, signed with `master_key_id`. The wallet's own copy is
+    /// left as it is.
     fn add_keys(
         &self,
-        wallet: &PlatformWallet,
         identity: &Identity,
         master_key_id: KeyID,
         keys: Vec<IdentityPublicKey>,
@@ -213,7 +213,6 @@ impl RequestNet for SdkRequests {
 
     async fn add_keys(
         &self,
-        wallet: &PlatformWallet,
         identity: &Identity,
         master_key_id: KeyID,
         keys: Vec<IdentityPublicKey>,
@@ -250,9 +249,6 @@ impl RequestNet for SdkRequests {
             .await;
         self.0.refresh_identity_nonce(&id).await;
         let _ = self.0.get_identity_nonce(id, false, None).await;
-        if result.is_ok() {
-            let _ = wallet.identity().refresh_identity(&id).await;
-        }
         result.map(|_| ()).map_err(PlatformError::from)
     }
 
