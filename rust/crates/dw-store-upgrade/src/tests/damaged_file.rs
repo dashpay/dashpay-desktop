@@ -318,6 +318,46 @@ fn only_the_first_look_at_a_folder_reads_its_file_in_order() {
     assert_eq!(READ_IN_ORDER.get() - before, 1);
 }
 
+/// A `wallet.sqlite` that is a link is not read in order, and is checked as it
+/// was: what it links to, whole or damaged.
+#[cfg(unix)]
+#[test]
+fn a_linked_file_is_not_read_in_order() {
+    for damage in [false, true] {
+        let f = current();
+        if damage {
+            damage_page(&f, "table");
+        }
+        let target = f.root.join("elsewhere.sqlite");
+        fs::rename(f.wallet(), &target).unwrap();
+        std::os::unix::fs::symlink(&target, f.wallet()).unwrap();
+        let before = READ_IN_ORDER.get();
+        match damage {
+            true => assert_damaged(&f, "linked"),
+            false => assert!(matches!(checked(&f), Ok(Precheck::NotForked))),
+        }
+        assert_eq!(READ_IN_ORDER.get(), before, "damage {damage}");
+    }
+}
+
+/// Nor is anything that is no file, which could keep the start waiting.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_not_read_in_order() {
+    let f = current();
+    let pipe = f.root.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = classify_file("open", open_immutable(&f.wallet()), build(), Some(&*pipe));
+        let as_ever = matches!(found, Ok(Classification::NotForked));
+        done.send((as_ever, READ_IN_ORDER.get())).unwrap();
+    });
+    let found = ended.recv_timeout(std::time::Duration::from_secs(30));
+    assert_eq!(found, Ok((true, 0)), "the check waits for it");
+}
+
 /// Some bytes that no wallet and no transaction of the file has.
 const NOBODY: &str = "x'0707070707070707070707070707070707070707070707070707070707070707'";
 

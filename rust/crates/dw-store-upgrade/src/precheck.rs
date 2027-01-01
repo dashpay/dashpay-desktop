@@ -303,9 +303,10 @@ thread_local! {
 /// nothing here: they meet it themselves. Closing the file ends the locks this
 /// process has on it, so no connection that needs one may be open.
 fn read_in_order(file: &Path) {
+    let _read =
+        dw_fs::open_regular_read(file).and_then(|mut file| io::copy(&mut file, &mut io::sink()));
     #[cfg(test)]
-    READ_IN_ORDER.set(READ_IN_ORDER.get() + 1);
-    let _ = fs::File::open(file).and_then(|mut file| io::copy(&mut file, &mut io::sink()));
+    READ_IN_ORDER.set(READ_IN_ORDER.get() + u32::from(_read.is_ok()));
 }
 
 /// The damage `report` names. One of its rows can hold many lines.
