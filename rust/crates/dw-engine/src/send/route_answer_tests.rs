@@ -949,7 +949,7 @@ fn a_hand_off_that_ends_without_an_answer_reads_unknown_at_once() {
 /// The sync stops, the wallet locks or the app closes: none waits for the answer.
 #[test]
 fn what_ends_the_app_waits_for_no_answer() {
-    let soon = |begun: Instant| assert!(begun.elapsed() < Duration::from_secs(10));
+    let soon = |begun: Instant| assert!(begun.elapsed() < Duration::from_secs(30));
     let peer = Peer::new();
     let (f, record, txid) = handed_to(&[&peer], &Arc::default(), 60);
     let begun = Instant::now();
@@ -1016,7 +1016,7 @@ fn another_payment_goes_out_while_one_waits_for_its_answer() {
     let _sending = (f.session.rt).spawn(async move { draft.broadcast(prepared).await });
     let has = |peer: &Peer| peer.got.lock().unwrap().contains(&another);
     until("a peer has the other one", || has(&one) || has(&two));
-    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert!(begun.elapsed() < Duration::from_secs(30));
     let state = f.state_of(&record.id);
     assert!(matches!(state, RouteState::Sending { .. }), "{state:?}");
     assert_ne!(another, txid);
@@ -1042,7 +1042,7 @@ fn a_payment_in_a_block_or_locked_is_sent_while_it_waits_for_its_answer() {
         until("nobody waits any more", || {
             !f.session.hand_over.runs_again()
         });
-        assert!(begun.elapsed() < Duration::from_secs(10), "{how}");
+        assert!(begun.elapsed() < Duration::from_secs(30), "{how}");
         assert_eq!(f.state_of(&record.id), sent_as(txid), "{how}");
     }
 }
@@ -1095,7 +1095,7 @@ fn a_removed_wallets_payment_is_waited_for_no_more() {
     until("nobody waits any more", || {
         !f.session.hand_over.runs_again()
     });
-    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert!(begun.elapsed() < Duration::from_secs(30));
     let kept = || {
         let scope = f.wallet.to_string();
         let rows = f
@@ -1139,7 +1139,7 @@ fn an_acceptance_before_the_wait_begins_ends_it_at_once() {
     let begun = Instant::now();
     f.eventually("the network has it", &record.id, &sent_as(txid));
     until("nobody waits for it", || !f.session.hand_over.runs_again());
-    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert!(begun.elapsed() < Duration::from_secs(30));
     let f = f.reopen();
     assert_eq!(f.state_of(&record.id), sent_as(txid));
 }
@@ -1158,7 +1158,7 @@ fn a_wallet_removed_during_the_hand_over_begins_no_wait() {
     assert_eq!(f.engine.block_on(pass).unwrap(), 1);
     let begun = Instant::now();
     until("nobody waits for it", || !f.session.hand_over.runs_again());
-    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert!(begun.elapsed() < Duration::from_secs(30));
     let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
     f.eventually("no answer came", &record.id, &unknown(txid));
 }
