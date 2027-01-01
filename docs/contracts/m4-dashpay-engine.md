@@ -2620,7 +2620,13 @@ pub enum MovePurpose {
 pub enum MoveFor {
     Purchase(PurchaseIntent),
     Payment,
-    Own,
+    Own(Option<ReviewedMove>),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewedMove {
+    pub total_credits: u64,
+    pub expected_duffs: Option<u64>,
+    pub transitions: u32,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaymentSync {
