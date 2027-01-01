@@ -2135,18 +2135,24 @@ const RESTART_BLOCKS: u64 = 2_000;
 const OLD_CHAIN: u64 = u64::MAX;
 
 /// Whether `seen`, after a read at the height `last`, can only be of a test
-/// network that was started over: far below it, with a nonce a done move used
-/// free again. Mainnet never is. A chain that has grown to near the old height
+/// network that was started over: verified, far below it, with a nonce a done move
+/// used free again. Mainnet never is. A chain that has grown to near the old height
 /// is not told from the old one.
 fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> bool {
     network != Network::Mainnet
+        && seen.strict
         && seen.height.saturating_add(RESTART_BLOCKS) < last
         && behind(moves, seen).is_err()
 }
 
-/// Whether a read before found the test network [`started_over`].
-fn seen_started_over(moves: &[MoveRecord]) -> bool {
-    moves.iter().any(|m| m.seen_at == Some(OLD_CHAIN))
+/// Whether `moves` hold one of a test network before it was [`started_over`] that
+/// took `nonce` of `address`. One that does was recorded here, so what this wallet
+/// planned on its successor was too.
+fn took_on_old_chain(moves: &[MoveRecord], address: &str, nonce: u32) -> bool {
+    (moves.iter())
+        .filter(|m| m.seen_at == Some(OLD_CHAIN))
+        .flat_map(|m| &m.inputs)
+        .any(|i| i.address == address && i.nonce == nonce)
 }
 
 /// Whether the network was [`restarted`] since the baseline: `seen` says so, and
@@ -3606,6 +3612,13 @@ impl Store {
                 }
             })
             .collect())
+    }
+
+    /// Whether the move `id` has a record, also one that can't be read.
+    async fn has_move(&self, id: &str) -> Result<bool, PlatformError> {
+        let key = format!("{MOVE_PREFIX}{id}");
+        self.blocking(move |db, scope| db.setting(scope, &key).map(|v| v.is_some()))
+            .await
     }
 
     async fn delete(&self, key: String) -> Result<(), PlatformError> {

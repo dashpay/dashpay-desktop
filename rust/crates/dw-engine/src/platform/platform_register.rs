@@ -174,11 +174,15 @@ pub(crate) async fn register_fund<'w>(
         }
         return Ok(RegisterOutcome::Replan(None));
     }
-    // A plan of a test network that was started over, with no record here: its
-    // nonces are past the next ones, so it is made again.
-    let ahead = (plan.inputs.iter().zip(&nonces))
-        .any(|((_, signed, _), now)| now.is_some_and(|n| n.saturating_add(1) < *signed));
-    if mine.is_none() && ahead && seen_started_over(&moves) {
+    // A nonce past the next one can't execute now. The plan of a test network that
+    // was started over never will: made here, as the move before it was, and never
+    // recorded, so never signed, it is made again. Any other waits.
+    let ahead: Vec<_> = (plan.inputs.iter().zip(&nonces))
+        .filter(|((_, signed, _), now)| now.is_some_and(|n| n.saturating_add(1) < *signed))
+        .map(|((address, signed, _), _)| (address, *signed))
+        .collect();
+    let made_here = (ahead.iter()).any(|(a, signed)| took_on_old_chain(&moves, a, signed - 1));
+    if seen.strict && made_here && !store.has_move(&id).await? {
         return Ok(RegisterOutcome::Replan(None));
     }
     // Every nonce unused: the plan may still execute.
@@ -219,6 +223,9 @@ pub(crate) async fn register_fund<'w>(
         if recorded != planned {
             return Err(internal("a held create's record differs from its plan").into());
         }
+    }
+    if !ahead.is_empty() {
+        return Err(PlatformError::Unavailable.into());
     }
     let lease = signing(lease)?;
     sign(

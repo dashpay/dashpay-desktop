@@ -619,19 +619,100 @@ fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
     assert_eq!(w.net.sent.lock().unwrap().len(), sent);
 }
 
-/// #643: a stored plan of a test network that was started over doesn't hold its
-/// registration for good: refused while the old chain's moves still count, it is
-/// dropped once they don't, unsigned, and the next pass registers on a new one.
+/// A plan stored at nonce 2 after a done move, and the network then at height 10
+/// with the address's nonce at 0.
+fn stored_plan_started_over(network: crate::DashNetwork) -> (World, Row) {
+    let (w, a) = moved_before_in(World::on(network));
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    let row = stored_plan(&w);
+    assert_eq!(row.plan.as_ref().unwrap().inputs[0].1, 2);
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    (w, row)
+}
+
+/// A pass of `row` is refused, with its plan kept and nothing signed or recorded.
+fn keeps_its_plan(w: &World, row: &mut Row) {
+    let before = (row.plan.clone(), w.registers(), w.net.sent().len());
+    let refused = w.pass(row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    let after = (row.plan.clone(), w.registers(), w.net.sent().len());
+    assert_eq!(after, before);
+}
+
+/// #643: a stored plan is kept whatever else shows its nonce too high: a read behind
+/// on mainnet, reads that did not verify, a record of it that can't be read, and a
+/// plan this install did not make, which may have been signed elsewhere.
 #[test]
-fn a_stored_plan_of_a_network_started_over_is_made_again() {
+fn only_a_plan_made_here_and_never_signed_is_given_up() {
+    use crate::DashNetwork::{Mainnet, Regtest};
+    let (w, mut row) = stored_plan_started_over(Mainnet);
+    w.activity();
+    keeps_its_plan(&w, &mut row);
+
+    let (w, mut row) = stored_plan_started_over(Regtest);
+    w.f.s
+        .trust
+        .set_mode(crate::platform::trust::TrustMode::Degraded);
+    let provenance = w.f.s.live().unwrap().provenance;
+    provenance.fallback_in_use().unwrap();
+    w.net.set_unverified(true);
+    w.activity();
+    keeps_its_plan(&w, &mut row);
+    w.net.set_unverified(false);
+    w.activity();
+    w.net.set_unverified(true);
+    keeps_its_plan(&w, &mut row);
+
+    let (w, mut row) = stored_plan_started_over(Regtest);
+    w.activity();
+    let made = row.plan.clone().unwrap();
+    row.plan.as_mut().unwrap().inputs[0].1 = 3;
+    keeps_its_plan(&w, &mut row);
+    row.plan = Some(made);
+    let key = format!(
+        "{MOVE_PREFIX}{}",
+        record_id(1, &row.plan.as_ref().unwrap().identity)
+    );
+    w.call(move |_, s, _, id| async move {
+        let scope = dw_appdb::local_scope(&id.to_string());
+        let write = s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some("{")));
+        write.await.map_err(PlatformError::from)?;
+        Ok(())
+    })
+    .unwrap();
+    keeps_its_plan(&w, &mut row);
+}
+
+/// #643: nor is a registration given up that was signed before the network started
+/// over: it goes on holding.
+#[test]
+fn a_registration_signed_before_the_network_started_over_stays() {
     let (w, a) = moved_before();
     w.net.height.store(5_000, Ordering::SeqCst);
     w.activity();
-    let mut row = stored_plan(&w);
-    let old = row.plan.clone().unwrap();
-    assert_eq!(old.inputs[0].1, 2);
+    let mut row = w.row(1);
+    w.net.then(Act::Lost);
+    w.pass(&mut row, true).unwrap();
+    let plan = row.plan.clone();
     w.net.height.store(10, Ordering::SeqCst);
     w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    let out = w.pass(&mut row, false).unwrap();
+    assert!(!matches!(out, RegisterOutcome::Replan(_)), "{out:?}");
+    assert_eq!(row.plan, plan);
+    assert!(w.registers()[0].can_land);
+}
+
+/// #643: a stored plan of a test network that was started over doesn't hold its
+/// registration for good: refused while the old chain's moves still count, it is
+/// dropped once they don't, unsigned. The next pass registers on a new one, for no
+/// more than was approved.
+#[test]
+fn a_stored_plan_of_a_network_started_over_is_made_again() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    let old = row.plan.clone().unwrap();
     let sent = w.net.sent.lock().unwrap().len();
 
     let refused = w.pass(&mut row, true).unwrap_err();
@@ -642,7 +723,12 @@ fn a_stored_plan_of_a_network_started_over_is_made_again() {
         RegisterOutcome::Replan(None)
     );
     assert!(w.registers().is_empty());
+    row.reserve -= 1;
+    let dearer = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(dearer, CreditsError::QuoteChanged, "asked for again");
+    assert!(row.plan.is_none());
     assert_eq!(w.net.sent.lock().unwrap().len(), sent, "nothing signed");
+    row.reserve += 1;
 
     let out = w.pass(&mut row, true).unwrap();
     let new = row.plan.clone().unwrap();
