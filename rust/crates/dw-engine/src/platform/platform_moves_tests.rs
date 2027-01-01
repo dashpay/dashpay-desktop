@@ -1302,11 +1302,6 @@ impl World {
         self.call(move |net, s, w, id| async move { quote(&*net, &s, &w, id, amount).await })
     }
 
-    /// The wallet's own Core address its moves pay.
-    pub(crate) fn receives_at(&self) -> String {
-        self.to.clone()
-    }
-
     pub(crate) fn move_all(&self, grant: &str) -> Result<MoveToCoreOutcome, CreditsError> {
         self.move_to(WithdrawAmount::All, &self.to.clone(), grant)
     }
