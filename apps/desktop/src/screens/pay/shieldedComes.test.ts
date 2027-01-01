@@ -18,9 +18,9 @@ const api = (s: ShieldedStatus | null | Error, i: ShieldedSyncInfo | null | Erro
 const waits = async (asked: Promise<unknown>) => asked.then(() => null, (e: unknown) => (e instanceof ShieldedComes ? e.wait : Promise.reject(e)));
 
 describe("the start", () => {
-  const start = (i: ShieldedSyncInfo | null | Error, s: ShieldedStatus | Error = status({ ready: false }), scanned = true, duffs = 50_000) => {
+  const start = (i: ShieldedSyncInfo | null | Error, s: ShieldedStatus | Error = status({ ready: false }), scanned = true, duffs = 50_000, first = false) => {
     const wallet = `w${++wallets}`;
-    return waits(refuseAtStart(api(s, i, scanned), wallet, duffs).then((held) => (got = held)));
+    return waits(refuseAtStart(api(s, i, scanned), wallet, duffs, first).then((held) => (got = held)));
   };
   let got: number | null | undefined;
   let wallets = 0;
@@ -30,6 +30,23 @@ describe("the start", () => {
     expect(await start(info({ used: null }))).toBe("start");
     for (const none of [info({ used: false }), info({ active: false }), info({ account: "watchOnly" }), info({ spendsAvailable: false }), null])
       expect(await start(none)).toBeNull();
+  });
+
+  it("waits for the first look where a payment needs it, whatever this device found before", async () => {
+    const first = (i: ShieldedSyncInfo | null, s?: ShieldedStatus | Error) => start(i, s, true, 50_000, true);
+    expect(await first(info({ used: false }))).toBe("start");
+    expect(await first(info({ used: false, lastPassFailed: true }))).toBe("start");
+    expect(await first(info({ used: false, lookedBefore: false }))).toBe("start");
+    expect(await first(info({ used: false, lookedBefore: true }))).toBeNull();
+    for (const used of [true, null]) expect(await first(info({ used, lookedBefore: true }))).toBe("start");
+    expect(await first(info({ used: false, established: true }))).toBe("start");
+    expect(await first(info({ used: false, established: true }), new Error("unread"))).toBe("unread");
+    for (const none of [info({ used: false, active: false }), info({ used: false, account: "watchOnly" }), info({ used: false, spendsAvailable: false }), null])
+      expect(await first(none)).toBeNull();
+    expect(await first(info({ used: false, established: true }), status({}))).toBeNull();
+    expect(got).toBeNull();
+    expect(await first(info({ used: false, established: true }), status({ balance: "200000000" }))).toBeNull();
+    expect(got).toBe(200_000);
   });
 
   it("is over once the balance itself is read, not once the engine has it", async () => {

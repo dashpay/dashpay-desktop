@@ -24,9 +24,8 @@ for (const state of PENDING)
     await watchRows(page);
     await find();
     await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
-    // Shielded's own first scan is not waited for: their Dash address is paid meanwhile.
-    if (state.includes("first scan")) await expect(any.getByRole("radio")).toBeDisabled();
-    else await expect(any.getByRole("radio")).toBeChecked();
+    // They have a Shielded address: the first look at Shielded is waited for.
+    await expect(any.getByRole("radio")).toBeChecked();
     await page.waitForTimeout(500);
     expect(await rowsSeen(page)).toHaveLength(1);
     await core.tap();
