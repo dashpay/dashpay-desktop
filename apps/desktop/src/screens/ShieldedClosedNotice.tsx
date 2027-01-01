@@ -127,7 +127,7 @@ function ClosedSheetBody({ reason, actions }: { reason: ShieldedClosedReason; ac
           </DashButton>
         )}
         {report && (
-          <DashButton variant={restart ? "plainBlue" : "filledBlue"} size="large" data-testid="shielded-closed-report" disabled={actions.running} onClick={() => run("report", () => {})}>
+          <DashButton variant={restart ? "tintedBlue" : "filledBlue"} size="large" data-testid="shielded-closed-report" disabled={actions.running} onClick={() => run("report", () => {})}>
             {tr("settings.about.links.issues")}
           </DashButton>
         )}
