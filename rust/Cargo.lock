@@ -2797,6 +2797,7 @@ dependencies = [
  "dashcore",
  "dirs",
  "dunce",
+ "dw-appdb",
  "dw-bip70",
  "dw-coinjoin",
  "dw-console",

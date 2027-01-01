@@ -84,6 +84,23 @@ describe("AvailabilityChecker: debounced 400 ms, stale answers dropped", () => {
     expect(c.pending).toBe(false);
   });
 
+  it("asks again at once for the label set now, and keeps the last answer until the new one", async () => {
+    const answers: ((a: NameAvailability) => void)[] = [];
+    const lookup = vi.fn((_: string) => new Promise<NameAvailability>((resolve, reject) => (answers.length === 0 ? (answers.push(resolve), reject(new Error("offline"))) : answers.push(resolve))));
+    const c = new AvailabilityChecker(lookup);
+    c.again();
+    expect(lookup).not.toHaveBeenCalled();
+    c.set("alice2");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(c.availability).toEqual({ kind: "unknown" });
+    c.again();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect([c.availability, c.pending]).toEqual([{ kind: "unknown" }, false]);
+    answers[1]({ kind: "taken", owner: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.availability).toEqual({ kind: "taken", owner: null });
+  });
+
   it("drops the answer for a label no longer set", async () => {
     const answers = new Map<string, (a: NameAvailability) => void>();
     const c = new AvailabilityChecker((label) => new Promise((resolve) => answers.set(label, resolve)));

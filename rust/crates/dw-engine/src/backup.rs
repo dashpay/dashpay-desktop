@@ -299,9 +299,16 @@ fn bundled_setting<'a>(
     None
 }
 
-/// A wallet a restore registered: its id, whether it is new, and the
-/// settings of one that was there before, to put back on a rollback.
-type Restored = (WalletId, bool, Option<dw_appdb::PriorRows>);
+/// A wallet a restore registered, for its rollback.
+pub(crate) struct Restored {
+    pub(crate) id: WalletId,
+    /// It is new, not one that was there before.
+    pub(crate) created: bool,
+    /// The settings of one that was there before, to put back.
+    pub(crate) prior: Option<dw_appdb::PriorRows>,
+    /// The vault held its secret before.
+    pub(crate) had_secret: bool,
+}
 
 /// The keys of wallet `id`'s settings rows in a bundle.
 fn bundled_setting_keys(tables: &[TableRows], id: WalletId) -> Vec<String> {
@@ -922,10 +929,7 @@ impl NetworkSession {
         // lock (DEC-210 (3b)), taken in that order.
         let _op = self.enter().await?;
         let held = self.wallet_lifecycle.hold().await;
-        // What this call registered, for the rollback (review L3): the id,
-        // whether the wallet was new (not keys attached to a watch-only
-        // wallet that was there before) and, for one that was there, its
-        // settings as they were before the restore wrote any.
+        // What this call registered, for the rollback (review L3).
         let mut done: Vec<Restored> = Vec::new();
         // No bring-up is admitted for these wallets, from any entry point,
         // until the restore has committed (review r2 M4). Marked before any
@@ -951,14 +955,14 @@ impl NetworkSession {
         // Only now, with every bundle restored and its app rows inserted:
         // a failed restore must leave no automatic backup of a wallet it
         // rolled back, and no bring-up holding its keys.
-        for &(id, _, _) in &done {
+        for &Restored { id, .. } in &done {
             self.platform
                 .signal_at(committed, PlatformSignal::WalletAdded(id));
             // E0-04 §8.6 (review L-4): as `load_wallet`.
             self.leases.wallet_opened(id);
             self.schedule_automatic_backup(id);
         }
-        Ok(done.into_iter().map(|(id, _, _)| id).collect())
+        Ok(done.into_iter().map(|r| r.id).collect())
     }
 
     /// Restores one opened bundle; pushes the wallet to `done` once it is
@@ -1060,7 +1064,12 @@ impl NetworkSession {
             )
             .await
         {
-            Ok(_) => done.push((id, !existed, prior)),
+            Ok(added) => done.push(Restored {
+                id,
+                created: !existed,
+                prior,
+                had_secret: added.had_secret,
+            }),
             Err(EngineError::WalletAlreadyExists(_)) => {
                 return Err(BackupFailure::AlreadyExists(id).into());
             }
@@ -1095,6 +1104,7 @@ impl NetworkSession {
         self.platform.recovery.fence_names(&id);
         removal?;
         self.hub.forget_wallet(&id);
+        self.route_auto.forget_wallet(id);
         self.clear_coinjoin_rounds_history(id);
         self.coin_fences.forget(&id);
         let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
@@ -1123,16 +1133,17 @@ impl NetworkSession {
     }
 
     /// Undoes what a failed restore registered, newest first: a new wallet
-    /// is unloaded and its rows and vault records deleted; keys attached
-    /// to a watch-only wallet are deleted again and its settings put back.
+    /// is unloaded and its rows deleted; keys attached to a watch-only wallet
+    /// are deleted again and its settings put back. Vault records go only
+    /// where the restore stored them.
     /// Best effort: a failing step is logged and the rest still runs.
     pub(crate) async fn roll_back_restore(
         self: &Arc<Self>,
         held: &Lifecycle<'_>,
         done: &[Restored],
     ) {
-        for (id, created, prior) in done.iter().rev() {
-            let (id, created) = (*id, *created);
+        for restored in done.iter().rev() {
+            let (id, created) = (restored.id, restored.created);
             // Still marked as being restored, so no bring-up was admitted for
             // it; a status read since is stale. Its discoveries end, and none
             // starts until the rollback of it is done: the wallet out of the
@@ -1160,8 +1171,10 @@ impl NetworkSession {
             if let Ok(live) = self.live() {
                 live.tap.forget(&id);
             }
-            self.forget_secret(held, id).await;
-            if let Some(prior) = prior {
+            if !restored.had_secret {
+                self.forget_secret(held, id).await;
+            }
+            if let Some(prior) = &restored.prior {
                 self.restore_imported_state(prior.clone()).await;
             }
             self.sink.emit(if created {

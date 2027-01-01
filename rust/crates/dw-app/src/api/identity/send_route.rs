@@ -164,6 +164,8 @@ pub struct SendRouteView {
     pub auto: SendRouteAuto,
     /// The earlier payments to them that the user was warned of at Start.
     pub accept_earlier: Vec<String>,
+    /// Cancel was chosen and waits until another payment is sent.
+    pub cancel_waits: bool,
 }
 
 impl From<RouteView> for SendRouteView {
@@ -185,6 +187,7 @@ impl From<RouteView> for SendRouteView {
             step1_known: v.step1_known,
             auto: v.auto.into(),
             accept_earlier: v.accept_earlier,
+            cancel_waits: v.cancel_waits,
         }
     }
 }
@@ -423,7 +426,7 @@ pub(crate) async fn views(
 /// The least time between two automatic passes that reads wake: a route
 /// that stays ready and armed while it waits (no signing window, no peer)
 /// is read as often as its card is.
-const READ_WAKE_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+const READ_WAKE_GAP: std::time::Duration = dw_engine::ROUTE_REST;
 
 /// When a read last woke an automatic pass, or one last ended that tried a
 /// payment: the read its end brings wakes no other.
@@ -653,18 +656,26 @@ pub(crate) async fn dismiss(
 
 /// The engine events after which a ready route's step 2 may run on its own:
 /// coins changed (the funds may have arrived or been InstantSend-locked), a
-/// wallet loaded, the first peer connected, or the vault was
+/// wallet loaded, a peer connected, a block came, or the vault was
 /// fully unlocked (which arms every open route whose Start consented, so a
 /// restart sends nothing before the user unlocks).
 pub(crate) fn wakes_auto_finish(event: &crate::bridge::AppEvent) -> bool {
     use crate::bridge::AppEvent as E;
     use crate::dto::LockStateName;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     static ONLINE: AtomicBool = AtomicBool::new(false);
+    static ARRIVALS: AtomicU64 = AtomicU64::new(0);
+    static TIP: AtomicU32 = AtomicU32::new(0);
     if let E::Sync { status, .. } = event {
         let online = status.connected_peers > 0;
         let was = ONLINE.swap(online, Ordering::SeqCst);
-        return online && !was;
+        let came = ARRIVALS.swap(status.peer_arrivals, Ordering::SeqCst) != status.peer_arrivals;
+        // While it catches up, what the blocks bring wakes it.
+        let block = match status.tip_height {
+            Some(tip) if status.caught_up => TIP.swap(tip, Ordering::SeqCst) != tip,
+            _ => false,
+        };
+        return online && (!was || came || block);
     }
     matches!(
         event,
@@ -698,11 +709,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn coins_history_a_wallet_load_a_first_peer_and_a_full_unlock_wake_the_automatic_step2() {
+    fn coins_history_a_wallet_load_a_peer_a_block_and_a_full_unlock_wake_the_automatic_step2() {
         use crate::bridge::AppEvent as E;
         use crate::dto::{LockStateName, SyncStatus};
         let network = || "regtest".to_owned();
         let wallet_id = || "00".repeat(32);
+        let arrived = std::cell::Cell::new(0);
+        let tip = std::cell::Cell::new((None, false));
         let sync = |connected_peers| E::Sync {
             network: network(),
             status: SyncStatus {
@@ -711,11 +724,12 @@ mod tests {
                 phases: Vec::new(),
                 scan: None,
                 active_phase: None,
-                tip_height: None,
+                tip_height: tip.get().0,
                 tip_time: None,
                 chainlock_height: None,
                 connected_peers,
-                caught_up: false,
+                peer_arrivals: arrived.get(),
+                caught_up: tip.get().1,
                 seconds_since_progress: None,
                 stuck: false,
             },
@@ -752,6 +766,21 @@ mod tests {
         for _ in 0..2 {
             assert!(!wakes_auto_finish(&sync(0)));
             assert!(wakes_auto_finish(&sync(2)));
+            assert!(!wakes_auto_finish(&sync(2)));
+        }
+        // Nor the last one's going; one that came in its place does, though none
+        // was ever seen to be missing.
+        assert!(!wakes_auto_finish(&sync(1)));
+        arrived.set(7);
+        assert!(wakes_auto_finish(&sync(1)));
+        assert!(!wakes_auto_finish(&sync(1)));
+        // A block does once, and none of the many it catches up with.
+        tip.set((Some(100), false));
+        assert!(!wakes_auto_finish(&sync(1)));
+        for height in [101, 102] {
+            tip.set((Some(height), true));
+            assert!(wakes_auto_finish(&sync(1)), "{height}");
+            assert!(!wakes_auto_finish(&sync(1)), "{height}, again");
         }
     }
 
@@ -782,6 +811,7 @@ mod tests {
             auto,
             arrived_duffs: 0,
             step1_known: true,
+            cancel_waits: false,
         };
         let start = std::time::Instant::now();
         for quiet in [

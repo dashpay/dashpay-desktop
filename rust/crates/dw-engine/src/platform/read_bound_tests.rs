@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use dpp::prelude::Identifier;
 use zeroize::Zeroizing;
 
+use super::PlatformActivityKind;
+use super::platform_moves::tests::FakeMoves;
+use super::platform_moves::{activity, pool};
 use super::registration_flow::b58;
 use super::runtime::guard;
 use crate::{DashNetwork, Engine, ImportOptions, NetworkSession, SessionOptions, WalletId};
@@ -42,6 +45,11 @@ struct Silent {
 
 impl Silent {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// [`Self::new`], its wallet's phrase one the host made when `generated`.
+    fn with(generated: bool) -> Self {
         let dir = dw_testutil::private_tempdir();
         let (dapi, taken) = silent_dapi();
         let events = Arc::new(super::journal_tests::Recorder::default());
@@ -61,13 +69,15 @@ impl Silent {
         engine
             .block_on(session.vault_op(|v| v.create(None)))
             .unwrap();
-        let wallet = engine
-            .block_on(session.import_wallet(
-                Zeroizing::new(super::journal_tests::ABANDON_12.to_vec()),
-                Zeroizing::new(Vec::new()),
-                ImportOptions::default(),
-            ))
-            .unwrap();
+        let phrase = Zeroizing::new(super::journal_tests::ABANDON_12.to_vec());
+        let none = Zeroizing::new(Vec::new());
+        let options = ImportOptions::default();
+        let wallet = if generated {
+            engine.block_on(session.import_generated_wallet(phrase, none, options))
+        } else {
+            engine.block_on(session.import_wallet(phrase, none, options))
+        }
+        .unwrap();
         *guard(&session.platform.read_budget) = Some(Duration::from_millis(500));
         Self {
             _dir: dir,
@@ -137,11 +147,12 @@ fn the_platform_receive_address_needs_no_answer_from_the_node() {
 }
 
 /// A close ends the read of the Platform addresses' activity (#3242): the
-/// caller is told that the session closed, not that there is no activity.
+/// caller is told that the session closed, not that there is no activity. For
+/// a new wallet, as the app makes one, that was its first read: the next
+/// start's lists what arrived in between, once.
 #[test]
 fn a_close_does_not_wait_for_the_platform_activity() {
-    let t = Silent::new();
-    (t.engine).block_on(t.session.mark_created_here(t.wallet));
+    let t = Silent::with(true);
     let before = t.taken.load(Ordering::SeqCst);
     let dp = t.session.dashpay(t.wallet);
     let read = (t.session.rt).spawn(async move { dp.platform_activity().await });
@@ -164,4 +175,37 @@ fn a_close_does_not_wait_for_the_platform_activity() {
         read.expect_err("a silent node answered").code(),
         "network_not_open"
     );
+
+    let net = FakeMoves::new();
+    for start in ["the next", "the one after"] {
+        (t.engine)
+            .block_on(t.engine.close_network(DashNetwork::Regtest))
+            .unwrap();
+        let s = (t.engine)
+            .block_on(t.engine.open_network(DashNetwork::Regtest, offline()))
+            .unwrap();
+        let (moves, id) = (Arc::clone(&net), t.wallet);
+        let rows = t.engine.block_on(async move {
+            let wallet = s.wallet(&id).await.unwrap();
+            let address = *pool(&wallet).await.unwrap().keys().next().unwrap();
+            if start == "the next" {
+                moves.fund(address, 4_000_000_000);
+            }
+            moves.tick();
+            activity(&*moves, &s, &wallet, id).await.unwrap()
+        });
+        let rows: Vec<_> = rows.iter().map(|r| (r.kind, r.credits)).collect();
+        let want = [(PlatformActivityKind::Incoming, 4_000_000_000)];
+        assert_eq!(rows, want, "{start} start");
+    }
+}
+
+fn offline() -> SessionOptions {
+    SessionOptions {
+        dapi_addresses: vec!["http://127.0.0.1:1".into()],
+        quorum_url: Some("http://127.0.0.1:1".into()),
+        spv_peers: vec!["127.0.0.1:1".into()],
+        no_platform: true,
+        ..Default::default()
+    }
 }

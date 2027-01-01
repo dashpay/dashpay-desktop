@@ -89,14 +89,17 @@ for (const width of [320, 360])
           if (smallest < 11) found.push(`${confirmed} in ${unit}: an amount is ${smallest} px high`);
         }
         // With a payment on its way the line under a balance has an amount too.
+        const pending = page.getByTestId("breakdown-core").locator(".breakdown-subtitle");
         for (const unconfirmed of [150_000_000, 123_456_789_012]) {
+          const said = (await pending.textContent())!;
           await page.evaluate((duffs) => {
             const f = window.__dwFixture!;
             const { summary } = f.world.wallets[0];
             summary.balances = { ...summary.balances!, confirmed: 3_019_698_287, unconfirmed: duffs };
             f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: summary.walletId, balances: summary.balances });
           }, unconfirmed);
-          await expect(page.getByTestId("breakdown-core").locator(".breakdown-subtitle")).not.toHaveText("");
+          await expect(pending).not.toHaveText(said);
+          await expect(pending).not.toHaveText("");
           await settle(page);
           const { wrong, smallest } = await read(page);
           found.push(...wrong.map((what) => `${unconfirmed} on its way in ${unit}: ${what}`));

@@ -296,6 +296,15 @@ export const settings = {
       exportedFile: "{keys} keys were written to {path}. Keep this file safe: it holds your private keys.",
       exportedShare: "{keys} keys were offered to the share sheet; the app keeps no copy. Keep any copy you made safe: it holds your private keys.",
       exportWarning: "This file holds your private keys. Anyone who gets it can take your Dash.",
+      /** Where a wallet is exported to Dash Core, or comes from its file, phrase or keys. "Window ▸ Repair ▸ Rescan Chain" are
+       * the names in Dash Core's own window: each language has Dash Core's own words for them, English where it has none. */
+      alsoInCore:
+        "If you use this wallet in Dash Core too, Dash Core can miss payments you make here. It can then show too much Dash, and a payment from it may never confirm. Before you pay from Dash Core, unlock the wallet there and choose Window ▸ Repair ▸ Rescan Chain.",
+      /** In the place of `alsoInCore` for an export as a dumpwallet file, before and after it is written. The file
+       * holds the recovery phrase and the seed too, but Dash Core reads only the listed keys: never say that the file
+       * holds only these keys. */
+      onlyTheseKeys:
+        "From this file, Dash Core takes only the keys your wallet has now. It won't see Dash at addresses the wallet makes later. To use the wallet in both, export it in another format.",
       keepTitle: "Keep fewer automatic backups?",
       keepConfirm: { one: "Keep {count}", other: "Keep {count}" },
       keepCount: {

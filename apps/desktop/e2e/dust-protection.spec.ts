@@ -7,12 +7,14 @@ async function open(page: Page) {
   await page.goto(fixtureUrl("funded", "light"));
   await page.getByTestId("toolbar").waitFor();
   await page.evaluate(() => {
-    const { world } = window.__dwFixture!;
+    const { world, emit } = window.__dwFixture!;
     const w = world.wallets[0];
     const free = w.coins.find((c) => c.spendable && !c.userLocked && !c.reserved && c.excluded === null && !c.coinjoinDenominated)!;
     const small = { ...free, amount: 900, outpoint: { ...free.outpoint, vout: 77 }, userLocked: true, smallReceived: true, dustLocked: true };
     w.coins = [{ ...free, amount: 50_000_000 }, small];
     world.settings.dust = 1_000;
+    // Said as the engine says it: the page may have read the coins it opened with.
+    emit({ kind: "balances", network: world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances! });
   });
 }
 

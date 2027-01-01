@@ -2599,8 +2599,8 @@ birthHeight: number | null,
  */
 coreCompat: boolean,
 /**
- * Address lookahead (gap limit) of the BIP44 chains, 1..=1000; `null`:
- * 30, or 1000 with `coreCompat` (QT-105).
+ * Address lookahead (gap limit) of the receive and change chains,
+ * 1..=1000; `null`: 1000 (QT-105).
  */
 lookahead: number | null, };
 
@@ -5182,7 +5182,11 @@ auto: SendRouteAuto,
 /**
  * The earlier payments to them that the user was warned of at Start.
  */
-acceptEarlier: Array<string>, };
+acceptEarlier: Array<string>,
+/**
+ * Cancel was chosen and waits until another payment is sent.
+ */
+cancelWaits: boolean, };
 
 /**
  * Thousands separators (dash-qt `SeparatorStyle`), U+2009 thin spaces.
@@ -6039,6 +6043,11 @@ established: boolean,
  * waiting for. `null` while the records can't be read.
  */
 used: boolean | null,
+/**
+ * A pass scanned all of the account on this device, in this session or
+ * an earlier one. Absent while that can't be read.
+ */
+lookedBefore?: boolean,
 /**
  * A pass is running.
  */
@@ -7447,7 +7456,7 @@ name: string | null,
  */
 birthHeight: number | null,
 /**
- * Gap limit of the watched chains, 1..=1000; `null`: 30.
+ * Gap limit of the watched chains, 1..=1000; `null`: 1000.
  */
 lookahead: number | null, };
 
