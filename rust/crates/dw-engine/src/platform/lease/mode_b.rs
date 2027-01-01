@@ -2541,9 +2541,11 @@ impl Resumer for SessionTracked {
 
 impl NetworkSession {
     /// A saved abandon leaves the row tracked for Repair and SPV events. It
-    /// stands no longer once the network has settled the lock all the same:
-    /// key-wallet, which tells the ChainLock of a record it has, gets its record
-    /// back first, and never beside an abandon, which holds the gate.
+    /// stands no longer once the network has settled the lock all the same
+    /// (`crate::settled`): key-wallet, which tells the ChainLock of a record it
+    /// has, gets its record back first, and never beside an abandon, which holds
+    /// the gate. An abandoned one whose record does not read is asked about again later
+    /// and holds up no other funding meanwhile.
     pub(crate) async fn asset_lock_resume_gate(
         &self,
         wallet: &platform_wallet::PlatformWallet,
@@ -2552,13 +2554,20 @@ impl NetworkSession {
         let id = WalletId(wallet.wallet_id());
         let gate = self.asset_lock_gate(id, txid).read_owned().await;
         let recalled = self.recall(wallet, txid).await;
-        if self.read_abandon_mark(id, txid).await? && !self.network_settled(id, &txid) {
-            return Ok(None);
-        }
-        if let Err(e) = recalled {
+        if let Err(e) = &recalled {
             tracing::warn!(wallet_id = %id, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
-            return Err(e);
         }
+        if self.read_abandon_mark(id, txid).await? {
+            // Settled or not: a resume without its record could send it.
+            if recalled.is_err() {
+                self.hub.awaits_evidence.note(id);
+                return Ok(None);
+            }
+            if !self.network_settled(id, txid).await {
+                return Ok(None);
+            }
+        }
+        recalled?;
         Ok(Some(gate))
     }
 

@@ -87,6 +87,7 @@ mod scanned_block;
 mod seller_posts;
 pub(crate) mod send;
 mod session;
+mod settled;
 mod spv_watch;
 mod standstill;
 #[cfg(test)]

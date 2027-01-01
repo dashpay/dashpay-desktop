@@ -26,6 +26,18 @@ use crate::history::TxStatusKind;
 struct Peer {
     at: std::net::SocketAddr,
     got: Arc<Mutex<Vec<Txid>>>,
+    ends: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::thread::JoinHandle<()>,
+    )>,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let (end, runs) = self.ends.take().unwrap();
+        let _ = end.send(());
+        runs.join().unwrap();
+    }
 }
 
 impl Peer {
@@ -35,19 +47,27 @@ impl Peer {
         let at = socket.local_addr().unwrap();
         let got = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&got);
-        std::thread::spawn(move || {
+        let (end, ended) = tokio::sync::oneshot::channel();
+        let runs = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
             runtime.block_on(async move {
                 let socket = TcpListener::from_std(socket).unwrap();
-                while let Ok((stream, _)) = socket.accept().await {
-                    tokio::spawn(answer(stream, at, Arc::clone(&seen)));
+                let accepts = async {
+                    while let Ok((stream, _)) = socket.accept().await {
+                        tokio::spawn(answer(stream, at, Arc::clone(&seen)));
+                    }
+                };
+                tokio::select! {
+                    () = accepts => {}
+                    _ = ended => {}
                 }
             });
         });
-        Self { at, got }
+        let ends = Some((end, runs));
+        Self { at, got, ends }
     }
 
     fn got(&self) -> Vec<Txid> {
@@ -248,6 +268,20 @@ impl Fx {
             .collect()
     }
 
+    /// What all coins of the wallet's own payment are worth.
+    fn whole(&self) -> u64 {
+        COIN * u64::try_from(self.paid.output.len()).unwrap()
+    }
+
+    fn assert_balance(&self, confirmed: u64, unconfirmed: u64, withheld: u64, when: &str) {
+        let b = balances(&self.session, self.id);
+        assert_eq!(
+            (b.confirmed, b.unconfirmed, b.withheld, b.total),
+            (confirmed, unconfirmed, withheld, confirmed + unconfirmed),
+            "{when}"
+        );
+    }
+
     /// The steps Repair lists as stuck.
     fn stuck(&self) -> Vec<String> {
         let dp = self.session.dashpay(self.id);
@@ -396,19 +430,20 @@ enum Lands {
 fn lands_beside_its_way_back(kind: Kind, lands: Lands) {
     let mut fx = Fx::new(kind);
     let back = paid_back_under_repair(&fx);
-    // What the payment back started has ended.
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    fx.attempted();
     match lands {
         Lands::InstantLocked => fx.instant_locked(),
         Lands::Mined => {
+            fx.headers(true);
             fx.mine_lock();
             fx.chain_lock_it();
         }
         Lands::MinedBeforeAStart => {
             fx.mine_lock();
             fx.restart();
-            fx.connect();
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            fx.headers(true);
+            fx.after_an_attempt(Fx::connect);
+            fx.attempted();
             assert_ne!(
                 status(&fx.session, fx.id, &fx.step),
                 Some(DispatchState::Sent)
@@ -542,6 +577,35 @@ impl Fx {
         fx
     }
 
+    /// The attempts that `event` asks for have run and ended.
+    fn after_an_attempt(&self, event: impl FnOnce(&Self)) {
+        let leases = &self.session.leases;
+        let begun = || leases.passes_begun();
+        // One asked for while another runs is part of that one.
+        let mut before = begun();
+        eventually("no attempt runs", || {
+            before = begun();
+            !leases.pass_running(self.id)
+        });
+        event(self);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while begun() == before || leases.pass_running(self.id) {
+            let late = std::time::Instant::now() > deadline;
+            assert!(
+                !late,
+                "no attempt ended: {} begun, {before} before, the peer got {:?}",
+                begun(),
+                self.peer.got()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// One more attempt has run after all that were asked for.
+    fn attempted(&self) {
+        self.after_an_attempt(|fx| fx.session.leases.request_resume(Some(fx.id)));
+    }
+
     /// What is under way for the lock has ended.
     fn assert_settles(&self) {
         eventually("no pass runs", || {
@@ -573,8 +637,8 @@ fn read_after_a_start(kind: Kind, closed_in_the_stop: bool) {
     for start in 1..=2 {
         fx.restart();
         fx.headers(true);
-        fx.connect();
-        std::thread::sleep(std::time::Duration::from_secs(4));
+        fx.after_an_attempt(Fx::connect);
+        fx.attempted();
         refresh(&fx.engine, &fx.session, fx.id);
         assert_ne!(
             status(&fx.session, fx.id, &fx.step),
@@ -722,12 +786,239 @@ fn a_stopped_registration_that_is_final_is_read_at_a_start() {
     final_is_read_at_a_start(Kind::Registration);
 }
 
+/// A stopped lock that an earlier session sent, and that the network takes all the same, is
+/// finished at a start. `closed`: its block and ChainLock come while the app is closed.
+fn sent_is_finished_after_a_start(closed: bool) {
+    let mut fx = Fx::new(Kind::Shield);
+    fx.stop();
+    fx.engine.block_on(fx.session.stop_spv()).unwrap();
+    rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+    let sent = (Kind::Shield.funding().0, AssetLockStatus::Broadcast);
+    track_at(&fx.engine, &fx.session, fx.id, &fx.lock, sent);
+    if closed {
+        // The scan stores both before the app is closed, and nothing reads them.
+        fx.chain_lock_it();
+        fx.mine_lock();
+        wait_stored(&fx.session, fx.id, &[fx.txid()]);
+    }
+    fx.restart();
+    fx.headers(true);
+    fx.peer.got.lock().unwrap().clear();
+    fx.after_an_attempt(Fx::connect);
+    if !closed {
+        refresh(&fx.engine, &fx.session, fx.id);
+        assert!(!fx.may_be_read(), "in no block yet");
+        assert_eq!(fx.peer.got(), []);
+        fx.mine_lock();
+        fx.chain_lock_it();
+    }
+    fx.assert_reads_sent();
+    fx.assert_counts_once("after the start");
+    assert!(fx.takes_another(Kind::Shield));
+    fx.restart();
+    fx.headers(true);
+    fx.connect();
+    fx.assert_reads_sent();
+    fx.assert_counts_once("at the next start");
+}
+
+#[test]
+fn a_stopped_transfer_mined_after_a_start_is_finished() {
+    sent_is_finished_after_a_start(false);
+}
+
+#[test]
+fn a_stopped_transfer_mined_while_closed_is_finished_after_a_start() {
+    sent_is_finished_after_a_start(true);
+}
+
+/// So it is where the headers come only after its first attempt.
+fn final_is_read_once_its_headers_come(kind: Kind) {
+    let mut fx = Fx::stopped_and_final(kind);
+    fx.restart();
+    fx.after_an_attempt(Fx::connect);
+    fx.attempted();
+    refresh(&fx.engine, &fx.session, fx.id);
+    assert!(!fx.may_be_read(), "without its header");
+    assert_ne!(
+        status(&fx.session, fx.id, &fx.step),
+        Some(DispatchState::Sent)
+    );
+    assert_eq!(fx.peer.got(), []);
+    fx.headers(true);
+    let synced = dash_spv::SyncState::Synced;
+    super::super::scanned_block_tests::headers_up_to(&fx.session, synced, TIP + 2);
+    fx.assert_reads_sent();
+    fx.assert_counts_once("once its headers are there");
+    assert!(fx.takes_another(kind));
+}
+
+#[test]
+fn a_stopped_transfer_to_shielded_is_read_once_its_headers_come() {
+    final_is_read_once_its_headers_come(Kind::Shield);
+}
+
+#[test]
+fn a_stopped_transfer_to_platform_is_read_once_its_headers_come() {
+    final_is_read_once_its_headers_come(Kind::PlatformAddress);
+}
+
+#[test]
+fn a_stopped_top_up_is_read_once_its_headers_come() {
+    final_is_read_once_its_headers_come(Kind::TopUp);
+}
+
+#[test]
+fn a_stopped_registration_is_read_once_its_headers_come() {
+    final_is_read_once_its_headers_come(Kind::Registration);
+}
+
+/// The next ChainLock or a new connection has it asked again, too.
+#[test]
+fn a_stopped_transfer_is_asked_about_again_at_a_chain_lock_or_a_connection() {
+    use dash_spv::EventHandler;
+    use dash_spv::network::NetworkEvent;
+    for connection in [false, true] {
+        let mut fx = Fx::stopped_and_final(Kind::Shield);
+        fx.restart();
+        fx.after_an_attempt(Fx::connect);
+        fx.attempted();
+        assert!(!fx.may_be_read(), "without its header");
+        fx.headers(true);
+        if connection {
+            let hub = &fx.session.hub;
+            hub.on_network_event(&NetworkEvent::PeerDisconnected(fx.peer.at));
+            hub.on_network_event(&NetworkEvent::PeerConnected(fx.peer.at));
+        } else {
+            fx.a_later_block();
+        }
+        fx.assert_reads_sent();
+    }
+}
+
+/// Its record does not read: another transfer goes on meanwhile, and it is asked again
+/// at the next ChainLocks. `locked`: the network's InstantSend lock of it was heard.
+fn record_did_not_read(locked: bool) {
+    let fx = Fx::stopped_and_settled(Kind::Shield, false);
+    let txid = dashcore::hashes::Hash::to_byte_array(fx.txid());
+    let db = fx.session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let store = |blob: &[u8]| {
+        let sql = "UPDATE core_transactions SET record_blob = ?1 WHERE txid = ?2";
+        let changed = db.execute(sql, rusqlite::params![blob, &txid[..]]);
+        assert_eq!(changed.unwrap(), 1);
+    };
+    let sql = "SELECT record_blob FROM core_transactions WHERE txid = ?1";
+    let record: Vec<u8> = (db.query_row(sql, [&txid[..]], |r| r.get(0))).unwrap();
+    store(&[0]);
+    fx.headers(true);
+    if locked {
+        let heard = |h: &mut crate::history::WalletHistory| h.session_locks.insert(fx.txid());
+        assert!(fx.session.hub.history.with_wallet(fx.id, heard));
+    }
+    fx.after_an_attempt(Fx::connect);
+    fx.attempted();
+    assert!(!fx.may_be_read());
+    assert_eq!(fx.peer.got(), []);
+    assert!(fx.takes_another(Kind::PlatformAddress), "another goes on");
+    store(&record);
+    for height in [TIP + 2, TIP + 3] {
+        let txs = vec![foreign()];
+        let hash = block_with(txs.clone()).block_hash();
+        let own = block_with(vec![fx.lock.clone()]).block_hash();
+        header_chain(&fx.session, &[(TIP + 1, own), (height, hash)]);
+        mined(&fx.engine, &fx.session, fx.id, height, txs);
+        let before = fx.session.leases.passes_begun();
+        chain_lock(&fx.engine, &fx.session, fx.id, height, hash);
+        eventually("an attempt follows", || {
+            fx.session.leases.passes_begun() > before
+        });
+        eventually("it ended", || {
+            !fx.session.leases.pass_running(fx.id) || fx.may_be_read()
+        });
+        if fx.may_be_read() {
+            break;
+        }
+    }
+    fx.assert_reads_sent();
+}
+
+#[test]
+fn a_stopped_transfer_whose_record_did_not_read_is_read_later() {
+    record_did_not_read(false);
+}
+
+#[test]
+fn a_stopped_transfer_the_network_locked_whose_record_did_not_read_is_read_later() {
+    record_did_not_read(true);
+}
+
+/// A stored InstantSend lock settles it only while it reads and is its own.
+#[test]
+fn a_stopped_transfer_whose_stored_lock_does_not_read_stays_stopped() {
+    let fx = Fx::new(Kind::Shield);
+    fx.stop();
+    rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+    let db = fx.session.data_dir().join(crate::session::WALLET_DB_FILE);
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let txid = dashcore::hashes::Hash::to_byte_array(fx.txid());
+    let store = |blob: Vec<u8>| {
+        let sql = "INSERT OR REPLACE INTO core_instant_locks \
+                   (wallet_id, txid, islock_blob, verified) VALUES (?1, ?2, ?3, 1)";
+        let row = rusqlite::params![&fx.id.0[..], &txid[..], blob];
+        assert_eq!(db.execute(sql, row).unwrap(), 1);
+    };
+    let lock_of = |tx: &Transaction| {
+        let lock = dashcore::InstantLock {
+            txid: tx.txid(),
+            inputs: tx.input.iter().map(|i| i.previous_output).collect(),
+            ..Default::default()
+        };
+        bincode::serde::encode_to_vec(&lock, bincode::config::standard()).unwrap()
+    };
+    for blob in [vec![0], vec![], lock_of(&fx.paid)] {
+        store(blob);
+        fx.attempted();
+        assert!(!fx.may_be_read());
+    }
+    assert_eq!(fx.peer.got(), []);
+    store(lock_of(&fx.lock));
+    assert!(fx.may_be_read());
+}
+
+/// Another payment of its coin is final: it stays stopped, though a lock of it was heard.
+#[test]
+fn a_stopped_transfer_whose_coin_another_payment_took_stays_stopped() {
+    let fx = Fx::new(Kind::Shield);
+    let back = paid_back_under_repair(&fx);
+    let txs = vec![back.clone()];
+    let hash = block_with(txs.clone()).block_hash();
+    header_chain(&fx.session, &[(TIP + 1, hash)]);
+    mined(&fx.engine, &fx.session, fx.id, TIP + 1, txs);
+    chain_lock(&fx.engine, &fx.session, fx.id, TIP + 1, hash);
+    fx.attempted();
+    let heard = |h: &mut crate::history::WalletHistory| h.session_locks.insert(fx.txid());
+    assert!(fx.session.hub.history.with_wallet(fx.id, heard));
+    fx.peer.got.lock().unwrap().clear();
+    fx.attempted();
+    assert!(!fx.may_be_read());
+    assert!(!fx.peer.got().contains(&fx.txid()));
+}
+
 /// Finish has its proof, too, also while no peer is there.
 #[test]
 fn a_stopped_transfer_that_is_final_can_be_finished() {
     for kind in [Kind::Shield, Kind::PlatformAddress] {
         let fx = Fx::stopped_and_final(kind);
         assert!(!fx.takes_another(kind), "{kind:?}");
+        let headers = Arc::new(move |_| -> futures_util::future::BoxFuture<'static, _> {
+            Box::pin(async { None })
+        });
+        fx.session.hub.attach_headers(headers);
+        assert!(fx.finish().is_none(), "{kind:?}: without headers");
+        fx.headers(true);
         let finished = fx.finish();
         assert!(matches!(finished, Some(Ok(()))), "{kind:?}: {finished:?}");
         assert_eq!(fx.peer.got(), [], "{kind:?}");
@@ -758,10 +1049,10 @@ fn stays_stopped(recorded: bool) {
         fx.peer.got.lock().unwrap().clear();
         // First one without a connection.
         if start > 0 {
-            fx.connect();
+            fx.after_an_attempt(Fx::connect);
             fx.a_later_block();
+            fx.attempted();
         }
-        std::thread::sleep(std::time::Duration::from_secs(4));
         assert!(!fx.may_be_read(), "start {start}");
         assert_eq!(fx.peer.got(), [], "start {start}");
         assert_eq!(said(&fx).1, whole, "start {start}");
@@ -845,8 +1136,7 @@ impl Fx {
             h.fork_unverified.insert(fx.txid());
         };
         fx.session.hub.history.with_wallet(fx.id, doubt);
-        fx.session.leases.request_resume(Some(fx.id));
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        fx.attempted();
         assert!(!fx.may_be_read());
         assert_eq!(fx.peer.got(), []);
         fx
@@ -894,6 +1184,200 @@ fn a_stopped_transfer_to_platform_is_read_after_a_start() {
     read_after_a_start(Kind::PlatformAddress, false);
 }
 
+/// What the wallet noted of a stopped lock's own block, in [`out_of_its_block`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Noted {
+    Kept,
+    Unreadable,
+}
+
+/// Its block is replaced, and the app is opened again on the new chain: it stays stopped,
+/// nothing is sent, the balance is right, and Repair lists it.
+fn out_of_its_block(noted: Noted) {
+    let mut fx = Fx::new(Kind::Shield);
+    fx.stop();
+    rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+    fx.headers(true);
+    fx.mine_lock();
+    wait_stored(&fx.session, fx.id, &[fx.txid()]);
+    fx.replace_its_block();
+    let appdb = Arc::clone(&fx.session.live().unwrap().appdb);
+    eventually("its block is noted", || {
+        let marks = crate::fork_marks::load(&appdb, fx.id).unwrap();
+        marks.contains_key(&fx.txid())
+    });
+    let block = block_with(vec![fx.lock.clone()]).block_hash();
+    let locked = std::collections::HashSet::from([fx.txid()]);
+    for (key, kept) in crate::fork_marks::writes(&[(fx.txid(), block)], &locked) {
+        let value = match noted {
+            Noted::Kept => kept,
+            Noted::Unreadable => Some("?".to_owned()),
+        };
+        (appdb.set_setting(&fx.id.to_string(), &key, value.as_deref())).unwrap();
+    }
+    drop(appdb);
+    fx.restart();
+    fx.headers(false);
+    fx.peer.got.lock().unwrap().clear();
+    fx.after_an_attempt(Fx::connect);
+    for block in [false, true] {
+        if block {
+            fx.a_later_block();
+            fx.attempted();
+        }
+        assert!(!fx.may_be_read(), "{noted:?}");
+        assert_eq!(fx.peer.got(), [], "{noted:?}");
+        assert_ne!(
+            status(&fx.session, fx.id, &fx.step),
+            Some(DispatchState::Sent)
+        );
+        assert_eq!(fx.stuck(), [fx.step.as_str()], "Repair lists it");
+        let change = change(&fx.engine, &fx.session, fx.id, &fx.lock);
+        fx.assert_balance(fx.whole() - COIN, 0, change, "after the start");
+    }
+}
+
+#[test]
+fn a_stopped_transfer_out_of_its_block_stays_stopped_at_a_start() {
+    out_of_its_block(Noted::Kept);
+}
+
+#[test]
+fn a_stopped_transfer_out_of_its_block_whose_note_does_not_read_stays_stopped() {
+    out_of_its_block(Noted::Unreadable);
+}
+
+impl Fx {
+    /// The app's headers are in `state` and stay so, whatever the client says, which has
+    /// no such chain.
+    fn headers_are(&self, state: dash_spv::SyncState) {
+        let mut headers = dash_spv::BlockHeadersProgress::default();
+        headers.set_state(state);
+        headers.update_tip_height(TIP + 2);
+        headers.update_target_height(TIP + 2);
+        let mut progress = dash_spv::SyncProgress::default();
+        progress.update_headers(headers);
+        self.session.hub.tracker().set_running(true);
+        self.session.hub.pin_progress(&progress);
+    }
+
+    /// The app is synced, and the wallet's blocks are compared with the headers.
+    fn synced(&self) {
+        self.headers(false);
+        self.headers_are(dash_spv::SyncState::Synced);
+        self.engine.block_on(self.session.note_replaced_blocks());
+    }
+
+    /// The next start, connected, with the headers the last session had saved.
+    fn start_with_its_headers(&mut self) {
+        self.engine.block_on(self.session.stop_spv()).unwrap();
+        let other = block_with(vec![foreign()]).block_hash();
+        let saved = [TIP + 1, TIP + 2].map(|height| (height, other, 1));
+        crate::chain_gaps::tests::write_headers_of(self.session.data_dir(), &saved);
+        self.restart();
+        self.headers(false);
+        self.connect();
+        self.synced();
+    }
+
+    /// The blocks from `from` on are scanned.
+    fn scan_from(&self, from: u32) {
+        for height in from..=TIP + 2 {
+            let txs = match height == FUNDED_AT + 1 {
+                true => vec![self.paid.clone()],
+                false => vec![foreign()],
+            };
+            mined(&self.engine, &self.session, self.id, height, txs);
+        }
+        self.session.hub.settle_rereads();
+    }
+
+    /// The next start takes the wallet to its chain with nothing asked of the user, and
+    /// Repair pays the coins back. The lock is never sent.
+    fn pay_back_after_a_start(mut self) {
+        let change = change(&self.engine, &self.session, self.id, &self.lock);
+        self.assert_balance(self.whole() - COIN + change, 0, 0, "before the start");
+        self.a_later_block();
+        self.synced();
+        self.start_with_its_headers();
+        self.scan_from(FUNDED_AT);
+        self.assert_balance(self.whole() - COIN, 0, change, "after the start");
+        // Only at the tip is it known what the scanned blocks left out.
+        self.headers_are(dash_spv::SyncState::Syncing);
+        self.assert_refuses_to_pay_back("not at the tip");
+        assert!(!self.listed().iter().any(|r| r.0 == TxStatusKind::Abandoned));
+        self.headers_are(dash_spv::SyncState::Synced);
+        phase_one(
+            &self.engine,
+            &self.session,
+            self.id,
+            &self.step,
+            self.txid(),
+        );
+        self.scan_from(FUNDED_AT);
+        self.start_with_its_headers();
+        self.assert_balance(self.whole(), 0, 0, "its coins are back");
+        let back = resolve(&self.engine, &self.session, self.id, &self.step).unwrap();
+        assert!(back.input.iter().any(|i| i.previous_output == self.coin));
+        self.attempted();
+        assert!(!self.may_be_read());
+        assert!(!self.peer.got().contains(&self.txid()));
+    }
+}
+
+/// The ChainLock names another block at the height of a stopped lock's own: it stays
+/// stopped, and Repair lists it. `stored`: its record is stored as ChainLocked, and the
+/// app is opened again.
+fn in_a_block_the_chain_lock_does_not_name(stored: bool) -> Fx {
+    use platform_wallet::changeset::PlatformWalletPersistence;
+    let mut fx = Fx::new(Kind::Shield);
+    fx.stop();
+    rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+    let other = block_with(vec![foreign()]).block_hash();
+    let locks_the_other = |fx: &Fx| chain_lock(&fx.engine, &fx.session, fx.id, TIP + 1, other);
+    if stored {
+        fx.engine.block_on(fx.session.stop_spv()).unwrap();
+        locks_the_other(&fx);
+        fx.mine_lock();
+        let persister = Arc::clone(&fx.session.live().unwrap().persister);
+        eventually("it is stored ChainLocked", || {
+            persister.flush(fx.id.0).unwrap();
+            (persister.get_core_tx_record(fx.id.0, &fx.txid()).unwrap())
+                .is_some_and(|r| r.context.is_chain_locked())
+        });
+        drop(persister);
+        fx.restart();
+        fx.headers(false);
+        fx.peer.got.lock().unwrap().clear();
+        fx.after_an_attempt(Fx::connect);
+    } else {
+        fx.mine_lock();
+        fx.headers(false);
+        fx.peer.got.lock().unwrap().clear();
+        locks_the_other(&fx);
+    }
+    fx.attempted();
+    assert!(!fx.may_be_read(), "stored {stored}");
+    refresh(&fx.engine, &fx.session, fx.id);
+    assert_ne!(
+        status(&fx.session, fx.id, &fx.step),
+        Some(DispatchState::Sent)
+    );
+    assert_eq!(fx.peer.got(), [], "stored {stored}");
+    assert_eq!(fx.stuck(), [fx.step.as_str()], "Repair lists it");
+    fx
+}
+
+#[test]
+fn a_stopped_transfer_whose_block_the_chain_lock_does_not_name_stays_stopped() {
+    in_a_block_the_chain_lock_does_not_name(false).pay_back_after_a_start();
+}
+
+#[test]
+fn a_stopped_transfer_stored_as_final_in_another_chain_stays_stopped() {
+    in_a_block_the_chain_lock_does_not_name(true).pay_back_after_a_start();
+}
+
 /// When another block takes the place of a stopped lock's own, in
 /// [`waits_for_the_chain`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -916,7 +1400,6 @@ fn waits_for_the_chain(replaced: Replaced) {
     fx.restart();
     fx.peer.got.lock().unwrap().clear();
     if replaced != Replaced::BeforeTheAppLooks {
-        std::thread::sleep(std::time::Duration::from_secs(2));
         assert!(!fx.may_be_read(), "offline");
     }
     match replaced {
@@ -928,9 +1411,9 @@ fn waits_for_the_chain(replaced: Replaced) {
         Replaced::WhileItIsClosed => fx.restart(),
     }
     fx.headers(false);
-    fx.connect();
+    fx.after_an_attempt(Fx::connect);
     fx.a_later_block();
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    fx.attempted();
     assert!(!fx.may_be_read(), "in another chain");
     assert_eq!(fx.peer.got(), []);
 }
@@ -961,8 +1444,8 @@ fn a_stopped_transfer_in_a_block_without_a_chain_lock_stays_stopped() {
     fx.restart();
     fx.peer.got.lock().unwrap().clear();
     fx.headers(true);
-    fx.connect();
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    fx.after_an_attempt(Fx::connect);
+    fx.attempted();
     assert!(!fx.may_be_read());
     assert_eq!(fx.peer.got(), []);
 }
@@ -1006,7 +1489,7 @@ fn outlives_its_block(asked: Asked) {
         fx.stop();
         rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
     }
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    fx.attempted();
     assert!(!fx.may_be_read(), "before its lock");
     fx.instant_locked();
     if asked == Asked::OnceItIsLocked {
@@ -1021,8 +1504,8 @@ fn outlives_its_block(asked: Asked) {
     fx.peer.got.lock().unwrap().clear();
     fx.restart();
     fx.headers(false);
-    fx.connect();
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    fx.after_an_attempt(Fx::connect);
+    fx.attempted();
     fx.assert_reads_sent();
     fx.assert_refuses_to_pay_back("after the restart");
     let others = |got: Vec<Txid>| got.into_iter().filter(|t| *t != fx.txid()).count();
@@ -1083,6 +1566,9 @@ fn is_paid_back(locked: bool) {
         let b = balances(&fx.session, fx.id);
         assert_eq!((b.total, b.withheld), (total, withheld), "{when}");
     };
+    eventually("its coins are back", || {
+        balances(&fx.session, fx.id).total == whole
+    });
     counts(&fx, whole, 0, "before it");
     let back = resolve(&fx.engine, &fx.session, fx.id, &fx.step).unwrap();
     assert!(back.input.iter().any(|i| i.previous_output == fx.coin));
@@ -1091,14 +1577,14 @@ fn is_paid_back(locked: bool) {
     let brings: u64 = back.output.iter().map(|o| o.value).sum();
     let kept = whole - COIN * u64::try_from(back.input.len()).unwrap();
     counts(&fx, kept + brings, 0, "sent");
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    fx.attempted();
     assert!(!fx.may_be_read(), "sent back");
     assert!(!fx.peer.got().contains(&fx.txid()), "sent again");
 
     fx.restart();
     fx.headers(false);
-    fx.connect();
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    fx.after_an_attempt(Fx::connect);
+    fx.attempted();
     counts(&fx, kept, brings, "after the restart");
     assert!(!fx.may_be_read(), "after the restart");
     assert!(
