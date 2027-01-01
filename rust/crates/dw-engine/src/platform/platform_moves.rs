@@ -4527,6 +4527,20 @@ pub(super) fn sends_active(version: &PlatformVersion) -> Result<(), PlatformErro
     Ok(())
 }
 
+/// Settles `moves` in memory by `seen` and the evidence read for it, as
+/// [`observe`] does before it stores them.
+async fn settle_by_evidence(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    moves: &mut [MoveRecord],
+    seen: &Seen,
+) {
+    let evidence = exits(session, net, moves, seen).await;
+    let docs = documents(session, net, moves, seen).await;
+    settle_with(moves, seen, &evidence);
+    settle_payouts(moves, seen, &docs);
+}
+
 /// `DashPay::move_to_core_quote`.
 pub(crate) async fn quote(
     net: &impl MoveNet,
@@ -4543,10 +4557,7 @@ pub(crate) async fn quote(
     let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // As the move will decide: settled by this read and its evidence, so a
     // record proved unexecuted offers its exit with no Activity read before.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if !(moves.iter()).any(|m| m.holds() && !m.reached(&seen)) {
         address_sends_open_for(session, network)?;
     }
@@ -4948,10 +4959,7 @@ pub(crate) async fn shield_quote(
     let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // A shield signs no other record's terms, so any hold refuses it, as
     // the shield will decide it: settled by this read and its evidence.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if let Some(h) = moves.iter().find(|m| m.holds()) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5133,10 +5141,7 @@ pub(crate) async fn top_up_quote(
     let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // A top-up signs no other record's terms, so any hold refuses it, as
     // the submit will decide it: settled by this read and its evidence.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if let Some(h) = moves.iter().find(|m| m.holds()) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5956,10 +5961,7 @@ pub(crate) async fn run(
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
         match read(session, net, wallet_id, signed.collect(), None).await {
             Ok(after) => {
-                let evidence = exits(session, net, &moves, &after).await;
-                let docs = documents(session, net, &moves, &after).await;
-                settle_with(&mut moves, &after, &evidence);
-                settle_payouts(&mut moves, &after, &docs);
+                settle_by_evidence(session, net, &mut moves, &after).await;
             }
             Err(e) => tracing::info!(id = %moves[at].id, "reading a move's nonces: {e}"),
         }
