@@ -838,12 +838,13 @@ fn refuses_a_guard_beside_the_release_numbering() {
     refuses("from-v0.3.0-pending", &row, RefusedCause::ShapeMismatch);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_write_protected_file_is_refused_unchanged() {
-    use std::os::unix::fs::PermissionsExt;
     let f = store("v1.0.1");
-    fs::set_permissions(f.wallet(), fs::Permissions::from_mode(0o400)).unwrap();
+    let as_before = fs::metadata(f.wallet()).unwrap().permissions();
+    let mut protected = as_before.clone();
+    protected.set_readonly(true);
+    fs::set_permissions(f.wallet(), protected).unwrap();
     let before = tree(&f.root);
     let found = precheck_with(&f.net, build()).unwrap();
     assert!(
@@ -856,6 +857,8 @@ fn a_write_protected_file_is_refused_unchanged() {
         "{found:?}"
     );
     assert_eq!(tree(&f.root), before);
+    // Windows deletes no protected file.
+    fs::set_permissions(f.wallet(), as_before).unwrap();
 }
 
 /// Another program holds the file: nothing is written, and the start after
@@ -929,10 +932,8 @@ fn a_write_cut_short_outside_wal_mode_is_undone() {
     }
 }
 
-#[cfg(unix)]
 const CHILD: &str = "DWSU_START_CHILD";
 
-#[cfg(unix)]
 fn at(root: &Path) -> Fixture {
     Fixture {
         _tmp: private_tempdir(),
@@ -945,7 +946,6 @@ fn at(root: &Path) -> Fixture {
 /// time it takes: whatever it had done, the starts after it end in the store
 /// an undisturbed upgrade ends in, and a file not yet converted still is the
 /// release's.
-#[cfg(unix)]
 #[test]
 fn a_start_killed_at_any_moment_goes_on_to_the_same_store() {
     if let Some(root) = std::env::var_os(CHILD) {
