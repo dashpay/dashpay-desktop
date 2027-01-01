@@ -1401,9 +1401,8 @@ pub(crate) async fn fund_applied(
     };
     record.complete(credited, estimated);
     commit_outcome(&store, vec![fund_write(&record)?]).await?;
-    if measured {
-        (store.applied.lock().unwrap_or_else(PoisonError::into_inner)).insert(record.txid, None);
-    }
+    let mut here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
+    here.entry(record.txid).or_default().proved |= measured;
     Ok(credited)
 }
 
@@ -2105,6 +2104,11 @@ pub(crate) struct Baseline {
 /// listed: a fund whose lock is lost may stay pending.
 const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
 
+/// How long after a read left open whether it shows an applied fund a later
+/// one is sure to: the SDK refuses a proof whose block time is more than 31
+/// minutes from the clock, so the later one's block is the later block.
+const PROOF_WAIT_SECS: u64 = 2 * 31 * 60;
+
 /// What done moves took of an address the baseline does not list: it was
 /// held when they were planned, so what it held then is on no row yet
 /// (module doc, Activity).
@@ -2112,7 +2116,7 @@ const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
 struct Fall {
     /// The first move's nonce and the balance it was planned on.
     first: (u32, u64),
-    /// When the last one was made.
+    /// When the first one was made.
     at: u64,
     /// The least they took, which the balances prove, and the most, with
     /// the fee each unproved one may have taken.
@@ -2148,7 +2152,7 @@ impl Fall {
                 (falls.entry(i.address.clone()))
                     .and_modify(|f| {
                         f.first = f.first.min(first);
-                        f.at = f.at.max(m.at);
+                        f.at = f.at.min(m.at);
                         f.least += least;
                         f.most += most;
                     })
@@ -2199,9 +2203,17 @@ fn applied_to<'a>(funds: &'a [FundRecord], address: &str) -> Vec<&'a FundRecord>
         .collect()
 }
 
-/// The funds whose apply this session proved, by txid, each with the height of
-/// the first read that left open whether its proof is behind the fund.
-pub(crate) type FundsApplied = Arc<Mutex<HashMap<String, Option<u64>>>>;
+/// What this session knows of an applied fund, by txid.
+#[derive(Debug, Default)]
+pub(crate) struct AppliedHere {
+    /// This session proved its apply.
+    proved: bool,
+    /// The height and the time of the first read that left open whether its
+    /// proof is behind the fund.
+    first: Option<(u64, u64)>,
+}
+
+pub(crate) type FundsApplied = Arc<Mutex<HashMap<String, AppliedHere>>>;
 
 /// The change rows from `before` (`None`: no read yet) to `now`, read at
 /// `height`, and the snapshot to store. `held` (a pending move's inputs, an
@@ -3457,14 +3469,17 @@ impl Store {
     /// Whether the proof read at `height` may be behind one of the `applied`
     /// funds. That a later block tells it for an apply this session proved
     /// rests on the session's SDK alone, which refuses a read behind a proof it
-    /// has verified; of any other fund a later block says nothing.
+    /// has verified; for any other fund only the time does.
     fn may_be_behind(&self, applied: &[&FundRecord], height: u64) -> bool {
         let mut here = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
-        let behind = (applied.iter()).filter(|f| match here.get_mut(&f.txid) {
-            Some(first) => height <= *first.get_or_insert(height),
-            None => true,
-        });
-        behind.count() > 0
+        let (now, mut behind) = (unix_now(), false);
+        for fund in applied {
+            let fund = here.entry(fund.txid.clone()).or_default();
+            let (first, at) = *fund.first.get_or_insert((height, now));
+            let shown = fund.proved && height > first;
+            behind |= !shown && now.saturating_sub(at) < PROOF_WAIT_SECS;
+        }
+        behind
     }
 
     async fn blocking<T: Send + 'static>(
@@ -3854,6 +3869,13 @@ async fn observe(
         let balances = seen.balances();
         let mut falls = Fall::unlisted(moves, seen, baseline.as_ref());
         let recent = |fall: &Fall| unix_now().saturating_sub(fall.at) < FUND_WAIT_SECS;
+        // A proof from before a done move is not compared for an address whose
+        // fall is added back: it shows what the move took as still there.
+        let listed = |a: &String| (baseline.iter()).any(|b| b.balances.contains_key(a));
+        for m in (moves.iter()).filter(|m| m.group.is_none() && !m.reached(seen)) {
+            let inputs = m.inputs.iter().filter(|i| i.unseen > 0);
+            held.extend(inputs.map(|i| i.address.clone()).filter(|a| !listed(a)));
+        }
         // A proof behind an applied fund would spend its rise on what came
         // before the move: the address waits for one that shows it.
         for (address, fall) in falls.iter().filter(|(_, fall)| recent(fall)) {

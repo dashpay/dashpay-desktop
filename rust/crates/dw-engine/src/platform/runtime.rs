@@ -448,8 +448,8 @@ pub(crate) struct PlatformRuntime {
     /// The addresses each wallet's running fund applies hold
     /// (`platform_moves::FundHold`).
     pub(crate) fund_holds: super::platform_moves::FundHolds,
-    /// The funds whose apply this session proved
-    /// (`platform_moves::FundsApplied`).
+    /// What this session knows of the applied funds
+    /// (`platform_moves::AppliedHere`).
     pub(crate) funds_applied: super::platform_moves::FundsApplied,
     /// The activities of the Shielded spends the dispatch hook is answering
     /// now: a saved record of one has no artifact yet and is not held (#1716).

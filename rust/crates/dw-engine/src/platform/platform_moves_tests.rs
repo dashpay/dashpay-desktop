@@ -1963,11 +1963,16 @@ fn a_move_beside_a_fund_waits_a_day_at_most() {
     drop(hold);
     w.reopen();
     assert!(w.received().is_empty());
+    // Another move does not start the day again.
+    w.net.fund(a, DASH);
+    let some = WithdrawAmount::Credits { credits: DASH / 2 };
+    w.move_to(some, &w.to, &w.f.grant(DASH)).unwrap();
+    assert!(w.received().is_empty());
     w.a_day_later();
     w.net.tick();
-    assert_eq!(w.received(), [DASH]);
+    assert_eq!(w.received(), [2 * DASH]);
     w.net.fund(a, 5 * DASH);
-    assert_eq!(w.received().iter().sum::<u64>(), 6 * DASH);
+    assert_eq!(w.received().iter().sum::<u64>(), 7 * DASH);
 }
 
 /// Two moves from the address before it is compared, the fund landing
@@ -2046,9 +2051,9 @@ fn a_node_behind_a_move_beside_a_fund_adds_nothing_back() {
     }
 }
 
-/// A node shows the move but not yet the fund, which is proved: the address
-/// waits for a read that shows both, also after a restart and when the node
-/// is still behind in its next block.
+/// A node shows the move but not yet the fund, or neither, and both are
+/// proved: the address waits for a read that shows both, also after a restart
+/// and when the node is still behind in its next block.
 #[test]
 fn a_node_behind_a_fund_beside_a_move_lists_nothing_yet() {
     for (case, generated, received) in [
@@ -2059,6 +2064,7 @@ fn a_node_behind_a_fund_beside_a_move_lists_nothing_yet() {
             let case = format!("{case}, restart: {restart}");
             let mut w = World::made(generated);
             let BesideAFund { a, hold } = w.beside_a_fund();
+            let before = w.platform();
             w.move_all(&w.f.grant(3 * DASH)).unwrap();
             let behind = w.platform();
             for _ in 0..3 {
@@ -2068,6 +2074,13 @@ fn a_node_behind_a_fund_beside_a_move_lists_nothing_yet() {
             w.fund_proved(a);
             drop(hold);
             let now = w.platform();
+            if restart {
+                w.reopen();
+            }
+            w.answered_at(before.0, &before.1);
+            for _ in 0..2 {
+                assert!(w.received().is_empty(), "{case}, before the move");
+            }
             for later in 0..2 {
                 if restart {
                     w.reopen();
@@ -2179,11 +2192,11 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
 
 /// The app is closed after a fund that landed before the move was proved and
 /// before a read: nothing tells that from a node behind the fund. What came,
-/// then or while the address waits, is listed a day after the move, once, and
-/// what comes later in full.
+/// then or while the address waits, is listed once no proof can be behind it,
+/// or a day after the first move, once, and what comes later in full.
 #[test]
-fn a_move_beside_a_fund_that_stays_in_doubt_is_listed_a_day_later() {
-    for deposit in [0, DASH] {
+fn a_move_beside_a_fund_that_stays_in_doubt_is_listed_once() {
+    for (deposit, day) in [(0, false), (0, true), (DASH, false), (DASH, true)] {
         let mut w = World::generated();
         let BesideAFund { a, hold } = w.beside_a_fund();
         w.fund_lands(a);
@@ -2201,12 +2214,19 @@ fn a_move_beside_a_fund_that_stays_in_doubt_is_listed_a_day_later() {
             assert_eq!(quote.credits, w.net.credits(a), "{quote:?}");
         }
         assert!(w.received().is_empty(), "{deposit}");
-        w.a_day_later();
+        if day {
+            w.a_day_later();
+        } else {
+            let mut here = w.f.s.platform.funds_applied.lock().unwrap();
+            for fund in here.values_mut() {
+                fund.first.as_mut().unwrap().1 -= PROOF_WAIT_SECS;
+            }
+        }
         w.net.tick();
         w.stays_received(
             a,
             &[3 * DASH + deposit + beside_short()],
-            &format!("a day later, {deposit}"),
+            &format!("{deposit}, a day: {day}"),
         );
     }
 }
