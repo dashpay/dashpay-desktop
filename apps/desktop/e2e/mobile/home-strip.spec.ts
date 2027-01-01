@@ -131,7 +131,7 @@ const watchFrames = (page: Page) =>
       seen.drawn++;
       const type = getComputedStyle(strip.querySelector(".breakdown-amount") ?? strip);
       const size = type.fontSize;
-      if (document.fonts.check(`${type.fontWeight} ${size} ${type.fontFamily}`, "0.12")) seen.inFont++;
+      if ([...document.fonts].some((face) => face.status === "loaded" && face.weight === type.fontWeight)) seen.inFont++;
       if (strip.scrollWidth > strip.clientWidth) seen.wrong.push(`frame ${seen.drawn}: ${strip.scrollWidth} in ${strip.clientWidth}, at ${size}`);
       cells.forEach((a, n) => {
         for (const b of cells.slice(n + 1)) if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4 && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5) seen.wrong.push(`frame ${seen.drawn}: two balances overlap, at ${size}`);
