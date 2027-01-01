@@ -581,6 +581,38 @@ fn a_tampered_plan_signs_nothing() {
     assert!(w.net.sent.lock().unwrap().is_empty());
 }
 
+/// #643: a stored plan whose nonce a done move took is not signed on reads that
+/// show it free again: refused after one more, with nothing recorded. A current
+/// read drops the plan for a new one.
+#[test]
+fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    let planned = w.register_quote(FUNDING).unwrap();
+    let identity = dpp::state_transition::identity_id_from_input_addresses(&planned.inputs);
+    let mut row = w.row(1);
+    row.plan = Some(PlatformPlan {
+        inputs: (planned.inputs.iter())
+            .map(|(a, (n, c))| (bech32m(a, w.network()), *n, *c))
+            .collect(),
+        identity: identity.unwrap().to_string(Encoding::Base58),
+    });
+    let part = WithdrawAmount::Credits { credits: DASH };
+    let moved = w.move_to(part, &w.to.clone(), &w.f.grant(2 * DASH));
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+    let sent = w.net.sent.lock().unwrap().len();
+
+    w.net.lag(a, true);
+    let refused = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    assert!(row.plan.is_some() && w.registers().is_empty());
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent, "nothing signed");
+
+    w.net.lag(a, false);
+    let current = w.pass(&mut row, true).unwrap();
+    assert!(matches!(current, RegisterOutcome::Replan(_)), "{current:?}");
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent);
+}
+
 /// F10, F22: beside a held create, "Move to Dash wallet" signs exactly its
 /// inputs at its nonces; its document present says the exit won and the
 /// row goes back to Confirm. Absent, with the nonces taken and no identity,

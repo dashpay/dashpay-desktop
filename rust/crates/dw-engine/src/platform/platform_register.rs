@@ -106,6 +106,8 @@ pub(crate) async fn register_fund<'w>(
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
     let seen = read_to_plan(session, net, wallet_id, addresses, &moves).await?;
+    // Before a stored plan is taken up, whose nonces that read would show free.
+    behind(&moves, &seen)?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
@@ -246,10 +248,9 @@ fn signing(lease: Option<&Lease>) -> Result<&Lease, PlatformError> {
     Ok(lease)
 }
 
-/// A new plan for `ask`'s numbers over `seen`: refused while any move may
-/// still execute or the read is behind one already settled, when it no
-/// longer gives the quoted numbers, or when its inputs could not be moved
-/// to Core afterwards.
+/// A new plan for `ask`'s numbers over `seen`, which is not [`behind`]: refused
+/// while any move may still execute, when it no longer gives the quoted numbers,
+/// or when its inputs could not be moved to Core afterwards.
 fn new_plan(
     moves: &[MoveRecord],
     seen: &Seen,
@@ -261,7 +262,6 @@ fn new_plan(
     {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
-    behind(moves, seen)?;
     let balances = proved_balances(pool, seen, network);
     let nonces = (pool.keys())
         .filter_map(|a| Some((*a, seen.nonce(&bech32m(a, network))?)))
