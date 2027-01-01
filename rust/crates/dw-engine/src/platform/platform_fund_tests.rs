@@ -2072,7 +2072,8 @@ fn a_fund_beside_a_move_answers_with_what_its_record_says() {
     w.net.fund(w.address(0), held);
     w.net.then(platform_moves::tests::Act::Lost);
     let to = platform_moves::bech32m(&w.address(0), Network::Regtest);
-    let hold = platform_moves::FundHold::new(&w.f.s.platform.fund_holds, w.f.wallet, to);
+    let hold = platform_moves::hold_fund(&w.f.s, w.f.wallet, to);
+    let hold = w.f.engine.block_on(hold);
     let moved = w.move_all(&w.f.grant(held)).unwrap();
     assert_eq!(moved.state, PlatformActivityState::Pending);
     drop(hold);
