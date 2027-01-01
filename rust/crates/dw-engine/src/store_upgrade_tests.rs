@@ -697,3 +697,49 @@ fn a_second_engine_on_a_swept_root_does_not_sweep() {
     drop(second);
     first.block_on(first.shutdown()).unwrap();
 }
+
+/// An app that was killed leaves `wallet.sqlite-wal` beside the file: one
+/// damaged there is refused like any other, and setting up anew keeps both.
+#[test]
+fn a_damaged_wallet_file_is_refused_with_the_log_a_killed_app_left() {
+    use dw_store_upgrade::copy::WayOut;
+    let tmp = dw_testutil::private_tempdir();
+    let net = tmp.path().join("regtest");
+    let (wallet, log) = (net.join("wallet.sqlite"), net.join("wallet.sqlite-wal"));
+    let app = engine(tmp.path());
+    drop(open(&app).unwrap());
+    app.block_on(app.shutdown()).unwrap();
+    drop(app);
+
+    let conn = rusqlite::Connection::open(&wallet).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE); \
+         UPDATE refinery_schema_history SET applied_on = applied_on WHERE version = 1",
+    )
+    .unwrap();
+    let held = fs::read(&log).unwrap();
+    assert!(!held.is_empty());
+    let mut bytes = fs::read(&wallet).unwrap();
+    drop(conn);
+    bytes[..23].copy_from_slice(b"not a database any more");
+    fs::write(&wallet, &bytes).unwrap();
+    fs::write(&log, &held).unwrap();
+
+    let app = engine(tmp.path());
+    for _ in 0..2 {
+        match open(&app).map(drop) {
+            Err(EngineError::StoreRefused(r)) => {
+                assert_eq!(r.screen.way_out, WayOut::Damaged, "{r:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let fresh = app
+        .block_on(app.recover_in_fresh_folder(DashNetwork::Regtest))
+        .unwrap();
+    assert_ne!(fresh, net);
+    drop(open(&app).unwrap());
+    app.block_on(app.shutdown()).unwrap();
+    assert!(fs::read(&wallet).unwrap() == bytes, "the old file");
+    assert!(fs::read(&log).unwrap() == held, "the old log");
+}
