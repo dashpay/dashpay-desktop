@@ -79,6 +79,8 @@ export type Dialog = "openUri" | "lostPin" | "unsent" | "about" | "recoveryPhras
 export type ActivityFilter = { kind: "txids"; title: string; txids: string[] } | { kind: "generated" };
 
 export interface UiState {
+  /** A phone's app is on its way out (Quit, Close DashPay): the wallet data closes, then the process ends. */
+  leaving: boolean;
   route: Route;
   /** The compact layout's More hub covers the route (app/navigation.ts); every navigation closes it. */
   more: boolean;
@@ -230,6 +232,7 @@ function savedSidebarCollapsed(): boolean {
 }
 
 let state: UiState = {
+  leaving: false,
   route: "home",
   more: false,
   activityFilter: null,
