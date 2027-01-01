@@ -241,6 +241,26 @@ fn a_new_payment_to_an_address_asks_unless_it_spends_the_same_coin() {
     });
 }
 
+/// So is one whose block the network replaced, and whose note of that does not read.
+#[test]
+fn one_out_of_its_block_is_asked_about_as_any_other() {
+    let wallet = Wallet::new();
+    let first = wallet.pending(&new(&[FOREIGN], 0));
+    wallet.in_the_next_block(&first);
+    wallet.scan();
+    wallet.replaces_the_last_block();
+    let note = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, first.txid());
+    wallet.set(note, Some("?"));
+    wallet.restart();
+    wallet.abandon(&first);
+    also_restarted(&wallet, |when| {
+        let asks = new(&[FOREIGN], 1);
+        assert_eq!(wallet.refused(&asks, &first), OPEN, "{when}");
+        wallet.goes(&asks.past(&[&first]));
+        wallet.goes(&new(&[FOREIGN], 0));
+    });
+}
+
 /// An order's own address.
 #[test]
 fn a_draft_to_an_orders_own_address_goes() {

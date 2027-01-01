@@ -1823,16 +1823,17 @@ impl SessionHub {
         events.closed_targets.remove(&wallet);
         events.closed_incomplete.remove(&wallet);
         self.history.read(&wallet, |txs| {
-            locks.retain(|txid, _| {
-                txs.get(txid)
-                    .is_some_and(|e| e.context.block_info().is_none())
-            });
+            locks.retain(|txid, _| txs.get(txid).is_some_and(|e| !e.context.is_chain_locked()));
         });
         if !locks.is_empty() {
             let changed = self.history.with_wallet(wallet, |h| {
                 locks
                     .keys()
-                    .filter(|txid| h.set_instant_locked(txid))
+                    .filter(|txid| {
+                        let open =
+                            (h.txs.get(*txid)).is_some_and(|e| e.context.block_info().is_none());
+                        open && h.set_instant_locked(txid)
+                    })
                     .copied()
                     .collect::<Vec<_>>()
             });
@@ -1987,8 +1988,7 @@ impl SessionHub {
                 .get(&wallet)
                 .is_some_and(|known| known.contains(txid))
             || self.history.read(&wallet, |txs| {
-                txs.get(txid)
-                    .is_some_and(|e| e.context.block_info().is_none())
+                txs.get(txid).is_some_and(|e| !e.context.is_chain_locked())
             })
     }
 
@@ -2023,6 +2023,10 @@ impl SessionHub {
         }
         for id in &wallets {
             self.pump.mark_history(*id, Some(&[txid]));
+        }
+        if verified {
+            // The lock of one that is in a block already is stored as well.
+            wallets.extend(self.history.in_open_blocks(&txid, skip));
         }
         let Some(rerun) = self.lock_rerun.get() else {
             return;

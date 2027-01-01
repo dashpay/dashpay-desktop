@@ -867,6 +867,7 @@ fn revived_marks(
 
 enum StoredLock {
     MissingRecord,
+    /// The payment is in a block: stored, unless that has its ChainLock.
     Mined,
     Saved,
 }
@@ -906,11 +907,10 @@ async fn store_lock(
         let storage = |e: platform_wallet::changeset::PersistenceError| {
             EngineError::Storage(format!("storing InstantSend lock: {e}"))
         };
-        match persister
-            .get_core_tx_record(wallet.0, &txid)
-            .map_err(storage)?
-        {
-            Some(record) if record.block_info().is_some() => return Ok(StoredLock::Mined),
+        let record = (persister.get_core_tx_record(wallet.0, &txid)).map_err(storage)?;
+        let mined = record.as_ref().is_some_and(|r| r.block_info().is_some());
+        match record {
+            Some(record) if record.context.is_chain_locked() => return Ok(StoredLock::Mined),
             Some(_) => {}
             None if !recordless
                 && !crate::tx_actions::has_recordless_lock_mark(
@@ -933,7 +933,10 @@ async fn store_lock(
         };
         store.store(wallet.0, changeset).map_err(storage)?;
         store.flush(wallet.0).map_err(storage)?;
-        Ok(StoredLock::Saved)
+        Ok(match mined {
+            true => StoredLock::Mined,
+            false => StoredLock::Saved,
+        })
     })
     .await?
 }

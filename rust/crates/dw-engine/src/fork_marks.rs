@@ -37,8 +37,8 @@ pub(crate) struct ForkMark {
     /// The block the fork replaced; `None` when the value does not read,
     /// which any block matches.
     pub block: Option<BlockHash>,
-    /// The session of the fork knew an InstantSend lock of the record; an
-    /// unreadable value counts as locked.
+    /// The session of the fork knew an InstantSend lock of the record. An
+    /// unreadable value says nothing of one: the lock that is stored decides.
     pub locked: bool,
 }
 
@@ -49,7 +49,7 @@ impl ForkMark {
                 Some(hash) => (hash, true),
                 None => (v, false),
             },
-            None => ("", true),
+            None => ("", false),
         };
         match BlockHash::from_str(hash) {
             Ok(hash) => Self {
@@ -58,7 +58,7 @@ impl ForkMark {
             },
             Err(_) => Self {
                 block: None,
-                locked: true,
+                locked: false,
             },
         }
     }
@@ -455,7 +455,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mark_reads_back_its_block_and_lock_and_an_unreadable_one_holds_most() {
+    fn a_mark_reads_back_its_block_and_lock_and_an_unreadable_one_names_neither() {
         let block = BlockHash::from_byte_array([7; 32]);
         for locked in [false, true] {
             let value = ForkMark::value(&block, locked);
@@ -477,7 +477,7 @@ mod tests {
                 ForkMark::read(value),
                 ForkMark {
                     block: None,
-                    locked: true
+                    locked: false
                 }
             );
         }

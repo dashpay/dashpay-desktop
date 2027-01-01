@@ -602,11 +602,19 @@ fn a_payment_of_an_earlier_session_is_abandoned_after_a_restart() {
     eventually("the coin counts", || fx.total() == COIN);
 }
 
+/// What `id` noted of the block of `txid` does not read from now on.
+fn note_does_not_read(session: &NetworkSession, id: WalletId, txid: dashcore::Txid) {
+    let appdb = Arc::clone(&session.live().unwrap().appdb);
+    let key = format!("{}{txid}", crate::fork_marks::FORK_MARK_PREFIX);
+    (appdb.set_setting(&id.to_string(), &key, Some("?"))).unwrap();
+}
+
 /// A payment the wallet got that is out of its block stays in Activity, as after a restart,
-/// and doesn't count until a block has it: one of an earlier session and one of this.
+/// and doesn't count until a block has it: one of an earlier session, whether
+/// its note reads or not, and one of this.
 #[test]
 fn a_received_payment_out_of_its_block_stays_and_does_not_count() {
-    for earlier in [true, false] {
+    for (earlier, note_reads) in [(true, true), (true, false), (false, true)] {
         let (_dir, engine, mut session, id) = engine_wallet();
         let to = fresh_address(&engine, &session, id);
         let got = funding(9, std::slice::from_ref(&to), COIN);
@@ -632,9 +640,12 @@ fn a_received_payment_out_of_its_block_stays_and_does_not_count() {
         });
         let out = (Some(TxStatusKind::Unconfirmed), 0);
         assert_eq!(state(&session), out, "earlier {earlier}");
+        if !note_reads {
+            note_does_not_read(&session, id, got.txid());
+        }
         if earlier {
             session = reopen(&engine, session);
-            assert_eq!(state(&session), out, "a restart");
+            assert_eq!(state(&session), out, "a restart, note {note_reads}");
         }
         mined(&engine, &session, id, TIP + 1, vec![foreign(), got.clone()]);
         let (row, total) = state(&session);
@@ -1054,6 +1065,20 @@ impl Fx {
     /// Stores a lock row for the payment in the wallet store, `verified`
     /// or not.
     fn store_lock_row(&self, verified: bool) {
+        self.store_row(self.lock_of(self.p.txid()), verified);
+    }
+
+    /// A lock of `txid` as the store keeps it.
+    fn lock_of(&self, txid: dashcore::Txid) -> Vec<u8> {
+        let lock = dashcore::InstantLock {
+            txid,
+            inputs: self.p.input.iter().map(|i| i.previous_output).collect(),
+            ..Default::default()
+        };
+        bincode::serde::encode_to_vec(&lock, bincode::config::standard()).unwrap()
+    }
+
+    fn store_row(&self, blob: Vec<u8>, verified: bool) {
         use platform_wallet::changeset::PlatformWalletPersistence;
         self.session
             .live()
@@ -1061,12 +1086,6 @@ impl Fx {
             .persister
             .flush(self.id.0)
             .unwrap();
-        let lock = dashcore::InstantLock {
-            txid: self.p.txid(),
-            inputs: self.p.input.iter().map(|i| i.previous_output).collect(),
-            ..Default::default()
-        };
-        let blob = bincode::serde::encode_to_vec(&lock, bincode::config::standard()).unwrap();
         let db = self.session.data_dir().join(crate::session::WALLET_DB_FILE);
         let conn = rusqlite::Connection::open(db).unwrap();
         conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -1317,4 +1336,172 @@ fn a_payment_not_in_a_stored_block_can_be_abandoned_offline() {
         assert_eq!(fx.status(), Some(TxStatusKind::Abandoned));
         fx.engine.block_on(fx.session.stop_spv()).unwrap();
     }
+}
+
+impl Fx {
+    /// [`note_does_not_read`] of the payment.
+    fn note_does_not_read(&self) {
+        note_does_not_read(&self.session, self.id, self.p.txid());
+    }
+
+    /// dash-spv hears the network's lock of the payment, and what it has the app
+    /// store is stored.
+    fn lock_heard(&self) {
+        super::sent_again_tests::lock_heard(&self.session, &self.p);
+        let reruns = self.session.hub.take_lock_reruns();
+        self.engine.block_on(async {
+            for run in reruns {
+                run.await.unwrap();
+            }
+        });
+    }
+
+    /// Whether the store holds a verified lock of the payment.
+    fn lock_is_stored(&self) -> bool {
+        let db = self.session.data_dir().join(crate::session::WALLET_DB_FILE);
+        crate::history_ops::verified_lock(&db, self.id, &self.p.txid()).unwrap()
+    }
+
+    fn assert_stays_locked(&self, when: &str) {
+        self.assert_change_withheld(when);
+        assert!(self.listed_locked(), "{when}: listed without its lock");
+        assert!(!self.can_abandon(), "{when}: Abandon is offered");
+        assert!(self.try_abandon().is_err(), "{when}: abandoned");
+    }
+}
+
+/// A lock that is heard once the payment is in its block is stored as an earlier one is,
+/// and known after a start, also where the payment's note does not read.
+#[test]
+fn a_lock_heard_in_the_payments_block_is_known_after_a_start() {
+    for note_reads in [true, false] {
+        let fx = forked_out();
+        assert!(!fx.lock_is_stored());
+        fx.lock_heard();
+        assert!(fx.lock_is_stored());
+        fx.assert_change_counted("with its lock");
+        let fx = fx.reopen();
+        fx.assert_change_counted("a start");
+        fx.truncate(TIP);
+        eventually("the payment is marked", || fx.marked());
+        if !note_reads {
+            fx.note_does_not_read();
+        }
+        let fx = fx.reopen();
+        fx.assert_stays_locked("out of its block");
+    }
+}
+
+/// So is one that is heard while the wallet is being opened, if it is verified.
+#[test]
+fn a_lock_heard_while_the_payments_wallet_opens_is_stored_if_verified() {
+    use dash_spv::EventHandler;
+    for validated in [true, false] {
+        let fx = forked_out();
+        (fx.engine.block_on(fx.session.unload_wallet(fx.id))).unwrap();
+        let pause = Arc::new(crate::coins::TestPause::default());
+        let _released = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+        *fx.session.hub.pause_history.lock().unwrap() = Some(Arc::clone(&pause));
+        let (session, id) = (Arc::clone(&fx.session), fx.id);
+        let opens = (fx.session.rt).spawn(async move { session.load_wallet(id).await });
+        assert!(pause.wait_reached(std::time::Duration::from_secs(20)));
+        let instant_lock = dashcore::InstantLock {
+            txid: fx.p.txid(),
+            inputs: fx.p.input.iter().map(|i| i.previous_output).collect(),
+            ..Default::default()
+        };
+        let heard = dash_spv::SyncEvent::InstantLockReceived {
+            instant_lock,
+            validated,
+        };
+        fx.session.hub.on_sync_event(&heard);
+        assert!(!fx.lock_is_stored(), "before the wallet is open");
+        pause.release.notify_one();
+        fx.engine.block_on(opens).unwrap().unwrap();
+        assert_eq!(fx.lock_is_stored(), validated);
+        assert_eq!(fx.total(), fx.change_value(), "verified {validated}");
+        let fx = fx.reopen();
+        assert_eq!(fx.lock_is_stored(), validated, "a start");
+        assert_eq!(fx.total(), fx.change_value(), "a start");
+    }
+}
+
+/// Under a ChainLock its lock says nothing more, and is not stored.
+#[test]
+fn a_lock_heard_after_the_payments_chain_lock_is_not_stored() {
+    let fx = forked_out();
+    let block = fx.block().expect("the payment is mined");
+    super::own_spend_disk_tests::chain_lock(&fx.engine, &fx.session, fx.id, TIP + 1, block);
+    fx.session.hub.settle_rereads();
+    fx.lock_heard();
+    assert!(!fx.lock_is_stored());
+    fx.assert_change_counted("with both");
+}
+
+/// Where its note does not read, a payment out of its block goes by the lock that is
+/// stored of it: only a verified one keeps Abandon from it.
+#[test]
+fn a_payment_whose_note_does_not_read_goes_by_its_stored_lock() {
+    for stored in [None, Some(false), Some(true)] {
+        let fx = forked_out();
+        fx.truncate(TIP);
+        eventually("the payment is marked", || fx.marked());
+        if let Some(verified) = stored {
+            fx.store_lock_row(verified);
+        }
+        fx.note_does_not_read();
+        let fx = fx.reopen();
+        if stored == Some(true) {
+            fx.assert_stays_locked("a start");
+            continue;
+        }
+        fx.assert_change_withheld("a start");
+        assert!(!fx.listed_locked(), "{stored:?}: listed with a lock");
+        assert!(fx.can_abandon(), "{stored:?}: Abandon is not offered");
+        fx.try_abandon().expect("Abandon goes ahead");
+        assert_eq!(fx.status(), Some(TxStatusKind::Abandoned));
+        fx.scan_without_the_payment();
+        eventually("the coin counts", || fx.total() == COIN);
+        assert!(!fx.offered(), "{stored:?}: the change is offered");
+        let fx = fx.reopen();
+        assert_eq!(fx.status(), Some(TxStatusKind::Abandoned), "another start");
+        assert_eq!(fx.total(), COIN, "another start: only the coin counts");
+    }
+}
+
+/// A verified row whose lock names another payment says nothing of this one, and counts as
+/// its lock all the same, whether the note reads or not.
+#[test]
+fn a_stored_lock_that_names_another_payment_keeps_the_payment_locked() {
+    for note_reads in [true, false] {
+        let fx = forked_out();
+        fx.truncate(TIP);
+        eventually("the payment is marked", || fx.marked());
+        fx.store_row(fx.lock_of(fx.funded.txid()), true);
+        if !note_reads {
+            fx.note_does_not_read();
+        }
+        let fx = fx.reopen();
+        fx.assert_stays_locked("a start");
+    }
+}
+
+/// A block takes it after all: it counts once, as any payment, also after a start.
+#[test]
+fn a_payment_abandoned_out_of_its_block_counts_once_a_later_block_has_it() {
+    let fx = forked_out();
+    fx.truncate(TIP);
+    eventually("the payment is marked", || fx.marked());
+    fx.note_does_not_read();
+    let fx = fx.reopen();
+    fx.try_abandon().expect("Abandon goes ahead");
+    fx.scan_without_the_payment();
+    eventually("the coin counts", || fx.total() == COIN);
+    mined(&fx.engine, &fx.session, fx.id, TIP + 2, vec![fx.p.clone()]);
+    fx.session.hub.settle_rereads();
+    eventually("it counts as sent", || fx.total() == fx.change_value());
+    fx.assert_change_counted("in its block");
+    wait_stored(&fx.session, fx.id, &[fx.p.txid()]);
+    let fx = fx.reopen();
+    fx.assert_change_counted("a start");
 }

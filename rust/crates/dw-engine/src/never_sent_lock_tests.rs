@@ -269,6 +269,18 @@ impl Fx {
         self.session.hub.settle_rereads();
     }
 
+    /// dash-spv alone hears the network's lock of the lock, as it does of one that is in
+    /// its block, and what it has the app store is stored.
+    fn heard(&self) {
+        lock_heard(&self.session, &self.lock);
+        let reruns = self.session.hub.take_lock_reruns();
+        self.engine.block_on(async {
+            for run in reruns {
+                run.await.unwrap();
+            }
+        });
+    }
+
     /// The store has `blob` as the verified InstantSend lock of the lock.
     fn store_as_its_lock(&self, blob: Vec<u8>) {
         let db = self.session.data_dir().join(crate::session::WALLET_DB_FILE);
@@ -1248,6 +1260,129 @@ fn a_stopped_transfer_to_platform_is_read_after_a_start() {
     read_after_a_start(Kind::PlatformAddress, false);
 }
 
+/// The lock is heard while it is in its block, and the app is opened again: that is
+/// known, and it is finished before its ChainLock. `taken`: that block is replaced by one
+/// with another payment of its coin, and it stays stopped.
+fn heard_in_its_block(taken: bool) {
+    let mut fx = Fx::new(Kind::Shield);
+    let back = match taken {
+        true => vec![paid_back_under_repair(&fx)],
+        false => {
+            fx.stop();
+            rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+            vec![]
+        }
+    };
+    fx.attempted();
+    fx.headers(true);
+    fx.mine_lock();
+    let _held = fx.session.leases.stops.hold_passes();
+    fx.heard();
+    wait_stored(&fx.session, fx.id, &[fx.txid()]);
+    if taken {
+        super::super::deliver(&fx.engine, &fx.session, fx.id, |wm| {
+            Box::pin(async move {
+                wm.truncate_above(TIP).unwrap();
+            })
+        });
+        mined(&fx.engine, &fx.session, fx.id, TIP + 1, back.clone());
+        wait_stored(&fx.session, fx.id, &[back[0].txid()]);
+    }
+    fx.restart();
+    let hash = match taken {
+        true => block_with(back).block_hash(),
+        false => block_with(vec![fx.lock.clone()]).block_hash(),
+    };
+    header_chain(&fx.session, &[(TIP + 1, hash)]);
+    fx.peer.got.lock().unwrap().clear();
+    if taken {
+        fx.after_an_attempt(Fx::connect);
+        fx.attempted();
+        assert!(!fx.may_be_read());
+        assert!(!fx.peer.got().contains(&fx.txid()));
+        return;
+    }
+    assert!(fx.may_be_read());
+    fx.connect();
+    eventually("an attempt goes through", || fx.peer.got() == [fx.txid()]);
+    fx.chain_lock_it();
+    fx.assert_reads_sent();
+    fx.assert_counts_once("after the start");
+}
+
+#[test]
+fn a_stopped_transfer_whose_lock_was_heard_in_its_block_is_finished_after_a_start() {
+    heard_in_its_block(false);
+}
+
+#[test]
+fn a_stopped_transfer_whose_coin_a_block_gave_to_another_payment_stays_stopped() {
+    heard_in_its_block(true);
+}
+
+/// One whose note does not read goes by the lock that is stored of it. Without one Repair
+/// stops it again at the tip and pays its coins back, and if a block takes it after all, it
+/// counts and the payment back does not. `stored`: a verified one that names another
+/// payment, which counts as its lock.
+fn goes_by_its_stored_lock(stored: bool) {
+    let mut fx = out_of_its_block(Noted::Unreadable);
+    if stored {
+        fx.store_as_its_lock(stored_lock_of(&fx.paid));
+    }
+    fx.start_with_its_headers();
+    fx.scan_from(FUNDED_AT);
+    if stored {
+        fx.assert_refuses_to_pay_back("its lock counts as known");
+        assert!(!fx.may_be_read());
+        return;
+    }
+    phase_one(&fx.engine, &fx.session, fx.id, &fx.step, fx.txid());
+    fx.scan_from(FUNDED_AT);
+    fx.start_with_its_headers();
+    fx.assert_balance(fx.whole(), 0, 0, "its coins are back");
+    let back = resolve(&fx.engine, &fx.session, fx.id, &fx.step).unwrap();
+    assert!(back.input.iter().any(|i| i.previous_output == fx.coin));
+    fx.attempted();
+    assert!(!fx.may_be_read());
+    assert!(!fx.peer.got().contains(&fx.txid()));
+
+    let txs = vec![fx.lock.clone()];
+    let hash = block_with(txs.clone()).block_hash();
+    let other = block_with(vec![foreign()]).block_hash();
+    let chain = [(TIP + 1, other), (TIP + 2, other), (TIP + 3, hash)];
+    header_chain(&fx.session, &chain);
+    mined(&fx.engine, &fx.session, fx.id, TIP + 3, txs);
+    chain_lock(&fx.engine, &fx.session, fx.id, TIP + 3, hash);
+    fx.assert_reads_sent();
+    let change = change(&fx.engine, &fx.session, fx.id, &fx.lock);
+    for start in 0..=1 {
+        if start == 1 {
+            fx.restart();
+            header_chain(&fx.session, &chain);
+        }
+        fx.assert_balance(fx.whole() - COIN + change, 0, 0, "a block has it after all");
+        assert_eq!(fx.stuck(), [""; 0], "start {start}");
+        let listed = fx.listed();
+        assert!(
+            matches!(
+                listed[..],
+                [(TxStatusKind::Confirming | TxStatusKind::Confirmed, _)]
+            ),
+            "start {start}: {listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stopped_transfer_whose_note_does_not_read_can_be_paid_back() {
+    goes_by_its_stored_lock(false);
+}
+
+#[test]
+fn a_stopped_transfer_whose_stored_lock_names_another_payment_is_not_paid_back() {
+    goes_by_its_stored_lock(true);
+}
+
 /// What the wallet noted of a stopped lock's own block, in [`out_of_its_block`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Noted {
@@ -1257,7 +1392,7 @@ enum Noted {
 
 /// Its block is replaced, and the app is opened again on the new chain: it stays stopped,
 /// nothing is sent, the balance is right, and Repair lists it.
-fn out_of_its_block(noted: Noted) {
+fn out_of_its_block(noted: Noted) -> Fx {
     let mut fx = Fx::new(Kind::Shield);
     fx.stop();
     rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
@@ -1299,6 +1434,7 @@ fn out_of_its_block(noted: Noted) {
         let change = change(&fx.engine, &fx.session, fx.id, &fx.lock);
         fx.assert_balance(fx.whole() - COIN, 0, change, "after the start");
     }
+    fx
 }
 
 #[test]
