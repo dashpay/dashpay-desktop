@@ -68,6 +68,7 @@ for (const width of [320, 360])
     });
 
     test(`long amounts step down or take a second line, never too small, ${width} wide, text ×${scale}`, async ({ page }) => {
+      test.slow(); // it opens Home four times, with five balances each
       const found: string[] = [];
       for (const [unit, extra] of [["dash", ""], ["dash in Arabic", "&lang=ar"], ["milliDash", "&unit=milliDash"], ["duffs", "&unit=duffs"]]) {
         await open(page, width, scale, extra);
