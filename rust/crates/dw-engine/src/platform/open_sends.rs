@@ -400,6 +400,8 @@ pub(crate) async fn after_sends(
             let txid = String::new();
             return Err(ShieldedError::EarlierUnchecked { txid });
         }
+        #[cfg(test)]
+        crate::coins::pause_at(&session.hub.pause_after_sends).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Ok(())

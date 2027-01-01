@@ -286,7 +286,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       if (c.next === "broadcastUnknown") {
         c.locks += 1;
         const step = topUpStep(me.index, c.locks);
-        c.stuck = [...c.stuck, { step, identityIndex: me.index, identity, state: "maybeSent" }];
+        c.stuck = [...c.stuck, { step, identityIndex: me.index, identity, state: "maybeSent", workedOn: null }];
         throw fail("platform.broadcast_unknown", "funding outcome unknown", { kind: "artifact", artifact: step });
       }
       c.locks += 1;

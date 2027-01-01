@@ -412,7 +412,9 @@ pub(crate) async fn views(
 ) -> Result<Vec<SendRouteView>, AppError> {
     let evidence = evidence(session, dashpay, wallet).await?;
     let views = session.route_views(wallet, &evidence).await?;
-    if wakes_auto_finish_on_read(&views, std::time::Instant::now()) {
+    if !session.route_auto_runs()
+        && wakes_auto_finish_on_read(&views, std::time::Instant::now())
+    {
         tauri::async_runtime::spawn(auto_finish(Arc::clone(session)));
     }
     Ok(views.into_iter().map(Into::into).collect())
@@ -423,17 +425,24 @@ pub(crate) async fn views(
 /// is read as often as its card is.
 const READ_WAKE_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// When a read last woke an automatic pass, or one last ended that tried a
+/// payment: the read its end brings wakes no other.
+static LAST_PASS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn note_pass(now: std::time::Instant) {
+    *LAST_PASS.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
+}
+
 /// Whether a read of the routes at `now` wakes the automatic step 2: one is
 /// ready and armed, and no read woke it within [`READ_WAKE_GAP`]. Its funds
 /// can become ready with no engine event to wake it (SPV verified the
 /// quorum that signed step 1's payout after the payout came), and a pass
 /// that finds nothing to send does nothing.
 fn wakes_auto_finish_on_read(views: &[RouteView], now: std::time::Instant) -> bool {
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if !(views.iter()).any(|v| v.state == RouteState::Ready && v.auto == RouteAuto::Armed) {
         return false;
     }
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let mut last = LAST_PASS.lock().unwrap_or_else(|p| p.into_inner());
     if last.is_some_and(|at| now.saturating_duration_since(at) < READ_WAKE_GAP) {
         return false;
     }
@@ -672,7 +681,11 @@ pub(crate) fn wakes_auto_finish(event: &crate::bridge::AppEvent) -> bool {
 
 /// One automatic pass of the open session (`NetworkSession::route_auto_finish`).
 pub(crate) async fn auto_finish(session: Arc<NetworkSession>) {
-    for (_, id, outcome) in session.route_auto_finish().await {
+    let outcomes = session.route_auto_finish().await;
+    if !outcomes.is_empty() {
+        note_pass(std::time::Instant::now());
+    }
+    for (_, id, outcome) in outcomes {
         match outcome {
             Ok(_) => tracing::debug!(route = %id, "a two-step payment's step 2 ran on its own"),
             Err(e) => tracing::warn!(route = %id, error = %e, "a two-step payment's automatic step 2 was refused"),
@@ -729,6 +742,12 @@ mod tests {
         ] {
             assert!(!wakes_auto_finish(&lock(state)));
         }
+        // An attempt tells the page so when it starts and ends: no next one by that.
+        assert!(!wakes_auto_finish(&E::Platform {
+            network: network(),
+            wallet_id: wallet_id(),
+            change: crate::bridge::PlatformChangeName::PlatformAddresses,
+        }));
         // No peers never wakes it; the first peer after none does, each time.
         for _ in 0..2 {
             assert!(!wakes_auto_finish(&sync(0)));
@@ -782,6 +801,11 @@ mod tests {
         // Read again while it waits: one pass per gap, not one per read.
         assert!(!wakes_auto_finish_on_read(&waiting, start + READ_WAKE_GAP / 2));
         assert!(wakes_auto_finish_on_read(&waiting, start + READ_WAKE_GAP));
+        // Nor the read that the end of a pass brings, however it was woken.
+        let ended = start + READ_WAKE_GAP * 3;
+        note_pass(ended);
+        assert!(!wakes_auto_finish_on_read(&waiting, ended + READ_WAKE_GAP / 2));
+        assert!(wakes_auto_finish_on_read(&waiting, ended + READ_WAKE_GAP));
     }
 
     #[test]
