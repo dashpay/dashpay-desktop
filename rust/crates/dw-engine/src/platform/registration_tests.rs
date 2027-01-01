@@ -5481,11 +5481,11 @@ fn small_coins(f: &Fixture, wallet: &platform_wallet::PlatformWallet, value: u64
     })
 }
 
-/// 0.1.x row 62: 51 coins of 75,000 duffs. 40 reach the 3,000,000-duff lock,
-/// so the early check passes; with its fee it needs the 51st. Through the real build, the capped signer refuses the
-/// selection when the builder shows it, before any signature: nothing is
-/// released, so the call ends `Cancelled` with its Funding charge
-/// refunded, the fence keeps no ended call of it, no lock is tracked, no
+/// 0.1.x row 62: 51 coins of 74,000 duffs. 41 reach the 3,000,000-duff lock,
+/// so the early check passes; with its fee it needs the 51st. Through the real
+/// build, the capped signer refuses the selection when the builder shows it,
+/// before any signature: nothing is released, so the call ends `Cancelled`
+/// with its Funding charge refunded, the fence keeps no ended call of it, no lock is tracked, no
 /// coin stays reserved, the step reads `NotSent` with no release (nothing
 /// for Repair), and once the coins are consolidated the same draft funds
 /// again at once.
@@ -5495,7 +5495,7 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     use super::lease::FlowOutcome;
     let f = fixture(false);
     let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
-    let coins = small_coins(&f, &wallet, 75_000);
+    let coins = small_coins(&f, &wallet, 74_000);
     let lib = f.pw_lib(&wallet);
     let lease = f.lease();
     let draft = prepared(&f, 1);

@@ -7288,7 +7288,7 @@ fn the_rest_clock_survives_a_reopen_never_moves_and_a_bad_row_fails_it() {
 fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     let fx = Fixture::new(0);
     let lib = Arc::new(FakeShielded {
-        // 100 coins of 30,000 duffs; the fee bound is 1,000.
+        // 100 coins of 30,000 duffs.
         coins: vec![30_000; 100],
         spendable: Spendable {
             duffs: 3_000_000,
@@ -7305,11 +7305,12 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
             pool::shield_quote(&s, wallet, &*lib, duffs).await
         })
     };
-    // 50 coins cover 1,499,000 + 1,000 exactly; one duff more takes 51.
+    // 50 coins cover `most` and its fee exactly; one duff more takes 51.
+    let most = 50 * 30_000 - LOCK_FEE;
     assert_eq!(MAX_LOCK_INPUTS, 50);
-    quote(1_499_000).unwrap();
+    quote(most).unwrap();
     assert_eq!(
-        quote(1_499_001).unwrap_err(),
+        quote(most + 1).unwrap_err(),
         ShieldedError::TooManyInputs {
             inputs: 51,
             max: 50
@@ -7322,7 +7323,7 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     });
     let wallet = fx.wallet;
     run(&fx, &lib, move |s, lib| async move {
-        pool::shield_quote(&s, wallet, &*lib, 1_499_001).await
+        pool::shield_quote(&s, wallet, &*lib, most + 1).await
     })
     .unwrap();
 }

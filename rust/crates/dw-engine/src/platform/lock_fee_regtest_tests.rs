@@ -294,6 +294,7 @@ impl App {
         });
         let (session, wallet) = (Arc::clone(&self.session), self.wallet);
         let known = self.locks();
+        let before = self.total();
         let task = self.session.rt.spawn(async move {
             let pw = PwLib {
                 wallet: session.wallet(&wallet).await.unwrap(),
@@ -320,10 +321,15 @@ impl App {
             assert!(made.is_some() || !task.is_finished(), "no lock was made");
             made.is_some()
         });
-        std::thread::sleep(Duration::from_secs(5));
-        task.abort();
         let made = made.unwrap();
         let fee = self.cost(&made) - duffs;
+        eventually("only the lock leaves the balance", || {
+            self.total() == before - duffs - fee
+        });
+        assert!(!task.is_finished(), "the lock still waits for its proof");
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(self.total(), before - duffs - fee);
+        task.abort();
         (made, fee)
     }
 
@@ -351,7 +357,7 @@ impl App {
     /// Tools ▸ Repair for `step`: stops the lock first, then pays one of its
     /// coins back once they are checked. The one node here can't pass it on, so
     /// the library can't tell that it was taken.
-    fn take_back(&self, step: &str, lock: &Transaction) -> Txid {
+    fn take_back(&self, step: &str, lock: &Transaction) -> Transaction {
         let mut sent = None;
         eventually("Repair pays the coin back", || {
             let grant = self.grant(crate::send::MAX_TX_FEE);
@@ -361,8 +367,7 @@ impl App {
                 grant,
             ));
             match repaired {
-                Ok(outcome) => sent = Some(outcome.txid.parse().unwrap()),
-                Err(EngineError::Send(SendFailure::BroadcastUnknown { .. })) => {
+                Ok(_) | Err(EngineError::Send(SendFailure::BroadcastUnknown { .. })) => {
                     sent = self.way_back(lock);
                 }
                 Err(EngineError::StuckFunding(r)) if r.retry_later() => {}
@@ -376,13 +381,13 @@ impl App {
     }
 
     /// The payment that spends a coin of `lock`.
-    fn way_back(&self, lock: &Transaction) -> Option<Txid> {
+    fn way_back(&self, lock: &Transaction) -> Option<Transaction> {
         let coins = outpoints(lock);
         self.session.hub.history.read(&self.wallet, |txs| {
             let spends = |tx: &Transaction| outpoints(tx).iter().any(|o| coins.contains(o));
             (txs.iter())
                 .find(|(t, e)| **t != lock.txid() && !e.is_abandoned() && spends(&e.tx))
-                .map(|(t, _)| *t)
+                .map(|(_, e)| Transaction::clone(&e.tx))
         })
     }
 }
@@ -410,16 +415,13 @@ fn funded(dashd: &Path, dir: &Path, min_fee: &str) -> Dashd {
     }
 }
 
-fn parsed(raw: &str) -> Transaction {
-    dashcore::consensus::encode::deserialize(&hex::decode(raw.trim()).unwrap()).unwrap()
-}
-
 fn outpoints(tx: &Transaction) -> Vec<OutPoint> {
     tx.input.iter().map(|i| i.previous_output).collect()
 }
 
-/// A lock from a coin of a few blocks reaches a node that asks 100 duffs a
-/// byte. One such a node refused is taken back from it, at the same rate.
+/// A node that asks ten times the fee refuses a lock, and Repair signs its way
+/// back. One that asks 100 duffs a byte takes that way back, and the next lock.
+/// No wallet runs while the node changes: it would send the first lock again.
 #[test]
 fn a_lock_and_its_way_back_reach_a_node_that_asks_100_duffs_a_byte() {
     let Some(dashd) = std::env::var_os("DASHD_PATH") else {
@@ -435,21 +437,20 @@ fn a_lock_and_its_way_back_reach_a_node_that_asks_100_duffs_a_byte() {
     assert!(!node.in_mempool(&refused.txid()), "the lock pays {fee}");
     app.close();
 
-    let node = node.restarted(V24_1);
     let app = App::open(dir.path(), &node);
     assert_eq!(app.status(STEP), Some(DispatchState::WillBeSent));
     let back = app.take_back(STEP, &refused);
-    eventually("the node takes the way back", || node.in_mempool(&back));
-    let raw = node.cli(&["getrawtransaction", &back.to_string()]);
-    let paid: Transaction = parsed(&raw);
-    assert!(
-        outpoints(&paid)
-            .iter()
-            .all(|o| outpoints(&refused).contains(o))
-    );
+    assert!(node.judges(&back).contains("min relay fee not met"));
+    let taken = |o: &OutPoint| outpoints(&refused).contains(o);
+    assert!(outpoints(&back).iter().all(taken));
+    app.close();
+
+    let node = node.restarted(V24_1);
+    let raw = dashcore::consensus::encode::serialize_hex(&back);
+    node.cli(&["sendrawtransaction", &raw]);
     node.mine(1);
-    app.scanned(&node);
-    let fee = COIN - paid.output[0].value;
+    let app = App::open(dir.path(), &node);
+    let fee = COIN - back.output[0].value;
     eventually("the coin is back", || app.total() == 3 * COIN - fee);
 
     let (taken, fee) = app.lock(NEXT_STEP, LOCK);

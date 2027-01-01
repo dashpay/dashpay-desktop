@@ -3666,7 +3666,11 @@ fn finish_all_with_only_a_shielded_lock_does_not_wait_on_the_bring_up() {
     let at = restored_lock(&engine, &s, wallet, shielded, grant(1));
     engine.block_on(async {
         let lease = s
-            .begin_lease(wallet, FlowKind::Shield, &[grant(1_001_000)])
+            .begin_lease(
+                wallet,
+                FlowKind::Shield,
+                &[grant(1_000_000 + crate::fees::asset_lock_fee_bound(1))],
+            )
             .await
             .unwrap();
         super::shielded_tests::record_deposit(&s, wallet, &lease, at).await;
