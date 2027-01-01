@@ -374,7 +374,7 @@ impl NetworkSession {
                     detail: "the payment source does not fit the flow".into(),
                 });
             }
-            // A lease would pay it more than once.
+            // Only the flow that makes its payment takes it.
             _ if self.platform.grant_terms.any_named(&grants) => {
                 return Err(PlatformError::GrantInvalid);
             }
