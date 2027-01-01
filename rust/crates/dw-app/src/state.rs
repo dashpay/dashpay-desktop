@@ -147,10 +147,10 @@ pub struct AppState {
     pub(crate) quit_lock_waits: StdMutex<Duration>,
     /// Recovery redirects that committed before their restart preference.
     pub(crate) recovery_choice_pending: Mutex<HashMap<DashNetwork, PathBuf>>,
-    /// Ends the app (`AppHandle::exit`); `selftest_report` and `quit_app`
+    /// Ends the app ([`crate::shell::end`]); `selftest_report` and `quit_app`
     /// call it.
     exit: Box<dyn Fn(i32) + Send + Sync>,
-    /// Ends the app and starts it again (`AppHandle::request_restart`);
+    /// Ends the app and starts it again ([`crate::shell::restart`]);
     /// `restart_app` calls it.
     restart: Box<dyn Fn() + Send + Sync>,
     /// The drafts and prepared transactions of the active session.

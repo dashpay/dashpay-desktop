@@ -25,6 +25,8 @@ export const app = {
     tryAgain: "Try again",
     restart: "Restart DashPay Desktop",
     "restart@mobile": "Close DashPay Desktop",
+    /** A phone, under the same title, after Quit or Close DashPay was tapped and until the app is gone. */
+    closing: "DashPay Desktop closes by itself when that's done. Your funds are safe.",
   },
   /** File ▸ Open URI… */
   openUri: {

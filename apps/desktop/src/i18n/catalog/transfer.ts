@@ -562,6 +562,8 @@ export const transfer = {
     closed: {
       title: "Shielded couldn't open",
       inUse: "Shielded is in use by another copy of DashPay Desktop. Close it, then restart. The rest of your wallet works as usual.",
+      "inUse@mobile":
+        "Shielded is still in use. Close DashPay Desktop and open it again. The rest of your wallet works as usual.",
       failed: "Shielded couldn't be opened. Restart to try again; if it still doesn't open, choose Report a problem, and keep your wallet data as it is. The rest of your wallet works as usual.",
       "failed@mobile":
         "Shielded couldn't be opened. Close DashPay Desktop and open it again to try once more; if it still doesn't open, choose Report a problem, and don't remove the app. The rest of your wallet works as usual.",

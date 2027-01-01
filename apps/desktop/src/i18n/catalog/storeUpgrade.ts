@@ -28,6 +28,8 @@ export const storeUpgrade = {
      * screen offers Set up from recovery phrase; it replaces `refused.wayOut.restore` there. */
     restoreHeld:
       "DashPay Desktop can't restore your earlier wallet data, because it doesn't know yet whether a Shielded payment from one of your wallets went through. Choose Set up from recovery phrase to start again in a new data folder. After restart, choose Use a hardware wallet to reconnect your device. Never type your device’s recovery words here. Restore software wallets with their own recovery phrases. DashPay Desktop leaves {folder} as it is. If a payment, a username or identity registration, an identity balance top-up or a governance proposal was in progress, or a software wallet’s recovery phrase is missing, choose Report a problem first. If you restart DashPay Desktop, choose Restore earlier data again to get this choice back.",
+    "restoreHeld@mobile":
+      "DashPay Desktop can't restore your earlier wallet data, because it doesn't know yet whether a Shielded payment from one of your wallets went through. Choose Set up from recovery phrase to start again with new wallet data, and restore your wallets with their recovery phrases. The old wallet data stays in the app. If a payment, a username or identity registration, an identity balance top-up, a governance proposal or a masternode transaction was in progress, or a recovery phrase is missing, choose Report a problem first. If you close DashPay Desktop, choose Restore earlier data again to get this choice back.",
   },
   notPrivate: {
     title: "DashPay Desktop can't use this data folder",
@@ -109,6 +111,8 @@ export const storeUpgrade = {
         "Close DashPay Desktop and open it again. If you see this again, free up some storage on the phone and try once more. If it still happens, update DashPay Desktop to the latest version. Check that you have your recovery phrase, and never give it to anyone.",
       damaged:
         "Choose Set up from recovery phrase to start again in a new data folder. After restart, choose Use a hardware wallet to reconnect your device. Never type your device’s recovery words here. Restore software wallets with their own recovery phrases. DashPay Desktop leaves {folder} as it is and doesn't delete anything. Balances, history, Shielded funds, identities, usernames and DashPay contacts are rebuilt from the network. Imported keys, watch-only wallets and masternode keys aren't, so add them again. Other things saved only in this wallet data, such as labels and your address book, aren't brought across, but they stay in {folder}. If a governance proposal, a username or identity registration, an identity balance top-up or a masternode transaction was in progress, or a software wallet’s recovery phrase is missing, choose Report a problem first.",
+      "damaged@mobile":
+        "Choose Set up from recovery phrase to start again with new wallet data, and restore your wallets with their recovery phrases. The old wallet data stays in the app. Balances, history, Shielded funds, identities, usernames and DashPay contacts are rebuilt from the network. Imported keys, watch-only wallets and masternode keys aren't, so add them again. Other things saved only in the old wallet data, such as labels and your address book, aren't brought across. If a governance proposal, a username or identity registration, an identity balance top-up or a masternode transaction was in progress, or a recovery phrase is missing, choose Report a problem first.",
     },
   },
   retry: {
@@ -180,26 +184,33 @@ export const storeUpgrade = {
     },
     noSpace: {
       title: "Not enough disk space to restore",
+      "title@mobile": "Not enough storage to restore",
       text: "DashPay Desktop needs more free disk space to restore your wallet data from before the upgrade, so nothing was changed. Free up space on the disk that holds {folder}, then choose to restore again.",
+      "text@mobile":
+        "DashPay Desktop needs more free storage to restore your wallet data from before the upgrade, so nothing was changed. Free up space on the phone, then choose to restore again. Don't remove the app: that deletes the wallet data on this phone.",
       ok: "OK",
     },
     held: {
       text: "Nothing was restored. DashPay Desktop doesn't know yet whether a Shielded payment from one of your wallets went through, and restoring earlier data would lose track of it.",
       inFlight: "That payment was still in progress, and DashPay Desktop can check it only once it can open your current wallet data.",
       next: "Choose Set up from recovery phrase to start again in a new data folder. After restart, choose Use a hardware wallet to reconnect your device. Never type your device’s recovery words here. Restore software wallets with their own recovery phrases. DashPay Desktop leaves {folder} as it is. If a payment, a username or identity registration, an identity balance top-up or a governance proposal was in progress, or a software wallet’s recovery phrase is missing, choose Report a problem first.",
+      "next@mobile":
+        "Choose Set up from recovery phrase to start again with new wallet data, and restore your wallets with their recovery phrases. The old wallet data stays in the app. If a payment, a username or identity registration, an identity balance top-up, a governance proposal or a masternode transaction was in progress, or a recovery phrase is missing, choose Report a problem first.",
     },
     notStarted: {
       title: "DashPay Desktop couldn't start restoring your wallet data",
       text: "DashPay Desktop couldn't start putting back the wallet data it saved before the upgrade, so nothing was changed: your wallet data is as it was before you chose to restore. Check that DashPay Desktop can read and write {folder} and that no other program is using it, then restart DashPay Desktop to try again. To keep your current wallet data instead, choose Cancel restore. If it still can't start, choose Report a problem.",
       "text@mobile":
-        "DashPay Desktop couldn't start putting back the wallet data it saved before the upgrade, so nothing was changed: your wallet data is as it was before you chose to restore. Make sure the phone has free storage, then close DashPay Desktop and open it again to try once more. To keep your current wallet data instead, choose Cancel restore. If it still can't start, choose Report a problem.",
+        "DashPay Desktop couldn't start putting back the wallet data it saved before the upgrade, so nothing was changed: your wallet data is as it was before you chose to restore. Don't remove the app: that deletes the wallet data on this phone. Make sure the phone has free storage, then close DashPay Desktop and open it again to try once more. To keep your current wallet data instead, choose Cancel restore. If it still can't start, choose Report a problem.",
       held: {
         inFlight:
           "DashPay Desktop didn't start putting back the wallet data it saved before the upgrade, because it doesn't know yet whether a Shielded payment from one of your wallets went through, and restoring would lose track of it. Nothing was changed: your wallet data is as it was before you chose to restore, and restarting won't change this. To stop restoring, choose Cancel restore. You can then choose Set up from recovery phrase instead. If something was in progress, choose Report a problem first.",
+        "inFlight@mobile":
+          "DashPay Desktop didn't start putting back the wallet data it saved before the upgrade, because it doesn't know yet whether a Shielded payment from one of your wallets went through, and restoring would lose track of it. Nothing was changed: your wallet data is as it was before you chose to restore, and opening DashPay Desktop again won't change this. Don't remove the app: that deletes the wallet data on this phone. To stop restoring, choose Cancel restore. You can then choose Set up from recovery phrase instead. If something was in progress, choose Report a problem first.",
         carriedOver:
           "DashPay Desktop didn't start putting back the wallet data it saved before the upgrade, because it doesn't know whether a Shielded payment from one of your wallets went through, or couldn't read its record of one, and restoring would lose track of it. Nothing was changed: your wallet data is as it was before you chose to restore. Check that DashPay Desktop can read and write {folder} and that no other program is using it, then restart DashPay Desktop. If you see this again, choose Cancel restore. You can then choose Set up from recovery phrase instead. If something was in progress, choose Report a problem first.",
         "carriedOver@mobile":
-          "DashPay Desktop didn't start putting back the wallet data it saved before the upgrade, because it doesn't know whether a Shielded payment from one of your wallets went through, or couldn't read its record of one, and restoring would lose track of it. Nothing was changed: your wallet data is as it was before you chose to restore. Close DashPay Desktop and open it again. If you see this again, choose Cancel restore. You can then choose Set up from recovery phrase instead. If something was in progress, choose Report a problem first.",
+          "DashPay Desktop didn't start putting back the wallet data it saved before the upgrade, because it doesn't know whether a Shielded payment from one of your wallets went through, or couldn't read its record of one, and restoring would lose track of it. Nothing was changed: your wallet data is as it was before you chose to restore. Don't remove the app: that deletes the wallet data on this phone. Close DashPay Desktop and open it again. If you see this again, choose Cancel restore. You can then choose Set up from recovery phrase instead. If something was in progress, choose Report a problem first.",
       },
       restart: "Restart",
       "restart@mobile": "Close DashPay Desktop",
@@ -220,13 +231,19 @@ export const storeUpgrade = {
     holdsUnchecked: {
       title: "DashPay Desktop couldn't finish this restore",
       text: "A test build of DashPay Desktop started restoring your wallet data from before the upgrade, and this version can't tell whether finishing it would lose track of a Shielded payment, so it hasn't opened the wallet data in {folder}. Don't delete anything in the upgrade-backups folder inside {folder}. Choose Report a problem.",
+      "text@mobile":
+        "A test build of DashPay Desktop started restoring your wallet data from before the upgrade, and this version can't tell whether finishing it would lose track of a Shielded payment, so it hasn't opened the wallet data. Don't remove the app: that deletes the wallet data on this phone. Choose Report a problem.",
     },
     foreign: {
       title: "These wallet files don't match the restore",
       text: "DashPay Desktop was restoring your wallet data from before the upgrade, but the wallet files now in {folder} don't match that data, so it stopped without changing them. Another version of DashPay Desktop or another program may have replaced them.",
+      "text@mobile":
+        "DashPay Desktop was restoring your wallet data from before the upgrade, but the wallet files now on this phone don't match that data, so it stopped without changing them. Don't remove the app: that deletes the wallet data on this phone.",
       keep: "Keep the current files",
       keepMeaning:
         "This stops the restore and opens the files in {folder} as they are now. Nothing is deleted: the wallet data saved before the upgrade, and the copy taken when the restore started, stay in the upgrade-backups folder.",
+      "keepMeaning@mobile":
+        "This stops the restore and opens the wallet files as they are now. Nothing is deleted: the wallet data saved before the upgrade, and the copy taken when the restore started, stay in the app.",
       quit: "Quit",
     },
   },

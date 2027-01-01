@@ -208,6 +208,13 @@ describe("the store refusal screen", () => {
       }
     });
 
+    it("names no restart, folder or hardware wallet, which a phone doesn't have", () => {
+      const shown = (k: string) => ENGLISH.get(`${k}@mobile`) ?? ENGLISH.get(k);
+      for (const key of ENGLISH.keys())
+        if (/^storeUpgrade\.(?:refused|retry|recover|restore\.(?:confirm|refused|noSpace|held|notStarted|incomplete|holdsUnchecked|foreign))\./.test(key) && variantBase(key) === null)
+          expect(shown(key), key).not.toMatch(/restart|\{folder\}|folder|hardware wallet|\bdisk\b/i);
+    });
+
     it.each(["ios", "android"] as const)("says on every refusal not to remove the app (%s)", (os) => {
       phone(os);
       for (const [name, refusal] of FIXTURES) {
@@ -216,6 +223,26 @@ describe("the store refusal screen", () => {
         expect(html, name).not.toMatch(back);
         expect(html, name).not.toContain("DashPay Desktop");
       }
+    });
+
+    it("shows that the app closes once Quit or Close is taken, never after a failure or on a computer", async () => {
+      const act = async (ok: boolean) => {
+        const call = vi.fn(() => (ok ? Promise.resolve(null) : Promise.reject(new Error("no"))));
+        const actions = new OpenFailureActions({ quitApp: call, restartApp: call, requestRestore: async () => null, recoverInFreshFolder: async () => null } as unknown as Backend);
+        const seen: boolean[] = [];
+        for (const leave of [actions.quit, actions.restart, actions.restore, actions.recover]) {
+          ui.set({ leaving: false });
+          await leave();
+          seen.push(ui.get().leaving);
+        }
+        ui.set({ leaving: false });
+        expect(call).toHaveBeenCalledTimes(4);
+        return seen;
+      };
+      expect(await act(true)).toEqual([false, false, false, false]);
+      phone("ios");
+      expect(await act(true)).toEqual([true, true, true, true]);
+      expect(await act(false)).toEqual([false, false, false, false]);
     });
 
     it("offers Report a problem where a computer's way out is the earlier version", () => {
@@ -676,7 +703,7 @@ describe("the restore screens", () => {
     expect(buttonsOf("restore_no_space")).toEqual(RESTORE_BUTTONS.noSpace.map((k) => `noSpace.${k}`));
     expect(buttonsOf("restore_not_started")).toEqual(RESTORE_BUTTONS.notStarted.map((k) => `notStarted.${k}`));
     expect(RESTORE_BUTTONS.notStarted).toEqual(["restart", "cancel", "report", "quit"]);
-    expect([...ENGLISH.keys()].filter((k) => /^storeUpgrade\.restore\.(refused|noSpace)\./.test(k)).sort()).toEqual([
+    expect([...ENGLISH.keys()].filter((k) => /^storeUpgrade\.restore\.(refused|noSpace)\./.test(k) && variantBase(k) === null).sort()).toEqual([
       "storeUpgrade.restore.noSpace.ok",
       "storeUpgrade.restore.noSpace.text",
       "storeUpgrade.restore.noSpace.title",

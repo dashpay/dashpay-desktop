@@ -14,8 +14,11 @@ const SCREENS = [
   ["refusedSupport", "&openRefused=refusedSupport", "store-refused"],
   ["refusedRestore", "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused"],
   ["retiredBackup", "&openRefused=retiredBackup", "store-refused"],
+  ["damaged", "&openRefused=damaged", "store-refused"],
   ["retry", "&openRetry=yes", "store-retry"],
   ["incomplete", "&openRestore=incomplete:other", "store-restore"],
+  ["notStarted", "&openRestore=notStarted:fileVanished", "store-restore"],
+  ["foreign", "&openRestore=foreign:otherLineage", "store-restore"],
 ] as const;
 
 async function open(page: Page, project: string, extra: string, testId: string) {
@@ -71,4 +74,18 @@ test("a phone app can't start itself again: its buttons say Close, and a stopped
   await page.getByTestId("store-refused-button-storeUpgrade.refused.restore").tap();
   await expect(page.getByTestId("restore-confirm-confirm")).toHaveText("Close and restore");
   await expect(page.getByTestId("restore-confirm")).not.toContainText(/restart/i);
+});
+
+test("the app says that it closes, and nothing else can be tapped", async ({ page }, info) => {
+  await open(page, info.project.name, "&openRefused=refusedSupport", "store-refused");
+  await page.getByTestId("store-refused-button-storeUpgrade.refused.quit").tap();
+  await expect(page.getByTestId("app-closing")).toContainText("DashPay is still closing your wallet data");
+  await expect(page.locator("button:visible")).toHaveCount(0);
+});
+
+test("Shielded that couldn't open asks to close the app and open it again", async ({ page }, info) => {
+  await page.goto(fixtureUrl("shielded-closed-failed", "light", `&device=${osOf(info.project.name)}`));
+  await page.getByTestId("shielded-closed-open").tap();
+  await expect(page.getByTestId("shielded-closed-text")).toContainText("Close DashPay and open it again");
+  await expect(page.getByTestId("shielded-closed-restart")).toHaveText("Close DashPay");
 });

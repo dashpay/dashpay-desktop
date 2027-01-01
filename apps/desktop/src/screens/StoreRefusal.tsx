@@ -15,6 +15,7 @@ import type { ChosenNetwork } from "../api/generated/types";
 import { RESTORE_HOLD_CAUSES, storeRestore, type NotPrivateData, type RestoreState, type StoreButton, type StoreRefusedData, type StoreRestoreData, type StoreScreen } from "../api/storeOpen";
 import { useBackend, useRestoreAvailable } from "../api/queries";
 import { device } from "../app/device";
+import { ui } from "../app/ui";
 import { DashButton, DashLogo } from "../components/basics";
 import { Sheet } from "../components/sheet";
 import { Model, useModel } from "../onboarding/model";
@@ -144,8 +145,8 @@ export class OpenFailureActions extends Model {
     super();
   }
 
-  quit = () => this.#run(() => this.api.quitApp());
-  restart = () => this.#run(() => this.api.restartApp());
+  quit = () => this.#leave(() => this.api.quitApp());
+  restart = () => this.#leave(() => this.api.restartApp());
   keep = (reopen: () => void) => this.#then(() => this.api.keepCurrentFiles(), reopen);
   cancelRestore = (reopen: () => void) => this.#then(() => this.api.cancelRestore(), reopen);
   /** The confirm's Restart and restore: the request, then the restart that runs it; after a failed
@@ -157,13 +158,13 @@ export class OpenFailureActions extends Model {
       return false;
     };
     if (!this.requested) this.requested = await this.#run(() => this.api.requestRestore(), held);
-    if (this.requested) await this.#run(() => this.api.restartApp());
+    if (this.requested) await this.restart();
   };
   /** The recover confirm's Restart and set up: the new folder, then the restart that opens it; after a
    * failed restart, only the restart again. */
   recover = async (network: ChosenNetwork | null = null) => {
     if (!this.recovered) this.recovered = await this.#run(() => this.api.recoverInFreshFolder(network));
-    if (this.recovered) await this.#run(() => this.api.restartApp());
+    if (this.recovered) await this.restart();
   };
   /** The confirm closed: a request whose restart failed is dropped, so closing it leaves nothing asked. */
   dismissRestore = async () => {
@@ -182,6 +183,12 @@ export class OpenFailureActions extends Model {
       (e) => (this.failedLink = failedLinkUrl(e)) !== null,
     );
   };
+
+  /** The app is on its way out once `call` is taken: a phone says so until it is gone, as the wallet locks
+   * and its data closes first. */
+  async #leave(call: () => Promise<unknown>) {
+    if ((await this.#run(call)) && device.info.mobile) ui.set({ leaving: true });
+  }
 
   async #then(call: () => Promise<unknown>, after: () => void) {
     if (await this.#run(call)) after();
@@ -643,6 +650,16 @@ export function StoreRetryScreen({ retrying }: { retrying: boolean }) {
       <StoreRetryView problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => run(action, () => {})} />
       {report}
     </>
+  );
+}
+
+/** A phone's app on its way out, over every page and the lock screen: it ends by itself. */
+export function ClosingView() {
+  const tr = useT();
+  return (
+    <Panel id={useId()} testId="app-closing" title={tr("app.storageInUse.title")} text={tr("app.storageInUse.closing")} problem={null}>
+      {null}
+    </Panel>
   );
 }
 
