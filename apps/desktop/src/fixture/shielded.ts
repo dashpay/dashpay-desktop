@@ -313,11 +313,11 @@ const ready = (s: ShieldedWorld) => {
 };
 
 /** The spend's grant: a `platformOp` whose credit budget covers `needed`, issued for `pays` where it pays someone
- * else. */
+ * else, and for no payment where it stays in the wallet. */
 function spendGrant(ctx: Ctx, walletId: string, grant: string, needed: bigint, pays?: PlatformPaymentTarget) {
   const g = checkGrant(ctx.world, grant, walletId, ["platformOp"]);
   if (pays) requireNamed(g, pays);
-  if (g?.grant.purpose.kind !== "platformOp") return raise("platform.grant_invalid", "grant invalid");
+  if (g?.grant.purpose.kind !== "platformOp" || (!pays && g.grant.purpose.to)) return raise("platform.grant_invalid", "grant invalid");
   if (BigInt(g.grant.purpose.maxCredits) < needed) raise("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(needed), remaining: g.grant.purpose.maxCredits });
   useGrant(ctx.world, grant);
 }

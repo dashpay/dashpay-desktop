@@ -598,6 +598,9 @@ impl NetworkSession {
         if lease.flow == FlowKind::ContactPayFromBalance {
             return Err(LeaseError::Invalid);
         }
+        if self.platform.grant_terms.any_named(grants) {
+            return Err(LeaseError::Invalid);
+        }
         self.check_grant_terms(lease.flow, grants)?;
         let vault = self.vault.clone();
         let epoch_vault = self.vault.clone();

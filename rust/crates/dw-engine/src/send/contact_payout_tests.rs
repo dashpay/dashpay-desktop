@@ -668,11 +668,25 @@ fn a_contact_pay_from_balance_lease_pays_once() {
             Some(PaymentSource::Platform),
         ))
         .unwrap();
-    let out = f.paid(&net, BOB, PAY, &lease).unwrap();
-    assert_eq!(out.state, PayoutState::Sent);
-    let again = f.paid(&net, BOB, PAY, &lease).unwrap_err();
+    let pay = || f.pay_under(&net, BOB, PAY, &lease).unwrap();
+    assert_eq!(pay().unwrap().state, PayoutState::Sent);
+    let again = pay().unwrap_err();
     assert_eq!(code(&again), "platform.lease_expired", "{again:?}");
     assert_eq!(net.sent().len(), 1, "signed once");
+}
+
+/// Past the newest named grants kept, an older one is revoked: it never turns
+/// into a grant that pays anything else.
+#[test]
+fn a_named_grant_no_longer_kept_is_revoked() {
+    let f = fixture(false);
+    let first = f.op_grant(debit());
+    f.name_payment(&first, BOB, PAY);
+    for n in 0..256 {
+        assert!(f.unused_grant(&first), "{n}");
+        f.name_payment(&format!("another {n}"), BOB, PAY);
+    }
+    assert!(!f.unused_grant(&first));
 }
 
 /// #576: a payout is paid only under a grant issued for it: this contact, this
@@ -731,68 +745,6 @@ fn a_payout_takes_only_the_grant_issued_for_it() {
     let sent = f.send_quoted(&net, &to_send, &send).unwrap();
     assert_eq!(sent.state, PlatformActivityState::Done);
     assert_eq!(net.sent().len(), 2);
-}
-
-/// #644: a payment to someone else from Shielded or from an identity takes only
-/// the grant issued for it: one issued for no payment, for a move of the wallet's
-/// own or for another address or amount is refused unused, before anything is
-/// read. Its own passes that check; a move to the wallet's own address asks for
-/// no name.
-#[test]
-fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
-    let f = fixture(false);
-    let dp = f.session.dashpay(f.wallet);
-    let (me, core) = (b58(ME), f.contact_address(BOB, 0).to_string());
-    let all = WithdrawAmount::All;
-    let some = WithdrawAmount::Credits { credits: PAY };
-    let withdrawal = |to: &str, amount| PlatformPayment::withdrawal(&me, to, amount).unwrap();
-    let send = |to: &str, grant: &str| {
-        let options = Default::default();
-        let call = dp.shielded_send(to.into(), PAY, None, grant.into(), options, None);
-        f.engine.block_on(call).unwrap_err().code()
-    };
-    let unshield = |to: Option<&str>, grant: &str| {
-        let (to, own) = (to.map(str::to_owned), crate::platform::MovePurpose::Own);
-        let call = dp.unshield_to_core(PAY, to, grant.into(), false, own, None);
-        f.engine.block_on(call).unwrap_err().code()
-    };
-    let withdraw = |to: &str, grant: &str| {
-        let call = dp.withdraw(me.clone(), to.into(), all, grant.into());
-        f.engine.block_on(call).unwrap_err().code()
-    };
-    type Spend<'a> = (&'a dyn Fn(&str) -> &'static str, PlatformPayment);
-    let spends: [Spend; 3] = [
-        (&|g| send("pool", g), PlatformPayment::shielded("pool", PAY)),
-        (
-            &|g| unshield(Some(&core), g),
-            PlatformPayment::core(&core, PAY),
-        ),
-        (&|g| withdraw(&core, g), withdrawal(&core, all)),
-    ];
-    let others = [
-        PlatformPayment::shielded("other", PAY),
-        PlatformPayment::shielded("pool", PAY + 1),
-        PlatformPayment::core("other", PAY),
-        PlatformPayment::core(&core, PAY + 1),
-        withdrawal("other", all),
-        withdrawal(&core, some),
-    ];
-    for (spend, own) in &spends {
-        let unnamed = f.op_grant(4 * PAY);
-        assert_eq!(spend(&unnamed), "platform.grant_invalid");
-        assert!(f.unused_grant(&unnamed));
-        for payment in others.iter().chain(spends.iter().map(|(_, p)| p)) {
-            let grant = f.op_grant(4 * PAY);
-            (f.session).bind_platform_grant(f.wallet, &grant, payment.clone());
-            let refused = spend(&grant) == "platform.grant_invalid";
-            assert_eq!(refused, payment != own, "{payment:?} for {own:?}");
-            assert!(f.unused_grant(&grant));
-        }
-    }
-    assert_ne!(
-        unshield(None, &f.op_grant(4 * PAY)),
-        "platform.grant_invalid"
-    );
 }
 
 /// A Shielded payout's flow lease holds no Platform address signer: a

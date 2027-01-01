@@ -412,6 +412,7 @@ fn contact_pay_refuses_in_order_before_the_source() {
         max_duffs: 0,
         max_credits: 10_000_000,
     });
+    f.name_payment(&grant, BOB, 1_000);
     let pay = |to, credits, source| code(f.contact_pay(to, credits, source, &grant));
     assert_eq!(pay(BOB, 1_000, PaymentSource::Core), "invalid_argument");
     assert_eq!(pay(BOB, 0, PaymentSource::Shielded), "invalid_argument");

@@ -779,6 +779,7 @@ fn a_payout_lease_refuses_a_grant_without_credits_and_keeps_it() {
         max_duffs: 1_000,
         max_credits: 0,
     });
+    f.approve_from(&grant, BOB, 1_000, PaymentSource::Shielded);
     let s = Arc::clone(&f.session);
     let g = grant.clone();
     let begun = f.engine.block_on(async move {

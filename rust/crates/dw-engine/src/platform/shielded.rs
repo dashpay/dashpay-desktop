@@ -1359,10 +1359,11 @@ impl DashPay {
         progress_id: Option<u32>,
     ) -> Result<ShieldedSpendOutcome, ShieldedError> {
         valid_payee(options.tip.as_ref())?;
-        self.check_payment_grant(&grant, &PlatformPayment::shielded(&to, credits))?;
         let wallet = self.wallet_id;
         let invoice = options.invoice;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            let payment = PlatformPayment::shielded(&to, credits);
+            session.grant_pays(wallet, &grant, Some(&payment))?;
             let sent = pool::send(
                 &session,
                 wallet,
@@ -1411,12 +1412,11 @@ impl DashPay {
         purpose: super::MovePurpose,
         progress_id: Option<u32>,
     ) -> Result<ShieldedSpendOutcome, ShieldedError> {
-        if let Some(to) = &to {
-            self.check_payment_grant(&grant, &PlatformPayment::core(to, credits))?;
-        }
         let (wallet, asked) = (self.wallet_id, std::time::Instant::now());
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = (to.as_deref(), confirm_unrecorded);
+            let payment = to.map(|to| PlatformPayment::core(to, credits));
+            session.grant_pays(wallet, &grant, payment.as_ref())?;
             pool::unshield(
                 &session,
                 wallet,
@@ -1470,6 +1470,7 @@ impl DashPay {
         let wallet = self.wallet_id;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = ((to.as_deref(), top_up), confirm_unrecorded);
+            session.grant_pays(wallet, &grant, None)?;
             let sent = pool::unshield_to_platform_fee(
                 &session, wallet, &lib, credits, to, &grant, confirmed,
             );
@@ -1545,6 +1546,7 @@ impl DashPay {
         }
         let to = (to, purchase.map(Into::into));
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            session.grant_pays(wallet, &grant, None)?;
             super::shielded_move::start(
                 &session,
                 wallet,
@@ -1578,6 +1580,7 @@ impl DashPay {
     ) -> Result<super::ShieldedMoveOutcome, ShieldedError> {
         let wallet = self.wallet_id;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
+            session.grant_pays(wallet, &grant, None)?;
             super::shielded_move::finish(&session, wallet, &lib, &id, &grant).await
         });
         move_progress::report_move(

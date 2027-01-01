@@ -547,9 +547,9 @@ impl DashPay {
     ) -> Result<WithdrawOutcome, CreditsError> {
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
-        let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
-        self.check_payment_grant(&grant, &payment)?;
         self.on_wallet(move |session, manager, wallet| async move {
+            let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
+            session.grant_pays(wallet_id, &grant, Some(&payment))?;
             let net = SdkWithdrawals(manager.sdk_arc());
             let what = (to.as_str(), amount);
             withdrawal::withdraw(

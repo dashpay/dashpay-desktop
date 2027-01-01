@@ -21,6 +21,7 @@ use platform_wallet::wallet::shielded::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::grant_terms::PlatformPayment;
 use super::shielded::UnresolvedSpend;
 use super::shielded_pool::{self as pool, on_pool};
 use super::topup_tests::{PASS, PHRASE, options};
@@ -1214,12 +1215,14 @@ fn marked_spend_after_a_relaunch(on: bool, want: impl Fn(bool) -> (&'static str,
     let code = |r: Result<super::shielded::ShieldedSpendOutcome, super::ShieldedError>| {
         r.unwrap_err().code()
     };
+    let payment = PlatformPayment::shielded(&to, 1_000);
+    session.bind_platform_grant(wallet, "sends", payment);
     for confirmed in [false, true] {
         let sent = engine.block_on(dp.shielded_send(
             to.clone(),
             1_000,
             None,
-            "g".into(),
+            "sends".into(),
             crate::platform::ShieldedSendOptions {
                 confirm_unrecorded: confirmed,
                 tip: None,
@@ -1242,6 +1245,120 @@ fn marked_spend_after_a_relaunch(on: bool, want: impl Fn(bool) -> (&'static str,
         .block_on(dp.shield_quote(crate::platform::FundAmount::Duffs { duffs: 100_000 }))
         .unwrap_err();
     assert_ne!(shield.code(), "shielded.unrecorded_spend", "{shield:?}");
+}
+
+/// #644: a payment to someone else from Shielded or from an identity takes only
+/// the grant issued for it: one issued for no payment, or for another address or
+/// amount, is refused unused. Its own passes that check. A move inside the wallet
+/// takes none issued for a payment.
+#[test]
+fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
+    use super::{MoveFor, MovePurpose, ShieldedMoveTo, WithdrawAmount};
+    const PAY: u64 = 1_000;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    pool::force_keyset_spends(&session, true);
+    let dp = session.dashpay(wallet);
+    let pool_address = engine
+        .block_on(dp.shielded_receive_address())
+        .unwrap()
+        .address;
+    let core = engine
+        .block_on(session.next_receive_address(wallet, None))
+        .unwrap()
+        .address;
+    let me = "4".repeat(44);
+    let all = WithdrawAmount::All;
+    let some = WithdrawAmount::Credits { credits: PAY };
+    let grant = || {
+        let purpose = dw_vault::GrantPurpose::PlatformOp {
+            max_duffs: 0,
+            max_credits: 4 * PAY,
+        };
+        let credential = dw_vault::Credential::Passphrase(PASS);
+        (session.vault)
+            .authorize(purpose, Some(&wallet.0), credential)
+            .unwrap()
+            .id
+    };
+    let unused = |grant: &str| {
+        (session.vault)
+            .check_grant(grant, dw_vault::GrantKind::PlatformOp, Some(&wallet.0))
+            .is_ok()
+    };
+    let withdrawal = |to: &str, amount| PlatformPayment::withdrawal(&me, to, amount).unwrap();
+    let send = |g: &str| {
+        let call = dp.shielded_send(
+            pool_address.clone(),
+            PAY,
+            None,
+            g.into(),
+            Default::default(),
+            None,
+        );
+        engine.block_on(call).unwrap_err().code()
+    };
+    let unshield = |to: Option<&String>, g: &str| {
+        let call = dp.unshield_to_core(PAY, to.cloned(), g.into(), false, MovePurpose::Own, None);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let withdraw = |g: &str| {
+        let call = dp.withdraw(me.clone(), core.clone(), all, g.into());
+        engine.block_on(call).unwrap_err().code()
+    };
+    type Spend<'a> = (&'a dyn Fn(&str) -> &'static str, PlatformPayment);
+    let spends: [Spend; 3] = [
+        (&send, PlatformPayment::shielded(&pool_address, PAY)),
+        (
+            &|g| unshield(Some(&core), g),
+            PlatformPayment::core(&core, PAY),
+        ),
+        (&withdraw, withdrawal(&core, all)),
+    ];
+    let others = [
+        PlatformPayment::shielded("other", PAY),
+        PlatformPayment::shielded(&pool_address, PAY + 1),
+        PlatformPayment::core("other", PAY),
+        PlatformPayment::core(&core, PAY + 1),
+        withdrawal("other", all),
+        withdrawal(&core, some),
+    ];
+    for (spend, own) in &spends {
+        let unnamed = grant();
+        assert_eq!(spend(&unnamed), "platform.grant_invalid", "{own:?}");
+        assert!(unused(&unnamed));
+        for payment in others.iter().chain(spends.iter().map(|(_, p)| p)) {
+            let named = grant();
+            session.bind_platform_grant(wallet, &named, payment.clone());
+            let refused = spend(&named) == "platform.grant_invalid";
+            assert_eq!(refused, payment != own, "{payment:?} for {own:?}");
+            assert!(unused(&named));
+        }
+    }
+
+    let finish = |g: &str| {
+        let call = dp.shielded_move_finish("none".into(), g.into(), None);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let whole = |g: &str| {
+        let to = ShieldedMoveTo::Core;
+        let call = dp.shielded_move(to, PAY, g.into(), false, None, MoveFor::Own);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let platform = |g: &str| {
+        let call = dp.unshield_to_platform(PAY, None, g.into(), false, None, None);
+        engine.block_on(call).unwrap_err().code()
+    };
+    let own: [&dyn Fn(&str) -> &'static str; 4] =
+        [&|g| unshield(None, g), &finish, &whole, &platform];
+    for (n, spend) in own.iter().enumerate() {
+        assert_ne!(spend(&grant()), "platform.grant_invalid", "{n}");
+        let named = grant();
+        session.bind_platform_grant(wallet, &named, PlatformPayment::core(&core, PAY));
+        assert_eq!(spend(&named), "platform.grant_invalid", "{n}");
+        assert!(unused(&named));
+    }
 }
 
 /// Row 74 r1: a network switch's close holds the load fence while it

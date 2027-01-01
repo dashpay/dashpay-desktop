@@ -1,7 +1,7 @@
 //! What a `PlatformOp` grant was issued to pay. A grant caps what may leave the
 //! wallet; one issued for a payment to someone else also names that payment, and
 //! pays it alone: the call that makes the payment takes no grant but the one
-//! issued for its very terms, and no other flow takes that grant. In memory, as
+//! issued for its very terms, and nothing else takes that grant. In memory, as
 //! the grants are.
 
 use std::sync::{Mutex, PoisonError};
@@ -9,7 +9,6 @@ use std::sync::{Mutex, PoisonError};
 use dpp::prelude::Identifier;
 
 use super::credits::WithdrawAmount;
-use super::dashpay::DashPay;
 use super::errors::{IdentityError, PlatformError};
 use super::flows::FlowKind;
 use super::payment_locks::Pair;
@@ -107,8 +106,7 @@ struct Bound {
     payment: PlatformPayment,
 }
 
-/// The newest [`KEPT`] grants issued for a payment. One no longer kept pays
-/// nothing that asks for its payment.
+/// The newest [`KEPT`] grants issued for a payment; an older one is revoked.
 #[derive(Default)]
 pub(crate) struct GrantTerms(Mutex<Vec<Bound>>);
 
@@ -119,7 +117,8 @@ impl GrantTerms {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn bind(&self, grant: &str, wallet: WalletId, payment: PlatformPayment) {
+    /// Names `grant`'s payment; the grant no longer kept for it, if any.
+    fn bind(&self, grant: &str, wallet: WalletId, payment: PlatformPayment) -> Option<String> {
         let mut all = self.bound();
         all.retain(|b| b.grant != grant);
         all.push(Bound {
@@ -127,24 +126,19 @@ impl GrantTerms {
             wallet,
             payment,
         });
-        if all.len() > KEPT {
-            all.remove(0);
-        }
+        (all.len() > KEPT).then(|| all.remove(0).grant)
     }
 
-    /// `platform.grant_invalid` unless `grant` was issued for `payment` of
-    /// `wallet`. Nothing is redeemed.
-    pub(crate) fn check(
-        &self,
-        grant: &str,
-        wallet: WalletId,
-        payment: &PlatformPayment,
-    ) -> Result<(), PlatformError> {
-        let pays = |b: &Bound| b.grant == grant && b.wallet == wallet && b.payment == *payment;
-        if self.bound().iter().any(pays) {
-            return Ok(());
-        }
-        Err(PlatformError::GrantInvalid)
+    /// What `grant` was issued for, and for which wallet, if for a payment.
+    fn payment(&self, grant: &str) -> Option<(WalletId, PlatformPayment)> {
+        (self.bound().iter())
+            .find(|b| b.grant == grant)
+            .map(|b| (b.wallet, b.payment.clone()))
+    }
+
+    /// Whether one of `grants` was issued for a payment.
+    pub(crate) fn any_named(&self, grants: &[String]) -> bool {
+        self.bound().iter().any(|b| grants.contains(&b.grant))
     }
 
     /// Whether each of `grants` was issued for a payment of `wallet`.
@@ -163,11 +157,8 @@ impl GrantTerms {
 
     /// `lease`, redeemed from `grants`, pays what they were issued for.
     pub(crate) fn carry(&self, grants: &[String], lease: &str) {
-        let found = (self.bound().iter())
-            .find(|b| grants.contains(&b.grant))
-            .map(|b| (b.wallet, b.payment.clone()));
-        if let Some((wallet, payment)) = found {
-            self.bind(lease, wallet, payment);
+        if let Some(b) = (self.bound().iter_mut()).find(|b| grants.contains(&b.grant)) {
+            b.grant = lease.to_owned();
         }
     }
 }
@@ -176,19 +167,25 @@ impl NetworkSession {
     /// Makes `grant`, a `PlatformOp` grant just issued to `wallet`, the grant of
     /// `payment`: it pays that and nothing else.
     pub fn bind_platform_grant(&self, wallet: WalletId, grant: &str, payment: PlatformPayment) {
-        self.platform.grant_terms.bind(grant, wallet, payment);
+        if let Some(old) = (self.platform.grant_terms).bind(grant, wallet, payment) {
+            self.vault().revoke_grant(&old);
+        }
     }
-}
 
-impl DashPay {
-    /// The funds gate, then [`GrantTerms::check`]: a payment to someone else
-    /// takes only the grant issued for it. Nothing is read or redeemed.
-    pub(crate) fn check_payment_grant(
+    /// `platform.grant_invalid` unless `grant`, or the grant a lease was redeemed
+    /// from, was issued to `wallet` for just `payment`; with `None`, a move inside
+    /// the wallet or one no grant names, unless it was issued for no payment.
+    /// Nothing is redeemed.
+    pub(crate) fn grant_pays(
         &self,
+        wallet: WalletId,
         grant: &str,
-        payment: &PlatformPayment,
+        payment: Option<&PlatformPayment>,
     ) -> Result<(), PlatformError> {
-        self.session.refuse_platform_funds(self.wallet_id)?;
-        (self.session.platform.grant_terms).check(grant, self.wallet_id, payment)
+        let issued = self.platform.grant_terms.payment(grant);
+        if issued.as_ref().map(|(w, p)| (*w, p)) == payment.map(|p| (wallet, p)) {
+            return Ok(());
+        }
+        Err(PlatformError::GrantInvalid)
     }
 }

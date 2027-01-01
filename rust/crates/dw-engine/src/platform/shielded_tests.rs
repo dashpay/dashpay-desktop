@@ -3651,9 +3651,22 @@ fn a_token_send_takes_only_a_grant_a_credential_was_given_for() {
     assert_eq!(paid.unwrap().state, ShieldedSpendState::Done);
     // Asked for: past the check, to the quote, which this library cannot give.
     let typed = grant(dw_vault::Credential::Passphrase(PASS));
-    let refusal = send(typed);
+    let refusal = send(typed.clone());
     assert!(!refusal.starts_with("platform.needs_grant"), "{refusal}");
     assert_ne!(refusal, "platform.grant_invalid");
+    // One asked for to pay Dash sends no tokens, nor does its lease begin.
+    let payment = crate::platform::PlatformPayment::shielded(&payee_text(), NOTE);
+    fx.s.bind_platform_grant(wallet, &typed, payment);
+    assert_eq!(send(typed.clone()), "platform.grant_invalid");
+    let begun = fx.engine.block_on({
+        let (s, grants) = (Arc::clone(&fx.s), vec![typed.clone()]);
+        async move {
+            s.begin_flow(wallet, FlowKind::ShieldedSpend, grants, None)
+                .await
+        }
+    });
+    assert_eq!(begun.unwrap_err().code(), "platform.grant_invalid");
+    assert!(fx.unused(&typed));
 }
 
 /// A Shielded token send while an earlier spend of the wallet may still go
