@@ -6086,6 +6086,8 @@ pub(crate) async fn next_receive(
 ) -> Result<(PlatformAddress, u32), PlatformError> {
     let _issue = session.address_issue.lock().await;
     let handed_out = retire_handed_out(session, wallet).await?;
+    // Marks the addresses a balance was loaded of as used.
+    pool(wallet).await?;
     let key = key_wallet::account::account_collection::PlatformPaymentAccountKey {
         account: ACCOUNT,
         key_class: 0,

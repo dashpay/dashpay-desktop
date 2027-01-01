@@ -3475,6 +3475,41 @@ fn reload_derived_to(w: &World, last: u32) {
     .unwrap();
 }
 
+/// The library loads a stored balance of `address`.
+fn load_balance(w: &World, address: PlatformAddress) {
+    w.call(move |_, _, wallet, _| async move {
+        let PlatformAddress::P2pkh(hash) = address else {
+            panic!("the account's addresses are P2PKH");
+        };
+        let mut wm = wallet.wallet_manager().write().await;
+        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        (info.core_wallet)
+            .platform_payment_managed_account_at_index_mut(0)
+            .unwrap()
+            .address_balances
+            .insert(PlatformP2PKHAddress::new(hash), 9 * DASH);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// #588: with every derived address used, the next one to receive on is past an
+/// address a balance was loaded of, before any quote has derived that one.
+#[test]
+fn an_address_loaded_from_disk_is_not_the_next_to_receive_on() {
+    let w = World::new();
+    let first = (w.pool.iter().copied())
+        .find(|a| index_of(&w, bech32m(a, w.network())) == Some(1))
+        .unwrap();
+    reload_derived_to(&w, 0);
+    w.call(|_, _, wallet, _| async move {
+        Ok(with_payment_pool(&wallet, |pool, _| mark_index_used(pool, 0)).await?)
+    })
+    .unwrap();
+    load_balance(&w, first);
+    assert_eq!(w.receive_address().index, 2);
+}
+
 /// #588: a reopened wallet knows the credits of an address from disk before a
 /// sync derives it again. When only that address can pay, every quote and the
 /// spend itself draw on it, at the amount and nonce the proof shows and not at
@@ -3488,20 +3523,7 @@ fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
         .unwrap();
     w.net.fund(far, 5 * DASH);
     reload_derived_to(&w, 0);
-    w.call(move |_, _, wallet, _| async move {
-        let PlatformAddress::P2pkh(hash) = far else {
-            panic!("the account's addresses are P2PKH");
-        };
-        let mut wm = wallet.wallet_manager().write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
-        (info.core_wallet)
-            .platform_payment_managed_account_at_index_mut(0)
-            .unwrap()
-            .address_balances
-            .insert(PlatformP2PKHAddress::new(hash), 9 * DASH);
-        Ok(())
-    })
-    .unwrap();
+    load_balance(&w, far);
 
     let moved = w.quote(WithdrawAmount::All).unwrap();
     assert_eq!(moved.credits, 5 * DASH, "the proved balance");
