@@ -59,6 +59,16 @@ pub(super) enum Answer {
     Earlier { read_to: u32 },
 }
 
+/// What an answer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// A hand-off, as it begins, goes on or ends: nothing of it takes back that a
+    /// block had the transaction.
+    HandOff,
+    /// The blocks and locks the wallet knows of.
+    Chain,
+}
+
 /// `acceptEarlier` as 1.0.3's candidates wrote it into the record.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +219,7 @@ impl NetworkSession {
         id: &str,
         txid: &str,
         answer: Answer,
+        by: By,
     ) -> Result<(), EngineError> {
         let (scope, id, txid) = (wallet.to_string(), id.to_owned(), txid.to_owned());
         self.appdb_op(move |db| {
@@ -219,13 +230,14 @@ impl NetworkSession {
             for _ in 0..CHANGED_MEANWHILE {
                 let old = db.setting(&scope, &key)?;
                 let mut more = read(&key, old.as_deref());
-                // What the network took stays taken, whatever ends late.
-                let taken = Out {
-                    txid: txid.clone(),
-                    answer: Answer::Taken,
+                let noted = more.out.as_ref().filter(|out| out.txid == txid);
+                let stays = match noted.map(|out| out.answer) {
+                    // What the network took stays taken, whatever ends late.
+                    Some(Answer::Taken) => matches!(answer, Answer::Asked | Answer::Unknown),
+                    Some(Answer::Mined { .. }) => by == By::HandOff,
+                    _ => false,
                 };
-                let late = matches!(answer, Answer::Asked | Answer::Unknown);
-                if late && more.out.as_ref() == Some(&taken) {
+                if stays {
                     return Ok(());
                 }
                 more.out = Some(Out {
