@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { dashpayKeys } from "../dashpay/queries";
 import { awaitsMasternodes, besideNetwork, coreItem, platformItem, shieldedItem, type SyncItem } from "../format/syncItems";
+import type { Reach } from "../contacts/searchWait";
 import type { DashPaySyncStatus } from "./generated/types";
 import { shownSync, watchSync } from "./syncDisplay";
 import { SHIELDED_SCAN_POLL_MS, useBackend, useIsTrezor, useLockStatus, useShieldedBind, useShieldedSyncInfo, useSyncStatus } from "./queries";
@@ -25,7 +26,7 @@ export function usePlatformReady(walletId: string): boolean {
 
 /** Whether the app can verify Platform's answers, and has the sync's peers as well (`live`). A new
  * block's short catch-up changes neither. `now` answers it at any moment. */
-export function usePlatformReach(walletId: string): { reach: "none" | "ready" | "live"; now: () => "none" | "ready" | "live" } {
+export function usePlatformReach(walletId: string): { reach: Reach; now: () => Reach } {
   const b = useBackend();
   const client = useQueryClient();
   const queryKey = dashpayKeys.syncInfo(walletId);
