@@ -1,4 +1,4 @@
-// Instant incoming payments (PRODUCT.md #1): a payment that arrives while the wallet still syncs
+// Instant incoming payments: a payment that arrives while the wallet still syncs
 // shows on Home and in Activity with the balance it makes, and Home says the balance may change
 // until this wallet is scanned to the tip.
 
