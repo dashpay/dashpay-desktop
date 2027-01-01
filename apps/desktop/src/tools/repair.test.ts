@@ -558,7 +558,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     );
   });
 
-  it("a stuck shield from the main balance says Repair sends every spendable coin of it", () => {
+  it("a stuck shield from the main balance says how many coins Repair sends back", () => {
     expect(RepairText.shieldRepair(false, 4, "2 DASH", "0.000006 DASH")).toBe(
       "Repair sends 4 coins (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
     );

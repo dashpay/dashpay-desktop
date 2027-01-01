@@ -15,7 +15,6 @@ import { SHIELD_STEP } from "./shielded";
 import { FIXTURE_DATA_DIR } from "./settings";
 import { FIXTURE_NOW, makeIds, prng, secs, TIP } from "./wallet";
 
-/** Every spendable coin of the wallet's main balance: what Repair's self-spend for a shield takes. */
 /** What Repair spends of the main balance: one coin of the lock, its largest, pays the fee (`repair.rs`). */
 const lockCoin = (w: FixtureWallet) => w.coins.filter((u) => u.spendable && !u.coinjoinDenominated && u.coinjoinRounds === null).sort((a, b) => b.amount - a.amount).slice(0, 1);
 
