@@ -1149,6 +1149,25 @@ describe("a payment while the app locks", () => {
     expect(p.client.getQueryData(keys.payoutUnlocks("w"))).toBe("after");
   });
 
+  it("a lock that fails reads the list of stuck top-ups anew when one ended during its first read", async () => {
+    const p = await page();
+    const answers: ((v: string) => void)[] = [];
+    const queryKey = profileKeys.stuckTopUps("w");
+    const observer = new QueryObserver(p.client, { queryKey, queryFn: () => new Promise<string>((r) => answers.push(r)), retry: false });
+    bridges.push(observer.subscribe(() => undefined));
+    await soon();
+    expect(answers).toHaveLength(1);
+    p.lock();
+    p.event({ kind: "leaseChanged", lease: { flow: "topUp" } });
+    await p.fails();
+    answers[0]("still running");
+    await soon();
+    expect(answers).toHaveLength(2);
+    answers[1]("ended");
+    await soon();
+    expect(p.client.getQueryData(queryKey)).toBe("ended");
+  });
+
   it("the receiving address is read again when a payment comes in while the app locks, and stays for the lock screen", async () => {
     const p = await page();
     let address = "paid";

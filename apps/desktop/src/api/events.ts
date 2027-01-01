@@ -208,8 +208,12 @@ export function toAnnounce(event: Extract<AppEvent, { kind: "newTransactions" }>
  * read again if the wallet stays open. */
 const NOT_WHILE_LOCKING: ReadonlySet<AppEvent["kind"]> = new Set(["walletLoadChanged", "balances", "historyChanged", "newTransactions", "coinJoin", "platform", "masternodes", "leaseChanged", "dispatchResolved", "dashPayNews", "governance", "backups"]);
 
-/** The reads whose first answer decides something at once (Home's notices, a payout's button). */
-const NOT_JOINED = ([first, , part]: QueryKey) => first === keys.payoutUnlocks("")[0] || first === keys.shieldLocks("")[0] || (first === keys.paymentMoves("")[0] && part === keys.paymentMoves("")[2]);
+/** The reads whose first answer decides something at once (Home's notices, a payout's button, My profile's Open Repair). */
+const NOT_JOINED = ([first, second, part]: QueryKey) =>
+  first === keys.payoutUnlocks("")[0] ||
+  first === keys.shieldLocks("")[0] ||
+  (first === keys.paymentMoves("")[0] && part === keys.paymentMoves("")[2]) ||
+  (first === profileKeys.stuckTopUpsAll[0] && second === profileKeys.stuckTopUpsAll[1]);
 
 export const RECONCILE_COALESCE_MS = 100;
 export const RECONCILE_MAX_WAIT_MS = 500;
