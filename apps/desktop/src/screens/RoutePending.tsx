@@ -26,7 +26,7 @@ import { EarlierWarning } from "./pay/EarlierPayment";
 import { syncOffOf } from "./pay/paymentSync";
 import { routeOpen } from "../api/pending";
 import { useCancelWaits } from "./pay/cancelWaits";
-import { autoRefusalText, finishCap, refusalAdds, resumeRefusalText, routeCancellable, routeErrorText, routeResumable, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
+import { autoRefusalText, finishCap, refusalAdds, resumeRefusalText, routeCancellable, routeErrorText, routeResumable, routeText, routeWaitsForSync, sendRouteFor, withRoute, type SendRouteFlow } from "./pay/sendRouteFlow";
 import { useFormats } from "./ShieldedSheet";
 import { GrantSheet } from "./tools/common";
 import type { ReactNode } from "react";
@@ -263,8 +263,13 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   // One that waits for Resume, or for an unlock with the passphrase, says so instead.
   const onItsWay = v.state.kind === "sending" || (routeOpen(v) && refusal === null && !(v.state.kind === "ready" && (v.arrivedDuffs < v.amountDuffs || v.auto.kind !== "armed")) && v.auto.kind !== "awaitingPassphrase" && !syncOff);
   const text = onItsWay ? null : routeText(v, fmt.duffs, encrypted, syncOff);
-  const waits = useCancelWaits<HTMLParagraphElement>(unknown && v.cancelWaits);
+  const waits = useCancelWaits<HTMLParagraphElement>(unknown && v.cancelWaits && flow.busy === "cancel");
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
+  // A cancelled payment shows as that at once, before the list is read again.
+  const answered = (cancelled: SendRouteView | null) => {
+    client.setQueryData<SendRouteView[]>(keys.sendRoutes(walletId), (all) => withRoute(all, cancelled));
+    after();
+  };
   // A refusal stays (Home's line keeps saying it) until the next call on the payment.
   const close = () => {
     flow.show(null);
@@ -340,7 +345,7 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
           </DashButton>
         )}
       </div>
-      {asking?.state.kind === "unknown" && <UnknownAsk gone={!routeCancellable(asking)} onClose={() => setAsking(null)} onConfirm={() => (setAsking(null), routeCancellable(asking) ? void flow.cancel(asking).then(after) : dismiss())} />}
+      {asking?.state.kind === "unknown" && <UnknownAsk gone={!routeCancellable(asking)} onClose={() => setAsking(null)} onConfirm={() => (setAsking(null), routeCancellable(asking) ? void flow.cancel(asking).then(answered) : dismiss())} />}
       {asking && asking.state.kind !== "unknown" && (
         <QuestionSheet
           title={tr("pay.route.cancelAsk.title")}
@@ -352,7 +357,7 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
           confirmTestId="pay-route-cancel-yes"
           onConfirm={() => {
             setAsking(null);
-            void flow.cancel(asking).then(after);
+            void flow.cancel(asking).then(answered);
           }}
           onClose={() => setAsking(null)}
         />

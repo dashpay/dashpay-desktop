@@ -73,14 +73,17 @@ export interface RouteErrorFormat extends RefusalMasks {
  * arrived short, and nothing else covers the payment. */
 const SHORT = ["send.amount_exceeds_balance", "send.amount_with_fee_exceeds_balance", "send.insufficient_mixed_funds"];
 
+/** Why a route call was refused, as the engine names it; `null` for any other refusal. */
+const refusedAs = (e: unknown): string | null => (!isAppError(e) || e.code !== "send.route_refused" ? null : e.data?.kind === "reason" ? e.data.reason : "");
+
 /** A refusal of a route call, as the payment's sheet says it. `call`: the call refused. Step 1's are the
  * move's own words; the others (Finish, Cancel, Dismiss) are the Send screen's, never a bare code.
  * `chosen`: the Dash wallet pays from coins the user chose, and a refusal of those coins says so. */
 export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, source?: PaymentQuote["source"] | null, chosen = false): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (e instanceof TipPending) return t("dashpay.tips.spendPending");
-  if (isAppError(e) && e.code === "send.route_refused") {
-    const reason = e.data?.kind === "reason" ? e.data.reason : "";
+  const reason = refusedAs(e);
+  if (reason !== null) {
     switch (reason) {
       case "open":
         return t("pay.route.refused.open");
@@ -155,8 +158,16 @@ export function routeText(v: SendRouteView, amount: (duffs: number) => string, e
   }
 }
 
-/** Whether the last call on `v` has something to say beside its state: not that no answer came, which the state says. */
-export const refusalAdds = (v: SendRouteView, e: unknown): boolean => !(v.state.kind === "unknown" && isAppError(e) && (e.code === "send.broadcast_unknown" || e.code === "send.held_until_restart"));
+/** The refusals that say how a payment stood when its call was made, with that state. */
+const STOOD: Partial<Record<string, SendRouteView["state"]["kind"]>> = { moving: "moving", ready: "ready", sent: "sent", unsure: "unknown", notMoved: "notMoved", cancelled: "cancelled" };
+
+/** Whether the last call on `v` has something to say beside its state: not that no answer came, which the state says,
+ * nor how it stood then, once that has changed. */
+export function refusalAdds(v: SendRouteView, e: unknown): boolean {
+  const stood = STOOD[refusedAs(e) ?? ""];
+  if (stood) return v.state.kind === stood;
+  return !(v.state.kind === "unknown" && isAppError(e) && (e.code === "send.broadcast_unknown" || e.code === "send.held_until_restart"));
+}
 
 /** Why step 2 did not run on its own, as Finish's refusal reads; `null` unless it was refused
  * while the route is still open (Finish is offered). */
@@ -384,6 +395,9 @@ export class SendRouteFlow extends Model {
     this.changed();
   }
 }
+
+/** `all` with the payment as a call just answered it: shown at once, before the list is read again. */
+export const withRoute = (all: SendRouteView[] | undefined, v: SendRouteView | null) => (v ? all?.map((r) => (r.id === v.id ? v : r)) : all);
 
 const flows = new Map<string, SendRouteFlow>();
 

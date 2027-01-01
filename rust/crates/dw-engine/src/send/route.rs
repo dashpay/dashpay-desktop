@@ -326,8 +326,8 @@ pub(crate) struct RouteAutoRuntime {
     pub(super) attempts: Mutex<Vec<Arc<Attempt>>>,
     /// Routes whose step 2 is being handed over now.
     handing: Mutex<HashSet<AutoKey>>,
-    /// Routes whose Cancel waits until another payment is sent.
-    cancelling: Mutex<HashSet<AutoKey>>,
+    /// How many Cancels of a route wait until another payment is sent.
+    cancelling: Mutex<HashMap<AutoKey, usize>>,
     /// The step 2 transactions handed over since this session opened.
     handed: Mutex<HashMap<Txid, Handed>>,
     /// Tests: stands in for the quorum signature check of a payout (the
@@ -575,7 +575,9 @@ struct CancelWaits(std::sync::Weak<NetworkSession>, AutoKey);
 
 impl CancelWaits {
     fn of(session: &Arc<NetworkSession>, key: AutoKey) -> Self {
-        (session.route_auto.cancelling.lock().unwrap()).insert(key.clone());
+        *(session.route_auto.cancelling.lock().unwrap())
+            .entry(key.clone())
+            .or_default() += 1;
         (session.hub.pump).mark_platform(key.0, [PlatformChange::PlatformAddresses]);
         Self(Arc::downgrade(session), key)
     }
@@ -584,12 +586,12 @@ impl CancelWaits {
 impl Drop for CancelWaits {
     fn drop(&mut self) {
         if let Some(session) = self.0.upgrade() {
-            session
-                .route_auto
-                .cancelling
-                .lock()
-                .unwrap()
-                .remove(&self.1);
+            let mut waiting = session.route_auto.cancelling.lock().unwrap();
+            if let Some(waits) = waiting.get_mut(&self.1) {
+                *waits -= 1;
+            }
+            waiting.retain(|_, waits| *waits > 0);
+            drop(waiting);
             (session.hub.pump).mark_platform(self.1.0, [PlatformChange::PlatformAddresses]);
         }
     }
@@ -1193,7 +1195,7 @@ impl NetworkSession {
             accept_earlier: more.accept_earlier,
             step1_known: known,
             cancel_waits: (self.route_auto.cancelling.lock().unwrap())
-                .contains(&(wallet, record.id.clone())),
+                .contains_key(&(wallet, record.id.clone())),
             auto,
             record,
             state,

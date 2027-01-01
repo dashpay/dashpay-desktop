@@ -6200,7 +6200,7 @@
   "pay.route.card.autoRefused": "Invio automatico non riuscito. {reason}",
   "pay.route.card.awaitingPassphrase": "Lo sblocco rapido non ha inviato questo pagamento. Scegli «{resume}» per inviarlo ora, oppure sblocca con la passphrase del portafoglio perché venga inviato automaticamente.",
   "pay.route.card.cancel": "Annulla",
-  "pay.route.card.cancelWaits": "Un altro pagamento è ancora in fase di invio.",
+  "pay.route.card.cancelWaits": "In attesa dell’invio di un altro pagamento.",
   "pay.route.card.cancelledMoved": "Pagamento annullato. I fondi già prelevati restano nel tuo portafoglio Dash.",
   "pay.route.card.cancelledNoRecord": "Pagamento annullato. Controlla se ci sono prelievi da «{source}».",
   "pay.route.card.cancelledNotMoved": "Annullato. Non è stato spostato né inviato nulla.",

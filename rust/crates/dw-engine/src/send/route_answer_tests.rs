@@ -1081,6 +1081,36 @@ fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     f.eventually("the network has the second", &second.id, &sent_as(txid));
 }
 
+/// Of two Cancels of a payment one gives up: it still says that Cancel waits, until the
+/// other is over, too.
+#[test]
+fn a_cancel_that_gives_up_leaves_another_waiting() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, unanswered) = unanswered_by(&[&one, &two], &Arc::default());
+    let sending = f.session.payment_broadcasts();
+    let cancel = |wait| {
+        *f.session.hand_over.waits.lock().unwrap() = Some(Duration::from_secs(wait));
+        let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+        let cancel = (f.session.rt).spawn(async move {
+            session
+                .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(unanswered))
+                .await
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        cancel
+    };
+    let waits = || f.view(&record.id, Step1Evidence::Unknown).cancel_waits;
+    let first = cancel(4);
+    let second = cancel(600);
+    assert!(!first.is_finished() && waits());
+    assert!(f.engine.block_on(first).unwrap().is_err(), "it gives up");
+    assert!(!second.is_finished() && waits(), "the other waits");
+    drop(sending);
+    let view = f.engine.block_on(second).unwrap().unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    assert!(!view.cancel_waits && !waits());
+}
+
 /// A new payment to the same recipient goes out meanwhile.
 #[test]
 fn another_payment_goes_out_while_one_waits_for_its_answer() {

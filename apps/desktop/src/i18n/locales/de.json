@@ -6200,7 +6200,7 @@
   "pay.route.card.autoRefused": "Automatisches Senden war nicht möglich. {reason}",
   "pay.route.card.awaitingPassphrase": "Das schnelle Entsperren hat diese Zahlung nicht gesendet. Wähle „{resume}“, um jetzt zu senden, oder entsperre mit deiner Wallet-Passphrase, damit sie automatisch gesendet wird.",
   "pay.route.card.cancel": "Abbrechen",
-  "pay.route.card.cancelWaits": "Eine andere Zahlung wird noch gesendet.",
+  "pay.route.card.cancelWaits": "Warten auf das Senden einer anderen Zahlung.",
   "pay.route.card.cancelledMoved": "Zahlung abgebrochen. Bereits ausgezahltes Guthaben bleibt in deiner Dash-Wallet.",
   "pay.route.card.cancelledNoRecord": "Zahlung abgebrochen. Prüfe {source} auf Auszahlungen.",
   "pay.route.card.cancelledNotMoved": "Abgebrochen. Es wurde nichts verschoben oder gesendet.",

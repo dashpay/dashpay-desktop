@@ -25,7 +25,7 @@ import { useModel } from "../../onboarding/model";
 import { useFormats } from "../ShieldedSheet";
 import { sourceLabel } from "./fromBalance";
 import { useCancelWaits } from "./cancelWaits";
-import { paymentTotal, refusalAdds, refusesFigures, resumeRefusalText, routeErrorText, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
+import { paymentTotal, refusalAdds, refusesFigures, resumeRefusalText, routeErrorText, routeProgress, routeWaitsForSync, sendRouteFor, withRoute, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
 import { syncOffOf } from "./paymentSync";
 import { useSendHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
@@ -264,14 +264,17 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
     close();
     if (result === "sent") onLeave();
   };
-  // Resume's answer is the route as it stands: shown at once, so Resume can't be pressed again
+  // What Resume or Cancel answers is the route as it stands: shown at once, so neither can be pressed again
   // before the list is read.
+  const answered = (v: SendRouteView | null) => {
+    client.setQueryData<SendRouteView[]>(keys.sendRoutes(walletId), (all) => withRoute(all, v));
+    after();
+  };
   const resume = async (v: SendRouteView) => {
     setCancelLast(false);
     // Its progress view is no review: its PIN step says what the payment does, as Home's row does.
     const paid = await flow.resume(v, sendWords(pay.duffs(v.amountDuffs), v.recipient));
-    if (paid) client.setQueryData<SendRouteView[]>(keys.sendRoutes(walletId), (all) => all?.map((r) => (r.id === paid.id ? paid : r)));
-    after();
+    answered(paid);
   };
   const start = async () => {
     if (asking.current || syncHeld) return;
@@ -326,7 +329,7 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
           busy={route !== null && flow.busy !== null && flow.busy !== "start"}
           cancelling={flow.busy === "cancel"}
           cancelLast={cancelLast}
-          cancelWaits={route?.state.kind === "unknown" && route.cancelWaits}
+          cancelWaits={route?.state.kind === "unknown" && route.cancelWaits && flow.busy === "cancel"}
           onResume={() => route && void resume(route)}
           onCancel={() => setCancelling(route)}
           onClose={close}
@@ -338,7 +341,7 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
             onConfirm={() => {
               setCancelling(null);
               setCancelLast(true);
-              void flow.cancel(cancelling).then(after);
+              void flow.cancel(cancelling).then(answered);
             }}
           />
         )}

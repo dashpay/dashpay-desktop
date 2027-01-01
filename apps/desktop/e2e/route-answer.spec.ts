@@ -160,7 +160,7 @@ test.describe("the sheet of a payment that is handed over", () => {
     await expect(page.getByTestId("pay-route-close")).toBeFocused();
   });
 
-  test("after a Cancel that worked, focus stays on Close until the payment is read again", async ({ page }) => {
+  test("a Cancel that worked shows at once, before the payment is read again, and leaves focus on Close", async ({ page }) => {
     await handedOver(page);
     await answer(page, { kind: "unknown", txid: TXID, held: true });
     await cancelWaits(page, null);
@@ -169,12 +169,89 @@ test.describe("the sheet of a payment that is handed over", () => {
     await expect(page.getByTestId("pay-route-progress-text")).toHaveText(WAITS);
     const release = await page.evaluateHandle(() => window.__dwFixture!.hold("send_routes", undefined, true));
     await cancelWaits(page, "goes");
-    await expect(page.getByTestId("pay-route-resume")).toBeEnabled();
-    await expect(page.getByTestId("pay-route-close")).toBeFocused();
+    const ended = async () => {
+      await expect(page.getByTestId("pay-route-progress-text")).toContainText("Payment cancelled.");
+      for (const id of ["pay-route-resume", "pay-route-cancel"]) await expect(page.getByTestId(id)).toHaveCount(0);
+      await expect(page.getByTestId("pay-route-close")).toBeFocused();
+    };
+    await ended();
     await release.evaluate((read) => read());
-    await expect(page.getByTestId("pay-route-progress-text")).toContainText("Payment cancelled.");
-    await expect(page.getByTestId("pay-route-close")).toBeFocused();
+    await page.waitForTimeout(300);
+    await ended();
   });
+
+  test("a Cancel that gave up says so at once, before the payment is read again", async ({ page }) => {
+    await handedOver(page);
+    await answer(page, { kind: "unknown", txid: TXID, held: true });
+    await cancelWaits(page, null);
+    await page.getByTestId("pay-route-cancel").click();
+    await page.getByTestId("pay-route-cancel-yes").click();
+    await expect(page.getByTestId("pay-route-progress-text")).toHaveText(WAITS);
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("send_routes", undefined, true));
+    await cancelWaits(page, "busy");
+    await expect(page.getByTestId("pay-route-refused")).toContainText(GAVE_UP);
+    await expect(page.getByTestId("pay-route-progress-text")).toContainText(MAY);
+    await expect(page.getByTestId("pay-route-resume")).toBeEnabled();
+    await release.evaluate((read) => read());
+  });
+
+  for (const ends of ["goes", "busy"] as const)
+    test(`what Cancel came to shows at once where the payment was opened from Home, too: ${ends}`, async ({ page }) => {
+      await handedOver(page);
+      await answer(page, { kind: "unknown", txid: TXID, held: true });
+      await page.getByTestId("pay-route-close").click();
+      await page.getByTestId("sidebar-home").click();
+      await page.getByTestId("route-unknown-action").click();
+      await cancelWaits(page, null);
+      await page.getByTestId("route-sheet-cancel").click();
+      await page.getByTestId("pay-route-cancel-yes").click();
+      const text = page.getByTestId("route-sheet-text");
+      await expect(text).toHaveText(WAITS);
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("send_routes", undefined, true));
+      await cancelWaits(page, ends);
+      await expect(text).toContainText(ends === "goes" ? "Payment cancelled." : MAY);
+      await expect(page.getByTestId("route-sheet-refused")).toHaveCount(ends === "goes" ? 0 : 1);
+      await expect(page.getByTestId("route-sheet-finish")).toHaveCount(ends === "goes" ? 0 : 1);
+      await release.evaluate((read) => read());
+    });
+
+  for (const sheet of ["Send's", "Home's"])
+    test(`a Cancel refused as the payment was being handed over never says that it was sent once no answer came: ${sheet}`, async ({ page }) => {
+      const own = sheet === "Send's";
+      if (own) {
+        await handedOver(page);
+        await answer(page, { kind: "unknown", txid: TXID, held: true });
+      } else {
+        await page.goto(fixtureUrl("two-step-ready", "light"));
+        await page.locator('[data-txid="route:route-1"]').click();
+      }
+      await page.getByTestId(own ? "pay-route-cancel" : "route-sheet-cancel").click();
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("send_route_cancel"));
+      await answer(page, { kind: "sending", txid: TXID });
+      await page.getByTestId("pay-route-cancel-yes").click();
+      await expect.poll(() => calls(page, "send_route_cancel")).toBe(1);
+      await answer(page, { kind: "unknown", txid: TXID, held: true });
+      await release.evaluate((refuse) => refuse());
+      const may = page.getByTestId(own ? "pay-route-progress-text" : "route-sheet-text");
+      const refusal = page.getByTestId(own ? "pay-route-refused" : "route-sheet-refused");
+      await expect(may).toContainText(MAY);
+      await expect(page.getByTestId(own ? "pay-route-resume" : "route-sheet-finish")).toBeEnabled();
+      await expect(refusal).toHaveCount(0);
+
+      // Another call, and the payment is opened again.
+      await page.getByTestId(own ? "pay-route-resume" : "route-sheet-finish").click();
+      await expect.poll(() => calls(page, "send_route_resume")).toBe(1);
+      await expect(page.getByTestId(own ? "pay-route-progress" : "route-sheet-facts")).toHaveAttribute("data-state", "sent");
+      await answer(page, { kind: "unknown", txid: TXID, held: true });
+      await expect(may).toContainText(MAY);
+      if (own) await page.getByTestId("pay-route-close").click();
+      else await page.getByTestId("route-sheet").getByRole("button", { name: "Close" }).first().click();
+      await expect(may).toHaveCount(0);
+      await page.getByTestId("sidebar-home").click();
+      await page.getByTestId("route-unknown-action").click();
+      await expect(page.getByTestId("route-sheet-text")).toContainText(MAY);
+      await expect(page.getByTestId("route-sheet-refused")).toHaveCount(0);
+    });
 
   test("a payment that turns out sent while its Cancel waits says so on Send's sheet too", async ({ page }) => {
     await handedOver(page);

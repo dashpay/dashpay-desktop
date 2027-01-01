@@ -6200,7 +6200,7 @@
   "pay.route.card.autoRefused": "L’envoi automatique a échoué. {reason}",
   "pay.route.card.awaitingPassphrase": "Le déverrouillage rapide n’a pas envoyé ce paiement. Choisissez {resume} pour l’envoyer maintenant, ou déverrouillez avec la phrase de passe du portefeuille pour qu’il parte automatiquement.",
   "pay.route.card.cancel": "Annuler",
-  "pay.route.card.cancelWaits": "Un autre paiement est encore en cours d’envoi.",
+  "pay.route.card.cancelWaits": "En attente de l’envoi d’un autre paiement.",
   "pay.route.card.cancelledMoved": "Paiement annulé. Les fonds déjà retirés restent dans votre portefeuille Dash.",
   "pay.route.card.cancelledNoRecord": "Paiement annulé. Vérifiez sur la source {source} s’il y a des retraits.",
   "pay.route.card.cancelledNotMoved": "Annulé. Rien n’a été transféré ni envoyé.",
