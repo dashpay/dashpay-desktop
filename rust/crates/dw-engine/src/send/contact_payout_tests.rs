@@ -675,25 +675,27 @@ fn a_contact_pay_from_balance_lease_pays_once() {
     assert_eq!(net.sent().len(), 1, "signed once");
 }
 
-/// A lease begun from grants issued for two payments makes the first of them and
-/// not the second.
+/// A flow takes one grant of a kind, so no lease holds the grants of two payments:
+/// it is refused and each still pays its own.
 #[test]
-fn a_lease_of_two_named_grants_pays_the_first_alone() {
+fn no_lease_begins_from_the_grants_of_two_payments() {
     let f = fixture(false);
     let (net, _) = f.funded(4 * DASH);
     let (first, second) = (f.op_grant(2 * debit()), f.op_grant(2 * debit()));
     f.name_payment(&first, BOB, PAY);
     f.name_payment(&second, CAROL, PAY);
+    let both = vec![first.clone(), second.clone()];
     let flow = FlowKind::ContactPayFromBalance;
     let source = Some(PaymentSource::Platform);
-    let begun = (f.session).begin_flow(f.wallet, flow, vec![second, first], source);
-    let lease = f.engine.block_on(begun).unwrap();
-    let e = f.pay_under(&net, CAROL, PAY, &lease).unwrap().unwrap_err();
-    assert_eq!(code(&e), "platform.grant_invalid");
-    assert!(net.sent().is_empty(), "nothing signed");
-    let paid = f.pay_under(&net, BOB, PAY, &lease).unwrap().unwrap();
-    assert_eq!(paid.state, PayoutState::Sent);
-    assert_eq!(net.sent().len(), 1);
+    let begun = (f.session).begin_flow(f.wallet, flow, both, source);
+    let e = f.engine.block_on(begun).unwrap_err();
+    assert_eq!(e.code(), "platform.grant_invalid");
+    assert!(f.unused_grant(&first) && f.unused_grant(&second));
+    for (to, grant) in [(BOB, &first), (CAROL, &second)] {
+        let paid = f.pay_under(&net, to, PAY, grant).unwrap().unwrap();
+        assert_eq!(paid.state, PayoutState::Sent);
+    }
+    assert_eq!(net.sent().len(), 2);
 }
 
 /// Past the newest named grants kept, an older one is revoked: it never turns
