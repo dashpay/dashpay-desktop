@@ -1961,7 +1961,13 @@ fn a_check_begun_during_a_rollback_leaves_nothing() {
         let rollback = scope.spawn(|| {
             engine.block_on(async {
                 let held = s.wallet_lifecycle.hold().await;
-                s.roll_back_restore(&held, &[(id, true, None)]).await
+                let restored = crate::backup::Restored {
+                    id,
+                    created: true,
+                    prior: None,
+                    had_secret: false,
+                };
+                s.roll_back_restore(&held, &[restored]).await
             })
         });
         wait_until("the rollback's forget", || checks.generation(&id) > before);
@@ -2712,7 +2718,13 @@ fn a_restore_rollback_admits_no_discovery_until_it_is_done() {
         let rollback = scope.spawn(|| {
             engine.block_on(async {
                 let held = s.wallet_lifecycle.hold().await;
-                s.roll_back_restore(&held, &[(id, true, None)]).await
+                let restored = crate::backup::Restored {
+                    id,
+                    created: true,
+                    prior: None,
+                    had_secret: false,
+                };
+                s.roll_back_restore(&held, &[restored]).await
             })
         });
         wait_until("the rollback's forget", || {
