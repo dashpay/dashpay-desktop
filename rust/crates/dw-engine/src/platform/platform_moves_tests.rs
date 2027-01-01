@@ -4827,23 +4827,31 @@ fn one_read_behind_is_read_again() {
 }
 
 /// #643: a test network started over counts its addresses' nonces from 0 again.
-/// The first activity read of it lets go of what the old chain's moves say, and
-/// the addresses pay again. A node a thousand blocks behind is no new chain, nor
-/// is anything on mainnet: a read behind a done move stays refused.
+/// The first activity read far below the last one, or past it with a nonce a done
+/// move used still free, lets go of what the old chain's moves say, and the
+/// addresses pay again. A node a thousand blocks behind is no new chain, nor is
+/// anything on mainnet: a read behind a done move stays refused.
 #[test]
 fn a_test_network_started_over_takes_moves_again() {
     use crate::DashNetwork::{Mainnet, Regtest};
     for (network, height, again) in [
         (Regtest, 10, true),
         (Regtest, 4_000, false),
+        (Regtest, 6_000, true),
         (Mainnet, 10, false),
+        (Mainnet, 6_000, false),
     ] {
         let (w, a) = moved_before_in(World::on(network));
         w.net.height.store(5_000, Ordering::SeqCst);
-        w.activity();
+        let row = |rows: Vec<PlatformActivity>| {
+            (rows.into_iter()).find(|r| r.kind == PlatformActivityKind::MoveToCore)
+        };
+        let before = row(w.activity());
         w.net.height.store(height, Ordering::SeqCst);
         w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
-        w.activity();
+        let rows = w.activity();
+        assert_eq!(row(rows.clone()), before, "the old move as it was");
+        assert_eq!(w.activity(), rows, "told once");
         let quote = w.quote(WithdrawAmount::All);
         if !again {
             assert_eq!(quote.unwrap_err().code(), "platform.unavailable");

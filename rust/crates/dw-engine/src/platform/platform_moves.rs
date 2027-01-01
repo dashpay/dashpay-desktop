@@ -19,9 +19,8 @@
 //! **Activity.** platform-wallet keeps balances, not transfers. Each read
 //! compares the proved balances with the baseline the last read stored, at
 //! its proof height (a read older than the baseline decides nothing; on a
-//! test network one [`RESTART_BLOCKS`] older is of a chain started over: it is
-//! the new baseline, and the moves done before it no longer say which nonces
-//! are used), and records a row for each address whose balance rose
+//! test network that was [`restarted`] it is the new baseline, and the moves
+//! done before it no longer say which nonces are used), and records a row for each address whose balance rose
 //! (`incoming`) or fell (`outgoing`). On a restored/imported wallet (neither `created_here` nor
 //! `generated_here`),
 //! the first read without a baseline seeds the current balances silently
@@ -260,7 +259,8 @@ pub(crate) struct MoveRecord {
     /// can. Such a move holds its inputs' nonces until they are taken.
     #[serde(default)]
     pub(crate) can_land: bool,
-    /// The proof height of the first read after its call returned.
+    /// The proof height of the first read after its call returned, or
+    /// [`OLD_CHAIN`].
     #[serde(default)]
     pub(crate) seen_at: Option<u64>,
     /// Settled in a group whose proof does not say which member executed:
@@ -2077,10 +2077,17 @@ pub(crate) struct Baseline {
 /// How far below the last read a read of the same chain cannot be.
 const RESTART_BLOCKS: u64 = 1_000;
 
-/// Whether a read at `height` after one at `last` is of a test network that
-/// was started over. Mainnet never is.
-fn restarted(network: Network, last: u64, height: u64) -> bool {
-    network != Network::Mainnet && height.saturating_add(RESTART_BLOCKS) < last
+/// [`MoveRecord::seen_at`] of a move done on a test network before it was
+/// started over.
+const OLD_CHAIN: u64 = u64::MAX;
+
+/// Whether `seen`, after a read at the height `last`, is of a test network
+/// that was started over: far below it, or not below it and yet [`behind`] a
+/// done move. Mainnet never is.
+fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> bool {
+    network != Network::Mainnet
+        && (seen.height.saturating_add(RESTART_BLOCKS) < last
+            || (seen.height >= last && behind(moves, seen).is_err()))
 }
 
 /// The change rows from `before` (`None`: no read yet) to `now`, read at
@@ -2724,10 +2731,11 @@ fn exit_possible(
 
 /// A read behind one this wallet already settled on: an input's nonce
 /// below one a done record signed. Planning on it would sign a nonce
-/// Platform already took, and the next read would show it "reached".
+/// Platform already took, and the next read would show it "reached". A move
+/// of an [`OLD_CHAIN`] says nothing of this one's nonces.
 fn behind(moves: &[MoveRecord], seen: &Seen) -> Result<(), PlatformError> {
     let stale = (moves.iter())
-        .filter(|m| m.state == PlatformActivityState::Done)
+        .filter(|m| m.state == PlatformActivityState::Done && m.seen_at != Some(OLD_CHAIN))
         .flat_map(|m| &m.inputs)
         .any(|i| seen.nonce(&i.address).is_some_and(|n| n < i.nonce));
     if stale {
@@ -3713,11 +3721,14 @@ async fn observe(
     let mut baseline = store.baseline().await?;
     if baseline
         .as_ref()
-        .is_some_and(|b| restarted(store.network, b.height, seen.height))
+        .is_some_and(|b| restarted(store.network, b.height, moves, seen))
     {
         baseline = None;
         for m in (moves.iter_mut()).filter(|m| m.state == PlatformActivityState::Done) {
-            m.inputs.clear();
+            m.seen_at = Some(OLD_CHAIN);
+            for input in &mut m.inputs {
+                input.unseen = 0;
+            }
         }
     }
     settle_with(moves, seen, exits);
