@@ -5518,43 +5518,87 @@ fn one_read_behind_is_read_again() {
     assert_eq!(sent[before][&a].0, 2, "the nonce after the done move's");
 }
 
+/// A wallet whose last activity read was at height 5,000, after a done move, on a
+/// network that then answers at `height` with the address's nonce at `nonce`.
+fn read_again_at(network: crate::DashNetwork, height: u64, nonce: u32) -> (World, PlatformAddress) {
+    let (w, a) = moved_before_in(World::on(network));
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    w.net.height.store(height, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = nonce;
+    (w, a)
+}
+
 /// #643: a test network started over counts its addresses' nonces from 0 again.
-/// The first activity read far below the last one, or past it with a nonce a done
-/// move used still free, lets go of what the old chain's moves say, and the
-/// addresses pay again. A node a thousand blocks behind is no new chain, nor is
-/// anything on mainnet: a read behind a done move stays refused.
+/// The first activity read of it lets go of the nonces the old chain's moves
+/// used, and the addresses pay again. Those moves stay in the history as they
+/// were.
 #[test]
 fn a_test_network_started_over_takes_moves_again() {
+    let (w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let old = w.moves();
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    let rows = w.activity();
+    assert_eq!(w.activity(), rows, "told once");
+    let now = w.moves();
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].activity(), old[0].activity());
+    assert_eq!(now[0].inputs[0].nonce, old[0].inputs[0].nonce);
+
+    let grant = w.f.grant(w.quote(WithdrawAmount::All).unwrap().credits);
+    let moved = w.move_all(&grant).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert_eq!(w.net.sent().last().unwrap()[&a].0, 1, "its first nonce");
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable",
+        "a move on the new chain counts"
+    );
+}
+
+/// #643: nothing less lets go of a used nonce: not mainnet, not a height a server
+/// behind can answer at, not one answer of two.
+#[test]
+fn a_read_behind_is_no_network_started_over() {
     use crate::DashNetwork::{Mainnet, Regtest};
-    for (network, height, again) in [
-        (Regtest, 10, true),
-        (Regtest, 4_000, false),
-        (Regtest, 6_000, true),
-        (Mainnet, 10, false),
-        (Mainnet, 6_000, false),
-    ] {
-        let (w, a) = moved_before_in(World::on(network));
-        w.net.height.store(5_000, Ordering::SeqCst);
-        let row = |rows: Vec<PlatformActivity>| {
-            (rows.into_iter()).find(|r| r.kind == PlatformActivityKind::MoveToCore)
-        };
-        let before = row(w.activity());
-        w.net.height.store(height, Ordering::SeqCst);
-        w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
-        let rows = w.activity();
-        assert_eq!(row(rows.clone()), before, "the old move as it was");
-        assert_eq!(w.activity(), rows, "told once");
-        let quote = w.quote(WithdrawAmount::All);
-        if !again {
-            assert_eq!(quote.unwrap_err().code(), "platform.unavailable");
-            continue;
-        }
-        let grant = w.f.grant(quote.unwrap().credits);
-        let moved = w.move_all(&grant).unwrap();
-        assert_eq!(moved.state, PlatformActivityState::Done);
-        assert_eq!(w.net.sent().last().unwrap()[&a].0, 1, "its first nonce");
-        assert_eq!(w.moves().len(), 2, "the history keeps both");
+    for (network, height) in [(Mainnet, 10), (Regtest, 3_000), (Regtest, 5_000)] {
+        let (w, _) = read_again_at(network, height, 0);
+        w.activity();
+        assert_eq!(
+            w.quote(WithdrawAmount::All).unwrap_err().code(),
+            "platform.unavailable",
+            "{network:?} at {height}"
+        );
     }
+    let (w, a) = read_again_at(Regtest, 10, 0);
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
+        net.height.store(5_001, Ordering::SeqCst);
+        net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+    }));
+    w.activity();
+    assert_ne!(w.moves()[0].seen_at, Some(OLD_CHAIN), "one answer of two");
+    assert!(w.moves()[0].inputs[0].nonce > 0);
+}
+
+/// #643: a move that may still execute keeps holding on a network started over,
+/// and nothing signs beside it.
+#[test]
+fn an_open_move_holds_on_a_network_started_over() {
+    let (w, a) = moved_before();
+    w.net.then(Act::Lost);
+    w.move_all(&w.f.grant(9 * DASH)).unwrap();
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    let open: Vec<MoveRecord> = w.moves().into_iter().filter(|m| m.holds()).collect();
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0].seen_at, Some(OLD_CHAIN));
 }
 
 /// A named retry of a send that landed answers that send's outcome on a read

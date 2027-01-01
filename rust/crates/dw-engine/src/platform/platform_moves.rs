@@ -19,7 +19,7 @@
 //! **Activity.** platform-wallet keeps balances, not transfers. Each read
 //! compares the proved balances with the baseline the last read stored, at
 //! its proof height (a read older than the baseline decides nothing; on a
-//! test network that was [`restarted`] it is the new baseline, and the moves
+//! test network that was [`started_over`] it is the new baseline, and the moves
 //! done before it no longer say which nonces are used), and records a row for each address whose balance rose
 //! (`incoming`) or fell (`outgoing`). On a restored/imported wallet (neither `created_here` nor
 //! `generated_here`),
@@ -2101,20 +2101,42 @@ pub(crate) struct Baseline {
     pub(crate) balances: Snapshot,
 }
 
-/// How far below the last read a read of the same chain cannot be.
-const RESTART_BLOCKS: u64 = 1_000;
+/// How far below the last read a read of the same chain cannot be: the SDK
+/// refuses a proof whose block is more than 31 minutes old (rs-sdk `sdk.rs`,
+/// `DEFAULT_METADATA_TIME_TOLERANCE_MS`), fewer blocks than these.
+const RESTART_BLOCKS: u64 = 2_000;
 
 /// [`MoveRecord::seen_at`] of a move done on a test network before it was
 /// started over.
 const OLD_CHAIN: u64 = u64::MAX;
 
-/// Whether `seen`, after a read at the height `last`, is of a test network
-/// that was started over: far below it, or not below it and yet [`behind`] a
-/// done move. Mainnet never is.
+/// Whether `seen`, after a read at the height `last`, can only be of a test
+/// network that was started over: far below it, with a nonce a done move used
+/// free again. Mainnet never is.
 fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> bool {
     network != Network::Mainnet
-        && (seen.height.saturating_add(RESTART_BLOCKS) < last
-            || (seen.height >= last && behind(moves, seen).is_err()))
+        && seen.height.saturating_add(RESTART_BLOCKS) < last
+        && behind(moves, seen).is_err()
+}
+
+/// Whether the network was [`restarted`] since the baseline: `seen` says so, and
+/// so does a second read, of another node.
+async fn started_over(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    wallet: WalletId,
+    (store, moves): (&Store, &[MoveRecord]),
+    (addresses, seen): (BTreeSet<PlatformAddress>, &Seen),
+) -> Result<bool, PlatformError> {
+    let Some(last) = store.baseline().await?.map(|b| b.height) else {
+        return Ok(false);
+    };
+    let network = session.vault.network();
+    if !restarted(network, last, moves, seen) {
+        return Ok(false);
+    }
+    let again = read(session, net, wallet, addresses, None).await;
+    Ok(again.is_ok_and(|again| restarted(network, last, moves, &again)))
 }
 
 /// How long after a move an address waits for a pending fund, or a proof
@@ -3493,7 +3515,6 @@ pub(crate) fn wallet_lock(wallet: WalletId) -> Arc<tokio::sync::Mutex<()>> {
 struct Store {
     appdb: Arc<dw_appdb::AppDb>,
     scope: String,
-    network: Network,
     applied: FundsApplied,
 }
 
@@ -3502,7 +3523,6 @@ impl Store {
         Ok(Self {
             appdb: session.live()?.appdb,
             scope: dw_appdb::local_scope(&wallet.to_string()),
-            network: session.vault.network(),
             applied: Arc::clone(&session.platform.funds_applied),
         })
     }
@@ -3868,7 +3888,8 @@ pub(crate) async fn sync(
 
 /// Settles `moves` against `seen` and records the activity it shows, all
 /// in one durable write (module doc), the addresses of `held_funds` not
-/// compared. Whether anything changed.
+/// compared. `over`: the network was [`started_over`] since the baseline.
+/// Whether anything changed.
 async fn observe(
     store: &Store,
     (moves, funds, shielded): (
@@ -3878,15 +3899,13 @@ async fn observe(
     ),
     held_funds: BTreeSet<String>,
     (seen, exits, docs): (&Seen, &Exits, &Documents),
+    over: bool,
 ) -> Result<bool, PlatformError> {
     let before = moves.to_vec();
     let funds_before = funds.to_vec();
     let shielded_before = shielded.to_vec();
     let mut baseline = store.baseline().await?;
-    if baseline
-        .as_ref()
-        .is_some_and(|b| restarted(store.network, b.height, moves, seen))
-    {
+    if over {
         baseline = None;
         for m in (moves.iter_mut()).filter(|m| m.state == PlatformActivityState::Done) {
             m.seen_at = Some(OLD_CHAIN);
@@ -4090,6 +4109,9 @@ async fn observe(
             }
         }
     }
+    if over && !writes.iter().any(|(key, _)| key == BASELINE_KEY) {
+        writes.push((BASELINE_KEY.to_owned(), None));
+    }
     let mut changed = rows > 0 || seeded;
     for (m, was) in moves.iter().zip(&before) {
         if m != was {
@@ -4261,10 +4283,12 @@ async fn activity_with(
     };
     let observed = match seen {
         Ok(seen) => {
+            let read = (covered(&pool, &moves), &seen);
+            let over = started_over(session, net, wallet_id, (&store, &moves), read).await?;
             let exits = exits(session, net, &moves, &seen).await;
             let docs = documents(session, net, &moves, &seen).await;
             let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-            observe(&store, records, held, (&seen, &exits, &docs)).await?
+            observe(&store, records, held, (&seen, &exits, &docs), over).await?
         }
         Err(e) => {
             // Nothing is known: what is stored stands.
@@ -5407,7 +5431,7 @@ pub(crate) async fn run(
     let evidence = exits(session, net, &moves, &seen).await;
     let docs = documents(session, net, &moves, &seen).await;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-    if observe(&store, records, held, (&seen, &evidence, &docs)).await? {
+    if observe(&store, records, held, (&seen, &evidence, &docs), false).await? {
         session
             .hub
             .pump
