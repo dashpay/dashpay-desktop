@@ -2558,7 +2558,7 @@ fn repair_of_a_stuck_drain_is_refused_while_mixing_or_a_move_runs() {
     s.coinjoin.set_mixing_for_test(f.wallet, false);
 
     let claim = s.coinjoin.claim_sweep(f.wallet).unwrap();
-    let grant = f.grant(GrantPurpose::Spend { max_duffs: 10_000 }, Credential::None);
+    let grant = f.grant(GrantPurpose::Spend { max_duffs: 100_000 }, Credential::None);
     let moving = (f.engine).block_on(s.resolve_stuck_funding(f.wallet, STEP.into(), grant.clone()));
     assert!(
         matches!(
@@ -2716,7 +2716,7 @@ fn repair_self_spends_every_coin_recorded_before_its_broadcast() {
         seen: Default::default(),
     });
     *draft.broadcaster.lock().unwrap() = Some(seam.clone());
-    let grant = f.grant(GrantPurpose::Spend { max_duffs: 10_000 }, Credential::None);
+    let grant = f.grant(GrantPurpose::Spend { max_duffs: 100_000 }, Credential::None);
     let out = f
         .engine
         .block_on(s.send_self_spend(&draft, STEP, grant))
@@ -3160,7 +3160,7 @@ fn an_unrecorded_self_spend_is_released_unsent() {
         .fail_self_spend
         .store(true, std::sync::atomic::Ordering::SeqCst);
     s.leases.journal.set(Some(failing));
-    let grant = f.grant(GrantPurpose::Spend { max_duffs: 10_000 }, Credential::None);
+    let grant = f.grant(GrantPurpose::Spend { max_duffs: 100_000 }, Credential::None);
     let out = f.engine.block_on(s.send_self_spend(&draft, STEP, grant));
     s.leases.journal.set(real);
     assert!(
@@ -3176,7 +3176,7 @@ fn an_unrecorded_self_spend_is_released_unsent() {
     assert_eq!(f.reserved(), 1, "its inputs released: the lock's `a` only");
     assert!(s.leases.call_step(f.wallet, STEP).self_spends.is_empty());
     // The repair runs again once the journal records.
-    let grant = f.grant(GrantPurpose::Spend { max_duffs: 10_000 }, Credential::None);
+    let grant = f.grant(GrantPurpose::Spend { max_duffs: 100_000 }, Credential::None);
     f.engine
         .block_on(s.send_self_spend(&draft, STEP, grant))
         .unwrap();

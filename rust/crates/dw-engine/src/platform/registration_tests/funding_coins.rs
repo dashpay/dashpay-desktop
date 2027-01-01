@@ -268,7 +268,7 @@ fn builds_sign_only_the_free_coin_and_preserve_each_hold() {
         reserve(&f, reserved);
         let funding = Funding::new(&f, action);
         let before = snapshot(&f);
-        assert_eq!(before.funding_policy().values, [COIN]);
+        assert_eq!(before.funding_policy().free_duffs(), COIN);
         f.engine
             .block_on(funding.build(free, &[user, small, reserved]));
         let after = snapshot(&f);
@@ -583,7 +583,7 @@ fn a_coin_locked_only_by_the_library_stays_locked_through_funding() {
             let read = snapshot(&f);
             let coin = read.coins.iter().find(|c| c.utxo.outpoint == held).unwrap();
             assert!(coin.utxo.is_locked && !coin.user_locked && !coin.dust_locked);
-            assert_eq!(read.funding_policy().values, [COIN]);
+            assert_eq!(read.funding_policy().free_duffs(), COIN);
         };
         locked();
         f.engine.block_on(funding.build(free, &[held]));

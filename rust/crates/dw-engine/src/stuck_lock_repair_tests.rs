@@ -231,7 +231,7 @@ fn resolve(
     *draft.broadcaster.lock().unwrap() = Some(seen.clone());
     let grant = (session.vault())
         .authorize(
-            GrantPurpose::Spend { max_duffs: 10_000 },
+            GrantPurpose::Spend { max_duffs: 100_000 },
             Some(&id.0),
             Credential::None,
         )

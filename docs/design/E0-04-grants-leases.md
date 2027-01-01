@@ -457,8 +457,8 @@ recovery payload, `PreFence` seeding, restore and pending-spend re-fencing at lo
     its outcome.
 - **Status.** `dispatch_status`, `funds_committed`, `WillBeSent` and `DispatchResolved` are derived as §2a.5 says.
 - **Funding cap.** The engine refuses a call whose `amount + fee_bound_worst` exceeds the funding budget, where
-  `fee_bound_worst` is the most the library's builder makes a lock of `amount` cost from the wallet's coins. Coins
-  that changed since can make the build dearer: the call's signer then refuses it unsigned (`coins_changed`). The
+  `fee_bound_worst` is the most a lock of `amount` costs from the fewest of the wallet's free coins that pay it; the
+  others are locked for the build. A dearer build is refused unsigned (`coins_changed`). The
   exact debit is checked only in Mode A (at `register`).
 - **No funding build over a possibly-sent row** (review Opus r2 4c). No library funding call starts while the wallet
   has a tracked `Built` or `Broadcast` row without a proof that the catch-up has not yet resumed. Otherwise the
@@ -832,9 +832,9 @@ call permit when its task lands.
   to land (review F4). A flow resumed after a restart reports its funding the same way.
 
 **Residuals** (each fails closed unless marked):
-- D5's re-check in coin selection is unreachable at the pin (the library selects inside the call): a coin received
-  between the snapshot and the selection can leave the bound short by up to 149 duffs per such coin. (The bound
-  counts at most 500 inputs, the most a lock spends at the pin, so the cap itself loses nothing.)
+- D5's re-check in coin selection is unreachable at the pin (the library selects inside the call). The permit locks
+  every coin the quote didn't count until its fence drops, and its signer refuses a build with another coin, or one
+  that costs more than the quote, before any signature.
 - After a restart the per-step set of earlier rows is gone, so an older row under the same key counts again for a
   marked step.
 - At the pin, `reconstruction.rs` re-adds a lock whose row the wallet lost (a sweep's

@@ -487,7 +487,7 @@ impl CoinSnapshot {
                 policy.excluded.push(outpoint);
                 continue;
             } else {
-                policy.values.push(coin.utxo.value());
+                policy.free.push((outpoint, coin.utxo.value()));
                 continue;
             };
             let held = HeldCoin {
@@ -514,9 +514,14 @@ impl CoinSnapshot {
         policy
     }
 
-    /// The most an asset lock of `duffs` from the free coins costs.
-    pub(crate) fn lock_fee_bound(&self, duffs: u64) -> u64 {
-        crate::fees::asset_lock_fee(&self.funding_policy().values, duffs)
+    /// The coins an asset lock of `duffs` may take, with the tracked inputs
+    /// the library still may ([`FundingPolicy::tracked`]), and the most it
+    /// costs.
+    pub(crate) fn lock_coins(&self, duffs: u64) -> (HashSet<OutPoint>, u64) {
+        let policy = self.funding_policy();
+        let (taken, fee) = crate::fees::asset_lock_coins(&policy.free, duffs);
+        let coins = taken.into_iter().map(|c| c.0).chain(policy.tracked);
+        (coins.collect(), fee)
     }
 
     /// The coins no lock, reservation or hold keeps back: all a library
@@ -553,10 +558,21 @@ impl CoinSnapshot {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct FundingPolicy {
     pub tracked: HashSet<OutPoint>,
-    pub values: Vec<u64>,
+    /// The coins a lock may take, with their values.
+    pub free: Vec<(OutPoint, u64)>,
     pub refused: Vec<HeldCoin>,
     pub excluded: Vec<OutPoint>,
     pub held: Vec<HeldCoin>,
+}
+
+impl FundingPolicy {
+    pub(crate) fn free_values(&self) -> Vec<u64> {
+        self.free.iter().map(|c| c.1).collect()
+    }
+
+    pub(crate) fn free_duffs(&self) -> u64 {
+        (self.free.iter()).fold(0, |sum, c| sum.saturating_add(c.1))
+    }
 }
 
 #[derive(Debug)]

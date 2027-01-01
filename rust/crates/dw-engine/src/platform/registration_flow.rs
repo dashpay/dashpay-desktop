@@ -4231,8 +4231,8 @@ fn spendable_of(snapshot: &crate::coins::CoinSnapshot) -> Spendable {
         protected: policy.refused.len(),
         held_duffs: held().map(|c| c.value).sum(),
         held_reason,
-        inputs: policy.values.len(),
-        duffs: policy.values.into_iter().fold(0, u64::saturating_add),
+        inputs: policy.free.len(),
+        duffs: policy.free_duffs(),
     }
 }
 
@@ -4253,7 +4253,7 @@ impl PwLib {
             return Err(FundError::CoinsLocked);
         }
         fence.funding = Some(crate::coins::FundingCheck {
-            available: policy.values.into_iter().fold(0, u64::saturating_add),
+            available: policy.free_duffs(),
             tracked: policy.tracked,
         });
         self.session

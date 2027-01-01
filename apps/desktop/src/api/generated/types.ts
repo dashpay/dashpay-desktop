@@ -5616,7 +5616,7 @@ retryLater: boolean, };
 export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
 
 /**
- * Repair's payment of every coin of a stuck move back to the wallet.
+ * Repair's payment of a stuck move's coins back to the wallet.
  */
 export type ShieldRepairCost = {
 /**

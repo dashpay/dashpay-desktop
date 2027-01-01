@@ -273,7 +273,7 @@ impl NetworkSession {
                 .leases
                 .check_stuck_funding_for_repair(wallet_id, &step)?;
             let (rows, other_lock_inputs) = (check.locks, check.other_lock_inputs);
-            let paid_back = check.paid_back;
+            let mut paid_back = check.paid_back;
             let wallet = this.wallet(&wallet_id).await?;
             // The coins are read under the fence; the draft's prepare reads
             // them again under its own, so a coin locked in between is
@@ -330,6 +330,15 @@ impl NetworkSession {
             }
             let snapshot = this.coin_snapshot(&fence, &wallet).await?;
             drop(fence);
+            // Spent for good by another transaction, a coin of an earlier
+            // self-spend ended that one too.
+            let gone: HashSet<OutPoint> = (paid_back.iter().copied())
+                .filter(|o| !snapshot.coins.iter().any(|c| c.utxo.outpoint == *o))
+                .collect();
+            if !gone.is_empty() {
+                let spent = this.finally_spent(wallet_id, &wallet, &gone).await.by;
+                paid_back.retain(|o| !spent.contains_key(o));
+            }
             // A drain's lock spent CoinJoin coins and none of the funding
             // accounts' (module doc); any other lock conflicts through a
             // funding account's coin.
@@ -540,6 +549,7 @@ fn funding_repair_coins<'a>(
         }
         let mut more: Vec<_> = (send.into_iter())
             .filter(|c| !c.counted_denomination && usable(c) && !c.costs_a_lock())
+            .filter(|c| c.utxo.is_confirmed || c.utxo.is_instantlocked)
             .filter(|c| !unmixed.iter().any(|u| u.utxo.outpoint == c.utxo.outpoint))
             .collect();
         more.sort_by_key(|c| c.utxo.value());
@@ -555,7 +565,8 @@ fn funding_repair_coins<'a>(
     if !unmixed.is_empty() {
         let inputs: HashSet<&OutPoint> = rows.iter().flat_map(|(_, i)| i).collect();
         return Ok((send.into_iter())
-            .filter(|c| inputs.contains(&c.utxo.outpoint) && !c.user_locked)
+            .filter(|c| inputs.contains(&c.utxo.outpoint))
+            .filter(|c| !c.user_locked || paid_back.contains(&c.utxo.outpoint))
             .collect());
     }
     Ok(send
@@ -570,13 +581,16 @@ fn usable(c: &crate::coins::WalletCoin) -> bool {
     !c.user_locked && (!c.reserved || c.lock_input)
 }
 
+/// What the self-spend of `inputs` coins pays.
+fn fee_of(inputs: usize) -> Option<u64> {
+    let size = 8 + varint_size(inputs) + inputs * INPUT_SIZE + 1 + output_size(P2PKH_SCRIPT);
+    fee_for(FeeRate::new(RECOMMENDED_FEE_PER_KB), size)
+}
+
 /// Whether `coins` leave an output above dust when they pay their own fee.
 fn pays_its_fee(coins: &[&crate::coins::WalletCoin]) -> bool {
-    let n = coins.len();
-    let size = 8 + varint_size(n) + n * INPUT_SIZE + 1 + output_size(P2PKH_SCRIPT);
     let total: u64 = coins.iter().map(|c| c.utxo.value()).sum();
-    fee_for(FeeRate::new(RECOMMENDED_FEE_PER_KB), size)
-        .is_some_and(|fee| total > fee.saturating_add(dust_threshold(P2PKH_SCRIPT)))
+    fee_of(coins.len()).is_some_and(|fee| total > fee.saturating_add(dust_threshold(P2PKH_SCRIPT)))
 }
 
 #[cfg(test)]
@@ -749,8 +763,7 @@ mod tests {
     #[test]
     fn the_largest_way_back_stays_below_the_highest_fee() {
         let n = crate::send::plan::MAX_INPUTS;
-        let size = 8 + varint_size(n) + n * INPUT_SIZE + 1 + output_size(P2PKH_SCRIPT);
-        let fee = fee_for(FeeRate::new(RECOMMENDED_FEE_PER_KB), size).unwrap();
+        let fee = super::fee_of(n).unwrap();
         assert_eq!((n, fee), (500, 7_404_500));
         assert!(fee < crate::MAX_TX_FEE);
     }

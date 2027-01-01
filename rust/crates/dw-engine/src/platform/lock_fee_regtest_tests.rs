@@ -156,13 +156,6 @@ impl Dashd {
         let raw = dashcore::consensus::encode::serialize_hex(tx);
         self.cli(&["testmempoolaccept", &format!("[\"{raw}\"]")])
     }
-
-    /// Mines `tx` whatever the mempool holds or refuses.
-    fn mine_this(&self, tx: &Transaction) {
-        let to = self.cli(&["-rpcwallet=miner", "getnewaddress"]);
-        let raw = dashcore::consensus::encode::serialize_hex(tx);
-        self.cli(&["generateblock", &to, &format!("[\"{raw}\"]")]);
-    }
 }
 
 impl Drop for Dashd {
@@ -369,6 +362,8 @@ impl App {
             match repaired {
                 Ok(outcome) => sent = Some(outcome.txid),
                 Err(EngineError::StuckFunding(r)) if r.retry_later() => {}
+                // Its one peer may be away for a moment.
+                Err(EngineError::Send(crate::send::SendFailure::NoPeers)) => {}
                 Err(e) => panic!("{e:?}"),
             }
             sent.is_some()

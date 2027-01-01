@@ -338,7 +338,7 @@ pub(crate) fn coins_of(
             continue;
         }
         // Too small to add anything: it counts nowhere either.
-        if fin && c.costs_a_lock() {
+        if c.costs_a_lock() {
             continue;
         }
         let path = (path.clone()).filter(|p| is_funding_address(p, network));

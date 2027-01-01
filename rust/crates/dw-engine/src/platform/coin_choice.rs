@@ -11,8 +11,8 @@
 //! refused before any signature, `CoinsChanged`.
 //!
 //! The lock is the library's pooled exact lock of the quoted amount: it
-//! spends as many of the chosen coins as the amount needs, not always all
-//! of them, and its change returns to the BIP44 change chain. A chosen coin
+//! spends the fewest of the chosen coins that pay it
+//! (`fees::asset_lock_coins`), and its change returns to the BIP44 change chain. A chosen coin
 //! an asset lock cannot spend (not final, a denomination, locked, reserved,
 //! or gone) refuses the payment, `CoinsLocked`, before anything is signed.
 
@@ -36,8 +36,8 @@ pub(crate) struct ChosenCoins {
     pub unusable: usize,
 }
 
-/// A lock of the chosen coins: its fee at most, what it takes at most, and
-/// the choice it is bound to.
+/// A lock of the chosen coins: those it takes, its fee at most, what it takes
+/// at most, and the choice it is bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChoicePlan {
     pub coins: Vec<OutPoint>,
@@ -73,10 +73,9 @@ pub(crate) fn plan(read: &ChosenCoins, duffs: u64) -> Result<ChoicePlan, Shielde
     if read.unusable > 0 {
         return Err(ShieldedError::CoinsLocked);
     }
-    let values: Vec<u64> = read.coins.iter().map(|(_, value)| *value).collect();
-    let fee_duffs = crate::fees::asset_lock_fee(&values, duffs);
+    let (taken, fee_duffs) = crate::fees::asset_lock_coins(&read.coins, duffs);
     let total_duffs = duffs.saturating_add(fee_duffs);
-    let available = values.iter().fold(0u64, |sum, v| sum.saturating_add(*v));
+    let available = (read.coins.iter()).fold(0u64, |sum, c| sum.saturating_add(c.1));
     if available < total_duffs {
         return Err(ShieldedError::FundingInsufficient {
             needed: total_duffs,
@@ -85,17 +84,15 @@ pub(crate) fn plan(read: &ChosenCoins, duffs: u64) -> Result<ChoicePlan, Shielde
             held_reason: None,
         });
     }
-    let inputs = super::lock_inputs::least(&values, total_duffs).unwrap_or(values.len());
-    if inputs > MAX_LOCK_INPUTS {
+    if taken.len() > MAX_LOCK_INPUTS {
         return Err(ShieldedError::TooManyInputs {
-            inputs: inputs as u64,
+            inputs: taken.len() as u64,
             max: MAX_LOCK_INPUTS as u64,
         });
     }
-    let coins: Vec<OutPoint> = read.coins.iter().map(|(outpoint, _)| *outpoint).collect();
     Ok(ChoicePlan {
-        coin_set: super::core_max::outpoint_set(coins.iter().copied()),
-        coins,
+        coin_set: super::core_max::outpoint_set(read.coins.iter().map(|c| c.0)),
+        coins: taken.into_iter().map(|c| c.0).collect(),
         fee_duffs,
         total_duffs,
     })

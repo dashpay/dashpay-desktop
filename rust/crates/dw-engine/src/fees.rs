@@ -223,47 +223,33 @@ pub(crate) fn asset_lock_fee_bound(inputs: usize) -> u64 {
     asset_lock_drain_fee(inputs).saturating_add(rest)
 }
 
-/// How many of coins worth `values` the library takes for an asset lock of
-/// `duffs`, and what that lock costs: its own builder's choice, nothing signed
-/// or reserved. `None` when they don't cover the lock and its fee.
-fn asset_lock_built(values: &[u64], duffs: u64) -> Option<(usize, u64)> {
-    use dashcore::address::Payload;
-    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-    use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
-    use dashcore::{Address, Network, PubkeyHash, TxOut};
-    use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
-    const HEIGHT: u32 = 1;
-    let to = Payload::PubkeyHash(PubkeyHash::from_byte_array([0; 20]));
-    let to = Address::new(Network::Mainnet, to);
-    let out = |value| TxOut {
-        value,
-        script_pubkey: to.script_pubkey(),
-    };
-    let coins = (0u32..).zip(values).map(|(vout, value)| {
-        let outpoint = OutPoint {
-            vout,
-            ..OutPoint::null()
-        };
-        let mut coin = Utxo::new(outpoint, out(*value), to.clone(), HEIGHT, false);
-        coin.is_confirmed = true;
-        coin
-    });
-    let lock = AssetLockPayload::new(vec![out(duffs)]);
-    TransactionBuilder::new()
-        .set_fee_rate(FeeRate::new(ASSET_LOCK_FEE_PER_KB))
-        .set_current_height(HEIGHT)
-        .set_special_payload(TransactionPayload::AssetLockPayloadType(lock))
-        .set_change_address(to.clone())
-        .add_inputs(coins.collect::<Vec<_>>())
-        .build_unsigned_reserved()
-        .ok()
-        .map(|(tx, fee, _)| (tx.input.len(), fee))
+/// How many of coins worth `values`, largest first, pay for an asset lock of
+/// `duffs` and its fee: the fewest that do, all when they don't.
+fn asset_lock_inputs(values: impl Iterator<Item = u64>, duffs: u64) -> usize {
+    let (mut inputs, mut sum) = (0, 0u64);
+    for value in values {
+        inputs += 1;
+        sum = sum.saturating_add(value);
+        if sum >= duffs.saturating_add(asset_lock_drain_fee(inputs)) {
+            break;
+        }
+    }
+    inputs
 }
 
-/// The most an asset lock of `duffs` from coins worth `values` costs. Where
-/// they don't cover it, the fee of all of them, or of as many as a lock takes.
-pub(crate) fn asset_lock_fee(values: &[u64], duffs: u64) -> u64 {
-    asset_lock_fee_bound(asset_lock_built(values, duffs).map_or(values.len(), |(n, _)| n))
+/// The coins an asset lock of `duffs` takes of `coins`, and the most it then
+/// costs. Left to itself, the library's builder prefers coins that match the
+/// amount without change, and would take many small ones where one large coin
+/// pays; no fewer coins than these do, so it takes all of them.
+pub(crate) fn asset_lock_coins(
+    coins: &[(OutPoint, u64)],
+    duffs: u64,
+) -> (Vec<(OutPoint, u64)>, u64) {
+    let mut coins = coins.to_vec();
+    coins.sort_unstable_by_key(|(outpoint, value)| (std::cmp::Reverse(*value), *outpoint));
+    coins.truncate(asset_lock_inputs(coins.iter().map(|c| c.1), duffs));
+    let fee = asset_lock_fee_bound(coins.len());
+    (coins, fee)
 }
 
 impl NetworkSession {
@@ -487,6 +473,53 @@ mod tests {
         assert_eq!(said(&many(501), 600_000_000, false), (true, None, 0));
     }
 
+    /// How many of coins worth `values` the library takes for an asset lock of
+    /// `duffs`, and what that lock costs: its own builder's choice, nothing
+    /// signed. `None` when they don't cover the lock and its fee.
+    fn asset_lock_built(values: &[u64], duffs: u64) -> Option<(usize, u64)> {
+        use dashcore::address::Payload;
+        use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+        use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+        use dashcore::{Address, Network, PubkeyHash, TxOut};
+        use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
+        const HEIGHT: u32 = 1;
+        let to = Payload::PubkeyHash(PubkeyHash::from_byte_array([0; 20]));
+        let to = Address::new(Network::Mainnet, to);
+        let out = |value| TxOut {
+            value,
+            script_pubkey: to.script_pubkey(),
+        };
+        let coins = (0u32..).zip(values).map(|(vout, value)| {
+            let outpoint = OutPoint {
+                vout,
+                ..OutPoint::null()
+            };
+            let mut coin = Utxo::new(outpoint, out(*value), to.clone(), HEIGHT, false);
+            coin.is_confirmed = true;
+            coin
+        });
+        let lock = AssetLockPayload::new(vec![out(duffs)]);
+        TransactionBuilder::new()
+            .set_fee_rate(FeeRate::new(ASSET_LOCK_FEE_PER_KB))
+            .set_current_height(HEIGHT)
+            .set_special_payload(TransactionPayload::AssetLockPayloadType(lock))
+            .set_change_address(to.clone())
+            .add_inputs(coins.collect::<Vec<_>>())
+            .build_unsigned_reserved()
+            .ok()
+            .map(|(tx, fee, _)| (tx.input.len(), fee))
+    }
+
+    /// The quote of a lock of `duffs` from coins worth `values`, and how many
+    /// it takes.
+    fn quoted(values: &[u64], duffs: u64) -> (usize, u64) {
+        let coins: Vec<_> = (coins(values).iter())
+            .map(|c| (c.outpoint, c.value()))
+            .collect();
+        let (taken, fee) = asset_lock_coins(&coins, duffs);
+        (taken.len(), fee)
+    }
+
     /// A lock pays what Dash Core v24.1 asks of any coin, the recommended rate.
     #[test]
     fn an_asset_lock_pays_the_recommended_rate() {
@@ -518,7 +551,7 @@ mod tests {
         ] {
             let built = asset_lock_built(&[LOCK + bare + rest], LOCK);
             assert_eq!(built, Some((1, fee)), "a rest of {rest}");
-            assert!(fee <= asset_lock_fee(&[LOCK + bare + rest], LOCK));
+            assert!(fee <= quoted(&[LOCK + bare + rest], LOCK).1);
         }
         assert_eq!(asset_lock_built(&[LOCK + bare - 1], LOCK), None, "short");
     }
@@ -531,13 +564,13 @@ mod tests {
         for (rest, fee) in [(18_200, bare + 18_200), (18_201, bare + 3_400)] {
             let duffs = 50_000_000 - bare - rest;
             assert_eq!(asset_lock_built(&values, duffs), Some((50, fee)));
-            assert!(fee <= asset_lock_fee(&values, duffs));
+            assert!(fee <= quoted(&values, duffs).1);
         }
-        assert_eq!(asset_lock_fee(&values, 50_000_000), 771_300);
+        assert_eq!(quoted(&values, 50_000_000), (50, 771_300));
     }
 
-    /// Whatever the coins, no lock costs more than the quote, and the quote is
-    /// that of the coins it takes, not of every coin of the wallet.
+    /// Whatever the coins, the library takes all of those the quote counts and
+    /// no lock costs more than the quote.
     #[test]
     fn a_quote_covers_the_lock_the_library_builds() {
         let mut seed = 7u64;
@@ -553,20 +586,34 @@ mod tests {
                 values.push(LOCK_INPUT_FEE + 1 + next(most));
             }
             let duffs = 1 + next(values.iter().sum());
-            let quoted = asset_lock_fee(&values, duffs);
-            if let Some((n, fee)) = asset_lock_built(&values, duffs) {
+            let (inputs, bound) = quoted(&values, duffs);
+            values.sort_unstable_by(|a, b| b.cmp(a));
+            values.truncate(inputs);
+            let case = format!("{duffs} of {values:?}");
+            let sum: u64 = values.iter().sum();
+            if sum >= duffs + asset_lock_drain_fee(inputs) {
+                let (n, fee) = asset_lock_built(&values, duffs).expect(&case);
+                assert_eq!(n, inputs, "{case}");
+                assert!(fee <= bound, "{fee} > {bound}: {case}");
                 most = most.max(n);
-                let case = format!("{duffs} of {values:?}");
-                assert!(fee <= quoted, "{fee} > {quoted}: {case}");
-                assert_eq!(quoted, asset_lock_fee_bound(n), "{case}");
             } else {
-                assert!(duffs + quoted > values.iter().sum::<u64>());
+                assert!(duffs + bound > sum, "{case}");
             }
         }
         assert!(most > 10, "{most}");
-        let mut many = vec![1_000_000; 40];
-        many.push(100_000_000);
-        assert_eq!(asset_lock_fee(&many, 50_000_000), asset_lock_fee_bound(1));
+    }
+
+    /// Many small coins that together match the amount without change don't
+    /// stand in for the one coin that pays it: left to itself, the builder
+    /// takes more than a lock may have.
+    #[test]
+    fn a_lock_takes_the_large_coin_and_not_a_hundred_small_ones() {
+        let mut values = vec![1_000_000_000];
+        values.extend((0..200u64).map(|i| 500_000 + i * 7_537));
+        const LOCK: u64 = 120_000_000;
+        let alone = asset_lock_built(&values, LOCK);
+        assert!(alone.is_none_or(|(n, _)| n > MAX_LOCK_INPUTS), "{alone:?}");
+        assert_eq!(quoted(&values, LOCK), (1, asset_lock_fee_bound(1)));
     }
 
     #[test]

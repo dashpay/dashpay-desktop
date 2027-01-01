@@ -3947,8 +3947,8 @@ struct Chosen<'a> {
 
 /// The quote of `lock` funded from the chosen coins alone, read under their
 /// fence, and their plan: the other coins' holds do not count, the fee
-/// bound is that of a lock spending every chosen coin, and the quote is
-/// bound to the choice.
+/// bound is that of the chosen coins the lock takes, and the quote is bound
+/// to the choice.
 async fn chosen_payment_plan(
     session: &NetworkSession,
     lib: &impl ShieldedLib,
@@ -4168,6 +4168,7 @@ pub(crate) async fn shield_from(
                         &lease,
                         step.clone(),
                         (plan.duffs, choice.fee_duffs),
+                        Some(&choice.coins),
                         step.clone(),
                         SHIELD_KEY,
                         fence,
@@ -7670,7 +7671,7 @@ impl ShieldedLib for PwShielded {
         let session = &self.pw.session;
         let fence = session.coin_fence(self.pw.wallet_id).await?;
         let snapshot = session.fenced_coins(&fence).await?;
-        Ok(snapshot.funding_policy().values)
+        Ok(snapshot.funding_policy().free_values())
     }
 
     async fn shield_locks(&self) -> Vec<LockInfo> {

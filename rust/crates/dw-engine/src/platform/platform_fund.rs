@@ -995,7 +995,7 @@ impl FundLib for PwFund {
         let session = &self.pw.session;
         let fence = session.coin_fence(self.pw.wallet_id).await?;
         let snapshot = session.fenced_coins(&fence).await?;
-        Ok(snapshot.funding_policy().values)
+        Ok(snapshot.funding_policy().free_values())
     }
 
     async fn spendable(&self) -> Result<Spendable, PlatformError> {

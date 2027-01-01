@@ -404,6 +404,7 @@ fn fund_quoted(
                 &lease,
                 step.clone(),
                 (duffs, quoted),
+                hold.then_some(&plan.coins[..]),
                 step,
                 pool::SHIELD_KEY,
                 fence,
