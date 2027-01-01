@@ -26,6 +26,7 @@ use platform_wallet::{
 };
 
 use super::super::contacts::PrivateDetails;
+use super::super::errors::IdentityError;
 use super::super::profiles::{
     PROFILE, ProfileDocument, ProfileProperties, ProfileSchema, schema_of,
 };
@@ -45,12 +46,12 @@ pub(crate) trait RequestNet: Send + Sync {
         id: Identifier,
     ) -> impl Future<Output = Result<Option<u64>, PlatformError>> + Send;
     /// Re-fetches the wallet's identity into the library (keys, revision,
-    /// balance) and returns it.
+    /// balance) and returns it with the height it was read at.
     fn refresh(
         &self,
         wallet: &PlatformWallet,
         id: Identifier,
-    ) -> impl Future<Output = Result<Identity, PlatformError>> + Send;
+    ) -> impl Future<Output = Result<(Identity, u64), PlatformError>> + Send;
     /// `sender`'s request to `recipient` on Platform, if any: whether a
     /// write that failed landed after all.
     fn sent_to(
@@ -147,8 +148,11 @@ impl RequestNet for SdkRequests {
         &self,
         wallet: &PlatformWallet,
         id: Identifier,
-    ) -> Result<Identity, PlatformError> {
-        Ok(wallet.identity().refresh_identity(&id).await?)
+    ) -> Result<(Identity, u64), PlatformError> {
+        wallet.identity().refresh_identity(&id).await?;
+        let (identity, metadata) = Identity::fetch_with_metadata(&self.0, id, None).await?;
+        let identity = identity.ok_or(PlatformError::from(IdentityError::NotFound))?;
+        Ok((identity, metadata.height))
     }
 
     async fn sent_to(

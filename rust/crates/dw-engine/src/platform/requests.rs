@@ -869,6 +869,23 @@ async fn update_nonce(
     Ok(nonce)
 }
 
+/// The identity from Platform, no older than `height`: its revision goes with
+/// the nonce read there. `platform.unavailable` when every read is older.
+async fn refresh_since(
+    net: &impl RequestNet,
+    wallet: &PlatformWallet,
+    identity: Identifier,
+    height: u64,
+) -> Result<Identity, PlatformError> {
+    for _ in 0..=super::app_connect::CONSISTENT_READ_RETRIES {
+        let (current, at) = net.refresh(wallet, identity).await?;
+        if at >= height {
+            return Ok(current);
+        }
+    }
+    Err(PlatformError::Unavailable)
+}
+
 /// `DashPay::enable_dashpay_keys` (F9): adds the DashPay keys the identity
 /// lacks on Platform. Nothing missing: `Ok`, nothing sent, the grant left
 /// unused.
@@ -891,11 +908,9 @@ pub(super) async fn enable_keys(
     let _write = locks.write.lock().await;
     let own = Own::of(wallet, &pair).await?;
     let local_max_id = own.identity.public_keys().keys().max().copied();
-    // The update signs at this read's next nonce, and the identity is read
-    // after it, so its revision is no older than the nonce.
     let (nonce_state, nonce_height) = net.identity_nonce(identity).await?;
     // Platform's key set, revision and balance, into the library's copy too.
-    let current = net.refresh(wallet, identity).await?;
+    let current = refresh_since(net, wallet, identity, nonce_height).await?;
     let specs = upgrade_specs(current.public_keys().values(), local_max_id);
     if specs.is_empty() {
         return Ok(());
@@ -945,15 +960,18 @@ pub(super) async fn enable_keys(
     permit.finish(written.is_ok());
     drop(lease);
     // Platform's word on the keys, and the balance after.
-    let after = net.refresh(wallet, identity).await;
+    let after = net.refresh(wallet, identity).await.map(|(after, _)| after);
     if let Err(e) = written {
         let keys = |a: &Identity| missing_dashpay_purposes(a.public_keys().values()).is_empty();
         if !after.as_ref().is_ok_and(keys) {
             return Err(e.into());
         }
+        // An earlier update may have added them, so this one's nonce may
+        // still be free.
         tracing::info!("the key upgrade landed despite: {e}");
+    } else {
+        session.withdrawal_nonces.advance_floor(identity, nonce);
     }
-    session.withdrawal_nonces.advance_floor(identity, nonce);
     match after {
         Ok(after) => note_charge(&identity, before, after.balance()),
         Err(e) => tracing::info!("keys added; the refresh after failed: {e}"),

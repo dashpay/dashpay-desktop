@@ -5,7 +5,7 @@
 //! failed but landed. The testnet round trip is `t2_testnet_requests`
 //! (ignored).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -146,6 +146,9 @@ pub(crate) struct FakeRequests {
     pub(crate) profile_schema: Mutex<Option<Option<ProfileSchema>>>,
     /// Identity nonce state & block height per identity.
     pub(crate) nonces: Mutex<HashMap<Identifier, (u64, u64)>>,
+    /// The heights the next [`RequestNet::refresh`]es answer at; the newest
+    /// once none is left.
+    pub(crate) identity_heights: Mutex<VecDeque<u64>>,
     /// Exact nonces passed to `add_keys`.
     pub(crate) add_keys_nonces: Mutex<Vec<u64>>,
 }
@@ -236,7 +239,7 @@ impl RequestNet for FakeRequests {
         &self,
         wallet: &PlatformWallet,
         id: Identifier,
-    ) -> Result<Identity, PlatformError> {
+    ) -> Result<(Identity, u64), PlatformError> {
         self.up()?;
         let copy = self.platform_copy(id).ok_or(PlatformError::Unavailable)?;
         let mut state = wallet.state_mut().await;
@@ -245,7 +248,8 @@ impl RequestNet for FakeRequests {
             .managed_identity_mut(&id)
             .unwrap()
             .identity = copy.clone();
-        Ok(copy)
+        let height = self.identity_heights.lock().unwrap().pop_front();
+        Ok((copy, height.unwrap_or(u64::MAX)))
     }
 
     async fn sent_to(
@@ -2433,4 +2437,81 @@ fn enabling_keys_never_takes_a_pending_transfers_nonce() {
     f.enable_keys(&grant).unwrap();
     assert_eq!(signed(), [2]);
     assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 3);
+}
+
+/// Enabling keys signs on an identity read no older than its nonce read, asks
+/// again for one that is, and refuses with the grant unused when none is.
+#[test]
+fn enabling_keys_signs_on_an_identity_as_recent_as_its_nonce() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    *f.net.identity_heights.lock().unwrap() = VecDeque::from([8; 4]);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");
+    assert!(f.net.add_keys_nonces.lock().unwrap().is_empty());
+    assert!(f.unused(&grant));
+
+    *f.net.identity_heights.lock().unwrap() = VecDeque::from([8, 9]);
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5]);
+}
+
+/// A failed update whose keys are there proves nothing about its own nonce:
+/// the next write on the same read still gets it.
+#[test]
+fn a_failed_update_with_its_keys_there_leaves_its_nonce() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.net.landed.store(true, Ordering::SeqCst);
+    *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 0);
+}
+
+/// Enabling keys beside a Disconnect of the same identity: refused while it
+/// may still execute; past the nonce of one that can only use its nonce up,
+/// on a read as recent as the one that showed that.
+#[test]
+fn enabling_keys_never_takes_a_disconnects_nonce() {
+    use super::super::app_connect::{ConnectRecord, put_record};
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    let record = |pending, conflict| {
+        let record: ConnectRecord = serde_json::from_value(serde_json::json!({
+            "request": "42", "app_id": b58(&id(ME)), "label": "App", "identity": b58(&id(ME)),
+            "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
+            "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
+            "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
+            "pending_disconnect": pending, "last_conflict": conflict,
+        }))
+        .unwrap();
+        f.engine
+            .block_on(put_record(&f.s, f.wallet, record))
+            .unwrap();
+    };
+    let signed = || f.net.add_keys_nonces.lock().unwrap().clone();
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    record(
+        serde_json::json!({ "keys": [], "revision": 1, "nonce": 5, "transition_hex": "" }),
+        serde_json::Value::Null,
+    );
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
+
+    record(
+        serde_json::Value::Null,
+        serde_json::json!({
+            "transition_hash": "", "nonce": 5, "observed_tip": 4, "observed_height": 10,
+        }),
+    );
+    assert_eq!(
+        Fixture::code(f.enable_keys(&grant)),
+        "platform.unavailable",
+        "a read older than the one that retired it"
+    );
+    assert!(signed().is_empty(), "nothing signed");
+    assert!(f.unused(&grant));
+
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 10));
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(signed(), [6]);
 }
