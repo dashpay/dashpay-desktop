@@ -12225,6 +12225,8 @@ fn a_balance_read_ends_a_scan_that_reads_nothing() {
             let dp = s.dashpay(wallet);
             let before = dp.shielded_status().await.unwrap();
             assert!(!before.syncing);
+            let looked = || async { dp.shielded_sync_info().await.unwrap().looked_before };
+            assert_eq!(looked().await, Some(false));
             let stopped = until_stopped(&s);
             let pass = pass_that_holds_the_store(&s, &m, async move {
                 if parked_on_a_quorum {
@@ -12242,6 +12244,7 @@ fn a_balance_read_ends_a_scan_that_reads_nothing() {
             assert_eq!((status.ready, status.balance), (true, NOTE));
             assert_eq!(status.last_sync_at, before.last_sync_at);
             assert!(pass.await.unwrap());
+            assert_eq!(looked().await, Some(false), "a scan that was ended is no look");
             if !parked_on_a_quorum {
                 let info = dp.shielded_sync_info().await.unwrap();
                 let status = dp.shielded_status().await.unwrap();
