@@ -1390,13 +1390,14 @@ fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
 
 /// #644: a wallet without its keys here, watch-only or on a hardware device, pays
 /// nothing from Shielded or from an identity under the very grant issued for it:
-/// refused with the grant unused and nothing stored. None of these calls takes a
-/// device operation, so there is no device to ask.
+/// it has no Shielded account to sync and no identity, so it is refused before the
+/// grant is redeemed or anything stored. None of these calls takes a device
+/// operation, so there is no device to ask.
 #[test]
 fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
-    use super::{MovePurpose, WithdrawAmount};
+    use super::{MovePurpose, ShieldedAccount, WithdrawAmount};
     use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
-    const PAY: u64 = 1_000;
+    const PAY: u64 = 10_000_000_000;
     let dir = dw_testutil::private_tempdir();
     let engine = engine_at(dir.path());
     let (session, seeded) = first_launch(&engine);
@@ -1429,6 +1430,8 @@ fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
 
     for wallet in [watched, device] {
         let dp = session.dashpay(wallet);
+        let status = engine.block_on(dp.shielded_status()).unwrap();
+        assert_eq!(status.account, ShieldedAccount::WatchOnly);
         let me = "4".repeat(44);
         let rows = || {
             let w = wallet.to_string();
@@ -1466,8 +1469,8 @@ fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
         assert_eq!(
             [send, unshield, withdraw],
             [
-                "shielded.watch_only",
-                "shielded.watch_only",
+                "shielded.not_synced",
+                "shielded.not_synced",
                 "identity.not_found"
             ]
         );
