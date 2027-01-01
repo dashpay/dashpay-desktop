@@ -106,8 +106,6 @@ pub(crate) async fn register_fund<'w>(
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
     let seen = read_to_plan(session, net, wallet_id, addresses, &moves).await?;
-    // Before a stored plan is taken up, whose nonces that read would show free.
-    behind(&moves, &seen)?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
@@ -120,6 +118,9 @@ pub(crate) async fn register_fund<'w>(
             .mark_platform(wallet_id, [PlatformChange::PlatformAddresses]);
     }
     crate::platform::contact_payout::settled(session, wallet_id, &moves).await;
+    // Beside every move done by now, this pass's included, and before a stored
+    // plan is taken up, whose nonces that read would show free.
+    behind(&moves, &seen)?;
     let plan = match &ask.plan {
         Some(plan) => plan.clone(),
         None => {

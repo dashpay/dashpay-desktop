@@ -2896,6 +2896,15 @@ fn behind(moves: &[MoveRecord], seen: &Seen) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// A payment to a contact is planned on balances verified as its payee is: its
+/// fee is what they fall by.
+fn payout_verified(seen: &Seen) -> Result<(), PlatformError> {
+    if seen.strict {
+        return Ok(());
+    }
+    Err(Refusal::Unverified.platform())
+}
+
 /// An input-0 plan's refusal as the quote returns it.
 fn input0_refusal(refused: Input0Refused) -> CreditsError {
     match refused {
@@ -4995,6 +5004,7 @@ pub(crate) async fn contact_quote(
     let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // As the payout will refuse it (#643).
     behind(&moves, &seen)?;
+    payout_verified(&seen)?;
     if let Some(h) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5630,6 +5640,9 @@ pub(crate) async fn run(
     };
     // Every spend that may sign, before anything is planned (#533).
     behind(&moves, &seen)?;
+    if contact.is_some() {
+        payout_verified(&seen)?;
+    }
     let (held, planned) = match (target, named) {
         (Target::Platform(..), Some(id)) => {
             let held = (moves.iter()).find(|m| m.id == id);
