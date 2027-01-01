@@ -4887,7 +4887,7 @@ fn a_cancelled_move_gets_no_lease_begun_before() {
     let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
     let begun = s.begin_lease(wallet, FlowKind::PlatformAddressMove, &[fx.grant(DASH)]);
     let begun = fx.engine.block_on(begun).unwrap();
-    let id = begun.id().to_string();
+    let id = begun.id_string();
     assert!(matches!(s.lease_for(&wallet, &id), Some(Ok(_))));
     let call = async {
         assert!(s.dashpay(wallet).cancel_move_check(7).unwrap());
