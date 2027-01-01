@@ -200,7 +200,7 @@ describe("fixture pending commands", () => {
   const pay = async (amount: { kind: "all" } | { kind: "credits"; credits: string }, to = PLATFORM_PAYEE) => {
     const quote = await backend.platformSendQuote(W, to, amount, null);
     const grant = await grantFor(quote.operation);
-    return { quote, outcome: await backend.platformSend(W, quote.operation, grant.id) };
+    return { quote, outcome: await backend.platformSend(W, quote.operation, grant.id, null, null, []) };
   };
   const platform = () => fixture.world.pending.platform!;
 
@@ -240,11 +240,11 @@ describe("fixture pending commands", () => {
     const grant = await grantFor(a.operation);
     expect(grant.purpose).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: a.credits });
     await expect(grantFor("op-nope")).rejects.toMatchObject({ code: "invalid_argument" });
-    await expect(backend.platformSend(W, "op-nope", grant.id)).rejects.toMatchObject({ code: "invalid_argument" });
-    expect(await backend.platformSend(W, a.operation, grant.id)).toMatchObject({ state: "done" });
+    await expect(backend.platformSend(W, "op-nope", grant.id, null, null, [])).rejects.toMatchObject({ code: "invalid_argument" });
+    expect(await backend.platformSend(W, a.operation, grant.id, null, null, [])).toMatchObject({ state: "done" });
     // Used: quote again.
     await expect(grantFor(a.operation)).rejects.toMatchObject({ code: "invalid_argument" });
-    await expect(backend.platformSend(W, a.operation, grant.id)).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(backend.platformSend(W, a.operation, grant.id, null, null, [])).rejects.toMatchObject({ code: "invalid_argument" });
   });
 
   it("pays a send only under the grant issued for its operation: a lease id, a plain grant or another's is refused unused", async () => {
@@ -253,10 +253,10 @@ describe("fixture pending commands", () => {
     const plain = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: "40000000000" }, W, passphrase);
     const ga = await grantFor(qa.operation);
     for (const grant of ["lease-1", plain.id, ga.id])
-      await expect(backend.platformSend(W, qb.operation, grant)).rejects.toMatchObject({ code: "platform.grant_invalid" });
+      await expect(backend.platformSend(W, qb.operation, grant, null, null, [])).rejects.toMatchObject({ code: "platform.grant_invalid" });
     // Neither the grant nor the operation was used.
-    expect(await backend.platformSend(W, qa.operation, ga.id)).toMatchObject({ state: "done" });
-    expect(await backend.platformSend(W, qb.operation, (await grantFor(qb.operation)).id)).toMatchObject({ state: "done" });
+    expect(await backend.platformSend(W, qa.operation, ga.id, null, null, [])).toMatchObject({ state: "done" });
+    expect(await backend.platformSend(W, qb.operation, (await grantFor(qb.operation)).id, null, null, [])).toMatchObject({ state: "done" });
   });
 
   it("revokes the grant a second authorize replaces: it pays nothing, not even a move, and the new one pays the send", async () => {
@@ -266,8 +266,8 @@ describe("fixture pending commands", () => {
     const move = await backend.platformMoveToCoreQuote(W, credits("1000000000"));
     expect(BigInt(move.credits) <= BigInt(q.credits)).toBe(true);
     await expect(backend.platformMoveToCore(W, credits("1000000000"), move.to, move.exitOf, g1.id)).rejects.toMatchObject({ code: "platform.grant_invalid" });
-    await expect(backend.platformSend(W, q.operation, g1.id)).rejects.toMatchObject({ code: "platform.grant_invalid" });
-    expect(await backend.platformSend(W, q.operation, g2.id)).toMatchObject({ state: "done" });
+    await expect(backend.platformSend(W, q.operation, g1.id, null, null, [])).rejects.toMatchObject({ code: "platform.grant_invalid" });
+    expect(await backend.platformSend(W, q.operation, g2.id, null, null, [])).toMatchObject({ state: "done" });
   });
 
   it("refuses a send whose fee source changed since its quote, its grant unused, and the new quote names the new source and pays", async () => {
@@ -275,12 +275,12 @@ describe("fixture pending commands", () => {
     const other = platform().addresses.find((a) => a.address !== q.feeSource)!;
     other.credits = "50000000000";
     const g = await grantFor(q.operation);
-    await expect(backend.platformSend(W, q.operation, g.id)).rejects.toMatchObject({ code: "credits.quote_changed" });
+    await expect(backend.platformSend(W, q.operation, g.id, null, null, [])).rejects.toMatchObject({ code: "credits.quote_changed" });
     expect(fixture.world.grants.find((x) => x.grant.id === g.id)?.used).toBe(false);
     expect(platform().activity.filter((a) => a.kind === "send")).toHaveLength(0);
     const again = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), null);
     expect(again.feeSource).toBe(other.address);
-    expect(await backend.platformSend(W, again.operation, (await grantFor(again.operation)).id)).toMatchObject({ state: "done" });
+    expect(await backend.platformSend(W, again.operation, (await grantFor(again.operation)).id, null, null, [])).toMatchObject({ state: "done" });
   });
 
   it("records a send in the activity and holds the next one while it is pending", async () => {
@@ -307,7 +307,7 @@ describe("fixture pending commands", () => {
   it("refuses a new send whose hold appeared after its quote", async () => {
     const quote = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), null);
     platform().activity = [{ id: "pm-9", kind: "moveToCore", state: "pending", credits: "1", address: null, to: "y", expectedDuffs: null, feeCredits: null, at: 1, mayLand: true, estimated: false }, ...platform().activity];
-    await expect(backend.platformSend(W, quote.operation, (await grantFor(quote.operation)).id)).rejects.toMatchObject({ code: "credits.move_pending", data: { artifact: "pm-9" } });
+    await expect(backend.platformSend(W, quote.operation, (await grantFor(quote.operation)).id, null, null, [])).rejects.toMatchObject({ code: "credits.move_pending", data: { artifact: "pm-9" } });
   });
 
   it("an exact retry supersedes the held send (replaced) and sends once", async () => {
@@ -363,7 +363,7 @@ describe("fixture pending commands", () => {
     const grant = await grantFor(retry.operation);
     landSend(platform(), first.outcome.id);
     const before = (await backend.platformAddresses(W))!.credits;
-    const got = await backend.platformSend(W, retry.operation, grant.id);
+    const got = await backend.platformSend(W, retry.operation, grant.id, null, null, []);
     expect(got).toMatchObject({ id: first.outcome.id, state: "done", mayLand: false });
     expect((await backend.platformAddresses(W))!.credits).toBe(before);
     expect((await backend.platformActivity(W))!.filter((a) => a.kind === "send")).toHaveLength(1);
@@ -376,7 +376,7 @@ describe("fixture pending commands", () => {
     const retry = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), first.outcome.id);
     expect(retry).toMatchObject({ retryOf: first.outcome.id });
     const before = (await backend.platformAddresses(W))!.credits;
-    expect(await backend.platformSend(W, retry.operation, (await grantFor(retry.operation)).id)).toMatchObject({ id: first.outcome.id, state: "done", mayLand: false });
+    expect(await backend.platformSend(W, retry.operation, (await grantFor(retry.operation)).id, null, null, [])).toMatchObject({ id: first.outcome.id, state: "done", mayLand: false });
     expect((await backend.platformAddresses(W))!.credits).toBe(before);
     expect((await backend.platformActivity(W))!.filter((a) => a.kind === "send")).toHaveLength(1);
     // Without the name, the same payment is a new one.
@@ -390,7 +390,7 @@ describe("fixture pending commands", () => {
     const second = await pay(credits("1000000000"));
     const before = (await backend.platformAddresses(W))!.credits;
     const named = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), first.outcome.id);
-    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id)).toMatchObject({ id: second.outcome.id, state: "done" });
+    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id, null, null, [])).toMatchObject({ id: second.outcome.id, state: "done" });
     expect((await backend.platformAddresses(W))!.credits).toBe(before);
   });
 
@@ -399,7 +399,7 @@ describe("fixture pending commands", () => {
     const first = await pay(credits("1000000000"));
     platform().activity = platform().activity.map((a) => (a.id === first.outcome.id ? { ...a, mayLand: false } : a));
     const named = await backend.platformSendQuote(W, PLATFORM_PAYEE, credits("1000000000"), first.outcome.id);
-    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id)).toMatchObject({ id: first.outcome.id, state: "failed", mayLand: false });
+    expect(await backend.platformSend(W, named.operation, (await grantFor(named.operation)).id, null, null, [])).toMatchObject({ id: first.outcome.id, state: "failed", mayLand: false });
     expect((await backend.platformActivity(W))!.filter((a) => a.kind === "send")).toHaveLength(1);
   });
 
@@ -647,6 +647,15 @@ describe("fixture Add from Dash wallet", () => {
     return { q, outcome: await backend.platformFund(W, { kind: "duffs", duffs: duffs }, grant.id) };
   };
 
+  it("adds to Platform from free coins when another coin is locked", async () => {
+    const locked = fixture.world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const { q, outcome } = await add(50_000_000);
+    expect(q.totalDuffs).toBe(50_001_000);
+    expect(outcome.state.kind).toBe("applied");
+    expect(locked.userLocked).toBe(true);
+  });
+
   it("quotes the lock fee, Platform's fee and what arrives, to the wallet's receive address", async () => {
     const q = await backend.platformFundQuote(W, { kind: "duffs", duffs: 50_000_000 });
     expect(q).toEqual({ duffs: 50_000_000, feeDuffs: 1_000, totalDuffs: 50_001_000, feeCredits: "56000000", credits: "49944000000", to: platform().receive.address, grant: { maxDuffs: 50_001_000, maxCredits: "0" }, max: null });
@@ -803,7 +812,7 @@ describe("fixture Platform address funds on mainnet", () => {
     expect(await backend.platformAddresses(W)).toMatchObject({ sendsOff: "platform_address_sends", sendsActive: false });
     await expect(backend.platformMoveToCoreQuote(W, { kind: "all" })).rejects.toMatchObject(off);
     await expect(backend.platformSendQuote(W, PLATFORM_PAYEE, { kind: "credits", credits: "1000000000" }, null)).rejects.toMatchObject(off);
-    await expect(backend.platformSend(W, "op-none", "grant-none")).rejects.toMatchObject(off);
+    await expect(backend.platformSend(W, "op-none", "grant-none", null, null, [])).rejects.toMatchObject(off);
     await expect(backend.platformReceiveAddress(W)).rejects.toMatchObject(off);
     await expect(backend.platformFundQuote(W, { kind: "duffs", duffs: 1_000_000 })).rejects.toMatchObject(off);
     expect(fixture.world.pending.platform!.activity.every((a) => a.kind !== "moveToCore" && a.kind !== "send")).toBe(true);
@@ -850,6 +859,116 @@ describe("fixture Shield Max with mixed coins included", () => {
       await expect(b.shieldQuote(id, { kind: "all" })).resolves.toBeTruthy();
     }
   });
+
+  it("leaves a small CoinJoin coin that dust protection locked, as moving mixed coins alone does", async () => {
+    const { w, b, id } = coinjoinWallet();
+    const before = await b.shieldQuote(id, { kind: "allWithMixed" });
+    const [small] = w.coins.filter((u) => u.coinjoinRounds !== null);
+    w.coins.push({ ...small, amount: 1_000, outpoint: { ...small.outpoint, vout: 99 }, spendable: false, userLocked: true, dustLocked: true } as typeof small);
+    expect(await b.shieldQuote(id, { kind: "allWithMixed" })).toEqual(before);
+    expect((await b.shieldMixedQuote(id)).inputs).toBe(w.coins.filter((u) => u.coinjoinRounds !== null).length - 1);
+  });
+
+  it("says whether you locked the held CoinJoin coin or something unfinished holds it", async () => {
+    for (const [change, reason] of [[{ userLocked: true }, "userLocked"], [{ reserved: true }, "reserved"]] as const) {
+      const { w, b, id } = coinjoinWallet();
+      Object.assign(w.coins.find((u) => u.coinjoinRounds !== null)!, change);
+      await expect(b.shieldQuote(id, { kind: "allWithMixed" })).rejects.toMatchObject({ code: "shielded.coins_locked", data: { kind: "reason", reason } });
+    }
+  });
+});
+
+it("adds a typed amount to Shielded from free coins when another coin is locked", async () => {
+  const locked = fixture.world.wallets[0].coins.find((coin) => coin.spendable)!;
+  locked.userLocked = true;
+  const quote = await backend.shieldQuote(W, { kind: "duffs", duffs: 1_000_000 });
+  const grant = await backend.authorize({ kind: "platformOp", maxDuffs: quote.totalDuffs, maxCredits: "0" }, W, { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE });
+  await backend.shieldFromCore(W, { kind: "duffs", duffs: 1_000_000 }, grant.id);
+  expect(locked.userLocked).toBe(true);
+});
+
+it("refuses a typed amount to Shielded beside an unfinished masternode coin, but says first that there is not enough", async () => {
+  const w = fixture.world.wallets[0];
+  const coin = w.coins.find((c) => c.spendable && c.coinjoinRounds === null)!;
+  const quote = (duffs: number) => backend.shieldQuote(W, { kind: "duffs", duffs });
+  const collateral = { ...coin, amount: 100_000_000_000, outpoint: { ...coin.outpoint, vout: 88 }, reserved: true, spendable: false };
+  w.coins = [coin, collateral];
+  await expect(quote(1_000_000)).rejects.toMatchObject({ code: "shielded.coins_locked" });
+  await expect(quote(99_000_000_000)).rejects.toMatchObject({ code: "shielded.funding_insufficient", data: { held: 100_000_000_000, heldReason: "reserved" } });
+  collateral.userLocked = true;
+  await expect(quote(1_000_000)).resolves.toBeTruthy();
+  collateral.userLocked = false;
+  await expect(backend.platformFundQuote(W, { kind: "duffs", duffs: 1_000_000 })).rejects.toMatchObject({ code: "credits.coins_locked" });
+});
+
+it("counts a mixing coin restored to the ordinary account as held", async () => {
+  const w = fixture.world.wallets[0];
+  const coin = w.coins.find((c) => c.spendable && c.coinjoinRounds === null)!;
+  w.coins = [{ ...coin, amount: 5_000_000 }, { ...coin, amount: 10_000_100, outpoint: { ...coin.outpoint, vout: 87 }, coinjoinDenominated: true, coinjoinRounds: 0 }];
+  const refused = () => backend.shieldQuote(W, { kind: "duffs", duffs: 9_000_000 }).catch((e) => e.data);
+  expect((await refused()).held).toBe(0);
+  fixture.world.coinjoin.restoredOutpoints = [`${coin.outpoint.txid}:87`];
+  expect(await refused()).toMatchObject({ available: 5_000_000, held: 10_000_100, heldReason: "denomination" });
+});
+
+it("keeps a small coin the user locked too when dust attack protection is turned off", async () => {
+  const w = fixture.world.wallets[0];
+  const coin = w.coins.find((c) => c.spendable && !c.userLocked)!;
+  const small = (vout: number, userLocked: boolean) => ({ ...coin, amount: 900, outpoint: { ...coin.outpoint, vout }, userLocked, smallReceived: true });
+  w.coins = [small(1, true), small(2, false)];
+  const locks = () => w.coins.map((c) => [c.userLocked, Boolean(c.dustLocked)]);
+  await backend.setDustProtection(1_000);
+  expect(locks()).toEqual([[true, true], [true, true]]);
+  await backend.setDustProtection(null);
+  expect(locks()).toEqual([[true, false], [false, false]]);
+});
+
+describe("fixture Core Max beside a locked or held coin", () => {
+  const quotes = (scenario: NonNullable<Parameters<typeof installFixture>[0]>["scenario"]) => {
+    clearMocks();
+    installFixture({ scenario });
+    const b = new IpcBackend("fixture");
+    return [b.shieldQuote(W, { kind: "all" }), b.platformFundQuote(W, { kind: "all" })];
+  };
+
+  it("leaves it and says how much, but for a small coin that dust protection locked", async () => {
+    for (const [scenario, heldDuffs, heldReason] of [
+      ["transfer-max-held-user", 10_000_100, "userLocked"],
+      ["transfer-max-held-reserved", 10_000_100, "reserved"],
+      ["transfer-max-held-masternode", 10_000_100, "masternode"],
+      ["transfer-max-held-dust", 0, undefined],
+    ] as const)
+      for (const quote of quotes(scenario)) {
+        const q = await quote;
+        expect(q.totalDuffs, scenario).toBe(200_000);
+        expect(q.max, scenario).toMatchObject({ inputs: 1, heldDuffs });
+        expect(q.max!.heldReason, scenario).toBe(heldReason);
+      }
+  });
+
+  it("lists a coin that dust protection locked with its mark", async () => {
+    clearMocks();
+    installFixture({ scenario: "transfer-max-held-dust" });
+    const coins = await new IpcBackend("fixture").utxos(W, { includeLocked: true, fullyMixedOnly: false, minConfirmations: null });
+    expect(coins.map((c) => [c.userLocked, c.dustLocked])).toEqual([[false, false], [true, true]]);
+  });
+
+  it("leaves a masternode's own 1,000 or 4,000, and is refused for one that is only held, without a reason", async () => {
+    for (const amount of [100_000_000_000, 400_000_000_000]) {
+      for (const [scenario, stays] of [["transfer-max-held-masternode", true], ["transfer-max-held-user", true], ["transfer-max-held-reserved", false]] as const) {
+        clearMocks();
+        installFixture({ scenario }).world.wallets[0].coins[1].amount = amount;
+        const quote = new IpcBackend("fixture").platformFundQuote(W, { kind: "all" });
+        if (stays) expect((await quote).max, `${scenario} ${amount}`).toMatchObject({ inputs: 1, heldDuffs: amount });
+        else await expect(quote, scenario).rejects.toMatchObject({ code: "credits.coins_locked", data: null });
+      }
+    }
+  });
+
+  it("is refused for a mixed coin in the Dash wallet and for an unavailable one", async () => {
+    for (const reason of ["denomination", "unavailable"] as const)
+      for (const quote of quotes(`transfer-max-held-${reason}`)) await expect(quote).rejects.toMatchObject({ data: { kind: "reason", reason } });
+  });
 });
 
 describe("fixture Core Max of coins still arriving", () => {
@@ -869,8 +988,20 @@ describe("fixture Core Max of coins still arriving", () => {
     const fee = 1_148;
     for (const [route, floor] of [["shield", 10_001], ["fund", 56_001]] as const) {
       for (const [amount, arrivingClears] of [[floor + fee, true], [floor + fee - 1, false]] as const) {
-        expect(await maxOfArriving(route, amount), `${route} ${amount}`).toEqual({ kind: "maxMinimum", min: floor, duffs: 0, leftDuffs: 0, arrivingDuffs: amount, arrivingClears, arrivingBlock: null, otherArrivingDuffs: 0 });
+        expect(await maxOfArriving(route, amount), `${route} ${amount}`).toEqual({ kind: "maxMinimum", min: floor, duffs: 0, leftDuffs: 0, arrivingDuffs: amount, arrivingClears, arrivingBlock: null, heldDuffs: 0, otherArrivingDuffs: 0 });
       }
     }
   });
+});
+
+it("checkPayee answers nothing, as a payment that may go does, and refuses one that may not", async () => {
+  clearMocks();
+  fixture = installFixture({ scenario: "dashpay-registered" });
+  const payee = { identity: "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF", shielded: null, dash: null };
+  const wallet = fixture.world.wallets[0].summary.walletId;
+  expect(await backend.checkPayee(wallet, payee, [])).toBeNull();
+  const pool = fixture.world.pending.shielded!;
+  pool.pendingShields = [{ txid: "ab", duffs: 5, proved: true, consumptionUnknown: true, recipient: "elsewhere", recipientUser: { identity: payee.identity, username: null, displayName: null, avatarUrl: null } }];
+  await expect(backend.checkPayee(wallet, payee, [])).rejects.toMatchObject({ code: "shielded.earlier_open" });
+  expect(await backend.checkPayee(wallet, payee, ["ab"])).toBeNull();
 });

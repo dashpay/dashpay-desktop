@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, authorize, expectNoCreateUnsigned, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, makeWalletWatchOnly, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { artifactPath, authorize, expectNoCreateUnsigned, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, makeWalletWatchOnly, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 
 // DP3-06: Pay ▸ To a contact on the fixture backend, whose contact payments follow DP3-01's
 // engine rules (src/fixture/payContact.test.ts): the frequent strip and the picker, U-03's confirm
@@ -25,6 +25,7 @@ async function openPay(page: Page, scenario = "dashpay-registered", theme: Theme
 const pickerRow = (page: Page, name: string) => page.getByTestId("pay-picker-row").filter({ has: page.locator(".contact-row-name", { hasText: name }) });
 
 async function fillAmount(page: Page, amount: string) {
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill(amount);
   await page.getByTestId("pay-fee-line").waitFor();
   const review = page.getByTestId("pay-continue");
@@ -59,6 +60,7 @@ test("PAY-MIX Available and the over-balance refusal follow the coin source here
   });
   await page.evaluate(`(() => { const f = window.__dwFixture; f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId }); })()`);
   await page.getByTestId("pay-frequent-chip").first().click();
+  await sendFromDash(page);
   await expect(page.getByText("Available: 0.50 tDASH")).toBeVisible();
   await page.getByTestId("pay-amount").fill("0.8");
   const reason =
@@ -248,10 +250,25 @@ test("IOS-050 C8: an accept that went through with a payment that did not says b
   const review = page.getByTestId("pay-continue");
   await review.and(page.locator(":enabled")).waitFor();
   await review.click();
-  await expect(page.getByTestId("pay-confirm-send")).toHaveText("Send");
+  // Only the accept needed the Dash wallet: this one is paid as any other, from Shielded first.
+  await expect(page.getByTestId("pay-balance-confirm")).toContainText("from your Shielded balance");
+  await authorize(page, page.getByTestId("pay-balance-go"));
+  await expect(page.getByTestId("pay-balance-outcome-title")).toHaveAttribute("data-state", "sent");
+  expect(await world(page, (w) => w.leases.filter((l) => l.flow === "acceptAndPay"))).toHaveLength(1);
+});
+
+test("an accept whose payment may have gone through holds the next one until that is checked", async ({ page }) => {
+  await openPay(page);
+  await world(page, (w) => (w.send.broadcast = "unknown"));
+  await pickerRow(page, GRACE).click();
+  await fillAmount(page, "0.02");
   await send(page);
-  await expect(page.getByTestId("pay-result-sent")).toBeVisible();
-  await expect(page.getByTestId("pay-result-note")).toHaveCount(0);
+  await expect(page.getByTestId("pay-result-unknown")).toBeVisible();
+  await page.getByTestId("pay-result-close").click();
+  const banner = page.getByTestId("pay-banner");
+  await expect(banner).toHaveAttribute("data-kind", "paymentLock");
+  await expect(banner).toContainText("A payment to this contact may have been sent.");
+  await expect(page.getByTestId("pay-amount")).toHaveCount(0);
 });
 
 test("an unfunded accept-and-pay offers a top-up and keeps the payment for review", async ({ page }) => {
@@ -397,6 +414,7 @@ const STATES: Record<string, { scenario?: string; go: (page: Page) => Promise<un
   form: {
     go: async (page) => {
       await pickerRow(page, "Carol").click();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").fill("0.01");
       await page.getByTestId("pay-fee-line").waitFor();
     },
@@ -428,6 +446,7 @@ for (const theme of FUNCTIONAL_THEMES) {
 test("ROW73 coins that change while the confirm sheet is up re-check nothing behind it, and Cancel checks again", async ({ page }) => {
   await openPay(page);
   await page.getByTestId("pay-frequent-chip").first().click();
+  await sendFromDash(page);
   const form = page.getByTestId("pay-contact-form");
   const available = page.getByText(/^Available: /);
   await expect(available).toBeVisible();
@@ -485,6 +504,7 @@ test("ROW73 a payment of all the normal funds shows no refusal behind its result
   await page.evaluate(`(() => { const f = window.__dwFixture; f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId }); })()`);
   await page.getByTestId("pay-frequent-chip").first().click();
   await page.getByTestId("pay-subtract-fee").check();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.5");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();

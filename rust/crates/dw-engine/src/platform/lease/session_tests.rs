@@ -152,6 +152,39 @@ pub(crate) fn fixture(encrypted: bool) -> Fixture {
 }
 
 impl Fixture {
+    /// What the next start finds when the app is killed now: its data folder as
+    /// it is on disk, opened by another engine.
+    pub(crate) fn killed_now(&self) -> Self {
+        let dir = dw_testutil::private_tempdir();
+        dw_testutil::copy_dir(&self._dir.path().join("data"), &dir.path().join("data"));
+        let rec = Arc::new(Recorder::default());
+        let engine = Engine::new(
+            EngineConfig {
+                data_root: dir.path().join("data"),
+                worker_threads: Some(2),
+                vault: VaultConfig {
+                    kdf: KdfPolicy::Fixed(KdfParams::TEST),
+                    os_store: Arc::new(MemoryOsStore::new()),
+                    ..VaultConfig::default()
+                },
+            },
+            rec.clone(),
+        )
+        .unwrap();
+        let session = engine
+            .block_on(engine.open_network(DashNetwork::Regtest, options()))
+            .unwrap();
+        self.chain.install(&session);
+        Self {
+            _dir: dir,
+            engine,
+            rec,
+            session,
+            wallet: self.wallet,
+            chain: Arc::clone(&self.chain),
+        }
+    }
+
     /// A restart: the session closes and opens again on the same data
     /// root, and every in-memory state (reservations, coins credited by
     /// hand, history, hooks) is gone.
@@ -2116,6 +2149,27 @@ fn mode_b_a_funding_permit_refuses_a_step_or_key_it_cannot_vouch_for() {
     ] {
         refused(&step, wrong, "is not the funding key");
     }
+    // So is a drain. The first shows that it is before its coins are read: there
+    // is no wallet to read them of.
+    for (step, wallet, detail) in [
+        (
+            "shield/0/funding",
+            WalletId([9; 32]),
+            "the coin fence is another wallet's",
+        ),
+        ("withdrawal/1/submit", f.wallet, "is not a funding step"),
+        ("shield/0/funding", f.wallet, "is no shield's funding key"),
+    ] {
+        let drained = f.engine.block_on(async {
+            let fence = s.coin_fences.acquire(wallet).await;
+            s.drain_call_permit(&l, "drain", 1_000_000, step.into(), own, fence)
+                .await
+        });
+        match drained {
+            Err(PlatformError::InvalidArgument { detail: d }) => assert!(d.contains(detail), "{d}"),
+            other => panic!("{step}: {other:?}"),
+        }
+    }
     let view = l.view().unwrap();
     assert!(!view.call_running && !view.funds_committed);
     assert!(view.budgets.iter().all(|b| b.spent == 0), "nothing charged");
@@ -4022,7 +4076,7 @@ fn mode_b_a_psbt_spending_an_unresolved_locks_input_is_refused() {
     let spend = || f.grant(GrantPurpose::Spend { max_duffs: COIN }, Credential::None);
     fn held<T: std::fmt::Debug>(r: Result<T, EngineError>, a: OutPoint) {
         match r {
-            Err(EngineError::Psbt(crate::PsbtFailure::Invalid(d))) => {
+            Err(EngineError::Psbt(crate::PsbtFailure::CoinHeld(d))) => {
                 assert!(d.contains(&a.to_string()) && d.contains("held"), "{d}")
             }
             other => panic!("{other:?}"),
@@ -4109,7 +4163,7 @@ fn mode_b_a_hold_recorded_during_a_psbt_broadcasts_peer_wait_refuses_it() {
     f.record_lock(&permit, 71, &[a]);
     assert_eq!(permit.finish(false), FlowOutcome::MaybeSent);
     match f.engine.block_on(broadcast).unwrap() {
-        Err(EngineError::Psbt(crate::PsbtFailure::Invalid(d))) => {
+        Err(EngineError::Psbt(crate::PsbtFailure::CoinHeld(d))) => {
             assert!(d.contains(&a.to_string()) && d.contains("held"), "{d}")
         }
         other => panic!("{other:?}"),

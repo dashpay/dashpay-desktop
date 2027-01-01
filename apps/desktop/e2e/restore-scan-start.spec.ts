@@ -6,9 +6,9 @@ import { fixtureUrl, trackPageErrors } from "./helpers";
 // In WebKitGTK a flex fieldset's legend was sized twice when the step mounted; the first click's
 // blur of the passphrase field relaid the step 14px lower, so its mouseup missed the option.
 
-async function restoreOptions(page: Page) {
+async function restoreOptions(page: Page, scenario = "no-wallet") {
   const errors = trackPageErrors(page);
-  await page.goto(fixtureUrl("no-wallet", "light"));
+  await page.goto(fixtureUrl(scenario, "light"));
   await page.getByTestId("onboarding-restore").click();
   const input = page.getByTestId("restore-input");
   await expect(input).toBeFocused();
@@ -127,4 +127,49 @@ test("a restore from the first block warns that it is slow, and a missing date i
   await expect(page.getByTestId("restore-finish")).toBeEnabled();
   await expect(slow).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("a refused wallet date says why: at once when complete, else when the field is left", async ({ page }) => {
+  await restoreOptions(page);
+  await page.getByTestId("restore-scan-date").check();
+  const date = page.getByTestId("restore-date");
+  const finish = page.getByTestId("restore-finish");
+  const alert = page.getByRole("alert");
+  await date.fill("2013-01-01");
+  await expect(alert).toHaveText("The wallet creation date cannot be before Dash's first block.");
+  await expect(finish).toBeDisabled();
+  await date.fill("2099-01-01");
+  await expect(alert).toHaveText("The wallet creation date cannot be in the future.");
+  await expect(finish).toBeDisabled();
+
+  // 2018 passes 0002 while it is typed: no error before the field is left.
+  await date.fill("0002-03-03");
+  await expect(page.getByTestId("restore-date-hint")).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(finish).toBeDisabled();
+  await date.blur();
+  await expect(alert).toHaveText("The wallet creation date cannot be before Dash's first block.");
+});
+
+// On a Mac the system's date field starts the year over after a short pause in typing: 2018 ends as 0018.
+test("a year that ended as 0018 is 2018, also for a click on Continue straight from the field", async ({ page }) => {
+  await restoreOptions(page, "no-wallet-mainnet");
+  await page.getByTestId("restore-scan-date").check();
+  const date = page.getByTestId("restore-date");
+  const start = page.getByTestId("restore-scan-start");
+  await date.fill("0018-03-03");
+  await expect(start).toHaveText("The scan starts at block 800,000.");
+  await date.blur();
+  await expect(date).toHaveValue("2018-03-03");
+  await expect(start).toHaveText("The scan starts at block 800,000.");
+
+  await date.fill("0018-03-03");
+  await page.getByTestId("restore-scan-genesis").check();
+  await expect(start).toHaveText("The scan starts at the first block.");
+  await page.getByTestId("restore-scan-date").check();
+  await expect(date).toHaveValue("2018-03-03");
+
+  await date.fill("0018-03-03");
+  await page.getByTestId("restore-finish").click();
+  await expect(page.getByTestId("onboarding-passphrase-form").or(page.getByTestId("restore-download"))).toBeVisible();
 });

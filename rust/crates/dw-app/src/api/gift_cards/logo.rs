@@ -3,7 +3,7 @@
 //! provider's HTTP client, checks the source against the provider's logo
 //! host, decodes it and hands the renderer a re-encoded PNG `data:` URL.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -25,6 +25,8 @@ const MAX_ALLOC: u64 = 32 << 20;
 const SIDE: u32 = 96;
 const MAX_CACHED: usize = 2048;
 const MAX_DISK_PNG_BYTES: u64 = 64 * 1024;
+const MAX_NAMES: usize = 8192;
+const MAX_NAMES_BYTES: u64 = 2 << 20;
 const PARALLEL: usize = 6;
 const SOURCES_RETRY: Duration = Duration::from_secs(60);
 const PREFIX: &str = "data:image/png;base64,";
@@ -266,7 +268,7 @@ fn prune_disk_cache(cache: &dw_fs::PrivateCacheDir) {
     }
 }
 
-fn write_disk_cache(dir: &Path, url: &Url, png: &[u8]) {
+pub(super) fn write_disk_cache(dir: &Path, url: &Url, png: &[u8]) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     static PUBLISHED: AtomicU64 = AtomicU64::new(0);
@@ -290,6 +292,49 @@ fn write_disk_cache(dir: &Path, url: &Url, png: &[u8]) {
     }
 }
 
+/// The merchants of catalogs by [`name_key`]: where each one's logo is, or
+/// `None` for a name two of them have, as whose logo it is can't be told.
+type Names = HashMap<String, Option<String>>;
+
+/// A merchant's name as a lookup key: its words, without case and punctuation, an amount's "$" as a word.
+fn name_key(name: &str) -> String {
+    let plain = name.to_lowercase().replace("&amp;", "&").replace('$', " usd ").replace(['\'', '’', '‘'], "");
+    plain.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// `key` without its last word, when a seller adds that word to a merchant's name for
+/// a card of it: "Amazon digital gift card 5 USD (Instant Delivery)".
+fn without_card_word(key: &str) -> Option<&str> {
+    const CARD_WORDS: [&str; 17] = [
+        "e", "egift", "gift", "digital", "physical", "card", "cards", "voucher", "vouchers", "instant", "delivery", "us", "usa", "uk", "usd", "gbp", "eur",
+    ];
+    let (merchant, added) = key.rsplit_once(' ')?;
+    (CARD_WORDS.contains(&added) || added.bytes().all(|b| b.is_ascii_digit())).then_some(merchant)
+}
+
+fn add_name(names: &mut Names, key: &str, address: &str) {
+    let address = Some(address.to_owned());
+    names.entry(key.to_owned()).and_modify(|known| if *known != address { *known = None }).or_insert(address);
+}
+
+fn read_names(dir: &Path, file: &str) -> Option<Names> {
+    let cache = dw_fs::PrivateCacheDir::open(dir, false).ok()?;
+    match cache.read_file_checked(file, MAX_NAMES_BYTES).ok()? {
+        dw_fs::CacheRead::Hit(bytes, _) => serde_json::from_slice(&bytes).ok(),
+        dw_fs::CacheRead::InvalidSize(_) => None,
+    }
+}
+
+fn write_names(dir: &Path, file: &str, names: &Names) {
+    let Ok(bytes) = serde_json::to_vec(names) else { return };
+    if bytes.len() as u64 > MAX_NAMES_BYTES {
+        return;
+    }
+    if let Ok(cache) = dw_fs::PrivateCacheDir::open(dir, true) {
+        let _ = cache.replace_file(&format!("names-tmp.{}.{file}", std::process::id()), file, &bytes);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Sources {
     Stale,
@@ -305,6 +350,13 @@ pub(crate) struct Logos {
     loaded: tokio::sync::Mutex<Sources>,
     sources: Mutex<HashMap<String, Url>>,
     cache: Mutex<HashMap<Url, Option<String>>>,
+    /// Addresses `on_disk` found no logo for; one downloaded later goes into `cache`.
+    absent: Mutex<HashSet<Url>>,
+    /// The merchants of the catalogs read so far, for an order that keeps only the name;
+    /// `None` until first used.
+    names: tokio::sync::Mutex<Option<Names>>,
+    /// The file that keeps `names` across restarts, beside the logos.
+    names_file: Option<&'static str>,
     parallel: tokio::sync::Semaphore,
 }
 
@@ -315,8 +367,15 @@ impl Logos {
             loaded: tokio::sync::Mutex::new(Sources::Stale),
             sources: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
+            absent: Mutex::new(HashSet::new()),
+            names: tokio::sync::Mutex::new(None),
+            names_file: None,
             parallel: tokio::sync::Semaphore::new(PARALLEL),
         }
+    }
+
+    pub(crate) fn with_names(host: LogoHost, file: &'static str) -> Self {
+        Self { names_file: Some(file), ..Self::new(host) }
     }
 
     /// The merchant list was loaded again: the next logo reloads the sources.
@@ -332,6 +391,84 @@ impl Logos {
         let mut loaded = self.loaded.lock().await;
         self.remember(sources);
         *loaded = Sources::Loaded;
+    }
+
+    /// Where the last catalog says `brand`'s logo is, for an order to keep.
+    pub(crate) fn address(&self, brand: &str) -> Option<String> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner()).get(brand).map(Url::to_string)
+    }
+
+    /// The logo at `address`, when this computer has it: nothing is contacted,
+    /// and the disk is read once a run.
+    pub(crate) async fn on_disk(&self, address: &str, dir: &Path) -> Option<String> {
+        let url = self.host.parse(address)?;
+        if let Some(cached) = self.cached(&url) {
+            return cached;
+        }
+        if self.absent().contains(&url) {
+            return None;
+        }
+        let (dir, wanted) = (dir.to_owned(), url.clone());
+        let logo = tauri::async_runtime::spawn_blocking(move || read_disk_cache(&dir, &wanted)).await.ok().flatten();
+        if logo.is_some() {
+            self.insert_cache(url, logo.clone());
+        } else {
+            self.absent().insert(url);
+        }
+        logo
+    }
+
+    /// Keeps where a catalog says each named merchant's logo is, with what
+    /// earlier catalogs said of the names it no longer has.
+    pub(crate) async fn remember_names(&self, catalog: Vec<(String, Url)>, dir: &Path) {
+        let (mut named, mut shortened) = (Names::new(), Names::new());
+        for (name, url) in catalog.iter().filter(|(_, url)| self.host.allows(url)) {
+            let key = name_key(name);
+            add_name(&mut named, &key, url.as_str());
+            // An order may name a card of the merchant this catalog doesn't list, of another amount.
+            // A number alone may be the merchant's own: "Forever 21".
+            if let Some(merchant) = std::iter::successors(without_card_word(&key), |key| without_card_word(key)).last()
+                && key[merchant.len()..].contains(char::is_alphabetic)
+            {
+                add_name(&mut shortened, merchant, url.as_str());
+            }
+        }
+        named.remove("");
+        shortened.extend(named);
+        let mut names = self.names.lock().await;
+        let known = self.known_names(&mut names, dir).await;
+        let before = known.clone();
+        if known.len() + shortened.len() > MAX_NAMES {
+            known.clear();
+        }
+        known.extend(shortened);
+        if let Some(file) = self.names_file
+            && *known != before
+        {
+            let (dir, known) = (dir.to_owned(), known.clone());
+            let _ = tauri::async_runtime::spawn_blocking(move || write_names(&dir, file, &known)).await;
+        }
+    }
+
+    /// Where a catalog read before said the logo of the merchant `name` is.
+    pub(crate) async fn address_named(&self, name: &str, dir: &Path) -> Option<String> {
+        let mut names = self.names.lock().await;
+        let known = self.known_names(&mut names, dir).await;
+        let key = name_key(name);
+        std::iter::successors(Some(key.as_str()), |key| without_card_word(key)).find_map(|key| known.get(key)).cloned().flatten()
+    }
+
+    async fn known_names<'a>(&self, names: &'a mut Option<Names>, dir: &Path) -> &'a mut Names {
+        if names.is_none() {
+            *names = match self.names_file {
+                Some(file) => {
+                    let dir = dir.to_owned();
+                    tauri::async_runtime::spawn_blocking(move || read_names(&dir, file)).await.ok().flatten()
+                }
+                None => None,
+            };
+        }
+        names.get_or_insert_default()
     }
 
     /// Merges additional brand logo sources without discarding earlier countries.
@@ -451,7 +588,12 @@ impl Logos {
         if cache.len() >= MAX_CACHED {
             cache.clear();
         }
+        self.absent().remove(&url);
         cache.insert(url, value);
+    }
+
+    fn absent(&self) -> std::sync::MutexGuard<'_, HashSet<Url>> {
+        self.absent.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn cached(&self, url: &Url) -> Option<Option<String>> {

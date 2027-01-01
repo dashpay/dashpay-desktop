@@ -216,12 +216,16 @@ export class IpcBackend implements Backend {
   shieldedSyncInfo = (walletId: string) => orAbsent(cmd.shieldedSyncInfo(walletId));
   shieldedReceiveCheck = () => cmd.shieldedReceiveCheck();
   shieldedReceiveAddress = (...a: Parameters<typeof cmd.shieldedReceiveAddress>) => orUnavailable(cmd.shieldedReceiveAddress(...a));
+  shieldedFundraising = (...a: Parameters<typeof cmd.shieldedFundraising>) => orUnavailable(cmd.shieldedFundraising(...a));
+  revealShieldedViewingKey = (...a: Parameters<typeof cmd.revealShieldedViewingKey>) => orUnavailable(cmd.revealShieldedViewingKey(...a));
   shieldedNewAddress = (...a: Parameters<typeof cmd.shieldedNewAddress>) => orUnavailable(cmd.shieldedNewAddress(...a));
   shieldQuote = (...a: Parameters<typeof cmd.shieldQuote>) => orUnavailable(cmd.shieldQuote(...a));
   shieldPaymentQuote = cmd.shieldPaymentQuote;
   shieldPayment: Backend["shieldPayment"] = (walletId, to, duffs, grant, coins, payee, accept = []) => cmd.shieldPayment(walletId, to, duffs, grant, coins, payee, accept);
   earlierPayments = (...a: Parameters<typeof cmd.earlierPayments>) => orUnavailable(cmd.earlierPayments(...a));
-  earlierWarned = (...a: Parameters<typeof cmd.earlierWarned>) => orUnavailable(cmd.earlierWarned(...a));
+  abandonedPayments = (...a: Parameters<typeof cmd.abandonedPayments>) => orUnavailable(cmd.abandonedPayments(...a));
+  checkPayee = (...a: Parameters<typeof cmd.checkPayee>) => absentAsUnavailable(cmd.checkPayee(...a));
+  earlierWarned = (...a: Parameters<typeof cmd.earlierWarned>) => absentAsUnavailable(cmd.earlierWarned(...a));
   answerEarlierPayment = (...a: Parameters<typeof cmd.answerEarlierPayment>) => orUnavailable(cmd.answerEarlierPayment(...a));
   shieldFromCore: Backend["shieldFromCore"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.shieldFromCore(walletId, amount, grant, progressId ?? null));
   resumeShield = (...a: Parameters<typeof cmd.resumeShield>) => orUnavailable(cmd.resumeShield(...a));
@@ -251,7 +255,7 @@ export class IpcBackend implements Backend {
   platformAddressesSync = (...a: Parameters<typeof cmd.platformAddressesSync>) => orUnavailable(cmd.platformAddressesSync(...a));
   platformReceiveAddress = (...a: Parameters<typeof cmd.platformReceiveAddress>) => orUnavailable(cmd.platformReceiveAddress(...a));
   platformSendQuote = (...a: Parameters<typeof cmd.platformSendQuote>) => orUnavailable(cmd.platformSendQuote(...a));
-  platformSend: Backend["platformSend"] = (wallet, op, grant, tip = null) => orUnavailable(cmd.platformSend(wallet, op, grant, tip));
+  platformSend: Backend["platformSend"] = (...a) => orUnavailable(cmd.platformSend(...a));
   platformCancelQuote = (...a: Parameters<typeof cmd.platformCancelQuote>) => orUnavailable(cmd.platformCancelQuote(...a));
   platformCancel = (...a: Parameters<typeof cmd.platformCancel>) => orUnavailable(cmd.platformCancel(...a));
   platformFundQuote = (...a: Parameters<typeof cmd.platformFundQuote>) => orUnavailable(cmd.platformFundQuote(...a));
@@ -259,6 +263,7 @@ export class IpcBackend implements Backend {
   sendRouteStart = cmd.sendRouteStart;
   sendRoutes = cmd.sendRoutes;
   sendRouteFinish = cmd.sendRouteFinish;
+  sendRouteResume = cmd.sendRouteResume;
   sendRouteCancel = cmd.sendRouteCancel;
   sendRouteDismiss = cmd.sendRouteDismiss;
   platformFund: Backend["platformFund"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.platformFund(walletId, amount, grant, progressId ?? null));
@@ -323,6 +328,7 @@ export class IpcBackend implements Backend {
   giftCardLogo = asks("piggy", cmd.giftCardLogo);
   giftCardProducts = asks("piggy", cmd.giftCardProducts);
   giftCardOrders = asks("piggy", cmd.giftCardOrders);
+  giftCardPayments = cmd.giftCardPayments;
   giftCardCreateOrder = asks("piggy", cmd.giftCardCreateOrder);
   giftCardDeleteOrder = asks("piggy", cmd.giftCardDeleteOrder);
   giftCardDetails = asks("piggy", cmd.giftCardDetails);
@@ -519,6 +525,8 @@ export class IpcBackend implements Backend {
   marketplaceTransfer = cmd.marketplaceTransfer;
   oldIdentityCheck = cmd.oldIdentityCheck;
   oldIdentityTransfer = cmd.oldIdentityTransfer;
+  takeoverCheck = cmd.takeoverCheck;
+  takeOverIdentity = cmd.takeOverIdentity;
   tokenBalances = cmd.tokenBalances;
   tokenHistory = cmd.tokenHistory;
   tokenAdd = cmd.tokenAdd;

@@ -25,7 +25,7 @@
    environment and, like a job in one, use no action but checkout and the artifact actions and run no build or package tool.
    `again` checks out `main`, so that only main's script gets the permission.
 6. `runs-on` is one of these forms, and anything else fails (docs/ci.md, "Runners"):
-   - a GitHub-hosted label, named literally, or an input's choice between two of them, both literal. These are the only forms for a job of a release workflow, or one that is in an
+   - a GitHub-hosted label, named literally, or a choice between two of them, both literal, by an input or by another job's output. These are the only forms for a job of a release workflow, or one that is in an
      environment, names a secret or may write contents, packages, id-token or attestations: the build provenance users
      verify says so, and no key may reach our machines;
    - a literal `fromJSON('{…}')[matrix.x]` map of hosted labels;
@@ -81,7 +81,7 @@ BUILD_TOOLS = re.compile(
     re.MULTILINE,
 )
 HOSTED = re.compile(r"^(?:ubuntu-(?:latest|\d\d\.\d\d)|macos-(?:latest|\d\d(?:-intel)?)|windows-(?:latest|\d{4}))$")
-HOSTED_CHOICE = re.compile(r"^\$\{\{ inputs\.\w+ == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
+HOSTED_CHOICE = re.compile(r"^\$\{\{ (?:inputs\.\w+|needs\.([\w-]+)\.outputs\.(\w+)) == '\w+' && '([\w.-]+)' \|\| '([\w.-]+)' \}\}$")
 HOSTED_MATRIX = re.compile(r"^\$\{\{ fromJSON\('(\{[^']*\})'\)\[matrix\.\w+\] \}\}$")
 RELEASE_WRITES = ("contents", "id-token", "attestations", "packages")
 HOSTED_DEFAULT = r"'ubuntu-\d\d\.\d\d'"
@@ -375,9 +375,17 @@ def hosted_matrix(runner: str) -> bool:
     return bool(m) and all(HOSTED.match(str(v)) for v in json.loads(m[1]).values())
 
 
-def hosted_choice(runner: str) -> bool:
+def hosted_choice(runner: str, job, doc) -> bool:
     m = HOSTED_CHOICE.match(runner)
-    return bool(m) and all(HOSTED.match(label) for label in m.groups())
+    if not m or not all(HOSTED.match(label) for label in m.groups()[2:]):
+        return False
+    if not m[1]:
+        return True
+    # GitHub reads an output that doesn't exist as empty, and would take the second label without a word.
+    needs = job.get("needs") or []
+    source = (doc.get("jobs") or {}).get(m[1])
+    outputs = source.get("outputs") if isinstance(source, dict) else None
+    return m[1] in ([needs] if isinstance(needs, str) else needs) and isinstance(outputs, dict) and m[2] in outputs
 
 
 def release_writes(perms) -> bool:
@@ -420,14 +428,14 @@ def runner_breaks(rel: pathlib.PurePath, doc, release: bool) -> list[str]:
         where = f"{rel}: jobs.{name}.runs-on"
         keyed = "environment" in job or release_writes(job.get("permissions", doc.get("permissions")))
         if release or keyed or SECRETS.search(yaml.safe_dump([doc.get("env"), job])):
-            if not (HOSTED.match(runner) or hosted_choice(runner)):
+            if not (HOSTED.match(runner) or hosted_choice(runner, job, doc)):
                 errors.append(f"{where}: {runner}: a release job, or one with an environment, a secret or a release write "
                               "permission, names its GitHub-hosted runner literally")
-        elif not (HOSTED.match(runner) or hosted_choice(runner) or hosted_matrix(runner) or build_runner(runner, doc)
+        elif not (HOSTED.match(runner) or hosted_choice(runner, job, doc) or hosted_matrix(runner) or build_runner(runner, doc)
                   or (FORK_SAFE_RUNNER if forks else POOL_RUNNER).match(runner)):
             errors.append(f"{where}: {runner}: name a GitHub-hosted runner, or use `vars.X || 'ubuntu-24.04'`"
                           + (", and the hosted runner for a fork's pull request" if forks else ""))
-        elif (HOSTED.match(runner) or hosted_choice(runner) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
+        elif (HOSTED.match(runner) or hosted_choice(runner, job, doc) or hosted_matrix(runner) or build_runner(runner, doc)) and RUNS_WHEN_CANCELLED.search(str(job.get("if") or "")):
             errors.append(f"{where}: {runner}: this job runs in a cancelled run too, so it takes the light pool through "
                           "a variable with a hosted default")
     return errors
@@ -529,6 +537,53 @@ def app_test_breaks(rel: pathlib.PurePath, doc) -> list[str]:
     return errors
 
 
+def playwright_image_breaks(root: pathlib.Path, docs: dict) -> list[str]:
+    """Every Playwright container image matches package.json's @playwright/test version and shares one @sha256 digest with e2e-docker.sh."""
+    pkg = root / "apps/desktop/package.json"
+    if not pkg.is_file():
+        return []
+    want = (json.loads(pkg.read_text(encoding="utf-8")).get("devDependencies") or {}).get("@playwright/test")
+    if not isinstance(want, str) or not want:
+        return []
+    expected = re.compile(rf"^mcr\.microsoft\.com/playwright:v{re.escape(want)}-noble@(sha256:[0-9a-f]{{64}})$")
+    errors = []
+    digests = {}
+    for path, doc in sorted(docs.items()):
+        if not isinstance(doc, dict) or path.parent.name != "workflows":
+            continue
+        rel = path.relative_to(root)
+        for name, job in (doc.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            container = job.get("container")
+            if container is None:
+                continue
+            image = str((container.get("image") if isinstance(container, dict) else container) or "")
+            if not image.startswith("mcr.microsoft.com/playwright"):
+                continue
+            m = expected.match(image)
+            if not m:
+                errors.append(
+                    f"{rel}: jobs.{name}.container: {image}: pin mcr.microsoft.com/playwright:v{want}-noble@sha256:<digest>"
+                )
+            else:
+                digests[f"{rel}: jobs.{name}"] = m.group(1)
+    docker_script = root / "apps/desktop/scripts/e2e-docker.sh"
+    if docker_script.is_file():
+        text = docker_script.read_text(encoding="utf-8")
+        dm = re.search(r'^playwright_digest="?(sha256:[0-9a-f]{64})"?$', text, re.M)
+        if not dm or 'image="mcr.microsoft.com/playwright:v${playwright}-noble@${playwright_digest}"' not in text:
+            errors.append(
+                "apps/desktop/scripts/e2e-docker.sh: pin mcr.microsoft.com/playwright:v${playwright}-noble@${playwright_digest} with a sha256 digest"
+            )
+        else:
+            digests["apps/desktop/scripts/e2e-docker.sh"] = dm.group(1)
+    if len(set(digests.values())) > 1:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(digests.items()))
+        errors.append(f"Playwright image @sha256 digest mismatch: {summary}")
+    return errors
+
+
 def lint(root: pathlib.Path) -> list[str]:
     errors = []
     github = root / ".github"
@@ -588,6 +643,7 @@ def lint(root: pathlib.Path) -> list[str]:
     nightly = github / "workflows" / "nightly.yml"
     if nightly in docs:
         errors += nightly_release_check_breaks(root, nightly.relative_to(root), docs[nightly])
+    errors += playwright_image_breaks(root, docs)
     return errors
 
 

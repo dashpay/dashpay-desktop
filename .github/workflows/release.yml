@@ -123,8 +123,7 @@ on:
     # hand-pushed one from starting one either.
     tags: ["v*", "!v*-dev.*"]
   # A pull request runs only script-tests and decide, which test the release scripts against fakes:
-  # only when it changes them, this workflow, the packaging, the app version or a release body (docs/release/*-notes.md,
-  # which release-publish-test.sh keeps under GitHub's 125,000-character limit).
+  # only when it changes them, this workflow, the packaging or the app version. notes.yml checks the release notes.
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -133,12 +132,16 @@ on:
       - .github/workflows/release-sign-stable.yml
       - .github/workflows/windows-artifact-signing-dry-run.yml
       - .github/workflows/ios-testflight*.yml
+      - .github/workflows/macos-qa.yml
+      - .github/workflows/macos-start.yml
       - ci/**
-      - docs/release/*-notes.md
+      - docs/release/MOBILE-CANDIDATES.md
       - scripts/sign-stable-release*.sh
       - packaging/**
       - rust/crates/dw-app/linux/**
       - rust/crates/dw-app/tauri.conf.json
+      - rust/.cargo/config.toml
+      - rust/crates/dw-desktop/build.rs
   schedule:
     - cron: "47 2 * * *"
   workflow_dispatch:
@@ -186,7 +189,7 @@ jobs:
             if [ -f "$part" ] && grep -q 'packages[.]microsoft[.]com' "$part"; then sudo rm -f "$part"; fi
           done
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends osslsigncode rpm
+          sudo apt-get install -y -qq --no-install-recommends osslsigncode rpm appstream
           osslsigncode --version
       - name: Check Linux package version ordering and Debian upgrades
         run: ci/github/linux-package-version-test.sh
@@ -211,10 +214,12 @@ jobs:
       - run: ci/github/tauri-bundler-tools-test.sh
       - run: python3 -I ci/github/appimage-runtime-test.py
       - run: python3 -I ci/github/macos-rpath-check-test.py
+      - run: python3 -I ci/github/macos-start-test.py
       - run: ci/github/release-build-facts-test.sh
       - run: ci/github/release-preempt-test.sh
       - run: python3 -I ci/github/android-registrar-check-test.py
       - run: python3 -I ci/github/ios-release-build-test.py
+      - run: python3 -I ci/github/ios-plugin-commands-test.py
       - run: python3 -I ci/github/ios-swift-pins-test.py
       - run: python3 -I ci/github/ios-testflight-test.py
       - run: python3 -I ci/github/release-checksums-test.py
@@ -227,7 +232,8 @@ jobs:
     # but not on a scheduled run or dispatch on main that decide deferred to an unfinished tag's run.
     needs: decide
     if: ${{ github.event_name != 'pull_request' && needs.decide.outputs.build == 'true' }}
-    runs-on: macos-15
+    # publish waits for it, so not macos-15, whose line is the longest. Homebrew has no OpenSSL 4 for an Intel Mac.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -324,7 +330,7 @@ jobs:
   # and env), and the macos job joins them with lipo, as Tauri does, and bundles the .dmg.
   macos-build:
     name: macOS release binary (${{ matrix.target }})
-    runs-on: macos-latest
+    runs-on: macos-26
     needs: decide
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 240
@@ -372,7 +378,7 @@ jobs:
           DW_RC_UPDATER: ${{ needs.decide.outputs.rc_feed == 'true' && '1' || '0' }}
           DW_WALLETCONNECT_DEFAULT_PROJECT_ID: ${{ vars.DW_WALLETCONNECT_PROJECT_ID }}
         run: ../../ci/github/tauri-build.sh --target "$TARGET" --no-bundle
-      # No check starts the Intel half on its own machine, so a library it can't find has to show here (#3146).
+      # A library that one half can't find shows here, before it is packed (#3146).
       - name: Check the binary's architecture, and that it finds its libraries
         run: |
           bin=rust/target/$TARGET/release/dashpay-desktop
@@ -380,6 +386,24 @@ jobs:
           echo "$bin: $archs"
           [[ "$archs" == "$ARCH" ]] || { echo "::error::$bin is $archs, not $ARCH" >&2; exit 1; }
           python3 -I ci/github/macos-rpath-check.py "$bin"
+      # The macos job opens the app on an Intel Mac, so the Apple silicon half has to start here.
+      - name: The Apple silicon half starts, and spends from Shielded on mainnet and testnet
+        if: ${{ matrix.arch == 'arm64' }}
+        env:
+          DWD_SHOT_SETTLE: "15"
+        run: |
+          bin=$PWD/rust/target/$TARGET/release/dashpay-desktop
+          ci/github/release-build-facts.sh "$bin" "$VERSION"
+          data=$(mktemp -d)
+          read -ra args <<<"$LAUNCH_ARGS"
+          ci/github/macos-launch-screenshot.sh launch-macos-arm64 "$RUNNER_TEMP/launch" 30 "$bin" --datadir "$data" "${args[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.arch == 'arm64' }}
+        with:
+          name: launch-macos-arm64
+          path: ${{ runner.temp }}/launch/
+          if-no-files-found: warn
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-bin-${{ matrix.target }}
@@ -388,9 +412,10 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # On an Intel Mac, whose line is far shorter: opening the app here is also what shows that its Intel half starts (#3146).
   macos:
     name: macOS universal .dmg
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     needs: [decide, macos-build]
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
@@ -468,6 +493,7 @@ jobs:
             echo "::error::the dmg's app is $archs, not universal (arm64 and x86_64)" >&2
             exit 1
           }
+          python3 -I ci/github/macos-rpath-check.py "$app/Contents/MacOS/dashpay-desktop"
           codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier"
           (cd "$RUNNER_TEMP/app" && find "DashPay Desktop.app" | LC_ALL=C sort)
           plutil -p "$app/Contents/Info.plist"
@@ -522,7 +548,8 @@ jobs:
     needs: [decide, macos]
     if: ${{ needs.decide.outputs.sign_macos == 'true' && github.event_name == 'push' }}
     environment: release-signing
-    runs-on: macos-15
+    # A stable tag's app archive has to come out of release-publish-signed.yml again byte for byte, so both use macos-15.
+    runs-on: ${{ needs.decide.outputs.detached == 'true' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -680,7 +707,7 @@ jobs:
 
   windows:
     name: Windows NSIS .exe
-    runs-on: windows-latest
+    runs-on: windows-2025
     needs: decide
     if: ${{ needs.decide.outputs.build == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 150
@@ -796,6 +823,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Restore verified WebKitGTK or build from source
         id: build
@@ -1354,6 +1382,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - run: ci/github/release-version.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

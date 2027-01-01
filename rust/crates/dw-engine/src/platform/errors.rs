@@ -11,6 +11,7 @@
 use super::app_connect::ConnectFailure;
 use super::contacts::Eligibility;
 use super::credits::CoreMaxShort;
+use super::credits::MaxHeldReason;
 use super::flows::{BudgetPurpose, RevokeCause};
 use super::identity::KeyPurpose;
 use super::names::UsernameRule;
@@ -233,13 +234,17 @@ pub enum RegistrationError {
     #[error("registration {draft} is in progress")]
     InProgress { draft: String },
     #[error("insufficient funds: {needed} duffs needed, {available} available")]
-    FundingInsufficient { needed: u64, available: u64 },
-    /// The wallet has coins it keeps from automatic selection (locked by
-    /// the user or the dust protection, or reserved by a send), and the
-    /// asset-lock funding cannot be told to skip them: it is refused until
-    /// they are unlocked or the send ends.
+    FundingInsufficient {
+        needed: u64,
+        available: u64,
+        held: Option<u64>,
+        held_reason: Option<super::credits::MaxHeldReason>,
+    },
+    /// A held coin of a collateral's size without its own lock refuses the funding.
     #[error("the wallet has locked or reserved coins the funding could spend")]
     CoinsLocked,
+    #[error("the wallet's funding coins changed; try again")]
+    CoinsChanged,
     #[error("no InstantSend lock in time")]
     IslockTimeout,
     /// The flow parked and can be resumed with `resume_registration`.
@@ -342,6 +347,7 @@ impl RegistrationError {
             Self::InProgress { .. } => "registration.in_progress",
             Self::FundingInsufficient { .. } => "registration.funding_insufficient",
             Self::CoinsLocked => "registration.coins_locked",
+            Self::CoinsChanged => "registration.coins_changed",
             Self::IslockTimeout => "registration.islock_timeout",
             Self::Recoverable { .. } => "registration.recoverable",
             Self::AlreadyHasUsername => "registration.already_has_username",
@@ -810,15 +816,20 @@ impl AvatarError {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CreditsError {
     #[error("insufficient funds: {needed} duffs needed, {available} available")]
-    FundingInsufficient { needed: u64, available: u64 },
+    FundingInsufficient {
+        needed: u64,
+        available: u64,
+        held: Option<u64>,
+        held_reason: Option<super::credits::MaxHeldReason>,
+    },
     /// Below `CostTable.top_up_min_duffs`; `max` is a Core Max's figures.
     #[error("below the minimum of {min} duffs")]
     BelowMinimum { min: u64, max: Option<CoreMaxShort> },
-    /// A coin the funding accounts hold back (a user's lock, the dust
-    /// protection, a send's reservation) would be selected: the pinned
-    /// asset-lock builder cannot exclude it (as `registration.coins_locked`).
+    /// A held coin of a collateral's size without its own lock refuses the funding.
     #[error("a locked coin of the funding accounts blocks the asset lock")]
     CoinsLocked,
+    #[error("a held coin of the funding accounts blocks the asset lock ({reason:?})")]
+    MaxHeld { reason: MaxHeldReason },
     /// An earlier top-up of the identity is not applied yet: its lock `txid`
     /// waits for its proof or for `resume_top_up`, and a new top-up would
     /// fund it twice.
@@ -916,7 +927,7 @@ impl CreditsError {
         match self {
             Self::FundingInsufficient { .. } => "credits.funding_insufficient",
             Self::BelowMinimum { .. } => "credits.below_minimum",
-            Self::CoinsLocked => "credits.coins_locked",
+            Self::CoinsLocked | Self::MaxHeld { .. } => "credits.coins_locked",
             Self::TopUpPending { .. } => "credits.top_up_pending",
             Self::WithdrawalOutOfRange { .. } => "credits.withdrawal_out_of_range",
             Self::WithdrawalLanded { .. } => "credits.withdrawal_landed",
@@ -976,15 +987,21 @@ pub enum ShieldedError {
     InsufficientFunds { needed: u64, available: u64 },
     /// The Core balance does not cover the asset lock and its fee (duffs).
     #[error("insufficient funds: {needed} duffs needed, {available} available")]
-    FundingInsufficient { needed: u64, available: u64 },
+    FundingInsufficient {
+        needed: u64,
+        available: u64,
+        held: Option<u64>,
+        held_reason: Option<super::credits::MaxHeldReason>,
+    },
     /// The amount does not clear Platform's fee: at least `min` (duffs for a
     /// shield, credits for a spend); `max` is a Core Max's figures.
     #[error("below the minimum of {min}")]
     BelowMinimum { min: u64, max: Option<CoreMaxShort> },
-    /// A coin the funding account holds back would be selected (as
-    /// `credits.coins_locked`).
+    /// A held coin of a collateral's size without its own lock refuses the funding.
     #[error("a locked coin of the funding accounts blocks the asset lock")]
     CoinsLocked,
+    #[error("a held coin of the funding accounts blocks the asset lock ({reason:?})")]
+    MaxHeld { reason: MaxHeldReason },
     /// An earlier Core → Shielded lock is not applied yet: `resume_shield`
     /// applies `txid` rather than funding again.
     #[error("the shield {txid} is not applied yet")]
@@ -1115,7 +1132,7 @@ impl ShieldedError {
             Self::InsufficientFunds { .. } => "shielded.insufficient_funds",
             Self::FundingInsufficient { .. } => "shielded.funding_insufficient",
             Self::BelowMinimum { .. } => "shielded.below_minimum",
-            Self::CoinsLocked => "shielded.coins_locked",
+            Self::CoinsLocked | Self::MaxHeld { .. } => "shielded.coins_locked",
             Self::ShieldPending { .. } => "shielded.shield_pending",
             Self::PoolTooSmall { .. } => "shielded.pool_too_small",
             Self::TooManyInputs { .. } => "shielded.too_many_inputs",

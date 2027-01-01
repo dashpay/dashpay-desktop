@@ -1015,7 +1015,7 @@ fn psbt_sign_and_broadcast_refuse_coinjoin_handoff_input() {
         outpoint: OutPoint,
     ) {
         match r {
-            Err(crate::EngineError::Psbt(crate::PsbtFailure::Invalid(d))) => {
+            Err(crate::EngineError::Psbt(crate::PsbtFailure::CoinHeld(d))) => {
                 assert!(
                     d.contains(&outpoint.to_string())
                         && d.contains("held")
@@ -1024,7 +1024,7 @@ fn psbt_sign_and_broadcast_refuse_coinjoin_handoff_input() {
                 );
             }
             other => {
-                panic!("expected PsbtFailure::Invalid for held hand-off coin, got: {other:?}")
+                panic!("expected PsbtFailure::CoinHeld for held hand-off coin, got: {other:?}")
             }
         }
     }

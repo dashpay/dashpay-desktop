@@ -31,6 +31,7 @@ use dw_vault::GrantKind;
 use key_wallet::bip32::DerivationPath;
 use std::sync::Arc;
 
+use super::credits::MaxHeldReason;
 use super::errors::{PlatformError, ShieldedError};
 use super::flows::{BudgetPurpose, FlowKind};
 use super::lease::CallPermit;
@@ -61,6 +62,9 @@ pub(crate) struct DrainCoin {
     /// Locked by the user, or reserved by a spend or a sweep the engine
     /// holds.
     pub held: bool,
+    /// Why a held coin blocks a Core Max that includes the mixed leg. A
+    /// standalone mixed-coins move keeps the stable generic error.
+    pub held_reason: Option<MaxHeldReason>,
 }
 
 /// The smallest lock a drain may build against a pool fee of `pool_fee`
@@ -115,6 +119,23 @@ pub(super) fn plan_of(
         fully_mixed_duffs,
         not_fully_mixed_duffs: total_duffs - fully_mixed_duffs,
     })
+}
+
+/// Core Max's mixed leg preserves the reason for a held coin so its refusal
+/// can use the same copy as the ordinary Core leg. Standalone mixed moves
+/// continue to use [`plan_of`] and its stable generic `CoinsLocked` error.
+pub(super) fn plan_of_max(
+    coins: &[DrainCoin],
+    pool_fee: u64,
+) -> Result<MixedShieldQuote, ShieldedError> {
+    if let Some(reason) = coins
+        .iter()
+        .filter_map(|coin| coin.held_reason)
+        .min_by_key(|reason| reason.priority())
+    {
+        return Err(ShieldedError::MaxHeld { reason });
+    }
+    plan_of(coins, pool_fee)
 }
 
 /// The checks before a drain reads coins: the pool's gate, the journal,
@@ -307,7 +328,8 @@ pub(crate) async fn drain(
 }
 
 /// The coins of CoinJoin account 0 in `view` ([`NetworkSession::mix_view`]),
-/// every one the library's drain would take. One the wallet cannot place
+/// every one the library's drain would take; one that dust protection locked
+/// stays, and the permit locks it for the build. One the wallet cannot place
 /// on the account's address paths reads held: the drain signer could not
 /// sign it, so the plan refuses rather than leave it out. An immature
 /// coinbase output reads unconfirmed: the library's drain skips it, and
@@ -318,18 +340,30 @@ pub(super) fn drain_coins_of(
 ) -> Vec<DrainCoin> {
     let height = view.height;
     (view.coins.into_iter())
-        .filter(|c| c.coin.coinjoin_account)
+        .filter(|c| c.coin.coinjoin_account && !c.coin.dust_locked)
         .map(|c| {
             let path = c
                 .path
                 .filter(|p| dw_vault::paths::is_coinjoin_address(p, network));
             let utxo = &c.coin.utxo;
+            let held_reason = if c.coin.excluded.is_some() {
+                Some(MaxHeldReason::Unavailable)
+            } else if c.coin.reserved || c.coin.unresolved_lock {
+                Some(MaxHeldReason::Reserved)
+            } else if c.coin.user_locked {
+                Some(MaxHeldReason::UserLocked)
+            } else if path.is_none() {
+                Some(MaxHeldReason::Unavailable)
+            } else {
+                None
+            };
             DrainCoin {
                 outpoint: utxo.outpoint,
                 value: utxo.value(),
                 fully_mixed: c.fully_mixed,
                 confirmed: utxo.is_confirmed && utxo.is_mature(height),
-                held: c.coin.user_locked || c.coin.reserved || path.is_none(),
+                held: held_reason.is_some(),
+                held_reason,
                 path: path.unwrap_or_default(),
             }
         })

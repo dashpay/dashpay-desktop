@@ -36,7 +36,7 @@ fn spending(prev: &Transaction, vout: u32) -> dw_psbt::PartiallySignedTransactio
 /// masternode.
 fn assert_masternode_held<T: std::fmt::Debug>(result: Result<T, EngineError>, coin: OutPoint) {
     match result {
-        Err(EngineError::Psbt(PsbtFailure::Invalid(why))) => assert!(
+        Err(EngineError::Psbt(PsbtFailure::CoinHeld(why))) => assert!(
             why.contains(&coin.to_string()) && why.contains("masternode"),
             "{why}"
         ),
@@ -114,6 +114,17 @@ fn psbt_never_spends_a_live_collateral() {
     assert_eq!(f.locked(), HashSet::from([collateral]), "inputs settled");
 
     assert_masternode_held(f.sign_psbt(spending(&tx, vout)), collateral);
+    // Coin selection lists it as locked, and as the masternode's.
+    let listed = f.session.utxos(
+        f.wallet,
+        crate::coins::CoinFilter {
+            include_locked: true,
+            ..Default::default()
+        },
+    );
+    let listed = f.engine.block_on(listed).unwrap();
+    let row = listed.iter().find(|c| c.outpoint == collateral).unwrap();
+    assert!(row.user_locked && row.masternode_held);
 
     let hash = op.pro_tx_hash.unwrap();
     f.engine

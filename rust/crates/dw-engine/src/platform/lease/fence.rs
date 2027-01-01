@@ -4145,6 +4145,21 @@ impl LeaseTable {
             .unwrap_or(Err(R::JournalUnavailable))
     }
 
+    /// Tests: `step` signed the lock `txid`.
+    #[cfg(test)]
+    pub(crate) fn signed_here(&self, wallet: WalletId, step: &str, txid: dashcore::Txid) {
+        self.with_j(|i, _| {
+            let locks = i.fence.signed_locks.entry((wallet, step.to_owned()));
+            locks.or_default().push(super::mode_b::SignedLock {
+                txid,
+                inputs: Vec::new(),
+                durable: true,
+                seq: 1,
+                at: crate::events::unix_now(),
+            });
+        });
+    }
+
     /// The changeset tap is about to store asset locks of `wallet`
     /// (`locks`), before the persister takes them (§2a.6, §2a.7, reviews
     /// P2b r2 R2-01, OD-01). A lock a running funding call signed (every
@@ -4303,6 +4318,8 @@ impl LeaseTable {
         let Some(backend) = backend.filter(|_| ready) else {
             fail_closed(wallet, "the journal is not ready to record a signed lock");
         };
+        #[cfg(test)]
+        self.stops.at_record(false);
         let mut delay = SIGNED_WRITE_BACKOFF;
         for attempt in 1..=SIGNED_WRITE_ATTEMPTS {
             let mut failed = false;
@@ -4362,6 +4379,8 @@ impl LeaseTable {
         if resume && let Some(me) = self.me.upgrade() {
             me.request_resume(Some(wallet));
         }
+        #[cfg(test)]
+        self.stops.at_record(true);
     }
 
     fn discard(&self, attempt: u64) {

@@ -28,7 +28,7 @@ import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
 import { finishRestored, reportOf } from "./recovery";
 import { isHeldOp } from "../platform/move";
-import { isAssetLockSpendable } from "./send";
+import { fundingHeld, isAssetLockSpendable, refusesFunding } from "./send";
 import type { PlatformWorld } from "./pending";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { ShieldedWorld } from "./shielded";
@@ -656,8 +656,12 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "funding", needed: String(totalDuffs), remaining: String(maxDuffs) });
     if (BigInt(maxCredits) < credits)
       throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(credits), remaining: maxCredits });
+    if (w.coins.some(refusesFunding)) throw fail("registration.coins_locked", "coins locked");
     const available = fundable(w);
-    if (available < totalDuffs) throw fail("registration.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available });
+    if (available < totalDuffs) {
+      const held = fundingHeld(world, w);
+      throw fail("registration.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available, ...held });
+    }
 
     const [, lease] = d.newLease(ctx, walletId, "registration", [g]);
     d.setLease(ctx, { ...lease, fundsCommitted: true, budgets: lease.budgets.map((b) => (b.purpose === "funding" ? { ...b, spent: String(totalDuffs) } : b)) });

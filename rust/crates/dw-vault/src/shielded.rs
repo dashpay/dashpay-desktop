@@ -195,6 +195,24 @@ impl Vault {
             .map(|keys| keys[0].1)
     }
 
+    /// The 64-byte external-scope incoming viewing key (`dk ‖ ivk`) of
+    /// `wallet`'s Orchard account 0, for its fundraising page: it decrypts
+    /// every note the account receives, so it comes only under a
+    /// `revealSecret` grant for `wallet`, which it consumes, as the recovery
+    /// phrase does. Nothing else of the key set leaves the vault.
+    pub fn reveal_shielded_viewing_key(
+        &self,
+        wallet: &WalletId,
+        grant_id: &str,
+    ) -> Result<zeroize::Zeroizing<[u8; 64]>, crate::VaultError> {
+        let network = self.network();
+        self.with_revealed_seed(wallet, grant_id, |seed| {
+            orchard_keys(seed, network, SHIELDED_ACCOUNT)
+                .map(|keys| zeroize::Zeroizing::new(keys.incoming_viewing_key.to_bytes()))
+        })?
+        .map_err(|e| crate::VaultError::Internal(e.to_string()))
+    }
+
     /// [`Vault::shielded_viewing_key`] for each of `accounts`: account 0 and
     /// the identity tip accounts (`SHIELDED_IDENTITY_ACCOUNT_BASE` plus an
     /// identity's index), whose viewing keys platform-wallet's seedless bind

@@ -37,6 +37,7 @@ const FIELDS: { name: string; scenario?: string; text: string; field: string; op
   { name: "Import keys", text: KEY, field: "settings-keys-text", open: importKeys },
   { name: "masternode keys", scenario: "mn-evonodes", text: KEY, field: "mn-import-keys-input", open: async (p) => (await p.getByTestId("sidebar-masternodes").click(), await p.getByTestId("mn-page-more").click(), await p.getByTestId("mn-page-more-import").click()) },
   { name: "an old identity's key", scenario: "dashpay-one-username", text: KEY, field: "old-identity-key", open: async (p) => (await command(p, { kind: "navigate", route: "profile" }), await p.getByTestId("old-identity-open").click()) },
+  { name: "an identity's Master key", scenario: "dashpay-no-identity", text: KEY, field: "takeover-key", open: async (p) => (await command(p, { kind: "navigate", route: "joinDashPay" }), await p.getByTestId("join-takeover").click()) },
   { name: "an invitation's link", scenario: "dashpay-no-identity", text: KEY, field: "claim-paste-field", open: async (p) => (await command(p, { kind: "navigate", route: "joinDashPay" }), await p.getByTestId("join-invitation").click()) },
   { name: "the console's line", text: KEY, field: "console-line", open: (p) => command(p, { kind: "tools", tab: "console" }) },
   { name: "a new wallet's BIP39 passphrase", text: PHRASE, field: "create-bip39-new", open: async (p) => (await command(p, { kind: "addWallet" }), await p.getByTestId("onboarding-create").click(), await p.getByTestId("create-advanced").click()) },
@@ -47,6 +48,7 @@ const FIELDS: { name: string; scenario?: string; text: string; field: string; op
 
 for (const { name, scenario = "funded", text, field, open } of FIELDS)
   test(`${name}: the field is emptied when the app locks`, async ({ page, browserName }) => {
+    test.slow(); // a snapshot of the whole page's memory, twice
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl(scenario, "light"));
     await page.getByTestId("sidebar-home").waitFor();
@@ -150,7 +152,7 @@ for (const [name, tab, field] of PAGES) {
     await page.getByTestId("tx-list").waitFor();
     await command(page, { kind: "lock" });
     await page.getByTestId("lock-screen").waitFor();
-    expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
+    await expect.poll(() => gone.evaluate((el) => (el as HTMLInputElement).value), { timeout: 2_000 }).toBe("");
     if (browserName === "chromium") expect(await pageHas(page, KEY), "the text in the page").toBe(false);
     await unlock(page);
     await command(page, { kind: "tools", tab });

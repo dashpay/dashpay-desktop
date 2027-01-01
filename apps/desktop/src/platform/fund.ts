@@ -8,10 +8,11 @@
 import type { Backend } from "../api/backend";
 import { isAppError } from "../api/backend";
 import type { AuthGrant, GrantRequest, PendingPlatformFund, PlatformFundOutcome } from "../api/generated/types";
-import { coreMaxRefusal, fundAmount } from "../api/pending";
+import { coreMaxRefusal, fundAmount, type RefusalMasks } from "../api/pending";
 import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
+import { fundingSetAside, heldFundingText } from "../api/errorText";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { quietResume, type QuietFinish } from "../shielded/flow";
 import { Preparing } from "../transfer/preparing";
@@ -217,13 +218,13 @@ export function endedBeforeApply(error: string, amount: string | null): string |
 
 /** A refusal of the quote or the call, by code. `credits` shows a credit figure as Dash, `duffs` a duff
  * figure; `ctx` is the request it answers. */
-export function fundErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, ctx: FundContext = { request: null }): string {
+export function fundErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, ctx: FundContext = { request: null }, masks: RefusalMasks = {}): string {
   const held = platformHoldText(e);
   if (held) return held;
   if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
   if (!isAppError(e)) return failureText(e);
   const d = e.data;
-  const maxText = coreMaxRefusal(e, ctx.request?.kind === "add" && !!ctx.request.all, duffs);
+  const maxText = coreMaxRefusal(e, ctx.request?.kind === "add" && !!ctx.request.all, duffs, masks.balance);
   if (maxText) return maxText;
   if (APPROVAL_ENDED.includes(e.code)) {
     const retry = finishAfter(e, ctx);
@@ -236,11 +237,12 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
     case "credits.below_minimum":
       return d?.kind === "limit" ? t("transfer.fund.error.belowMinimum", { amount: duffs(d.duffs) }) : t("transfer.fund.error.tooSmall");
     case "credits.funding_insufficient":
-      return d?.kind === "duffs" && d.needed !== null
-        ? t("transfer.fund.error.insufficient", { needed: duffs(d.needed), available: duffs(d.available) })
-        : t("transfer.fund.error.insufficientShort");
+      if (d?.kind !== "duffs" || d.needed === null) return t("transfer.fund.error.insufficientShort");
+      const base = t("transfer.fund.error.insufficient", { needed: masks.needed ?? duffs(d.needed), available: masks.balance ?? duffs(d.available) });
+      const held = heldFundingText(e, duffs, masks.balance);
+      return held === null ? base : `${base} ${held}`;
     case "credits.coins_locked":
-      return t("transfer.fund.error.coinsLocked");
+      return fundingSetAside(masks.chain);
     case "credits.too_many_inputs":
       return t("transfer.fund.error.tooManyInputs");
     case "credits.fund_pending":
@@ -256,7 +258,7 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
     case "platform.context_unavailable":
       return t("transfer.fund.error.contextUnavailable");
     default:
-      return moveErrorText(e, credits);
+      return moveErrorText(e, credits, undefined, undefined, masks);
   }
 }
 

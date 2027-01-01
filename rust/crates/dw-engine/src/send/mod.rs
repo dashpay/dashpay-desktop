@@ -24,11 +24,12 @@ mod contact;
 #[cfg(test)]
 mod contact_tests;
 #[cfg(test)]
-mod flow_tests;
+pub(crate) mod flow_tests;
 pub(crate) mod payout;
 pub(crate) mod plan;
 pub(crate) mod psbt;
 pub mod route;
+mod route_more;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -38,7 +39,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dashcore::address::Payload;
-use dashcore::consensus::encode::serialize_hex;
 use dashcore::script::PushBytesBuf;
 use dashcore::{Address, OutPoint, PubkeyHash, ScriptBuf, ScriptHash, Transaction, TxOut};
 use dw_uri::keyio::{AddressKind, Destination, classify_address};
@@ -53,18 +53,19 @@ use platform_wallet::wallet::platform_wallet::PlatformWallet;
 
 use self::plan::{ChangeRule, InputChoice, MAX_MONEY, Plan, PlanError, PlanOutput, dust_threshold};
 use crate::coins::{CoinFence, CoinSnapshot, now_secs};
-use crate::platform::Waiting;
+use crate::platform::abandoned_payment::{self, Past, To};
 use crate::platform::lease::fence::HandOff;
 use crate::platform::lease::{
     AdmitRequest, ArtifactId, ArtifactKind, DispatchScope, Lease, LeaseError, Outcome, Settlement,
     Verdict,
 };
 use crate::platform::payment_locks::Pair;
+use crate::platform::{AbandonedPayment, ContactError, Waiting};
 use crate::{EngineError, NetworkSession, WalletId};
 
 pub use self::approval::{PaymentPayee, PaymentTerms};
 pub use self::contact::ContactRecipient;
-pub(crate) use self::contact::check_payee;
+pub(crate) use self::contact::{check_payee, reserve_contact_address};
 
 /// dash-qt `-maxtxfee` default: a fee above 0.1 DASH is absurd (QT-058).
 pub const MAX_TX_FEE: u64 = 10_000_000;
@@ -369,6 +370,9 @@ pub struct TxEstimate {
     pub waits_for_incoming: bool,
     /// As [`PreparedSummary::spends_fully_mixed`], for the review.
     pub spends_fully_mixed: bool,
+    /// The abandoned payments to its recipients that may still go through
+    /// beside it, or arrived and are to be told (`TxDraft::set_payee`).
+    pub earlier: Vec<AbandonedPayment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,7 +450,8 @@ pub(crate) enum SpendOwner {
     /// A payment a hardware wallet signed, by its unsigned txid
     /// ([`dw_psbt::unsigned_txid`]): held from the signature until the
     /// wallet sees the coin spent (this payment broadcast, here or
-    /// elsewhere, or a rival) or the session closes. Signing or
+    /// elsewhere, or a rival), it is stopped before it has a sent mark (an
+    /// earlier payment, a failed read or write), or the session closes. Signing or
     /// broadcasting the same payment again is not held back by it.
     Device(dashcore::Txid),
 }
@@ -636,7 +641,6 @@ impl PendingSpends {
     }
 
     /// The coins `owner` holds.
-    #[cfg(test)]
     pub(crate) fn held_by(&self, wallet: &WalletId, owner: SpendOwner) -> HashSet<OutPoint> {
         self.map()
             .get(wallet)
@@ -866,6 +870,13 @@ struct DraftState {
     /// Set by `set_contact_recipient`: the one recipient is this contact,
     /// its address a placeholder until `prepare` (DP3-01).
     contact: Option<Pair>,
+    /// Set by `set_payee`, and by `set_contact_recipient`: whom it pays, where
+    /// that is known. An earlier payment to them can stand in its way
+    /// (`earlier_payment.rs`).
+    payee: Option<crate::platform::KnownPayee>,
+    /// Set by `set_payee`, and by `set_contact_recipient`: earlier payments to
+    /// its recipient can stand in its way. `None`: an order's own address.
+    asks: Option<Asks>,
     /// Set by `set_data_output`: an `OP_RETURN` output with a value, after
     /// the recipients (a proposal's fee, MG-06 D1).
     data: Option<TxOut>,
@@ -887,6 +898,44 @@ struct DraftState {
     /// Set by `small_change_to_fee`: automatic change of at most
     /// [`SMALL_CHANGE`] is fee.
     small_change_to_fee: bool,
+}
+
+/// Whom a payment is to, for the abandoned payments that stand in its way
+/// (`platform/abandoned_payment.rs`), and the earlier ones of either kind that
+/// the user was warned of.
+#[derive(Debug, Clone, Default)]
+struct Asks {
+    to: To,
+    accepted: Vec<dashcore::Txid>,
+}
+
+impl NetworkSession {
+    /// Refuses a payment that spends `coins` while an abandoned one to its
+    /// recipients asks; else what it goes past.
+    async fn past_abandoned(
+        &self,
+        wallet: WalletId,
+        asks: &Asks,
+        coins: HashSet<OutPoint>,
+    ) -> Result<Past, EngineError> {
+        (abandoned_payment::admit(self, wallet, &asks.to, &asks.accepted, &coins).await)
+            .map_err(|e| ContactError::from(e).into())
+    }
+
+    /// Keeps the contact or username that the payment `txid` pays, about to be
+    /// sent: the first of its recipients, `records`. An error: not to be sent.
+    async fn keep_recipient(
+        &self,
+        wallet: WalletId,
+        txid: dashcore::Txid,
+        asks: &Asks,
+        records: &[RecipientRecord],
+    ) -> Result<(), EngineError> {
+        if let (Some(identity), Some((address, ..))) = (&asks.to.identity, records.first()) {
+            abandoned_payment::keep_recipient(self, wallet, txid, identity, address).await?;
+        }
+        Ok(())
+    }
 }
 
 static NEXT_DRAFT_ID: AtomicU64 = AtomicU64::new(1);
@@ -988,6 +1037,7 @@ struct Resolved {
     /// in strict Maya order (`VOUT0 vault / VOUT1 OP_RETURN / VOUT2 change→VIN0`).
     swap_memo: Option<Vec<u8>>,
     address_book: bool,
+    asks: Option<Asks>,
 }
 
 type RecipientRecord = (String, Option<String>, Option<String>);
@@ -1233,6 +1283,8 @@ impl NetworkSession {
                 fee: FeeRate::new(RECOMMENDED_FEE_PER_KB),
                 change: ChangeTarget::Auto,
                 contact: None,
+                payee: None,
+                asks: None,
                 data: None,
                 swap_memo: None,
                 instant_send: false,
@@ -1661,7 +1713,79 @@ impl TxDraft {
         let mut state = self.state();
         state.recipients = valid;
         state.contact = None;
+        state.payee = None;
+        state.asks = None;
         Ok(())
+    }
+
+    /// Whom the draft pays, where the host knows it: a username's Dash address
+    /// is only an address to the draft, a contact is known without. And the
+    /// earlier payments to its recipients that the user was warned of, by txid.
+    /// Of several recipients the payee is the first.
+    /// To call after the recipients are set, which forgets both. Not for an
+    /// order's own address.
+    pub fn set_payee(
+        &self,
+        payee: Option<crate::platform::KnownPayee>,
+        accept_earlier: Vec<String>,
+    ) -> Result<(), EngineError> {
+        let accepted = abandoned_payment::accepted(&accept_earlier).map_err(ContactError::from)?;
+        let to = match &payee {
+            Some(payee) => {
+                let payee = payee.parse(&self.session, &[]);
+                payee.map_err(ContactError::from)?.to().clone()
+            }
+            None => To::default(),
+        };
+        let mut state = self.state();
+        let named = payee.as_ref().map(|p| &p.identity);
+        if state.contact.is_some() && named != state.payee.as_ref().map(|p| &p.identity) {
+            return Err(EngineError::InvalidArgument(
+                "the draft pays another contact".into(),
+            ));
+        }
+        state.payee = payee;
+        state.asks = Some(Asks { to, accepted });
+        Ok(())
+    }
+
+    /// Refuses the draft while an earlier payment to whom it pays stands in its
+    /// way, but for an abandoned one ([`Self::past_abandoned`]); else what is
+    /// held until it is prepared.
+    async fn admit_payee(&self) -> Result<crate::platform::Admitted, EngineError> {
+        use crate::platform::admit_payee_past_locks;
+        let (payee, asks, paid) = {
+            let state = self.state();
+            let paid = state.recipients.iter().map(|r| r.address.clone()).collect();
+            (state.payee.clone(), state.asks.clone(), paid)
+        };
+        let payee = (payee
+            .map(|payee| payee.parse(&self.session, &[]))
+            .transpose())
+        .map_err(ContactError::from)?;
+        if asks.is_some() || payee.is_some() {
+            let mut to = (payee.as_ref()).map_or_else(To::default, |payee| payee.to().clone());
+            to.addresses.extend::<Vec<_>>(paid);
+            crate::platform::after_sends(&self.session, self.wallet_id, &to)
+                .await
+                .map_err(ContactError::from)?;
+        }
+        let Some(payee) = payee else {
+            return Ok(Default::default());
+        };
+        let payee = payee.past(asks.map_or_else(Vec::new, |a| a.accepted));
+        let admitted = admit_payee_past_locks(&self.session, self.wallet_id, payee).await;
+        Ok(admitted.map_err(ContactError::from)?)
+    }
+
+    /// Refuses `r` while an abandoned payment to its recipients asks, before
+    /// the grant is used. The broadcast asks again.
+    async fn past_abandoned(&self, r: &Resolved) -> Result<(), EngineError> {
+        let Some(asks) = &r.asks else { return Ok(()) };
+        (self.session)
+            .past_abandoned(self.wallet_id, asks, r.plan.coins())
+            .await
+            .map(drop)
     }
 
     /// Sets the coin source. Outpoints must be distinct; whether they are
@@ -1972,6 +2096,14 @@ impl TxDraft {
             return Err(EngineError::InvalidArgument(WAITS_FOR_INCOMING.into()));
         }
         let spends_fully_mixed = (plan.inputs.iter()).any(|u| fully_mixed.contains(&u.outpoint));
+        let asks = state.asks.map(|mut asks| {
+            // A contact's address is taken only when the payment is signed.
+            if state.contact.is_none() {
+                let paid = state.recipients.iter().map(|r| r.address.clone());
+                asks.to.addresses.splice(0..0, paid);
+            }
+            asks
+        });
         let resolved = Resolved {
             pooled,
             waits_for_incoming,
@@ -1987,6 +2119,7 @@ impl TxDraft {
             data: state.data,
             swap_memo: state.swap_memo,
             address_book: state.address_book,
+            asks,
         };
         resolved.dry_run()?;
         Ok(resolved)
@@ -1996,7 +2129,21 @@ impl TxDraft {
     /// reserved.
     pub async fn estimate(self: &Arc<Self>) -> Result<TxEstimate, EngineError> {
         let r = self.planned(None).await?;
+        let earlier = match r.asks.clone() {
+            Some(asks) => {
+                let (session, wallet) = (Arc::clone(&self.session), self.wallet_id);
+                let coins = r.plan.coins();
+                (self.session)
+                    .on_runtime(async move {
+                        let _op = session.enter().await?;
+                        abandoned_payment::standing(&session, wallet, &asks.to, &coins).await
+                    })
+                    .await?
+            }
+            None => Vec::new(),
+        };
         Ok(TxEstimate {
+            earlier,
             fee: r.plan.fee,
             size_bytes: r.plan.estimated_size as u32,
             input_count: r.plan.inputs.len() as u32,
@@ -2053,7 +2200,10 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = this.session.enter().await?;
-                let prepared = this.prepare_inner(grant_id, invoice).await;
+                let prepared = match this.admit_payee().await {
+                    Ok(_admitted) => this.prepare_inner(grant_id, invoice).await,
+                    Err(e) => Err(e),
+                };
                 if prepared.is_err() {
                     this.waits_no_more();
                 }
@@ -2120,6 +2270,7 @@ impl TxDraft {
         let r = self.resolve(&fence).await?;
         r.check_address()?;
         self.check_named(named, &r)?;
+        self.past_abandoned(&r).await?;
         let wallet = session.wallet(&wallet_id).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
 
@@ -2173,6 +2324,7 @@ impl TxDraft {
         let r = self.resolve(&fence).await?;
         r.check_address()?;
         self.check_named(lease.payment(), &r)?;
+        self.past_abandoned(&r).await?;
         let wallet = self.session.wallet(&self.wallet_id).await?;
         let (recipient_mine, change_mine, external_sent) = self.outflow_of(&r, &wallet).await?;
         let outflow = external_sent.saturating_add(r.plan.fee);
@@ -2424,6 +2576,8 @@ impl TxDraft {
                 charge.bind(artifact);
             }
             return Ok(Arc::new(PreparedTx {
+                asks: r.asks.clone(),
+                past: Mutex::default(),
                 session: Arc::clone(session),
                 wallet_id,
                 draft_id: self.id,
@@ -2441,6 +2595,7 @@ impl TxDraft {
                 contact,
                 own_inputs: None,
                 held: Default::default(),
+                again: Default::default(),
             }));
         }
 
@@ -2495,6 +2650,8 @@ impl TxDraft {
             charge.bind(artifact);
         }
         Ok(Arc::new(PreparedTx {
+            asks: r.asks.clone(),
+            past: Mutex::default(),
             session: Arc::clone(session),
             wallet_id,
             draft_id: self.id,
@@ -2512,6 +2669,7 @@ impl TxDraft {
             contact,
             own_inputs: None,
             held: Default::default(),
+            again: Default::default(),
         }))
     }
 
@@ -2543,6 +2701,8 @@ impl TxDraft {
         let lease = charge.lease.clone();
         charge.bind(artifact);
         Arc::new(PreparedTx {
+            asks: None,
+            past: Mutex::default(),
             session: Arc::clone(&self.session),
             wallet_id: self.wallet_id,
             draft_id: self.id,
@@ -2564,6 +2724,7 @@ impl TxDraft {
             contact: None,
             own_inputs,
             held: Default::default(),
+            again: Default::default(),
         })
     }
 
@@ -2662,6 +2823,18 @@ impl TxDraft {
             .await
     }
 
+    /// The same payment, abandoned before, waits again, unless its marks were put back.
+    async fn ends_abandon(&self, prepared: &PreparedTx) {
+        let again = prepared.again.lock().unwrap().take();
+        let Some(again) = again else { return };
+        // Not sent, but its marks could not be put back.
+        let held = prepared.held.lock().unwrap().is_some();
+        match held {
+            true => (self.session.hold_until_a_start(self.wallet_id, again, true)).await,
+            false => self.session.waits_again(self.wallet_id, again).await,
+        }
+    }
+
     /// Records `prepared` as held this session, by txid, for the ProTx
     /// Discard (`WalletHistory::held_here`).
     fn note_held(&self, prepared: &PreparedTx) {
@@ -2686,6 +2859,43 @@ impl TxDraft {
         // settle the contact; any other overlap is refused below.
         let _attempt = match prepared.contact {
             Some(_) => Some(prepared.attempts.lock().await),
+            None => None,
+        };
+        // After an Abandon since it was prepared it is asked again: nothing is
+        // sent, and it is released. Held until its sent mark is stored.
+        let asks = (prepared.asks.as_ref()).filter(|_| *prepared.phase() == Phase::Pending);
+        #[cfg(test)]
+        crate::coins::pause_at(&self.session.hub.pause_hand_over).await;
+        // One from the Shielded balance that is being sent is on no record yet:
+        // it is waited for while nothing is held.
+        if let Some(asks) = asks
+            && let Err(e) =
+                crate::platform::after_sends(&self.session, self.wallet_id, &asks.to).await
+        {
+            let _ = prepared.give_up().await;
+            return Err(ContactError::from(e).into());
+        }
+        let paying = match asks {
+            Some(asks) => {
+                let paying = self.session.paying(self.wallet_id).await;
+                let coins = (prepared.summary.inputs.iter())
+                    .map(|i| i.outpoint)
+                    .collect();
+                let past = (self.session).past_abandoned(self.wallet_id, asks, coins);
+                match past.await {
+                    Ok(past) => *prepared.past.lock().unwrap() = past,
+                    Err(refused) => {
+                        let _ = prepared.give_up().await;
+                        return Err(refused);
+                    }
+                }
+                if let Ok(txid) = prepared.summary.txid.parse() {
+                    (self.session)
+                        .keep_recipient(self.wallet_id, txid, asks, &prepared.records)
+                        .await?;
+                }
+                Some(paying)
+            }
             None => None,
         };
         // A contact payment's first broadcast is under way until its
@@ -2753,8 +2963,16 @@ impl TxDraft {
             }
             self.settle_contact(&prepared, first, next).await;
             *prepared.phase() = next;
+            let again = prepared.again.lock().unwrap().take();
+            if let Some(again) = again {
+                let hold = self
+                    .session
+                    .hold_until_a_start(self.wallet_id, again, false);
+                hold.await;
+            }
             return Err(e);
         }
+        drop(paying);
         let (mut outcome, mut next) = match &prepared.lease {
             Some((lease, artifact)) => {
                 self.fenced(
@@ -2794,6 +3012,13 @@ impl TxDraft {
         // The contact settles before the phase leaves `Broadcasting`.
         self.settle_contact(&prepared, first, next).await;
         *prepared.phase() = next;
+        if next == Phase::Sent
+            && let Some(asks) = &prepared.asks
+        {
+            let past = std::mem::take(&mut *prepared.past.lock().unwrap());
+            let (session, wallet) = (&self.session, self.wallet_id);
+            crate::platform::payee_paid(session, wallet, &asks.to, &asks.accepted, &past).await;
+        }
         match next {
             Phase::Sent => drop(prepared.release_claim()),
             // Never sent: release key-wallet's reservation (owner-guarded, a
@@ -2805,6 +3030,7 @@ impl TxDraft {
             outcome,
             Ok(_) | Err(EngineError::Send(SendFailure::BroadcastUnknown { .. }))
         );
+        self.ends_abandon(&prepared).await;
         if dispatched {
             if let Ok(txid) = prepared.summary.txid.parse::<dashcore::Txid>() {
                 self.session.hub.note_announced(txid);
@@ -2984,7 +3210,8 @@ impl TxDraft {
             if first && let Some(tx) = tx {
                 let state = crate::wallet_read::info_of(&wallet).await?;
                 let hub = &self.session.hub;
-                if let Some(coin) = hub.input_gone(self.wallet_id, &state.core_wallet, tx) {
+                let gone = hub.inputs_gone(self.wallet_id, &state.core_wallet, tx);
+                if let Some(coin) = gone.first().copied() {
                     tracing::warn!(wallet = %self.wallet_id, %coin, "not sent: a coin of the payment is not there any more");
                     return Err(SendFailure::PreparedTxSpent.into());
                 }
@@ -3024,12 +3251,16 @@ impl TxDraft {
                 }
                 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
                 let _: Option<()> = seam;
-                Some(match (&prepared.mixed, signed) {
-                    (None, Some(signed)) if first => {
-                        wallet.core().broadcast_finalized_transaction(signed).await
+                let txid = tx.txid();
+                let sent = self.session.handing(txid, async {
+                    match (&prepared.mixed, signed) {
+                        (None, Some(signed)) if first => {
+                            wallet.core().broadcast_finalized_transaction(signed).await
+                        }
+                        _ => wallet.core().broadcast_transaction(tx).await,
                     }
-                    _ => wallet.core().broadcast_transaction(tx).await,
-                })
+                });
+                Some(sent.await)
             })
             .await?;
         let sent = match handed {
@@ -3062,23 +3293,30 @@ impl TxDraft {
         self.session
             .on_runtime(async move {
                 let _op = session.enter().await?;
-                {
-                    let mut phase = prepared.phase();
-                    if let Some(e) = prepared.held_error() {
-                        return Err(e);
-                    }
-                    match *phase {
-                        Phase::Pending => *phase = Phase::Released,
-                        Phase::Released => return Ok(()),
-                        Phase::Broadcasting | Phase::Sent | Phase::Unknown => {
-                            return Err(SendFailure::PreparedTxSpent.into());
-                        }
-                    }
-                }
-                prepared.release().await;
-                Ok(())
+                prepared.give_up().await
             })
             .await
+    }
+}
+
+impl PreparedTx {
+    /// Releases the inputs of one that was never handed to the network.
+    async fn give_up(&self) -> Result<(), EngineError> {
+        {
+            let mut phase = self.phase();
+            if let Some(e) = self.held_error() {
+                return Err(e);
+            }
+            match *phase {
+                Phase::Pending => *phase = Phase::Released,
+                Phase::Released => return Ok(()),
+                Phase::Broadcasting | Phase::Sent | Phase::Unknown => {
+                    return Err(SendFailure::PreparedTxSpent.into());
+                }
+            }
+        }
+        self.release().await;
+        Ok(())
     }
 }
 
@@ -3439,6 +3677,11 @@ pub struct PreparedTx {
     lease: Option<(Lease, ArtifactId)>,
     /// A contact payment: its pair and the reserved address it pays.
     contact: Option<(Pair, Address)>,
+    /// The draft's, as it was planned.
+    asks: Option<Asks>,
+    /// What its first hand-off went past: kept while its outcome is unknown, for
+    /// the try that sends it.
+    past: Mutex<Past>,
     /// The wallet's inputs where the transaction spends other parties' too
     /// (a shared registration): the only coins its sent mark names, since a
     /// mark restores a claim on each coin it names at load (#170 case 17).
@@ -3447,6 +3690,8 @@ pub struct PreparedTx {
     /// Never handed off, but its sent mark may stand: neither sent again
     /// nor released until a restart.
     held: Mutex<Option<Held>>,
+    /// The same payment, abandoned before this one was sent.
+    again: Arc<Mutex<Option<crate::tx_actions::SentAgain>>>,
 }
 
 /// Why a [`PreparedTx`] is held: its sent mark could not be dropped after
@@ -3628,7 +3873,7 @@ impl TxDraft {
             (self.session.hub.history)
                 .read_wallet(&self.wallet_id, |h| h.claimed_at_load.contains(&t))
         });
-        if claimed {
+        if claimed && prepared.again.lock().unwrap().is_none() {
             return true;
         }
         let dropped = self.mark_sent(prepared, false, invoice).await;
@@ -3640,83 +3885,75 @@ impl TxDraft {
 
     /// Marks `prepared` as a payment this app sent, naming the wallet's
     /// coins it signed (`sent`), or removes the mark
-    /// ([`crate::tx_actions::SENT_PREFIX`]).
+    /// ([`crate::tx_actions::SENT_PREFIX`]). The same payment, abandoned before,
+    /// no longer is, in the same write; removed, it is again.
     async fn mark_sent(
         &self,
         prepared: &PreparedTx,
         sent: bool,
         invoice: Option<[u8; 32]>,
     ) -> Result<(), EngineError> {
-        let txid = prepared.summary.txid.clone();
-        let scope = self.wallet_id.to_string();
-        let keys = [
-            format!("{}{txid}", crate::tx_actions::SENT_PREFIX),
-            format!("{}{txid}", crate::tx_actions::SENT_TX_PREFIX),
-            format!("{}{txid}", crate::tx_actions::SENT_IN_PREFIX),
-        ];
-        let all = || prepared.summary.inputs.iter().map(|i| i.outpoint).collect();
-        let own: Vec<OutPoint> = prepared.own_inputs.clone().unwrap_or_else(all);
-        let coins = sent.then(|| {
-            own.iter()
-                .map(OutPoint::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        });
-        let inputs = sent.then(|| {
-            (prepared.summary.inputs.iter())
-                .filter(|i| own.contains(&i.outpoint))
-                .filter_map(|i| {
-                    Some(format!(
-                        "{} {} {}",
-                        i.outpoint,
-                        i.amount,
-                        i.address.as_ref()?
-                    ))
-                })
-                .collect::<Vec<_>>()
-                .join(",")
-        });
+        let id = prepared.summary.txid.clone();
+        let wallet = self.wallet_id;
+        let scope = wallet.to_string();
+        let is_own =
+            |o: &OutPoint| (prepared.own_inputs.as_ref()).is_none_or(|own| own.contains(o));
+        let mut own: Vec<_> = (prepared.summary.inputs.iter())
+            .filter(|i| is_own(&i.outpoint))
+            .map(|i| (i.outpoint, i.address.clone().map(|a| (i.amount, a))))
+            .collect();
+        let listed: HashSet<OutPoint> = own.iter().map(|(coin, _)| *coin).collect();
+        // A repeat's summary can lack some of the wallet's own.
+        own.extend(
+            (prepared.own_inputs.iter().flatten())
+                .filter(|coin| !listed.contains(*coin))
+                .map(|coin| (*coin, None)),
+        );
+        let tx = prepared.transaction();
         // The coins an earlier write may have saved that stay: this wallet's
         // inputs of the transaction (a shared registration's recorded
         // contribution, not a co-party's).
         let ours: HashSet<OutPoint> = match &prepared.own_inputs {
             Some(own) => own.iter().copied().collect(),
-            None => (prepared.transaction().iter())
+            None => (tx.iter())
                 .flat_map(|tx| tx.input.iter().map(|i| i.previous_output))
                 .collect(),
         };
-        let tx = (prepared.transaction())
-            .filter(|_| sent)
-            .map(|tx| serialize_hex(&tx));
+        let again = Arc::clone(&prepared.again);
+        let listed = self.session.lists_abandoned(self.wallet_id, &id);
         self.session
             .appdb_op(move |db| {
                 #[cfg(all(test, debug_assertions))]
                 db.fault_point(SENT_MARK_FAULT, dw_appdb::fault::Stage::Before)?;
-                // A repeat's summary can lack coins spent since: what an
-                // earlier write saved of `ours` stays.
-                let merged = |key: &str, new: Option<String>| {
-                    let Some(new) = new else { return Ok(None) };
-                    let old = db.setting_lossy(&scope, key)?.unwrap_or_default();
-                    let kept = (old.split(',')).filter(|e| {
-                        let outpoint = e.split(' ').next().and_then(|o| OutPoint::from_str(o).ok());
-                        outpoint.is_some_and(|o| ours.contains(&o))
-                    });
-                    let all: std::collections::BTreeSet<&str> = (new.split(',').chain(kept))
-                        .filter(|e| !e.is_empty())
-                        .collect();
-                    Ok::<_, dw_appdb::AppDbError>(Some(
-                        all.into_iter().collect::<Vec<_>>().join(","),
-                    ))
+                let writes = if sent {
+                    let txid = dashcore::Txid::from_str(&id)
+                        .map_err(|e| dw_appdb::AppDbError::Invalid(e.to_string()))?;
+                    let sent = crate::tx_actions::sent_writes(
+                        db,
+                        &scope,
+                        (txid, tx.as_ref()),
+                        &own,
+                        &ours,
+                        listed,
+                    )?;
+                    // Kept before the write, which can be stored and still fail.
+                    if sent.again.is_some() {
+                        *again.lock().unwrap() = sent.again;
+                    }
+                    sent.writes
+                } else {
+                    match &*again.lock().unwrap() {
+                        Some(again) => again.before.clone(),
+                        None => crate::tx_actions::unsent_writes(&id),
+                    }
                 };
-                let coins = merged(&keys[0], coins)?;
-                let inputs = merged(&keys[2], inputs)?;
-                let writes = [
-                    (keys[0].as_str(), coins.as_deref()),
-                    (keys[1].as_str(), tx.as_deref()),
-                    (keys[2].as_str(), inputs.as_deref()),
-                ];
+                let writes = crate::tx_actions::as_settings(&writes);
+                let txid = id;
                 let Some(invoice) = invoice else {
-                    return db.set_settings_durable(&scope, &writes);
+                    db.set_settings_durable(&scope, &writes)?;
+                    #[cfg(all(test, debug_assertions))]
+                    db.fault_point(SENT_MARK_FAULT, dw_appdb::fault::Stage::After)?;
+                    return Ok(());
                 };
                 let key = hex::encode(invoice);
                 let existing = db.setting(INVOICE_SCOPE, &key)?;
@@ -3740,6 +3977,10 @@ impl TxDraft {
                 let reverse = crate::tx_actions::invoice_tx_key(&txid);
                 scoped.push((INVOICE_SCOPE, key.as_str(), sent.then_some(txid.as_str())));
                 scoped.push((&scope, &reverse, sent.then_some(key.as_str())));
+                let beside = route_more::mark_write(db, wallet, &invoice, &txid, sent)?;
+                if let Some((key, value)) = &beside {
+                    scoped.push((&scope, key, value.as_deref()));
+                }
                 if !db.set_scoped_settings_if_durable(
                     Some((INVOICE_SCOPE, &key, existing.as_deref())),
                     &scoped,
@@ -3750,7 +3991,11 @@ impl TxDraft {
                 }
                 Ok(())
             })
-            .await
+            .await?;
+        if !sent {
+            *prepared.again.lock().unwrap() = None;
+        }
+        Ok(())
     }
 }
 

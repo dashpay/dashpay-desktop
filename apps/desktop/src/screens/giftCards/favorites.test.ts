@@ -31,6 +31,12 @@ describe("pinned gift card merchants", () => {
     expect(merchantSections(catalog, orders, new Set()).pinned).toEqual([catalog[1]]);
   });
 
+  it("finds the store of an order that adds words to a seller's own name for the brand", () => {
+    const catalog = mergeMerchants([], [{ id: "regal", name: "Regal" }, { id: "dunkin", name: "Dunkin" }], []);
+    const orders = ["Regal Cinemas eGift $25", "Dunkin' Donuts Physical Gift Card"].map((merchantName) => ({ ...order(0), merchantName }));
+    expect(merchantSections(catalog, orders, new Set()).pinned.map((m) => m.key)).toEqual(["regal", "dunkin"]);
+  });
+
   it("matches Bitrefill purchases to the exact product, even when two names normalize alike", () => {
     const orders = combineOrders([], [], [{
       id: "purchase", merchantId: appleTunes.id, merchantName: appleTunes.name, currency: "USD",
@@ -200,6 +206,16 @@ describe("a wallet's favorite stores", () => {
     const initial = mergeMerchants([ctx, other], [], []);
     toggleGiftFavorite(key, initial[0]);
     const catalog = mergeMerchants([other, ctx], [{ id: "brand", name: "TJ Maxx" }], []);
+    expect(merchantSections(catalog, [], storedGiftFavorites(key)).pinned).toEqual(catalog);
+    toggleGiftFavorite(key, catalog[0]);
+    expect(storedGiftFavorites(key).size).toBe(0);
+  });
+
+  it.each(["merchant:regal cinemas", "regal cinemas", "unresolved:regal cinemas"])("keeps the star of a seller's own name (%s) once the brand is one row", (entry) => {
+    const key = giftFavoritesKey("w-renamed", "mainnet", "US");
+    store.set(key, JSON.stringify([entry]));
+    const catalog = mergeMerchants([{ ...amazon, id: "ctx-regal", name: "Regal" }], [], [], [], [{ ...relay, id: "cr-regal", name: "Regal Cinemas" }]);
+    migrateGiftFavorites(key, catalog, []);
     expect(merchantSections(catalog, [], storedGiftFavorites(key)).pinned).toEqual(catalog);
     toggleGiftFavorite(key, catalog[0]);
     expect(storedGiftFavorites(key).size).toBe(0);

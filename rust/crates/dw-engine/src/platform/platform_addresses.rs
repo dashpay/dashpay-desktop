@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::TipBinding;
 use super::credits::{FundAmount, WithdrawAmount};
 use super::dashpay::DashPay;
+use super::earlier_payment::KnownPayee;
 use super::errors::{CreditsError, PlatformError};
 use super::flows::{GrantRequest, PendingDispatch};
 use super::platform_fund;
@@ -524,7 +525,9 @@ impl DashPay {
 
     /// The Platform addresses' activity, the newest first: the balance
     /// changes the sync passes saw and the moves this wallet made. Settles
-    /// a pending move first when Platform can tell.
+    /// a pending move first when Platform can tell. `network_not_open` when
+    /// the session closes during the read, unless the read may settle a move
+    /// or a fund, or is a restored wallet's first.
     pub async fn platform_activity(&self) -> Result<Vec<PlatformActivity>, CreditsError> {
         let wallet_id = self.wallet_id;
         self.on_wallet(move |session, manager, wallet| async move {
@@ -532,7 +535,7 @@ impl DashPay {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            platform_moves::activity(&net, &session, &wallet, wallet_id).await
+            platform_moves::shown_activity(&net, &session, &wallet, wallet_id).await
         })
         .await
     }
@@ -729,6 +732,8 @@ impl DashPay {
         operation: String,
         grant: String,
         tip: Option<TipBinding>,
+        payee: Option<KnownPayee>,
+        accept_earlier: Vec<String>,
     ) -> Result<PlatformSendOutcome, CreditsError> {
         #[cfg(all(debug_assertions, feature = "test-support"))]
         {
@@ -740,12 +745,22 @@ impl DashPay {
         }
         self.session.refuse_platform_funds(self.wallet_id)?;
         let wallet_id = self.wallet_id;
+        // A retry pays no second time: it is the held send itself.
+        let retries = (self.session.platform.send_ops).retries(&operation, wallet_id);
+        let payee = (payee.filter(|_| !retries))
+            .map(|payee| payee.parse(&self.session, &accept_earlier))
+            .transpose()?;
         self.on_wallet(move |session, manager, wallet| async move {
             let net = platform_moves::SdkMoves {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            platform_moves::send(
+            let paid = (payee.as_ref()).map(|p| (p.to().clone(), p.accepted().to_vec()));
+            let admitted = match payee {
+                Some(payee) => super::admit_payee(&session, wallet_id, payee).await?,
+                None => Default::default(),
+            };
+            let sent = platform_moves::send(
                 &net,
                 &session,
                 &wallet,
@@ -754,7 +769,14 @@ impl DashPay {
                 &grant,
                 tip.as_ref(),
             )
-            .await
+            .await?;
+            if sent.state == super::PlatformActivityState::Done
+                && let Some((to, accepted)) = paid
+            {
+                let past = admitted.on_record();
+                super::payee_paid(&session, wallet_id, &to, &accepted, &past).await;
+            }
+            Ok(sent)
         })
         .await
     }

@@ -46,6 +46,7 @@ import {
   registrationCalls,
   registrationSends,
 } from "../../masternodes/registration";
+import { useLiveError } from "../../app/useLiveError";
 import { failureText } from "../pay/model";
 import { CredentialField, useCredential } from "./credential";
 
@@ -66,6 +67,7 @@ export function RegisterSheet({
   const t = useT();
   const backend = useBackend();
   const prefs = useUi((s) => s.prefs);
+  const discreet = useUi((s) => s.discreet);
   const sends = registrationSends(network, prefs);
   const b = registrationCalls(backend, sends);
   const shown = useDisplay(network);
@@ -77,7 +79,7 @@ export function RegisterSheet({
   const [step, setStep] = useState<Step>(resume ? "prove" : "type");
   const [d, setD] = useState<RegDraft>(newDraft);
   const [errors, setErrors] = useState<FieldErrors>({});
-  const [general, setGeneral] = useState<string | null>(null);
+  const [general, setGeneral] = useLiveError();
   const [busy, setBusy] = useState(false);
   // Register's re-read of the figures, before the grant is asked for: the sheet may be left (or Back
   // pressed) meanwhile, which ends the press. `phase` and `presses` are read in the same tick as a press.
@@ -130,7 +132,7 @@ export function RegisterSheet({
     if (r.step !== step) setStep(r.step);
     return true;
   };
-  const errorText = (e: unknown) => isAppError(e) && e.code === "platform.timeout" ? t("common.tookTooLong") : mnErrorText(e) === errorMessage(e) ? failureText(e, shown.chain, shown.amountUnit) : mnErrorText(e);
+  const errorText = (e: unknown) => isAppError(e) && e.code === "platform.timeout" ? t("common.tookTooLong") : mnErrorText(e) === errorMessage(e) ? { read: () => failureText(e, shown.chain, shown.amountUnit) } : mnErrorText(e);
   useEffect(() => {
     if (step !== "review" || sendingKeys.current || !preview.isError) return;
     if (!refuse(preview.error)) setGeneral(errorText(preview.error));
@@ -391,7 +393,7 @@ export function RegisterSheet({
             d.collateral === "fund_new",
             () => set({ collateral: "fund_new" }),
             t(`${R}.collateral.fundNew`),
-            wallet.balances && t.rich(`${R}.collateral.available`, { amount: <AmountText text={shown.brief(wallet.balances.confirmed)} unitName={shown.name} /> }),
+            wallet.balances && t.rich(`${R}.collateral.available`, { amount: <AmountText text={discreet ? shown.masked() : shown.brief(wallet.balances.confirmed)} unitName={shown.name} /> }),
             "reg-collateral-fund-new",
             false,
             d.collateral === "fund_new" ? "fundNew" : undefined,

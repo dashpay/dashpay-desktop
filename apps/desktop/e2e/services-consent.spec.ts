@@ -5,7 +5,7 @@ const BTC = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
 
 /** The engine calls so far that reach a swap service or a gift card seller. */
 const contacts = (page: Page) =>
-  page.evaluate(() => window.__dwFixture!.calls.filter((c) => /dex_|gift_card/.test(c) && !["dex_orders", "ctx_gift_card_post_due"].includes(c)));
+  page.evaluate(() => window.__dwFixture!.calls.filter((c) => /dex_|gift_card/.test(c) && !["dex_orders", "gift_card_payments", "ctx_gift_card_post_due"].includes(c)));
 const open = (page: Page, extra = "&network=mainnet") => page.goto(fixtureUrl("funded", "light", `&services=ask${extra}`));
 const close = (page: Page, sheet: string) => page.getByTestId(sheet).getByRole("button", { name: "Close", exact: true }).click();
 /** Time for a call that should not come. */

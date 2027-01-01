@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { continueWithoutMixing } from "./dashpay";
 import { fixtureUrl, FUNCTIONAL_THEMES, trackPageErrors } from "./helpers";
 
 for (const theme of FUNCTIONAL_THEMES) {
@@ -180,7 +179,6 @@ for (const theme of FUNCTIONAL_THEMES) {
       await page.getByTestId("pay-with-core").locator('input[type="radio"]').check();
       await page.getByTestId("registration-next").click();
     }
-    await continueWithoutMixing(page);
     await expect(page.getByTestId("registration-name")).toBeVisible();
     await expect(field).toHaveValue("alice-77");
     await expect(page.getByTestId("registration-back")).toBeVisible();
@@ -193,7 +191,6 @@ for (const theme of FUNCTIONAL_THEMES) {
     } else {
       await page.getByTestId("registration-next").click();
     }
-    await continueWithoutMixing(page);
     await expect(page.getByTestId("registration-name")).toBeVisible();
     await next.click();
     await expect(page.getByTestId("registration-confirm")).toBeVisible();

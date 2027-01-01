@@ -107,7 +107,7 @@ describe("generated commands", () => {
     const draft = await cmd.newTxDraft(WALLET);
     await cmd.draftSetRecipients(draft, [
       { address: "yXg3", amount: 100_000, subtractFeeFromAmount: false, label: null, message: null },
-    ]);
+    ], null, []);
     expect((await cmd.preparedSummary(1000)).totalDebit).toBe(1226);
     // Credits cross as decimal strings: above 2^53, a number would round.
     expect((await cmd.identities(WALLET))[0].balance).toBe("123456789012345678");

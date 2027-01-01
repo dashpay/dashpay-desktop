@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixtureUrl } from "./helpers";
+import { fixtureUrl, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // Pay's Confirm payment sheet covers the Pay page, its sticky footer included (#1923): on a laptop
@@ -25,6 +25,7 @@ async function openConfirm(page: Page, scenario: string) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.5");
   await page.getByTestId("pay-fee-line").waitFor();
   await expect(page.getByTestId("pay-continue")).toBeEnabled();

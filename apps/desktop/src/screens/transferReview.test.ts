@@ -15,6 +15,7 @@ import { PlatformMoveFlow } from "../platform/move";
 import { MoveMixedSheet } from "./coinjoin/MoveMixedSheet";
 import { ReturnToCoreSheet } from "./coinjoin/ReturnToCoreSheet";
 import { FundBody } from "./PlatformFundSheet";
+import { ui } from "../app/ui";
 import { MoveBody } from "./PlatformMoveSheet";
 import { ShieldedReview, slowText } from "./ShieldedSheet";
 import { PlatformShieldFlow } from "../platform/shield";
@@ -116,6 +117,33 @@ it("keeps the wallet's own address short under its pool name", () => {
   const q: MoveToCoreQuote = { credits: "40000000000", expectedDuffs: 39_997_800, feeCredits: "2000000", withdrawalCredits: "39998000000", to, exitOf: null, grant: { maxDuffs: 0, maxCredits: "40000000000" } };
   const html = renderWith(b, createElement(MoveBody, { flow, walletId, network, block: null }), (c) => c.setQueryData(keys.platformMoveQuote(walletId), q));
   expect(html).toContain(`<span aria-hidden="true">${to.slice(0, 8)}…${to.slice(-7)}</span>`);
+});
+
+it("says no balance in a refused quote on the review while balances are hidden", () => {
+  const move = new PlatformMoveFlow(b, walletId);
+  move.begin();
+  const fund = new PlatformFundFlow(b, walletId);
+  fund.next(5_000_000);
+  const views = [
+    { id: "platform-move-quote-error", view: createElement(MoveBody, { flow: move, walletId, network, block: null }), queryKey: keys.platformMoveQuote(walletId), error: { code: "platform.insufficient_credits", message: "", data: { kind: "credits", needed: "50000000000", available: "77700000000" } } },
+    { id: "platform-fund-quote-error", view: createElement(FundBody, { flow: fund, walletId, network }), queryKey: keys.platformFundQuote(walletId, { kind: "duffs", duffs: 5_000_000 }), error: { code: "credits.funding_insufficient", message: "", data: { kind: "duffs", needed: 100_000_000, available: 77_700_000 } } },
+  ];
+  const refused = ({ view, queryKey, error }: (typeof views)[number], discreet: boolean) => {
+    ui.set({ discreet });
+    return renderWith(b, view, (c) => {
+      c.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
+      c.getQueryCache().build(c, { queryKey }).setState({ status: "error", error: error as unknown as Error, fetchStatus: "idle", errorUpdatedAt: 1, errorUpdateCount: 1, fetchFailureCount: 1 });
+    });
+  };
+  try {
+    for (const v of views) {
+      expect(refused(v, true)).toContain(`data-testid="${v.id}"`);
+      expect(refused(v, true), v.id).not.toContain("0.777");
+      expect(refused(v, false), v.id).toContain("0.777");
+    }
+  } finally {
+    ui.set({ discreet: false });
+  }
 });
 
 it("shows the Platform debit and Core payout from the withdrawal quote", () => {
@@ -260,7 +288,7 @@ it("reads a Dash wallet to Platform Max review, with both fees taken from the am
   const q: PlatformFundQuote = {
     duffs: 30_196_983, feeDuffs: 1_304, totalDuffs: 30_198_287,
     feeCredits: "56000000", credits: "30140983000", to,
-    max: { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "set", mixedDuffs: 0 },
+    max: { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "set", mixedDuffs: 0 },
     grant: { maxDuffs: 30_198_287, maxCredits: "0" },
   };
   const html = renderWith(b, createElement(FundBody, { flow, walletId, network }), (c) =>
@@ -277,7 +305,7 @@ it("reads a Dash wallet to Shielded Max review with its fee as a bound and its T
   const q: ShieldQuote = {
     duffs: 100_000, feeDuffs: 1_044, totalDuffs: 101_044, poolFeeCredits: "10000000",
     credits: "90000000", grant: { maxDuffs: 101_044, maxCredits: "0" },
-    max: { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, coinSet: "set", mixedDuffs: 0 },
+    max: { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "set", mixedDuffs: 0 },
   };
   const html = renderToStaticMarkup(createElement(ShieldedReview, { quote: { kind: "add", quote: q }, request: { kind: "add", duffs: q.duffs, all: true }, fmt }));
   addsUp(html, "shielded-quote", shownDuffs);

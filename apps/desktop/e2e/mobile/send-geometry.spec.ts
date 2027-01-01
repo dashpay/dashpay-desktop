@@ -4,6 +4,7 @@ import { openPhone, raiseKeyboard, settle } from "./phone";
 import { box, expectSameBox } from "./stateGeometry";
 import { amountRowBoxes, expectAmountInTrack, expectSameAmountFrame } from "./moneyGeometry";
 import { expectOneReviewLayout, expectRowReads, reviewLayout } from "./reviewGeometry";
+import { sendFromDash } from "../helpers";
 
 // Send on a phone (audit B): the recipient field draws one ring; its suggestions list each person
 // once, in one column, at body size, over the form; Options and Advanced are grouped lists on the
@@ -135,6 +136,8 @@ async function result(page: Page, project: string, broadcast: string | null) {
   await openSend(page, project);
   if (broadcast) await page.evaluate(`window.__dwFixture.world.send.broadcast=${JSON.stringify(broadcast)}`);
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -276,6 +279,8 @@ test("B-03: Send with Face ID → sending: the sheet and its button keep their b
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -298,11 +303,13 @@ test("B-03: Send with Face ID → sending: the sheet and its button keep their b
   expect(colours[1], "footer surface").toBe(colours[0]);
 });
 
-test("B-09: From alone on the Shielded route keeps its four corners", async ({ page }, info) => {
+test("B-09: From alone on the Platform route keeps its four corners", async ({ page }, info) => {
   await openSend(page, info.project.name);
+  await page.getByTestId("pay-address").fill(ADDRESS);
+  await page.getByTestId("compact-title").tap();
   await page.getByTestId("pay-from-fold").tap();
   await page.getByTestId("pay-from-fold-sheet").waitFor();
-  await page.getByText("Shielded balance", { exact: true }).first().tap();
+  await page.getByText("Platform balance", { exact: true }).first().tap();
   await expect(page.getByTestId("pay-options")).toHaveCount(0);
   await settle(page);
   const radii = await page.getByTestId("pay-from-fold").evaluate((e) => {
@@ -463,16 +470,19 @@ test("B-19, B-03: a PIN wallet's review keeps one height from opening to the PIN
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
+  await page.getByTestId("pay-amount").tap();
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
-  // Every frame from Review on, once the sheet's opening slide has ended: the review sheet's height.
+  // Every frame from Review on, once the sheet's opening slide has ended and the amount's keypad has gone: the
+  // review sheet's height.
   await page.evaluate(() => {
     const w = window as unknown as { __heights: number[] };
     w.__heights = [];
     const tick = () => {
       const s = document.querySelector<HTMLElement>('[data-testid="pay-confirm"]');
       const opening = s && [s, ...document.querySelectorAll(".sheet-scrim")].some((e) => e.getAnimations().some((a) => a.playState === "running"));
-      if (s && !opening) w.__heights.push(Math.round(s.getBoundingClientRect().height * 2) / 2);
+      if (s && !opening && !document.querySelector(".amount-keypad")) w.__heights.push(Math.round(s.getBoundingClientRect().height * 2) / 2);
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -495,6 +505,8 @@ for (const height of [740, 640])
     await page.getByTestId("tab-money").tap();
     await page.getByTestId("money-send").tap();
     await page.getByTestId("pay-address").fill("XNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await sendFromDash(page);
+    await page.getByTestId("pay-amount").tap();
     for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").tap();
@@ -625,6 +637,7 @@ test("a contact payment whose prepare fails inside the engine reads as a plain n
   await page.evaluate(() => window.__dwFixture!.fail("draft_prepare", "none"));
   await page.getByTestId("pay-address").tap();
   await page.getByRole("option").filter({ hasText: "Bob Builder" }).first().tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();

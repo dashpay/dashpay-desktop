@@ -4,16 +4,18 @@
 // `platform_send` for the quote's single-use operation under a grant issued for that operation. One flow
 // per wallet, kept while the app runs (as move.ts), so leaving Pay while a send runs keeps its result.
 
-import { verifyTip, TipChanged, type TipRecipient } from "../dashpay/tips";
+import { verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
-import type { AuthGrant, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
-import { CREDITS_PER_DUFF } from "../api/pending";
+import type { AuthGrant, KnownPayee, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../api/generated/types";
+import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 import { failureText, Model } from "../onboarding/model";
 import { t } from "../i18n";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { invalidArgumentText, isHeldOp, isHeldSend, moveCanRetry, moveErrorText, onMoveSettledNotify, preflightText, stillHeld } from "./move";
 import { isAddressSendsOff } from "./mainnetOff";
+import { errorMessage } from "../api/errorText";
+import { refusedForEarlier } from "../shielded/flow";
 
 export type PlatformSendApi = Pick<Backend, "platformSend" | "platformSendQuote" | "authorize" | "authorizePlatformSend" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "dashpayTipAddresses">>;
 
@@ -225,9 +227,11 @@ export function recipientText(reason: string | undefined): string {
 
 /** A send's refusal, by code; the move's texts for the codes both share. `retryOf`: the held send this
  * one retried; while it still holds, a pre-check refusal says it may still land. */
-export function sendErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null): string {
+export function sendErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null, masks?: RefusalMasks): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
+  if (e instanceof TipPending) return t("dashpay.tips.spendPending");
   if (!isAppError(e)) return failureText(e);
+  if (refusedForEarlier(e)) return errorMessage(e);
   switch (e.code) {
     case "credits.rules_unsupported":
     case "credits.preflight_refused":
@@ -256,17 +260,19 @@ export function sendErrorText(e: unknown, credits: (c: string) => string, activi
       return SEND_COPY.quoteChanged;
     case "platform.trust_mismatch":
       return t("pay.platform.trustMismatch");
+    case "platform.grant_invalid":
+      return t("pay.error.grantInvalid");
     case "invalid_argument":
       return invalidArgumentText(e);
     default:
-      return moveErrorText(e, credits);
+      return moveErrorText(e, credits, undefined, undefined, masks);
   }
 }
 
 /** The refusal of `platformSend` itself: an unknown or used operation (`invalid_argument`) means the
  * quote it came from is no good any more; the rest as a quote's. */
-export function sendRefusalText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null): string {
-  return hasCode(e, "invalid_argument") ? SEND_COPY.expired : sendErrorText(e, credits, activity, retryOf);
+export function sendRefusalText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, retryOf?: string | null, masks?: RefusalMasks): string {
+  return hasCode(e, "invalid_argument") ? SEND_COPY.expired : sendErrorText(e, credits, activity, retryOf, masks);
 }
 
 /** Back is offered when a new quote may pass (as for a move), after an expired operation, and when
@@ -365,6 +371,7 @@ export class PlatformSendFlow extends Model {
   attempts = 0;
   /** The send the last attempt's quote retried (`null`: a new payment). */
   retryOf: string | null = null;
+  fromMax = false;
   /** A retry was asked for and the engine did not answer it as that payment's retry. */
   noRetry = false;
   readonly grants: GrantModel;
@@ -404,25 +411,28 @@ export class PlatformSendFlow extends Model {
   }
 
   /** Confirm & send: a grant issued for the quote's operation, then `platformSend` for it
-   * (one call at a time). The operation is single use, so any attempt that ran spends it. */
-  async send(quote: PlatformSendQuote, tip?: TipRecipient): Promise<void> {
+   * (one call at a time). The operation is single use, so any attempt that ran spends it. `payee`: whom it pays, where
+   * that is known; `acceptEarlier`: the earlier payments to them that the user was warned of (txids). */
+  async send(quote: PlatformSendQuote, payee: KnownPayee | null, acceptEarlier: string[], tip?: TipRecipient, fromMax = false): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     if (this.running || this.isSpent(quote.operation)) return;
     let ran = false;
+    this.fromMax = fromMax || quote.feeFromAmount;
     this.running = true;
     this.dismissed = false;
     this.error = null;
     this.changed();
     try {
       const got = await this.grants.withGrant({ kind: "platformSend", operation: quote.operation, credits: quote.credits }, this.walletId, async (g: AuthGrant) => {
-        if (tip) await verifyTip(this.api, this.walletId, tip, quote.to);
+        // A retry is the same payment, not one more.
+        if (tip) await verifyTip(this.api, this.walletId, quote.retryOf === null ? tip : { ...tip, chosen: false, before: false }, quote.to);
         ran = true;
         this.retryOf = quote.retryOf;
         this.#spent.add(quote.operation);
         this.step = "running";
         this.changed();
-        return this.api.platformSend(this.walletId, quote.operation, g.id, tip ? { identity: tip.identity, username: tip.username } : null);
+        return this.api.platformSend(this.walletId, quote.operation, g.id, tip ? { identity: tip.identity, username: tip.username } : null, payee, acceptEarlier);
       }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
@@ -444,8 +454,9 @@ export class PlatformSendFlow extends Model {
    * and amount (the first of `asks` the engine takes as its exact retry). Resolves the quote only
    * when the engine answers it as that send's retry; otherwise `null` (a refusal is in `error`, a
    * quote that is not the retry sets `noRetry`). On success the flow is back at Confirm. */
-  async quoteRetry(held: { id: string; to: string }, asks: WithdrawAmount[]): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
+  async quoteRetry(held: { id: string; to: string }, asks: WithdrawAmount[], fromMax = true): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
     if (this.running) return null;
+    this.fromMax = fromMax;
     this.running = true;
     this.dismissed = false;
     this.noRetry = false;
@@ -481,7 +492,7 @@ export class PlatformSendFlow extends Model {
   retry(fallbackTo: string): Promise<{ quote: PlatformSendQuote; amount: WithdrawAmount } | null> {
     const o = this.outcome;
     if (this.running || !o || !canRetry(o)) return Promise.resolve(null);
-    return this.quoteRetry({ id: o.id, to: o.to ?? fallbackTo }, [retryAmount(o)]);
+    return this.quoteRetry({ id: o.id, to: o.to ?? fallbackTo }, [retryAmount(o)], this.fromMax || o.feeFromAmount);
   }
 }
 

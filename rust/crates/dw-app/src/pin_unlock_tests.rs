@@ -3482,7 +3482,7 @@ fn a_payments_prompt_says_the_payment_it_approves() {
         to.extend(more.as_array().cloned().unwrap_or_default());
         demo.ok(
             "draft_set_recipients",
-            json!({ "draft": draft, "recipients": to }),
+            json!({ "draft": draft, "recipients": to, "payee": null, "acceptEarlier": [] }),
         );
     };
     let purpose = |gets: u64, max: u64| json!({ "kind": "payment", "maxDuffs": max, "to": { "kind": "draft", "draft": draft, "receivedDuffs": gets } });
@@ -3574,7 +3574,7 @@ fn a_payments_prompt_says_what_its_review_says_the_payee_gets() {
         let draft = demo.ok("new_tx_draft", json!({ "walletId": wallet }));
         demo.ok(
             "draft_set_recipients",
-            json!({ "draft": draft, "recipients": [{ "address": TO, "amount": amount, "subtractFeeFromAmount": subtract_fee, "label": null, "message": null }] }),
+            json!({ "draft": draft, "recipients": [{ "address": TO, "amount": amount, "subtractFeeFromAmount": subtract_fee, "label": null, "message": null }], "payee": null, "acceptEarlier": [] }),
         );
         draft
     };

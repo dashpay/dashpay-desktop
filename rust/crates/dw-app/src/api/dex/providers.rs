@@ -13,10 +13,18 @@ use crate::error::AppError;
 
 const NEAR_BASE: &str = "https://1click.chaindefuser.com/";
 const MAYA_BASE: &str = "https://mayanode.mayachain.info/mayachain/";
+const NEAR_UNREACHABLE: &str = "Could not reach NEAR Intents. Check your connection and try again.";
+pub(super) const NEAR_UNAVAILABLE: &str = "NEAR Intents is unavailable right now. Try again later.";
+pub(super) const MAYA_UNAVAILABLE: &str = "Maya Protocol is unavailable right now. Try again later.";
+const INTERRUPTED: &str = "Connection interrupted while reading swap provider response.";
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const NEAR_JWT_ENV: &str = "DW_NEAR_INTENTS_JWT";
 const NEAR_TOKENS_ATTEMPTS: u32 = 3;
 const NEAR_TOKENS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn access_denied(status: StatusCode) -> bool {
+    matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS)
+}
 
 #[derive(Clone)]
 pub(super) struct DexClients {
@@ -49,12 +57,12 @@ impl DexClients {
         })
     }
 
-    async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, AppError> {
+    async fn read_body(mut response: reqwest::Response, interrupted: &'static str) -> Result<Vec<u8>, AppError> {
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| fail("Connection interrupted while reading swap provider response."))?
+            .map_err(|_| fail(interrupted))?
         {
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
                 return Err(fail("Swap provider response was unexpectedly large."));
@@ -107,18 +115,30 @@ impl DexClients {
         let response = req
             .send()
             .await
-            .map_err(|_| fail("Could not reach NEAR Intents. Check your connection and try again."))?;
+            .map_err(|_| fail(NEAR_UNREACHABLE))?;
         let status = response.status();
-        let bytes = Self::read_body(response).await?;
+        let bytes = Self::read_body(response, NEAR_UNREACHABLE).await?;
         Ok((status, bytes))
     }
 
     fn near_decode<T: DeserializeOwned>(status: StatusCode, bytes: &[u8]) -> Result<T, AppError> {
+        if matches!(status, StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT) {
+            return Err(fail(NEAR_UNREACHABLE));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(fail("NEAR Intents is busy. Wait a moment and try again."));
+        }
+        if access_denied(status) || status.is_server_error() || status.is_redirection() {
+            return Err(fail(NEAR_UNAVAILABLE));
+        }
         if !status.is_success() {
             let said = serde_json::from_slice::<NearErrorBody>(bytes)
                 .ok()
                 .and_then(|e| e.message)
                 .filter(|m| !m.trim().is_empty());
+            if status != StatusCode::BAD_REQUEST && said.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("internal server error")) {
+                return Err(fail(NEAR_UNAVAILABLE));
+            }
             return Err(match said {
                 Some(said) => declined("NEAR Intents declined the request.", said),
                 None => fail(format!("NEAR Intents declined the request (HTTP {}).", status.as_u16())),
@@ -149,7 +169,10 @@ impl DexClients {
             .await
             .map_err(|_| fail("Could not reach Maya Protocol. Check your connection and try again."))?;
         let status = response.status();
-        let bytes = Self::read_body(response).await?;
+        if access_denied(status) || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            return Err(fail(MAYA_UNAVAILABLE));
+        }
+        let bytes = Self::read_body(response, INTERRUPTED).await?;
         if !status.is_success() {
             if let Ok(parsed) = serde_json::from_slice::<MayaErrorBody>(&bytes)
                 && let Some(err) = parsed.error.or(parsed.message)
@@ -246,7 +269,7 @@ impl DexClients {
             return Ok(None);
         }
         let status = response.status();
-        let bytes = Self::read_body(response).await?;
+        let bytes = Self::read_body(response, INTERRUPTED).await?;
         if !status.is_success() {
             return Err(fail(format!(
                 "Could not read NEAR Intents status (HTTP {}).",
@@ -894,6 +917,86 @@ mod tests {
         (clients, server)
     }
 
+    #[test]
+    fn near_bad_request_with_no_liquidity_or_no_reason_suggests_another_swap() {
+        use super::super::{DexDirection, explain_quote_refusal};
+        for body in ["", r#"{"message":"No liquidity available"}"#] {
+            let err = DexClients::near_decode::<Value>(StatusCode::BAD_REQUEST, body.as_bytes()).unwrap_err();
+            assert_eq!(
+                explain_quote_refusal(err, DexDirection::Buy, "BTC").message,
+                "NEAR Intents can't quote this swap right now. Try another amount or coin."
+            );
+        }
+    }
+
+    #[test]
+    fn transient_near_failures_do_not_suggest_a_different_swap() {
+        use super::super::{DexDirection, explain_quote_refusal};
+        for (status, expected) in [
+            (401, NEAR_UNAVAILABLE),
+            (403, NEAR_UNAVAILABLE),
+            (451, NEAR_UNAVAILABLE),
+            (408, NEAR_UNREACHABLE),
+            (504, NEAR_UNREACHABLE),
+            (429, "NEAR Intents is busy. Wait a moment and try again."),
+            (500, "NEAR Intents is unavailable right now. Try again later."),
+            (503, "NEAR Intents is unavailable right now. Try again later."),
+        ] {
+            for body in ["", r#"{"message":"service error"}"#] {
+                let err = DexClients::near_decode::<Value>(StatusCode::from_u16(status).unwrap(), body.as_bytes()).unwrap_err();
+                assert_eq!(explain_quote_refusal(err, DexDirection::Buy, "BTC").message, expected, "{status}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_near_bad_request_with_an_xrp_destination_suggests_a_tag() {
+        use super::super::{DexDirection, explain_quote_refusal, explain_unpayable_destination};
+        let internal = |status| DexClients::near_decode::<Value>(status, br#"{"message":"Internal server error"}"#).unwrap_err();
+        let err = explain_unpayable_destination(internal(StatusCode::BAD_REQUEST), "XRP", "XRP");
+        assert!(err.message.contains("destination tag"));
+        for status in [StatusCode::INTERNAL_SERVER_ERROR, StatusCode::SERVICE_UNAVAILABLE, StatusCode::NOT_FOUND] {
+            let err = explain_unpayable_destination(internal(status), "XRP", "XRP");
+            assert_eq!(err.message, NEAR_UNAVAILABLE);
+            assert!(err.data.is_none());
+        }
+        for chain in ["XRP", "BTC"] {
+            let err = explain_quote_refusal(internal(StatusCode::BAD_REQUEST), DexDirection::Sell, chain);
+            assert_eq!(err.message, NEAR_UNAVAILABLE);
+        }
+    }
+
+    #[test]
+    fn an_invalid_deadline_does_not_suggest_changing_the_amount() {
+        for message in ["deadline is not valid", "deadline is not valid."] {
+            let body = serde_json::json!({ "message": message }).to_string();
+            let err = DexClients::near_decode::<Value>(StatusCode::BAD_REQUEST, body.as_bytes()).unwrap_err();
+            let err = super::super::explain_quote_refusal(err, super::super::DexDirection::Buy, "BTC");
+            assert_eq!(err.message, NEAR_UNAVAILABLE);
+        }
+    }
+
+    #[tokio::test]
+    async fn maya_access_errors_rate_limits_and_outages_do_not_blame_the_swap() {
+        for status in [401, 403, 451, 429, 500, 503] {
+            for body in ["", r#"{"error":"bad destination address"}"#] {
+                let (clients, server) = scripted("/pools", vec![Reply::Status(status, body)]);
+                let err = clients.maya_pools().await.unwrap_err();
+                assert_eq!(err.message, MAYA_UNAVAILABLE, "{status}");
+                assert!(err.data.is_none());
+                assert_eq!(server.join().unwrap(), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_near_body_is_a_connection_problem() {
+        let (clients, server) = scripted_near(vec![Reply::Stall]);
+        let err = clients.near_send(Method::GET, &["v0", "tokens"], &[], None, None).await.unwrap_err();
+        assert_eq!(err.message, NEAR_UNREACHABLE);
+        assert_eq!(server.join().unwrap(), 1);
+    }
+
     #[tokio::test]
     async fn near_tokens_retries_a_stalled_body_and_a_server_error() {
         let (clients, server) = scripted_near(vec![
@@ -911,10 +1014,7 @@ mod tests {
     async fn near_tokens_gives_up_after_the_last_attempt() {
         let (clients, server) = scripted_near(vec![Reply::Stall, Reply::Stall, Reply::Stall]);
         let err = clients.near_tokens().await.unwrap_err();
-        assert_eq!(
-            err.message,
-            "Connection interrupted while reading swap provider response."
-        );
+        assert_eq!(err.message, NEAR_UNREACHABLE);
         assert_eq!(server.join().unwrap(), 3);
     }
 

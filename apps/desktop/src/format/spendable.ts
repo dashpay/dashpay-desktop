@@ -14,7 +14,7 @@ export function pendingCoreDuffs(balance: Balances | null | undefined): number {
  * change alike, but no CoinJoin denomination and nothing locked, reserved or held back. */
 export function arrivingDuffs(coins: readonly Utxo[] | null | undefined): number {
   const arrives = (c: Utxo) =>
-    c.confirmations === 0 && !c.instantLocked && !c.coinjoinDenominated && !c.userLocked && !c.reserved && !c.pendingUnproven && c.excluded === null;
+    c.confirmations === 0 && !c.instantLocked && !c.coinjoinAccount && !c.coinjoinDenominated && !c.userLocked && !c.reserved && !c.pendingUnproven && c.excluded === null;
   return (coins ?? []).filter(arrives).reduce((n, c) => n + c.amount, 0);
 }
 
@@ -34,7 +34,7 @@ export function pendingShortfall(needed: number, spendable: number, pending: num
  * figure's own last digit (0.01 from one coin, 0.0001 below). What no named part accounts for, beyond the CoinJoin
  * figure (which may be why), is said as not available now, from the same threshold up: the two figures never
  * differ with nothing said. `null` when nothing is said or a figure is unread. */
-export type CoreGap = { confirming: number; coinjoin: number; reserved: number; locked: number; unavailable: number };
+export type CoreGap = { confirming: number; coinjoin: number; denominated: number; reserved: number; locked: number; unavailable: number };
 
 export function coreGap(
   home: number | null | undefined,
@@ -43,9 +43,13 @@ export function coreGap(
     balance: Balances | null | undefined;
     coins: readonly Utxo[] | null | undefined;
     coinjoin: CoinJoinMoney | null | undefined;
+    excludesDenominationsInHome?: boolean;
+    /** Home's Dash holds what CoinJoin has: a phone, the mixer idle. */
+    coinjoinInHome?: boolean;
   },
 ): CoreGap | null {
   if (typeof home !== "number" || typeof offered !== "number" || !i.balance) return null;
+  const held = (c: Utxo) => (c.confirmations > 0 || c.instantLocked) && !(c.isCoinbase && c.confirmations < COINBASE_MATURITY) && c.excluded === null;
   let rest = home - offered;
   if (rest <= 0) return null;
   const take = (n: number) => {
@@ -65,14 +69,18 @@ export function coreGap(
   // Locked coins Home's figure holds: settled (not pending), mature, not kept out of every balance. A masternode
   // collateral is locked too, but in the wallet's own lock bucket (`balance.locked`), outside Home's figure. Any doubt
   // under-counts: the rest is then said as not available now, never as locked.
-  const held = (c: Utxo) => (c.confirmations > 0 || c.instantLocked) && !(c.isCoinbase && c.confirmations < COINBASE_MATURITY) && c.excluded === null;
-  const userLocked = sum((c) => c.userLocked && !c.reserved && !c.coinjoinDenominated && held(c));
+  const userLocked = sum((c) => c.userLocked && !c.dustLocked && !c.reserved && !c.coinjoinDenominated && held(c));
   const lockedCoins = Math.max(0, userLocked - Math.max(0, i.balance.locked));
   const locked = shows(lockedCoins) ? take(lockedCoins) : 0;
+  const denominatedCoins = i.excludesDenominationsInHome ? sum((c) => c.coinjoinDenominated && !c.coinjoinAccount && !c.dustLocked && held(c)) : 0;
+  const denominated = shows(denominatedCoins) ? take(denominatedCoins) : 0;
   // A reserve or lock too small to say still accounts for its share.
-  const unaccounted = rest - coinjoin - (reserved ? 0 : reservedCoins) - (locked ? 0 : lockedCoins);
+  // What dust protection keeps out is said nowhere: neither as locked nor as not available. CoinJoin's figure never
+  // has it; Home's Dash has it with the rest of CoinJoin, or not.
+  const dust = sum((c) => c.dustLocked && (!!i.coinjoinInHome || !(c.coinjoinAccount || c.coinjoinDenominated)) && held(c));
+  const unaccounted = rest - dust - coinjoin - (denominated ? 0 : denominatedCoins) - (reserved ? 0 : reservedCoins) - (locked ? 0 : lockedCoins);
   const unavailable = shows(unaccounted) ? unaccounted : 0;
-  return confirming + coinjoin + reserved + locked + unavailable > 0 ? { confirming, coinjoin, reserved, locked, unavailable } : null;
+  return confirming + coinjoin + denominated + reserved + locked + unavailable > 0 ? { confirming, coinjoin, denominated, reserved, locked, unavailable } : null;
 }
 
 export type CoreGapPart = { kind: keyof CoreGap; text: string };
@@ -84,12 +92,13 @@ export function coreGapParts(gap: CoreGap | null, format: (duffs: number) => str
     // Home's word for it: what is still confirming is pending, on every screen.
     confirming: (amount) => t("home.core.pending", { amount }),
     coinjoin: inCoinJoinText,
+    denominated: (amount) => t("home.core.gap.denominated", { amount }),
     reserved: (amount) => t("home.core.gap.reserved", { amount }),
     locked: (amount) => t("home.core.gap.locked", { amount }),
     unavailable: (amount) => t("home.core.gap.unavailable", { amount }),
   };
   // A part too small for the amounts shown ("0.00") is not said; a masked amount (discreet) is.
-  return (["confirming", "coinjoin", "reserved", "locked", "unavailable"] as const)
+  return (["confirming", "coinjoin", "denominated", "reserved", "locked", "unavailable"] as const)
     .filter((k) => gap[k] > 0)
     .map((k) => [k, format(gap[k])] as const)
     .filter(([, s]) => !/\d/.test(s) || /[1-9]/.test(s))

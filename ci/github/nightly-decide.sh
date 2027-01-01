@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # GitHub Actions (nightly.yml, `decide` job): skip a duplicate Nightly run when this exact commit
-# already has a newer-than-all-failures, verified full green Nightly run.
+# already has a newer-than-all-failures, verified full green Nightly run, and a scheduled one when main
+# already had its Nightly today: GitHub can start the schedule hours late, after somebody started one by hand.
 #
 #   ci/github/nightly-decide.sh
 #
-# Appends `run=true` or `run=false` to $GITHUB_OUTPUT. Fails open (`run=true`) on any API error,
+# Appends `run=true` or `run=false` to $GITHUB_OUTPUT, and `today=true` when main already had its Nightly
+# today: such a run proves nothing, so it reports nothing. Fails open (`run=true`) on any API error,
 # forced dispatch (`FORCE=true`), re-run attempt (`GITHUB_RUN_ATTEMPT > 1`), or when any newer
 # non-PR run on this commit failed, was cancelled, or is still unfinished — preserving clean-CI
 # release gating (`ci/release/stable-gate.sh`).
 #
-# Needs: gh, jq, GH_TOKEN, GH_REPO, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_OUTPUT.
+# Needs: gh, jq, GH_TOKEN, GH_REPO, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_EVENT_NAME, GITHUB_OUTPUT.
 set -euo pipefail
 
 repo=${GH_REPO:?}
@@ -32,6 +34,36 @@ fi
 if [[ "$attempt" =~ ^[0-9]+$ ]] && ((attempt > 1)); then
   echo "nightly-decide: run attempt $attempt > 1; running all suites"
   emit true
+fi
+
+# nightly_of_today: the id of a run on main, scheduled or started by hand, that was created this UTC day and was not
+# cancelled; empty when there is none. It counts once its jobs show that its suites were chosen to run: GitHub lists
+# them when `decide` is done. One that skipped them, ended without them or has not decided yet does not count, so this
+# one runs: a nightly too many is better than none. Of two scheduled ones, the later gives way.
+nightly_of_today() {
+  local runs id tested
+  runs=$(gh api "repos/$repo/actions/workflows/nightly.yml/runs?branch=main&created=%3E%3D$(date -u +%F)&per_page=100") || return 1
+  runs=$(jq -r --arg self "$self" '.workflow_runs[]
+    | select((.event == "workflow_dispatch" or (.event == "schedule" and .id < ($self | tonumber))) and .head_branch == "main"
+        and .conclusion != "cancelled" and (.id | tostring) != $self)
+    | .id' <<<"$runs") || return 1
+  while read -r id; do
+    [[ -n "$id" ]] || continue
+    # `decide` skips all suites or none.
+    tested=$(gh api --paginate "repos/$repo/actions/runs/$id/jobs?per_page=100") || return 1
+    tested=$(jq -rs 'any(.[].jobs[]; .name == "Regtest suites (T1)" and .conclusion != "skipped")' <<<"$tested") || return 1
+    if [[ "$tested" == true ]]; then echo "$id"; return 0; fi
+  done <<<"$runs"
+}
+
+if [[ "${GITHUB_EVENT_NAME:-}" == schedule ]]; then
+  if ! today=$(nightly_of_today); then
+    echo "::warning::nightly-decide: cannot tell whether main already had its Nightly today" >&2
+  elif [[ -n "$today" ]]; then
+    echo "::notice::nightly-decide: run $today is today's Nightly on main; skipping this scheduled one"
+    echo "today=true" >> "$out"
+    emit false
+  fi
 fi
 
 if ! runs_json=$(gh api "repos/$repo/actions/workflows/nightly.yml/runs?head_sha=$sha&per_page=100"); then
@@ -63,6 +95,7 @@ required_jobs='[
   "UI tests (Playwright WebKit, visual), shard 1 of 3",
   "UI tests (Playwright WebKit, visual), shard 2 of 3",
   "UI tests (Playwright WebKit, visual), shard 3 of 3",
+  "Tauri E2E against dashd (onboarding, settings, tools)",
   "Deep links (linux)",
   "Deep links (macos)",
   "Deep links (windows)",

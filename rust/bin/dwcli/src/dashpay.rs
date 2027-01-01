@@ -45,7 +45,7 @@ use dw_engine::platform::{
     MovePurpose, MoveToCoreQuote, NameError, PlatformError, PrivateDetails, ProfileBaseline,
     ProfileEdit, ProfileError, RegistrationError, RegistrationFunding, RegistrationRequest,
     RegistrationWait, ScannedCode, ShieldedError, ShieldedMoveTo, ShieldedSpendKind,
-    WithdrawAmount, check_username,
+    ShieldedStatus, WithdrawAmount, check_username,
 };
 use dw_engine::{
     ContactRecipient, Engine, EngineError, NetworkSession, PreparedSummary, PreparedTx,
@@ -171,6 +171,18 @@ pub enum ShieldedCmd {
     Status,
     /// Run a sync pass now and show the status, or report a local hold.
     Sync,
+    /// The fundraising address (diversifier index 1) and how many notes
+    /// the Shielded balance has received, spent ones and change included.
+    /// A fresh process has scanned nothing, so it runs a sync pass first
+    /// when the count is not known yet (`null` if that pass did not
+    /// complete; a failed sync fails the command, `shielded.sync_failed`
+    /// when the pass reports a failure). The incoming viewing key, which
+    /// shows every payment the balance receives, only with
+    /// `--reveal-viewing-key` (a `revealSecret` grant).
+    Fundraising {
+        #[arg(long)]
+        reveal_viewing_key: bool,
+    },
     /// The shielded receive address, or with `--new` another of the same
     /// account, new on every call.
     Address {
@@ -967,6 +979,7 @@ fn registration_params(e: &RegistrationError) -> Value {
         | R::FundingCancelled
         | R::NotSynced
         | R::CoinsLocked
+        | R::CoinsChanged
         | R::QuoteChanged
         | R::Refunded
         | R::PaymentConsumed
@@ -978,8 +991,13 @@ fn registration_params(e: &RegistrationError) -> Value {
             json!({"draft": draft, "wait_secs": wait_secs})
         }
         R::InProgress { draft } => json!({"draft": draft}),
-        R::FundingInsufficient { needed, available } => {
-            json!({"needed": needed, "available": available})
+        R::FundingInsufficient {
+            needed,
+            available,
+            held,
+            held_reason,
+        } => {
+            json!({"needed": needed, "available": available, "held": held, "held_reason": held_reason.map(|r| r.as_str())})
         }
         R::Recoverable { draft } => json!({"draft": draft}),
         R::Name(n) => name_params(n),
@@ -1021,12 +1039,18 @@ fn avatar_params(e: &AvatarError) -> Value {
 
 fn credits_params(e: &CreditsError) -> Value {
     match e {
-        CreditsError::FundingInsufficient { needed, available } => {
-            json!({"needed": needed, "available": available})
+        CreditsError::FundingInsufficient {
+            needed,
+            available,
+            held,
+            held_reason,
+        } => {
+            json!({"needed": needed, "available": available, "held": held, "held_reason": held_reason.map(|r| r.as_str())})
         }
         CreditsError::BelowMinimum { min, .. } => json!({"min": min}),
-        CreditsError::CoinsLocked
-        | CreditsError::QuoteChanged
+        CreditsError::CoinsLocked => json!({}),
+        CreditsError::MaxHeld { reason } => json!({"reason": reason.as_str()}),
+        CreditsError::QuoteChanged
         | CreditsError::TipChanged
         | CreditsError::CoinsChanged
         | CreditsError::MixingActive
@@ -1055,8 +1079,9 @@ fn shielded_params(e: &ShieldedError) -> Value {
             json!({"protocol_version": protocol_version, "activation_version": activation_version})
         }
         ShieldedError::NotSynced { reason } => json!({"reason": reason}),
-        ShieldedError::CoinsLocked
-        | ShieldedError::UnrecordedSpend
+        ShieldedError::CoinsLocked => json!({}),
+        ShieldedError::MaxHeld { reason } => json!({"reason": reason.as_str()}),
+        ShieldedError::UnrecordedSpend
         | ShieldedError::TipPending
         | ShieldedError::SpendPending
         | ShieldedError::SpendRefused
@@ -1066,9 +1091,16 @@ fn shielded_params(e: &ShieldedError) -> Value {
         | ShieldedError::CoinsChanged => json!({}),
         ShieldedError::CoinsUnconfirmed { coins } => json!({"coins": coins}),
         ShieldedError::InvalidAddress { detail } => json!({"detail": detail}),
-        ShieldedError::InsufficientFunds { needed, available }
-        | ShieldedError::FundingInsufficient { needed, available } => {
+        ShieldedError::InsufficientFunds { needed, available } => {
             json!({"needed": needed, "available": available})
+        }
+        ShieldedError::FundingInsufficient {
+            needed,
+            available,
+            held,
+            held_reason,
+        } => {
+            json!({"needed": needed, "available": available, "held": held, "held_reason": held_reason.map(|r| r.as_str())})
         }
         ShieldedError::BelowMinimum { min, .. } => json!({"min": min}),
         ShieldedError::ShieldPending { txid }
@@ -1846,11 +1878,38 @@ fn platform_addr_cmd(ctx: &Ctx, cmd: PlatformAddrCmd) -> Result<Value, CliError>
     }
 }
 
+/// A sync pass that reports a failure, as the command's error.
+fn synced(status: &ShieldedStatus) -> Result<(), CliError> {
+    if !status.last_pass_failed {
+        return Ok(());
+    }
+    Err(CliError::new(
+        "shielded.sync_failed",
+        "the Shielded sync pass failed",
+        json!({ "reason": status.last_pass_failure_reason }),
+    ))
+}
+
 fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
     let dp = ctx.dashpay()?;
     match cmd {
         ShieldedCmd::Status => out(ctx.block_on(dp.shielded_status())?),
         ShieldedCmd::Sync => out(ctx.block_on(dp.shielded_sync())?),
+        ShieldedCmd::Fundraising { reveal_viewing_key } => {
+            let mut fundraising = ctx.block_on(dp.shielded_fundraising())?;
+            if fundraising.received_notes.is_none() {
+                synced(&ctx.block_on(dp.shielded_sync())?)?;
+                fundraising = ctx.block_on(dp.shielded_fundraising())?;
+            }
+            if !reveal_viewing_key {
+                return out(fundraising);
+            }
+            let grant = ctx.grant(&dp, GrantPurpose::RevealSecret)?;
+            let key = ctx.block_on(dp.reveal_shielded_viewing_key(grant))?;
+            let mut shown = out(fundraising)?;
+            shown["viewing_key"] = Value::from(key.key.as_str());
+            Ok(shown)
+        }
         ShieldedCmd::Address { new: false } => out(ctx.block_on(dp.shielded_receive_address())?),
         ShieldedCmd::Address { new: true } => out(ctx.block_on(dp.shielded_new_address())?),
         ShieldedCmd::Shield { duffs, quote_only } => {
@@ -3078,12 +3137,13 @@ mod tests {
         // With no hold, the status omits last_pass_failure_reason.
         (
             "shielded status",
-            r#"{"ok":true,"result":{"active":true,"protocol_version":14,"activation_version":12,"ready":false,"balance":0,"pending":0,"pending_shields":[],"unresolved_spends":[],"held_spends":[],"held":0,"unrecorded_spends":[],"synced_index":null,"last_sync_at":null,"syncing":false,"prover_ready":false,"spends_available":false,"account":"bound","scan":null,"last_pass_failed":false}}"#,
+            r#"{"ok":true,"result":{"active":true,"protocol_version":14,"activation_version":12,"ready":false,"balance":0,"unseen":0,"pending":0,"pending_shields":[],"unresolved_spends":[],"held_spends":[],"held":0,"unrecorded_spends":[],"synced_index":null,"last_sync_at":null,"syncing":false,"prover_ready":false,"spends_available":false,"account":"bound","scan":null,"last_pass_failed":false}}"#,
         ),
         ("shielded sync", NO_PLATFORM),
         // This build cannot spend from Shielded: no receive address is
         // issued and no way into or out of the pool is quoted.
         ("shielded address", NO_PLATFORM),
+        ("shielded fundraising", NO_PLATFORM),
         ("shielded address --new", NO_PLATFORM),
         ("shielded shield --duffs 100000", NO_PLATFORM),
         (
@@ -3334,6 +3394,7 @@ mod tests {
         ("shielded status", "DashPay.shielded_status"),
         ("shielded sync", "DashPay.shielded_sync"),
         ("shielded address", "DashPay.shielded_receive_address"),
+        ("shielded fundraising", "DashPay.shielded_fundraising"),
         ("shielded address --new", "DashPay.shielded_new_address"),
         ("shielded shield --duffs 100000", "DashPay.shield_quote"),
         ("shielded shield-resume ab12", "DashPay.resume_shield"),
@@ -3389,6 +3450,29 @@ mod tests {
             wallet: None,
         };
         exec(&base, cmd, &mut &SECRET[..], &mut std::io::sink())
+    }
+
+    /// `shielded fundraising` fails when its sync pass reports a failure,
+    /// rather than answering `received_notes: null` with `ok: true`.
+    #[test]
+    fn a_failed_fundraising_sync_fails_the_command() {
+        let status = |failed: bool, reason: Option<&str>| -> ShieldedStatus {
+            serde_json::from_value(json!({
+                "active": true, "protocol_version": 14, "activation_version": 12, "ready": false,
+                "balance": 0, "unseen": 0, "pending": 0, "pending_shields": [], "unresolved_spends": [],
+                "held_spends": [], "held": 0, "unrecorded_spends": [], "synced_index": null,
+                "last_sync_at": null, "syncing": false, "prover_ready": false,
+                "spends_available": false, "account": "bound", "scan": null,
+                "last_pass_failed": failed, "last_pass_failure_reason": reason,
+            }))
+            .unwrap()
+        };
+        assert!(super::synced(&status(false, None)).is_ok());
+        let failed = super::synced(&status(true, None)).unwrap_err();
+        assert_eq!(failed.code, "shielded.sync_failed");
+        assert_eq!(failed.params, json!({ "reason": null }));
+        let held = super::synced(&status(true, Some("history_import"))).unwrap_err();
+        assert_eq!(held.params, json!({ "reason": "history_import" }));
     }
 
     #[test]

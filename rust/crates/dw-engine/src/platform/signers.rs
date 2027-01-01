@@ -64,7 +64,7 @@ use platform_wallet::{
 };
 use zeroize::Zeroizing;
 
-use super::keys_policy::{self, KeySpec, key_path};
+use super::keys_policy::{self, KeySpec};
 use super::lease::{FundingRelease, SignatureCount};
 use crate::EngineError;
 
@@ -83,8 +83,8 @@ fn require_scope(signer: &VaultSigner, scope: SignerScope) -> Result<(), EngineE
 ///
 /// A key is found by its DIP-13 slot: `m/9'/coin'/5'/0'/0'/identity'/key'`,
 /// with the key index equal to the key id (platform-wallet keeps them equal,
-/// `identity_ops.rs:513-518`) and the identity index one of the wallet's
-/// identities this signer was built for. The key derived there must be the
+/// `identity_ops.rs:513-518`), or 0 for a MASTER key, and the identity index
+/// one of the wallet's identities this signer was built for. The key derived there must be the
 /// on-chain key (its compressed public key or HASH160) before anything is
 /// signed, the check `dash_sdk_sign_with_mnemonic_resolver_and_path` makes
 /// with `expected_key_data`. ECDSA keys only, as the resolver
@@ -162,7 +162,7 @@ impl VaultIdentitySigner {
         keys_policy::unique_specs(specs)?;
         let mut keys = BTreeMap::new();
         for spec in specs {
-            let path = key_path(self.signer.network(), identity_index, spec.id)?;
+            let path = keys_policy::spec_path(self.signer.network(), identity_index, spec)?;
             let public_key = self.signer.public_key(&path).await?;
             keys.insert(spec.id, keys_policy::spec_key(spec, &public_key));
         }
@@ -179,9 +179,11 @@ impl VaultIdentitySigner {
         self
     }
 
-    /// The slot `keys_policy` derives the key at.
-    fn slot(&self, identity_index: u32, key: &IdentityPublicKey) -> Option<DerivationPath> {
-        key_path(self.signer.network(), identity_index, key.id()).ok()
+    /// The slots `keys_policy` may have derived the key at, in each of the
+    /// identities.
+    fn slots(&self, key: &IdentityPublicKey) -> impl Iterator<Item = DerivationPath> {
+        let network = self.signer.network();
+        (self.identity_indices.iter()).flat_map(move |&i| keys_policy::key_paths(network, i, key))
     }
 
     fn supported(key: &IdentityPublicKey) -> bool {
@@ -223,10 +225,7 @@ impl Signer<IdentityPublicKey> for VaultIdentitySigner {
             },
             None => None,
         };
-        for &identity_index in &self.identity_indices {
-            let Some(path) = self.slot(identity_index, key) else {
-                continue;
-            };
+        for path in self.slots(key) {
             match self
                 .signer
                 .sign_identity(&path, key.data().as_slice(), data)
@@ -237,7 +236,7 @@ impl Signer<IdentityPublicKey> for VaultIdentitySigner {
                     }
                     return Ok(signature.to_vec().into());
                 }
-                // Not this identity's key: try the next identity.
+                // Not the key of this slot: try the next.
                 Err(SignerError::KeyMismatch(_)) => continue,
                 Err(e) => {
                     if let Some(count) = &self.count {
@@ -273,21 +272,19 @@ impl Signer<IdentityPublicKey> for VaultIdentitySigner {
         Self::supported(key)
             && self.allowed(key)
             && !self.count.as_ref().is_some_and(|c| c.closed())
-            && self.identity_indices.iter().any(|&i| {
-                self.slot(i, key).is_some_and(|path| {
-                    match self
-                        .signer
-                        .identity_key_matches(&path, key.data().as_slice())
-                    {
-                        Ok(matches) => matches,
-                        Err(e) => {
-                            if let Some(count) = &self.count {
-                                count.observe_err(&e);
-                            }
-                            false
+            && self.slots(key).any(|path| {
+                match self
+                    .signer
+                    .identity_key_matches(&path, key.data().as_slice())
+                {
+                    Ok(matches) => matches,
+                    Err(e) => {
+                        if let Some(count) = &self.count {
+                            count.observe_err(&e);
                         }
+                        false
                     }
-                })
+                }
             })
     }
 }
@@ -405,7 +402,7 @@ pub struct CountingFundingSigner {
 #[derive(Debug)]
 struct CheckedInputs {
     free: Arc<std::collections::HashSet<OutPoint>>,
-    refused: std::sync::atomic::AtomicBool,
+    refused: std::sync::OnceLock<OutPoint>,
 }
 
 /// What one drain's build must spend and pay: the plan's coins (outpoint,
@@ -608,15 +605,16 @@ impl CountingFundingSigner {
     /// credited since that read (one awaiting its history event, say) could
     /// be taken. Such a build is refused when the builder shows it, before
     /// any signature, and the call abandoned, as [`Self::with_input_cap`]'s;
-    /// the funding reads `CoinsLocked` and the next attempt reads the coins
-    /// again. A drain checks its own plan instead ([`Self::with_drain_cap`]).
+    /// the funding reports the refused input. Ordinary held coins are
+    /// fenced out before this check. A drain
+    /// checks its own plan instead ([`Self::with_drain_cap`]).
     pub(crate) fn with_checked_inputs(
         mut self,
         free: Arc<std::collections::HashSet<OutPoint>>,
     ) -> Self {
         self.checked = Some(Arc::new(CheckedInputs {
             free,
-            refused: std::sync::atomic::AtomicBool::new(false),
+            refused: std::sync::OnceLock::new(),
         }));
         self
     }
@@ -624,7 +622,11 @@ impl CountingFundingSigner {
     /// Whether the build was refused for an input its funding's coin check
     /// did not read free ([`Self::with_checked_inputs`]).
     pub(crate) fn coins_changed(&self) -> bool {
-        (self.checked.as_ref()).is_some_and(|c| c.refused.load(std::sync::atomic::Ordering::SeqCst))
+        self.refused_input().is_some()
+    }
+
+    pub(crate) fn refused_input(&self) -> Option<&OutPoint> {
+        self.checked.as_ref()?.refused.get()
     }
 
     /// Signs only `plan`'s build: one whose inputs or outputs are not the
@@ -801,9 +803,7 @@ impl key_wallet::Signer for CountingFundingSigner {
             && self.drain.is_none()
             && let Some(outside) = inputs.iter().find(|u| !checked.free.contains(&u.outpoint))
         {
-            checked
-                .refused
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = checked.refused.set(outside.outpoint);
             self.count.abandon();
             return Err(SignerError::PathNotAllowed(format!(
                 "input {} is not a coin the funding's check read free",
@@ -847,6 +847,9 @@ fn provider_error(e: SignerError) -> PlatformWalletError {
 #[derive(Debug, Clone)]
 pub struct VaultContactCrypto {
     signer: VaultSigner,
+    /// How often an extended public key was asked for.
+    #[cfg(test)]
+    pub(crate) asked: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl VaultContactCrypto {
@@ -854,7 +857,11 @@ impl VaultContactCrypto {
     /// or `Vault::platform_signer` under a `PlatformOp` grant).
     pub fn new(signer: VaultSigner) -> Result<Self, EngineError> {
         require_scope(&signer, SignerScope::DashPayCrypto)?;
-        Ok(Self { signer })
+        Ok(Self {
+            signer,
+            #[cfg(test)]
+            asked: Default::default(),
+        })
     }
 
     /// `contact_info_open`, telling a document apart from the signer: one
@@ -888,6 +895,8 @@ impl ContactCryptoProvider for VaultContactCrypto {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        #[cfg(test)]
+        (self.asked).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.signer
             .extended_public_key(path)
             .await

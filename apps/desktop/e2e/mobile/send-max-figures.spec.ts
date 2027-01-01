@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { fromMore, openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Each takes 20 to 30 s on a loaded runner: the slow budget, not the 30 s default.
 test.slow();
@@ -34,6 +35,7 @@ async function openSend(page: Page) {
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("compact-title").tap();
   await page.getByTestId("pay-max").waitFor();
 }
@@ -146,6 +148,7 @@ test("Max in mDASH, then the unit changes to duffs: Send starts over, so no figu
   await page.getByTestId("money-send").tap();
   await expect(page.getByTestId("pay-amount")).toHaveValue("");
   await page.getByTestId("pay-address").fill(ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-max")).toHaveAttribute("aria-pressed", "false");
 });

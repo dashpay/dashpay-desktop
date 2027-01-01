@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type TestInfo } from "./base";
 import { seriousAxeViolations } from "../axe";
-import { fontsReady, THEMES, type Theme } from "../helpers";
+import { fontsReady, THEMES, type Theme, sendFromDash } from "../helpers";
 import { confirmPrompt, fromMore, horizontalOverflow, openActivity, openPhone, settle, tab } from "./phone";
 
 // The phone screens side by side: fiat wherever a price shows (the `fiat` scenario is Mainnet with a
@@ -42,6 +42,7 @@ async function openSend(page: Page, scenario: string, theme: Theme) {
 async function openReview(page: Page, theme: Theme) {
   await openSend(page, "fiat", theme);
   await page.getByTestId("pay-address").fill(MAINNET_ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -76,6 +77,7 @@ for (const theme of THEMES) {
     test("fiat: Send's amount switches to USD and back with the keypad up", async ({ page }, info) => {
       await openSend(page, "fiat", theme);
       await page.getByTestId("pay-address").fill(MAINNET_ADDRESS);
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap();
       await expect(page.getByTestId("amount-keypad")).toBeVisible();
       await page.getByTestId("pay-amount-toggle").tap();
@@ -183,7 +185,6 @@ for (const theme of THEMES) {
       await details.getByTestId("tx-abandon-confirm").tap();
       const note = details.getByTestId("tx-action-note");
       await expect(note).toHaveText("Restart DashPay, run Rescan from the wallet's birth, then try Abandon again.");
-      await note.scrollIntoViewIfNeeded();
       await expect(note).toBeInViewport({ ratio: 1 });
       expect(await horizontalOverflow(page)).toEqual([]);
       await expect(details.getByTestId("tx-abandon-confirm")).toBeEnabled();

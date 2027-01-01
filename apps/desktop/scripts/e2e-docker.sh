@@ -17,7 +17,8 @@ app=$PWD
 repo=$(cd ../.. && pwd)
 playwright=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
 pnpm_version=$(node -p 'require("./package.json").packageManager.split("@")[1]')
-image="mcr.microsoft.com/playwright:v${playwright}-noble"
+playwright_digest="sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5"
+image="mcr.microsoft.com/playwright:v${playwright}-noble@${playwright_digest}"
 cache=${DW_E2E_CACHE:-$app/.e2e-cache}
 # Docker would create a missing mount point as root, and a later `pnpm install` on the host would fail.
 mkdir -p "$cache/node_modules" "$app/node_modules"
@@ -52,6 +53,9 @@ docker run --rm --init --ipc=host --ulimit core=0 --user "$(id -u):$(id -g)" \
   -e CI=1 -e HOME=/cache/home -e npm_config_cache=/cache/npm -e DW_VISUAL="${DW_VISUAL:-}" -e DW_README_SHOTS="${DW_README_SHOTS:-}" -e DW_PIN_SHAKE_SHOTS="${DW_PIN_SHAKE_SHOTS:-}" "${shots[@]}" \
   -v "$repo:$repo" -v "$cache/node_modules:$app/node_modules" -v "$cache:/cache" -w "$app" "$image" \
   bash -euo pipefail -c '
+    want=$(node -p '\''require("./package.json").devDependencies["@playwright/test"]'\'')
+    img=$(node -p '\''JSON.parse(require("fs").readFileSync("/ms-playwright/.docker-info", "utf8")).driverVersion'\'')
+    [[ "$img" == "$want" ]] || { echo "e2e-docker: image has Playwright $img, package.json pins $want (update playwright_digest)" >&2; exit 1; }
     npm install --global --prefix /cache/npm-global "pnpm@$0" >/dev/null
     export PATH=/cache/npm-global/bin:$PATH
     pnpm install --frozen-lockfile --store-dir /cache/pnpm-store

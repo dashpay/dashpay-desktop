@@ -420,7 +420,8 @@ impl NetworkSession {
         for lock in locks {
             if !done.contains(lock) {
                 done.extend(
-                    (self.abandon_inner_funding(&manager, wallet_id, *lock, own, None)).await?,
+                    (self.abandon_inner_funding(&manager, wallet_id, *lock, own, None, None))
+                        .await?,
                 );
             }
         }

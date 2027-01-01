@@ -281,6 +281,7 @@ interface Filter {
   dateTo: number | null;
   /** Untrimmed; `null` when blank. */
   text: string | null;
+  textTxids: string[];
   minAmount: number | null;
   watchOnly: WatchOnlyFilterName;
 }
@@ -293,6 +294,7 @@ function filterOf(r: HistoryRequest): Filter {
     dateFrom: r.dateFrom ?? null,
     dateTo: r.dateTo ?? null,
     text: r.text != null && rustTrim(r.text) !== "" ? r.text : null,
+    textTxids: r.textTxids ?? [],
     minAmount: r.minAmount ?? null,
     watchOnly: r.watchOnly ?? "all",
   };
@@ -304,7 +306,7 @@ function queryTag(f: Filter, sort: HistorySortName): bigint {
   const debug =
     `HistoryFilter { types: ${list(f.types)}, categories: ${list(f.categories)}, statuses: ${list(f.statuses)}, ` +
     `date_from: ${debugOpt(f.dateFrom)}, date_to: ${debugOpt(f.dateTo)}, ` +
-    `text: ${f.text == null ? "None" : `Some(${rustDebugStr(f.text)})`}, min_amount: ${debugOpt(f.minAmount)}, ` +
+    `text: ${f.text == null ? "None" : `Some(${rustDebugStr(f.text)})`}, text_txids: [${f.textTxids.map(rustDebugStr).join(", ")}], min_amount: ${debugOpt(f.minAmount)}, ` +
     `watch_only: ${variant(f.watchOnly)} }|${variant(sort)}`;
   let h = 0xcbf2_9ce4_8422_2325n;
   for (const b of new TextEncoder().encode(debug)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x0100_0000_01b3n);
@@ -339,7 +341,8 @@ function matches(r: TxRow, f: Filter, needle: string | null): boolean {
       !!r.address?.toLowerCase().includes(needle) ||
       !!r.label?.toLowerCase().includes(needle) ||
       (r.purpose?.kind === "usernameRegistration" && r.purpose.username.toLowerCase().includes(needle)) ||
-      shownNames(r).some((name) => name.includes(needle))
+      shownNames(r).some((name) => name.includes(needle)) ||
+      f.textTxids.includes(r.txid)
     );
   return true;
 }

@@ -102,6 +102,7 @@ fn kill9_r10_topup_killed_with_its_lock_tracked_funds_once() {
             identity_index: 0,
             identity: Some(b58(identity())),
             state: DispatchState::MaybeSent,
+            worked_on: None,
         }]
     );
     // Never funded again while it may be out.

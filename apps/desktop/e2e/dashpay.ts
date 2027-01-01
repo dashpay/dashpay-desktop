@@ -49,10 +49,73 @@ export const CHIP_TEXT: Record<string, string> = {
   namesUnknown: "Username not loaded",
 };
 
-export async function continueWithoutMixing(page: Page) {
-  const button = page.getByTestId("mix-dash-first-continue");
-  await expect(button.or(page.getByTestId("registration-name-field"))).toBeVisible();
-  if (await button.isVisible()) await button.click();
+export async function mixedWait(page: Page, state: "mixing" | "plan failed" | "unconfirmed") {
+  await page.evaluate((state) => {
+    const f = window.__dwFixture!;
+    if (state === "plan failed") f.fail("mixed_coins_sweep_plan", "none");
+    if (state !== "mixing") return;
+    const walletId = f.world.wallets[0].summary.walletId;
+    f.world.coinjoin.settings.enabled = true;
+    f.world.coinjoin.mixers[walletId] = {
+      state: "mixing", stopReason: null, status: { kind: "idle" }, sessions: [], queueSize: 0,
+      progress: { overallPercent: 50, denominatedPercent: 100, partiallyMixedPercent: 50, mixedPercent: 50, averageRounds: 2 },
+    };
+    f.emit({ kind: "coinJoin", network: f.world.launch.network.dirName, walletId });
+  }, state);
+  await setDash(page, 10_000_100, state === "unconfirmed" ? "confirming" : "spendable", "mixed");
+  const part = state === "unconfirmed" ? "pending" : "in CoinJoin";
+  await expect(page.getByTestId("join-shortfall")).toHaveText(`Only unmixed Dash can pay for a username. Your Dash can’t be used for this yet: 0.10 tDASH ${part}.`);
+  await expect(page.getByTestId("join-create")).toBeDisabled();
+  expect(await page.evaluate(() => window.__dwFixture!.calls.includes("mixed_coins_sweep_plan"))).toBe(state === "plan failed");
+}
+
+export async function mixedJoin(page: Page, phone: boolean) {
+  const line = page.getByTestId("join-shortfall");
+  await expect(line).toContainText("Add about 0.031");
+  expect(await page.getByTestId("join-readiness").innerText()).not.toMatch(/mix|coinjoin/i);
+  const reason = "Only unmixed Dash can pay for a username.";
+  await setDash(page, 1_000_010, "spendable", "mixed");
+  await expect(line).toHaveText(reason + " Add about 0.031 tDASH that isn't mixed.");
+  await expect(page.getByTestId("join-receive")).toBeEnabled();
+  await setDash(page, 10_000_100, "locked", "mixed");
+  await expect(line).toContainText(reason + " Your Dash can’t be used for this yet:");
+  await expect(page.getByTestId("join-create")).toBeDisabled();
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
+  await expect(line).toContainText("locked.");
+  await expect(line).not.toContainText(/[0-9]/);
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await expect(line).toHaveText(reason + " Move mixed Dash back to your Dash wallet first.");
+  const move = page.getByTestId("join-move");
+  await expect(move).toBeEnabled();
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "toggleDiscreet" }));
+  await expect(line).toHaveText(reason + " Move mixed Dash back to your Dash wallet first.");
+  await move.click();
+  await expect(page.getByTestId("transfer-from")).toHaveAttribute("data-pool", "mixed");
+  await expect(page.getByTestId("transfer-to")).toHaveAttribute("data-pool", "core");
+  await page.getByTestId("transfer-continue").click();
+  await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-destination", "wallet");
+  await authorize(page, page.getByTestId("move-mixed-confirm"));
+  await expect(page.getByTestId("move-mixed-body")).toHaveAttribute("data-outcome", "done");
+  await page.getByTestId("move-mixed-close").click();
+  if (phone) await page.getByTestId("tab-contacts").tap();
+  else await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "joinDashPay" }));
+  await expect(line).toHaveText("Your Dash is arriving. You can create a username once it confirms.");
+  await expect(page.getByTestId("join-create")).toBeDisabled();
+  const output = await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    const wallet = f.world.wallets[0];
+    const [coin] = wallet.coins;
+    coin.confirmations = 1;
+    const b = wallet.summary.balances!;
+    wallet.summary = { ...wallet.summary, balances: { ...b, confirmed: coin.amount, unconfirmed: 0 } };
+    f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId, balances: wallet.summary.balances });
+    return [wallet.coins.length, coin.amount, coin.coinjoinDenominated, coin.coinjoinRounds, coin.coinjoinAccount];
+  });
+  expect(output).toEqual([1, 10_000_100 - 192, false, null, false]);
+  await expect(page.getByTestId("join-create")).toBeEnabled();
+  await page.getByTestId("join-create").click();
+  if (!phone) await page.getByTestId("privacy-without").click();
+  await expect(page.getByTestId("registration-name-field")).toBeVisible();
 }
 
 /** On "Make your username private": the Dash wallet, then the name step. With Shielded able to pay
@@ -65,7 +128,6 @@ export async function payFromDashWallet(page: Page) {
     await page.getByTestId("pay-with-core").getByRole("radio").check();
     await page.getByTestId("registration-next").click();
   }
-  await continueWithoutMixing(page);
   await page.getByTestId("registration-name-field").waitFor();
 }
 
@@ -88,9 +150,10 @@ export async function setShielded(page: Page, world: Record<string, unknown>) {
 }
 
 /** The Dash wallet holds `duffs` alone: spendable, still confirming as a payment that arrives, or locked. */
-export async function setDash(page: Page, duffs: number, how: "spendable" | "confirming" | "locked" = "spendable") {
-  await page.evaluate(({ duffs, how }) => {
+export async function setDash(page: Page, duffs: number, how: "spendable" | "confirming" | "locked" = "spendable", source: "plain" | "restored" | "mixed" = "plain") {
+  await page.evaluate(({ duffs, how, source }) => {
     const confirming = how === "confirming";
+    const mixed = source !== "plain";
     const spendable = how === "spendable";
     const f = window.__dwFixture!;
     const w = f.world.wallets[0];
@@ -100,27 +163,28 @@ export async function setDash(page: Page, duffs: number, how: "spendable" | "con
       outpoint: { txid: "7a".repeat(32), vout: 0 },
       address: "yXbH3JxbVWgEzq6aZDyEbNQx5PtUfZvvXZ",
       amount: duffs,
-      confirmations: 0,
+      confirmations: mixed && !confirming ? 6 : 0,
       blockHeight: null,
       timestamp: null,
-      instantLocked: !confirming,
+      instantLocked: !mixed && !confirming,
       chainLocked: false,
       userLocked: how === "locked",
       reserved: false,
       label: null,
       isChange: false,
       isCoinbase: false,
-      coinjoinDenominated: false,
-      coinjoinRounds: null,
-      coinjoinAccount: false,
+      coinjoinDenominated: mixed,
+      coinjoinRounds: mixed ? f.world.coinjoin.settings.rounds : null,
+      coinjoinAccount: source === "mixed",
       spendable,
-      assetLockSpendable: spendable,
+      assetLockSpendable: !mixed && spendable,
       excluded: null,
       pendingUnproven: false,
-      receivedUnconfirmed: confirming,
+      dustLocked: false, masternodeHeld: false, receivedUnconfirmed: confirming,
     }];
+    f.world.coinjoin.restoredOutpoints = source === "restored" ? [`${w.coins[0].outpoint.txid}:0`] : [];
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
-  }, { duffs, how });
+  }, { duffs, how, source });
 }
 
 /** The wallet starts syncing again, or has synced. */

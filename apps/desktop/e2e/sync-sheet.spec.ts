@@ -154,6 +154,23 @@ test("a long look through past blocks says what it does, how far it is and to ke
   await expect(page.getByTestId("sync-sheet-stalled")).toHaveCount(0);
 });
 
+test("a computer is not told to stay on the screen: its sync goes on behind other windows", async ({ page }) => {
+  await page.goto(fixtureUrl("sync-long-scan", "light"));
+  await page.getByTestId("toolbar").waitFor();
+  await page.waitForTimeout(6_000);
+  await expect(page.getByTestId("status-bar")).toContainText("32%");
+  await expect(page.getByTestId("keep-on-screen")).toHaveCount(0);
+  await page.evaluate(() => {
+    const fx = window.__dwFixture!;
+    fx.world.sync = { ...fx.world.sync, scan: null };
+    fx.emit({ kind: "sync", network: fx.world.launch.network.dirName, status: fx.world.sync });
+  });
+  await page.getByTestId("status-sync").click();
+  await expect(page.getByTestId("sync-sheet-state")).toBeVisible();
+  await expect(page.getByTestId("sync-sheet-scan")).toHaveCount(0);
+  await expect(page.getByTestId("sync-sheet-keep-open")).toHaveCount(0);
+});
+
 test("a look that began again further back says so", async ({ page }) => {
   await page.goto(fixtureUrl("sync-scan-went-back", "light"));
   await page.getByTestId("toolbar").waitFor();

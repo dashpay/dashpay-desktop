@@ -1882,8 +1882,14 @@ mod status_lock_tests;
 #[path = "shielded_history_restart_tests.rs"]
 mod history_restart_tests;
 
+#[path = "shielded_fundraising_tests.rs"]
+mod fundraising_tests;
+
 #[path = "shielded_quit_tests.rs"]
 mod quit_tests;
+
+#[path = "shielded_scan_cut_tests.rs"]
+mod scan_cut_tests;
 
 /// #178: a periodic pass skips the library's note scan while Platform's
 /// proved note count shows the pool unchanged (`shielded_pool::guarded_pass`).
@@ -1982,6 +1988,41 @@ mod idle_tests {
             periodic(&engine, &session, Some(4)),
             "a new note on Platform"
         );
+    }
+
+    /// An idle check says up to which proved block time the wallet has scanned; a
+    /// pass that has to scan first moves it nowhere. This computer's clock
+    /// changes neither, whatever it says.
+    #[test]
+    fn an_idle_check_says_until_when_is_scanned() {
+        use pool::ShieldedLib as _;
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        let lib = engine
+            .block_on(pool::PwShielded::open(&session, wallet))
+            .unwrap();
+        scanned(&engine, &session, wallet, 3, 3);
+        lib.note_missed(vec![[1; 32]]);
+        assert!(lib.missed().is_empty(), "no block time proved yet");
+        assert!(periodic(&engine, &session, Some(4)), "a new note: scans");
+        assert_eq!(lib.scanned_until(), 0, "nothing answered the scan");
+        assert!(!periodic(&engine, &session, Some(3)));
+        let proved = lib.scanned_until();
+        assert!(proved > 0);
+
+        let ahead = crate::events::unix_now() + 86_400;
+        let shown = pool::keep_pool_count(&session, (3, ahead));
+        assert!(shown.1 < ahead, "never shown as a time to come");
+        lib.note_missed(vec![[1; 32]]);
+        lib.note_missed(vec![[1; 32], [2; 32]]);
+        assert_eq!(lib.missed()[&[1; 32]], ahead);
+        pool::keep_pool_count(&session, (3, ahead + 60));
+        lib.note_missed(vec![[1; 32], [3; 32]]);
+        let missed = lib.missed();
+        assert_eq!((missed[&[1; 32]], missed[&[3; 32]]), (ahead, ahead + 60));
+        assert!(!periodic(&engine, &session, Some(3)));
+        assert_eq!(lib.scanned_until(), ahead + 60);
     }
 
     /// #1877: a confirmed move's background refresh scans even while the
@@ -2114,7 +2155,177 @@ mod idle_tests {
         let phases = session.platform.last_pass_phases.lock().unwrap().take();
         eprintln!("PASS_PHASES kicked refresh: {phases:?}");
         assert!(phases.is_some(), "the pass logged its phases");
+        assert!(
+            eventually(10, || session
+                .platform
+                .own_note_looks
+                .load(Ordering::SeqCst)
+                == 1),
+            "the move's notes are looked for"
+        );
         session.hub.forget_shielded_failures();
+    }
+
+    /// The first periodic pass of a start is followed by a look for the
+    /// wallets' own notes, a later one is not.
+    #[test]
+    fn a_starts_first_pass_looks_for_own_notes() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        scanned(&engine, &session, wallet, 3, 3);
+        *session.platform.notes_count.lock().unwrap() = Some(Some(3));
+        let epoch = loops_started(&session);
+        let platform = &session.platform;
+        let looks = || platform.own_note_looks.load(Ordering::SeqCst);
+        platform.shielded_scanned.store(false, Ordering::SeqCst);
+        session.kick_shielded_pass(&session.manager().unwrap(), epoch);
+        assert!(eventually(60, || looks() == 1));
+        platform.shielded_scanned.store(true, Ordering::SeqCst);
+        platform.shielded_checked_at.store(0, Ordering::SeqCst);
+        session.kick_shielded_pass(&session.manager().unwrap(), epoch);
+        assert!(eventually(60, || {
+            platform.shielded_checked_at.load(Ordering::SeqCst) > 0
+        }));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(looks(), 1);
+        session.hub.forget_shielded_failures();
+    }
+
+    /// A wallet whose Shielded balance isn't set up has no notes to look for,
+    /// and the look doesn't set it up.
+    #[test]
+    fn a_look_for_own_notes_leaves_a_wallet_without_shielded_alone() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = unbound_launch(&engine);
+        let bound = || {
+            engine.block_on(async {
+                let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+                lib.is_bound().await
+            })
+        };
+        assert!(!bound());
+        assert!(!engine.block_on(pool::notes_missing(&session)));
+        assert!(!bound());
+    }
+
+    /// While notes are missing the looks go on, but none starts once the
+    /// session closes.
+    #[test]
+    fn a_look_for_own_notes_ends_with_the_session() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        scanned(&engine, &session, wallet, 3, 3);
+        let row = ShieldedActivityEntry {
+            id: [9; 32],
+            kind: ShieldedActivityKind::Shield,
+            direction: ShieldedDirection::SelfTransfer,
+            amount: 500,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: crate::events::unix_now() * 1_000,
+            min_note_position: None,
+            note_cmxs: vec![[9; 32]],
+            spent_nullifiers: vec![],
+        };
+        let appdb = session.live().unwrap().appdb;
+        crate::platform::shielded_kept::write(&appdb, session.vault(), wallet, &[row]).unwrap();
+        assert!(engine.block_on(pool::notes_missing(&session)));
+        engine.block_on(async { drop(session.gate.close().await) });
+        assert!(!engine.block_on(pool::notes_missing(&session)));
+    }
+
+    /// The pages read the status again once the scan first has a block time:
+    /// it can end the wait for an old operation's notes.
+    #[test]
+    fn the_first_proved_block_time_has_the_status_read_again() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        scanned(&engine, &session, wallet, 3, 3);
+        let marked = |proved_at| {
+            (session.platform.shielded_proved_at).store(proved_at, Ordering::SeqCst);
+            *session.hub.pump.platform_marks.lock().unwrap() = Some(Vec::new());
+            assert!(!periodic(&engine, &session, Some(3)), "idle: skipped");
+            let marks = session.hub.pump.platform_marks.lock().unwrap().take();
+            marks.unwrap().iter().any(|(marked, changes)| {
+                *marked == wallet && changes.contains(&crate::events::PlatformChange::Shielded)
+            })
+        };
+        session
+            .platform
+            .shielded_scan_began
+            .store(0, Ordering::SeqCst);
+        assert!(marked(7));
+        assert!(!marked(8));
+    }
+
+    /// A scan covers the pool up to the block time proved as it began, once it
+    /// scanned every bound wallet.
+    #[test]
+    fn a_scan_covers_the_pool_until_it_began() {
+        use platform_wallet::manager::shielded_sync::{
+            ShieldedSyncPassSummary, WalletShieldedOutcome,
+        };
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, _) = first_launch(&engine);
+        let platform = &session.platform;
+        let began = || platform.shielded_scan_began.load(Ordering::SeqCst);
+        let summary = |scanned: &[bool]| {
+            let mut summary = ShieldedSyncPassSummary::default();
+            for (n, scanned) in scanned.iter().enumerate() {
+                let mut scan = platform_wallet::wallet::shielded::ShieldedSyncSummary::default();
+                if *scanned {
+                    scan.balances.insert(0, 1);
+                }
+                (summary.wallet_results).insert([n as u8; 32], WalletShieldedOutcome::Ok(scan));
+            }
+            summary
+        };
+        assert!(!pool::scan_ended(platform, 5, &summary(&[])));
+        assert!(!pool::scan_ended(platform, 5, &summary(&[false])));
+        assert!(!platform.shielded_scanned.load(Ordering::SeqCst));
+        assert!(!pool::scan_ended(platform, 5, &summary(&[true, false])));
+        assert!(platform.shielded_scanned.load(Ordering::SeqCst));
+        assert_eq!(began(), 0);
+        assert!(pool::scan_ended(platform, 6, &summary(&[true, true])));
+        assert_eq!(began(), 6);
+        assert!(pool::scan_ended(platform, 4, &summary(&[true])));
+        assert_eq!(began(), 6);
+    }
+
+    /// A move whose notes its refresh did not find is looked at again after 3,
+    /// 8 and 18 seconds, no longer than they are missing, and then left to the
+    /// periodic pass.
+    #[test]
+    fn notes_a_refresh_did_not_find_are_looked_for_again_while_missing() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let looks_until = |found_after: u64| {
+            rt.block_on(async {
+                let started = tokio::time::Instant::now();
+                let looks = std::cell::RefCell::new(Vec::new());
+                let at = || started.elapsed().as_secs();
+                pool::look_while(
+                    || async { at() < found_after },
+                    || looks.borrow_mut().push(at()),
+                )
+                .await;
+                looks.into_inner()
+            })
+        };
+        assert_eq!(looks_until(u64::MAX), [3, 8, 18]);
+        assert_eq!(looks_until(6), [3]);
+        assert!(looks_until(0).is_empty());
     }
 
     /// #1877: a refresh whose library pass scanned nothing (another pass

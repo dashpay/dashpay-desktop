@@ -34,7 +34,15 @@ export function ExplorePage({ wallet, network }: { wallet: WalletSummary; networ
   const compact = useCompact();
   const requested = useUi((s) => s.exploreTab);
   const [tab, setTabState] = useState<ExploreTabId>(() => (lastTab = requested ?? lastTab ?? "spend"));
-  const [myCards, setMyCards] = useState(false);
+  const asked = useUi((s) => s.giftOrder !== null);
+  const [myCards, setMyCards] = useState(asked);
+  useEffect(() => {
+    if (asked) setMyCards(true);
+  }, [asked]);
+  const closeMyCards = () => {
+    ui.set({ giftOrder: null });
+    setMyCards(false);
+  };
   // "Choose another store" from an order: Stores opens again showing every merchant (once).
   const [reopen, setReopen] = useState<{ run: number; everything: boolean } | null>(null);
   const giftOn = useUi((s) => giftCardsOn(s.prefs, network.dirName) || (CARDSRELAY_NETWORKS.includes(network.kind) && s.prefs.cardsrelayGiftCardsNetworks.includes(network.dirName)));
@@ -56,12 +64,12 @@ export function ExplorePage({ wallet, network }: { wallet: WalletSummary; networ
   });
   useEffect(() => {
     if (!requested) return;
-    setMyCards(false);
+    if (ui.get().giftOrder === null) setMyCards(false);
     setAtmsFromBuy(false);
     setTab(requested);
     ui.set({ exploreTab: null });
   }, [requested]); // eslint-disable-line react-hooks/exhaustive-deps
-  useSubPage(compact && myCards, t("giftCards.myCards"), () => setMyCards(false));
+  useSubPage(compact && myCards, t("giftCards.myCards"), closeMyCards);
   useEffect(() => {
     if (reopen?.everything && tab === "spend" && !myCards) setReopen((r) => r && { ...r, everything: false });
   }, [reopen?.everything, tab, myCards]);
@@ -69,16 +77,16 @@ export function ExplorePage({ wallet, network }: { wallet: WalletSummary; networ
   if (myCards)
     return (
       <Page route="explore">
-        <DashButton variant="tintedGray" size="small" className="explore-my-cards-back" data-testid="explore-my-cards-back" onClick={() => setMyCards(false)}>
+        <DashButton variant="tintedGray" size="small" className="explore-my-cards-back" data-testid="explore-my-cards-back" onClick={closeMyCards}>
           ← {t("giftCards.backToMerchants")}
         </DashButton>
         <MyGiftCards
           wallet={wallet}
           network={network}
-          onBack={() => setMyCards(false)}
+          onBack={closeMyCards}
           onOtherStore={() => {
             setReopen((r) => ({ run: (r?.run ?? 0) + 1, everything: true }));
-            setMyCards(false);
+            closeMyCards();
             setTab("spend");
           }}
         />

@@ -8,13 +8,15 @@
 //!
 //! When every planned coin is in BIP44 account 0, the library's `DrainAll`
 //! of that account builds it: it spends every final coin of the account
-//! and cannot be told to skip one. The library drains no other funding
+//! and skips only the ones locked in key-wallet. The library drains no other funding
 //! account, so a plan with coins elsewhere is its pooled exact lock of the
 //! plan's sum less the fee bound, whose change returns to the BIP44 change
-//! chain. Either way Max refuses while any funding coin is held (a user's
-//! lock, a reservation, a denomination Dash Core counts as mixed, which
-//! funding leaves alone), past [`MAX_LOCK_INPUTS`] coins, and below the
-//! lock's floor, all before signing. A coin not final yet stays behind
+//! chain. Either way a locked or held coin stays (`held_duffs`), by the rule
+//! of a typed amount ([`CoinSnapshot::funding_policy`]), and the permit
+//! locks it for the build. Max refuses while the funding accounts have a
+//! coin that rule refuses, a denomination Dash Core counts as mixed, or a
+//! held one of a history read in part; past [`MAX_LOCK_INPUTS`] coins; and
+//! below the lock's floor, all before signing. A coin not final yet stays behind
 //! (`arriving_duffs`), as do the coins of every other account, CoinJoin's
 //! (`left_duffs`) unless the user includes mixed coins: then CoinJoin
 //! account 0's coins a move of mixed coins would take join the plan as
@@ -41,6 +43,7 @@ use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
 
+pub use super::credits::MaxHeldReason;
 use super::credits::{CoreMax, CoreMaxArrivalBlock, CoreMaxShort};
 use super::errors::{CreditsError, PlatformError, ShieldedError};
 use super::lease::{CallPermit, FundingKey};
@@ -48,13 +51,15 @@ use super::registration_flow::{FundError, PwLib};
 use super::shield_drain::{DrainCoin, drain_refused, drain_signer};
 use super::shielded_pool::MAX_LOCK_INPUTS;
 use crate::coinjoin::{CoinJoinFailure, SweepClaim};
-use crate::coins::{CoinFence, CoinSnapshot};
+use crate::coins::{CoinFence, CoinHold, CoinSnapshot};
 use crate::{NetworkSession, WalletId};
 
 /// The funding accounts as a Core Max reads them (BIP44 and BIP32 account
 /// 0, every DashPay receiving account): their final coins, and what stays
 /// behind. `arriving` are their coins not final yet, never
 /// planned, only weighed below the floor; `arriving_duffs` is their sum.
+/// `held_duffs` are the locked and held ones that stay, final or not, for
+/// `stays_by`, and `held_reason` one that refuses Max.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CoreCoins {
     pub coins: Vec<DrainCoin>,
@@ -62,6 +67,9 @@ pub(crate) struct CoreCoins {
     pub arriving_duffs: u64,
     pub arriving: Vec<DrainCoin>,
     pub other_arriving_duffs: u64,
+    pub held_duffs: u64,
+    pub stays_by: Option<MaxHeldReason>,
+    pub held_reason: Option<MaxHeldReason>,
 }
 
 /// A Core Max's plan: the coins the lock spends, their sum, its fee bound
@@ -80,7 +88,7 @@ pub(crate) struct MaxPlan {
 pub(crate) enum MaxRefusal {
     MixingActive,
     MoveRunning,
-    CoinsLocked,
+    CoinsHeld(MaxHeldReason),
     CoinsChanged,
     TooManyInputs { inputs: u64, max: u64 },
     BelowMinimum { min: u64, max: CoreMaxShort },
@@ -91,7 +99,10 @@ impl From<MaxRefusal> for ShieldedError {
         match r {
             MaxRefusal::MixingActive => Self::MixingActive,
             MaxRefusal::MoveRunning => Self::MoveRunning,
-            MaxRefusal::CoinsLocked => Self::CoinsLocked,
+            MaxRefusal::CoinsHeld(MaxHeldReason::Reserved | MaxHeldReason::Masternode) => {
+                Self::CoinsLocked
+            }
+            MaxRefusal::CoinsHeld(reason) => Self::MaxHeld { reason },
             MaxRefusal::CoinsChanged => Self::CoinsChanged,
             MaxRefusal::TooManyInputs { inputs, max } => Self::TooManyInputs { inputs, max },
             MaxRefusal::BelowMinimum { min, max } => Self::BelowMinimum {
@@ -107,7 +118,10 @@ impl From<MaxRefusal> for CreditsError {
         match r {
             MaxRefusal::MixingActive => Self::MixingActive,
             MaxRefusal::MoveRunning => Self::MoveRunning,
-            MaxRefusal::CoinsLocked => Self::CoinsLocked,
+            MaxRefusal::CoinsHeld(MaxHeldReason::Reserved | MaxHeldReason::Masternode) => {
+                Self::CoinsLocked
+            }
+            MaxRefusal::CoinsHeld(reason) => Self::MaxHeld { reason },
             MaxRefusal::CoinsChanged => Self::CoinsChanged,
             MaxRefusal::TooManyInputs { inputs, max } => Self::TooManyInputs { inputs, max },
             MaxRefusal::BelowMinimum { min, max } => Self::BelowMinimum {
@@ -158,8 +172,14 @@ pub(crate) fn plan(
     {
         return Err(MaxRefusal::CoinsChanged);
     }
-    if read.coins.iter().any(|c| c.held) {
-        return Err(MaxRefusal::CoinsLocked);
+    let held_reason = read.held_reason.or_else(|| {
+        read.coins
+            .iter()
+            .find(|coin| coin.held)
+            .map(|coin| coin.held_reason.unwrap_or(MaxHeldReason::Unavailable))
+    });
+    if let Some(reason) = held_reason {
+        return Err(MaxRefusal::CoinsHeld(reason));
     }
     // The mixed leg goes as a move of mixed coins, which batches its own
     // inputs: the cap is the lock's, on the core leg, and the fee bounds
@@ -189,6 +209,7 @@ pub(crate) fn plan(
     let duffs = total_duffs.saturating_sub(fee_duffs);
     if duffs < floor {
         let (left_duffs, arriving_duffs) = (read.left_duffs, read.arriving_duffs);
+        let (held_duffs, held_reason) = (read.held_duffs, read.stays_by);
         let (arriving_clears, arriving_block) = if read.arriving.is_empty() {
             (false, None)
         } else {
@@ -203,7 +224,7 @@ pub(crate) fn plan(
                 None,
             ) {
                 Ok(_) => (true, None),
-                Err(MaxRefusal::CoinsLocked) => (false, Some(CoreMaxArrivalBlock::Held)),
+                Err(MaxRefusal::CoinsHeld(_)) => (false, Some(CoreMaxArrivalBlock::Held)),
                 Err(MaxRefusal::TooManyInputs { .. }) => {
                     (false, Some(CoreMaxArrivalBlock::InputCap))
                 }
@@ -218,6 +239,8 @@ pub(crate) fn plan(
                 arriving_duffs,
                 arriving_clears,
                 arriving_block,
+                held_duffs,
+                held_reason,
                 other_arriving_duffs: read.other_arriving_duffs,
             },
         });
@@ -232,6 +255,8 @@ pub(crate) fn plan(
             inputs: inputs as u32,
             left_duffs: read.left_duffs,
             arriving_duffs: read.arriving_duffs,
+            held_duffs: read.held_duffs,
+            held_reason: read.stays_by,
             coin_set,
             mixed_duffs,
         },
@@ -244,14 +269,25 @@ pub(crate) fn plan(
 /// takes, confirmed, free and above `SWEEP_MIN_COIN`, join the plan as the
 /// mixed leg, marked `fully_mixed`; the rest stay left). A coin the wallet cannot
 /// place on a funding address (BIP44, BIP32, DashPay receiving) reads
-/// held: no funding signer could sign it.
+/// held: no funding signer could sign it. `whole`: the history was read in
+/// full, so what holds a coin is certain.
 pub(crate) fn coins_of(
     snapshot: CoinSnapshot,
+    whole: bool,
     account: &HashMap<OutPoint, Option<DerivationPath>>,
     mixed: &HashMap<OutPoint, Option<DerivationPath>>,
     network: dashcore::Network,
 ) -> CoreCoins {
     let height = snapshot.height;
+    let policy = snapshot.funding_policy();
+    let excluded: HashSet<OutPoint> = policy.excluded.into_iter().collect();
+    let stays: HashMap<OutPoint, MaxHeldReason> = (policy.held.into_iter())
+        .filter(|c| excluded.contains(&c.outpoint) && c.hold != CoinHold::Denomination)
+        .map(|c| (c.outpoint, MaxHeldReason::of(c.hold)))
+        .collect();
+    let refused: HashMap<OutPoint, MaxHeldReason> = (policy.refused.into_iter())
+        .map(|c| (c.outpoint, MaxHeldReason::of(c.hold)))
+        .collect();
     let mut out = CoreCoins::default();
     for c in snapshot.coins {
         let (utxo, value) = (&c.utxo, c.utxo.value());
@@ -275,11 +311,12 @@ pub(crate) fn coins_of(
                 fully_mixed: true,
                 confirmed: true,
                 held: false,
+                held_reason: None,
             });
             continue;
         }
         let Some(path) = account.get(&utxo.outpoint) else {
-            if !fin && c.excluded.is_none() {
+            if !fin && c.excluded.is_none() && !c.dust_locked {
                 out.other_arriving_duffs += value;
             }
             if c.trusted_spendable(height) {
@@ -287,22 +324,42 @@ pub(crate) fn coins_of(
             }
             continue;
         };
-        // An excluded coin counts nowhere (`crate::withhold`), not even as
-        // arriving; a final one the drain would take holds Max back below.
-        if !fin && c.excluded.is_some() {
+        // Dust protection's coin counts nowhere, nor does an excluded one
+        // (`crate::withhold`), not even as arriving.
+        if c.dust_locked || c.excluded.is_some() && (whole || !fin) {
+            continue;
+        }
+        if let Some(reason) = stays.get(&utxo.outpoint)
+            && whole
+        {
+            out.held_duffs += value;
+            out.stays_by = Some(reason.first(out.stays_by));
             continue;
         }
         let path = (path.clone()).filter(|p| is_funding_address(p, network));
+        let held_reason = if c.excluded.is_some() || stays.contains_key(&utxo.outpoint) {
+            Some(MaxHeldReason::Unavailable)
+        } else if let Some(reason) = refused.get(&utxo.outpoint) {
+            Some(*reason)
+        } else if c.reserved || c.unresolved_lock {
+            Some(MaxHeldReason::Reserved)
+        } else if c.counted_denomination {
+            Some(MaxHeldReason::Denomination)
+        } else if path.is_none() {
+            Some(MaxHeldReason::Unavailable)
+        } else {
+            None
+        };
+        if fin && let Some(reason) = held_reason {
+            out.held_reason = Some(reason.first(out.held_reason));
+        }
         let coin = DrainCoin {
             outpoint: utxo.outpoint,
             value,
             fully_mixed: false,
             confirmed: fin,
-            held: c.user_locked
-                || c.reserved
-                || c.unresolved_lock
-                || c.counted_denomination
-                || path.is_none(),
+            held: held_reason.is_some(),
+            held_reason,
             path: path.unwrap_or_default(),
         };
         if fin {
@@ -350,11 +407,13 @@ pub(crate) async fn read(
                 .unwrap_or_default(),
             false => HashMap::new(),
         };
-        Ok::<_, crate::EngineError>((snapshot, account, mixed))
+        let whole = !(session.hub.history).read_wallet(&id, |h| h.load_incomplete);
+        Ok::<_, crate::EngineError>((snapshot, whole, account, mixed))
     };
-    let (snapshot, account, mixed) = session.replay_guarded(id, read).await?;
+    let (snapshot, whole, account, mixed) = session.replay_guarded(id, read).await?;
     Ok(coins_of(
         snapshot,
+        whole,
         &account,
         &mixed,
         session.network.core_network(),

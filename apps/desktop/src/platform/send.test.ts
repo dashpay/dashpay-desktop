@@ -75,10 +75,10 @@ describe("Pay from Platform", () => {
     const { flow, vault, calls, answer } = setup();
     const settled = vi.fn();
     const stop = onMoveSettled(settled);
-    const going = flow.send(QUOTE);
+    const going = flow.send(QUOTE, null, []);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformSend", operation: "op-1" }, walletId: WALLET_A });
-    await flow.send({ ...QUOTE, operation: "op-9" });
+    await flow.send({ ...QUOTE, operation: "op-9" }, null, []);
     expect(calls).toEqual(["send op-1 grant-1"]);
     answer(OUTCOME);
     await going;
@@ -92,7 +92,7 @@ describe("Pay from Platform", () => {
   it("takes a fresh grant for every send, never a lease", async () => {
     const { flow, vault, answer } = setup();
     for (const [i, operation] of ["op-1", "op-2"].entries()) {
-      const going = flow.send({ ...QUOTE, operation });
+      const going = flow.send({ ...QUOTE, operation }, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer(OUTCOME);
       await going;
@@ -104,13 +104,13 @@ describe("Pay from Platform", () => {
   it("spends the operation on any attempt that ran (done, refused), so the form quotes again before the next Confirm", async () => {
     const { flow, refuse, answer } = setup();
     expect([flow.isSpent("op-1"), flow.attempts]).toEqual([false, 0]);
-    const first = flow.send(QUOTE);
+    const first = flow.send(QUOTE, null, []);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     answer(FAILED);
     await first;
     expect([flow.isSpent("op-1"), flow.isSpent("op-2"), flow.attempts, flow.step]).toEqual([true, false, 1, "done"]);
     flow.reset();
-    const second = flow.send({ ...QUOTE, operation: "op-2" });
+    const second = flow.send({ ...QUOTE, operation: "op-2" }, null, []);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     refuse(appError("platform.unavailable"));
     await second;
@@ -121,7 +121,7 @@ describe("Pay from Platform", () => {
     const vault = fakeVault({ encrypted: true });
     const api = { ...vault.api, platformSend: vi.fn(), platformSendQuote: vi.fn() };
     const flow = new PlatformSendFlow(api, WALLET_A);
-    const going = flow.send(QUOTE);
+    const going = flow.send(QUOTE, null, []);
     await vi.waitFor(() => expect(flow.grants.pending).not.toBeNull());
     flow.grants.cancel();
     await going;
@@ -130,7 +130,7 @@ describe("Pay from Platform", () => {
 
   it("keeps a refusal to show, and offers Back only when a new quote may pass or the operation expired", async () => {
     const { flow, refuse } = setup();
-    const going = flow.send(QUOTE);
+    const going = flow.send(QUOTE, null, []);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     refuse(appError("credits.move_pending", { kind: "artifact", artifact: "pm-1" }));
     await going;
@@ -146,7 +146,7 @@ describe("Pay from Platform", () => {
 
   it("an unknown or used operation says the details expired, and Back re-quotes", async () => {
     const { flow, refuse } = setup();
-    const going = flow.send(QUOTE);
+    const going = flow.send(QUOTE, null, []);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
     const gone = appError("invalid_argument", { kind: "reason", reason: "unknown or used operation" });
     refuse(gone);
@@ -167,7 +167,7 @@ describe("Pay from Platform", () => {
 
     it("quotes the same recipient and amount from the outcome, and goes back to Confirm for the quote", async () => {
       const { flow, api, answer } = setup();
-      const going = flow.send(QUOTE);
+      const going = flow.send(QUOTE, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer(FAILED);
       await going;
@@ -179,7 +179,7 @@ describe("Pay from Platform", () => {
 
     it("retries a Max send as Max, and a send with no recipient on the outcome with the form's", async () => {
       const { flow, api, answer } = setup();
-      const going = flow.send(QUOTE);
+      const going = flow.send(QUOTE, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer({ ...FAILED, feeFromAmount: true, amountCredits: "40000000000", to: null });
       await going;
@@ -187,9 +187,21 @@ describe("Pay from Platform", () => {
       expect(api.platformSendQuote).toHaveBeenCalledWith(WALLET_A, "tdash1form", { kind: "all" }, "ps-1");
     });
 
+    it.each([true, false])("a refused retry remembers if Max supplied the amount (%s)", async (fromMax) => {
+      const { flow, api, answer } = setup();
+      const going = flow.send(QUOTE, null, [], undefined, fromMax);
+      await vi.waitFor(() => expect(flow.step).toBe("running"));
+      answer(FAILED);
+      await going;
+      api.platformSendQuote.mockRejectedValueOnce(appError("platform.insufficient_credits", { kind: "credits", needed: "1500000000", available: "1000000000" }));
+      await flow.retry(TO);
+      expect(flow.step).toBe("refused");
+      expect(flow.fromMax).toBe(fromMax);
+    });
+
     it("shows the quote's refusal when the retry cannot be quoted, and sends nothing", async () => {
       const { flow, api, answer } = setup();
-      const going = flow.send(QUOTE);
+      const going = flow.send(QUOTE, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer(FAILED);
       await going;
@@ -201,7 +213,7 @@ describe("Pay from Platform", () => {
 
     it("names the outcome's id as retryOf, and offers the retry only when the engine answers it as that send's", async () => {
       const { flow, api, answer } = setup();
-      const going = flow.send(QUOTE);
+      const going = flow.send(QUOTE, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer(FAILED);
       await going;
@@ -218,13 +230,13 @@ describe("Pay from Platform", () => {
 
     it("remembers which send the last attempt retried", async () => {
       const { flow, answer } = setup();
-      const first = flow.send(QUOTE);
+      const first = flow.send(QUOTE, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer(FAILED);
       await first;
       expect(flow.retryOf).toBeNull();
       const got = await flow.retry(TO);
-      const second = flow.send(got!.quote);
+      const second = flow.send(got!.quote, null, []);
       await vi.waitFor(() => expect(flow.step).toBe("running"));
       answer(OUTCOME);
       await second;
@@ -266,6 +278,7 @@ describe("Pay from Platform", () => {
       const { flow, api } = setup();
       api.platformSendQuote.mockRejectedValueOnce(appError("credits.move_pending", { kind: "artifact", artifact: "ps-9" }));
       expect(await flow.quoteRetry({ id: "ps-9", to: TO }, retryAsks(row("ps-9")))).toBeNull();
+      expect(flow.fromMax).toBe(true);
       expect(api.platformSendQuote).toHaveBeenCalledTimes(1);
       expect(flow.step).toBe("refused");
     });
@@ -388,6 +401,7 @@ describe("Pay from Platform", () => {
     expect(held([row("x-1", { kind: "moveToCore", to: null })])).toBe("A move to your Dash wallet may still go through. Wait for it, or move again from Transfer.");
     expect(held([])).toBe("An earlier payment or move from Platform may still go through. Wait for it to finish.");
     expect(sendErrorText(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }), credits)).toMatch(/may have been sent/);
+    expect(sendErrorText(appError("platform.grant_invalid"), credits)).toBe("The authorization expired. Send again.");
   });
 
   it("says about for a debit the balances show, and shows no fee maximum anywhere", () => {

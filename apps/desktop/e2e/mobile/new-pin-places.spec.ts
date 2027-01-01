@@ -3,7 +3,7 @@ import type { CredentialPlace } from "./credentialPlaces";
 import { SIGN_LINKS } from "../../src/fixture/sign";
 import { FIXTURE_NOW } from "../../src/fixture/wallet";
 import { deliverConnect, quoted } from "../connect";
-import { armed, openTransfer, trackPageErrors } from "../helpers";
+import { armed, openTransfer, trackPageErrors, sendFromDash } from "../helpers";
 import { fromMore, openPhone, settle, tab } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS } from "./pin";
 
@@ -62,6 +62,7 @@ async function toReview(page: Page) {
   await page.getByTestId("pay-address").fill(ADDRESS);
   await page.getByTestId("compact-title").tap();
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const k of ["0", "point", "1"]) await page.getByTestId(`amount-key-${k}`).tap();
   await page.getByTestId("pay-continue").tap();
@@ -246,6 +247,18 @@ const PLACES: Record<CredentialPlace, Place> = {
     },
     prompt: "mn-key-0-passphrase",
     then: { gone: "mn-key-sheet" },
+  },
+  fundraiser: {
+    open: async (page) => {
+      await page.getByTestId("tab-money").tap();
+      await page.getByTestId("money-receive").tap();
+      await page.getByTestId("shielded-receive-open").tap();
+      await page.getByTestId("fundraising-open").tap();
+      await page.getByTestId("fundraising-use-wallet").tap();
+      await page.getByTestId("fundraising-continue").tap();
+    },
+    prompt: "fundraising-passphrase",
+    then: { pad: "fundraising-passphrase-pin" },
   },
   proposalVote: VOTE,
   usernameVote: {

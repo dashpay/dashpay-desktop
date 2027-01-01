@@ -104,7 +104,7 @@ export function ErrorLine({ wiz, inputs, error = wiz.error, claim = false, fromP
   if (error === null) return null;
   return (
     <p className="registration-error" role="alert" data-testid="registration-error">
-      {claim || wiz.mode.kind === "invitation" ? claimErrorText(error, inputs.amount) : startErrorText(error, inputs.amount, inputs.discreet, fromPlatform, wiz.identityOnly)}
+      {claim || wiz.mode.kind === "invitation" ? claimErrorText(error, inputs.amount) : startErrorText(error, inputs.amount, inputs.discreet, fromPlatform, wiz.identityOnly, inputs.display)}
     </p>
   );
 }
@@ -856,7 +856,8 @@ function ConfirmStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWiza
 }
 
 /** One source to pick: its label, its note or balance, and why it cannot pay. `onPick` follows a pick. */
-function SourceChoice({ id, row, note, selected, wiz, onPick, regular = false }: { id: string; row: PaySourceRow; note: string | null; selected: boolean; wiz: RegistrationWizard; onPick?: () => void; regular?: boolean }) {
+function SourceChoice({ id, row, selected, wiz, onPick, regular = false }: { id: string; row: PaySourceRow; selected: boolean; wiz: RegistrationWizard; onPick?: () => void; regular?: boolean }) {
+  const note = wiz.identityOnly && row.source !== "platform" ? null : SOURCE_NOTE[row.source]?.() ?? null;
   return (
     <label className={`${regular ? "pay-from-row" : "topup-choice"} pay-with-source`} data-testid={`pay-with-${row.source}`} data-disabled={row.reason !== null || undefined}>
       <input
@@ -922,7 +923,9 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
       ? undefined
       : new Set<PaySource>(["core", ...(platformOn ? ["platform" as const] : []), ...(shieldedOn ? ["shielded" as const] : [])]);
   const wait = useShieldedWait(walletId, identityOnly);
+  const elsewhere = useDashElsewhere(walletId, network, core && core.availableDuffs < core.totalDuffs ? core.availableDuffs : null);
   const pay: PayWithInputs = {
+    mixed: elsewhere?.mixed,
     identityOnly,
     core,
     platformDuffs,
@@ -950,7 +953,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
     step.kind === "sources"
       ? { ...step, rows: step.rows.map(brief), platform: step.platform && brief(step.platform) }
       : { ...step, platform: step.platform && brief(step.platform) };
-  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: wait.finish };
+  return { step: briefStep, elsewhere, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: wait.finish };
 }
 
 /** A phone does not ask where a new username is paid from (owner: no user action needed for it):
@@ -991,12 +994,11 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
   const compact = useCompact();
   const [advanced, setAdvanced] = useState(false);
   const [slow, setSlow] = useState(false);
-  const { step, rows, coreState, shieldedState, core, platform, readiness, finish } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
+  const { step, elsewhere, rows, coreState, shieldedState, core, platform, readiness, finish } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
   // Only a source step after the name is about one.
   const { closed } = useStepVote(wiz, walletId, network, wiz.sourceDeferred ? wiz.label : "");
   const shown = useDisplay(network);
-  const elsewhere = useDashElsewhere(walletId, network, step.kind === "short" ? core?.availableDuffs ?? null : null);
-  const shortfall = step.kind === "short" && core !== null && elsewhere ? shortfallOf(inputs, core.totalDuffs, core.availableDuffs, elsewhere) : null;
+  const shortfall = step.kind === "short" && core !== null && elsewhere ? shortfallOf(inputs, core.totalDuffs, core.availableDuffs, elsewhere, wiz.identityOnly) : null;
   const waitingForSync = isWaitingForSync(inputs.status);
   const asksForDash = !waitingForSync && (shortfall === null || shortfall.kind === "add");
   const receiveDash = t("dashpay.topUp.shortfall.receive");
@@ -1090,7 +1092,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
           <p className="registration-line" data-testid="registration-no-funds">
             {waitingForSync ? (wiz.identityOnly ? t("dashpay.identityOnly.sync") : REG_COPY.name.syncWait)
               : shortfall === null ? t("transfer.loading")
-              : wiz.identityOnly && shortfall.kind === "add" ? t("dashpay.identityOnly.short", { amount: inputs.amount(roundedCost(core.totalDuffs)) })
+              : wiz.identityOnly && !elsewhere?.mixed && shortfall.kind === "add" ? t("dashpay.identityOnly.short", { amount: inputs.amount(roundedCost(core.totalDuffs)) })
               : wiz.identityOnly && shortfall.kind === "arriving" ? t("common.fundsConfirming", { amount: inputs.discreet ? shown.masked() : inputs.amount(elsewhere!.arriving) })
               : shortfall.text}
           </p>
@@ -1098,7 +1100,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
         {offered.length > 0 && (
           <fieldset className={`${compact ? "topup-choices" : "pay-from"} pay-with-sources`} aria-labelledby={`${id}-title`}>
             {offered.map((r) => (
-              <SourceChoice key={r.source} id={id} row={r} note={wiz.identityOnly && r.source !== "platform" ? null : SOURCE_NOTE[r.source]?.() ?? null} selected={chosen === r} wiz={wiz} regular={!compact} />
+              <SourceChoice key={r.source} id={id} row={r} selected={chosen === r} wiz={wiz} regular={!compact} />
             ))}
           </fieldset>
         )}
@@ -1148,6 +1150,14 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
                 </DashButton>
               )}
             </>
+          ) : step.kind === "short" && !waitingForSync && shortfall?.kind === "move" ? (
+            <DashButton variant="filledBlue" data-testid="registration-move" onClick={() => {
+              wiz.close();
+              navigate("home");
+              transferFor(b, walletId).startAt("mixed", "core");
+            }}>
+              {t("dashpay.join.move")}
+            </DashButton>
           ) : step.kind === "short" ? (
             <DashButton variant="filledBlue" data-testid={asksForDash ? "registration-receive" : "registration-next"} disabled={asksForDash && shortfall === null} aria-disabled={!asksForDash || undefined} onClick={() => asksForDash && navigate("receive")}>
               <SlotLabel label={asksForDash ? receiveDash : REG_COPY.name.next} other={asksForDash ? REG_COPY.name.next : receiveDash} />
@@ -1219,7 +1229,6 @@ function PayWithRow({ wiz, walletId, inputs, network, title }: { wiz: Registrati
                 key={r.source}
                 id={id}
                 row={r}
-                note={SOURCE_NOTE[r.source]?.() ?? null}
                 selected={chosen === r}
                 wiz={wiz}
                 onPick={() => {

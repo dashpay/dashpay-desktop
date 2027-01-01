@@ -71,7 +71,7 @@ const lock = (over: Partial<LockStatus> = {}): LockStatus => ({
 });
 const PAYEE = "yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd";
 const recipient = recipientOf({ address: PAYEE, amount: 50_000_000, subtractFee: false, label: "  Alice ", message: " " });
-const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 10, totalSent: 50_000_000, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+const estimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 10, totalSent: 50_000_000, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
 const confirmed = confirmedOf(recipient, estimate, { kind: "auto" });
 
 const summary = (over: Partial<PreparedTxSummary> = {}): PreparedTxSummary => ({
@@ -731,11 +731,12 @@ describe("why a payment cannot be reviewed yet (P15)", () => {
     expect(reviewBlockedReason(false, [null], true)).toBe(PAY_CHECKING);
   });
 
-  it("asks the contact form only for an amount, and the address form for both", () => {
+  it("asks only for what is missing: both, the amount, or whom to pay", () => {
     expect(PAY_INCOMPLETE_CONTACT).toBe("Enter an amount first.");
     expect(PAY_INCOMPLETE).toBe("Enter an address and an amount first.");
     expect(reviewBlockedReason(false, [null], false, "contact")).toBe(PAY_INCOMPLETE_CONTACT);
     expect(reviewBlockedReason(false, [null], false, "address")).toBe(PAY_INCOMPLETE);
+    expect(reviewBlockedReason(false, [null], false, "recipient")).toBe("Choose a recipient first.");
     expect(reviewBlockedReason(false, [null], true, "contact")).toBe(PAY_CHECKING);
   });
 });
@@ -777,7 +778,7 @@ describe("paysWithUnmixed", () => {
   const status = (state: CoinJoinStatus["state"], fullyMixed: number) =>
     ({ state, balances: { fullyMixed }, amountAndRounds: { rounds: 4 } }) as unknown as CoinJoinStatus;
   const coin = (vout: number, denominated: boolean, rounds: number | null, amount = 100_000_000) =>
-    ({ outpoint: { txid: "aa".repeat(32), vout }, amount, coinjoinDenominated: denominated, coinjoinRounds: rounds, spendable: true, confirmations: 3, assetLockSpendable: !denominated, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, receivedUnconfirmed: false }) as unknown as Utxo;
+    ({ outpoint: { txid: "aa".repeat(32), vout }, amount, coinjoinDenominated: denominated, coinjoinRounds: rounds, spendable: true, confirmations: 3, assetLockSpendable: !denominated, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, dustLocked: false, receivedUnconfirmed: false }) as unknown as Utxo;
   const key = (vout: number) => `${"aa".repeat(32)}:${vout}`;
   const coins = [coin(0, false, null), coin(1, true, 4), coin(2, true, 7), coin(3, true, 2), coin(4, true, null)];
   const selected = (...vouts: number[]) => ({ ...DEFAULT_ADVANCED, coins: "selected" as const, selected: vouts.map(key) });
@@ -834,7 +835,7 @@ describe("paysWithUnmixed", () => {
 
 describe("Choose coins' Select all", () => {
   const coin = (vout: number, more: Partial<Utxo> = {}) =>
-    ({ outpoint: { txid: "bb".repeat(32), vout }, amount: 100_000_000, coinjoinDenominated: false, coinjoinRounds: null, spendable: true, confirmations: 3, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, receivedUnconfirmed: false, ...more }) as unknown as Utxo;
+    ({ outpoint: { txid: "bb".repeat(32), vout }, amount: 100_000_000, coinjoinDenominated: false, coinjoinRounds: null, spendable: true, confirmations: 3, reserved: false, userLocked: false, excluded: null, pendingUnproven: false, dustLocked: false, receivedUnconfirmed: false, ...more }) as unknown as Utxo;
   const key = (vout: number) => `${"bb".repeat(32)}:${vout}`;
   const mixed = [4, 1, 0, null].map((coinjoinRounds, i) => coin(10 + i, { coinjoinDenominated: true, coinjoinRounds }));
   const plain = [coin(0), coin(1)];
@@ -879,7 +880,7 @@ describe("a payment to several recipients (QT-052)", () => {
   const bob = recipientOf({ address: BOB, amount: 20_000_000, subtractFee: false, label: "Bob", message: "" });
   const carol = recipientOf({ address: CAROL, amount: 5_000_000, subtractFee: true, label: "", message: "" });
   // Alice 50 000 000, Bob 20 000 000, Carol 5 000 000 less the 300 fee.
-  const est = { fee: 300, sizeBytes: 300, inputCount: 1, change: 10, totalSent: 74_999_700, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+  const est = { fee: 300, sizeBytes: 300, inputCount: 1, change: 10, totalSent: 74_999_700, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
   const many = confirmedOf(recipient, est, { kind: "auto" }, [bob, carol]);
   const outputs = [
     { address: PAYEE, amount: 50_000_000, isChange: false, label: null, isMine: false },

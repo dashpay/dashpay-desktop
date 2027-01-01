@@ -19,6 +19,7 @@ use dw_appdb::{APP_DB_FILE, APP_DB_LOCK_FILE, AppDb};
 use dw_vault::{VAULT_DIR, Vault, VaultConfig};
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_wallet::PlatformWalletManager;
+use platform_wallet::spv::HeaderLookup;
 use platform_wallet_storage::SqlitePersister;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::{Error as PemError, PemObject};
@@ -28,7 +29,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::context::LazyTrustedContext;
-use crate::events::{SessionHub, SessionPump, WalletName, WalletState};
+use crate::events::{SessionHub, SessionPump, WalletName};
 use crate::fsutil::{create_owned_dir, create_owned_file};
 use crate::gate::{OpGate, OpGuard, WalletLifecycle};
 use crate::platform::trust::{self, SharedContext, TrustProvider};
@@ -621,6 +622,11 @@ pub struct NetworkSession {
     /// marked.
     pub(crate) abandon_gates:
         Mutex<std::collections::HashMap<WalletId, Arc<tokio::sync::RwLock<()>>>>,
+    /// The payments being handed to their sellers (`crate::seller_posts`).
+    pub(crate) seller_posts: crate::seller_posts::SellerPosts,
+    /// Per wallet, orders an Abandon the user asked for with their payments
+    /// (`platform/abandoned_payment.rs`).
+    pub(crate) pay_gates: Mutex<std::collections::HashMap<WalletId, Arc<tokio::sync::RwLock<()>>>>,
     /// An asset-lock resume fences only Repair of that funding transaction.
     asset_lock_gates: Mutex<AssetLockGates>,
     /// Other crates' tests: the next write of that setting fails.
@@ -632,6 +638,7 @@ pub struct NetworkSession {
     /// timeout (60 s), and SPV's stop waits for the write lock
     /// (rs-platform-wallet spv/runtime.rs:321-330, :446).
     pub(crate) resends: Mutex<Vec<tokio::task::AbortHandle>>,
+    pub(crate) hand_over: crate::hand_over::HandOver,
     /// SPV was started and not stopped since (`spv_watch`).
     pub(crate) spv_wanted: std::sync::atomic::AtomicBool,
     /// Test seam: the sync loop counts as ended.
@@ -1322,10 +1329,13 @@ impl NetworkSession {
             backups: Default::default(),
             payment_auth: tokio::sync::Mutex::new(()),
             abandon_gates: Mutex::default(),
+            seller_posts: Default::default(),
+            pay_gates: Mutex::default(),
             asset_lock_gates: Mutex::default(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
             payment_auth_fault: Default::default(),
             resends: Mutex::new(Vec::new()),
+            hand_over: Default::default(),
             spv_wanted: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             spv_ended: std::sync::atomic::AtomicBool::new(false),
@@ -1400,11 +1410,13 @@ impl NetworkSession {
         session.attach_drain_drops();
         session.attach_dead_claims();
         session.attach_sweep_resend();
+        session.attach_accepted();
         session.attach_rebroadcast_rebuild(rebuild_requests);
         session.attach_spv_watch();
         session.attach_scanned_blocks();
         session.attach_balance_reread();
         session.attach_replaced_claims();
+        session.attach_payout_blocks();
         session.attach_defeat_resweep();
         session.attach_held_refresh();
         session.attach_lock_rerun();
@@ -1426,12 +1438,12 @@ impl NetworkSession {
         // Only a header the SPV store holds is evidence for a sweep record:
         // absent, unreadable or no SPV, its chunk stays pending.
         let spv = Arc::downgrade(&manager.spv_arc());
-        session.hub.attach_headers(Arc::new(move |height| {
+        session.hub.attach_header_source(Arc::new(move |height| {
             let spv = spv.clone();
             Box::pin(async move {
-                match spv.upgrade()?.header_hash_at(height).await {
-                    platform_wallet::spv::HeaderLookup::Found(hash) => Some(hash),
-                    _ => None,
+                match spv.upgrade() {
+                    Some(spv) => spv.header_hash_at(height).await,
+                    None => HeaderLookup::NoSource,
                 }
             })
         }));
@@ -1494,7 +1506,6 @@ impl NetworkSession {
         for id in manager.list_wallet_ids_blocking() {
             session.refresh_wallet_state(&manager, WalletId(id)).await;
             session.load_identity_choices(WalletId(id)).await;
-            session.load_payment_locks(WalletId(id)).await;
             // Each pass fetches the contacts' profiles (DP4-01 D12).
             session
                 .expire_contact_profiles(&manager, WalletId(id))
@@ -1522,6 +1533,11 @@ impl NetworkSession {
                     validated: true,
                 },
             );
+        }
+        // With the history and those locks: they say what became of the
+        // locked payments.
+        for id in manager.list_wallet_ids_blocking() {
+            session.load_payment_locks(WalletId(id)).await;
         }
         session.clean_export_staging().await;
         session.start_pump(&manager, appdb);
@@ -1555,7 +1571,9 @@ impl NetworkSession {
     /// to key-wallet state (an abandon, the coins re-placed after a load,
     /// the duplicate reconcile), so the mirror can keep a total they undid.
     /// A fork truncation no event announced is applied first
-    /// (`SessionHub::detect_truncation`): the read would hide it.
+    /// (`SessionHub::detect_truncation`): the read would hide it. Before the
+    /// read takes the hub's guard, which an InstantSend lock heard meanwhile
+    /// needs.
     pub(crate) async fn refresh_wallet_state(&self, manager: &Manager, id: WalletId) {
         let wm = manager.wallet_manager_arc();
         let wm = wm.read().await;
@@ -1566,21 +1584,9 @@ impl NetworkSession {
         if let Some(cl) = &core.metadata.last_applied_chain_lock {
             self.hub.note_chainlock(cl.block_height, cl.block_hash);
         }
-        let excluded = self.hub.excluded_share(id, core);
-        let synced = core.synced_height();
-        let waiting = excluded.waiting();
-        let read = WalletState {
-            birth_height: core.birth_height(),
-            synced_height: synced,
-            processed_height: core.last_processed_height(),
-            balance: core.balance(),
-            accounts: core.account_balances(),
-            excluded,
-            ..WalletState::default()
-        };
-        self.hub.update_wallet_state(id, |s| s.take_core(read));
-        self.hub.release_settled(id, waiting);
-        let released = self.hub.settle_rescan_holds(id, Some(synced));
+        self.hub.detect_truncation(id, core);
+        self.hub.take_core(id, core);
+        let released = (self.hub).settle_rescan_holds(id, Some(core.synced_height()));
         self.forget_released_holds(id, released).await;
         drop(wm);
     }
@@ -1671,6 +1677,20 @@ impl NetworkSession {
 
     pub(crate) fn not_open(&self) -> EngineError {
         EngineError::NetworkNotOpen(self.network.to_string())
+    }
+
+    /// `read`, dropped where it stands once the session's gate closes: a close
+    /// does not wait for it (#3242). Only for a read that shows something and
+    /// that the next start makes again.
+    pub(crate) async fn unless_closed<T>(
+        &self,
+        read: impl Future<Output = T>,
+    ) -> Result<T, EngineError> {
+        tokio::select! {
+            biased;
+            () = self.gate.until_closed() => Err(self.not_open()),
+            read = read => Ok(read),
+        }
     }
 
     /// Whether `wait`, a lock's proof wait, proves it before the session's
@@ -2103,6 +2123,8 @@ impl NetworkSession {
         // a quit is not refused by a signing call in flight; it revokes the
         // leases and drains the passes before its gate waits for that call.
         self.platform.hook_fence.close();
+        // A scan that only refreshes the Shielded balance ends here (#3242).
+        crate::platform::shielded_pool::end_scans_at_close(self);
         // Nothing starts SPV again by itself while the rest is waited for.
         self.spv_wanted
             .store(false, std::sync::atomic::Ordering::SeqCst);

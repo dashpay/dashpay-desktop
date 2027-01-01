@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { isAppError } from "../../api/backend";
 import { SHIELDED_CODES } from "../../api/pending";
-import { useBackend } from "../../api/queries";
+import { keys, useBackend } from "../../api/queries";
 import { isShellCovered } from "../../app/returnCover";
 import { exposedNow } from "../../components/exposed";
 import { linesOnTop } from "../../components/onTop";
@@ -17,6 +18,7 @@ const MODIFIERS = ["Shift", "Control", "Alt", "AltGraph", "Meta"];
  * screen may not hold both). Not while anything lies over it, the page is hidden, or a phone's return cover is up. */
 export function ArrivalSeen({ walletId, txid }: { walletId: string; txid: string | null }) {
   const b = useBackend();
+  const client = useQueryClient();
   const mark = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (txid === null) return;
@@ -39,13 +41,16 @@ export function ArrivalSeen({ walletId, txid }: { walletId: string; txid: string
       if (told || !saw.first || !saw.last) return;
       told = true;
       // Not kept, the next press says it again.
-      void b.answerEarlierPayment(walletId, txid, true).then(() => goesOn.abort(), () => (told = false));
+      void b.answerEarlierPayment(walletId, txid, true).then(() => {
+        goesOn.abort();
+        void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+      }, () => (told = false));
     };
     for (const type of ["pointerdown", "keydown", "click"]) window.addEventListener(type, went, { capture: true, signal: goesOn.signal });
     return () => {
       cancelAnimationFrame(frame);
       goesOn.abort();
     };
-  }, [b, walletId, txid]);
+  }, [b, client, walletId, txid]);
   return <span ref={mark} hidden />;
 }

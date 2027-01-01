@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
-import type { ToolsTab } from "../src/api/generated/types";
+import type { SyncStatus, ToolsTab } from "../src/api/generated/types";
 import { motion } from "../src/styles/tokens.generated";
 
 export type Theme = "light" | "dark";
@@ -294,22 +294,36 @@ export async function lateFrames(page: Page, ms = 500) {
 
 export type TransferRoute = "coreToShielded" | "coreToPlatform" | "coreToMixing" | "shieldedToCore" | "shieldedToPlatform" | "platformToCore" | "platformToShielded";
 
+/** Opens `row`'s list and picks `option`. The row is brought into view a frame before the press: pressed in the frame that
+ * scrolls it, as a script can and a finger can't, its list would close on that scroll. */
+async function pickFrom(page: Page, row: string, option: string) {
+  const choice = page.getByTestId(option);
+  if (!(await choice.isVisible())) {
+    await page.getByTestId(row).scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.getByTestId(row).click();
+  }
+  await choice.click();
+}
+
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */
 export async function openTransfer(page: Page, route: TransferRoute) {
   const body = page.getByTestId("transfer-body");
-  await page.getByTestId("shortcut-transfer").click();
-  await body.waitFor();
+  let presses = 0;
+  await expect(async () => {
+    if (!(await body.isVisible())) {
+      await page.getByTestId("shortcut-transfer").click({ timeout: 2_000 });
+      if (++presses > 1) console.log(`Transfer's shortcut needed press ${presses}`);
+    }
+    await body.waitFor({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   if (route === "platformToCore" || route === "platformToShielded" || route === "shieldedToCore" || route === "shieldedToPlatform") {
     const pool = route === "platformToCore" || route === "platformToShielded" ? "platform" : "shielded";
-    if (!(await page.getByTestId(`transfer-picker-${pool}`).isVisible())) await page.getByTestId("transfer-from").click();
-    await page.getByTestId(`transfer-picker-${pool}`).click();
-    if ((await body.getAttribute("data-route")) !== route) {
-      await page.getByTestId("transfer-to").click();
-      await page.getByTestId(route === "shieldedToPlatform" ? "transfer-picker-platform" : route === "platformToShielded" ? "transfer-picker-shielded" : "transfer-picker-core").click();
-    }
+    await pickFrom(page, "transfer-from", `transfer-picker-${pool}`);
+    if ((await body.getAttribute("data-route")) !== route)
+      await pickFrom(page, "transfer-to", route === "shieldedToPlatform" ? "transfer-picker-platform" : route === "platformToShielded" ? "transfer-picker-shielded" : "transfer-picker-core");
   } else if ((await body.getAttribute("data-route")) !== route) {
-    await page.getByTestId("transfer-to").click();
-    await page.getByTestId(route === "coreToShielded" ? "transfer-picker-shielded" : route === "coreToMixing" ? "transfer-picker-mixing" : "transfer-picker-platform").click();
+    await pickFrom(page, "transfer-to", route === "coreToShielded" ? "transfer-picker-shielded" : route === "coreToMixing" ? "transfer-picker-mixing" : "transfer-picker-platform");
   }
   await expect(body).toHaveAttribute("data-route", route);
 }
@@ -409,6 +423,24 @@ export async function expectWatchOnlyPayment(page: Page) {
 
 /** Pay: opens one of the form's folded sections, "Add note" (`pay-add-note`) or "Advanced"
  * (`pay-more-options`), by its button in the options row, unless it is already open. */
+/** On Send, for a test about the Dash wallet's payment: picks the Dash wallet where the form is left to the wallet's own
+ * choice, which is Shielded first. A balance the test picked itself, or a form with none to pick, stays as it is. */
+export async function sendFromDash(page: Page) {
+  await page.getByTestId("pay-amount").waitFor();
+  const from = page.getByTestId("pay-from");
+  if ((await from.count()) === 0 || (await from.getAttribute("data-source")) !== "auto") return;
+  const fold = page.getByTestId("pay-from-fold");
+  const folded = (await fold.count()) > 0;
+  // A tap that puts the keypad away can miss the row, which moves with it.
+  if (folded) await expect(async () => {
+    if ((await page.getByTestId("pay-from-fold-sheet").count()) === 0) await fold.click();
+    await expect(page.getByTestId("pay-from-core")).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+  await page.getByTestId("pay-from-core").click();
+  await expect(from).toHaveAttribute("data-source", "core");
+  if (folded) await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
+}
+
 export async function openPaySection(page: Page, section: "pay-add-note" | "pay-more-options") {
   const toggle = page.getByTestId(`${section}-toggle`);
   await toggle.waitFor();
@@ -531,6 +563,16 @@ export async function network(page: Page, online: boolean) {
     Object.defineProperty(navigator, "onLine", { configurable: true, get: () => on });
     window.dispatchEvent(new Event(on ? "online" : "offline"));
   }, online);
+}
+
+/** What sync says from now on, with `change` in it. */
+export async function syncReading(page: Page, change: Partial<SyncStatus> = {}) {
+  return page.evaluate((more) => {
+    const { world, emit } = window.__dwFixture!;
+    world.sync = { ...world.sync, ...more };
+    emit({ kind: "sync", network: world.launch.network.dirName, status: world.sync });
+    return world.sync;
+  }, change);
 }
 
 /** Keeps the next toast up until the page is left: it goes after 3 s, and a slow machine needs longer to look at it. Only

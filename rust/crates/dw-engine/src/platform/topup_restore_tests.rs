@@ -8,33 +8,40 @@ use std::time::{Duration, Instant};
 
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::bls_sig_utils::BLSSignature;
+use dashcore::ecdsa::{EcdsaPublicKey, EcdsaSignature};
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::{Address, BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
 use dpp::identity::Identity;
 use dpp::identity::v0::IdentityV0;
+use dw_vault::SignerError;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::{Mnemonic, Network, Wallet};
+use key_wallet::{ExtendedPubKeySigner, Mnemonic, Network, Signer, SignerMethod, Utxo, Wallet};
 use platform_wallet::changeset::{
     AssetLockChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::key_wallet_manager::WalletInterface;
 use platform_wallet::manager::startup::{WalletStartupOutcome, WalletStartupStatus};
-use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
+use platform_wallet::{
+    AssetLockFundingType, AssetLockStatus, PlatformWalletError, TrackedAssetLock,
+};
 
-use super::errors::PlatformError;
-use super::flows::FlowKind;
+use super::credits::{TopUpOutcome, TopUpState};
+use super::errors::{CreditsError, PlatformError};
+use super::flows::{DispatchState, FlowKind};
+use super::lease::table::LeaseTable;
 use super::lease::{FundingKey, Lease};
 use super::recovery::{BoxedFuture, MockPlatform};
 use super::registration_flow::{FundError, LockStatus, PwLib, RegistrationLib};
 use super::restored_locks;
 use super::runtime::guard;
 use super::startup::StartupStatus;
-use super::topup::{TopUpLib, top_up_step};
-use super::topup_tests::{Fixture, PASS, PHRASE, fixture};
+use super::topup::{self, TopUpLib, top_up_step};
+use super::topup_tests::{Fixture, PASS, PHRASE, fixture, fixture_with, options};
 use crate::mempool_sync_tests::{deliver, mined};
 use crate::session::Manager;
 use crate::{EngineError, WalletId};
@@ -214,6 +221,12 @@ impl Fixture {
             s.dashpay_startup(&self.wallet)
                 .is_ok_and(|s| ends.contains(&s.startup))
         }));
+    }
+
+    /// SPV's start is over.
+    fn sync_started(&self) {
+        let leases = &self.session.leases;
+        assert!(eventually("the start's pass", || leases.passes_ended()));
     }
 
     /// The scan finds a coin of the wallet, then the lock transaction that
@@ -476,6 +489,7 @@ fn a_seventh_top_up_of_an_identity_finds_a_key() {
         mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
         f.bring_up(3);
         assert!(eventually("the account", || f.has_account(3)));
+        f.sync_started();
         for used in 1..=5 {
             let funded = f.fund(3, earlier);
             assert!(not_sent(&funded), "top-up {used}: {funded:?}");
@@ -516,6 +530,48 @@ fn a_seventh_top_up_of_an_identity_finds_a_key() {
     }
 }
 
+/// A signer that notes the key its top-up pays.
+struct Paying<'a, S> {
+    inner: &'a S,
+    key: std::sync::Mutex<Option<DerivationPath>>,
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<Error = SignerError>> Signer for Paying<'_, S> {
+    type Error = SignerError;
+
+    fn supported_methods(&self) -> &[SignerMethod] {
+        self.inner.supported_methods()
+    }
+
+    async fn sign_ecdsa(
+        &self,
+        path: &DerivationPath,
+        sighash: [u8; 32],
+    ) -> Result<(EcdsaSignature, EcdsaPublicKey), SignerError> {
+        self.inner.sign_ecdsa(path, sighash).await
+    }
+
+    async fn public_key(&self, path: &DerivationPath) -> Result<EcdsaPublicKey, SignerError> {
+        *self.key.lock().unwrap() = Some(path.clone());
+        self.inner.public_key(path).await
+    }
+
+    async fn approve_inputs(&self, tx: &Transaction, inputs: &[Utxo]) -> Result<(), SignerError> {
+        self.inner.approve_inputs(tx, inputs).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<S: ExtendedPubKeySigner + Signer<Error = SignerError>> ExtendedPubKeySigner for Paying<'_, S> {
+    async fn extended_public_key(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<ExtendedPubKey, SignerError> {
+        self.inner.extended_public_key(path).await
+    }
+}
+
 /// The library picks a key and marks it under one lock, so two top-ups at
 /// once that both need a new key get one each. In the app the second waits
 /// for the first one's permit already; here they run without one.
@@ -526,6 +582,7 @@ fn two_top_ups_at_once_take_two_keys() {
     mined(&f.engine, &f.session, f.wallet, COIN_AT, coins);
     f.bring_up(3);
     assert!(eventually("the account", || f.has_account(3)));
+    f.sync_started();
     for _ in 0..5 {
         assert!(not_sent(&f.fund(3, true)));
     }
@@ -534,22 +591,36 @@ fn two_top_ups_at_once_take_two_keys() {
     let signer = lease.uncounted_funding_signer().unwrap();
     let (engine, session, id) = (&f.engine, &f.session, f.wallet);
     let start = std::sync::Barrier::new(2);
-    let refused = || {
+    let key_paid = || {
         start.wait();
         engine.block_on(async {
-            restored_locks::add_keys(session, id, 3).await.unwrap();
-            let top_up = AssetLockFundingType::IdentityTopUp;
-            (lib.wallet.asset_locks())
-                .create_funded_asset_lock_proof(DUFFS, 0, top_up, 3, &signer)
-                .await
-                .is_err()
+            for _ in 0..100 {
+                let signer = Paying {
+                    inner: &signer,
+                    key: Default::default(),
+                };
+                restored_locks::add_keys(session, id, 3).await.unwrap();
+                let top_up = AssetLockFundingType::IdentityTopUp;
+                let ended = (lib.wallet.asset_locks())
+                    .create_funded_asset_lock_proof(DUFFS, 0, top_up, 3, &signer)
+                    .await;
+                match ended.unwrap_err() {
+                    PlatformWalletError::TransactionBroadcast(_) => {
+                        return signer.key.into_inner().unwrap().unwrap();
+                    }
+                    // It tries again.
+                    PlatformWalletError::InputMidBroadcast { .. } => {}
+                    e => panic!("{e:?}"),
+                }
+            }
+            panic!("no try got through");
         })
     };
     let (a, b) = std::thread::scope(|t| {
-        let other = t.spawn(refused);
-        (refused(), other.join().unwrap())
+        let other = t.spawn(key_paid);
+        (key_paid(), other.join().unwrap())
     });
-    assert!(a && b, "no peer");
+    assert_ne!(a, b);
     drop(lib);
     let used = f.keys(3).iter().filter(|used| **used).count();
     assert_eq!(used, 7);
@@ -916,4 +987,264 @@ fn the_replay_of_an_older_wallet_leaves_finished_locks_alone() {
     });
     assert_eq!(free(&f), restored_locks::Restored::default());
     f.stopped();
+}
+
+/// A wallet with one coin, whose identity is found and whose sync runs with no
+/// peer: a lock that is handed over is refused.
+fn ready_to_top_up(opts: crate::SessionOptions) -> Fixture {
+    let f = fixture_with(false, opts);
+    let coin = pays(f.receive_script(), 0);
+    mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
+    f.chain_lock(COIN_AT);
+    f.bring_up(3);
+    assert!(eventually("the account", || f.has_account(3)));
+    f.sync_started();
+    f
+}
+
+impl Fixture {
+    /// The user's top-up. The peer it sees at its own look is gone before its
+    /// lock is handed over.
+    fn tops_up(&self) -> Result<TopUpOutcome, CreditsError> {
+        use dash_spv::EventHandler as _;
+        let mut headers = dash_spv::BlockHeadersProgress::default();
+        headers.update_target_height(COIN_AT);
+        headers.update_tip_height(COIN_AT);
+        headers.set_state(dash_spv::SyncState::Synced);
+        let mut progress = dash_spv::SyncProgress::default();
+        progress.update_headers(headers);
+        self.session.hub.pin_progress(&progress);
+        self.session.trust.note_masternodes_synced();
+        let peer = "127.0.0.1:9".parse().unwrap();
+        (self.session.hub).on_network_event(&dash_spv::network::NetworkEvent::PeerConnected(peer));
+        let grant = self.grant(DUFFS + COIN);
+        let identity = dpp::prelude::Identifier::new(IDENTITY)
+            .to_string(dpp::platform_value::string_encoding::Encoding::Base58);
+        self.engine.block_on(async {
+            let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+            assert_eq!(TopUpLib::funding_hold(&lib), None);
+            assert!(!TopUpLib::no_peers(&lib));
+            topup::top_up(&self.session, self.wallet, &lib, &identity, DUFFS, &grant).await
+        })
+    }
+
+    /// The top-ups that wait for their proof, as the page lists them.
+    fn waiting(&self) -> Vec<String> {
+        self.engine.block_on(async {
+            let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+            let listed = topup::pending(&self.session, self.wallet, &lib).await;
+            listed.unwrap().into_iter().map(|t| t.txid).collect()
+        })
+    }
+
+    /// Whether a top-up is listed as one that may have been sent.
+    fn may_be_sent(&self) -> bool {
+        self.engine.block_on(async {
+            let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+            let listed = topup::stuck(&self.session, self.wallet, &lib).await;
+            (listed.unwrap().iter()).any(|t| t.state == DispatchState::MaybeSent)
+        })
+    }
+
+    /// The Dash a new top-up can use.
+    fn free(&self) -> u64 {
+        self.engine.block_on(async {
+            let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+            TopUpLib::spendable(&lib).await.unwrap().duffs
+        })
+    }
+}
+
+/// One more pass over `wallet`'s locks, from its beginning to its end, or until
+/// `done`.
+fn a_whole_pass(leases: &Arc<LeaseTable>, wallet: WalletId, done: impl Fn() -> bool) {
+    let before = leases.passes_begun();
+    assert!(eventually("another pass", || {
+        leases.request_resume(Some(wallet));
+        leases.passes_begun() > before
+    }));
+    assert!(eventually("its end", || leases.passes_ended() || done()));
+}
+
+/// The signature of a top-up's lock is not on disk yet: a pass that runs then
+/// leaves the lock alone. Refused for want of a peer, the top-up reads not sent,
+/// and its coin is free.
+#[test]
+fn a_pass_leaves_a_top_up_alone_before_its_record_is_on_disk() {
+    use std::sync::{Mutex, mpsc};
+    let f = ready_to_top_up(options());
+    let (leases, stops) = (&f.session.leases, &f.session.leases.stops);
+    let ((at, reached), (go, goes)) = (mpsc::channel(), mpsc::channel::<()>());
+    let goes = Mutex::new(goes);
+    stops.stop_at_record(move |durable| {
+        if !durable {
+            at.send(()).unwrap();
+            goes.lock().unwrap().recv().unwrap();
+        }
+    });
+    let taken = || stops.taken.lock().unwrap().clone();
+    let ended = std::thread::scope(|t| {
+        // Dropped where this ends early, so the top-up ends too.
+        let go = go;
+        let top_up = t.spawn(|| f.tops_up());
+        reached.recv_timeout(Duration::from_secs(120)).unwrap();
+        let built: Vec<_> = f.tracked().into_iter().map(|l| l.status).collect();
+        assert_eq!(built, [AssetLockStatus::Built]);
+        a_whole_pass(leases, f.wallet, || !taken().is_empty());
+        let (seen, may_be_sent) = (taken(), f.may_be_sent());
+        // Whatever pass runs from here on comes after the top-up.
+        let passes = stops.hold_passes();
+        go.send(()).unwrap();
+        let ended = top_up.join().unwrap();
+        passes.send(true).unwrap();
+        assert_eq!(seen, [], "taken up before its record");
+        assert!(!may_be_sent, "while it runs");
+        ended
+    });
+    assert!(eventually("the passes are over", || leases.passes_ended()));
+    assert!(
+        matches!(&ended, Err(e) if e.code() == "platform.context_unavailable"),
+        "{ended:?}"
+    );
+    assert_eq!(taken(), []);
+    assert!(f.tracked().is_empty());
+    assert_eq!((f.waiting(), f.free()), (Vec::new(), COIN));
+    assert!(!f.may_be_sent());
+    f.stopped();
+}
+
+/// The record is on disk, and a pass takes the lock up before the top-up hands it
+/// over with no peer left: the top-up waits, with one lock and its coin kept, and
+/// the next pass with a peer sends that lock, once.
+#[test]
+fn a_top_up_whose_lock_a_pass_takes_up_waits_and_is_sent_once() {
+    use crate::send::flow_tests::route_tests::answer::Peer;
+    let peers = [(); 2].map(|()| Peer::shut());
+    let f = ready_to_top_up(crate::SessionOptions {
+        spv_peers: peers.iter().map(|p| p.at.to_string()).collect(),
+        ..options()
+    });
+    let stops = Arc::clone(&f.session.leases.stops);
+    let (table, wallet) = (Arc::downgrade(&f.session.leases), f.wallet);
+    stops.stop_at_record(move |durable| {
+        let leases = table.upgrade().unwrap();
+        let held = || !leases.stops.held.lock().unwrap().is_empty();
+        match durable {
+            // It leaves the lock alone, and is asked for again by the record.
+            false => a_whole_pass(&leases, wallet, held),
+            true => assert!(eventually("a pass holds the lock", held)),
+        }
+    });
+    let ended = f.tops_up().unwrap();
+    assert_eq!(ended.state, TopUpState::ProofWaiting);
+    let txid: Txid = ended.txid.parse().unwrap();
+    assert_eq!(*stops.taken.lock().unwrap(), [txid]);
+    let locks = |f: &Fixture| -> Vec<_> {
+        let locks = f.tracked().into_iter();
+        locks.map(|l| (l.out_point.txid, l.status)).collect()
+    };
+    assert_eq!(locks(&f), [(txid, AssetLockStatus::Built)]);
+    assert!(!f.may_be_sent());
+    assert_eq!((f.waiting(), f.free()), (vec![ended.txid.clone()], 0));
+    let again = f.tops_up();
+    assert!(
+        matches!(&again, Err(CreditsError::TopUpPending { txid }) if *txid == ended.txid),
+        "{again:?}"
+    );
+
+    peers.iter().for_each(Peer::opens);
+    f.engine.block_on(f.session.rotate_peers()).unwrap();
+    let got = |peer: &Peer| peer.got.lock().unwrap().clone();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while locks(&f) != [(txid, AssetLockStatus::Broadcast)] {
+        assert!(Instant::now() < deadline, "{:?}", locks(&f));
+        // The one that was not asked says that it has it from the other.
+        for (peer, other) in [(0, 1), (1, 0)] {
+            if !got(&peers[peer]).is_empty() {
+                peers[other].says(txid);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // `Broadcast` alone doesn't say so: it stands for an unknown answer too.
+    assert!(eventually("a peer has the lock", || {
+        peers.iter().any(|peer| !got(peer).is_empty())
+    }));
+    assert_eq!(locks(&f), [(txid, AssetLockStatus::Broadcast)]);
+    assert_eq!((f.waiting(), f.free()), (vec![ended.txid], 0));
+    f.stopped();
+    // The other may get the same lock later, but neither gets it twice.
+    let sent = peers.each_ref().map(got);
+    assert!(sent.iter().all(|got| got.len() <= 1), "{sent:?}");
+    assert!(sent.concat().iter().all(|sent| *sent == txid), "{sent:?}");
+}
+
+impl Fixture {
+    /// The locks the app still works on, of the top-ups whose outcome is open.
+    fn worked_on(&self) -> Vec<Option<String>> {
+        self.engine.block_on(async {
+            let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+            let listed = topup::stuck(&self.session, self.wallet, &lib).await;
+            listed.unwrap().into_iter().map(|t| t.worked_on).collect()
+        })
+    }
+}
+
+/// A top-up is worked on while its call runs, and no longer once it ended:
+/// neither when its lock was refused, nor when a pass handed it over since, nor
+/// after a new start of the app.
+#[test]
+fn a_top_up_is_worked_on_only_while_it_runs() {
+    use crate::send::flow_tests::route_tests::answer::Peer;
+    use std::sync::{Mutex, mpsc};
+    let peers = [(); 2].map(|()| Peer::shut());
+    let mut f = ready_to_top_up(crate::SessionOptions {
+        spv_peers: peers.iter().map(|p| p.at.to_string()).collect(),
+        ..options()
+    });
+    let stops = Arc::clone(&f.session.leases.stops);
+    let ((there, reached), (go, goes)) = (mpsc::channel(), mpsc::channel::<()>());
+    let goes = Mutex::new(goes);
+    stops.stop_at_record(move |durable| {
+        there.send(durable).unwrap();
+        goes.lock().unwrap().recv().unwrap();
+    });
+    let ended = std::thread::scope(|t| {
+        let go = go;
+        let top_up = t.spawn(|| f.tops_up());
+        for durable in [false, true] {
+            assert_eq!(reached.recv_timeout(Duration::from_secs(120)), Ok(durable));
+            // A pass holds the lock, so it is kept without a peer.
+            if durable {
+                f.session.leases.request_resume(Some(f.wallet));
+                let held = || !stops.held.lock().unwrap().is_empty();
+                assert!(eventually("a pass holds the lock", held));
+            }
+            let running: Vec<_> = f.waiting().into_iter().map(Some).collect();
+            assert_eq!((running.len(), f.worked_on()), (1, running), "{durable}");
+            go.send(()).unwrap();
+        }
+        top_up.join().unwrap().unwrap()
+    });
+    assert_eq!(f.waiting(), [ended.txid.as_str()]);
+    assert_eq!(f.worked_on(), [None], "its hand-over was refused");
+
+    peers.iter().for_each(Peer::opens);
+    f.engine.block_on(f.session.rotate_peers()).unwrap();
+    let txid: Txid = ended.txid.parse().unwrap();
+    assert!(eventually("it is handed over", || {
+        for (peer, other) in [(0, 1), (1, 0)] {
+            if !peers[peer].got.lock().unwrap().is_empty() {
+                peers[other].says(txid);
+            }
+        }
+        (f.tracked().iter()).all(|l| l.status == AssetLockStatus::Broadcast)
+    }));
+    assert_eq!(f.waiting(), [ended.txid.as_str()]);
+    assert_eq!(f.worked_on(), [None], "a pass handed it over");
+
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+    f.reopen(None);
+    assert_eq!(f.waiting(), [ended.txid]);
+    assert_eq!(f.worked_on(), [None], "a new start");
 }

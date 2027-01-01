@@ -704,6 +704,12 @@
   line-height: inherit;
 }
 
+/* Beside why a currency has no price: the reason gives way (it steps down), the switch doesn't. */
+[data-layout="compact"] .amount-switch-line:has(> .field-error) > .amount-toggle.dash-button.dash-button {
+  flex: none;
+  margin-inline-start: var(--dw-space-xs);
+}
+
 [data-layout="compact"] .amount-switch-line:not(:has(> .amount-secondary)) > .amount-toggle > [aria-hidden="true"] {
   display: none;
 }
@@ -927,6 +933,13 @@
   white-space: nowrap;
 }
 
+/* Who pays is never cut: two long names take a second line. */
+[data-layout="compact"] .pay-from-value-detail.is-payers {
+  text-align: end;
+  text-overflow: clip;
+  white-space: normal;
+}
+
 /* In the From sheet the balances are one list, a row each. */
 [data-layout="compact"] .fold-sheet .pay-from-list {
   display: flex;
@@ -937,6 +950,18 @@
 [data-layout="compact"] .fold-sheet .pay-from-row {
   min-height: 60px;
   align-content: center;
+}
+
+/* "Any balance" keeps one height whatever it says: room for the longest reason in any language on a 360 px phone, two
+   lines, three where the text is larger. */
+[data-layout="compact"] .fold-sheet .pay-from-row[data-testid="pay-from-auto"] {
+  --room: calc(2 + clamp(0, (var(--compact-text-scale, 1) - 1) * 1000, 1));
+  min-height: calc(2px + 2 * var(--dw-space-sm) + var(--dw-type-subhead-medium-line) + var(--dw-space-xxxs) + var(--room) * var(--dw-type-footnote-line));
+}
+
+/* Why a balance is off stands in its figure's place: words wrap, a figure stays one line. */
+[data-layout="compact"] .fold-sheet .pay-from-row[data-disabled] .pay-from-balance {
+  white-space: normal;
 }
 
 /* The dot sits on the middle of its card, beside both lines (B2-22). */
@@ -1285,6 +1310,12 @@
   position: sticky;
   top: var(--facts-pinned-top, 0px);
   z-index: var(--z-raised);
+}
+
+/* The card and the pad miss a short screen by a little: its rows, which take no taps, stand closer. */
+[data-layout="compact"] .confirm[data-facts-close] > [data-testid="pay-confirm-facts"] > .detail-row {
+  min-height: 40px;
+  padding-block: var(--dw-space-xs);
 }
 
 /* ------------------------------------------------------------------ the sent sheet (ResultSheet) */
@@ -2093,16 +2124,43 @@
   /* From the row's end to the swap's edge: the content box (cqi) is the row less 24 px at the end;
      the swap is 36 px on the row's centre, with 4 px clear. */
   max-inline-size: calc(50cqi - 34px);
-  overflow: hidden;
   color: var(--dw-role-text-secondary);
   line-height: var(--dw-type-footnote-line);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* An empty caption line is no line: the row's held height is its home. */
 [data-layout="compact"] .transfer-end > .transfer-from-gap.is-empty {
   display: none;
+}
+
+/* Another balance's two lines, centred on the row, over the Dash wallet's own three or more, held unseen: the row keeps
+   its height as From changes. */
+[data-layout="compact"] .transfer-end:has(> .is-held) {
+  grid-template-rows: 1fr auto auto 1fr;
+}
+
+[data-layout="compact"] .transfer-end:has(> .is-held) > .transfer-end-label {
+  grid-row: 1 / -1;
+}
+
+[data-layout="compact"] .transfer-end:has(> .is-held) > .transfer-end-pool {
+  grid-row: 2;
+}
+
+[data-layout="compact"] .transfer-end:has(> .is-held) > .transfer-end-balance {
+  grid-row: 3;
+}
+
+[data-layout="compact"] .transfer-end > .transfer-from-gap.is-held {
+  grid-row: 1 / -1;
+  padding-block-start: var(--dw-type-body-line);
+}
+
+/* The balance's line, a box of its own: each line's fraction of a pixel is rounded as when it is drawn. */
+[data-layout="compact"] .transfer-end > .transfer-from-gap.is-held::before {
+  content: "";
+  display: block;
+  height: var(--dw-type-footnote-line);
 }
 
 /* The fee or the reason it cannot go: two lines held from the first frame (D-02, D-03). A reason is never
@@ -2196,13 +2254,15 @@
 
 /* There a long name ("Abgeschirmt", "Schermato", "Экранированный") passes the row's centre: a smaller circle keeps off it, its
    press as wide as before. */
-[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap {
+[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap,
+[data-layout="compact"] [data-testid="transfer-sheet"][data-caption="line"] .transfer-swap {
   width: 26px;
   height: 26px;
   margin: -13px 0;
 }
 
-[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap::before {
+[data-layout="compact"]:is(:lang(de), :lang(it), :lang(ru), :lang(uk)) [data-testid="transfer-sheet"][data-tight] .transfer-swap::before,
+[data-layout="compact"] [data-testid="transfer-sheet"][data-caption="line"] .transfer-swap::before {
   inset: -9px;
 }
 
@@ -2239,8 +2299,9 @@
   padding-top: var(--dw-space-xs);
 }
 
-/* The last steps (TransferSheet's `lastStep`), each taken only where it makes everything fit. 4: the amount gives up its
-   value in money under the digits (the fee line and the review still say money). 5 (a 360×740 at text size 1.3): From
+/* The last steps (TransferSheet's `lastStep`), each taken only where it makes everything fit. From's caption keeps to one line, beside a
+   smaller swap (`data-caption="line"`). 4: the amount also gives up its value in money under the digits (the fee line and
+   the review still say money). 5 (a 360×740 at text size 1.3): From
    also gives up its caption, what of Home's Dash it leaves out (an amount it refuses still says so), and takes To's two
    lines' height. From's figure stays. */
 [data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row {
@@ -2249,6 +2310,14 @@
 
 [data-layout="compact"] [data-testid="transfer-sheet"]:is([data-tight="4"], [data-tight="5"]) [data-testid="transfer-body"] .ph-amount-row > .ph-amount-sub {
   display: none;
+}
+
+[data-layout="compact"] [data-testid="transfer-sheet"][data-caption="line"] .transfer-end > .transfer-from-gap {
+  max-inline-size: calc(50cqi - 29px);
+  overflow: hidden;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-layout="compact"] [data-testid="transfer-sheet"][data-tight="5"] .transfer-end > .transfer-from-gap {
@@ -2602,9 +2671,10 @@
 /* ------------------------------------------------------------------ words a person can act without */
 
 /* Send: From already shows the balance, so no "available" line; nothing chosen yet needs no
-   sentence over Review (its description keeps it for a screen reader). */
+   sentence over Review (its description keeps it for a screen reader). What a complete form waits for stays: it says
+   how to pay meanwhile. */
 [data-layout="compact"] .pay-amount-main .pay-available-line,
-[data-layout="compact"] .pay-footer [data-testid="pay-incomplete"] {
+[data-layout="compact"] .pay-footer [data-testid="pay-incomplete"]:not([data-waits]) {
   display: none;
 }
 

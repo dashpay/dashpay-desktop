@@ -320,6 +320,28 @@ for (const theme of FUNCTIONAL_THEMES) {
   });
 }
 
+// The checkout labels its payment with the seller: Activity still says which store the card is for.
+test("a card just bought is in Activity under its store, and a label of the user's own stays", async ({ page }) => {
+  await quote(page, "light");
+  await openConfirmation(page);
+  await send(page);
+  await expect(page.getByText("FIXTURE-GIFT-CODE")).toBeVisible();
+  const paid = await page.evaluate(() => window.__dwFixture!.world.wallets[0].rows.find((r) => r.label === "PiggyCards")!.txid);
+  await page.getByTestId("sidebar-activity").click();
+  const row = page.locator(`button.tx-row[data-txid="${paid}"]`);
+  await expect(row.locator(".tx-row-title")).toHaveText("Hudson Market");
+  await expect(row).toContainText("Gift card");
+  await row.click();
+  await expect(page.getByTestId("tx-detail-summary")).toContainText("Hudson Market");
+  await expect(page.getByTestId("tx-detail-gift-card")).toContainText("$25.00 · PiggyCards");
+  await page.getByTestId("tx-detail-view-gift-card").click();
+  await expect(page.getByText("FIXTURE-GIFT-CODE")).toBeVisible();
+  await page.evaluate((txid) => void (window.__dwFixture!.world.wallets[0].rows.find((r) => r.txid === txid)!.label = "Groceries"), paid);
+  await page.getByTestId("sidebar-activity").click();
+  await expect(row.locator(".tx-row-title")).toHaveText("Groceries");
+  await expect(row).toContainText("Gift card");
+});
+
 for (const theme of THEMES) {
   test(`a paid card shows its barcode and a full-screen view for the cashier (${theme})`, async ({ page }, info) => {
     const shots = process.env.DW_EXPLORE_SHOTS && info.project.name === "chromium" ? `${process.env.DW_EXPLORE_SHOTS}/${theme}` : null;
@@ -1313,3 +1335,332 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("ctx-account-panel").getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   });
 }
+
+/** A window whose sample history holds a payment that bought a CTX card, with its details open. `out`: signed out of CTX. `logo`: this computer has the merchant's logo. */
+async function boughtFromCtx(page: Page, theme: Theme, { out = false, extra = "", logo = true }: { out?: boolean; extra?: string; logo?: boolean } = {}) {
+  await page.goto(fixtureUrl("funded", theme, `&network=mainnet&giftCards=on${extra}`));
+  await expect(page.getByTestId("sidebar-activity")).toBeVisible();
+  // A payment of the sample history stands for the one that bought the card.
+  await page.evaluate(({ out, logo }) => {
+    const { world } = window.__dwFixture!;
+    if (!logo) world.giftCardLogosHere = [];
+    const [{ rows, summary }] = world.wallets;
+    const paid = rows.find((r) => r.label === "Alice")!;
+    paid.label = null;
+    const order = { id: "ctx-order-1", walletId: summary.walletId, merchantName: "Hudson Market", cents: 2500, status: "fulfilled" as const, invoice: null, request: null, txid: paid.txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null };
+    const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
+    saved.account = out ? { kind: "signedOut" } : { kind: "signedIn", email: "ctx@example.invalid" };
+    saved.orders.push(order, { ...order, id: "ctx-order-2", merchantName: "Corner Roast Coffee", txid: "cd".repeat(32) });
+  }, { out, logo });
+  await openPayment(page, logo);
+}
+
+/** The bought card's payment, from Activity. */
+async function openPayment(page: Page, logo = true) {
+  await page.getByTestId("sidebar-activity").click();
+  const row = page.locator("button.tx-row", { hasText: "Hudson Market" });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Gift card");
+  await expect(row.locator("img.tx-gift-logo")).toHaveCount(logo ? 1 : 0);
+  await row.click();
+}
+
+const showCard = (page: Page) => page.getByTestId("tx-detail-view-gift-card").click();
+const cardShown = async (page: Page) => {
+  await expect(page.getByTestId("gift-redeem-code")).toBeVisible();
+  await expect(page.getByTestId("gift-order-ctx-order-1")).toHaveAttribute("aria-pressed", "true");
+};
+
+// The code to scan was only under Stores ▸ My gift cards: a card is found again from its payment, too.
+for (const theme of THEMES)
+  test(`a gift card's payment in Activity names the merchant and opens the card with its code (${theme})`, async ({ page }) => {
+    await boughtFromCtx(page, theme);
+    const fact = page.getByTestId("tx-detail-gift-card");
+    await expect(fact).toContainText("Hudson Market");
+    await expect(fact).toContainText("$25.00 · CTX");
+    await showCard(page);
+    await cardShown(page);
+    // Taken once: the list doesn't open it again after another card.
+    await page.getByTestId("gift-order-ctx-order-2").click();
+    await expect(page.getByTestId("gift-order-ctx-order-2")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("gift-order-ctx-order-1")).toHaveAttribute("aria-pressed", "false");
+  });
+
+// The history doesn't hold the store, and pages: the search reaches a payment it has not loaded, and counts right.
+test("Activity's search finds a gift card's payment by its store, on a page not loaded yet too", async ({ page }) => {
+  await page.goto(fixtureUrl("large", "light", "&network=mainnet&giftCards=on"));
+  await expect(page.getByTestId("sidebar-activity")).toBeVisible();
+  const txids = await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    const [{ rows, summary }] = world.wallets;
+    // Two payments the page has not loaded, and one of another store; the user named one of them.
+    const sent = rows.filter((r) => r.category === "sent").slice(300, 500);
+    const paid = [sent[0], sent[50], sent[100]];
+    paid.forEach((r, i) => (r.label = i === 1 ? "Birthday present" : "CTX"));
+    const saved = (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 });
+    ["Hudson Market", "Hudson Market", "Corner Roast Coffee"].forEach((merchantName, i) =>
+      saved.orders.push({ id: `ctx-order-${i}`, walletId: summary.walletId, merchantName, cents: 2500, status: "fulfilled", invoice: null, request: null, txid: paid[i].txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null }),
+    );
+    return paid.map((r) => r.txid);
+  });
+  await page.getByTestId("sidebar-activity").click();
+  await expect(page.getByTestId("tx-list").locator("button.tx-row").first()).toBeVisible();
+  for (const txid of txids) await expect(page.locator(`button.tx-row[data-txid="${txid}"]`)).toHaveCount(0);
+  const search = page.getByTestId("tx-search").locator("input");
+  await search.fill("hudson");
+  await expect(page.getByTestId("tx-footer")).toHaveText("2 transactions");
+  await expect(page.locator(`button.tx-row[data-txid="${txids[0]}"]`)).toContainText("Hudson Market");
+  await expect(page.locator(`button.tx-row[data-txid="${txids[1]}"]`)).toContainText("Birthday present");
+  await search.fill("birthday");
+  await expect(page.getByTestId("tx-footer")).toHaveText("1 transaction");
+  await search.fill("hudson books");
+  await expect(page.getByTestId("tx-empty")).toBeVisible();
+});
+
+// Nothing found while the wallet's gift cards could not be read is no answer: the store may be one of theirs.
+test("Activity's search says when it couldn't read the wallet's gift cards, and finds the store on another try", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet&giftCards=on&fail=gift_card_payments:none"));
+  await expect(page.getByTestId("sidebar-activity")).toBeVisible();
+  await page.evaluate(() => {
+    const { world } = window.__dwFixture!;
+    const [{ rows, summary }] = world.wallets;
+    const paid = rows.find((r) => r.label === "Alice")!;
+    paid.label = "CTX";
+    (world.ctxGiftCards ??= { account: { kind: "signedOut" }, pendingEmail: null, orders: [], nextOrderId: 1 }).orders.push({ id: "ctx-order-1", walletId: summary.walletId, merchantName: "Hudson Market", cents: 2500, status: "fulfilled", invoice: null, request: null, txid: paid.txid, paymentUnknown: false, createdAt: 1, expiresAt: 0, paid: true, redeemHost: null });
+  });
+  await page.getByTestId("sidebar-activity").click();
+  const rows = page.getByTestId("tx-list").locator("button.tx-row");
+  await expect(rows.first()).toBeVisible();
+  await expect(page.getByTestId("tx-retry")).toHaveCount(0);
+  const search = page.getByTestId("tx-search").locator("input");
+  await search.fill("hudson");
+  await expect(page.getByTestId("tx-retry")).toBeVisible();
+  await expect(page.getByTestId("tx-empty")).toHaveCount(0);
+  await expect(page.getByTestId("tx-footer")).toHaveCount(0);
+  await page.evaluate(() => window.__dwFixture!.fail("gift_card_payments", null));
+  await page.getByTestId("tx-retry").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Hudson Market");
+  await expect(page.getByTestId("tx-footer")).toHaveText("1 transaction");
+  await expect(page.getByTestId("tx-retry")).toHaveCount(0);
+});
+
+test("a wallet unlocked for mixing only searches Activity without its gift cards, which it can't open", async ({ page }) => {
+  await page.goto(fixtureUrl("funded", "light", "&network=mainnet&giftCards=on&fail=gift_card_payments:none"));
+  await expect(page.getByTestId("sidebar-activity")).toBeVisible();
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    f.world.lock = { ...f.world.lock, state: "unlockedMixingOnly" };
+    f.emit({ kind: "vaultLockState", network: f.world.launch.network.dirName, state: "unlockedMixingOnly" });
+  });
+  await page.getByTestId("sidebar-activity").click();
+  await page.getByTestId("tx-search").locator("input").fill("hudson");
+  await expect(page.getByTestId("tx-empty")).toBeVisible();
+  await expect(page.getByTestId("tx-retry")).toHaveCount(0);
+});
+
+// Whose card it was says who the payment was with, which Home leaves out while balances are hidden (DP3-07 D8).
+test("Home names a gift card's store, but not while balances are hidden", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-home").click();
+  const txid = await page.evaluate(() => window.__dwFixture!.world.ctxGiftCards!.orders[0].txid);
+  const row = page.locator(`.page-overview button.tx-row[data-txid="${txid}"]`);
+  await expect(row).toContainText("Hudson Market");
+  await expect(row.locator("img.tx-gift-logo")).toBeVisible();
+  await page.getByTestId("toolbar-discreet").click();
+  await expect(row.locator(".tx-row-title")).toHaveText("Sent");
+  await expect(row.locator("img.tx-gift-logo")).toHaveCount(0);
+  expect(await row.evaluate((r) => r.outerHTML)).not.toContain("Hudson Market");
+});
+
+// An order an earlier version kept has the store's name only: the seller's page brings its logo, never the history.
+test("an older gift card's payment gets its store's logo once My gift cards has shown it", async ({ page }) => {
+  await boughtFromCtx(page, "light", { logo: false });
+  await expect(page.getByTestId("tx-detail-gift-card")).toContainText("Hudson Market");
+  await expect(page.locator("img.tx-gift-logo")).toHaveCount(0);
+  const asked = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => /gift_card_(logo|merchants|catalog|brands)/.test(c)));
+  expect(await asked()).toEqual([]);
+  await showCard(page);
+  await cardShown(page);
+  await expect(page.getByTestId("gift-order-ctx-order-1").locator(".gift-logo-tile img")).toBeVisible();
+  await openPayment(page);
+  await expect(page.getByTestId("tx-detail-summary").locator("img.tx-gift-logo")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-home").click();
+  await expect(page.locator(".page-overview button.tx-row", { hasText: "Hudson Market" }).locator("img.tx-gift-logo")).toBeVisible();
+});
+
+test("a gift card asked for from its payment while signed out of its seller opens after the sign-in", async ({ page }) => {
+  await boughtFromCtx(page, "light", { out: true });
+  await showCard(page);
+  // This sheet opens by itself, and a moment after it is drawn it puts focus on Close: text typed before that is lost.
+  await expect(page.getByTestId("gift-accounts-drawer").getByRole("button", { name: "Close" })).toBeFocused();
+  const panel = page.getByTestId("ctx-account-panel");
+  await panel.getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
+  await panel.getByRole("button", { name: "Send login code" }).click();
+  await panel.getByLabel("Verification code", { exact: true }).fill("123456");
+  await panel.getByRole("button", { name: "Verify" }).click();
+  await cardShown(page);
+  await expect(page.getByTestId("gift-accounts-drawer")).toHaveCount(0);
+});
+
+test("a gift card asked for from its payment before its seller is agreed to opens after the agreement", async ({ page }) => {
+  await boughtFromCtx(page, "light", { extra: "&services=ask" });
+  await showCard(page);
+  await expect(page.getByTestId("gift-services")).toBeVisible();
+  await page.getByTestId("services-continue").click();
+  await cardShown(page);
+});
+
+test("a gift card asked for from its payment opens over a purchase left open, and before a slow seller answers", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await showCard(page);
+  await cardShown(page);
+  // An unpaid order whose price ran out offers its brand again; that purchase is left open.
+  await page.evaluate(() => void Object.assign(window.__dwFixture!.world.ctxGiftCards!.orders[1], { status: "unpaid", txid: null, paid: false }));
+  await page.getByTestId("gift-order-ctx-order-2").click();
+  await page.getByRole("button", { name: "Buy again" }).click();
+  await expect(page.getByTestId("gift-purchase-pane")).toBeVisible();
+  await openPayment(page);
+  await page.evaluate(() => void window.__dwFixture!.hold("bitrefill_gift_card_orders", undefined, true));
+  await showCard(page);
+  await cardShown(page);
+});
+
+test("a gift card asked for from its payment asks for the sign-in over a purchase left open", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.evaluate(() => void Object.assign(window.__dwFixture!.world.ctxGiftCards!.orders[1], { status: "unpaid", txid: null, paid: false }));
+  await showCard(page);
+  await cardShown(page);
+  await page.getByTestId("gift-order-ctx-order-2").click();
+  await page.getByRole("button", { name: "Buy again" }).click();
+  await expect(page.getByTestId("gift-purchase-pane")).toBeVisible();
+  await openPayment(page);
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxGiftCards!.account = { kind: "signedOut" }));
+  await showCard(page);
+  await expect(page.getByTestId("gift-purchase-pane")).toHaveCount(0);
+  await expect(page.getByTestId("ctx-account-panel")).toBeVisible();
+});
+
+test("a no to another seller keeps the gift card asked for from its payment", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("dw.services.agreed.ctx", "1"));
+  await boughtFromCtx(page, "light", { extra: "&services=ask" });
+  // Turned on in Settings, not agreed to yet.
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-settings").click();
+  await bitrefillToggle(page).check({ timeout: 3000 });
+  await openPayment(page);
+  const late = await page.evaluateHandle(() => window.__dwFixture!.hold("ctx_gift_card_account"));
+  await showCard(page);
+  await page.getByTestId("gift-services").getByRole("button", { name: "Close", exact: true }).click();
+  await late.evaluate((release) => release());
+  await cardShown(page);
+});
+
+const askedNotice = (page: Page) => page.getByTestId("gift-asked-notice");
+
+for (const others of [true, false])
+  test(`a gift card whose seller is off says so, and opens once it is turned on (${others ? "another seller on" : "none on"})`, async ({ page }) => {
+    await boughtFromCtx(page, "light");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("sidebar-settings").click();
+    if (others) await bitrefillToggle(page).check({ timeout: 3000 });
+    await ctxToggle(page).uncheck({ timeout: 3000 });
+    await openPayment(page);
+    await showCard(page);
+    await expect(askedNotice(page)).toContainText("CTX is turned off. Turn it on in Settings to see this card.");
+    await expect(page.getByTestId("gift-orders-empty")).toHaveCount(0);
+    await askedNotice(page).getByRole("button", { name: "Open Settings" }).click();
+    await ctxToggle(page).check({ timeout: 3000 });
+    await page.getByTestId("sidebar-explore").click();
+    await cardShown(page);
+    await expect(askedNotice(page)).toHaveCount(0);
+  });
+
+test("a gift card whose seller stays off is no longer asked for after another page", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-settings").click();
+  await ctxToggle(page).uncheck({ timeout: 3000 });
+  await openPayment(page);
+  await showCard(page);
+  await askedNotice(page).getByRole("button", { name: "Open Settings" }).click();
+  await expect(ctxToggle(page)).toBeVisible();
+  await page.getByTestId("sidebar-home").click();
+  await page.getByTestId("sidebar-explore").click();
+  // My gift cards is still open there, without the card.
+  await expect(page.getByTestId("gift-unavailable")).toBeVisible();
+  await expect(askedNotice(page)).toHaveCount(0);
+});
+
+test("a gift card bought with another account says so, and opens once that account is signed in", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  // Activity knows the card from the wallet; the signed-in account lists only the other one.
+  await page.evaluate(() => void (window.__dwFixture!.world.ctxGiftCards!.orders[0].email = "other@example.invalid"));
+  await showCard(page);
+  await expect(askedNotice(page)).toContainText("This card isn't in your current CTX account. If you bought it with another account, sign in with that one.");
+  await expect(page.getByTestId("gift-order-ctx-order-2")).toBeVisible();
+  await askedNotice(page).getByRole("button", { name: "Accounts" }).click();
+  const panel = page.getByTestId("ctx-account-panel");
+  await panel.getByRole("button", { name: "Sign out" }).click();
+  await panel.getByLabel("Email", { exact: true }).fill("other@example.invalid");
+  await panel.getByRole("button", { name: "Send login code" }).click();
+  await panel.getByLabel("Verification code", { exact: true }).fill("123456");
+  await panel.getByRole("button", { name: "Verify" }).click();
+  await cardShown(page);
+  await expect(askedNotice(page)).toHaveCount(0);
+});
+
+test("a failed read of the seller's orders is not taken for a card that isn't there", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.evaluate(() => {
+    const orders = window.__dwFixture!.world.ctxGiftCards!.orders;
+    const list = orders.filter.bind(orders);
+    (window as unknown as { heal: () => void }).heal = () => void Reflect.deleteProperty(orders, "filter");
+    orders.filter = (() => { throw { code: "internal", message: "fixture: no answer" }; }) as unknown as typeof list;
+  });
+  await showCard(page);
+  await expect(page.getByTestId("gift-cards").getByRole("alert")).toBeVisible();
+  await expect(askedNotice(page)).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { heal: () => void }).heal());
+  await openPayment(page);
+  await showCard(page);
+  await cardShown(page);
+});
+
+test("Activity's table names a gift card's store", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.evaluate(() => void (window.__dwFixture!.world.wallets[0].rows.find((r) => r.txid === window.__dwFixture!.world.ctxGiftCards!.orders[0].txid)!.label = "CTX"));
+  await page.keyboard.press("Escape");
+  await page.getByTestId("sidebar-home").click();
+  await page.getByTestId("sidebar-activity").click();
+  await page.getByRole("button", { name: "Table", exact: true }).click();
+  await expect(page.locator("tr", { hasText: "Hudson Market" }).locator(".tx-table-party")).toHaveText("Hudson Market");
+});
+
+test("a gift card that can't be shown never leaves another card's code on screen", async ({ page }) => {
+  await boughtFromCtx(page, "light");
+  await page.keyboard.press("Escape");
+  // A Bitrefill card bought as a guest, its code in view: it needs no account, so its pane outlasts a visit to Activity.
+  await page.getByTestId("sidebar-settings").click();
+  await bitrefillToggle(page).check({ timeout: 3000 });
+  await ctxToggle(page).uncheck({ timeout: 3000 });
+  await toStores(page);
+  await openGift(page, "pixel arcade");
+  await page.getByTestId("gift-purchase-pane").getByRole("button", { name: "$25", exact: true }).click();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("gift-quote-submit").click();
+  await page.getByRole("button", { name: "Continue to Pay" }).click();
+  await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  await send(page);
+  await expect(page.getByText("FIXTURE-BITREFILL-CODE")).toBeVisible();
+  await openMyCards(page);
+  await page.getByTestId("gift-order-br-order-1").click();
+  await expect(page.getByText("FIXTURE-BITREFILL-CODE")).toBeVisible();
+  await openPayment(page);
+  await showCard(page);
+  await expect(askedNotice(page)).toContainText("CTX is turned off.");
+  await expect(page.getByText("FIXTURE-BITREFILL-CODE")).toHaveCount(0);
+  await expect(page.getByTestId("gift-order-br-order-1")).toHaveAttribute("aria-pressed", "false");
+});

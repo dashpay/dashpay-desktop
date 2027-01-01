@@ -147,7 +147,6 @@ export const dashpay = {
     fundingShort: "Not enough Dash to pay for the username.",
     fundingNeeded: "Not enough Dash to pay for the username: {needed} needed.",
     fundingNeededAvailable: "Not enough Dash to pay for the username: {needed} needed, {available} available.",
-    coinsLocked: "The coins to pay with are held by another payment.",
     islockTimeout: "The network did not confirm the payment in time.",
     notSynced: "The wallet had not finished syncing.",
     grantExceeded: "The fee went above what you approved.",
@@ -199,10 +198,11 @@ export const dashpay = {
   identityOnly: {
     advanced: "Advanced",
     create: "Create an identity without a username",
-    hint: "Already own a username? Create an identity from this wallet’s recovery phrase, then transfer the username from your other wallet.",
+    hint: "Is someone transferring a username to you? Create an identity for it from this wallet’s recovery phrase.",
     source: "Pay for your identity",
     privacy: "Your identity ID is public. Paying from your Dash wallet links the payment to your identity.",
-    mix: "CoinJoin makes your wallet activity harder to trace. You can mix now and come back later. Paying from your Dash wallet links the payment to your identity.",
+    /** Disabled Dash source and the explanation when creating an identity without a username. */
+    unmixed: "Only unmixed Dash can pay for an identity.",
     confirm: "Confirm identity creation",
     message: "This creates a new identity without registering a username. Transferring a username later won’t move your old profile, contacts or balance.",
     cost: "Total payment",
@@ -281,6 +281,46 @@ export const dashpay = {
       failed: "The username didn’t move. Go back and enter the key again.",
     },
   },
+  /** Bringing an identity made in another app into a wallet without one, with the identity's Master key: an offer on the Join
+   * page, then a sheet. The identity itself moves, with all it has: its keys are replaced with this wallet's. */
+  takeover: {
+    /** `title` is also a phone's row on the Join page. */
+    offer: {
+      title: "Already have a username?",
+      text: "Bring it here from another app, such as Dash Evo Tool.",
+      action: "Bring it here",
+    },
+    title: "Bring your username here",
+    key: {
+      text: "Paste the Master key of the identity that owns your username. You’ll see what moves before anything happens.",
+      field: "Master key",
+      /** "MASTER" as Dash Evo Tool writes it. */
+      hint: "In Dash Evo Tool, copy the private key marked MASTER, usually key 0. It’s used only for this and never saved.",
+      find: "Continue",
+      finding: "Checking…",
+    },
+    review: {
+      text: "This identity moves to this wallet with its usernames, balance and profile. Its old keys stop working, so the other app can’t use it any more.",
+      contacts: "You can’t pay this identity’s contacts from this wallet. What they send you still goes to your old wallet, so keep that wallet’s recovery phrase.",
+      confirm: "Bring it here",
+      moving: "Moving…",
+    },
+    /** `{names}` are the usernames with their "@", between commas. */
+    done: {
+      title: "You’re all set",
+      names: "This wallet now has {names}.",
+      identity: "Your identity now belongs to this wallet.",
+      phrase: "This wallet’s recovery phrase restores your identity from now on.",
+    },
+    /** Under the key's field; `failed` over Move. */
+    problem: {
+      notMaster: "This key belongs to the identity but isn’t its Master key. Paste the Master key.",
+      keyOff: "This Master key was replaced, so it no longer works. Use the identity’s current Master key.",
+      leftWallet: "This identity was in this wallet before and moved to another one. It can’t come back here. Use a new wallet for it.",
+      tooManyKeys: "This identity has more than 10 active keys. Turn some off in the app that has it now, then try again.",
+      failed: "The identity didn’t move. Go back and check the key again.",
+    },
+  },
   /** The Join page. `amount` is an amount with its unit. */
   join: {
     headline: "Pay friends by name",
@@ -301,13 +341,17 @@ export const dashpay = {
     /** The wallet's Dash would be enough, but the funding cannot spend it: `parts` says where it is
      * ("0.05 tDASH locked", home.core.gap). */
     shortfallHeld: "Your Dash can’t be used for this yet: {parts}.",
+    /** Disabled Dash source and the first sentence when the wallet holds mixed Dash. */
+    unmixed: "Only unmixed Dash can pay for a username.",
+    /** After the reason above, when a transfer covers the price after fees. */
+    moveMixed: "Move mixed Dash back to your Dash wallet first.",
+    /** Opens Transfer from Mixed to the Dash wallet. */
+    move: "Move mixed Dash",
+    /** After the unmixed Dash explanation. Amount includes the unit and only the shortfall. */
+    addUnmixed: "Add about {amount} that isn't mixed.",
+    /** When balances are hidden, amount is the full price including the unit. */
+    needUnmixed: "You need about {amount} that isn't mixed.",
     create: "Create username",
-    mixFirst: {
-      title: "Mix Dash first",
-      message: "Mixing first makes your username harder to link to your past payments.",
-      continue: "Continue without mixing",
-      start: "Start mixing",
-    },
     watchOnly: "A watch-only wallet cannot join DashPay. Use a separate software wallet to join. Never enter your hardware wallet’s recovery words on this computer.",
     trezor: "Use a separate software wallet to join. Never enter your hardware wallet’s recovery words on this computer.",
     /** Also for a wallet whose keys this phone lost, with a username under way. */
@@ -615,7 +659,6 @@ export const dashpay = {
     /** Why a start, a resume or a name was refused. `wait` is a time ("5 minutes"). None but `contestOpen` says
      * that nothing was paid: an earlier press may have. */
     startError: {
-      coinsLocked: "The coins to pay with are held by another payment. Try again once it ends.",
       notSynced: "Wait until the wallet has finished syncing, then try again.",
       fundingUnknownLater: "This wallet can't yet tell when the earlier registration's payment was sent. Try again later.",
       /** Names no age: after a device clock that was ahead was corrected, only the wait is known. */
@@ -959,7 +1002,6 @@ export const dashpay = {
       neededAvailable: "Not enough Dash: {needed} needed, {available} available.",
       belowMin: "The smallest top-up is {min}.",
       below: "The amount is below the smallest top-up.",
-      coinsLocked: "The coins to pay with are held by another payment.",
       maybeSent: "The payment may have been sent. Open Tools ▸ Repair to settle it; you can top up again once it has.",
       willBeSent: "The payment is still being sent. Try again in a minute.",
       context: "Still syncing. Try again shortly.",

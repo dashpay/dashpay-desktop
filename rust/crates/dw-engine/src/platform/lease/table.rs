@@ -369,6 +369,10 @@ pub struct LeaseTable {
     /// holds the wallet, then never ends on its own.
     #[cfg(test)]
     pub(crate) test_hold_rows: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    #[cfg(test)]
+    pub(in crate::platform) test_begin_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    #[cfg(test)]
+    pub(crate) stops: Arc<super::resume::Stops>,
     /// Tests: holds the next shielded artifact's write before it runs.
     #[cfg(test)]
     pub(crate) hold_artifact_write: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -431,6 +435,10 @@ impl LeaseTable {
             test_rows: Default::default(),
             #[cfg(test)]
             test_hold_rows: Default::default(),
+            #[cfg(test)]
+            test_begin_waiting: Default::default(),
+            #[cfg(test)]
+            stops: Default::default(),
             #[cfg(test)]
             hold_artifact_write: Default::default(),
             #[cfg(test)]
@@ -582,6 +590,16 @@ impl LeaseTable {
         issue: impl FnOnce() -> Result<Issued, LeaseError> + Send + 'static,
         epoch: impl FnOnce() -> u64,
     ) -> Result<Lease, LeaseError> {
+        #[cfg(test)]
+        {
+            let observer = self.test_begin_waiting.lock().unwrap().take();
+            if let Some(observer) = observer {
+                let blocked = self.lock_j().barrier.set_for(&wallet);
+                if blocked {
+                    let _ = observer.send(());
+                }
+            }
+        }
         let gens = self.wait_open(&wallet).await?;
         let issued = self
             .rt

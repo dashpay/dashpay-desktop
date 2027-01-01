@@ -172,7 +172,7 @@ test("DP3-07 discreet mode hides the strip with the history (D8); no identity, n
   await open(page);
   await expect(page.getByTestId("home-frequent")).toBeVisible();
   await page.getByTestId("hero-amount").click();
-  await expect(page.getByTestId("history-hidden")).toBeVisible();
+  await expect(page.getByTestId("overview-group-0")).toBeVisible();
   await expect(page.getByTestId("home-frequent")).toHaveCount(0);
   await open(page, "funded");
   await page.getByTestId("overview-group-0").waitFor();

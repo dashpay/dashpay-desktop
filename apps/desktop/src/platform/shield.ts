@@ -4,6 +4,7 @@
 // `platform_shield` under the quote's `platformOp` grant. Settled as a Platform move: `pending` holds the
 // Platform balance until Activity shows the move settled. One flow per wallet, kept while the app runs.
 
+import type { RefusalMasks } from "../api/pending";
 import type { Backend } from "../api/backend";
 import { isAppError } from "../api/backend";
 import type { AuthGrant, PlatformActivity, PlatformShieldOutcome, PlatformShieldQuote, WithdrawAmount } from "../api/generated/types";
@@ -60,9 +61,9 @@ export const PLATFORM_SHIELD_COPY = {
 };
 
 /** A refusal of the quote or the move, by code: the least amount in plain words, else the move's text. */
-export function platformShieldErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null): string {
+export function platformShieldErrorText(e: unknown, credits: (c: string) => string, activity?: readonly PlatformActivity[] | null, masks: RefusalMasks = {}): string {
   if (isAppError(e) && e.code === "credits.send_out_of_range" && e.data?.kind === "creditMinimum") return PLATFORM_SHIELD_COPY.belowMinimum(credits(e.data.min));
-  return moveErrorText(e, credits, activity);
+  return moveErrorText(e, credits, activity, undefined, masks);
 }
 
 export type PlatformShieldStep = "form" | "confirm" | "running" | "done" | "refused";

@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use dashcore::{Address, InstantLock, OutPoint, Transaction, TxIn, TxOut, Txid};
 use dw_vault::{Credential, GrantPurpose};
+use platform_wallet::broadcaster::BroadcastError;
 
+use super::psbt_sent_mark_tests::{install_broadcaster, refusal, signed_by};
 use super::{
     BIRTH, balances, elsewhere, engine_wallet, instant_lock, mempool, mined, relay, reopen,
 };
@@ -1164,6 +1166,7 @@ fn abandoned(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, txid:
 fn abandoning_a_locked_payment_a_chainlocked_spend_beat_frees_a_and_drops_its_change() {
     let (_dir, engine, session, id, paid) = wallet_funded_unmined();
     let (a, b) = (OutPoint::new(paid.txid(), 0), OutPoint::new(paid.txid(), 1));
+    let (psbt, _) = signed_by(&engine, &session, &[(id, &paid, 0)], COIN - 2_000);
     let payment = send(
         &engine,
         &session,
@@ -1221,7 +1224,26 @@ fn abandoning_a_locked_payment_a_chainlocked_spend_beat_frees_a_and_drops_its_ch
         assert!(!extras.can_abandon, "{state}");
         assert!(held(&engine, &session, id).contains(&change), "{state}");
     }
+    let why = refusal(&engine, &session, id, &psbt);
+    assert_eq!(why, crate::PsbtFailure::CoinSpent(a), "the lock stands");
     header_chain(&session, &both);
+    // The payment can't go through any more: Activity offers to abandon it, and its other coin
+    // is free already.
+    let extras = (engine.block_on(session.tx_detail_extras(id, payment.txid()))).unwrap();
+    assert!(extras.can_abandon);
+    assert!(spendable(&engine, &session, id, a));
+    let reason = "the test's network takes nothing".to_string();
+    install_broadcaster(&session, id, Err(BroadcastError::Rejected { reason }));
+    let sent = engine.block_on(session.broadcast_psbt(psbt));
+    assert!(
+        matches!(
+            &sent,
+            Err(crate::EngineError::Psbt(
+                crate::PsbtFailure::BroadcastRejected { .. }
+            ))
+        ),
+        "it reaches the network: {sent:?}"
+    );
     engine
         .block_on(session.abandon_transaction(id, payment.txid()))
         .unwrap();
@@ -3553,6 +3575,83 @@ fn payment_under_a_locked_grandchild() -> (
     (dir, engine, session, id, payment, child)
 }
 
+/// `tx` was in a block of this session that is gone again: its claims are over.
+fn claims_over(session: &NetworkSession, id: WalletId, tx: &Transaction) {
+    let over = (session.hub.history).with_wallet(id, |h| {
+        let mark = crate::fork_marks::ForkMark {
+            block: None,
+            locked: false,
+        };
+        h.fork_replaced.insert(tx.txid(), mark);
+        h.note_block_spends(&[platform_wallet::changeset::BlockSpend {
+            outpoint: tx.input[0].previous_output,
+            height: TIP + 1,
+            block_hash: dashcore::BlockHash::from_byte_array([1; 32]),
+            spender_txid: tx.txid(),
+        }]);
+        h.cut_block_spends(TIP);
+        h.claims_are_over(&tx.txid())
+    });
+    assert!(over);
+}
+
+/// So it is where the claims of the payment, or of one between the two, are over: a restart
+/// would not help.
+#[test]
+fn a_payment_under_a_locked_child_asks_for_no_restart() {
+    for between in [false, true] {
+        let (_dir, engine, session, id, payment, child) = match between {
+            false => payment_under_a_locked_child(),
+            true => payment_under_a_locked_grandchild(),
+        };
+        let session = reopen(&engine, session);
+        claims_over(&session, id, if between { &child } else { &payment });
+        let extras = engine.block_on(session.tx_detail_extras(id, payment.txid()));
+        assert!(!extras.unwrap().can_abandon, "between {between}");
+        start_spv(&engine, &session);
+        let refused = engine.block_on(session.abandon_transaction(id, payment.txid()));
+        let settled = crate::tx_actions::TxActionRefusal::SettledDescendant;
+        assert!(
+            matches!(refused, Err(crate::EngineError::TxActionRefused(r)) if r == settled),
+            "between {between}: {refused:?}"
+        );
+    }
+}
+
+/// Nor would one help where the later payment pays for Platform.
+#[test]
+fn a_payment_under_one_that_pays_for_platform_asks_for_no_restart() {
+    let (_dir, engine, session, id, paid) = wallet_funded_unmined();
+    let coin = OutPoint::new(paid.txid(), 0);
+    let pay = |coin, amount| {
+        let source = CoinSource::Outpoints(vec![coin]);
+        let tx = send(&engine, &session, id, source, amount, false);
+        mempool(&engine, &session, id, &tx);
+        wait_stored(&session, id, &[tx.txid()]);
+        tx
+    };
+    let payment = pay(coin, COIN / 2);
+    let change = change_of(&payment, &own_scripts(&engine, &session, id));
+    let child = pay(change, COIN / 10);
+    let session = reopen(&engine, session);
+    start_spv(&engine, &session);
+    claims_over(&session, id, &child);
+    let refused = engine.block_on(session.abandon_transaction(id, payment.txid()));
+    let restart = crate::tx_actions::TxActionRefusal::RescanFirst;
+    assert!(
+        matches!(refused, Err(crate::EngineError::TxActionRefused(r)) if r == restart),
+        "{refused:?}"
+    );
+    track_lock(
+        &engine,
+        &session,
+        id,
+        &child,
+        platform_wallet::AssetLockStatus::Built,
+    );
+    assert_funding_refused(&engine, &session, id, payment.txid());
+}
+
 /// Three generations: P, its child C spending P's change, and C's child G
 /// spending C's change, only G InstantSend-locked; then a restart. G proves
 /// C and so P: Abandon of P is not offered and is refused, and P's coin is
@@ -4887,7 +4986,7 @@ fn contact_key() -> key_wallet::bip32::ExtendedPrivKey {
 }
 
 /// The contact's address at `index`, of the account [`contact_key`] holds.
-fn contact_address(index: u32) -> Address {
+pub(super) fn contact_address(index: u32) -> Address {
     let xpub = key_wallet::bip32::ExtendedPubKey::from_priv(&contact_key());
     let child = xpub
         .derive_pub(&[key_wallet::bip32::ChildNumber::Normal { index }])
@@ -4900,14 +4999,24 @@ fn contact_address(index: u32) -> Address {
 
 /// Adds to wallet `id` its account for the contact of [`contact_key`], as
 /// an accepted contact request leaves it.
-fn add_contact_account(engine: &Engine, session: &NetworkSession, id: WalletId) {
+pub(super) fn add_contact_account(engine: &Engine, session: &NetworkSession, id: WalletId) {
+    add_contact_account_of(engine, session, id, [2; 32]);
+}
+
+/// The same account under the contact `friend`.
+pub(super) fn add_contact_account_of(
+    engine: &Engine,
+    session: &NetworkSession,
+    id: WalletId,
+    friend: [u8; 32],
+) {
     use key_wallet::account::AccountType;
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     let xpub = key_wallet::bip32::ExtendedPubKey::from_priv(&contact_key());
     let account_type = AccountType::DashpayExternalAccount {
         index: 0,
         user_identity_id: [1; 32],
-        friend_identity_id: [2; 32],
+        friend_identity_id: friend,
     };
     let manager = session.manager().unwrap();
     engine.block_on(async move {
@@ -9319,7 +9428,7 @@ fn a_lock_on_a_receipt_in_another_wallet_keeps_the_senders_payment() {
 
 /// Tracks `funding` as the wallet's top-up lock at `status`, replacing any
 /// row at its outpoint.
-fn track_lock(
+pub(super) fn track_lock(
     engine: &Engine,
     session: &Arc<NetworkSession>,
     id: WalletId,

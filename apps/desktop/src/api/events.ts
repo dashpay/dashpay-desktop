@@ -25,7 +25,7 @@ import { forgetFirstPassphrase } from "../settings/firstPassphrase";
 import { clearOptimisticShielded, moveEventsOverflowed, onShieldedSettled, recordMoveProgress } from "../shielded/flow";
 import { closeWalletGate, confirmLockState, disposeConfirm, followLockStatus, keptWhileLocked, lockAsked, lockCount, lockGeneration, lockStateChanged, lockUnconfirmed, subscribeLockEnd, subscribeWalletGate, walletGateClosed } from "./lockGate";
 import { withoutPrivateDetails } from "./pending";
-import { keys, scanHeightsStale } from "./queries";
+import { keys, readsStale, scanHeightsStale } from "./queries";
 import { showShellToast } from "../components/toast";
 import { t } from "../i18n";
 import { announceable, endSync, feedSync } from "./syncDisplay";
@@ -85,6 +85,7 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
         keys.coinsAll(event.walletId),
         keys.contactsAll(event.walletId),
         keys.dexOrders(event.walletId),
+        keys.giftCardPayments(event.walletId),
         mnKeys.payoutsAll(event.walletId),
         // A shared session reads its stage and `abandonable` from the wallet's history (an abandon in Activity).
         mnKeys.sharedSessions(event.walletId),
@@ -94,6 +95,8 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
         [...mnKeys.detailAll, event.walletId],
         // A two-step payment's step 2 sent on its own (dw-engine `route_auto_finish`) sends no event of its own.
         keys.sendRoutes(event.walletId),
+        // One abandoned, sent again or settled asks Send another thing.
+        keys.abandonedPaymentsOf(event.walletId),
         keys.payoutUnlocks(event.walletId),
         keys.shieldLocks(event.walletId),
       ];
@@ -104,8 +107,9 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
       if (event.state === "locked") return [keys.lockStatus, keys.lockReconcile];
       // Masternode rows and panes carry the attached keys, `null` while locked (MG-10 §3.5 names only the pane).
       // A full unlock lets Shielded bind its viewing key: its status and address are read again.
-      // It also arms open two-step payments whose Start consented, so their cards say so.
-      return [keys.lockStatus, keys.wallets, keys.lockReconcile, dashpayKeys.registrationsAll, mnKeys.listAll, mnKeys.detailAll, keys.shieldedAll, keys.sendRoutesAll];
+      // It also arms open two-step payments whose Start consented, so their cards say so, and opens the gift
+      // card orders, which name their payments.
+      return [keys.lockStatus, keys.wallets, keys.lockReconcile, dashpayKeys.registrationsAll, mnKeys.listAll, mnKeys.detailAll, keys.shieldedAll, keys.sendRoutesAll, keys.giftCardPaymentsAll];
     case "lockProgress":
       // `done` carries the report itself (bridgeEvents sets it).
       return event.progress.kind === "done" ? [keys.lockStatus, keys.lockReconcile] : [];
@@ -113,8 +117,10 @@ export function invalidationsFor(event: AppEvent): QueryKey[] | "all" {
     // invalidations are coalesced (RECONCILE_COALESCE_MS).
     // A registration lease revoked or parked moves its row's `waiting` without a Platform
     // signal; a passphrase change revokes it without a `vaultLockState` (DP1-09 D14).
+    // A top-up's lease changes when its call ends too, which no other signal says after a reload of the page.
     case "leaseChanged":
-      return event.lease.flow === "registration" ? [keys.lockReconcile, dashpayKeys.registrationsAll] : [keys.lockReconcile];
+      if (event.lease.flow === "registration") return [keys.lockReconcile, dashpayKeys.registrationsAll];
+      return event.lease.flow === "topUp" ? [keys.lockReconcile, profileKeys.stuckTopUpsAll] : [keys.lockReconcile];
     case "lockReconcileChanged":
       return [keys.lockReconcile];
     // A top-up's funding step that settled leaves the stuck list (DP1-10 D3).
@@ -230,6 +236,10 @@ const oldestFirst = (runs: HeldRun[]) => runs.flatMap((r) => [...r.txids].revers
 export async function bridgeEvents(backend: Backend, client: QueryClient, network: string): Promise<() => void> {
   // Payments already received by the bridge wait for a confirmed unlock to be looked up for the bell.
   const heldNews = new HeldNews();
+  const readDashpayAgain = () => {
+    readsStale(client, keys.dashpayAll);
+    void client.invalidateQueries({ queryKey: keys.dashpayAll });
+  };
   // Payments that arrived while a lock this page asked for was under way: announced as ever if the wallet stayed open,
   // else for the bell after the unlock, as above.
   const duringLock = new HeldNews();
@@ -333,7 +343,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
           if (answer === "refused") lockedAlready();
           break;
         }
-        if (overflowed && !walletGateClosed()) void client.invalidateQueries({ queryKey: keys.dashpayAll });
+        if (overflowed && !walletGateClosed()) readDashpayAgain();
       }
     } finally {
       draining = false;
@@ -413,6 +423,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   const readKeptAddressAgain = () => void client.invalidateQueries({ queryKey: [keys.receiveAddress("")[0]], predicate: (q) => keptWhileLocked(q.queryKey) });
   const readAllAgain = () => {
     scanHeightsStale(backend);
+    readsStale(client);
     stopReconcile();
     void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== keys.network[0] });
   };
@@ -569,6 +580,7 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
     if (stale === "all") readAllAgain();
     else
       for (const queryKey of stale) {
+        readsStale(client, queryKey);
         if (queryKey === keys.dashpayStatusAll)
           void client.invalidateQueries({ queryKey, predicate: (q) => withoutIdentity((q.state.data as DashPayStatus | undefined)?.kind) });
         else if (queryKey === keys.unfinishedTransfersAll)
@@ -603,12 +615,14 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
   });
   // DP1-10 D22: a top-up or a pending row's call that ended may have moved the locks, the stuck
   // fundings and the balance, and a funding left unknown sends no signal: read them again.
-  const stopTopUps = onTopUpSettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopTopUps = onTopUpSettled(readDashpayAgain);
   // DP6-02: a withdrawal that ended moved the balance and the recent withdrawals.
-  const stopWithdrawals = onWithdrawSettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopWithdrawals = onWithdrawSettled(readDashpayAgain);
   // 0.1: a Platform-address move or a shielded call that ended moved the pools and Activity's rows.
-  const stopMoves = onMoveSettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopMoves = onMoveSettled(readDashpayAgain);
   const stopShielded = onShieldedSettled((confirmed) => {
+    // What a pass is to find of the call is known once the status is read again, which can wait for a pass.
+    client.setQueriesData<ShieldedStatus | null>({ queryKey: keys.shieldedStatusAll }, (prev) => (prev && prev.active && prev.ready ? { ...prev, unseen: null } : prev));
     if (confirmed) {
       void client.cancelQueries({ queryKey: keys.shieldedStatus(confirmed.walletId) });
       client.setQueryData<ShieldedStatus | null>(keys.shieldedStatus(confirmed.walletId), (prev) =>
@@ -616,12 +630,12 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
         prev && prev.active && prev.ready ? { ...prev, balance: confirmed.balance, syncing: true } : prev,
       );
     }
-    void client.invalidateQueries({ queryKey: keys.dashpayAll });
+    readDashpayAgain();
     // A quote read before the call may count notes it spent.
     void client.invalidateQueries({ queryKey: ["shieldedQuote"] });
   });
   // A finished transfer leaves the unfinished list and joins the Shielded balance.
-  const stopRecovery = onRecoverySettled(() => void client.invalidateQueries({ queryKey: keys.dashpayAll }));
+  const stopRecovery = onRecoverySettled(readDashpayAgain);
   void pullHeld();
   void readNotices().catch(() => undefined);
   return () => {

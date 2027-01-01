@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Pay's review on a PIN wallet without biometrics (issue 2436): every key of its pad and its dots are whole,
 // on screen and take their taps, nothing drawn over them, on every phone size and text size, in every state
@@ -193,6 +194,7 @@ for (const [width, height, insets] of SIZES)
       await page.getByTestId("money-send").tap();
       await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
       await page.getByTestId("compact-title").tap();
+      await sendFromDash(page);
       await page.getByTestId("pay-amount").tap().catch(() => undefined);
       for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
       await page.getByTestId("pay-fee-line").waitFor();
@@ -245,6 +247,7 @@ async function toReview(page: Page, unlock: string) {
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of "0.25") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   await page.getByTestId("pay-fee-line").waitFor();
@@ -305,6 +308,7 @@ async function longReview(page: Page, width: number, height: number, insets: str
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
   await page.getByTestId("compact-title").tap();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of how.amount ?? "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
   if (how.mixed) {
@@ -386,10 +390,24 @@ test("two people paid on a 360 × 740 phone at text size 1.3: both and Total who
     const facts = document.querySelector('[data-testid="pay-confirm-facts"]') as HTMLElement;
     const cred = document.querySelector('[data-testid="pay-confirm-credential"]') as HTMLElement;
     const body = cred.closest(".sheet-body") as HTMLElement;
-    return { facts: facts.offsetHeight, cred: cred.offsetHeight, ch: body.clientHeight, pb: getComputedStyle(body).paddingBottom, pinned: (facts.parentElement as HTMLElement).hasAttribute("data-facts-pinned"), top: getComputedStyle(facts).top, scroll: body.scrollTop };
+    return { rows: [...facts.children].map((r) => (r as HTMLElement).offsetHeight).join(","), gap: getComputedStyle(facts.parentElement as HTMLElement).rowGap, close: (facts.parentElement as HTMLElement).hasAttribute("data-facts-close"), facts: facts.offsetHeight, cred: cred.offsetHeight, ch: body.clientHeight, pb: getComputedStyle(body).paddingBottom, pinned: (facts.parentElement as HTMLElement).hasAttribute("data-facts-pinned"), top: getComputedStyle(facts).top, scroll: body.scrollTop };
   })));
   expect(await seen(page, ["pay-confirm-recipient-0", "pay-confirm-recipient-1", "pay-confirm-total"])).toEqual({ "pay-confirm-recipient-0": true, "pay-confirm-recipient-1": true, "pay-confirm-total": true });
   expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
+  // Where they miss it by a little its rows stand closer (an iPhone's home indicator leaves a little more room, so
+  // a shorter screen there); on a taller screen they stand as always, and closer again back here.
+  const factsHeight = () => page.getByTestId("pay-confirm-facts").evaluate((el) => (el as HTMLElement).offsetHeight);
+  const short = os(info.project.name) === "ios" ? 716 : 740;
+  await page.setViewportSize({ width: 360, height: short });
+  await expect(page.locator(".confirm[data-facts-close][data-facts-pinned]")).toBeVisible();
+  const close = await factsHeight();
+  await page.setViewportSize({ width: 360, height: 844 });
+  await expect.poll(factsHeight, { message: "the rows at their usual height on a taller screen" }).toBeGreaterThan(close);
+  await page.setViewportSize({ width: 360, height: short });
+  await expect.poll(factsHeight).toBe(close);
+  await page.waitForTimeout(400);
+  expect(await seen(page, ["pay-confirm-recipient-0", "pay-confirm-recipient-1", "pay-confirm-total"])).toEqual({ "pay-confirm-recipient-0": true, "pay-confirm-recipient-1": true, "pay-confirm-total": true });
+  expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered back on the shorter screen").toEqual([]);
 });
 
 test("three people paid on a 360 × 640 phone at text size 1.3: the review opens at its top; at the pad, Total and every key whole", async ({ page }, info) => {
@@ -461,6 +479,7 @@ for (const from of [844, 915])
       return { pinTop, scroll, ch, sh };
     };
     const inTime = await at640();
+    expect(inTime.scroll, "at its top, as it opens there").toBe(0);
     await page.setViewportSize({ width: 390, height: from });
     await page.waitForTimeout(1200);
     await page.evaluate(() => {

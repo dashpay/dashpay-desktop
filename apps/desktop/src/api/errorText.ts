@@ -3,13 +3,18 @@
 import { t, type Key } from "../i18n";
 import { en } from "../i18n/en";
 import { flatten } from "../i18n/core";
+import { type Chain, masked, unitName } from "../format/amount";
+import type { Display } from "../format/display";
 import { isAppError } from "./backend";
 import type { ErrorCode } from "./generated/types";
+
+/** Stands for the open payments from the Shielded balance where their records can't be read (`AbandonedPayment.unread`). */
+export const UNREAD_PAYMENTS = "0".repeat(64);
 
 /** An error the app raises itself, `message` its own words in the user's language: shown as it is. */
 export class Said extends Error {}
 
-type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | `pay.earlier.${string}` | `pay.finish.${string}`);
+type Known = Key & (`errors.${string}` | `pay.error.${string}` | "masternodes.shared.error.mainnet_send_off" | "dashpay.sign.err.feeTooHigh" | "dashpay.failure.registeredElsewhereMissing" | `dashpay.registration.startError.${string}` | "dashpay.registration.availability.voteClosed" | `pay.earlier.${string}` | `pay.finish.${string}` | `tools.psbt.errors.${string}`);
 
 /** Codes that say what another code says, and those with nothing for a person to act on (`null`: the general
  * sentence, with the code). Every other code has a text of its own; errorWords.test.ts holds the list whole. */
@@ -95,6 +100,10 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "platform.not_implemented": "errors.notAvailable",
   "psbt.too_large": "errors.app.file_too_large",
   "psbt.fee_rate_too_high": "errors.psbt.absurd_fee",
+  "psbt.coin_held": "tools.psbt.errors.coinHeld",
+  "psbt.coin_spent": "tools.psbt.errors.coinSpent",
+  "psbt.coin_in_use": "tools.psbt.errors.coinInUse",
+  "psbt.coin_in_use_no_abandon": "tools.psbt.errors.coinInUseNoAbandon",
   "psbt.watch_only": "errors.watchOnly",
   "psbt.grant_exceeded": "errors.aboveApproved",
   "psbt.no_peers": "errors.noPeers",
@@ -103,6 +112,7 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "rates.invalid_currency": null,
   "registration.funding_insufficient": "errors.notEnough",
   "registration.coins_locked": "errors.coinsLocked",
+  "registration.coins_changed": "errors.changed",
   "registration.not_synced": "errors.stillSyncing",
   "registration.quote_changed": "errors.changed",
   "registration.refunded": "errors.registration.payment_consumed",
@@ -174,6 +184,28 @@ export function errorKey(code: ErrorCode): Key | null {
   return null;
 }
 
+export type FundingDisplay = Pick<Display, "chain" | "masked">;
+
+export function fundingMask(discreet: boolean, display?: FundingDisplay): string | undefined {
+  return discreet ? display?.masked() ?? masked() : undefined;
+}
+
+export function fundingSetAside(chain: Chain = "main"): string {
+  return t("errors.fundingSetAside", { unit: unitName("DASH", chain) });
+}
+
+type HeldReason = keyof typeof en.errors.fundingHeld;
+
+export function heldText(held: number | null | undefined, heldReason: string | null | undefined, amount: (duffs: number) => string, mask?: string): string | null {
+  if (held == null || held <= 0 || !heldReason || !Object.hasOwn(en.errors.fundingHeld, heldReason)) return null;
+  return t(`errors.fundingHeld.${heldReason as HeldReason}`, { amount: mask ?? amount(held) });
+}
+
+export function heldFundingText(e: unknown, amount: (duffs: number) => string, mask?: string): string | null {
+  if (!isAppError(e) || e.data?.kind !== "duffs") return null;
+  return heldText(e.data.held, e.data.heldReason, amount, mask);
+}
+
 /** The engine's own English a person can act on, and what the app says for it: `invalid_argument` carries every such
  * refusal, so its code alone tells nothing. A named group is the text's placeholder. errorWords.test.ts holds the list to
  * rust/crates both ways: a phrase the engine dropped, and a sentence of its gift cards or swaps nobody listed.
@@ -235,7 +267,7 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/This quote (may pay much less than it shows|asks for far more DASH than the amount is worth)/, "errors.swap.poorQuote"],
   [/This swap quote has expired/, "errors.swap.expired"],
   [/No swap route is currently available/, "errors.swap.noRoute"],
-  [/The amount is below the Maya swap minimum/, "errors.swap.belowMinimum"],
+  [/The amount is below the (?:Maya )?swap minimum/, "errors.swap.belowMinimum"],
   [/Selected swap asset is not available|Buying Dash with this asset is not supported|This asset is not routable/, "errors.swap.assetOff"],
   [/DASH is temporarily unavailable on NEAR Intents/, "errors.swap.dashOff"],
   [/Fixed receive amounts require|A fixed receive amount requires/, "errors.swap.dashAmount"],
@@ -254,7 +286,7 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/The swap deposit differs from the reviewed quote|This swap quote changed/, "errors.swap.changed"],
   [/The minimum for this swap is (?<amount>[\d.]+) (?<symbol>\S+)\./, "errors.swap.minimum"],
   [/The maximum for this swap is (?<amount>[\d.]+ \S+)\./, "dex.sell.maxAboveMaximum"],
-  [/NEAR Intents could not quote this amount/, "errors.swap.noQuote"],
+  [/NEAR Intents can't quote this swap right now/, "errors.swap.noQuote"],
   [/No quote for this XRP address/, "errors.swap.xrpTag"],
   [/Swaps can't send to an exchange's Stellar address/, "errors.swap.exchange"],
   [/This Stellar address can't receive (?<symbol>\S+) yet/, "errors.swap.trustline"],
@@ -312,6 +344,8 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/The amount is below this card's minimum/, "errors.giftCards.minimum"],
   [/The amount is above this card's maximum/, "errors.giftCards.maximum"],
   [/This merchant doesn't sell that amount|Choose an available gift card amount|This gift card value is unavailable/, "errors.giftCards.otherAmount"],
+  [/PiggyCards does not have that many of this card/, "errors.giftCards.fewerLeft"],
+  [/PiggyCards sells up to (?<amount>\$[\d,]+) in one order/, "errors.giftCards.orderLimit"],
   [/This card is sold out|This Bitrefill gift card is currently out of stock/, "errors.giftCards.soldOut"],
   [/The daily CardsRelay spending limit/, "errors.giftCards.dailyLimit"],
   [/Bitrefill guest purchase limit reached/, "errors.giftCards.guestLimit"],
@@ -335,8 +369,8 @@ export const DETAILS: readonly [RegExp, Known | "dex.address.enter" | "dex.sell.
   [/Could not (read or save the gift card orders|(read|save|delete)( the)? (CTX|CardsRelay))/, "errors.giftCards.notSaved"],
   [/Can't reach (?<provider>CTX)\. Nothing was paid/, "errors.provider.unreachableUnpaid"],
   [/(Could not (reach|start the)|Lost connection to) (?<provider>Maya Protocol|NEAR Intents|CTX|Bitrefill|PiggyCards|CardsRelay)/, "errors.provider.unreachable"],
-  [/(?<provider>Bitrefill|CardsRelay) is busy/, "errors.provider.busy"],
-  [/(?<provider>CardsRelay) is unavailable right now/, "errors.provider.unavailable"],
+  [/(?<provider>Bitrefill|CardsRelay|NEAR Intents) is busy/, "errors.provider.busy"],
+  [/(?<provider>CardsRelay|NEAR Intents|Maya Protocol) is unavailable right now/, "errors.provider.unavailable"],
   [/(?<provider>Maya Protocol|NEAR Intents|Bitrefill|PiggyCards|CardsRelay|CTX) (declined|refused|rejected|request failed|could not (complete|sign in))/, "errors.provider.declined"],
   [/Unexpected response format from (?<provider>Maya Protocol|NEAR Intents)/, "errors.provider.unreadable"],
   [/(?<provider>Bitrefill|PiggyCards|CardsRelay|CTX) (returned|did not return)/, "errors.provider.unreadable"],
@@ -395,6 +429,7 @@ function say(e: unknown, fallback: string | undefined, quote: boolean): string {
   if (e instanceof Said) return e.message;
   if (!isAppError(e)) return fallback ?? t("errors.unknown");
   if (e.code === "invalid_argument") return detailText(e.message, quote && e.data?.kind === "reason" ? e.data.reason : null) ?? fallback ?? t("errors.notAccepted");
+  if (e.code === "shielded.earlier_unchecked" && e.data?.kind === "txid" && e.data.txid === UNREAD_PAYMENTS) return t("pay.earlier.unread.refused");
   const key = errorKey(e.code);
   return key === null ? (fallback ?? t("errors.general", { code: e.code })) : t(key as "errors.notAccepted");
 }

@@ -4,7 +4,7 @@
 // address book, message signing, PSBTs, coin locks, and files from the OS dialog (dw-app's
 // `api/files.rs`, D20). The texts and codes are the engine's (dw-console, dw-message, dw-app).
 
-import type { AddressBookEntry, ConsoleCommand, FilePurpose, GrantPurposeSpec, NodeSummary, NodeWarning, OpenedFile, OutPoint, PeerSummary, PsbtAnalysis, PsbtOutput, RescanStatus, WalletHistoryGap, StuckShieldFunding, SyncWait, Utxo, VerifyMessageResult } from "../api/generated/types";
+import type { AddressBookEntry, ConsoleCommand, FilePurpose, GrantPurposeSpec, NodeSummary, NodeWarning, OpenedFile, OutPoint, PeerSummary, PsbtAnalysis, PsbtCode, PsbtOutput, RescanStatus, WalletHistoryGap, StuckShieldFunding, SyncWait, Utxo, VerifyMessageResult } from "../api/generated/types";
 import type { AppError, AppEvent } from "../api/generated/commands";
 import type { Ctx, Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
@@ -48,6 +48,8 @@ export interface FixturePsbt {
   /** Names the unsigned transaction: copies sharing it (signed, or with other PSBT fields) are one
    * payment and analyze to one `unsignedTxid` (U-05 D40). */
   tx: string;
+  /** Signing and sending it are refused with this code, for one of its coins. */
+  refused?: Extract<PsbtCode, `psbt.coin_${string}`>;
 }
 
 export interface ToolsWorld {
@@ -419,6 +421,7 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
     rescanHeld(world);
     if (world.send.catchingUp) throw fail("rescan_in_progress", "a rescan is in progress");
     useGrant(world, grantId);
+    if (payment.refused) throw fail(payment.refused, "a coin of it is not free");
     if (device && analysis.signability !== "trezor") throw fail("hardware", "wrong account", { kind: "hardware", reason: "mismatch" });
     if (!device && (analysis.signability === "watchOnly" || analysis.signability === "trezor")) throw fail("psbt.watch_only", "the wallet holds no private keys");
     if (analysis.total === null) throw fail("psbt.fee_unknown", "fee unknown");
@@ -664,6 +667,7 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       const p = psbtOf(world, psbt);
       if (draft !== null && world.send.rescanHold) throw refused("rescanFirst");
       if (p.signedInputs < p.inputs) throw fail("psbt.not_complete", "inputs left unsigned");
+      if (p.refused) throw fail(p.refused, "a coin of it is not free");
       if (!world.sync.running) throw fail("psbt.no_peers", "no peers");
       const txid = txidOf(psbt);
       if (draft !== null) {
@@ -735,5 +739,5 @@ const sameOutpoint = (a: OutPoint, b: OutPoint) => a.txid === b.txid && a.vout =
 function setLocks(w: FixtureWallet, outpoints: OutPoint[], locked: boolean) {
   for (const u of w.coins)
     if (outpoints.some((o) => sameOutpoint(o, u.outpoint)) && !u.reserved)
-      Object.assign(u, { userLocked: locked, spendable: !locked && u.confirmations > 0 });
+      Object.assign(u, { userLocked: locked, lockedByHand: locked, spendable: !locked && u.confirmations > 0 });
 }

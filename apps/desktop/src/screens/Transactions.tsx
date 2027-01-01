@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { HistorySortName, NetworkInfo, TxCategoryName, TxNote, TxRow } from "../api/generated/types";
-import { useBackend, useDexOrders, useHistory, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus, useWalletCatchUp, type HistoryFilter } from "../api/queries";
+import { useBackend, useDexOrders, useGiftCardPaymentsRead, useHistory, useLockStatus, usePendingPlatformFunds, usePlatformActivity, useShieldedHistory, useShieldedStatus, useWalletCatchUp, type HistoryFilter } from "../api/queries";
 import { fileErrorText } from "../app/files";
 import { useLocalDay } from "../app/localDay";
 import { navigate, ui, useUi, type ActivityFilter } from "../app/ui";
@@ -30,14 +30,17 @@ import { ExportHistorySheet, type ExportFormat } from "./ExportHistorySheet";
 import { dexOrdersByTxid, orderShown } from "../dex/link";
 import { RouteSheet, useRouteHistory } from "./RoutePending";
 import { withoutRouteLegs, withRoutes } from "../transfer/routePending";
-import { activityList, decorateActivityRow, heldActivities, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
+import { activityList, decorateActivityRow, giftCardTitle, heldActivities, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
 import { useShieldLocks } from "../history/shieldLocks";
+import { useArrivalReads } from "../history/arrivals";
 import { DATE_CHOICES, dateRange, type DateChoice } from "../format/tx";
 import { Page } from "./Routes";
 import { ownShieldedRows, typesSeen, useOfferedTypes } from "../history/activityTypes";
 import { useCoinJoinStatus } from "../coinjoin/queries";
+import { historySearchTooLong } from "../history/filter";
+import { giftCardTxids } from "../history/giftCardSearch";
 
 const PAGE_SIZE = 200;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -78,6 +81,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const [tax, setTax] = useState<TaxClass | "all">("all");
   const filterId = useId();
   const text = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
+  const searchTooLong = historySearchTooLong(text);
   const min = useDebounced(minText.trim(), SEARCH_DEBOUNCE_MS);
   const shown = useDisplay(network);
   const parsedMin = useQuery({
@@ -95,8 +99,11 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const range = useMemo(() => dateRange(date, clock()), [date, clock, day]);
   // List mode always shows the newest first (it groups by day); Table mode sorts.
   const order = mode === "table" ? sort : "newestFirst";
+  const cardsRead = useGiftCardPaymentsRead(walletId);
+  const giftCards = cardsRead.data;
+  const textTxids = useMemo(() => giftCardTxids(giftCards, text), [giftCards, text]);
   // Query keys are hashed structurally, so a fresh filter object per render is fine.
-  const filter: HistoryFilter = { categories: category.categories, text: text || null, sort: order, ...range, ...(minAmount ? { minAmount } : {}) };
+  const filter: HistoryFilter = { categories: category.categories, text: text || null, ...(textTxids.length > 0 ? { textTxids } : {}), sort: order, ...range, ...(minAmount ? { minAmount } : {}) };
   // "Shielded" lists Shielded's own records alone: it reads no Core page.
   const shieldedOnly = category.shielded;
   const history = useHistory(walletId, filter, PAGE_SIZE, !shieldedOnly);
@@ -125,7 +132,11 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const pendingFunds = useMemo(() => pendingFundTxids(fundsRead.data, fundsRead.isError), [fundsRead.data, fundsRead.isError]);
   // A two-step payment still on its way is one pending row; its step 1 move is part of it.
   const routes = useRouteHistory(walletId);
-  const decorate = (row: TxRow): RowDecor => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
+  const decorate = (row: TxRow): RowDecor => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds, giftCards);
+  const storeOf = (row: TxRow) => {
+    const card = giftCards?.get(row.txid);
+    return card ? giftCardTitle(card, row.label) : null;
+  };
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   // The filters only the renderer applies, over the loaded pages while the rest keep loading.
   const localFilter = routeFilter !== null || tax !== "all";
@@ -163,12 +174,13 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const seen = useMemo(() => typesSeen(loaded?.flatMap((p) => p.rows) ?? [], ownShielded, coinjoin.data), [loaded, ownShielded, coinjoin.data]);
   const offered = useOfferedTypes(seen);
   const shieldLocks = useShieldLocks(walletId);
+  const arrivals = useArrivalReads(walletId, shieldLocks, coreRows);
   // A move's payouts and a route's legs are part of their one row: not rows of their own, nor counted.
   const shownCore = useMemo(() => (showAll ? withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list) : coreRows), [showAll, coreRows, shielded.data, routes.key]);
   const hasNextPage = !shieldedOnly && !!history.hasNextPage;
   const { rows, extraShown } = useMemo(
-    () => activityList(shownCore, hasNextPage, extra, { dateFrom: range.dateFrom, dateTo: range.dateTo, minAmount }, { sources, competing: shieldLocks.locks, pairUnlinked: shieldLocks.pairUnlinked }),
-    [shownCore, hasNextPage, extra, sources, shieldLocks, range.dateFrom, range.dateTo, minAmount],
+    () => activityList(shownCore, hasNextPage, extra, { dateFrom: range.dateFrom, dateTo: range.dateTo, minAmount }, { sources, competing: shieldLocks.locks, pairUnlinked: shieldLocks.pairUnlinked, reads: arrivals }),
+    [shownCore, hasNextPage, extra, sources, shieldLocks, arrivals, range.dateFrom, range.dateTo, minAmount],
   );
   const filtered = activityFiltersApplied({ categoryId: category.id, text, date, minAmount }) || localFilter;
   const routeLoading = localFilter && rows.length === 0 && hasNextPage && !history.isFetchNextPageError;
@@ -210,15 +222,24 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   const platformCount = extraShown.filter((r) => rowSource(r) === "platform").length;
   const shieldedCount = extraShown.filter((r) => rowSource(r) === "shielded").length;
   type Retryable = { error: unknown; refetch: () => unknown };
+  // A search is whole once the gift cards it may name a payment by are read. A wallet that can't open its orders
+  // (watch-only, unlocked for mixing only) names no store in its list either.
+  const lock = useLockStatus().data?.state;
+  const searchesStores = text !== "" && !searchTooLong && (lock === "unlocked" || lock === "unencrypted");
+  const cardsSource: ListSource = { pending: cardsRead.isPending, failed: cardsRead.isError && !giftCards, hasSnapshot: giftCards !== undefined, rowCount: 0 };
   const optional = showAll || showReceipts
     ? ([
         { query: platform as Retryable, source: showAll ? optionalHistorySource(platform, platformCount) : null },
         { query: shielded as Retryable, source: optionalHistorySource(shielded, shieldedCount) },
       ].filter((x): x is { query: Retryable; source: ListSource } => x.source !== null))
-    : [];
+    : searchesStores
+      ? [{ query: cardsRead as Retryable, source: cardsSource }]
+      : [];
   // Under "Shielded" its history is the list's one source; a build without it lists nothing.
   const shieldedSource: ListSource = optionalHistorySource(shielded, shieldedCount) ?? { pending: false, failed: false, hasSnapshot: true, rowCount: 0 };
-  const coreSource: ListSource = { pending: history.isPending, failed: history.isError, hasSnapshot: history.data !== undefined, rowCount: coreRows.length, refreshing: history.isFetching };
+  const coreSource: ListSource = searchTooLong
+    ? { pending: false, failed: false, hasSnapshot: true, rowCount: 0 }
+    : { pending: history.isPending, failed: history.isError, hasSnapshot: history.data !== undefined, rowCount: coreRows.length, refreshing: history.isFetching };
   const historyList = listDisplay({ ...(shieldedOnly ? shieldedSource : coreSource), arrival, settled, extras: optional.map((x) => x.source) });
   const gaps: Retryable[] = shieldedOnly
     ? sourceGap(shieldedSource) ? [shielded as Retryable] : []
@@ -229,9 +250,9 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
   };
   // A phone's search with no filter set says what was searched and offers to clear the search.
   const searchOnly = text !== "" && !activityFiltersApplied({ categoryId: category.id, text: "", date, minAmount }) && !localFilter;
-  const emptyTitle = compact && historyList.kind === "empty" && searchOnly ? t("components.empty.activitySearch.title", { query: text }) : null;
+  const emptyTitle = compact && historyList.kind === "empty" && searchOnly && [...text].length <= 64 ? t("components.empty.activitySearch.title", { query: text }) : null;
   const empty = historyList.kind === "empty" && filtered ? EMPTY.activityFiltered : historyEmptyCopy({ arrival: historyList.kind === "arriving" && historyList.why !== "pending" ? historyList.why : "settled", home: false });
-  const coreTotal = shieldedOnly ? 0 : (history.data?.pages[0]?.totalMatching ?? null);
+  const coreTotal = shieldedOnly ? 0 : searchTooLong ? 0 : (history.data?.pages[0]?.totalMatching ?? null);
   // Every extra row the filters keep counts, loaded or not; Export is the Core history only.
   const total = localFilter ? (hasNextPage ? null : coreRows.length) : coreTotal === null ? null : coreTotal - (coreRows.length - shownCore.length) + extraShown.length;
   const ctx = useRowContext(network);
@@ -498,7 +519,7 @@ export function Transactions({ walletId, network, onOpen }: { walletId: string; 
           <TxGroups rows={rows} ctx={ctx} onOpen={openRow} testIdPrefix="tx" decorate={decorate} />
         </div>
       ) : historyList.kind === "rows" ? (
-        <TxTable rows={rows} ctx={ctx} onOpen={openRow} sort={sort} onSort={setSort} />
+        <TxTable rows={rows} ctx={ctx} onOpen={openRow} sort={sort} onSort={setSort} party={storeOf} />
       ) : historyList.kind === "failed" ? null : (
         <EmptyState
           testId={historyList.kind === "empty" ? "tx-empty" : "tx-syncing"}

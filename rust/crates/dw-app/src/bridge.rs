@@ -1008,6 +1008,22 @@ impl TauriSink {
         memory: Arc<EventMemory>,
         observer: Option<EventObserver>,
     ) -> Result<Self, AppError> {
+        let window = app.clone();
+        Self::delivering(app, memory, observer, move |event| {
+            if let Err(e) = window.emit(EVENT, event) {
+                eprintln!("dw-app: could not forward an engine event: {e}");
+            }
+        })
+    }
+
+    /// [`Self::new_with_observer`], whose forwarder thread hands `deliver` each event for the
+    /// window.
+    pub(crate) fn delivering<R: Runtime>(
+        app: AppHandle<R>,
+        memory: Arc<EventMemory>,
+        observer: Option<EventObserver>,
+        mut deliver: impl FnMut(AppEvent) + Send + 'static,
+    ) -> Result<Self, AppError> {
         let enqueue_app = app.clone();
         let pending = Arc::clone(&memory);
         let mut sink = Self::with_event_forwarder(QUEUE, memory, move |queued| {
@@ -1041,10 +1057,8 @@ impl TauriSink {
             } else {
                 crate::locked::event(&app, queued.event)
             };
-            if let Some(event) = event
-                && let Err(e) = app.emit(EVENT, event)
-            {
-                eprintln!("dw-app: could not forward an engine event: {e}");
+            if let Some(event) = event {
+                deliver(event);
             }
         })?;
         sink.observer = observer;

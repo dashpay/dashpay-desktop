@@ -201,6 +201,9 @@ const isHeldCoinJoinCoin = (world: World, u: Utxo) =>
 export const coinJoinAccount = (w: FixtureWallet, world?: World) =>
   w.coins.filter((u) => u.coinjoinRounds !== null && (!world || !isRestoredBip44(world, u)));
 
+/** The account's coins that a move to Shielded takes: one that dust protection locked stays without a word. */
+export const coinJoinMovable = (w: FixtureWallet, world?: World) => coinJoinAccount(w, world).filter((u) => !u.dustLocked);
+
 /** The wallet mixes or winds a session down (`coinjoin.mixing_active`, `shielded.mixing_active`). */
 export const mixerBusy = (world: World, walletId: string) => (world.coinjoin.mixers[walletId]?.state ?? "idle") !== "idle";
 
@@ -310,7 +313,7 @@ export function coinjoinHandlers({ wallet, grant, useGrant }: CoinJoinDeps): Han
       }
       // A consolidated output stays in the CoinJoin account (rounds 0: not a denomination).
       const inAccount = target === "coinjoin";
-      w.coins.push({ ...c.coins[0], outpoint: { txid, vout: 0 }, amount: c.chunk.amount, confirmations: 0, coinjoinDenominated: false, coinjoinRounds: inAccount ? 0 : null, label: null, reserved: false });
+      w.coins.push({ ...c.coins[0], outpoint: { txid, vout: 0 }, amount: c.chunk.amount, confirmations: 0, coinjoinAccount: inAccount, coinjoinDenominated: false, coinjoinRounds: inAccount ? 0 : null, label: null, reserved: false });
       const b = w.summary.balances;
       if (b) {
         const value = c.chunk.amount + c.chunk.fee;

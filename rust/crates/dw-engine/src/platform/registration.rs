@@ -340,6 +340,9 @@ pub struct RegistrationFailure {
     /// `needed` and `available` of a `*_insufficient*` code.
     pub needed: Option<u64>,
     pub available: Option<u64>,
+    /// Amount held back and its primary reason for a funding shortfall.
+    pub held: Option<u64>,
+    pub held_reason: Option<super::credits::MaxHeldReason>,
 }
 
 /// Tools ▸ Repair "Finish transfers". The totals count every finish it
@@ -478,7 +481,7 @@ impl DashPay {
     }
 
     /// Runs `body` on the engine runtime with the wallet's library.
-    async fn on_lib<T, F, Fut>(&self, body: F) -> Result<T, RegistrationError>
+    pub(super) async fn on_lib<T, F, Fut>(&self, body: F) -> Result<T, RegistrationError>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PwLib>) -> Fut + Send + 'static,
@@ -490,7 +493,11 @@ impl DashPay {
     /// [`Self::on_lib`]; `signing`: admitted under the session's
     /// `close_preflight` first, as `shielded_pool::on_pool_signing` is, so
     /// an in-app close is refused while it runs.
-    async fn run_lib<T, F, Fut>(&self, signing: bool, body: F) -> Result<T, RegistrationError>
+    pub(super) async fn run_lib<T, F, Fut>(
+        &self,
+        signing: bool,
+        body: F,
+    ) -> Result<T, RegistrationError>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PwLib>) -> Fut + Send + 'static,
@@ -546,8 +553,9 @@ struct Plan {
     /// The credits the identity will hold before those writes.
     credits_held: u64,
     available_duffs: u64,
-    /// Coins the funding could spend that the engine keeps from selection.
     protected_coins: usize,
+    held_duffs: u64,
+    held_reason: Option<super::credits::MaxHeldReason>,
     readiness: Option<ShieldedReadiness>,
     platform: Option<PlatformRegistrationQuote>,
 }
@@ -627,6 +635,8 @@ async fn plan<L: RegistrationLib>(
         credits_held: 0,
         available_duffs: 0,
         protected_coins: 0,
+        held_duffs: 0,
+        held_reason: None,
         readiness: None,
         platform: None,
     };
@@ -649,6 +659,8 @@ async fn plan<L: RegistrationLib>(
                 credits_held: lock_duffs.saturating_mul(flow::CREDITS_PER_DUFF),
                 available_duffs: spendable.duffs,
                 protected_coins: spendable.protected,
+                held_duffs: spendable.held_duffs,
+                held_reason: spendable.held_reason,
                 ..base
             })
         }
@@ -947,6 +959,8 @@ async fn invitation_plan<L: RegistrationLib>(
         return Err(RegistrationError::FundingInsufficient {
             needed: credits.div_ceil(flow::CREDITS_PER_DUFF),
             available: funding_duffs,
+            held: None,
+            held_reason: None,
         });
     }
     Ok(Plan {
@@ -981,6 +995,9 @@ pub(crate) async fn quote<L: RegistrationLib>(
     req: &RegistrationRequest,
 ) -> Result<RegistrationQuote, RegistrationError> {
     let plan = plan(lib, req).await?;
+    if plan.protected_coins > 0 {
+        return Err(RegistrationError::CoinsLocked);
+    }
     let total_duffs = match plan.funding {
         Funding::Invitation { .. } => 0,
         _ => plan.lock_duffs.saturating_add(plan.fee_duffs),
@@ -1423,6 +1440,8 @@ pub(crate) async fn start_past<L: RegistrationLib + 'static>(
             return Err(RegistrationError::FundingInsufficient {
                 needed,
                 available: plan.available_duffs,
+                held: Some(plan.held_duffs),
+                held_reason: plan.held_reason,
             });
         }
     }
@@ -1590,11 +1609,14 @@ pub(crate) async fn statuses<L: RegistrationLib>(
         let phase = Phase::parse(&row.phase);
         let failure = match flow::failure_of(row) {
             Some((code, retryable)) => {
-                let (mut needed, mut available) = (None, None);
+                let (mut needed, mut available, mut held, mut held_reason) =
+                    (None, None, None, None);
                 if code
                     == (RegistrationError::FundingInsufficient {
                         needed: 0,
                         available: 0,
+                        held: None,
+                        held_reason: None,
                     })
                     .code()
                     && let Decoded::Known(Funding::CoreBalance { lock_duffs }) =
@@ -1607,6 +1629,8 @@ pub(crate) async fn statuses<L: RegistrationLib>(
                     if let Some(s) = s {
                         needed = Some(lock_duffs.saturating_add(flow::fee_bound_worst(s.inputs)));
                         available = Some(s.duffs);
+                        held = Some(s.held_duffs);
+                        held_reason = s.held_reason;
                     }
                 }
                 Some(RegistrationFailure {
@@ -1615,6 +1639,8 @@ pub(crate) async fn statuses<L: RegistrationLib>(
                     retryable,
                     needed,
                     available,
+                    held,
+                    held_reason,
                 })
             }
             None => None,

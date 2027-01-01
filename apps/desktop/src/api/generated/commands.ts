@@ -2,6 +2,7 @@
 // Every command rejects with `AppError`.
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AbandonedPayment,
   AccountXpub,
   ActivityFilterName,
   AddressBookEntry,
@@ -121,6 +122,7 @@ import type {
   GiftAccount,
   GiftBrand,
   GiftBrandSummary,
+  GiftCardPayment,
   GiftCardProduct,
   GiftInvoice,
   GiftOrder,
@@ -151,6 +153,7 @@ import type {
   KeyCheckName,
   KeyImportLine,
   KeyMaterialInput,
+  KnownPayee,
   LaunchInfo,
   Lease,
   LinkRoute,
@@ -295,6 +298,7 @@ import type {
   ShieldQuote,
   ShieldedActivity,
   ShieldedAddress,
+  ShieldedFundraising,
   ShieldedMost,
   ShieldedMoveOutcome,
   ShieldedMoveTo,
@@ -304,6 +308,7 @@ import type {
   ShieldedSpendQuote,
   ShieldedStatus,
   ShieldedSyncInfo,
+  ShieldedViewingKey,
   SignDone,
   SignSheet,
   SpvStateName,
@@ -319,6 +324,7 @@ import type {
   SyncPassReport,
   SyncStatus,
   SyncWait,
+  TakeoverCheck,
   TaxCategoryName,
   TimedHistoryRows,
   TipAddresses,
@@ -1785,6 +1791,10 @@ export function txDetailExtras(walletId: string, txid: string): Promise<TxDetail
  * One not under the ChainLock exception is refused (`recordUnreadable`)
  * while a saved transaction of any loaded wallet didn't read at its
  * load (issue 611).
+ * While the payment is being handed to its seller, this waits for the
+ * answer: refused (`withSeller`) when the seller confirmed it.
+ * Refused (`changed`) when a later payment that spends from it was made
+ * meanwhile.
  */
 export function abandonTransaction(walletId: string, txid: string): Promise<null> {
   return invoke<null>("abandon_transaction", { walletId, txid });
@@ -1807,7 +1817,8 @@ export function resendTransaction(walletId: string, txid: string): Promise<null>
  * exception refuses (`instantLocked` or `rescanFirst`, as Abandon says),
  * or that a settled later transaction holds (`settledDescendant`), is
  * skipped. One refused as `recordUnreadable` is kept too, and the call
- * then fails with that refusal.
+ * then fails with that refusal. One being handed to its seller goes once
+ * the seller answered, and stays when that one confirmed it.
  * Needs a running SPV client. Returns how many were dropped.
  */
 export function dropUnconfirmed(walletId: string | null): Promise<number> {
@@ -2060,9 +2071,12 @@ export function draftWalletId(draft: number): Promise<string> {
 /**
  * Replaces the recipient list. Validates addresses (network, Platform
  * rejection), amounts and duplicates; errors carry the recipient index.
+ * `payee`: whom the first recipient is, where the page knows it;
+ * `acceptEarlier`: the earlier payments the user was warned of, by txid;
+ * `null` for an order's own address.
  */
-export function draftSetRecipients(draft: number, recipients: Array<Recipient>): Promise<null> {
-  return invoke<null>("draft_set_recipients", { draft, recipients });
+export function draftSetRecipients(draft: number, recipients: Array<Recipient>, payee: KnownPayee | null, acceptEarlier: Array<string> | null): Promise<null> {
+  return invoke<null>("draft_set_recipients", { draft, recipients, payee, acceptEarlier });
 }
 
 /**
@@ -2071,9 +2085,10 @@ export function draftSetRecipients(draft: number, recipients: Array<Recipient>):
  * "Accept and pay"), its channel not broken, no payment to it locked.
  * `draftPrepare` reserves its address; refusals carry `contact.*`,
  * `identity.*` or `platform.*` codes.
+ * `payee`: the same contact; `acceptEarlier` as for `draftSetRecipients`.
  */
-export function draftSetContactRecipient(draft: number, recipient: ContactRecipient): Promise<null> {
-  return invoke<null>("draft_set_contact_recipient", { draft, recipient });
+export function draftSetContactRecipient(draft: number, recipient: ContactRecipient, payee: KnownPayee, acceptEarlier: Array<string>): Promise<null> {
+  return invoke<null>("draft_set_contact_recipient", { draft, recipient, payee, acceptEarlier });
 }
 
 /**
@@ -2767,6 +2782,22 @@ export function oldIdentityTransfer(walletId: string, identity: string, from: st
 }
 
 /**
+ * What a private key can do to bring its identity into this wallet. The
+ * key is a secret: used for this call, never stored.
+ */
+export function takeoverCheck(walletId: string, key: string): Promise<TakeoverCheck> {
+  return invoke<TakeoverCheck>("takeover_check", { walletId, key });
+}
+
+/**
+ * Replaces the keys of `identity`, which the check named, with this
+ * wallet's, signed with its MASTER key.
+ */
+export function takeOverIdentity(walletId: string, identity: string, key: string, grant: string): Promise<null> {
+  return invoke<null>("take_over_identity", { walletId, identity, key, grant });
+}
+
+/**
  * Credit costs of the DashPay actions, for "about N contact requests"
  * and the low-credit warnings.
  */
@@ -2960,8 +2991,8 @@ export function sendRouteQuote(walletId: string, source: SendRouteSource, recipi
  * quote's caps). Refused when step 1 would now take more than
  * `step1_credits`, or while another two-step payment is unfinished.
  */
-export function sendRouteStart(walletId: string, source: SendRouteSource, recipient: string, amountDuffs: number, step1Credits: string, spendGrant: string, grant: string, confirmUnrecorded: boolean): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_start", { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded });
+export function sendRouteStart(walletId: string, source: SendRouteSource, recipient: string, amountDuffs: number, step1Credits: string, spendGrant: string, grant: string, confirmUnrecorded: boolean, acceptEarlier: Array<string>): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_start", { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded, acceptEarlier });
 }
 
 /**
@@ -2974,18 +3005,30 @@ export function sendRoutes(walletId: string): Promise<Array<SendRouteView>> {
 /**
  * Step 2 of a ready two-step payment: pays the recipient the route's
  * amount from the Dash wallet under `grant` (a `payment` grant for
- * the route's payment), at most once.
+ * the route's payment), at most once. `accept_earlier`: the earlier
+ * payments to them that the user was warned of since Start (txids).
  */
-export function sendRouteFinish(walletId: string, id: string, grant: string): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_finish", { walletId, id, grant });
+export function sendRouteFinish(walletId: string, id: string, grant: string, acceptEarlier: Array<string>): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_finish", { walletId, id, grant, acceptEarlier });
+}
+
+/**
+ * Hands the transaction of a two-step payment whose state is `unknown`
+ * to the network again: the same one, so the recipient can't be paid
+ * twice. It reads `sending` until the answer.
+ */
+export function sendRouteResume(walletId: string, id: string): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_resume", { walletId, id });
 }
 
 /**
  * Cancels an unfinished two-step payment: step 2 never runs, and what
- * step 1 moved stays in the Dash wallet.
+ * step 1 moved stays in the Dash wallet. One whose state is `unknown` is
+ * abandoned, as `abandonTransaction` does, when `unanswered` is the
+ * transaction that state named as the user was asked; refused otherwise.
  */
-export function sendRouteCancel(walletId: string, id: string): Promise<SendRouteView> {
-  return invoke<SendRouteView>("send_route_cancel", { walletId, id });
+export function sendRouteCancel(walletId: string, id: string, unanswered: string | null): Promise<SendRouteView> {
+  return invoke<SendRouteView>("send_route_cancel", { walletId, id, unanswered });
 }
 
 /**
@@ -3030,8 +3073,8 @@ export function platformSendQuote(walletId: string, to: string, amount: Withdraw
  * Sends the quoted `operation` (its recipient and amount, once) under
  * `grant`, a fresh `platformOp` grant.
  */
-export function platformSend(walletId: string, operation: string, grant: string, tip: TipBinding | null): Promise<PlatformSendOutcome> {
-  return invoke<PlatformSendOutcome>("platform_send", { walletId, operation, grant, tip });
+export function platformSend(walletId: string, operation: string, grant: string, tip: TipBinding | null, payee: KnownPayee | null, acceptEarlier: Array<string>): Promise<PlatformSendOutcome> {
+  return invoke<PlatformSendOutcome>("platform_send", { walletId, operation, grant, tip, payee, acceptEarlier });
 }
 
 /**
@@ -3234,6 +3277,22 @@ export function shieldedReceiveAddress(walletId: string): Promise<ShieldedAddres
 }
 
 /**
+ * The Shielded balance's fundraising address (diversifier index 1)
+ * and how many notes the balance has received (`null` while checking).
+ */
+export function shieldedFundraising(walletId: string): Promise<ShieldedFundraising> {
+  return invoke<ShieldedFundraising>("shielded_fundraising", { walletId });
+}
+
+/**
+ * The Shielded balance's incoming viewing key. Needs a `revealSecret`
+ * grant, which the call consumes. The result is secret.
+ */
+export function revealShieldedViewingKey(walletId: string, grant: string): Promise<ShieldedViewingKey> {
+  return invoke<ShieldedViewingKey>("reveal_shielded_viewing_key", { walletId, grant });
+}
+
+/**
  * Another address of the same Shielded balance, for Receive's New address.
  */
 export function shieldedNewAddress(walletId: string): Promise<ShieldedAddress> {
@@ -3275,8 +3334,28 @@ export function shieldPayment(walletId: string, to: string, amountDuffs: number,
  * seconds at most, once another Shielded payment of the wallet that
  * runs has ended.
  */
-export function earlierPayments(walletId: string, to: string, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
+export function earlierPayments(walletId: string, to: string | null, payee: ShieldPayee | null): Promise<Array<EarlierPayment>> {
   return invoke<Array<EarlierPayment>>("earlier_payments", { walletId, to, payee });
+}
+
+/**
+ * Whether a payment to `payee` at any address may go now, as each
+ * command that pays them asks again: an error names the earlier payment
+ * in its way. To ask before anything of it is moved or approved.
+ * `acceptEarlier`: the earlier payments the user was warned of, by txid.
+ */
+export function checkPayee(walletId: string, payee: KnownPayee, acceptEarlier: Array<string>): Promise<null> {
+  return invoke<null>("check_payee", { walletId, payee, acceptEarlier });
+}
+
+/**
+ * The abandoned payments that stand between the user and a new one to the
+ * Dash addresses `to`, or to `payee` at any of theirs, whichever balance
+ * pays (`TxEstimate.earlier` for the coins the Dash wallet picks).
+ * It asks no network.
+ */
+export function abandonedPayments(walletId: string, to: Array<string>, payee: KnownPayee | null): Promise<Array<AbandonedPayment>> {
+  return invoke<Array<AbandonedPayment>>("abandoned_payments", { walletId, to, payee });
 }
 
 /**
@@ -3284,7 +3363,7 @@ export function earlierPayments(walletId: string, to: string, payee: ShieldPayee
  * that person may still go through (`EarlierState` `warn`), whatever they
  * choose then. Not of one refused or answered; it asks no network.
  */
-export function earlierWarned(walletId: string, to: string, payee: ShieldPayee | null, txids: Array<string>): Promise<null> {
+export function earlierWarned(walletId: string, to: string | null, payee: ShieldPayee | null, txids: Array<string>): Promise<null> {
   return invoke<null>("earlier_warned", { walletId, to, payee, txids });
 }
 
@@ -5072,6 +5151,15 @@ export function giftCardProducts(walletId: string, brand: string): Promise<Array
 }
 
 /**
+ * The wallet's payments that bought a gift card, from every seller, read
+ * from the orders the wallet keeps: nothing is contacted, and an order
+ * shows whether or not its seller is still turned on or signed in to.
+ */
+export function giftCardPayments(walletId: string): Promise<Array<GiftCardPayment>> {
+  return invoke<Array<GiftCardPayment>>("gift_card_payments", { walletId });
+}
+
+/**
  * The wallet's gift card orders, of every account it stores, newest first.
  */
 export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
@@ -5079,14 +5167,15 @@ export function giftCardOrders(walletId: string): Promise<Array<GiftOrder>> {
 }
 
 /**
- * Creates a single-card order, recording it in the wallet before any payment.
+ * Orders `quantity` cards of `cents` each, paid together, recording the order in
+ * the wallet before any payment. More than the product's `maxQuantity` is refused.
  * A quote the wallet can't pay with its network fee, from the Dash wallet
  * or with the Shielded balance, is refused with
  * `send.amount_exceeds_balance` (`needed`, fee included, and `available`)
  * and is not recorded.
  */
-export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number): Promise<GiftOrder> {
-  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents });
+export function giftCardCreateOrder(walletId: string, brand: string, productId: number, cents: number, quantity: number): Promise<GiftOrder> {
+  return invoke<GiftOrder>("gift_card_create_order", { walletId, brand, productId, cents, quantity });
 }
 
 /**
@@ -6075,8 +6164,8 @@ export type CommandArgs = {
   close_draft: { draft: number };
   max_spendable: { walletId: string; source: CoinSource; fee: FeeMode };
   draft_wallet_id: { draft: number };
-  draft_set_recipients: { draft: number; recipients: Array<Recipient> };
-  draft_set_contact_recipient: { draft: number; recipient: ContactRecipient };
+  draft_set_recipients: { draft: number; recipients: Array<Recipient>; payee: KnownPayee | null; acceptEarlier: Array<string> | null };
+  draft_set_contact_recipient: { draft: number; recipient: ContactRecipient; payee: KnownPayee; acceptEarlier: Array<string> };
   draft_set_source: { draft: number; source: CoinSource };
   draft_set_fee: { draft: number; fee: FeeMode };
   draft_set_change: { draft: number; change: ChangePolicy };
@@ -6165,6 +6254,8 @@ export type CommandArgs = {
   marketplace_transfer: { walletId: string; identity: string; name: string; recipient: string; grant: string };
   old_identity_check: { walletId: string; identity: string; key: string };
   old_identity_transfer: { walletId: string; identity: string; from: string; name: string; key: string };
+  takeover_check: { walletId: string; key: string };
+  take_over_identity: { walletId: string; identity: string; key: string; grant: string };
   credits_cost_table: { walletId: string };
   credits_top_up_quote: { walletId: string; identity: string; duffs: number };
   credits_top_up: { walletId: string; identity: string; duffs: number; grant: string };
@@ -6189,16 +6280,17 @@ export type CommandArgs = {
   platform_shield: { walletId: string; amount: WithdrawAmount; grant: string };
   platform_move_to_core: { walletId: string; amount: WithdrawAmount; to: string; exitOf: string | null; grant: string; progressId: number | null; purpose: MovePurposeName | null };
   send_route_quote: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number };
-  send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean };
+  send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: Array<string> };
   send_routes: { walletId: string };
-  send_route_finish: { walletId: string; id: string; grant: string };
-  send_route_cancel: { walletId: string; id: string };
+  send_route_finish: { walletId: string; id: string; grant: string; acceptEarlier: Array<string> };
+  send_route_resume: { walletId: string; id: string };
+  send_route_cancel: { walletId: string; id: string; unanswered: string | null };
   send_route_dismiss: { walletId: string; id: string };
   platform_cancel_quote: { walletId: string; of: string };
   platform_cancel: { walletId: string; of: string; to: string; grant: string };
   platform_receive_address: { walletId: string };
   platform_send_quote: { walletId: string; to: string; amount: WithdrawAmount; retryOf: string | null };
-  platform_send: { walletId: string; operation: string; grant: string; tip: TipBinding | null };
+  platform_send: { walletId: string; operation: string; grant: string; tip: TipBinding | null; payee: KnownPayee | null; acceptEarlier: Array<string> };
   platform_fund_quote: { walletId: string; amount: FundAmount };
   platform_fund: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   pending_platform_funds: { walletId: string };
@@ -6224,12 +6316,16 @@ export type CommandArgs = {
   shielded_sync_info: { walletId: string };
   shielded_sync: { walletId: string };
   shielded_receive_address: { walletId: string };
+  shielded_fundraising: { walletId: string };
+  reveal_shielded_viewing_key: { walletId: string; grant: string };
   shielded_new_address: { walletId: string };
   shield_quote: { walletId: string; amount: FundAmount };
   shield_payment_quote: { walletId: string; to: string; amountDuffs: number; coins: Array<OutPoint> | null };
   shield_payment: { walletId: string; to: string; amountDuffs: number; grant: string; coins: Array<OutPoint> | null; payee: ShieldPayee | null; acceptEarlier: Array<string> };
-  earlier_payments: { walletId: string; to: string; payee: ShieldPayee | null };
-  earlier_warned: { walletId: string; to: string; payee: ShieldPayee | null; txids: Array<string> };
+  earlier_payments: { walletId: string; to: string | null; payee: ShieldPayee | null };
+  check_payee: { walletId: string; payee: KnownPayee; acceptEarlier: Array<string> };
+  abandoned_payments: { walletId: string; to: Array<string>; payee: KnownPayee | null };
+  earlier_warned: { walletId: string; to: string | null; payee: ShieldPayee | null; txids: Array<string> };
   answer_earlier_payment: { walletId: string; txid: string; arrived: boolean };
   shield_from_core: { walletId: string; amount: FundAmount; grant: string; progressId: number | null };
   shield_mixed_quote: { walletId: string };
@@ -6446,8 +6542,9 @@ export type CommandArgs = {
   gift_card_catalog: { walletId: string };
   gift_card_logo: { walletId: string; brand: string };
   gift_card_products: { walletId: string; brand: string };
+  gift_card_payments: { walletId: string };
   gift_card_orders: { walletId: string };
-  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number };
+  gift_card_create_order: { walletId: string; brand: string; productId: number; cents: number; quantity: number };
   gift_card_delete_order: { walletId: string; orderId: string };
   gift_card_details: { walletId: string; orderId: string };
   gift_card_resend: { walletId: string; orderId: string };
@@ -6826,6 +6923,8 @@ export type CommandResults = {
   marketplace_transfer: MarketplaceName;
   old_identity_check: OldIdentityCheck;
   old_identity_transfer: null;
+  takeover_check: TakeoverCheck;
+  take_over_identity: null;
   credits_cost_table: CostTable;
   credits_top_up_quote: TopUpQuote;
   credits_top_up: TopUpOutcome;
@@ -6853,6 +6952,7 @@ export type CommandResults = {
   send_route_start: SendRouteView;
   send_routes: Array<SendRouteView>;
   send_route_finish: SendRouteView;
+  send_route_resume: SendRouteView;
   send_route_cancel: SendRouteView;
   send_route_dismiss: null;
   platform_cancel_quote: PlatformCancelQuote;
@@ -6885,11 +6985,15 @@ export type CommandResults = {
   shielded_sync_info: ShieldedSyncInfo;
   shielded_sync: ShieldedStatus;
   shielded_receive_address: ShieldedAddress;
+  shielded_fundraising: ShieldedFundraising;
+  reveal_shielded_viewing_key: ShieldedViewingKey;
   shielded_new_address: ShieldedAddress;
   shield_quote: ShieldQuote;
   shield_payment_quote: ShieldQuote;
   shield_payment: ShieldOutcome;
   earlier_payments: Array<EarlierPayment>;
+  check_payee: null;
+  abandoned_payments: Array<AbandonedPayment>;
   earlier_warned: null;
   answer_earlier_payment: PaymentArrival;
   shield_from_core: ShieldOutcome;
@@ -7107,6 +7211,7 @@ export type CommandResults = {
   gift_card_catalog: Array<GiftBrandSummary>;
   gift_card_logo: string | null;
   gift_card_products: Array<GiftCardProduct>;
+  gift_card_payments: Array<GiftCardPayment>;
   gift_card_orders: Array<GiftOrder>;
   gift_card_create_order: GiftOrder;
   gift_card_delete_order: null;
@@ -7489,6 +7594,8 @@ export const COMMANDS: Record<CommandName, string> = {
   marketplace_transfer: "identity",
   old_identity_check: "identity",
   old_identity_transfer: "identity",
+  takeover_check: "identity",
+  take_over_identity: "identity",
   credits_cost_table: "identity",
   credits_top_up_quote: "identity",
   credits_top_up: "identity",
@@ -7516,6 +7623,7 @@ export const COMMANDS: Record<CommandName, string> = {
   send_route_start: "identity",
   send_routes: "identity",
   send_route_finish: "identity",
+  send_route_resume: "identity",
   send_route_cancel: "identity",
   send_route_dismiss: "identity",
   platform_cancel_quote: "identity",
@@ -7548,11 +7656,15 @@ export const COMMANDS: Record<CommandName, string> = {
   shielded_sync_info: "identity",
   shielded_sync: "identity",
   shielded_receive_address: "identity",
+  shielded_fundraising: "identity",
+  reveal_shielded_viewing_key: "identity",
   shielded_new_address: "identity",
   shield_quote: "identity",
   shield_payment_quote: "identity",
   shield_payment: "identity",
   earlier_payments: "identity",
+  check_payee: "identity",
+  abandoned_payments: "identity",
   earlier_warned: "identity",
   answer_earlier_payment: "identity",
   shield_from_core: "identity",
@@ -7770,6 +7882,7 @@ export const COMMANDS: Record<CommandName, string> = {
   gift_card_catalog: "gift_cards",
   gift_card_logo: "gift_cards",
   gift_card_products: "gift_cards",
+  gift_card_payments: "gift_cards",
   gift_card_orders: "gift_cards",
   gift_card_create_order: "gift_cards",
   gift_card_delete_order: "gift_cards",
@@ -8069,6 +8182,10 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "backup.already_exists",
   "backup.destination_unwritable",
   "psbt.invalid",
+  "psbt.coin_held",
+  "psbt.coin_spent",
+  "psbt.coin_in_use",
+  "psbt.coin_in_use_no_abandon",
   "psbt.too_large",
   "psbt.not_complete",
   "psbt.fee_rate_too_high",
@@ -8136,6 +8253,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "registration.in_progress",
   "registration.funding_insufficient",
   "registration.coins_locked",
+  "registration.coins_changed",
   "registration.islock_timeout",
   "registration.recoverable",
   "registration.already_has_username",

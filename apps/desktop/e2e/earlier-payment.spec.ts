@@ -647,6 +647,41 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("earlier-warning-text")).toHaveText("Your 3 earlier payments to @mallory may still go through. If you pay again, they could get all of them.");
   });
 
+  for (const balance of ["core", "shielded"] as const)
+    test(`of several it warned of, one that arrived is told before the next payment · ${balance} · ${theme}`, async ({ page }) => {
+      const address = await opened(page, theme, { as: "warn", more: 2 });
+      const to = balance === "core" ? address : null;
+      await fill(page, balance, to);
+      await page.getByTestId("pay-continue").click();
+      await expect(page.getByTestId("earlier-warning-text")).toContainText("Your 3 earlier payments");
+      const open = await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.map((p) => p.txid));
+      await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.warned)).toEqual(open);
+      await page.getByTestId("earlier-back").click();
+      await page.getByTestId("sidebar-home").click();
+      // The last of them arrives: the next look takes the first in the list.
+      await page.evaluate(() => {
+        const s = window.__dwFixture!.world.pending.shielded!;
+        s.pendingShields = [...s.pendingShields].reverse();
+        s.look = "meanwhile";
+      });
+      await page.getByTestId("sidebar-pay").click();
+      await page.getByRole("button", { name: "Clear recipient" }).click();
+      await fill(page, balance, to);
+      await page.getByTestId("pay-continue").click();
+      await expect(page.getByTestId("earlier-warning-text")).toContainText("Your 2 earlier payments");
+      await page.getByTestId("earlier-go").click();
+      await authorize(page, page.getByTestId(review[balance]));
+      await expect(page.getByTestId(refusal[balance])).toHaveText(/Your earlier payment arrived after all, so this one wasn't sent\./);
+      expect((await untold(page)).map((p) => p.txid)).toEqual([open[2]]);
+      await page.getByTestId(reviewAgain[balance]).click();
+      await expect.poll(() => untold(page)).toEqual([]);
+      await page.getByTestId("earlier-go").click();
+      await authorize(page, page.getByTestId(review[balance]));
+      await expect(page.getByTestId(refusal[balance])).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.pendingShields.length)).toBe(2);
+      await expect.poll(async () => (await calls(page)).filter((c) => c === call[balance]).length).toBe(2);
+    });
+
   test(`a wallet still syncing, and a look with no answer, say what they wait for · ${theme}`, async ({ page }) => {
     await opened(page, theme, { as: "syncing" });
     await fill(page, "shielded", null);
@@ -837,6 +872,58 @@ test.describe("a payment that isn't confirmed, in its details and the transfers"
       await go("arm");
       await expect(page.getByTestId("tx-detail-said")).toContainText("You said it arrived.");
       await expect(page.getByTestId("earlier-change")).toBeFocused();
+    });
+
+  for (const look of [undefined, "arrived"] as const)
+    test(`in its details an answer is never asked for again while the Shielded status takes long · ${look ?? "kept"}`, async ({ page }) => {
+      await page.goto(fixtureUrl("shielded-payment-unconfirmed", "light"));
+      await page.locator(`[data-txid="${X}"]`).first().click();
+      await expect(page.getByTestId("earlier-not-arrived")).toBeEnabled();
+      await page.evaluate((look) => {
+        const f = window.__dwFixture!;
+        f.world.pending.shielded!.look = look;
+        f.hold("shielded_status", undefined, true);
+      }, look);
+      await pressesAgain(page, "earlier-not-arrived");
+      await page.getByTestId("earlier-not-arrived").click();
+      // Longer than an answer waits for the status.
+      await page.waitForTimeout(3_500);
+      expect(await answered(page)).toBe(1);
+      if (look) await expect(page.getByTestId("earlier-answer-status")).toHaveText("Checking your earlier payment…");
+      else await expect(page.getByTestId("tx-detail-said")).toContainText("You said it didn't arrive.");
+    });
+
+  for (const used of [true, false])
+    test(`one whose recipient isn't known asks in its details too, and says only what is proved · ${used ? "used" : "not used"}`, async ({ page }) => {
+      await page.goto(fixtureUrl("shielded-payment-unconfirmed", "light"));
+      await expect(page.getByTestId("pending-unconfirmed")).toHaveCount(2);
+      await page.evaluate(({ x, used }) => {
+        const f = window.__dwFixture!;
+        const s = f.world.pending.shielded!;
+        s.pendingShields = s.pendingShields.filter((p) => p.txid === x).map(({ recipient: _r, recipientUser: _u, paymentPlan: _p, ...p }) => ({ ...p, used, consumptionUnknown: true, recipientUnavailable: true }));
+        f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+      }, { x: X, used });
+      const advice = page.getByText("The Dash was used");
+      await expect(page.getByTestId("pending-unconfirmed")).toHaveCount(used ? 1 : 0);
+      await expect(advice).toHaveCount(used ? 1 : 0);
+      await page.getByTestId("breakdown-shielded").click();
+      // Home says so of one that is still open, the transfers of one whose Dash was used.
+      await expect((used ? page.getByTestId("pending-row") : page.getByRole("main")).getByText("This payment is paused until the wallet can verify its recipient.")).toHaveCount(1);
+      await expect(page.getByTestId("pending-row").filter({ hasText: "The Dash was used" })).toHaveCount(used ? 1 : 0);
+      await page.keyboard.press("Escape");
+      await page.locator(`[data-txid="${X}"]`).first().click();
+      const details = page.getByTestId("tx-detail-unconfirmed");
+      await expect(details).toContainText("Did your earlier payment of");
+      await expect(details).toContainText("to this address arrive? The app can't tell, so ask the recipient first. If it did, paying again pays them twice.");
+      const status = page.getByTestId("tx-detail-status");
+      if (used) await expect(status).toHaveText("Not confirmed");
+      else await expect(status).not.toHaveText("Not confirmed");
+      await expect(page.getByTestId("earlier-arrived")).toHaveCount(used ? 1 : 0);
+      await page.getByTestId("earlier-not-arrived").click();
+      await expect(page.getByTestId("tx-detail-said")).toContainText("You said it didn't arrive.");
+      await expect(page.getByTestId("earlier-change")).toHaveCount(used ? 1 : 0);
+      await expect(page.getByTestId(used ? "earlier-change" : "tx-detail-said")).toBeFocused();
+      await expect(page.getByTestId("tx-detail-sheet").or(page.getByRole("dialog")).filter({ hasText: "The Dash was used" })).toHaveCount(0);
     });
 
   test("asks in its details, keeps the answer there, and lets the user change it", async ({ page }) => {

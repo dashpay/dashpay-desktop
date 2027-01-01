@@ -15,8 +15,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::abandoned_payment::AbandonedPayment;
 use super::credits::{CoreMax, FundAmount};
 use super::dashpay::DashPay;
+use super::earlier_payment::KnownPayee;
 use super::errors::ShieldedError;
 use super::flows::{DispatchState, GrantRequest, PendingDispatch};
 use super::payments::Counterparty;
@@ -25,6 +27,7 @@ use super::shielded_pool::{
     self as pool, on_pool, on_pool_keyset, on_pool_notes, on_pool_signing, on_pool_signing_keyset,
 };
 use crate::EngineError;
+use zeroize::Zeroizing;
 
 pub(super) mod move_progress;
 
@@ -50,6 +53,14 @@ pub struct ShieldedStatus {
     pub ready: bool,
     /// Spendable credits: unspent notes less those a pending spend holds.
     pub balance: u64,
+    /// Credits the wallet's own operations, those from before the app's last
+    /// start included, left or brought it whose notes no pass has found yet:
+    /// a spend's change, a shield's note. Not in `balance`. Worked out from the
+    /// notes and the activity at each read, so a pass that failed or found
+    /// nothing leaves it as it is, until the wallet has scanned an hour of
+    /// blocks past the operation. `None` while that can't be worked out; `0`
+    /// while not `ready`.
+    pub unseen: Option<u64>,
     /// Credits of the account's activity still pending (sent, not yet seen
     /// confirmed), in either direction.
     pub pending: u64,
@@ -158,6 +169,11 @@ pub struct ShieldedSyncInfo {
     /// The account's ledger is established: a pass scanned it this session,
     /// or a status read found it ready.
     pub established: bool,
+    /// This device found Dash in the wallet's Shielded balance, or recorded
+    /// an operation of it that didn't fail, in this session or an earlier
+    /// one: before the account is established, its balance is worth waiting
+    /// for. `None` while the records can't be read.
+    pub used: Option<bool>,
     /// A pass is running.
     pub syncing: bool,
     pub scan: Option<ShieldedScanProgress>,
@@ -179,6 +195,37 @@ pub struct ShieldedAddress {
     pub address: String,
     /// The Orchard account (ZIP-32 `account'`), 0.
     pub account: u32,
+}
+
+/// The Shielded balance's fundraising address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShieldedFundraising {
+    /// Bech32m, as [`ShieldedAddress::address`].
+    pub address: String,
+    /// The Orchard account, 0.
+    pub account: u32,
+    /// The address's diversifier index, 1 (`shielded_fundraising::FUNDRAISING_INDEX`).
+    pub diversifier_index: u32,
+    /// The notes the account has received so far, spent ones included:
+    /// what the viewing key would show today. Each is a payment into the
+    /// Shielded balance (from someone else, or moved in from the wallet's
+    /// other balances) or the change of one of its own spends, which goes to
+    /// the default address and which the store cannot tell from a payment
+    /// to it. `None` until a pass completed this session: the store holds
+    /// no note before it.
+    pub received_notes: Option<u32>,
+}
+
+/// The account's incoming viewing key, encoded. Secret: not in `Debug`, and
+/// not serialized.
+pub struct ShieldedViewingKey {
+    pub key: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for ShieldedViewingKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ShieldedViewingKey(<redacted>)")
+    }
 }
 
 /// What moving `duffs` of the Core balance into the pool costs and buys.
@@ -390,13 +437,9 @@ pub struct ShieldPayee {
     /// Base58 identity id.
     pub identity: String,
     pub username: Option<String>,
-}
-
-/// The locks `accept_earlier` names.
-pub(super) fn accepted(txids: &[String]) -> Result<Vec<dashcore::Txid>, super::PlatformError> {
-    (txids.iter().map(|txid| txid.trim().parse()))
-        .collect::<Result<_, _>>()
-        .map_err(|_| super::shielded_pool::invalid("accept_earlier holds a txid that is not hex"))
+    /// The Dash address they publish, where it was read: not kept.
+    #[serde(skip)]
+    pub dash: Option<String>,
 }
 
 /// `invalid_argument` for a payee that names no identity or username.
@@ -442,16 +485,30 @@ pub struct ShieldedSendOptions {
     pub accept_earlier: Vec<String>,
 }
 
-/// An earlier payment of the Dash wallet to the person a new one is to, which
-/// stands between them (`earlier_payment.rs`).
+/// An earlier payment to the person a new one is to, which stands between them
+/// (`earlier_payment.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EarlierPayment {
-    /// Its asset lock's txid (hex, display order).
+    /// Its asset lock's txid (hex, display order), or the activity id of one
+    /// from the Shielded balance, written as a txid is.
     pub txid: String,
     /// What its recipient gets ([`PendingShield::delivers`]); `None` where the
     /// wallet has no record of it, or the fee is not known.
     pub duffs: Option<u64>,
     pub state: EarlierState,
+    pub from: PaidFrom,
+    /// The wallet's records don't say that it was to them: it may have been to
+    /// somebody else.
+    pub unsure: bool,
+    /// One of `abandoned_payments`, which says what became of it since.
+    pub abandoned: bool,
+}
+
+/// The balance that an earlier payment was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaidFrom {
+    Dash,
+    Shielded,
 }
 
 /// What an earlier payment asks before a new one.
@@ -471,6 +528,10 @@ pub enum EarlierState {
     Unconfirmed,
     /// Platform or the pool gave no proved answer in time.
     Unchecked,
+    /// It arrived, and the user was told that it hadn't, or might not have:
+    /// the next payment to its Shielded address, or to its username's, is
+    /// refused and says so, until they saw that (`answer_earlier_payment`).
+    Arrived,
 }
 
 /// What the user said of a payment, and when (UNIX seconds).
@@ -905,6 +966,41 @@ impl DashPay {
         .await
     }
 
+    /// The Shielded balance's fundraising address: the account's external
+    /// address at diversifier index 1, with the notes the account has
+    /// received so far. The refusals of [`Self::shielded_receive_address`].
+    pub async fn shielded_fundraising(&self) -> Result<ShieldedFundraising, ShieldedError> {
+        on_pool(&self.session, self.wallet_id, |_, lib| async move {
+            super::shielded_fundraising::fundraising(&lib).await
+        })
+        .await
+    }
+
+    /// The account's incoming viewing key (bech32m, `dashivk1…` on mainnet,
+    /// `tdashivk1…` elsewhere), derived from the seed under `grant`: a
+    /// `revealSecret` grant for this wallet, which the call consumes.
+    pub async fn reveal_shielded_viewing_key(
+        &self,
+        grant: String,
+    ) -> Result<ShieldedViewingKey, ShieldedError> {
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        let key = self
+            .session
+            .on_runtime(async move {
+                let _op = session.enter().await?;
+                session.require_wallet(&wallet)?;
+                let vault = session.vault.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::shielded_fundraising::reveal_viewing_key(&vault, &wallet.0, &grant)
+                })
+                .await
+                .map_err(EngineError::from)
+            })
+            .await
+            .map_err(super::PlatformError::from)??;
+        Ok(ShieldedViewingKey { key })
+    }
+
     /// Another address of the same shielded account, new on every call, for
     /// a payer who should not see the last one. A scan finds what is paid to
     /// it as it does the default address, a restore's from the phrase alone
@@ -927,7 +1023,9 @@ impl DashPay {
         on_pool_keyset(&self.session, wallet, move |session, lib| async move {
             session.settle_unsent_fundings(wallet).await;
             let quote = match amount {
-                FundAmount::Duffs { duffs } => pool::shield_quote(&session, &lib, duffs).await,
+                FundAmount::Duffs { duffs } => {
+                    pool::shield_quote(&session, wallet, &lib, duffs).await
+                }
                 FundAmount::All | FundAmount::QuotedAll { .. } => {
                     pool::shield_max_quote(&session, wallet, &lib, false).await
                 }
@@ -957,7 +1055,9 @@ impl DashPay {
         on_pool_keyset(&self.session, wallet, move |session, lib| async move {
             session.settle_unsent_fundings(wallet).await;
             match coins {
-                None => pool::payment_quote(&session, &lib, &to, amount_duffs).await,
+                None => {
+                    pool::checked_payment_quote(&session, wallet, &lib, &to, amount_duffs).await
+                }
                 Some(coins) => {
                     pool::chosen_payment_quote(&session, wallet, &lib, &to, amount_duffs, &coins)
                         .await
@@ -981,7 +1081,7 @@ impl DashPay {
         accept_earlier: Vec<String>,
     ) -> Result<ShieldOutcome, ShieldedError> {
         valid_payee(payee.as_ref())?;
-        let accepted = accepted(&accept_earlier)?;
+        let accepted = super::abandoned_payment::accepted(&accept_earlier)?;
         let wallet = self.wallet_id;
         on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             pool::shield_from(
@@ -1010,15 +1110,68 @@ impl DashPay {
     /// finds arrived is settled.
     pub async fn earlier_payments(
         &self,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
     ) -> Result<Vec<EarlierPayment>, ShieldedError> {
         valid_payee(payee.as_ref())?;
-        let wallet = self.wallet_id;
-        on_pool(&self.session, wallet, move |session, lib| async move {
-            super::earlier_payment::standing(&session, wallet, &lib, &to, payee.as_ref()).await
-        })
-        .await
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        self.session
+            .on_runtime(async move {
+                let _op = session.enter().await?;
+                session.wallet(&wallet).await?;
+                Ok(super::earlier_payment::listed(&session, wallet, to, payee).await)
+            })
+            .await
+            .map_err(super::PlatformError::from)?
+    }
+
+    /// Whether a payment to `payee` may go now, whichever of their addresses it
+    /// is to: every call that pays them refuses the same (`shielded.earlier_*`).
+    /// For a payment of several steps, before the first. A payment to a person
+    /// without an earlier one that is open or to be told of asks no network.
+    /// `accept_earlier`: the `Warn` payments the user was warned of.
+    pub async fn check_payee(
+        &self,
+        payee: KnownPayee,
+        accept_earlier: Vec<String>,
+    ) -> Result<(), ShieldedError> {
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        let payee = payee.parse(&session, &accept_earlier)?;
+        self.session
+            .on_runtime(async move {
+                let _op = session.enter().await?;
+                Ok(super::admit_payee(&session, wallet, payee).await.map(drop))
+            })
+            .await
+            .map_err(super::PlatformError::from)?
+    }
+
+    /// The abandoned payments that stand between the user and a new one to the
+    /// Dash addresses `to`, or to `payee` at any of theirs
+    /// (`abandoned_payment.rs`), whichever balance pays. The Dash wallet's own
+    /// estimate names them for the coins it picks (`TxEstimate::earlier`). It
+    /// asks no network.
+    pub async fn abandoned_payments(
+        &self,
+        to: Vec<String>,
+        payee: Option<KnownPayee>,
+    ) -> Result<Vec<AbandonedPayment>, ShieldedError> {
+        let (session, wallet) = (std::sync::Arc::clone(&self.session), self.wallet_id);
+        let mut asked = match payee {
+            Some(payee) => payee.parse(&session, &[])?.to().clone(),
+            None => Default::default(),
+        };
+        for address in to {
+            let address =
+                crate::send::l1_address(address.trim(), session.network.core_network())
+                    .map_err(|_| pool::invalid("to holds an address that is not a Dash one"))?;
+            asked.addresses.push(address);
+        }
+        let listed = self.session.on_runtime(async move {
+            let _op = session.enter().await?;
+            super::abandoned_payment::standing(&session, wallet, &asked, &Default::default()).await
+        });
+        Ok(listed.await.map_err(super::PlatformError::from)?)
     }
 
     /// Notes that Send warned the user of the payments by locks `txids` to the
@@ -1028,7 +1181,7 @@ impl DashPay {
     /// answer; it asks no network.
     pub async fn earlier_warned(
         &self,
-        to: String,
+        to: Option<String>,
         payee: Option<ShieldPayee>,
         txids: Vec<String>,
     ) -> Result<(), ShieldedError> {
@@ -1036,7 +1189,8 @@ impl DashPay {
         let wallet = self.wallet_id;
         on_pool(&self.session, wallet, move |session, lib| async move {
             let payee = payee.as_ref();
-            super::earlier_payment::warned(&session, wallet, &lib, &to, payee, &txids).await
+            super::earlier_payment::warned(&session, wallet, &lib, to.as_deref(), payee, &txids)
+                .await
         })
         .await
     }
@@ -1054,6 +1208,16 @@ impl DashPay {
         arrived: bool,
     ) -> Result<PaymentArrival, ShieldedError> {
         let wallet = self.wallet_id;
+        if arrived && let Ok(txid) = txid.trim().parse() {
+            let session = std::sync::Arc::clone(&self.session);
+            let seen = self.session.on_runtime(async move {
+                let _op = session.enter().await?;
+                super::abandoned_payment::seen(&session, wallet, txid).await
+            });
+            if seen.await.map_err(super::PlatformError::from)? {
+                return Ok(PaymentArrival::Shown);
+            }
+        }
         on_pool(&self.session, wallet, move |session, lib| async move {
             let kept =
                 super::earlier_payment::answer(&session, wallet, &lib, &txid, arrived).await?;

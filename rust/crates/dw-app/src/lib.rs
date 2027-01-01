@@ -432,6 +432,26 @@ fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+/// Applies a launch-requested size before Tauri creates the native window.
+/// Centering and overflow prevention then use the requested geometry instead
+/// of the default window's geometry.
+#[cfg(desktop)]
+fn configure_window_size(context: &mut tauri::Context<tauri::Wry>, size: Option<(u32, u32)>) {
+    let Some((width, height)) = size else {
+        return;
+    };
+    if let Some(window) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+    {
+        window.width = f64::from(width);
+        window.height = f64::from(height);
+    }
+}
+
 /// The app's entry point: `main` of the `dashpay-desktop` binary, and on
 /// Android and iOS the native library's start (`mobile_entry_point`).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -493,7 +513,8 @@ fn run_desktop() {
         }
     }
     startup_phase(started, "args");
-    let context = app_context();
+    let mut context = app_context();
+    configure_window_size(&mut context, launch.window_size);
     // The data root first, created and canonical: the instance name, its
     // lock, the window-state file and the engine all take this one path.
     let root = instance::app_data_root(
@@ -621,6 +642,8 @@ fn run_desktop() {
             #[cfg(desktop)]
             shell::quit::end_if_stuck(shell::quit::ENGINE_LIMIT);
             shell::quit::hide_for_exit(handle);
+            #[cfg(target_os = "linux")]
+            shell::webview_health::begin_exit();
             // First: neither the clipboard nor the claim, which may wait for others, holds it up.
             let limit = state.begin_quit();
             #[cfg(desktop)]
@@ -632,6 +655,8 @@ fn run_desktop() {
             // for the instance lock, or says why it can't open.
             shell::native::release_single_instance(handle);
             shell::quit::close_engine(handle, limit);
+            #[cfg(target_os = "linux")]
+            shell::quit::stop_webviews_for_exit();
         }
         // An AppImage restarts off its old mount; elsewhere Tauri restarts.
         #[cfg(target_os = "linux")]
@@ -712,7 +737,6 @@ pub(crate) fn app_builder<R: Runtime>(
                     .as_deref()
                     .and_then(|root| settings::read(root).theme)
             });
-            let window_size = launch.window_size;
             #[cfg(mobile)]
             let launch_theme_unset = theme.is_none();
             let handle = app.handle().clone();
@@ -743,13 +767,6 @@ pub(crate) fn app_builder<R: Runtime>(
                 window.set_title(&title)?;
                 if let Some(theme) = theme {
                     window.set_theme(Some(theme.into()))?;
-                }
-                if let Some((width, height)) = window_size {
-                    window.set_size(tauri::LogicalSize::new(width, height))?;
-                    // Centred for the configured size; a smaller desktop would
-                    // otherwise leave the resized window partly off-screen.
-                    #[cfg(desktop)]
-                    window.center()?;
                 }
                 window.show()?;
                 #[cfg(all(target_os = "linux", not(test)))]
@@ -787,6 +804,36 @@ pub(crate) fn app_builder<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn launch_window_size_is_applied_before_window_creation() {
+        let mut context = app_context();
+        configure_window_size(&mut context, Some((1000, 700)));
+        let window = context
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == "main")
+            .unwrap();
+        assert_eq!(window.width, 1000.0);
+        assert_eq!(window.height, 700.0);
+        assert!(window.center);
+        assert!(window.prevent_overflow.is_some());
+
+        let mut default_context = app_context();
+        configure_window_size(&mut default_context, None);
+        let default_window = default_context
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == "main")
+            .unwrap();
+        assert_eq!(default_window.width, 1280.0);
+        assert_eq!(default_window.height, 820.0);
+    }
 
     /// The log file keeps its own sources' info, and `DW_LOG` adds to that
     /// rather than replacing it.

@@ -6,8 +6,10 @@
 // `strings-dashpay.xml`), adapted where the desktop differs (DP1-08 D-rows).
 
 import type { DashPayStatus, IdentitySummary, LockStateName, RegistrationFailure, RegistrationPhaseName, RegistrationRequest, RegistrationStatus, RegistrationWaitName, ShieldedCheckName, ShieldedReadiness, StartupStatus } from "../api/generated/types";
+import { type FundingDisplay, fundingMask, fundingSetAside, heldText } from "../api/errorText";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import type { ShieldedHold } from "../api/queries";
+import { stoppedText } from "../api/stoppedText";
 import { RESCAN_TEXT } from "../app/rescan";
 import { wholePercent } from "../format/sync";
 import { messageTable, t } from "../i18n";
@@ -90,6 +92,7 @@ export interface CardModel {
 }
 
 export interface StatusInputs {
+  display?: FundingDisplay;
   status: DashPayStatus | undefined;
   /** The status read failed. */
   statusError: boolean;
@@ -103,6 +106,7 @@ export interface StatusInputs {
   registration: RegistrationStatus | undefined;
   lock: LockStateName | undefined;
   deviceUnlocked?: boolean;
+  syncing?: boolean;
   /** Sync progress (0–100) while syncing, else `null`. */
   syncPercent: number | null;
   /** The Dash network does not run, and DashPay looks again only while it does. */
@@ -280,7 +284,7 @@ export const CLAIM_REFUSAL = {
 };
 
 /** D5: why a registration stopped, by its failure's code. */
-export function failureText(failure: RegistrationFailure, amount: (duffs: number) => string, discreet = false, fromPlatform = false, fromShielded = false, identityOnly = false): string {
+export function failureText(failure: RegistrationFailure, amount: (duffs: number) => string, discreet = false, fromPlatform = false, fromShielded = false, identityOnly = false, display?: FundingDisplay): string {
   switch (failure.code) {
     // C-funding F10, F12: a create that executed as a paid failure, from either balance.
     case "registration.refunded":
@@ -299,14 +303,24 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
     case "registration.quote_changed":
       return t("dashpay.failure.quoteChanged");
     case "registration.funding_insufficient":
-      if (identityOnly) return failure.needed === null ? t("dashpay.identityOnly.insufficient") : t("dashpay.identityOnly.short", { amount: amount(Number(failure.needed)) });
+      if (identityOnly) {
+        const base = failure.needed === null
+          ? t("dashpay.identityOnly.insufficient")
+          : t("dashpay.identityOnly.short", { amount: amount(Number(failure.needed)) });
+        const held = heldText(failure.held === null ? null : Number(failure.held), failure.heldReason, amount, fundingMask(discreet, display));
+        return held === null ? base : `${base} ${held}`;
+      }
       if (failure.needed === null) return t("dashpay.failure.fundingShort");
       // What the wallet holds stays hidden in discreet mode.
-      return failure.available === null || discreet
+      const base = failure.available === null || discreet
         ? t("dashpay.failure.fundingNeeded", { needed: amount(Number(failure.needed)) })
         : t("dashpay.failure.fundingNeededAvailable", { needed: amount(Number(failure.needed)), available: amount(Number(failure.available)) });
+      const held = heldText(failure.held === null ? null : Number(failure.held), failure.heldReason, amount, fundingMask(discreet, display));
+      return held === null ? base : `${base} ${held}`;
     case "registration.coins_locked":
-      return t("dashpay.failure.coinsLocked");
+      return fundingSetAside(display?.chain);
+    case "registration.coins_changed":
+      return t("errors.changed");
     case "registration.islock_timeout":
       return t("dashpay.failure.islockTimeout");
     case "registration.not_synced":
@@ -344,7 +358,7 @@ export function failureText(failure: RegistrationFailure, amount: (duffs: number
     case "invitation.invalid":
       return CLAIM_REFUSAL.invalid;
     default:
-      return t("dashpay.failure.stoppedWith", { code: failure.code });
+      return stoppedText("dashpay.failure.stoppedWith", failure.code);
   }
 }
 
@@ -419,7 +433,7 @@ function registeringCard(r: RegistrationStatus | undefined, i: StatusInputs): Ca
     });
   if (checksAgain(r)) return card("creatingPaused", "problem", title, [t("dashpay.wait.paymentUnknownShieldedIdle")], { step, action: action("continue", COPY.continue) });
   if (r.failure || awaitsContinue(r)) {
-    const why = r.failure ? failureText(r.failure, i.amount, i.discreet, r.fromPlatform, r.fromShielded, r.identityOnly) : WAITS.authorize;
+    const why = r.failure ? failureText(r.failure, i.amount, i.discreet, r.fromPlatform, r.fromShielded, r.identityOnly, i.display) : WAITS.authorize;
     return card("creatingPaused", "problem", title, [COPY.paused, why], { step, action: action("continue", COPY.continue) });
   }
   if (r.waiting === "unlock") {
@@ -616,13 +630,13 @@ export const roundedCost = (totalDuffs: number) => Math.ceil((totalDuffs + COIN_
 const JOIN_FEATURES = ["usernames", "friends", "profile"] as const;
 
 export const JOIN_COPY = withTable(messageTable("dashpay.join", ["headline", "create", "watchOnly", "faqLink"]), {
-  mixFirst: messageTable("dashpay.join.mixFirst", ["title", "message", "continue", "start"]),
   get features() {
     return JOIN_FEATURES.map((kind) => ({ kind, title: t(`dashpay.join.features.${kind}.title`) }));
   },
   shortfall: (amount: string) => t("dashpay.join.shortfall", { amount }),
   shortfallMore: (amount: string) => t("dashpay.join.shortfallMore", { amount }),
   shortfallHeld: (parts: string) => t("dashpay.join.shortfallHeld", { parts }),
+  unmixed: (identityOnly = false) => identityOnly ? t("dashpay.identityOnly.unmixed") : t("dashpay.join.unmixed"),
   shortfallDiscreet: (amount: string) => t("dashpay.join.shortfallDiscreet", { amount }),
   get shortfallArriving() {
     return t("dashpay.join.shortfallArriving");
@@ -663,14 +677,17 @@ export type Funds = "yes" | "no" | "unread" | "unknown" | "finish";
 export interface DashElsewhere {
   /** Confirming, and spendable once it has. */
   arriving: number;
-  /** Everything Home counts and the funding leaves out, as `useCoreGapText` names it. */
+  /** Funds the wallet already holds but cannot use yet. */
   held: { duffs: number; text: string } | null;
+  mixed?: boolean;
+  /** What a transfer adds to the funding balance after the sweep and new input fees. */
+  moveDuffs?: number;
 }
 
 /** What a wallet with no balance that can pay is told: to add Dash, that what is arriving will do,
  * where the Dash it has is, or to finish its move into Shielded. */
 export interface Shortfall {
-  kind: "add" | "arriving" | "held" | "finish";
+  kind: "add" | "move" | "arriving" | "held" | "finish";
   text: string;
 }
 
@@ -710,20 +727,25 @@ export function shieldedFunds(readiness: ShieldedReadiness | null, hold: Shielde
   return wait === null ? "no" : wait === "finish" ? "finish" : "unknown";
 }
 
-/** The Join page's line. Discreet mode shows the price alone. */
-export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number, available: number, elsewhere: DashElsewhere): Shortfall {
+export function shortfallOf(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number, available: number, elsewhere: DashElsewhere, identityOnly = false): Shortfall {
   if (available + elsewhere.arriving >= costDuffs) return { kind: "arriving", text: JOIN_COPY.shortfallArriving };
-  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) return { kind: "held", text: JOIN_COPY.shortfallHeld(elsewhere.held.text) };
-  if (i.discreet) return { kind: "add", text: JOIN_COPY.shortfallDiscreet(i.amount(roundedCost(costDuffs))) };
+  const why = elsewhere.mixed ? JOIN_COPY.unmixed(identityOnly) + " " : "";
+  if (available + (elsewhere.moveDuffs ?? 0) >= costDuffs) return { kind: "move", text: why + t("dashpay.join.moveMixed") };
+  if (elsewhere.held && available + elsewhere.held.duffs >= costDuffs) return { kind: "held", text: why + JOIN_COPY.shortfallHeld(elsewhere.held.text) };
   const have = available + elsewhere.arriving;
-  const missing = i.amount(roundedCost(costDuffs - have));
-  return { kind: "add", text: have > 0 ? JOIN_COPY.shortfallMore(missing) : JOIN_COPY.shortfall(missing) };
+  const amount = i.amount(roundedCost(i.discreet ? costDuffs : costDuffs - have));
+  if (elsewhere.mixed) return { kind: "add", text: why + (i.discreet ? t("dashpay.join.needUnmixed", { amount }) : t("dashpay.join.addUnmixed", { amount })) };
+  if (i.discreet) return { kind: "add", text: JOIN_COPY.shortfallDiscreet(amount) };
+  return { kind: "add", text: have > 0 ? JOIN_COPY.shortfallMore(amount) : JOIN_COPY.shortfall(amount) };
 }
 
 /** Every wording the line may change between while the page is open: it keeps the longest one's room. */
-export function shortfallRoom(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number): string[] {
+export function shortfallRoom(i: Pick<StatusInputs, "amount" | "discreet">, costDuffs: number, mixed = false): string[] {
   const price = i.amount(roundedCost(costDuffs));
-  return [...(i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)]), JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallFinish, JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price }))];
+  const room = i.discreet ? [JOIN_COPY.shortfallDiscreet(price)] : [JOIN_COPY.shortfall(price), JOIN_COPY.shortfallMore(price)];
+  const held = JOIN_COPY.shortfallHeld(t("home.core.gap.locked", { amount: price }));
+  if (mixed) room.push(JOIN_COPY.unmixed() + " " + t("dashpay.join.moveMixed"), JOIN_COPY.unmixed() + " " + held);
+  return [...room, JOIN_COPY.shortfallArriving, JOIN_COPY.shortfallFinish, held];
 }
 
 export function joinModel(
@@ -759,6 +781,7 @@ export function joinModel(
   }
   // The credits cards are My Profile's business: the Join page says the user has joined.
   const c = homeCard(i);
+  if (i.syncing && c?.state === "notStarted") return { kind: "card", card: lookingCard() };
   if (c && c.state !== "lowCredits" && c.state !== "emptyCredits") return { kind: "card", card: c };
   // Unread: the intro alone, its button held until the status says.
   if (!s || whyUnread(i)) return { kind: "join", shortfall: null, waiting: true, open: null };

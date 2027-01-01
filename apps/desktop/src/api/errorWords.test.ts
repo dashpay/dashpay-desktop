@@ -2,10 +2,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ui } from "../app/ui";
+import { nameFailureText } from "../dashpay/registration";
+import { failureText } from "../dashpay/status";
+import { topUpErrorText } from "../dashpay/topup";
+import { withdrawErrorText } from "../dashpay/withdraw";
 import { t } from "../i18n";
+import { moveErrorText } from "../platform/move";
+import { shieldedErrorText, type ShieldedKind } from "../shielded/flow";
 import { alreadyPaid, companyMessage, DETAILS, detailText, errorKey, errorMessage, Said, SAME_AS } from "./errorText";
 import { ERROR_CODES } from "./generated/commands";
-import type { AppError, ErrorCode } from "./generated/types";
+import type { AppError, ErrorCode, RegistrationFailure } from "./generated/types";
+import { stoppedText } from "./stoppedText";
 
 const refused = (code: ErrorCode, message = "raw engine text"): AppError => ({ code, message, data: null });
 const { language } = ui.get().prefs;
@@ -15,6 +22,14 @@ describe("what an error says", () => {
   it("is decided for every code: a text of its own, another's, or the general one on purpose", () => {
     const undecided = ERROR_CODES.filter((code) => errorKey(code as ErrorCode) === null && SAME_AS[code as ErrorCode] === undefined);
     expect(undecided, "Give each a sentence in i18n/catalog/errors.ts, or say in api/errorText.ts whose it shares.").toEqual([]);
+  });
+
+  it("keeps provider outages separate from an unquotable amount", () => {
+    for (const provider of ["Maya Protocol", "NEAR Intents"]) {
+      expect(detailText(`${provider} is unavailable right now. Try again later.`)).toBe(t("errors.provider.unavailable", { provider }));
+    }
+    expect(detailText("NEAR Intents can't quote this swap right now. Try another amount or coin.")).toBe(t("errors.swap.noQuote"));
+    expect(detailText("NEAR Intents could not quote this amount. Try a larger amount.")).toBeNull();
   });
 
   it("is never the engine's own words, in any language", () => {
@@ -45,6 +60,29 @@ describe("what an error says", () => {
     const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
     expect(files.filter((f) => /new Error\(\s*t\(/.test(readFileSync(join(src, f), "utf8"))), "throw `Said`: an Error's own message is never shown").toEqual([]);
   });
+});
+
+describe("a refusal its flow has no words for", () => {
+  const says: Record<string, (code: ErrorCode) => string> = {
+    transfer: (code) => moveErrorText({ code, message: "", data: null }, String),
+    withdraw: (code) => withdrawErrorText({ code, message: "", data: null }, String),
+    topUp: (code) => topUpErrorText({ code, message: "", data: null }, String),
+    registration: (code) => failureText({ code, message: "", retryable: true } as Partial<RegistrationFailure> as RegistrationFailure, String),
+    name: (code) => nameFailureText(code),
+    steps: (code) => stoppedText("transfer.shielded.progress.errorCode", code),
+  };
+  for (const [flow, text] of Object.entries(says))
+    it(`says that the approval ran out, and names any other code: ${flow}`, () => {
+      for (const code of ["platform.grant_invalid", "send.grant_invalid", "vault.grant_invalid", "vault.grant_purpose_mismatch"] as const) expect(text(code), code).toBe("The authorization expired. Try again.");
+      expect(text("platform.lease_expired")).toBe("It stopped with platform.lease_expired.");
+      expect(text("internal")).toBe("It stopped with internal.");
+    });
+});
+
+it("a payment to a Shielded address whose approval ran out says to send it again, a move to try again", () => {
+  const says = (kind: ShieldedKind) => shieldedErrorText({ code: "platform.grant_invalid", message: "", data: null }, String, String, kind);
+  expect(says("send")).toBe("The authorization expired. Send again.");
+  for (const kind of ["add", "out", "toPlatform", "resume"] as const) expect(says(kind), kind).toBe("The authorization expired. Try again.");
 });
 
 describe("the details of a refused argument", () => {

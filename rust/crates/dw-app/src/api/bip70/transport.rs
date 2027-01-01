@@ -5,17 +5,20 @@
 //! three redirects, each to a URL the policy allows; the POST follows none,
 //! so the `Payment` (and its refund address) goes to the payment URL only.
 //!
-//! A guarded transport (`Transport::guarded`, for a request URL a provider's
-//! answer named) also reaches only hosts under its domains, never an IP
-//! literal, and, when the wallet resolves such a name itself, connects only
-//! to its public addresses: a provider's answer cannot steer the wallet to a
-//! local or private address. It goes through a configured proxy as the
-//! provider's other calls do (`crate::https::client_builder`); the proxy's
-//! own name resolves as any other, and the proxy resolves the host.
+//! No request goes to an IP literal, and where the wallet resolves a
+//! request's host itself (its URL's or a redirect's), it connects only to
+//! public addresses: nobody's URL makes the wallet connect to a local or
+//! private one. A guarded transport (`Transport::guarded`, for a request URL
+//! a provider's answer named) also reaches only hosts under its domains.
+//! Both go through a configured proxy as the app's other calls do
+//! (`crate::https::client_builder`). The proxy then resolves the request's
+//! host, and which addresses it connects to is up to it. Its own name may
+//! have a private address, unless the request goes to that name or, guarded,
+//! it is under the domains.
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dw_bip70::{
@@ -27,7 +30,7 @@ use reqwest::{Client, Response, Url, redirect};
 
 /// The User-Agent the app's other HTTP clients send.
 const USER_AGENT: &str = concat!("DashPayDesktop/", env!("CARGO_PKG_VERSION"));
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,9 +155,27 @@ impl Transport {
     }
 
     /// A client following redirects only when given `redirected`, which it
-    /// sets on the first redirect it is answered with.
-    fn client(&self, redirected: Option<Arc<AtomicBool>>) -> Result<Client, FetchFailure> {
+    /// sets on the first redirect it is answered with. `url` and each
+    /// redirect it follows name the hosts it may reach at public addresses
+    /// only.
+    fn client(
+        &self,
+        url: &Url,
+        redirected: Option<Arc<AtomicBool>>,
+    ) -> Result<Client, FetchFailure> {
         let this = self.clone();
+        let guarded = match self.domains {
+            Some(domains) => Guarded::Under(domains),
+            None => Guarded::Hosts(Arc::default()),
+        };
+        guarded.add(url);
+        let resolver = PublicOnly {
+            guarded: guarded.clone(),
+            #[cfg(test)]
+            lookup: self.lookup,
+            #[cfg(test)]
+            allow_loopback: self.allow_loopback,
+        };
         crate::updates::install_crypto_provider();
         let redirects = match redirected {
             Some(redirected) => redirect::Policy::custom(move |attempt| {
@@ -165,19 +186,14 @@ impl Transport {
                 } else if !this.allows(attempt.url()) {
                     attempt.error("a redirect to a URL that is not allowed")
                 } else {
+                    guarded.add(attempt.url());
                     attempt.follow()
                 }
             }),
             None => redirect::Policy::none(),
         };
         let mut builder = crate::https::client_builder();
-        builder = builder.dns_resolver(Arc::new(PublicOnly {
-            domains: self.domains,
-            #[cfg(test)]
-            lookup: self.lookup,
-            #[cfg(test)]
-            allow_loopback: self.allow_loopback,
-        }));
+        builder = builder.dns_resolver(Arc::new(resolver));
         #[cfg(test)]
         if let Some(proxy) = &self.proxy {
             builder = builder
@@ -201,7 +217,7 @@ impl Transport {
         }
         let redirected = Arc::new(AtomicBool::new(false));
         let response = self
-            .client(Some(Arc::clone(&redirected)))?
+            .client(url, Some(Arc::clone(&redirected)))?
             .get(url.clone())
             .header(ACCEPT, REQUEST_MEDIA_TYPE)
             .send()
@@ -223,7 +239,7 @@ impl Transport {
             return Err(FetchFailure::Insecure);
         }
         let response = self
-            .client(None)?
+            .client(url, None)?
             .post(url.clone())
             .header(CONTENT_TYPE, PAYMENT_MEDIA_TYPE)
             .header(ACCEPT, ACK_MEDIA_TYPE)
@@ -279,16 +295,47 @@ async fn read(mut response: Response, media_type: &str) -> Result<Vec<u8>, Fetch
 
 /// Whether `host` is one of `domains` or a name under one.
 fn under(domains: &[&str], host: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = plain(host);
     domains
         .iter()
         .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
-/// Resolves request names to public addresses only. For guarded transports,
-/// names outside the configured domains, such as a proxy, remain unrestricted.
+fn plain(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The names a client may reach at public addresses only. Any other name it
+/// asks for is its proxy's.
+#[derive(Clone)]
+enum Guarded {
+    Under(&'static [&'static str]),
+    /// The hosts of one request: its URL's and those it is redirected to.
+    Hosts(Arc<Mutex<Vec<String>>>),
+}
+
+impl Guarded {
+    fn add(&self, url: &Url) {
+        if let (Guarded::Hosts(hosts), Some(host)) = (self, url.host_str()) {
+            let mut hosts = hosts.lock().unwrap_or_else(|e| e.into_inner());
+            hosts.push(plain(host));
+        }
+    }
+
+    fn covers(&self, name: &str) -> bool {
+        match self {
+            Guarded::Under(domains) => under(domains, name),
+            Guarded::Hosts(hosts) => {
+                let hosts = hosts.lock().unwrap_or_else(|e| e.into_inner());
+                hosts.contains(&plain(name))
+            }
+        }
+    }
+}
+
+/// Resolves guarded names to public addresses only.
 struct PublicOnly {
-    domains: Option<&'static [&'static str]>,
+    guarded: Guarded,
     #[cfg(test)]
     lookup: Option<Lookup>,
     #[cfg(test)]
@@ -298,7 +345,7 @@ struct PublicOnly {
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
-        let guarded = self.domains.is_none_or(|domains| under(domains, &host));
+        let guarded = self.guarded.covers(&host);
         #[cfg(test)]
         let lookup = self.lookup;
         #[cfg(test)]
@@ -462,7 +509,7 @@ mod tests {
             );
         }
         let resolver = PublicOnly {
-            domains: None,
+            guarded: Guarded::Hosts(Arc::new(Mutex::new(vec!["merchant.test".into()]))),
             lookup: transport.lookup,
             allow_loopback: transport.allow_loopback,
         };
@@ -478,7 +525,7 @@ mod tests {
     fn a_public_address_is_returned_by_the_general_resolver() {
         let transport = Transport::new(UrlPolicy::HttpsOnly).for_tests_strict(public_address);
         let resolver = PublicOnly {
-            domains: None,
+            guarded: Guarded::Hosts(Arc::new(Mutex::new(vec!["merchant.test".into()]))),
             lookup: transport.lookup,
             allow_loopback: transport.allow_loopback,
         };
@@ -487,5 +534,126 @@ mod tests {
                 .unwrap()
                 .collect::<Vec<_>>();
         assert_eq!(addrs, vec!["8.8.8.8:0".parse().unwrap()]);
+    }
+
+    #[test]
+    fn a_requests_host_is_guarded_in_any_spelling() {
+        let hosts = Guarded::Hosts(Arc::default());
+        hosts.add(&Url::parse("https://Merchant.test/request").unwrap());
+        for name in ["merchant.test", "Merchant.TEST", "merchant.test."] {
+            assert!(hosts.covers(name), "{name}");
+        }
+        for name in ["proxy.test", "pay.merchant.test", "test"] {
+            assert!(!hosts.covers(name), "{name}");
+        }
+    }
+
+    /// A listener at a loopback address, as the proxy or the merchant.
+    async fn listener() -> (tokio::net::TcpListener, u16) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    fn at_loopback(_: &str) -> Vec<IpAddr> {
+        vec!["127.0.0.1".parse().unwrap()]
+    }
+
+    fn through(proxy: &str, port: u16) -> Transport {
+        let proxy = Url::parse(&format!("http://{proxy}:{port}")).unwrap();
+        Transport::new(UrlPolicy::HttpsOnly).for_tests(at_loopback, Some(proxy))
+    }
+
+    async fn first_line(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).await.unwrap();
+        line
+    }
+
+    /// #2684: a proxy whose name has a private address carries requests and
+    /// payments, also beside a merchant of a similar name, and it alone
+    /// resolves the merchant.
+    #[tokio::test]
+    async fn a_proxy_with_a_private_address_carries_requests_and_payments() {
+        for (proxy, merchant) in [
+            ("proxy.corp.test", "merchant.test"),
+            ("proxy.merchant.test", "merchant.test"),
+            ("corp.test", "pay.corp.test"),
+        ] {
+            for post in [false, true] {
+                let (listener, port) = listener().await;
+                let transport = through(proxy, port);
+                let url = Url::parse(&format!("https://{merchant}/request")).unwrap();
+                let call = async {
+                    match post {
+                        true => transport.post_payment(&url, Vec::new()).await.map(|_| ()),
+                        false => transport.fetch_request(&url).await.map(|_| ()),
+                    }
+                };
+                let line = async { first_line(&mut listener.accept().await.unwrap().0).await };
+                tokio::select! {
+                    ended = call => panic!("{proxy} got no connection: {ended:?}"),
+                    line = line => assert_eq!(line, format!("CONNECT {merchant}:443 HTTP/1.1\r\n")),
+                }
+            }
+        }
+    }
+
+    /// A request's own host stays public only: resolved by the wallet, or
+    /// named like the proxy.
+    #[tokio::test]
+    async fn a_request_to_a_private_name_connects_nowhere() {
+        for proxy in [None, Some("merchant.test"), Some("Merchant.Test.")] {
+            let (listener, port) = listener().await;
+            let (transport, url) = match proxy {
+                Some(proxy) => (through(proxy, port), "https://merchant.test/request".into()),
+                None => (
+                    Transport::new(UrlPolicy::HttpsOnly).for_tests(at_loopback, None),
+                    format!("https://merchant.test:{port}/request"),
+                ),
+            };
+            let url = Url::parse(&url).unwrap();
+            let refused = async {
+                let get = transport.fetch_request(&url).await.map(|_| ());
+                (
+                    get,
+                    transport.post_payment(&url, Vec::new()).await.map(|_| ()),
+                )
+            };
+            tokio::select! {
+                refused = refused => assert_eq!(
+                    refused,
+                    (Err(FetchFailure::Unreachable), Err(FetchFailure::Unreachable))
+                ),
+                _ = listener.accept() => panic!("connected beside the proxy {proxy:?}"),
+            }
+        }
+    }
+
+    /// A redirect can't make the proxy's own name a way in: from then on it
+    /// is the request's host too.
+    #[tokio::test]
+    async fn a_redirect_to_the_proxys_private_name_is_not_followed() {
+        use tokio::io::AsyncWriteExt;
+        let (listener, port) = listener().await;
+        let mut transport = through("proxy.corp.test", port);
+        transport.policy = UrlPolicy::AllowHttpLoopback;
+        let url = Url::parse("http://localhost:1/request").unwrap();
+        let proxy = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let line = first_line(&mut stream).await;
+            assert_eq!(line, "GET http://localhost:1/request HTTP/1.1\r\n");
+            let to = "HTTP/1.1 302 Found\r\nLocation: https://proxy.corp.test/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(to.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            listener.accept().await
+        };
+        tokio::select! {
+            ended = transport.fetch_request(&url) => {
+                assert_eq!(ended.map(|_| ()), Err(FetchFailure::Redirect));
+            }
+            again = proxy => panic!("the redirect was followed: {again:?}"),
+        }
     }
 }

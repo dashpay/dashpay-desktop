@@ -16,6 +16,7 @@ fn bip44(i: u32, value: u64) -> DrainCoin {
         fully_mixed: false,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 
@@ -262,6 +263,8 @@ fn core_max_fund_refuses_below_the_floor() {
             arriving_duffs: 8_000,
             arriving_clears: true,
             arriving_block: None,
+            held_duffs: 0,
+            held_reason: None,
             other_arriving_duffs: 0,
         }),
     };
@@ -304,6 +307,7 @@ fn core_max_fund_says_whether_the_arriving_coins_would_clear() {
     assert!(!clears(vec![bip44(0, 1_000)], vec![late(1, at(2) - 1_001)]));
     let locked = DrainCoin {
         held: true,
+        held_reason: None,
         ..late(0, 10 * at(1))
     };
     assert_eq!(
@@ -448,4 +452,31 @@ fn mixed_platform_max_counts_the_swept_output_against_the_cap() {
             max: cap as u64,
         }
     );
+}
+
+/// While an earlier add may have been sent, Max says so at the quote, as an
+/// amount does, though it moves other coins. Once it is known that it was not
+/// sent, Max runs again. A payment that only holds coins doesn't stop it.
+#[test]
+fn core_max_fund_quote_names_an_add_of_unknown_outcome() {
+    let mut fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let payment = crate::send::SpendOwner::Tx(Txid::from_byte_array([0x99; 32]));
+    let coin = OutPoint::new(Txid::from_byte_array([0x98; 32]), 0);
+    fx.s.spends.reserve(fx.wallet, payment, [coin]);
+    max_quote(&fx, &lib).unwrap();
+
+    *lib.funding.lock().unwrap() = Script::LostUntracked;
+    let refused = fund_of(&fx, &lib).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    drop(lib);
+    reopen(&mut fx);
+    let now = crate::events::unix_now();
+    (fx.s.leases).set_release_at(fx.wallet, &fund::fund_step(0), now - 2 * unsent::DAY);
+    let lib = maxer(&fx, account());
+    assert_eq!(max_quote(&fx, &lib).unwrap_err(), refused);
+    assert_eq!(quote_of(&fx, &lib, 1_000_000).unwrap_err(), refused);
+
+    unsent::synced_to(&fx, now);
+    max_quote(&fx, &lib).unwrap();
 }

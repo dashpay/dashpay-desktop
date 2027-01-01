@@ -36,7 +36,6 @@ use dpp::identity::core_script::CoreScript;
 use dw_appdb::DpContactPayoutRow;
 use platform_wallet::PlatformWallet;
 
-use super::VaultContactCrypto;
 use super::credits::WithdrawAmount;
 use super::errors::{ContactError, CreditsError, PlatformError};
 use super::flows::GrantRequest;
@@ -48,6 +47,7 @@ use super::payments::{
 use super::platform_addresses::{PlatformActivity, PlatformActivityKind};
 use super::platform_moves::{self, MoveNet, MoveRecord, SdkMoves, Target};
 use super::registration_flow::b58;
+use super::{Payee, VaultContactCrypto, admit_payee, payee_paid};
 use crate::send::SendFailure;
 use crate::{EngineError, NetworkSession, WalletId};
 
@@ -521,6 +521,14 @@ pub(crate) async fn pay(
         // The reservation's drain would refuse: unlock first (D6).
         return Err(PlatformError::SignerUnavailable.into());
     }
+    let payee = Payee::contact(
+        session,
+        call.contact.trim(),
+        call.payee.as_ref(),
+        &call.accept_earlier,
+    )?;
+    let (to, accepted) = (payee.to().clone(), payee.accepted().to_vec());
+    let admitted = admit_payee(session, wallet_id, payee).await?;
     // Before the move lock, as "Add from Dash wallet" takes them: no Core
     // payment to the contact reserves while this one does.
     let _fence = session.coin_fence(wallet_id).await.map_err(refusal)?;
@@ -565,6 +573,9 @@ pub(crate) async fn pay(
         && super::lease::parse_lease(&call.grant).is_some()
     {
         let _ = session.end_flow(call.grant.clone());
+    }
+    if ran.is_ok() && leg.state == PayoutState::Sent {
+        payee_paid(session, wallet_id, &to, &accepted, &admitted.on_record()).await;
     }
     match ran {
         Ok((record, _)) => Ok(ContactPayOutcome {

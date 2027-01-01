@@ -1259,12 +1259,13 @@ function RestoreAdvanced({ model }: { model: OnboardingModel }) {
 function FirstUsed({ model }: { model: OnboardingModel }) {
   const t = useT();
   const id = useId();
+  const compact = useCompact();
   if (!model.phone) return null;
   const day = model.scanStart === "date" ? model.scanDate : "";
   return (
     <div className="form-field first-used">
       <span id={id}>{t("onboarding.options.firstUsed")}</span>
-      <span className="first-used-field">
+      <span className="first-used-field" onBlur={compact ? undefined : () => model.leftScanDate()}>
         <DateField
           label={t("onboarding.options.firstUsed")}
           labelledBy={id}
@@ -1288,6 +1289,7 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
       <p className="form-hint" id={`${id}-hint`}>
         {t("onboarding.options.firstUsedHint")}
       </p>
+      {compact && model.birthDateError && <p className="form-problem" role="alert">{model.birthDateError}</p>}
     </div>
   );
 }
@@ -1313,7 +1315,7 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
   const [dateTouched, setDateTouched] = touched;
   const { locale } = useBackend();
   const compact = useCompact();
-  const datePending = scan === "date" && model.scanDate === "" && !dateTouched;
+  const datePending = scan === "date" && ((!model.birthDateValid && !model.birthDateError) || (model.scanDate === "" && !dateTouched));
   // A phone's date is on the phrase's own screen (`FirstUsed`).
   const dated = model.phone && scan === "date" ? parseDay(model.scanDate) : null;
   return (
@@ -1350,7 +1352,17 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
         )}
         {scan === "date" && !model.phone && (
           // A computer's field counts as touched once left; a narrow window's opens a sheet, so only a pick does.
-          <span className="scan-date" onBlur={compact ? undefined : () => setDateTouched(true)}>
+          <span
+            className="scan-date"
+            onBlur={
+              compact
+                ? undefined
+                : () => {
+                    setDateTouched(true);
+                    model.leftScanDate();
+                  }
+            }
+          >
             <DateField
               label={t("onboarding.options.dateLabel")}
               placeholder={t("onboarding.options.dateLabel")}

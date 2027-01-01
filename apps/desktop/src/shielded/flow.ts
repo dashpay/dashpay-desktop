@@ -6,10 +6,12 @@
 // applied is finished with `resume`. One flow per wallet, kept while the app runs, so the sheet can
 // close while the call runs and reopen to its result (as withdraw does).
 
-import { lostRecipient, verifyNoEarlier, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
+import { shieldPayee, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
+import { fundingSetAside, heldFundingText } from "../api/errorText";
 import { isAppError, type Backend } from "../api/backend";
 import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage } from "../api/generated/types";
-import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES } from "../api/pending";
+import { UNREAD_PAYMENTS } from "../api/errorText";
+import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES, type RefusalMasks } from "../api/pending";
 import { RESCAN_TEXT } from "../app/rescan";
 import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
@@ -460,10 +462,10 @@ function willBeSentText(data: Record<string, unknown> | null): string {
 /** A shielded refusal, by code. `credits` shows a credit figure as Dash, `duffs` a duff figure. `max`:
  * the refusal of a Core Max. `brief`: a phone's held two lines, where a spend's shortfall and the most
  * one move takes say only what to do. */
-export function shieldedErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, kind?: ShieldedKind, wait: boolean | ShieldedWait | null = false, max = false, spendsOff = false, brief = false): string {
+export function shieldedErrorText(e: unknown, credits: (c: string) => string, duffs: (d: number) => string, kind?: ShieldedKind, wait: boolean | ShieldedWait | null = false, max = false, spendsOff = false, brief = false, masks: RefusalMasks = {}): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (e instanceof TipPending) return t("dashpay.tips.spendPending");
-  if (e instanceof ShieldedMoveStopped) return BigInt(e.left) > 0n ? t("transfer.shielded.error.movedPart", { moved: credits(e.moved), left: credits(e.left) }) : t("transfer.shielded.error.movedOnly", { moved: credits(e.moved) });
+  if (e instanceof ShieldedMoveStopped) return BigInt(e.left) > 0n ? t("transfer.shielded.error.movedPart", { moved: credits(e.moved), left: masks.balance ?? credits(e.left) }) : t("transfer.shielded.error.movedOnly", { moved: credits(e.moved) });
   const held = platformHoldText(e);
   if (held) return held;
   if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
@@ -472,7 +474,7 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
   const d = err.data;
   if (spendsOffRefusal(err.code, kind, spendsOff)) return spendsOffText(kind);
   if (syncingRefusal(err.code, wait !== false && wait !== null)) return SHIELDED_SYNC_COPY.wait(typeof wait === "string" ? wait : "syncing");
-  const maxText = coreMaxRefusal(err, max, duffs);
+  const maxText = coreMaxRefusal(err, max, duffs, masks.balance);
   if (maxText) return maxText;
   switch (err.code) {
     case SHIELDED_CODES.notActive:
@@ -483,17 +485,20 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return t("transfer.shielded.error.invalidAddress");
     case SHIELDED_CODES.insufficientFunds:
       if (brief) return t("transfer.shielded.error.insufficientShort");
-      return d?.kind === "credits" ? t("transfer.shielded.error.insufficient", { needed: credits(String(d.needed)), available: credits(String(d.available)) }) : t("transfer.shielded.error.insufficientShort");
+      return d?.kind === "credits" ? t("transfer.shielded.error.insufficient", { needed: masks.needed ?? credits(String(d.needed)), available: masks.balance ?? credits(String(d.available)) }) : t("transfer.shielded.error.insufficientShort");
     case SHIELDED_CODES.fundingInsufficient:
-      return d?.kind === "duffs" ? t("transfer.shielded.error.fundingInsufficient", { needed: duffs(Number(d.needed)), available: duffs(Number(d.available)) }) : t("transfer.shielded.error.fundingInsufficientShort");
+      if (d?.kind !== "duffs") return t("transfer.shielded.error.fundingInsufficientShort");
+      const base = t("transfer.shielded.error.fundingInsufficient", { needed: masks.needed ?? duffs(Number(d.needed)), available: masks.balance ?? duffs(Number(d.available)) });
+      const held = heldFundingText(e, duffs, masks.balance);
+      return held === null ? base : `${base} ${held}`;
     case SHIELDED_CODES.belowMinimum:
       // A move whose last transition would fall under the minimum: the most under it that moves.
-      if (d?.kind === "creditRange") return t("transfer.shielded.error.moveUpTo", { amount: credits(String(d.max)) });
+      if (d?.kind === "creditRange") return t("transfer.shielded.error.moveUpTo", { amount: masks.balance ?? credits(String(d.max)) });
       // The engine's minimum is in duffs for a shield, in credits for a spend.
       if (d?.kind !== "number") return t("transfer.shielded.error.largerAmount");
       return kind === "add" ? t("transfer.shielded.error.belowMinimumAdd", { amount: duffs(Number(d.value)) }) : t("transfer.shielded.error.belowMinimum", { amount: credits(String(d.value)) });
     case SHIELDED_CODES.coinsLocked:
-      return t("transfer.shielded.error.coinsLocked");
+      return fundingSetAside(masks.chain);
     case SHIELDED_CODES.unrecordedSpend:
       return SHIELDED_COPY.unrecorded.refused;
     case SHIELDED_CODES.tipPending:
@@ -505,7 +510,7 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
     case SHIELDED_CODES.earlierArrived:
       return t("pay.earlier.arrivedAfterAll");
     case SHIELDED_CODES.earlierUnchecked:
-      return t("pay.earlier.unchecked");
+      return t(d?.kind === "txid" && d.txid === UNREAD_PAYMENTS ? "pay.earlier.unread.refused" : "pay.earlier.unchecked");
     // Which of them came since is said by the review that follows, never by the refusal.
     case SHIELDED_CODES.paidSince:
     case SHIELDED_CODES.paidSinceUnread:
@@ -517,8 +522,8 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
     case SHIELDED_CODES.tooManyInputs:
       return t("transfer.shielded.error.tooManyInputs");
     case SHIELDED_CODES.tooManyNotes:
-      if (brief && d?.kind === "spendNotes" && BigInt(d.most as string) > 0n) return t("transfer.shielded.error.moveUpTo", { amount: credits(String(d.most)) });
-      return tooManyNotesText(e, credits);
+      if (brief && d?.kind === "spendNotes" && BigInt(d.most as string) > 0n) return t("transfer.shielded.error.moveUpTo", { amount: masks.balance ?? credits(String(d.most)) });
+      return tooManyNotesText(e, (c) => masks.balance ?? credits(c));
     case SHIELDED_CODES.shieldPending:
       return t("transfer.shielded.error.pending");
     case "platform.sync_not_ready":
@@ -533,11 +538,13 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
       return t("transfer.shielded.error.featureOff");
     case "platform.broadcast_unknown":
       if (kind === "add") return SHIELDED_COPY.fundingUnknown;
-      return kind === "toPlatform" ? t("transfer.shielded.error.toPlatformUnknown") : moveErrorText(e, credits);
+      return kind === "toPlatform" ? t("transfer.shielded.error.toPlatformUnknown") : moveErrorText(e, credits, undefined, undefined, masks);
     case "platform.will_be_sent":
-      return kind === "add" ? willBeSentText(d) : moveErrorText(e, credits);
+      return kind === "add" ? willBeSentText(d) : moveErrorText(e, credits, undefined, undefined, masks);
+    case "platform.grant_invalid":
+      return kind === "send" ? t("pay.error.grantInvalid") : moveErrorText(e, credits, undefined, undefined, masks);
     default:
-      return moveErrorText(e, credits);
+      return moveErrorText(e, credits, undefined, undefined, masks);
   }
 }
 
@@ -606,8 +613,13 @@ export function onShieldedSettled(f: (confirmed?: ShieldedSettledHint) => void):
   return () => settledListeners.delete(f);
 }
 
+let settledOnce = false;
+/** Whether a shielded call ran since the app started. */
+export const shieldedMoved = (): boolean => settledOnce;
+
 /** Tells the listeners a shielded call ran (a move of mixed coins to Shielded too). */
 export function shieldedSettled(confirmed?: ShieldedSettledHint) {
+  settledOnce = true;
   for (const f of settledListeners) queueMicrotask(() => f(confirmed));
 }
 
@@ -627,6 +639,7 @@ export class ShieldedFlow extends Model {
   /** The sheet is shown. */
   open = false;
   kind: ShieldedKind = "add";
+  fromMax = false;
   step: ShieldedStep = "form";
   /** Transfer's amount as typed, in the display unit. */
   text = "";
@@ -782,9 +795,10 @@ export class ShieldedFlow extends Model {
 
   /** Pay's Review of a send from Shielded: the sheet opens at the confirm step of `request`. A running
    * or unseen call shows instead. */
-  pay(request: Extract<ShieldedRequest, { kind: "send" | "out" }>) {
+  pay(request: Extract<ShieldedRequest, { kind: "send" | "out" }>, fromMax = false) {
     this.begin("send");
     if (this.running || this.step !== "form") return;
+    this.fromMax = fromMax;
     this.next(request);
   }
 
@@ -1036,8 +1050,6 @@ export class ShieldedFlow extends Model {
       const got = await this.grants.withGrant(purpose, this.walletId, async (g: AuthGrant) => {
         if (request.kind === "send" && request.tip) {
           await verifyTip(this.api, this.walletId, request.tip, request.to);
-          // The engine refuses while an earlier payment to them stands in the way; one whose recipient can't be read is read here.
-          await verifyNoEarlier(this.api, this.walletId, lostRecipient);
         }
         ran = true;
         if (request.kind === "add") sent = shieldSending(this.walletId, this.optimisticMove?.deltaDuffs ?? request.duffs);
@@ -1124,7 +1136,7 @@ export class ShieldedFlow extends Model {
       case "resume":
         return { kind: "shield", outcome: await this.api.resumeShield(this.walletId, r.txid, grant) };
       case "send":
-        return { kind: "spend", outcome: await this.api.shieldedSend(this.walletId, r.to, r.credits, r.memo, grant, confirmUnrecorded, r.tip ? { identity: r.tip.identity, username: r.tip.username } : null, r.acceptEarlier ?? []) };
+        return { kind: "spend", outcome: await this.api.shieldedSend(this.walletId, r.to, r.credits, r.memo, grant, confirmUnrecorded, r.tip ? shieldPayee(r.tip) : null, r.acceptEarlier ?? []) };
       case "out":
         // Pay's send to a Dash address is one transition; Transfer's move to the wallet's own takes as many as it needs.
         if (r.to) return { kind: "spend", outcome: await this.api.unshieldToCore(this.walletId, r.credits, r.to, grant, confirmUnrecorded, this.progressId, "own") };

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { contrast } from "./contrast";
-import { armed, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, moveFromPlatform, openTransfer, platformMoveWhy, selectWallet, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { armed, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, moveFromPlatform, openTransfer, platformMoveWhy, selectWallet, THEMES, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 
 // The 0.1 release's renderer pieces on the fixture backend: Welcome, the network
 // choice, Export CSV, Show Masternodes, the Experimental label and Home's three-pool balance.
@@ -907,6 +907,7 @@ test.describe("Export CSV", () => {
 
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill("yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd");
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").click();

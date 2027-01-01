@@ -185,11 +185,15 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shielded_sync_info",
     "DashPay.shielded_sync",
     "DashPay.shielded_receive_address",
+    "DashPay.shielded_fundraising",
+    "DashPay.reveal_shielded_viewing_key",
     "DashPay.shielded_new_address",
     "DashPay.shield_quote",
     "DashPay.shield_payment_quote",
     "DashPay.shield_payment",
     "DashPay.earlier_payments",
+    "DashPay.abandoned_payments",
+    "DashPay.check_payee",
     "DashPay.earlier_warned",
     "DashPay.answer_earlier_payment",
     "DashPay.shield_from_core",
@@ -242,6 +246,9 @@ const IMPLEMENTED: &[&str] = &[
     // Moving a username with a raw key of its old identity.
     "DashPay.old_identity_check",
     "DashPay.old_identity_transfer",
+    // Bringing an identity into the wallet with its MASTER key.
+    "DashPay.takeover_check",
+    "DashPay.take_over_identity",
     // Platform tokens.
     "DashPay.token_balances",
     "DashPay.token_history",
@@ -278,6 +285,7 @@ const FACADE: &[&str] = &[
     "registration.rs",
     "shielded.rs",
     "startup.rs",
+    "takeover.rs",
     "tips.rs",
     "tokens.rs",
     "unfinished.rs",
@@ -309,7 +317,8 @@ const FACADE: &[&str] = &[
 /// with their tests (0.2 recovery), the input-0 planner with its tests
 /// (1.0 C1a-1), the credit transfer to an own Platform address with its
 /// tests (1.0 C6a-1), the Shielded-funded identity create (1.0 C4b-2),
-/// the parsers dw-fuzz drives (H-02, `fuzzing` feature), the kill -9
+/// the Shielded balance's fundraising address and viewing key with their
+/// tests, the parsers dw-fuzz drives (H-02, `fuzzing` feature), the kill -9
 /// rows' test folders (H-03), and App Connect's network seam, rules and
 /// tests (1.0 F24).
 const NOT_FACADE: &[&str] = &[
@@ -337,6 +346,7 @@ const NOT_FACADE: &[&str] = &[
     "close_unload_gate_tests.rs",
     "coin_choice.rs",
     "coin_choice_tests.rs",
+    "contact_addresses.rs",
     "contact_names.rs",
     "contact_payout.rs",
     "contacts_model.rs",
@@ -352,6 +362,7 @@ const NOT_FACADE: &[&str] = &[
     "credit_costs.rs",
     "credit_transfer.rs",
     "credit_transfer_tests.rs",
+    "abandoned_payment.rs",
     "earlier_payment.rs",
     "fee_bound_tests.rs",
     "fuzzing.rs",
@@ -378,8 +389,10 @@ const NOT_FACADE: &[&str] = &[
     "notifications_tests.rs",
     "old_identity_tests.rs",
     "own_unlock_tests.rs",
+    "open_sends.rs",
     "payment_locks.rs",
     "payments_tests.rs",
+    "payout_blocks.rs",
     "private_details.rs",
     "private_details_tests.rs",
     "profile_tests.rs",
@@ -432,6 +445,9 @@ const NOT_FACADE: &[&str] = &[
     "shielded_dispatch_tests.rs",
     "shielded_disposition_tests.rs",
     "shielded_executed_tests.rs",
+    "shielded_fundraising.rs",
+    "shielded_fundraising_tests.rs",
+    "shielded_fundraising_vector_tests.rs",
     "shielded_history_restart_tests.rs",
     "shielded_import_tests.rs",
     "shielded_invoice.rs",
@@ -446,6 +462,7 @@ const NOT_FACADE: &[&str] = &[
     "shielded_release.rs",
     "shielded_restored.rs",
     "shielded_restored_tests.rs",
+    "shielded_scan_cut_tests.rs",
     "shielded_status_lock_tests.rs",
     "shielded_store_drain_tests.rs",
     "shielded_tests",
@@ -456,6 +473,7 @@ const NOT_FACADE: &[&str] = &[
     "startup_status.rs",
     "status.rs",
     "tokens_net.rs",
+    "takeover_tests.rs",
     "tokens_tests.rs",
     "topup.rs",
     "topup_restore_tests.rs",
@@ -1062,6 +1080,9 @@ fn check_domain<E: std::fmt::Debug>(
             ("PlatformError", "SessionOff") => "unavailable".to_string(),
             // A move's last transition under the minimum is a minimum's refusal too.
             ("ShieldedError", "MoveUnderMinimum") => "below_minimum".to_string(),
+            ("CreditsError", "MaxHeld") | ("ShieldedError", "MaxHeld") => {
+                "coins_locked".to_string()
+            }
             (_, v) => snake(v),
         };
         assert_eq!(
@@ -1168,8 +1189,11 @@ fn error_codes_match_the_contract() {
             RegistrationError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             RegistrationError::CoinsLocked,
+            RegistrationError::CoinsChanged,
             RegistrationError::IslockTimeout,
             RegistrationError::Recoverable { draft: s() },
             RegistrationError::AlreadyHasUsername,
@@ -1281,9 +1305,14 @@ fn error_codes_match_the_contract() {
             CreditsError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             CreditsError::BelowMinimum { min: 0, max: None },
             CreditsError::CoinsLocked,
+            CreditsError::MaxHeld {
+                reason: MaxHeldReason::UserLocked,
+            },
             CreditsError::TopUpPending {
                 txid: String::new(),
             },
@@ -1329,9 +1358,14 @@ fn error_codes_match_the_contract() {
             ShieldedError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             ShieldedError::BelowMinimum { min: 0, max: None },
             ShieldedError::CoinsLocked,
+            ShieldedError::MaxHeld {
+                reason: MaxHeldReason::UserLocked,
+            },
             ShieldedError::ShieldPending { txid: s() },
             ShieldedError::TooManyInputs { inputs: 0, max: 0 },
             ShieldedError::TooManyNotes {
@@ -1797,6 +1831,10 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
         ] {
             assert_eq!(refused.unwrap_err().code(), "invalid_argument");
         }
+        let refused = dp.take_over_identity(s(), BearerSecret::new(s()), s());
+        assert_eq!(refused.await.unwrap_err().code(), "invalid_argument");
+        let refused = dp.takeover_check(BearerSecret::new(s())).await;
+        assert_eq!(refused.unwrap_err().code(), "platform.signer_unavailable");
 
         // DP2-02's calls are implemented: an unknown wallet is refused.
         for refused in [
@@ -1854,10 +1892,20 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             "wallet_not_found"
         );
         assert_eq!(
-            (dp.contact_pay(s(), s(), 1, PaymentSource::Platform, None, s(), false))
-                .await
-                .unwrap_err()
-                .code(),
+            (dp.contact_pay(
+                s(),
+                s(),
+                1,
+                PaymentSource::Platform,
+                None,
+                s(),
+                false,
+                None,
+                Vec::new()
+            ))
+            .await
+            .unwrap_err()
+            .code(),
             "wallet_not_found"
         );
 
@@ -1957,8 +2005,8 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.shield_payment(s(), 1, s(), None, None, Vec::new())
                 .await
                 .map(drop),
-            dp.earlier_payments(s(), None).await.map(drop),
-            dp.earlier_warned(s(), None, vec![s()]).await,
+            dp.earlier_payments(Some(s()), None).await.map(drop),
+            dp.earlier_warned(Some(s()), None, vec![s()]).await,
             dp.answer_earlier_payment(s(), true).await.map(drop),
             dp.shield_from_core(FundAmount::Duffs { duffs: 1 }, s(), None)
                 .await

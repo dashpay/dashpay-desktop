@@ -2,6 +2,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::thread;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use dw_engine::DashNetwork;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -494,6 +496,118 @@ fn signing_in_to_a_second_wallet_preserves_the_first_wallets_accounts() {
     assert_eq!(merchants.unwrap()[0].name, "Amazon");
 }
 
+#[cfg_attr(windows, ignore = "dw_fs::PrivateCacheDir is Unix-only: Windows keeps logos in memory")]
+#[test]
+fn an_order_an_earlier_version_kept_gets_its_logo_from_a_catalog_and_this_computer() {
+    const ROOT: &str = "DWD_OLDER_LOGOS_FIXTURE";
+    const PASSPHRASE: &str = "fixture-wallet-restart-passphrase";
+    let picture = |shade: u8| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    };
+    let (hudson_png, regal_png) = (picture(1), picture(2));
+    let logos = |demo: &Demo, wallet: &str| {
+        let payments = demo.ok("gift_card_payments", json!({ "walletId": wallet }));
+        payments.as_array().unwrap().iter()
+            .map(|p| (p["txid"].as_str().unwrap().to_owned(), p["logo"].as_str().map(str::to_owned)))
+            .collect::<HashMap<_, _>>()
+    };
+    let Some(root) = std::env::var_os(ROOT) else {
+        // After a restart, with no seller to reach.
+        let root = dw_testutil::private_tempdir();
+        run_restart_fixture(ROOT, root.path(), "an_order_an_earlier_version_kept_gets_its_logo_from_a_catalog_and_this_computer");
+        let demo = launch(root.path());
+        demo.ok("unlock", json!({ "passphrase": PASSPHRASE }));
+        let wallet = demo.ok("list_wallets", json!({}))[0]["walletId"].as_str().unwrap().to_owned();
+        let shown = |png: &[u8]| Some(format!("data:image/png;base64,{}", STANDARD.encode(png)));
+        let found = HashMap::from([
+            ("pg-own".to_owned(), shown(&hudson_png)),
+            ("ctx-both".to_owned(), shown(&hudson_png)),
+            ("ctx-own".to_owned(), shown(&regal_png)),
+            ("pg-both".to_owned(), shown(&regal_png)),
+            ("pg-gone".to_owned(), None),
+            ("br".to_owned(), None),
+        ]);
+        assert_eq!(logos(&demo, &wallet), found);
+        std::fs::remove_dir_all(logo_cache_dir(&demo.state().data_root)).unwrap();
+        assert_eq!(logos(&demo, &wallet), found, "read from the disk once");
+        return;
+    };
+
+    let demo = launch(Path::new(&root));
+    demo.ok("create_vault", json!({ "passphrase": PASSPHRASE }));
+    let wallet = create_wallet(&demo);
+    let (base, listener, server) = responses(&["older@example.invalid"]);
+    connect(&demo, &base);
+    sign_in(&demo, &wallet, "older@example.invalid");
+    server.join().unwrap();
+
+    let state = demo.state();
+    let id = parse_wallet_id(&wallet).unwrap();
+    let logo_dir = logo_cache_dir(&state.data_root);
+    // What an earlier version kept of an order: the merchant's name, and no logo address.
+    tauri::async_runtime::block_on(async {
+        let session = state.session().await.unwrap();
+        let store = WalletStore::new(Arc::clone(&session), id);
+        let mut rows = Vec::new();
+        for (order, name) in [("pg-own", "Hudson Market"), ("pg-both", "Regal digital gift card 25 USD (Instant Delivery)"), ("pg-gone", "Closed Shop")] {
+            rows.push((format!("giftcards.piggy.order.{order}"), "giftcards.piggy.order", json!({
+                "account": "acct",
+                "view": { "id": order, "name": name, "cents": 2500, "quantity": 1, "expiresAt": 0, "invoice": null, "txid": order },
+            })));
+        }
+        for (order, name) in [("ctx-own", "REGAL"), ("ctx-both", "Hudson Market")] {
+            rows.push((format!("giftcards.ctx.order.{order}"), "giftcards.ctx.order", json!({
+                "email": "older@example.invalid", "created_at": 5,
+                "view": { "id": order, "merchantName": name, "cents": 2500, "status": "fulfilled", "invoice": null, "request": null, "txid": order, "paymentUnknown": false, "createdAt": 5, "expiresAt": 0 },
+            })));
+        }
+        // Sold in several countries: a merchant of the same name may be another company.
+        rows.push(("giftcards.bitrefill.order.br".to_owned(), "giftcards.bitrefill.order", json!({
+            "access_token": null,
+            "view": { "id": "br", "merchantId": "regal-gb", "merchantName": "Regal", "currency": "GBP", "faceMinor": 5000, "status": "complete", "invoice": null, "txid": "br", "country": "GB", "createdAt": 7, "expiresAt": 0 },
+        })));
+        let writes = rows.into_iter().map(|(key, purpose, order)| (id, key, Some(store.seal_ctx(purpose, &order).unwrap()))).collect();
+        session.write_gift_card_rows(writes).await.unwrap();
+    });
+    let hudson = Url::parse("https://piggy.cards/image/hudson.png").unwrap();
+    let regal = Url::parse("https://ctx-spend.s3.us-west-2.amazonaws.com/0/regal").unwrap();
+    let before = logos(&demo, &wallet);
+    assert_eq!(before.len(), 6);
+    assert!(before.values().all(Option::is_none), "{before:?}");
+
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let mut stream = accept(&listener);
+            let (request, _) = read_request(&mut stream);
+            if request.starts_with("GET /giftcards/US ") {
+                let product = |id: u32, name: &str, brand: u32, image: &str| json!({
+                    "id": id, "name": name, "brand_id": brand, "image": image, "currency": "USD", "price_type": "fixed", "denomination": "25", "quantity": 5,
+                });
+                reply(&mut stream, json!({ "code": 200, "data": [
+                    product(1, "Hudson Market", 45, "https://piggy.cards/image/hudson.png"),
+                    product(2, "Regal digital gift card 25 USD (Instant Delivery)", 46, "https://piggy.cards/image/regal.png"),
+                ] }));
+            } else {
+                assert!(request.starts_with("GET /merchants?country=US"), "{request}");
+                reply(&mut stream, json!({ "result": [{
+                    "id": "regal", "name": "Regal", "currency": "USD", "enabled": true, "denominationType": "min-max", "denominations": ["5.00", "200.00"],
+                    "logoUrl": "https://ctx-spend.s3.us-west-2.amazonaws.com/0/regal",
+                }] }));
+            }
+        }
+    });
+    demo.ok("ctx_gift_card_merchants", json!({}));
+    demo.ok("gift_card_catalog", json!({ "walletId": wallet }));
+    server.join().unwrap();
+    assert!(logos(&demo, &wallet).values().all(Option::is_none), "no logo is downloaded for a payment");
+
+    crate::api::gift_cards::logo::write_disk_cache(&logo_dir, &hudson, &hudson_png);
+    crate::api::gift_cards::logo::write_disk_cache(&logo_dir, &regal, &regal_png);
+    tauri::async_runtime::block_on(state.shutdown_engine()).unwrap();
+}
+
 #[test]
 fn switching_networks_preserves_sessions_when_returning_to_mainnet() {
     const CHANGED: &str = "The wallet network changed.";
@@ -657,12 +771,13 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
         let book = store.read().await.unwrap();
         let order = Order {
             view: GiftOrder {
-                id: order_id.into(), name: "Fixture Market".into(), cents: 2500,
+                id: order_id.into(), name: "Fixture Market".into(), cents: 2500, quantity: 1,
                 invoice: Some(GiftInvoice::parse(&format!("dash:{address}?amount=0.1"), DashNetwork::Mainnet.core_network()).unwrap()),
                 expires_at: u64::MAX, txid: None, payment_unknown: false,
             },
             account: book.active_account().unwrap().key(),
             created_at: 1,
+            logo: None,
         };
         store.write(&[Change::Order(&order)]).await.unwrap();
         state.gift_cards.start_quote(order.key());
@@ -692,6 +807,54 @@ fn piggycards_renews_a_rejected_saved_token_before_preparing_payment() {
     assert_eq!((recipient.as_str(), duffs), (address, 10_000_000));
     server.join().unwrap();
     assert_signed_in(&demo, &wallet, email);
+}
+
+/// An order for several cards is paid once, however many it holds, and its
+/// payment goes to the network alone: nothing is sent to PiggyCards for it.
+#[test]
+fn a_paid_piggycards_order_for_several_cards_takes_no_second_payment() {
+    let root = dw_testutil::private_tempdir();
+    let demo = launch(root.path());
+    demo.ok("create_vault", json!({ "passphrase": null }));
+    let wallet = create_wallet(&demo);
+    let (base, listener, sign_in_server) = responses(&["several@example.invalid"]);
+    connect(&demo, &base);
+    sign_in(&demo, &wallet, "several@example.invalid");
+    sign_in_server.join().unwrap();
+
+    let state = demo.state();
+    let txid = "ab".repeat(32);
+    tauri::async_runtime::block_on(async {
+        let session = state.session().await.unwrap();
+        let store = WalletStore::new(Arc::clone(&session), parse_wallet_id(&wallet).unwrap());
+        let account = store.read().await.unwrap().active_account().unwrap().key();
+        for id in ["unpaid", "paid"] {
+            let uri = "dash:Xs6DNcUzKPYSvDDxpwFdDpGk4kNqhnUQ1T?amount=0.3";
+            let order = Order {
+                view: GiftOrder {
+                    id: id.into(), name: "Fixture Market".into(), cents: 7500, quantity: 3,
+                    invoice: Some(GiftInvoice::parse(uri, DashNetwork::Mainnet.core_network()).unwrap()),
+                    expires_at: u64::MAX, txid: None, payment_unknown: false,
+                },
+                account: account.clone(),
+                created_at: 1,
+                logo: None,
+            };
+            store.write(&[Change::Order(&order)]).await.unwrap();
+            state.gift_cards.start_quote(order.key());
+            if id == "paid" {
+                dw_engine::test_support::bind_invoice_payment(&session, order.key(), &txid);
+            }
+        }
+    });
+    let draft = |id: &str| demo.call("gift_card_draft", json!({ "walletId": wallet, "orderId": id }));
+    assert!(draft("unpaid").unwrap().is_u64());
+    assert_eq!(draft("paid").unwrap_err()["message"], "A payment was already started for this gift card order.");
+    let orders = demo.ok("gift_card_orders", json!({ "walletId": wallet }));
+    let paid = orders.as_array().unwrap().iter().find(|o| o["id"] == "paid").unwrap();
+    assert_eq!((&paid["txid"], &paid["quantity"]), (&json!(txid), &json!(3)));
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "PiggyCards was asked");
 }
 
 #[test]

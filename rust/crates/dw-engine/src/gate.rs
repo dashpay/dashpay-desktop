@@ -201,6 +201,11 @@ impl WalletLifecycle {
         Lifecycle { _guard: guard }
     }
 
+    /// [`Self::hold`], unless something holds it.
+    pub(crate) fn try_hold(&self) -> Option<Lifecycle<'_>> {
+        self.lock.try_lock().ok().map(|_guard| Lifecycle { _guard })
+    }
+
     /// Tests: how many operations wait for it.
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {

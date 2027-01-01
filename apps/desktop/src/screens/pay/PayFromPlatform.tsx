@@ -9,7 +9,7 @@ import { tipName, type TipRecipient } from "../../dashpay/tips";
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { hasCode } from "../../api/backend";
-import type { NetworkInfo, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../../api/generated/types";
+import type { KnownPayee, NetworkInfo, PlatformActivity, PlatformSendOutcome, PlatformSendQuote, WithdrawAmount } from "../../api/generated/types";
 import { creditsToDuffs } from "../../api/pending";
 import { useBackend, usePlatformActivity, usePlatformAddresses, usePlatformSendQuote } from "../../api/queries";
 import { openActivity, useUi } from "../../app/ui";
@@ -28,9 +28,16 @@ import type { AmountLine } from "./model";
 import { BalanceAmount } from "./PayFromBalance";
 import { platformHoldText } from "../../api/platformHold";
 import { NotKept } from "../../app/KeptPage";
+import { refusedForEarlier } from "../../shielded/flow";
+import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
 
 /** `seen`: the Platform activity when Confirm opened (what a later read is compared with). */
-type Confirmed = { tip?: TipRecipient; quote: PlatformSendQuote; amount: WithdrawAmount; seen: readonly PlatformActivity[] | null | undefined };
+/** `payee`: whom it pays, where that is known; none for a retry, which is the earlier payment itself. `acceptEarlier`:
+ * the earlier payments to them that the user was warned of (txids). */
+type Confirmed = { fromMax: boolean; tip?: TipRecipient; payee: KnownPayee | null; acceptEarlier: string[]; quote: PlatformSendQuote; amount: WithdrawAmount; seen: readonly PlatformActivity[] | null | undefined };
+
+/** A retry of the held payment pays nobody once more: no earlier payment is in its way. */
+const RETRY = { payee: null, acceptEarlier: [] };
 
 /** `binds`: the total is what the grant binds, which the PIN step repeats. */
 function Row({ label, testId, children, total, binds, address }: { label: string; testId: string; children: ReactNode; total?: boolean; binds?: boolean; address?: boolean }) {
@@ -44,7 +51,7 @@ function Row({ label, testId, children, total, binds, address }: { label: string
   );
 }
 
-function ConfirmRows({ q, credits, duffs, who }: { q: PlatformSendQuote; credits: (c: string) => string; duffs: (d: bigint) => string; who?: string }) {
+function ConfirmRows({ q, credits, balance, duffs, who }: { q: PlatformSendQuote; credits: (c: string) => string; balance: (c: string) => string; duffs: (d: bigint) => string; who?: string }) {
   const t = useT();
   const recipientGets = String(BigInt(q.amountCredits) - BigInt(q.feeCredits));
   // Not Max: the grant binds the amount and the fee bound (`credits`), "up to"; the Total rounds up to the
@@ -80,7 +87,7 @@ function ConfirmRows({ q, credits, duffs, who }: { q: PlatformSendQuote; credits
         </Row>
       </dl>
       <p className="field-hint" data-testid={q.feeFromAmount ? "platform-send-fee-from-amount" : "platform-send-fee-source"}>
-        {q.feeFromAmount || q.feeSourceCredits === null ? C.feeFromAmount : C.feeSource(credits(q.feeCredits), credits(q.feeSourceCredits))}
+        {q.feeFromAmount || q.feeSourceCredits === null ? C.feeFromAmount : C.feeSource(credits(q.feeCredits), balance(q.feeSourceCredits))}
       </p>
       {q.retryOf !== null && (
         <p className="field-hint" data-testid="platform-send-retry-note">
@@ -94,27 +101,31 @@ function ConfirmRows({ q, credits, duffs, who }: { q: PlatformSendQuote; credits
 function SendSheet({
   flow,
   confirmed,
-  credits,
-  duffs,
+  network,
   settled,
   activity,
   onClose,
   onRetry,
+  onLookAgain,
   onLeave = leaveFinishedFlow,
 }: {
   /** Leaves a payment shown as sent (by default, back to where Send was opened from): `paid`, the username it paid. */
   onLeave?: (paid?: TipRecipient) => void;
   flow: PlatformSendFlow;
   confirmed: Confirmed | null;
-  credits: (c: string) => string;
-  duffs: (d: bigint) => string;
+  network: NetworkInfo;
   settled: Settled | null;
   activity: readonly PlatformActivity[] | null | undefined;
   onClose: (sent: boolean) => void;
   onRetry: () => void;
+  /** Looks at the earlier payments to them anew: one was in the way. */
+  onLookAgain?: () => void;
 }) {
   const t = useT();
   const { step, outcome } = flow;
+  // The payment's own amounts read clear in its review and outcome; a balance stays masked.
+  const { credits, duffs } = useCredits(network, true);
+  const { credits: balance, mask } = useCredits(network);
   const q = confirmed?.quote;
   const sent = step === "done" && sendWent(outcome, settled);
   const close = () => flow.running ? flow.dismiss() : onClose(sent);
@@ -123,6 +134,8 @@ function SendSheet({
     close();
     if (sent && !flow.running) onLeave(confirmed?.tip);
   };
+  // Not once a lock took its form away: there is nothing left to review.
+  const reviewsAgain = !!onLookAgain && refusedForEarlier(flow.error);
   // Refused for good: nothing is held, so the payment can be sent again from the form.
   const notSent = settled === "refused" || (outcome?.state === "failed" && !outcome.mayLand);
   return (
@@ -131,12 +144,12 @@ function SendSheet({
         {step === "confirm" && q && confirmed && (
           <>
             <p className="sheet-text">{C.confirmText}</p>
-            <ConfirmRows q={q} credits={credits} duffs={duffs} who={confirmed.tip && tipName(confirmed.tip)} />
+            <ConfirmRows q={q} credits={credits} balance={balance} duffs={duffs} who={confirmed.tip && tipName(confirmed.tip)} />
             <div className="sheet-actions">
               <DashButton variant="tintedGray" size="large" data-testid="platform-send-cancel" disabled={flow.running} onClick={close}>
                 {C.cancel}
               </DashButton>
-              <DashButton variant="filledBlue" size="large" data-testid="platform-send-go" arm disabled={flow.running || flow.isSpent(q.operation)} onClick={() => void flow.send(q, confirmed.tip)}>
+              <DashButton variant="filledBlue" size="large" data-testid="platform-send-go" arm disabled={flow.running || flow.isSpent(q.operation)} onClick={() => void flow.send(q, confirmed.payee, confirmed.acceptEarlier, confirmed.tip, confirmed.fromMax)}>
                 {C.go}
               </DashButton>
             </div>
@@ -188,7 +201,8 @@ function SendSheet({
         {step === "refused" && (
           <>
             <p className="form-problem" role="alert" data-testid="platform-send-refusal">
-              {sendRefusalText(flow.error, credits, activity, flow.retryOf)}
+              {sendRefusalText(flow.error, credits, activity, flow.retryOf, { balance: mask, needed: flow.fromMax ? mask : undefined })}
+              <ArrivalSeen walletId={flow.walletId} txid={arrivedAfterAll(flow.error)} />
             </p>
             <div className="sheet-actions">
               {sendCanRetry(flow.error) && (
@@ -196,9 +210,14 @@ function SendSheet({
                   {hasCode(flow.error, "credits.quote_changed") ? C.reviewAgain : C.back}
                 </DashButton>
               )}
-              <DashButton variant="filledBlue" size="large" data-testid="platform-send-close" onClick={close}>
+              <DashButton variant={reviewsAgain ? "tintedGray" : "filledBlue"} size="large" data-testid="platform-send-close" onClick={close}>
                 {C.close}
               </DashButton>
+              {reviewsAgain && (
+                <DashButton variant="filledBlue" size="large" data-testid="platform-send-review-again" onClick={() => (onClose(false), onLookAgain())}>
+                  {t("pay.form.review")}
+                </DashButton>
+              )}
             </div>
           </>
         )}
@@ -207,12 +226,12 @@ function SendSheet({
   );
 }
 
-function useCredits(network: NetworkInfo) {
+function useCredits(network: NetworkInfo, clear = false) {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
   // Money leaving the wallet, exactly: every duff (trailing zeros trimmed on a phone).
-  const duffs = (d: bigint) => (discreet ? shown.masked() : `${shown.exact(Number(d))} ${shown.name}`);
-  return { shown, credits: (c: string) => duffs(BigInt(creditsToDuffs(c))), duffs };
+  const duffs = (d: bigint) => (discreet && !clear ? shown.masked() : `${shown.exact(Number(d))} ${shown.name}`);
+  return { shown, mask: discreet ? shown.masked() : undefined, credits: (c: string) => duffs(BigInt(creditsToDuffs(c))), duffs };
 }
 
 /** The wallet's send when the form holds no Platform address to show it under (a lock took the page
@@ -220,12 +239,11 @@ function useCredits(network: NetworkInfo) {
 export function HeldPlatformSend({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const b = useBackend();
   const flow = useModel(sendFor(b, walletId));
-  const { credits, duffs } = useCredits(network);
   const activity = usePlatformActivity(walletId);
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const retry = async () => {
     const got = await flow.retry("");
-    if (got) setConfirmed({ ...got, seen: activity.data });
+    if (got) setConfirmed({ ...RETRY, ...got, fromMax: flow.fromMax, seen: activity.data });
   };
   const close = () => {
     setConfirmed(null);
@@ -244,7 +262,7 @@ export function HeldPlatformSend({ walletId, network }: { walletId: string; netw
   }
   return (
     <>
-      <SendSheet flow={flow} confirmed={confirmed} credits={credits} duffs={duffs} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} />
+      <SendSheet flow={flow} confirmed={confirmed} network={network} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} />
       <GrantSheet grants={flow.grants} />
     </>
   );
@@ -260,12 +278,13 @@ export const platformSendMayLand = (walletId: string) => landingSends.has(wallet
 /** The Platform half of the address form: shown below "Pay to" once it holds a Platform address.
  * `amount` is the form's own field, so what was typed before the address was recognised stays. */
 
-export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, onLeave, recipientBusy, recipientRevision, payInstance, inputRef, amountSlot, amountLine }: { tip?: TipRecipient; walletId: string; network: NetworkInfo; to: string; amount: ReturnType<typeof usePayAmount>; onSent: () => void; onLeave?: (paid?: TipRecipient) => void; recipientBusy: boolean; recipientRevision: string; payInstance: string; inputRef?: Ref<HTMLInputElement>; amountSlot: HTMLElement | null; amountLine: AmountLine | null }) {
+export function PayFromPlatform({ fromMax, tip, payee, earlierNotice, heldBy, onReview, onLookAgain, reviewRef, walletId, network, to, amount, onSent, onLeave, recipientBusy, recipientRevision, payInstance, inputRef, amountSlot, amountLine }: { fromMax: boolean; tip?: TipRecipient; /** Whom it pays, where that is known. */ payee: KnownPayee | null; /** What an earlier payment to them asks first, and the id of its text while Review waits for that. */ earlierNotice: (ready: boolean) => ReactNode; heldBy: string | undefined; /** Opens the review, once the user was warned of what may still go through. */ onReview: (open: (acceptEarlier: string[]) => void) => void; onLookAgain: () => void; reviewRef: Ref<HTMLButtonElement>; walletId: string; network: NetworkInfo; to: string; amount: ReturnType<typeof usePayAmount>; onSent: () => void; onLeave?: (paid?: TipRecipient) => void; recipientBusy: boolean; recipientRevision: string; payInstance: string; inputRef?: Ref<HTMLInputElement>; amountSlot: HTMLElement | null; amountLine: AmountLine | null }) {
   const t = useT();
   const b = useBackend();
   const prefs = useUi((s) => s.prefs);
   const flow = useModel(sendFor(b, walletId));
-  const { shown, credits, duffs } = useCredits(network);
+  const { shown, credits, mask: balanceMask } = useCredits(network, true);
+  const { credits: heldAmount } = useCredits(network);
   const [max, setMax] = useState(false);
   const [confirmed, setConfirmed] = useState<Confirmed | null>(null);
   const balance = usePlatformAddresses(walletId);
@@ -290,7 +309,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
 
   const q = quote.data;
   const keysFirst = useKeysFirst(walletId);
-  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data))) : max ? null : (amount.error ?? null));
+  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data, null, { balance: balanceMask, needed: max || fromMax ? balanceMask : undefined }))) : max ? null : (amount.error ?? null));
   // An operation is single use: after an attempt, Confirm waits for a quote taken since.
   const ready = keysFirst === null && !flow.running && !recipientBusy && !waiting && !!q && !quote.isFetching && !quote.isError && asked !== null && !flow.isSpent(q.operation);
   const requote = quote.refetch;
@@ -350,7 +369,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
   const retry = async () => {
     const previousTip = confirmed?.tip;
     const got = await flow.retry(to);
-    if (got) setConfirmed({ tip: previousTip, ...got, seen: activity.data });
+    if (got) setConfirmed({ ...RETRY, tip: previousTip, ...got, fromMax: flow.fromMax, seen: activity.data });
   };
   // An earlier payment that may still go through, retried from the form after its sheet is gone.
   const held = heldSend(activity.data);
@@ -358,7 +377,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
     if (!held?.to) return;
     setNotice(null);
     const got = await flow.quoteRetry({ id: held.id, to: held.to }, retryAsks(held));
-    if (got) setConfirmed({ ...got, seen: activity.data });
+    if (got) setConfirmed({ ...RETRY, ...got, fromMax: flow.fromMax, seen: activity.data });
   };
   const settled = flow.step === "done" ? settledBy(flow.outcome, activity.data) : null;
   // A send that went ends the form at once, as Pay's Core forms do.
@@ -373,13 +392,13 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
 
   const sheet = (
     <>
-      {sheetOpen && !sentInBackground && <SendSheet flow={flow} confirmed={confirmed} credits={credits} duffs={duffs} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} onLeave={onLeave} />}
+      {sheetOpen && !sentInBackground && <SendSheet flow={flow} confirmed={confirmed} network={network} settled={settled} activity={activity.data} onClose={close} onRetry={() => void retry()} onLookAgain={onLookAgain} onLeave={onLeave} />}
       <GrantSheet grants={flow.grants} />
     </>
   );
   const earlier = held?.to && (
     <div className="field-hint" data-testid="platform-send-earlier">
-      <p>{C.earlier(credits(held.credits), held.to)}</p>
+      <p>{C.earlier(heldAmount(held.credits), held.to)}</p>
       <DashButton variant="tintedBlue" size="small" data-testid="platform-send-retry-held" disabled={flow.running || keysFirst !== null} why={keysFirst} onClick={() => void retryHeld()}>
         {C.retryThat}
       </DashButton>
@@ -401,7 +420,7 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
   };
   const typed = { ...amount, fiat: { ...amount.fiat, onChange: (text: string) => { setTo(false); amount.fiat.onChange(text); } } };
   const amountField = amountSlot && createPortal(
-    <BalanceAmount shown={shown} amount={typed} inputRef={inputRef} line={amountLine} noticeId="pay-amount-notice" disabled={flow.running} hint={pays && max ? C.max : pays && balance.data && !amount.fiat.toggle.shown ? C.from(credits(balance.data.credits)) : null} max={pays ? { run: () => setTo(!max), disabled: flow.running, on: max, everything: max } : undefined} />,
+    <BalanceAmount mask={fromMax && !max ? balanceMask : undefined} shown={shown} amount={typed} inputRef={inputRef} line={amountLine} noticeId="pay-amount-notice" disabled={flow.running} hint={pays && max ? C.max : pays && balance.data && !amount.fiat.toggle.shown ? C.from(heldAmount(balance.data.credits)) : null} max={pays ? { run: () => setTo(!max), disabled: flow.running, on: max, everything: max } : undefined} />,
     amountSlot,
   );
   if (off)
@@ -445,8 +464,10 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
         </p>
       )}
       <div className="pay-footer" data-testid="pay-footer">
+        {earlierNotice(ready)}
         <div className="pay-footer-text" aria-live="polite">
-          {problem ? (
+          {/* A phone has no room for the fee beside what is asked first. */}
+          {shown.phone && heldBy && !problem ? null : problem ? (
             <span className="form-problem" id="pay-reason" data-testid="pay-problem">
               {problem}
               {waiting && (
@@ -473,13 +494,15 @@ export function PayFromPlatform({ tip, walletId, network, to, amount, onSent, on
           variant="filledBlue"
           size="large"
           data-testid="pay-continue"
-          disabled={!ready}
-          why={problem ?? C.quoting}
+          ref={reviewRef}
+          disabled={!ready || heldBy !== undefined}
+          aria-describedby={heldBy}
+          why={problem ?? (heldBy ? null : C.quoting)}
           whyId="pay-reason"
           onClick={() => {
             if (!q || !asked) return;
             setNotice(null);
-            setConfirmed({ tip, quote: q, amount: asked, seen: activity.data });
+            onReview((acceptEarlier) => setConfirmed({ tip, fromMax, payee, acceptEarlier, quote: q, amount: asked, seen: activity.data }));
           }}
         >
           {t("pay.form.review")}

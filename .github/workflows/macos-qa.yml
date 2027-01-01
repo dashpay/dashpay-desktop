@@ -16,8 +16,9 @@
 # `update_to` by a stand-in for github.com on the runner (ci/update-test/), installs them and restarts. Only those steps
 # run, and they spend nothing.
 #
-# The release checks start the app on Apple silicon only. With mac=intel this starts the other half, which no release up to
-# 1.0.2 did (#3146).
+# With mac=intel this tests the Intel half, which did not start in 1.0.0, 1.0.1 and 1.0.2 (#3146).
+#
+# macos-start.yml calls it for every published candidate, on both Macs, with only=welcome.
 #
 #   gh workflow run macos-qa.yml --ref <branch> -f tag=v1.0.0-rc.N -f sha=<commit the tag points at> [-f mac=intel]
 name: macOS release QA
@@ -73,6 +74,13 @@ on:
         description: With manifest, the ID of the run that signed the newer version's files, while they are not published yet
         type: string
         default: ""
+  workflow_call:
+    inputs:
+      tag: {type: string, required: true}
+      sha: {type: string, required: true}
+      mac: {type: string, required: true}
+      only: {type: string, required: true}
+      theme: {type: string, default: light}
 
 permissions:
   contents: read
@@ -81,9 +89,9 @@ permissions:
 
 # Every run spends from the one testnet fixture wallet: one run at a time, never cancelled midway. All
 # wait their turn: without `queue: max` a third run would cancel the second. The update test before a release spends
-# nothing, unless `only` names other steps.
+# nothing, unless `only` names other steps, and neither does a run that ends at Welcome.
 concurrency:
-  group: ${{ inputs.manifest && !inputs.only && format('macos-update-{0}', github.run_id) || 'macos-qa-testnet-fixture' }}
+  group: ${{ inputs.manifest && !inputs.only && format('macos-update-{0}', github.run_id) || inputs.only == 'welcome' && format('macos-start-{0}-{1}', github.run_id, inputs.mac) || 'macos-qa-testnet-fixture' }}
   cancel-in-progress: false
   queue: max
 
@@ -221,7 +229,7 @@ jobs:
         if: always()
         run: |
           { echo "## macOS: $TAG (installed, $KIND files)"; echo; echo '```'; cat "$OUT/macos.txt" "$OUT/verify.txt" "$OUT/install.txt" 2>/dev/null || true; echo '```'; echo; cat "$OUT/flow/summary.md" 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
-          rm -rf "$OUT"/flow/.receive-address "$OUT"/flow/.n "$OUT"/flow/.result
+          rm -rf "$OUT"/flow/.receive-address "$OUT"/flow/.sent-at "$OUT"/flow/.n "$OUT"/flow/.result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

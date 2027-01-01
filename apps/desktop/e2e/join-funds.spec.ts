@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { LANGUAGES } from "../src/i18n";
 import { seriousAxeViolations } from "./axe";
-import { andRead, continueWithoutMixing, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, passFailed, payFrom, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, mixedWait, lockFinishesAndIsFound, passFailed, payFrom, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
 import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 import { overflow } from "./pseudo";
 
@@ -192,7 +192,6 @@ test("the Dash wallet as the only way to pay is selected, and Continue goes on w
   await expect(page.getByTestId("pay-with-core").getByRole("radio")).toBeChecked();
   expect(await seriousAxeViolations(page)).toEqual([]);
   await page.getByTestId("registration-next").click();
-  await continueWithoutMixing(page);
   await expect(page.getByTestId("registration-name-field")).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -599,3 +598,16 @@ for (const [width, height] of [[1280, 820], [920, 600]] as const)
       for (const [state, where] of Object.entries(at)) expect(where, `${tag} ${state}`).toEqual(at["0 spendable"]);
     }
   });
+
+for (const state of ["mixing", "plan failed", "unconfirmed"] as const)
+  test(`Join waits for mixed Dash: ${state}`, async ({ page }) => {
+    const errors = await open(page, "empty-activity");
+    await mixedWait(page, state);
+    expect(errors).toEqual([]);
+  });
+
+test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await mixedJoin(page, false);
+  expect(errors).toEqual([]);
+});

@@ -25,6 +25,7 @@ const shielded = (over: Partial<ShieldedSyncInfo> = {}): ShieldedSyncInfo => ({
   active: true,
   account: "bound",
   established: true,
+  used: true,
   syncing: false,
   scan: null,
   lastPassFailed: false,

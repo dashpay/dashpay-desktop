@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
-import { armed, authorize, fixtureUrl, trackPageErrors } from "./helpers";
+import { armed, authorize, fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 
 // DP4-03 D12–D14: one avatar in every list (contacts and requests, the contact pane, history
 // rows, the frequent strips, the pay-to-contact picker, the bell, the identity chip), each the
@@ -83,6 +83,9 @@ for (const who of ["mallory", "bob"] as const)
 
 test("D44 a payment from the Dash wallet to the username of someone who is no contact shows initials", async ({ page }) => {
   const errors = await open(page);
+  // Home has read its history: the payment has to bring it a new row.
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("shielded_history"))).toBe(true);
+  await expect(page.locator(".tx-row").first()).toBeVisible();
   // Mallory takes payments in Shielded only, and this wallet has nothing there.
   await page.evaluate((id) => {
     const f = window.__dwFixture!;
@@ -95,6 +98,7 @@ test("D44 a payment from the Dash wallet to the username of someone who is no co
   const field = page.getByRole("combobox", { name: "Send to" });
   await field.click();
   await field.fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+  await sendFromDash(page);
   await expect(page.getByTestId("pay-from-core").getByRole("radio")).toBeChecked();
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();

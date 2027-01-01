@@ -682,13 +682,7 @@ async function dashWalletByKeyboard(page: Page) {
   await expect(core).toBeChecked();
   await expect(core).toBeFocused();
   await page.keyboard.press("Enter");
-  const proceed = page.getByTestId("mix-dash-first-continue");
-  await expect(proceed.or(page.getByTestId("registration-name-field"))).toBeVisible();
-  if (await proceed.isVisible()) {
-    await checkModal(page, page.getByTestId("mix-dash-first"), "Mix Dash first");
-    await tabTo(page, proceed);
-    await page.keyboard.press("Enter");
-  }
+  await expect(page.getByTestId("registration-name-field")).toBeVisible();
 }
 
 /** Registers "alice-77" with the keyboard from `dashpay-no-identity`: the progress screen, its

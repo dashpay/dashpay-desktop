@@ -59,6 +59,7 @@ use tokio::time::Instant;
 
 use super::contacts::Eligibility;
 use super::credit_costs;
+use super::credits::MaxHeldReason;
 use super::errors::{
     ContactError, CreditsError, InvitationError, NameError, PlatformError, RegistrationError,
 };
@@ -249,12 +250,12 @@ pub(crate) struct Spendable {
     /// Every coin of the sources, user-locked ones too: the library does
     /// not know the engine's locks, so the fee bound counts them all.
     pub(crate) inputs: usize,
-    /// Coins of the sources the engine holds back but the pinned asset-lock
-    /// builder would select (a user's or the dust protection's lock, a
-    /// send's reservation: `held_funding_coins`), so a funding with any
-    /// present is refused (Sol r1 R1-07). A tracked lock's inputs are not
-    /// among them: the library reserves those itself.
+    /// A held coin of a collateral's size without its own lock refuses the funding.
     pub(crate) protected: usize,
+    /// Funding-account duffs held back from the free amount.
+    pub(crate) held_duffs: u64,
+    /// The highest-priority reason among held funding-account coins.
+    pub(crate) held_reason: Option<MaxHeldReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,11 +266,7 @@ pub(crate) enum FundError {
     /// of this call was signed, so nothing of it can be out. An earlier
     /// call of the step may be.
     Refused(PlatformError),
-    /// A funding coin is held back (locked, or reserved by a send), read
-    /// under the coin fence the call then holds (DEC-173 (3)), refused
-    /// before the library call; or the library's build selected a coin that
-    /// read did not find free (one credited since), refused by the funding
-    /// signer before any signature, the call abandoned.
+    /// A held coin of a collateral's size without its own lock refuses the funding.
     CoinsLocked,
     /// The proof wait ended without a proof (the 300 s InstantSend wait,
     /// or one bounded ChainLock wait); the lock is still tracked.
@@ -278,6 +275,10 @@ pub(crate) enum FundError {
     /// at all (coin selection, the build, a key). Positive evidence of
     /// `NotSent` (H12).
     NotSent(PlatformError),
+    Insufficient {
+        needed: u64,
+        available: u64,
+    },
     /// The library refused to send the signed lock (no peer connected), and
     /// dropped it with its row: `NotSent` once the wallet is seen to track
     /// no such lock (`lease/unsent.rs`).
@@ -285,7 +286,9 @@ pub(crate) enum FundError {
     /// The funding signer's input cap refused the build (a shield's lock
     /// needing more than `max` coins): nothing tracked or sent, the inputs
     /// free, the call `Cancelled` (`CountingFundingSigner::with_input_cap`).
-    TooManyInputs { max: u64 },
+    TooManyInputs {
+        max: u64,
+    },
     /// A drain's signer refused a coin outside its plan or past its grant
     /// (`CountingFundingSigner::with_drain_cap`): nothing tracked or sent,
     /// the call `Cancelled`.
@@ -293,7 +296,9 @@ pub(crate) enum FundError {
     /// A drain's signer refused a build whose credit is below the
     /// library's drain minimum: nothing signed, tracked or sent, the call
     /// `Cancelled`.
-    BelowMinimum { min: u64 },
+    BelowMinimum {
+        min: u64,
+    },
     /// Any other failure after the call started.
     Failed(PlatformError),
 }
@@ -329,7 +334,8 @@ pub(crate) trait RegistrationLib: Send + Sync {
     /// `lock_duffs` and the worst-case fee (E0-04 §2a.6,
     /// `funding_call_permit`): taken under the wallet's coin fence, which it
     /// keeps until the library tracks the lock the call signed. Refused
-    /// (`CoinsLocked`) while a funding coin is held back.
+    /// (`CoinsLocked`) only when the funding policy cannot leave a held coin
+    /// out.
     fn funding_permit(
         &self,
         lease: &Lease,
@@ -2589,13 +2595,13 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
                 true,
             ));
         }
+        if let Some(e) = self.lib.replay_refusal().await {
+            return Ok(match e {
+                PlatformError::ContextUnavailable => Step::Wait(RegistrationWait::Sync),
+                e => self.failed(&e),
+            });
+        }
         if spendable.protected > 0 {
-            if let Some(e) = self.lib.replay_refusal().await {
-                return Ok(match e {
-                    PlatformError::ContextUnavailable => Step::Wait(RegistrationWait::Sync),
-                    e => self.failed(&e),
-                });
-            }
             return Ok(Step::Fail(RegistrationError::CoinsLocked.code(), true));
         }
         if spendable.duffs < needed {
@@ -2603,6 +2609,8 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
                 RegistrationError::FundingInsufficient {
                     needed,
                     available: spendable.duffs,
+                    held: Some(spendable.held_duffs),
+                    held_reason: spendable.held_reason,
                 }
                 .code(),
                 true,
@@ -2722,8 +2730,23 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             Err(FundError::CoinsLocked) => {
                 Ok(Step::Fail(RegistrationError::CoinsLocked.code(), true))
             }
+            Err(FundError::CoinsChanged) => {
+                Ok(Step::Fail(RegistrationError::CoinsChanged.code(), true))
+            }
             // H12: P2b's `NotSent` row superseded the marker and nothing was
             // signed, so the same step may retry.
+            Err(FundError::Insufficient { needed, available }) => {
+                self.unfund(
+                    RegistrationError::FundingInsufficient {
+                        needed,
+                        available,
+                        held: None,
+                        held_reason: None,
+                    }
+                    .code(),
+                )
+                .await
+            }
             Err(FundError::NotSent(e)) => {
                 tracing::info!(draft = row.id, "the funding never reached the wire: {e}");
                 self.unfund(e.code()).await
@@ -3569,9 +3592,10 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
                 | FundError::Failed(e),
             ) => self.failed(&e),
             Err(FundError::CoinsLocked) => Step::Fail(RegistrationError::CoinsLocked.code(), true),
-            // A shield's funding only; no proof wait returns it.
+            // No proof wait returns a build refusal.
             Err(
-                e @ (FundError::TooManyInputs { .. }
+                e @ (FundError::Insufficient { .. }
+                | FundError::TooManyInputs { .. }
                 | FundError::CoinsChanged
                 | FundError::BelowMinimum { .. }),
             ) => self.failed(&PlatformError::Internal {
@@ -4085,10 +4109,38 @@ pub(crate) fn lock_status(
 fn call_error(
     e: platform_wallet::PlatformWalletError,
     signer: &super::signers::CountingFundingSigner,
+    amount_permit: Option<&CallPermit>,
 ) -> FundError {
-    match signer.locked_midway() {
-        true => FundError::NotSent(PlatformError::SignerUnavailable),
-        false => fund_error(e),
+    let check = amount_permit.and_then(|p| p.funding.as_ref());
+    if let Some(input) = signer.refused_input() {
+        return if check.is_some_and(|c| c.tracked.contains(input)) {
+            FundError::CoinsLocked
+        } else {
+            FundError::CoinsChanged
+        };
+    }
+    if signer.locked_midway() {
+        return FundError::NotSent(PlatformError::SignerUnavailable);
+    }
+    match (e, amount_permit) {
+        (
+            platform_wallet::PlatformWalletError::AssetLockInsufficientFunds {
+                available,
+                required,
+            },
+            Some(permit),
+        ) => FundError::Insufficient {
+            needed: required.max(permit.funding_charge()),
+            available,
+        },
+        (
+            platform_wallet::PlatformWalletError::AssetLockFundsAwaitingFinality { .. },
+            Some(permit),
+        ) if let Some(check) = check => FundError::Insufficient {
+            needed: permit.funding_charge(),
+            available: check.available,
+        },
+        (other, _) => fund_error(other),
     }
 }
 
@@ -4154,37 +4206,32 @@ pub(super) fn dashpay_contract() -> Result<Arc<dpp::prelude::DataContract>, Plat
     Ok(Arc::clone(CONTRACT.get_or_init(|| Arc::new(contract))))
 }
 
-/// What a funding may spend of the engine's coin view. `protected` counts
-/// the funding coins the library's builder would not skip
-/// ([`crate::coins::CoinSnapshot::held_funding_coins`]: the users' and the
-/// dust protection's locks, the sends' reservations); a tracked lock's
-/// inputs are the library's own reservation, not among them.
+/// What a funding may spend of the engine's coin view. A coin that dust
+/// protection keeps out is no part of it: neither free nor held.
 fn spendable_of(snapshot: &crate::coins::CoinSnapshot) -> Spendable {
-    let mut out = Spendable {
-        protected: snapshot.held_funding_coins().count(),
-        ..Spendable::default()
-    };
-    for c in snapshot.coins.iter().filter(|c| c.send_account) {
-        out.inputs += 1;
-        if c.asset_lock_selectable(snapshot.height) {
-            out.duffs = out.duffs.saturating_add(c.utxo.value());
-        }
+    let policy = snapshot.funding_policy();
+    let dust: HashSet<OutPoint> = (snapshot.coins.iter())
+        .filter(|c| c.dust_locked)
+        .map(|c| c.utxo.outpoint)
+        .collect();
+    let held = || policy.held.iter().filter(|c| !dust.contains(&c.outpoint));
+    let held_reason = held()
+        .map(|c| MaxHeldReason::of(c.hold))
+        .min_by_key(|reason| reason.priority());
+    Spendable {
+        protected: policy.refused.len(),
+        held_duffs: held().map(|c| c.value).sum(),
+        held_reason,
+        inputs: snapshot.coins.iter().filter(|c| c.send_account).count(),
+        duffs: policy.values.into_iter().fold(0, u64::saturating_add),
     }
-    out
 }
 
 impl PwLib {
-    /// The wallet's coin fence for a funding (E0-04 §2a.6, DEC-173 (3)),
-    /// refused while a funding coin is held back (`held_funding_coins`):
-    /// the pinned builder cannot be told to exclude one
-    /// (`ReservationToken::next` is crate-private). The check and the
-    /// selection see one policy: "Lock unspent", the dust locks and every
-    /// engine build wait for the fence, which the funding permit keeps
-    /// until the library tracks the lock the call signed (whose inputs then
-    /// read reserved, until it is spent or untracked), or the call ends.
+    /// The wallet's coin fence for a funding (E0-04 §2a.6, DEC-173 (3)).
     pub(crate) async fn fence(&self) -> Result<CoinFence, FundError> {
         let refused = |e: crate::EngineError| FundError::Refused(e.into());
-        let fence = self
+        let mut fence = self
             .session
             .coin_fence(self.wallet_id)
             .await
@@ -4192,11 +4239,16 @@ impl PwLib {
         // The builder would select a coin a replay re-credited (0.1.x-bal §1).
         self.replay_permit().await?;
         let snapshot = self.session.fenced_coins(&fence).await.map_err(refused)?;
-        if spendable_of(&snapshot).protected > 0 {
+        let policy = snapshot.funding_policy();
+        if !policy.refused.is_empty() {
             return Err(FundError::CoinsLocked);
         }
+        fence.funding = Some(crate::coins::FundingCheck {
+            available: policy.values.into_iter().fold(0, u64::saturating_add),
+            tracked: policy.tracked,
+        });
         self.session
-            .exclude_denominations_under_fence(&fence, &snapshot)
+            .exclude_funding_under_fence(&fence, &snapshot)
             .await
             .map_err(refused)?;
         Ok(fence)
@@ -4237,15 +4289,15 @@ impl PwLib {
             // The signer refused before the transaction was complete: the
             // builder released its selection and nothing can be out, so the
             // step ends `NotSent`, not possibly sent (review r3 R3-m1).
-            Err(_) if signer.inner().coins_changed() => {
+            Err(e) if signer.inner().coins_changed() => {
                 permit.abort_unsent();
-                Err(FundError::CoinsLocked)
+                Err(call_error(e, signer.inner(), Some(permit)))
             }
             Err(_) if signer.refused() => {
                 permit.abort_unsent();
                 Err(FundError::NotSent(signer.refusal()))
             }
-            Err(e) => Err(call_error(e, signer.inner())),
+            Err(e) => Err(call_error(e, signer.inner(), Some(permit))),
         }
     }
 
@@ -4275,18 +4327,36 @@ impl PwLib {
             )
             .await
             .map(|(_, _, outpoint)| outpoint)
-            .map_err(|e| call_error(e, signer))
+            .map_err(|e| call_error(e, signer, None))
     }
 
-    /// The build of [`Self::fund_lock`] with `signer`, a funding signer of
-    /// the call's permit, without its `lock_inputs` bound: a shield's lock
-    /// caps its inputs at its own signer
-    /// (`CountingFundingSigner::with_input_cap`).
     /// [`RegistrationLib::replay_refusal`] as a funding refusal.
     async fn replay_permit(&self) -> Result<(), FundError> {
         self.replay_refusal()
             .await
             .map_or(Ok(()), |e| Err(FundError::Refused(e)))
+    }
+
+    pub(crate) async fn fund_capped(
+        &self,
+        funding_type: platform_wallet::AssetLockFundingType,
+        duffs: u64,
+        permit: &CallPermit,
+    ) -> Result<OutPoint, FundError> {
+        use super::shielded_pool::MAX_LOCK_INPUTS;
+        let signer = permit
+            .funding_signer()
+            .map_err(|e| FundError::Refused(e.into()))?
+            .with_input_cap(MAX_LOCK_INPUTS);
+        let funded = self
+            .build_lock(funding_type, duffs, 0, &signer, Some(permit))
+            .await;
+        if signer.capped() {
+            return Err(FundError::TooManyInputs {
+                max: MAX_LOCK_INPUTS as u64,
+            });
+        }
+        funded
     }
 
     pub(crate) async fn fund_lock_with(
@@ -4296,16 +4366,25 @@ impl PwLib {
         identity_index: u32,
         signer: &super::signers::CountingFundingSigner,
     ) -> Result<OutPoint, FundError> {
+        self.build_lock(funding_type, duffs, identity_index, signer, None)
+            .await
+    }
+
+    async fn build_lock(
+        &self,
+        funding_type: platform_wallet::AssetLockFundingType,
+        duffs: u64,
+        identity_index: u32,
+        signer: &super::signers::CountingFundingSigner,
+        amount_permit: Option<&CallPermit>,
+    ) -> Result<OutPoint, FundError> {
         self.replay_permit().await?;
         self.wallet
             .asset_locks()
             .create_funded_asset_lock_proof(duffs, 0, funding_type, identity_index, signer)
             .await
             .map(|(_, _, outpoint)| outpoint)
-            .map_err(|e| match signer.coins_changed() {
-                true => FundError::CoinsLocked,
-                false => call_error(e, signer),
-            })
+            .map_err(|e| call_error(e, signer, amount_permit))
     }
 }
 

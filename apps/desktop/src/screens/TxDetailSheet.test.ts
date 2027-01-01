@@ -90,6 +90,18 @@ describe("the abandon confirmation", () => {
   });
 });
 
+describe("a refused resend", () => {
+  it.each(["no_peers", "spv_not_running", "send.route_refused"])("says that it couldn't send it again (%s)", (code) => {
+    expect(actionProblem({ code, message: "engine text", data: null }, "resend")).toBe("Couldn't send the transaction again. Try again in a moment.");
+  });
+});
+
+describe("a resend nobody can tell of", () => {
+  it("says neither that it was sent nor that it wasn't", () => {
+    expect(actionProblem({ code: "send.broadcast_unknown", message: "engine text", data: null }, "resend")).toBe("Couldn't confirm it was sent.");
+  });
+});
+
 describe("a refused abandon", () => {
   const refused = (refusal: string, message: string) => ({ code: "tx_action_refused", message, data: { kind: "txAction", refusal } });
 
@@ -117,6 +129,14 @@ describe("a refused abandon", () => {
     expect(actionProblem(refused("platformFunding", "engine text"), "abandon")).toBe(
       "This can't be abandoned: it pays for a Platform transfer, top-up or username that hasn't finished. DashPay Desktop keeps sending it until it does.",
     );
+  });
+
+  it("says why a payment its seller confirmed meanwhile wasn't abandoned, from the catalog", () => {
+    expect(actionProblem(refused("withSeller", "engine text"), "abandon")).toBe("The merchant confirmed the payment.");
+  });
+
+  it("says that a later payment was made while an Abandon waited, from the catalog", () => {
+    expect(actionProblem(refused("changed", "engine text"), "abandon")).toBe("Something changed since you reviewed this. Review it again.");
   });
 
   it("names the wallet whose saved transaction doesn't read, and what to do, from the catalog", () => {

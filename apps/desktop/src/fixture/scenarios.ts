@@ -8,7 +8,7 @@ import type { PhoneWorld } from "./phone";
 import type { MarketplaceWorld } from "./marketplace";
 import { heldTokens, TOKEN, type TokenWorld } from "./tokens";
 import type { Bip70Failure, CtxInvoiceProblem } from "../api/generated/types";
-import type { AppError, AuthGrant, PaymentSyncName, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
+import type { AppError, AuthGrant, PaymentSyncName, CardsRelayOrder, CardsRelayRefund, ChosenNetwork, ContestStatus, DashPayStatus, DexAsset, GiftCardProduct, DexOrder, DexProvider, IdentitySummary, InvitationStatus, PendingTopUp, ProtocolCompatibility, QuorumSource, DispatchStateName, FlowKindName, FlowLockReport, FlowOutcomeName, LaunchInfo, StoreLine, LinkRoute, ConnectedApp, Lease, LockOutcome, LockStatus, RecentNotice, ShellSync, SyncPassReport, SyncStatus, ThemeName, TxDropInfo, TxNote, TxRow, TxTypeName, WalletSummary, Utxo, RestoreStatus, Withdrawal, SendRouteSource, SendRouteView } from "../api/generated/types";
 import type { NotPrivateData, StoreRefusedData, StoreRestoreData } from "../api/storeOpen";
 import type { DisconnectFixtureOutcome, FixtureConnect } from "./connect";
 import type { EngineSignSheet, FixtureSign } from "./sign";
@@ -19,7 +19,7 @@ import { contestedRow, coreActivity, IDENTITY, noIdentity, registered, registeri
 import { identitiesWorld } from "./identities";
 import { newCreditsWorld, topUpStep, withdrawalId, withdrawPayout, type CreditsWorld } from "./topup";
 import { buildCoins, newReceiveWorld, newSendWorld, receiveAddress, type ReceiveWorld, type SendWorld } from "./send";
-import { seededRoute } from "./sendRoute";
+import { seededRoute, STEP2_TXID } from "./sendRoute";
 import { newToolsWorld, type ToolsWorld } from "./tools";
 import { fixtureTrezorXpub, newSettingsWorld, withAutomaticBackups, withRestoreBackup, type SettingsWorld } from "./settings";
 import { partlyUsedLock, restoredFundLock, restoredLock, restoredMany } from "./recovery";
@@ -42,6 +42,7 @@ export const FIXTURE_PASSPHRASE = "demo";
 export const FIXTURE_WALLET_ID = "a1".repeat(32);
 /** The `two-wallets` scenario's second wallet. */
 export const SECOND_WALLET_ID = "b2".repeat(32);
+export type FixtureMaxHeldReason = "userLocked" | "dust" | "masternode" | "reserved" | "denomination" | "unavailable";
 
 export interface FixtureWallet {
   summary: WalletSummary;
@@ -67,6 +68,8 @@ export const AVATAR_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQ
 
 /** What the fixture's engine knows. Handlers mutate it, like the engine's own state. */
 export interface World {
+  /** A Core Max quote refuses with this held-coin reason in transfer fixtures. */
+  maxHeldReason?: FixtureMaxHeldReason;
   /** A change of what opens the wallet fails, and may be in force all the same (`vault.change_unclear`). */
   changeUnclear?: boolean;
   /** Moves between the wallet's own balances whose arrival a test holds back (fixture/incoming.ts). */
@@ -76,6 +79,8 @@ export interface World {
   /** The draft whose payment waits for Dash on its way (`draft_waits`), the last one it was said of. */
   paymentWaits?: number | null;
   dexSellProvider?: DexProvider;
+  dexAssets?: DexAsset[];
+  dexAddressRefusal?: string;
   /** The share of the value sent that a swap pays out (0.994 when unset). */
   dexPayoutShare?: number;
   /** Buy Dash: less than the quoted amount arrives, and is refunded. */
@@ -277,6 +282,8 @@ export interface World {
   swapOrders?: Record<string, DexOrder[]>;
   /** CardsRelay's order read asks more than the card may cost (giftCards.ts); unset: it doesn't. */
   cardsrelayPriceChanged?: boolean;
+  /** CardsRelay orders from before this launch, the account signed in (giftCards.ts). */
+  cardsrelayOrders?: CardsRelayOrder[];
   /** The listing CardsRelay orders were made from is no longer sold. */
   cardsrelayListingGone?: boolean;
   /** A CardsRelay order asks for another amount from this read on: the page's, or the engine's at Send. */
@@ -317,6 +324,14 @@ export interface World {
   giftCardPasswordRefused?: boolean;
   /** A paid PiggyCards card carries a code and PIN as long as some issuers' (a window shows them whole). */
   giftCardLongCode?: boolean;
+  /** What PiggyCards sells for its brand in stock, in place of the usual one product (giftCards.ts). */
+  giftCardProducts?: GiftCardProduct[];
+  /** How many cards of a paid order PiggyCards has sent (all of them). */
+  giftCardsSent?: number;
+  /** The merchant logos this computer has, for the payments of orders that kept only a name (giftCards.ts): each one its page shows joins them. Unset: all. */
+  giftCardLogosHere?: string[];
+  /** PiggyCards cancels a paid order, after the cards of `giftCardsSent`. */
+  giftCardCancelled?: boolean;
   /** A paid PiggyCards card's own extra fields (giftCards.ts), as a provider names them. */
   giftCardExtras?: { label: string; value: string }[];
   /** CTX merchants listed under another name, by CTX's id (giftCards.ts): long names on a phone. */
@@ -1076,6 +1091,32 @@ function withRoute(w: World, source: SendRouteSource, state: SendRouteView["stat
   return w;
 }
 
+/** `w` with one two-step payment that was handed over without an answer, and its transaction in the history. */
+function withUnknownRoute(t: ThemeName | null, held: boolean): World {
+  const w = withRoute(base(t), "shielded", { kind: "unknown", txid: STEP2_TXID, held });
+  const [route] = w.sendRoutes![FIXTURE_WALLET_ID];
+  if (held)
+    w.wallets[0].rows = [
+      {
+        txid: STEP2_TXID,
+        recordIndex: 0,
+        txType: "sendToAddress",
+        category: "sent",
+        status: { kind: "unconfirmed", confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null },
+        timestamp: route.createdAt,
+        blockHeight: null,
+        amount: -route.amountDuffs,
+        fee: null,
+        address: route.recipient,
+        label: null,
+        countsTowardBalance: false,
+        involvesWatchOnly: false,
+      },
+      ...w.wallets[0].rows,
+    ];
+  return w;
+}
+
 function trezorWallet(theme: ThemeName | null, paired: boolean): World {
   const w = withStatus(base(theme), { kind: "noIdentity", reason: "watchOnly" });
   w.phrases = {};
@@ -1183,10 +1224,12 @@ function moveNames(t: ThemeName | null): World {
   // The Platform move 0x19 pays out: the engine names no move for that payout, Platform's activity does.
   w.pending.platform!.activity = [
     { id: "pm-move-names", kind: "moveToCore", state: "done", credits: "20000000000", address: null, to: "yMoveNamesPayout001", expectedDuffs: 19_998_000, feeCredits: "2000000", at: now - 0x19 * 3_600, mayLand: false, estimated: false },
+    { id: `fund-${"13".repeat(32)}`, kind: "fromCore", state: "done", credits: "99940000000", address: w.pending.platform!.receive.address, to: null, expectedDuffs: null, feeCredits: null, at: now - 0x13 * 3_600 + 5, mayLand: false, estimated: false },
   ];
   const s = w.pending.shielded!;
   s.activity = [
     { id: "sh-move-names-restored", kind: "withdrawal", direction: "selfTransfer", credits: "49999981000", feeCredits: "226670000", counterparty: "yMoveNamesRestored1", memo: null, blockHeight: 909_983, status: "confirmed", createdAt: now - 0x17 * 3_600, coreTxid: "17".repeat(32) },
+    { id: "sh-move-names-add", kind: "shieldFromCore", direction: "selfTransfer", credits: "499800000000", feeCredits: null, counterparty: null, memo: null, blockHeight: 909_983, status: "confirmed", createdAt: now - 0x11 * 3_600 + 5, coreTxid: "11".repeat(32) },
   ];
   return w;
 }
@@ -1396,6 +1439,24 @@ const SCENARIOS = {
     w.send.platformFunding = [row.txid];
     return w;
   },
+  /** An unconfirmed payment that is being handed to its seller, who confirms it once Abandon is
+   * chosen: it stays, and the detail says why. */
+  "abandon-with-seller": (t) => {
+    const w = base(t);
+    const wallet = w.wallets[0];
+    const sent = wallet.rows.find((r) => r.category === "sent")!;
+    const row: TxRow = {
+      ...sent,
+      txid: "5b".repeat(32),
+      timestamp: (sent.timestamp ?? 0) + 60,
+      blockHeight: null,
+      label: null,
+      status: { kind: "unconfirmed", confirmations: 0, instantLocked: false, chainLocked: false, maturesIn: null },
+    };
+    wallet.rows = [row, ...wallet.rows];
+    w.send.withSeller = [row.txid];
+    return w;
+  },
   /** As `abandon-platform-funding`, with the lock already built when the detail opens: Abandon
    * isn't offered. */
   "abandon-platform-funding-hidden": (t) => {
@@ -1484,6 +1545,10 @@ const SCENARIOS = {
   "two-step-ready": (t) => withRoute(base(t), "platform", { kind: "ready" }),
   /** A two-step payment from Shielded cancelled after step 1: the funds stay in the Dash wallet. */
   "two-step-cancelled": (t) => withRoute(base(t), "shielded", { kind: "cancelled", moved: true }),
+  /** A two-step payment from Shielded that was handed over, and no answer came. */
+  "two-step-unknown": (t) => withUnknownRoute(t, true),
+  /** As `two-step-unknown`, and the wallet has lost its transaction. */
+  "two-step-unknown-gone": (t) => withUnknownRoute(t, false),
   /** Funded, and payments use the signing window: a two-step payment's step 2 runs on its own. */
   "funded-signing-window": (t) => ({ ...base(t, "default", true), paymentAuth: false }),
   /** Started in this run: step 2 sends on its own once the funds arrive. */
@@ -1942,6 +2007,13 @@ const SCENARIOS = {
       { ...move, id: "pm-move-names-unmined", credits: "30000000000", to: "yMoveNamesPayout002", expectedDuffs: 29_998_000, at: now - 2 * 3_600 },
       { ...move, at: now - 4 * 3_600 },
     ];
+    return w;
+  },
+  /** `move-names` in a wallet restored from its phrase that holds no record of what its Shield and its Top Up brought. */
+  "move-names-not-known": (t) => {
+    const w = moveNames(t);
+    w.pending.platform!.activity = w.pending.platform!.activity.filter((a) => a.kind !== "fromCore");
+    w.pending.shielded!.activity = w.pending.shielded!.activity.filter((a) => a.kind !== "shieldFromCore");
     return w;
   },
   /** Two Shields mined in one block, and two adds Shielded recorded 5 s later that name no lock: either add could
@@ -3003,7 +3075,7 @@ const SCENARIOS = {
   "dashpay-top-up-unused": (t) => withCredits(base(t), { pending: [topUpLock({ proved: true, consumptionUnknown: true })], proves: "unused" }),
   /** A top-up funding whose outcome is unknown: Repair resolves it (C7, D16). */
   "dashpay-top-up-stuck": (t) =>
-    withCredits(base(t), { stuck: [{ step: topUpStep(0, 1), identityIndex: 0, identity: IDENTITY.alice, state: "maybeSent" }] }),
+    withCredits(base(t), { stuck: [{ step: topUpStep(0, 1), identityIndex: 0, identity: IDENTITY.alice, state: "maybeSent", workedOn: null }] }),
   /** The next top-up's funding outcome is unknown: the sheet routes to Repair (T8, D16, D22). */
   "dashpay-top-up-lost": (t) => withCredits(base(t), { next: "broadcastUnknown" }),
   // DP6-02: withdrawals. Refusals the fixture does not model come from `&fail=credits_withdraw:<class>`.

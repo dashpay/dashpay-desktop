@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { openPhone } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // Today's engine change on a phone: a coin someone else sent, not yet locked, reads "Not locked yet" in full in
 // Send ▸ Options ▸ Advanced ▸ Selected coins; a payment it would have to cover says how much is still confirming,
@@ -32,6 +33,7 @@ test("a coin not locked yet says so in full in the coin list", async ({ page }) 
 
 test("what is still confirming reads without padding zeros", async ({ page }) => {
   await send(page);
+  await sendFromDash(page);
   await page.getByTestId("pay-max").tap();
   const max = Number(await page.getByTestId("pay-amount").inputValue());
   await page.getByTestId("pay-amount").tap();

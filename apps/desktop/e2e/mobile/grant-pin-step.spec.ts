@@ -3,7 +3,7 @@ import { SIGN_LINKS } from "../../src/fixture/sign";
 import { TOKEN } from "../../src/fixture/tokens";
 import { FIXTURE_NOW } from "../../src/fixture/wallet";
 import { deliverConnect, quoted } from "../connect";
-import { armed, openTransfer, type TransferRoute } from "../helpers";
+import { armed, openTransfer, type TransferRoute, sendFromDash } from "../helpers";
 import { fromMore, openPhone, settle, tab, tapPin } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
 import { expectOnePad, expectSummaryFits } from "./geometry";
@@ -142,7 +142,8 @@ async function expectLineWhole(line: Locator) {
   expect(drawn.right, "the line is whole at its end").toBeGreaterThanOrEqual(-0.5);
 }
 
-async function keys(page: Page, amount: string) {
+async function keys(page: Page, amount: string, fromDash = true) {
+  if (fromDash) await sendFromDash(page);
   await page.getByTestId("pay-amount").tap();
   for (const k of amount) await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
 }
@@ -227,7 +228,7 @@ const FLOWS: Record<string, Flow> = {
     scenario: "funded",
     go: async (page) => {
       await sendTo(page, SHIELDED);
-      await keys(page, "0.2");
+      await keys(page, "0.2", false);
       await page.getByTestId("pay-continue").tap();
       await press(page.getByTestId("shielded-go"));
     },

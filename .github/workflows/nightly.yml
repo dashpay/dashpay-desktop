@@ -13,10 +13,11 @@
 # - ui-playwright-webkit: Playwright WebKit (3 shards) plus Chromium visual baselines (e2e/visual.spec.ts)
 #   and the fixture guard negative control;
 # - phone-ui: the phone layout's Playwright suite, all three projects (phone-ui.yml);
+# - tauri-regtest: the real app under Xvfb against a dashd regtest node: onboarding, Settings and Tools;
 # - deep-links: on Linux, macOS and Windows, the packaged app registers dash:, pay:, dashwallet:,
 #   dashpay: and dash-key:, and OS-opened links reach the running app and route (ci/github/deep-links.sh);
 # - macos: engine tests (`cargo test --workspace`) on macos-latest;
-# - windows: engine tests (without dw-app) and MSVC clippy on windows-latest.
+# - windows: engine and app tests (`cargo test --workspace`) and MSVC clippy on windows-latest.
 #
 # `schedule` runs only from the repository's default branch. Once the setup steps have passed,
 # every suite step runs even when an earlier one failed, so one run reports them all.
@@ -62,7 +63,7 @@ env:
 
 jobs:
   decide:
-    name: Skip if this commit already passed Nightly
+    name: Skip if this commit already passed Nightly, or main had today's
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -70,6 +71,7 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.check.outputs.run }}
+      today: ${{ steps.check.outputs.today }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -422,7 +424,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
       options: --ipc=host --init
     defaults:
       run:
@@ -440,7 +442,9 @@ jobs:
         run: |
           want=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
           have=$(pnpm exec playwright --version)
-          [[ "$have" == "Version $want" ]] || { echo "::error::image has $have, package.json pins $want"; exit 1; }
+          [[ "$have" == "Version $want" ]] || { echo "::error::playwright is $have, package.json pins $want"; exit 1; }
+          img=$(node -p 'JSON.parse(require("fs").readFileSync("/ms-playwright/.docker-info", "utf8")).driverVersion')
+          [[ "$img" == "$want" ]] || { echo "::error::container image has Playwright $img, package.json pins $want (update tag and @sha256 digest together)"; exit 1; }
       - id: setup
         run: pnpm build:fixture
       - name: playwright test (WebKit)
@@ -477,6 +481,100 @@ jobs:
     with:
       projects: iphone-webkit android-chromium iphone-chromium
       shards: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]'
+
+  tauri-regtest:
+    name: Tauri E2E against dashd (onboarding, settings, tools)
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    # About 30 to 40 minutes, 18 to 27 of them the build; the three flows take 3 to 4 together.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        working-directory: .
+        run: ci/github/linux-free-disk.sh
+      - name: Linux packages (WebKitGTK, its WebDriver, Xvfb, xdotool)
+        uses: ./.github/actions/linux-host-deps
+      # Only that toolchain, as in the regtest job, whose cache this one restores too.
+      - name: Rust toolchain (rust-toolchain.toml)
+        working-directory: rust
+        run: ../ci/github/rust-toolchain-only.sh
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: rust -> target
+          shared-key: ci-${{ runner.os }}
+          save-if: false
+      - uses: ./.github/actions/pinned-sources
+      # Saved by ci.yml's e2e-tauri-linux.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/tauri-driver
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: tauri-driver-${{ runner.os }}-${{ runner.arch }}-2.1.0
+      - name: tauri-driver
+        run: env -u CARGO_TARGET_DIR cargo install tauri-driver --version 2.1.0 --locked
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # Saved by the regtest job.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/dwd-dashcore
+          key: dashcore-${{ runner.os }}-${{ hashFiles('regtest/scripts/fetch-dashcore.sh') }}
+      - name: Dash Core release (verified) and the regtest image
+        working-directory: .
+        run: |
+          sh regtest/scripts/fetch-dashcore.sh "$DASHCORE_DIR"
+          docker compose -f regtest/docker-compose.yml build dashd
+      - name: Build the app and dwcli once
+        id: setup
+        run: |
+          pnpm tauri build --debug --no-bundle
+          cd ../../rust && cargo build -p dwcli --locked
+      - name: Onboarding, lock and recovery
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DW_E2E_SKIP_BUILD: "1"
+          DW_E2E_OUT: ${{ github.workspace }}/tauri-regtest-out/onboarding
+        run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:onboarding
+      - name: Settings
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DW_E2E_SKIP_BUILD: "1"
+          DW_E2E_OUT: ${{ github.workspace }}/tauri-regtest-out/settings
+        run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:settings
+      - name: Tools (Coin Selection, PSBT, Sign/Verify, Repair)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          DW_E2E_SKIP_BUILD: "1"
+          DW_E2E_OUT: ${{ github.workspace }}/tauri-regtest-out/tools
+          DASHD: ${{ github.workspace }}/.dashcore/bin/dashd
+        run: xvfb-run -a -s "-screen 0 1280x800x24" pnpm e2e:tauri:tools
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Also after the job ran out of time, which counts as cancelled.
+        if: ${{ always() }}
+        with:
+          name: tauri-regtest
+          path: tauri-regtest-out/
+          if-no-files-found: warn
 
   deep-links:
     name: Deep links (${{ matrix.os }})
@@ -656,6 +754,8 @@ jobs:
     env:
       # rs-x11-hash includes <unistd.h>, which MSVC lacks (ci/windows/unistd-shim/unistd.h).
       CFLAGS_x86_64_pc_windows_msvc: -I${{ github.workspace }}/ci/windows/unistd-shim
+      # dw-app's test programs do not load without it (rust/crates/dw-app/build.rs).
+      DW_WINDOWS_TEST_MANIFEST: "1"
     steps:
       - name: Git for Windows settings
         run: |
@@ -676,43 +776,45 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - uses: ./.github/actions/pinned-sources
-      - name: cargo test --workspace (without dw-app, build)
+      - name: cargo test --workspace (build)
         id: build
         working-directory: rust
         timeout-minutes: 90
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
-        run: cargo test --workspace --exclude dw-app --locked --no-fail-fast --no-run
+        run: cargo test --workspace --locked --no-fail-fast --no-run
       - name: cargo clippy (the Windows code paths)
         working-directory: rust
-        timeout-minutes: 30
+        # 29 minutes from a cold start.
+        timeout-minutes: 45
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p dw-app --all-targets --features selftest --locked -- -D warnings
-      - name: cargo test --workspace (without dw-app)
+      - name: cargo test --workspace
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: rust
-        # About 120 minutes: tests that add a wallet derive 1,000 addresses ahead on each chain, as the app does (#2691).
-        timeout-minutes: 210
+        # About 100 minutes: tests that add a wallet derive 1,000 addresses ahead on each chain, as the app does (#2691).
+        timeout-minutes: 195
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
-        run: cargo test --workspace --exclude dw-app --locked --no-fail-fast
+        run: cargo test --workspace --locked --no-fail-fast
       - name: No cache save after a failed build
         if: ${{ always() && steps.build.outcome != 'success' }}
         run: echo "CACHE_ON_FAILURE=false" >> "$GITHUB_ENV"
 
-  # While a scheduled run is red, one open issue labelled nightly-failure names its failed jobs;
+  # While the nightly of main is red, one open issue labelled nightly-failure names its failed jobs;
   # the next green run closes it, and so does one that `decide` skipped, because its commit passed.
+  # A scheduled run skipped because main already had its nightly that day reports nothing: that one does.
   # A job somebody cancelled is no failure; one that ran out of time is (ci/github/nightly-result.sh).
   report:
     name: Report the nightly's result
-    if: ${{ always() && github.event_name == 'schedule' }}
-    needs: [decide, regtest, release-check, fee-bounds, fuzz, kill9, ui-playwright-webkit, phone-ui, deep-links, macos, windows]
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.decide.outputs.today != 'true' }}
+    needs: [decide, regtest, release-check, fee-bounds, fuzz, kill9, ui-playwright-webkit, phone-ui, tauri-regtest, deep-links, macos, windows]
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
@@ -733,16 +835,4 @@ jobs:
           RUN: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          # An older night, rerun or still running beside a newer one of another commit, must not open,
-          # update or close the issue of the newer one.
-          if ! latest=$(gh api "repos/$GH_REPO/actions/workflows/nightly.yml/runs?event=schedule&per_page=1" \
-            --jq '.workflow_runs[0].id') || [[ ! $latest =~ ^[0-9]+$ ]]; then
-            echo "the latest scheduled run could not be read: the issue is left as it is" >&2
-            exit 1
-          fi
-          if [ "$latest" != "$RUN" ]; then
-            echo "run $latest is newer: nothing reported for this one"
-            exit 0
-          fi
-          ci/github/nightly-result.sh
+        run: ci/github/nightly-result.sh

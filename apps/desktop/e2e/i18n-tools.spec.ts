@@ -210,6 +210,18 @@ const STATES: Record<string, { open: (page: Page, theme: Theme, lang: string) =>
     },
     data: [/^not base64!$/],
   },
+  "psbt-coin-in-use": {
+    open: async (page, theme, lang) => {
+      await openTab(page, theme, lang, "psbt");
+      const complete = Buffer.from("psbt\xffcomplete", "latin1").toString("base64");
+      await page.evaluate((p) => { window.__dwFixture!.world.tools.psbts[p]!.refused = "psbt.coin_in_use"; }, complete);
+      await page.getByTestId("psbt-paste").fill(complete);
+      await page.getByTestId("psbt-load-text").click();
+      await page.getByTestId("psbt-broadcast").click();
+      await expect(page.getByTestId("psbt-error")).toBeVisible();
+    },
+    data: [/^(?=.*[0-9+/=])[A-Za-z0-9+/]{16,}={0,2}$/],
+  },
   "coin-selection": {
     open: async (page, theme, lang) => {
       await openTab(page, theme, lang, "coinSelection", "tools-coinjoin");

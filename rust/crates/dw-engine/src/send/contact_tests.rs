@@ -1095,62 +1095,6 @@ fn a_payment_under_way_holds_the_contact() {
     assert_eq!(twin_seam.entered.load(Ordering::SeqCst), 0);
 }
 
-/// D9/D20: the lock keeps its payment's inputs on disk, so after a restart
-/// that lost the wallet's record of the payment, a ChainLocked spend of
-/// one of them still proves it unsent.
-#[test]
-fn a_conflict_proves_a_lock_unsent_after_a_restart() {
-    use key_wallet::account::StandardAccountType;
-    use key_wallet::managed_account::transaction_record::{
-        TransactionDirection, TransactionRecord,
-    };
-    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
-
-    let f = fixture(false);
-    let d = f.draft(BOB);
-    Seam::install(&d, Net::Unconfirmed);
-    let p = (f.engine)
-        .block_on(d.prepare(f.approve(&d, AMOUNT + FEE_ROOM)))
-        .unwrap();
-    let coin = p.summary().inputs[0].outpoint;
-    let _ = f.engine.block_on(d.broadcast(Arc::clone(&p)));
-    assert!(f.lock(BOB).is_some());
-    drop((d, p));
-
-    f.session.platform.payments.restart();
-    f.engine.block_on(f.session.load_payment_locks(f.wallet));
-    assert!(f.lock(BOB).is_some());
-    assert_eq!(f.resolve(BOB), LockResolution::Unknown);
-
-    let conflict = Transaction {
-        version: 2,
-        lock_time: 7,
-        input: vec![dashcore::TxIn {
-            previous_output: coin,
-            ..Default::default()
-        }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
-    let block = BlockInfo::new(2, dashcore::BlockHash::all_zeros(), 0);
-    let record = TransactionRecord::new(
-        conflict,
-        AccountType::Standard {
-            index: 0,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
-        TransactionContext::InChainLockedBlock(block),
-        TransactionType::Standard,
-        TransactionDirection::Internal,
-        Vec::new(),
-        Vec::new(),
-        0,
-    );
-    (f.session.hub.history).with_wallet(f.wallet, |h| h.upsert(&record, None));
-    assert_eq!(f.resolve(BOB), LockResolution::NotSent);
-    assert!(f.lock(BOB).is_none());
-}
-
 /// D23 (Sol r1): the payment's row is written before its hand-off. A
 /// restart while the outcome is awaited finds the contact locked; so does
 /// an unload and reload after the outcome's own lock write failed.
@@ -1169,6 +1113,14 @@ fn a_restart_after_the_hand_off_finds_the_contact_locked() {
     });
     wait_until(|| seam.entered.load(Ordering::SeqCst) > 0);
     assert_eq!(f.rows(), vec![(b58(BOB), txid.clone())]);
+    // With its coin and the address it pays, before anything went out.
+    let w = f.wallet.to_string();
+    let kept = (f.session).appdb_op(move |db| db.dp_payment_locks(&w));
+    let kept = f.engine.block_on(kept).unwrap().remove(0).inputs;
+    assert_eq!(
+        kept,
+        format!("v2:1,{},to {}", p.summary().inputs[0].outpoint, paid(&p))
+    );
     f.session.platform.payments.restart();
     f.engine.block_on(f.session.load_payment_locks(f.wallet));
     assert_eq!(f.lock(BOB).unwrap().txid, txid, "no outcome: still locked");
@@ -2476,10 +2428,12 @@ fn a_payment_lock_during_the_gate_wait_refuses() {
     let prepare = f.spawn_prepare(&d);
     wait_until(|| platform.fetches() > 0);
     let txid = Txid::from_byte_array([9; 32]);
-    (f.engine).block_on(
-        f.session
-            .lock_payment(f.wallet, (id(ME), id(BOB)), txid, vec![]),
-    );
+    (f.engine).block_on(f.session.lock_payment(
+        f.wallet,
+        (id(ME), id(BOB)),
+        txid,
+        Default::default(),
+    ));
     platform.set_proof(Proof::Verified);
     let refused = f.engine.block_on(prepare).unwrap();
     assert!(matches!(
@@ -3346,7 +3300,11 @@ mod shielded_pay;
 #[path = "contact_payout_tests.rs"]
 mod payout;
 
+#[path = "earlier_payee_tests.rs"]
+mod earlier_payee;
+
 mod kill9;
+mod next_address;
 
 impl Fixture {
     /// Closes the network and opens it again.

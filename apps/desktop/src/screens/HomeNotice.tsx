@@ -85,6 +85,8 @@ export type NoticeRowProps = {
   title: ReactNode;
   titleTestId?: string;
   caption?: ReactNode;
+  /** The caption takes the lines it needs, where nothing else would say the rest of it. */
+  captionWraps?: boolean;
   /** What the row opens: an action, or a sheet holding `details`. */
   onOpen?: () => void;
   openTestId?: string;
@@ -108,7 +110,7 @@ export type NoticeRowProps = {
   leave?: LeavingProps;
 };
 
-export function NoticeRow({ testId, icon, tone, title, titleTestId, caption, onOpen, openTestId, details, action, onDismiss, dismissTestId, dismissLabel, dismissDisabled, dismissOff, problem, problemTestId, transferAttention, leave }: NoticeRowProps) {
+export function NoticeRow({ testId, icon, tone, title, titleTestId, caption, captionWraps, onOpen, openTestId, details, action, onDismiss, dismissTestId, dismissLabel, dismissDisabled, dismissOff, problem, problemTestId, transferAttention, leave }: NoticeRowProps) {
   const tr = useT();
   const [open, setOpen] = useState(false);
   const titleId = useId();
@@ -131,7 +133,7 @@ export function NoticeRow({ testId, icon, tone, title, titleTestId, caption, onO
           </span>
         ) : (
           caption && (
-            <span className="home-notice-caption" id={captionId}>
+            <span className={captionWraps ? "home-notice-caption home-notice-wraps" : "home-notice-caption"} id={captionId}>
               {caption}
             </span>
           )
