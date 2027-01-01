@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Datei",
   "settings.backups.fileFormat": "Dateiformat",
   "settings.backups.filePathLabel": "Vollständiger Pfad der Datei",
+  "settings.backups.files.alsoInCore": "Wenn du diese Wallet auch in Dash Core nutzt, kann Dash Core Zahlungen übersehen, die du hier machst. Dann kann es zu viel Dash anzeigen, und eine Zahlung von dort wird vielleicht nie bestätigt. Bevor du aus Dash Core bezahlst, entsperre dort die Wallet und wähle Fenster ▸ Reparatur ▸ Blockchain erneut scannen.",
   "settings.backups.files.backupPassphrase": "Backup-Passphrase",
   "settings.backups.files.backupPassphraseHint": "Du brauchst diese Passphrase, um das Backup wiederherzustellen.",
   "settings.backups.files.backupUnlocked": "Das Backup ist mit deiner Wallet-Passphrase geschützt.",

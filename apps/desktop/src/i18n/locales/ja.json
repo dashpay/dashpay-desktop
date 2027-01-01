@@ -6571,6 +6571,7 @@
   "settings.backups.file": "ファイル",
   "settings.backups.fileFormat": "ファイル形式",
   "settings.backups.filePathLabel": "ファイルのフルパス",
+  "settings.backups.files.alsoInCore": "このウォレットをDash Coreでも使っている場合、ここで行った支払いをDash Coreが見落とすことがあります。そのためDashが実際より多く表示されることがあり、Dash Coreからの支払いがいつまでも承認されない可能性があります。Dash Coreから支払う前に、Dash Core側でウォレットのロックを解除してから、「ウインドウ」▸「修復」▸「チェーンを再スキャン」を選んでください。",
   "settings.backups.files.backupPassphrase": "バックアップのパスフレーズ",
   "settings.backups.files.backupPassphraseHint": "バックアップの復元にはこのパスフレーズが必要です。",
   "settings.backups.files.backupUnlocked": "バックアップはウォレットのパスフレーズで保護されます。",

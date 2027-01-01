@@ -1,0 +1,135 @@
+# What `pnpm lint` finds and is right as it is, under its reason: `file | rule | what it says` (scripts/lint.mjs).
+
+# Runs on the events it lists, and uses the rest as it was at that moment. Listing the rest would run it again without one.
+src/api/syncDisplay.ts | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'wait'
+src/app/navigation.ts | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'title'
+src/components/AmountInput.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'fit'
+src/components/DetailsSheet.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'onOpenChange'
+src/components/Dropdown.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'menu'
+src/components/Dropdown.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has missing dependencies: 'align', 'compact'
+src/components/Dropdown.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has missing dependencies: 'exit', 'place.above'
+src/components/leavingRows.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'exit'
+src/components/leavingRows.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'keyOf'
+src/components/leavingRows.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'onGone'
+src/components/passphrase.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'submitBiometric'
+src/components/passphrase.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'submitDevice'
+src/components/sheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'layer', 'returnFocus'
+src/components/sheet.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has missing dependencies: 'compact', 'takesPlaceOf', 'testId'
+src/components/sheet.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has missing dependencies: 'list', 'panel', 'slot'
+src/fiat/entry.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'leave'
+src/fiat/entry.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'active', 'fiatText', 'fresh', 'shown', 'write'
+src/fiat/entry.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'amount.text', 'fresh', 'worth'
+src/fiat/entry.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'amount.text', 'write'
+src/screens/KeepOnScreenNotice.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'compact'
+src/screens/LockScreen.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'model.message'
+src/screens/Onboarding.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'compact'
+src/screens/Onboarding.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'focus'
+src/screens/Onboarding.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'focusStep'
+src/screens/Overview.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'onNotice'
+src/screens/TransferSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'maxBound'
+src/screens/contacts/AddContact.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'pickHit'
+src/screens/giftCards/BitrefillCheckout.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'refresh'
+src/screens/giftCards/Checkout.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'refresh'
+src/screens/giftCards/CtxCheckout.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'refresh'
+src/screens/giftCards/CtxRequestCheckout.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'refresh'
+src/screens/marketplace/MarketplacePage.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'compact'
+src/screens/marketplace/MarketplacePage.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'read'
+src/screens/masternodes/CreateProposalSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'refuseFields', 'setGeneral', 'shown.amountUnit', 'shown.chain', 'step', 't'
+src/screens/masternodes/RegisterSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'errorText', 'refuse', 'setGeneral'
+src/screens/masternodes/RegisterSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'errorText', 'refuse', 'setGeneral', 'step'
+src/screens/masternodes/tracking.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'availableRoles'
+src/screens/pay/ConfirmSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'focusReview'
+src/screens/pay/ConfirmSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'focusReview'
+src/screens/pay/ConfirmSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'detailsOpen', 'focusReview'
+src/screens/pay/PayFromPlatform.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'flow'
+src/screens/tools/Console.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'wallets'
+
+# What is missing never changes what it does: a ref, or a function that only sets state or reads a ref.
+src/app/KeptPage.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'shown'
+src/components/sheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has missing dependencies: 'body', 'panel'
+src/screens/contacts/ContactPane.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'pushed.ref'
+src/screens/dashpay/Registration.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'field'
+src/screens/dashpay/Registration.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'target'
+src/screens/masternodes/Rewards.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'setError'
+src/screens/masternodes/credential.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'setError'
+src/screens/pay/ConfirmSheet.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'setError'
+src/screens/pay/RecipientField.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'inputRef'
+
+# Made anew on every draw; the fields of it that count are listed instead.
+src/history/payoutNames.ts | react-hooks(exhaustive-deps) | React Hook useMemo has missing dependencies: 'platform', 'shielded', 'unlocks'
+src/history/shieldLocks.ts | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'locks'
+src/screens/contacts/ContactsPage.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'display'
+src/screens/giftCards/GiftCards.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'c'
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'signedIn'
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'signedIn'
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'signedIn'
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: bitrefillSignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: bitrefillSignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: bitrefillSignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: cardsrelaySignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: cardsrelaySignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: cardsrelaySignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: ctxSignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: ctxSignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: ctxSignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: piggySignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: piggySignedIn
+src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: piggySignedIn
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useCallback has a missing dependency: 'rawAmount'
+
+# The list may be the same object after a change, or another without one: its key says when what is used of it changed.
+src/screens/Overview.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'routes.list'
+src/screens/Overview.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'routes.list'
+src/screens/Overview.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: routes.key
+src/screens/Overview.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: routes.key
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'routes.list'
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'routes.list'
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: routes.key
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: routes.key
+
+# Not used inside, but its change is why this is worked out again: the language of texts, the local day, notes read through a function.
+src/masternodes/queries.ts | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: language
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'keepTax'
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: day
+src/screens/Transactions.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: notes.data
+src/screens/masternodes/NameVoteSheet.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: t.language
+src/screens/masternodes/VoteSheet.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: t.language
+
+# Another value on every draw only for a moment (an empty list until the first read, a function while a payment is taken over), and harmless then.
+src/screens/dex/DexPage.tsx | react-hooks(exhaustive-deps) | React hook useEffect depends on `assets`, which changes every render
+src/screens/dex/DexPage.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `assets`, which changes every render
+src/screens/dex/DexPage.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `assets`, which changes every render
+src/screens/dex/DexPage.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `orders`, which changes every render
+src/screens/dex/DexPage.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `orders`, which changes every render
+src/screens/explore/Spend.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `rows`, which changes every render
+src/screens/marketplace/MarketplacePage.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `pages`, which changes every render
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `allWallets`, which changes every render
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React hook useMemo depends on `allWallets`, which changes every render
+src/screens/pay/PaymentRequestPay.tsx | react-hooks(exhaustive-deps) | React hook useEffect depends on `recordPaid`, which changes every render
+
+# Runs after every draw on purpose, and sets state only until it holds.
+src/screens/Overview.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect contains a call to setState
+src/screens/contacts/afterAction.ts | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useEffect contains a call to setState
+src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect contains a call to setState
+src/screens/pay/form.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect contains a call to setState
+
+# The cleanup reads the ref as it is when it runs, on purpose.
+src/app/KeptPage.tsx | react-hooks(exhaustive-deps) | The ref's value `.current` is accessed directly in the effect cleanup function.
+src/components/sheetDrag.ts | react-hooks(exhaustive-deps) | The ref's value `.current` is accessed directly in the effect cleanup function.
+src/screens/pay/useDraft.ts | react-hooks(exhaustive-deps) | The ref's value `.current` is accessed directly in the effect cleanup function.
+
+# Only whether there is a text, not which.
+src/screens/pay/form.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a complex expression in the dependency array.
+
+# A hook, called at the top of ToastHost, whose name does not begin with `use`.
+src/components/toast.tsx | react-hooks(rules-of-hooks) | React Hook "useEffect" is called in function "dropAlertOnSwitch" that is neither a React function component nor a custom React Hook function
+src/components/toast.tsx | react-hooks(rules-of-hooks) | React Hook "useRef" is called in function "dropAlertOnSwitch" that is neither a React function component nor a custom React Hook function
+
+# Once, when what the boundary is reset by changes.
+src/components/ErrorBoundary.tsx | react(no-did-update-set-state) | Do not use `setState` in `componentDidUpdate`.

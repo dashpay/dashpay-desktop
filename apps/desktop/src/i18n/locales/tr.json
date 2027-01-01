@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Dosya",
   "settings.backups.fileFormat": "Dosya biçimi",
   "settings.backups.filePathLabel": "Dosyanın tam yolu",
+  "settings.backups.files.alsoInCore": "Bu cüzdanı Dash Core uygulamasında da kullanıyorsanız, Dash Core burada yaptığınız ödemeleri gözden kaçırabilir. Bu durumda fazla Dash gösterebilir ve oradan yapılan bir ödeme hiç onaylanmayabilir. Dash Core ile ödeme yapmadan önce orada cüzdanın kilidini açın ve Pencere ▸ Onar ▸ Zinciri Yeniden Tara seçeneğini seçin.",
   "settings.backups.files.backupPassphrase": "Yedek parolası",
   "settings.backups.files.backupPassphraseHint": "Yedeği geri yüklemek için bu parola gerekir.",
   "settings.backups.files.backupUnlocked": "Yedek, cüzdan parolanızla korunuyor.",
