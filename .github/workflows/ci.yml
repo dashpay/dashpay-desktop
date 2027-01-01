@@ -206,6 +206,9 @@ jobs:
       - name: Which jobs main and a pull request run, how a red main is reported, the fee test check and the build pool's room (docs/ci.md, "Main", "Runners")
         working-directory: .
         run: ci/github/main-suite-test.sh && ci/github/main-result-test.sh && ci/github/nightly-result-test.sh && ci/github/build-pool-test.sh && ci/github/pr-jobs-test.sh && ci/github/playwright-files-test.sh && ci/github/side-by-side-test.sh
+      - name: What the daily audit of the npm packages fails for
+        working-directory: .
+        run: ci/github/npm-audit-test.sh
       - name: How scripts/fuzz.sh runs its targets at once
         working-directory: .
         run: ci/github/fuzz-test.sh
@@ -558,6 +561,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm tokens:check
       - run: pnpm typecheck
+      # A few seconds. What it knows and why that is right: apps/desktop/scripts/lint-known.txt.
+      - run: pnpm lint
       # Vitest stops a test after 5 seconds by default, too soon for the pool's slowest host.
       - run: pnpm test --testTimeout=${{ runner.environment == 'self-hosted' && '30000' || '5000' }}
       # Each Playwright spec's imports, loaded as a fresh worker loads that spec first: a spec that

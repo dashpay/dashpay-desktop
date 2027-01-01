@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Fichier",
   "settings.backups.fileFormat": "Format de fichier",
   "settings.backups.filePathLabel": "Chemin complet du fichier",
+  "settings.backups.files.alsoInCore": "Si vous utilisez aussi ce portefeuille dans Dash Core, celui-ci peut ne pas détecter certains paiements faits ici. Il peut alors afficher trop de Dash, et un paiement depuis Dash Core peut ne jamais être confirmé. Avant de payer depuis Dash Core, déverrouillez-y le portefeuille, puis choisissez Fenêtre ▸ Réparation ▸ Réexaminer la chaîne.",
   "settings.backups.files.backupPassphrase": "Phrase de passe de la sauvegarde",
   "settings.backups.files.backupPassphraseHint": "Il vous faudra cette phrase de passe pour restaurer la sauvegarde.",
   "settings.backups.files.backupUnlocked": "La sauvegarde est protégée par la phrase de passe de votre portefeuille.",
