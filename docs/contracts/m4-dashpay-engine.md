@@ -1696,6 +1696,7 @@ pub struct StuckTopUpFunding {
 pub enum WithdrawAmount {
     All,
     Credits { credits: u64 },
+    QuotedAll { credits: u64, max_credits: u64 },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

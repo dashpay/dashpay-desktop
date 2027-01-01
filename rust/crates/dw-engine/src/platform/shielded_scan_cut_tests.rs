@@ -550,3 +550,78 @@ fn stands_after(
         tokio::task::block_in_place(|| gone.recv_timeout(AT_ONCE)).unwrap();
     }));
 }
+
+/// A wallet is removed with its last balances on hand, a move of it still
+/// listed: every call for it is refused from then on. None answers with the
+/// old figures, nor with a zero or a balance not read yet.
+#[cfg(unix)]
+#[test]
+fn a_removed_wallet_gets_none_of_its_last_balances() {
+    use super::super::shielded::move_progress;
+    use super::super::shielded_move::ShieldedSpendKind;
+    use crate::HomePools;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let options = crate::SessionOptions {
+        sdk: Some(two_chunks()),
+        ..options()
+    };
+    let (session, wallet) = unbound_launch_with(&engine, options);
+    assert!(bind(&engine, &session, wallet));
+    assert!(engine.block_on(pass(&session, true)).unwrap());
+    assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2));
+    let last = HomePools {
+        shielded: Some(2 * VALUE),
+        platform: Some(1),
+    };
+    engine
+        .block_on(session.set_home_pools(wallet, last))
+        .unwrap();
+    assert_eq!(engine.block_on(session.home_pools(wallet)).unwrap(), last);
+    let (s, (listed, runs)) = (Arc::clone(&session), oneshot::channel());
+    let _move = session.rt.spawn(async move {
+        let stands = async {
+            listed.send(()).unwrap();
+            std::future::pending::<Result<(), crate::platform::ShieldedError>>().await
+        };
+        move_progress::report_move(&s, wallet, Some(7), stands, |()| None).await
+    });
+    engine.block_on(runs).unwrap();
+
+    let wipe = (session.vault)
+        .authorize(
+            dw_vault::GrantPurpose::Wipe,
+            Some(&wallet.0),
+            dw_vault::Credential::Passphrase(PASS),
+        )
+        .unwrap()
+        .id;
+    engine
+        .block_on(session.remove_wallet(wallet, wipe))
+        .unwrap();
+
+    let dashpay = session.dashpay(wallet);
+    let gone = "wallet_not_found";
+    assert_eq!(session.balances(&wallet).unwrap_err().code(), gone);
+    assert_eq!(dashpay.cancel_move_check(7).unwrap_err().code(), gone);
+    engine.block_on(async {
+        for refused in [
+            session.home_pools(wallet).await.map(drop),
+            session.set_home_pools(wallet, last).await,
+        ] {
+            assert_eq!(refused.unwrap_err().code(), gone);
+        }
+        for refused in [
+            dashpay.shielded_status().await.map(drop),
+            dashpay.shielded_sync_info().await.map(drop),
+            dashpay.shielded_sync().await.map(drop),
+            dashpay.shielded_history(0, 50).await.map(drop),
+            (dashpay.shielded_most(ShieldedSpendKind::Core).await).map(drop),
+        ] {
+            assert_eq!(refused.unwrap_err().code(), gone);
+        }
+        let platform = dashpay.platform_addresses().await;
+        assert_eq!(platform.unwrap_err().code(), gone);
+    });
+    engine.block_on(engine.shutdown()).unwrap();
+}
