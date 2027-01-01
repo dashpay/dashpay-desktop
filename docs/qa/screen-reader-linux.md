@@ -73,6 +73,5 @@ python3 -I scripts/test_atspi_unnamed.py
 ## What stays by hand
 
 Narrator on Windows and VoiceOver on macOS have no equivalent harness here; they stay in the by-hand QA pass
-([`H-08-macos-windows.md`](H-08-macos-windows.md) and H-05, accessibility, in [`PLAN-1.0.md`](../PLAN-1.0.md)). This
-check proves only that every control has a name; whether the name reads well, the reading order and the live
+([`H-08-macos-windows.md`](H-08-macos-windows.md), section 8). This check proves only that every control has a name; whether the name reads well, the reading order and the live
 announcements are still checked by listening to Orca.

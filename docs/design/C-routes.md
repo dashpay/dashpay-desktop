@@ -1,6 +1,6 @@
 # C-routes: Platform ↔ Shielded, Core Max drains, top-up from Platform or Shielded, credits to Platform
 
-Design notes D-C1, D-C2, D-C3 and D-C6 for PLAN-1.0 lane C (`docs/PLAN-1.0.md`; scoping in the lane-C brief). They
+Design notes D-C1, D-C2, D-C3 and D-C6 for 1.0's Shielded and Platform work (its plan's lane C). They
 settle the questions each engine slice needs answered before it starts: C1a–C1c, C2a–C2c, C3a–C3c, C6a–C6b. D-C4
 (registration from Platform or Shielded) and D-C5 (pay a contact from any balance) are separate notes.
 

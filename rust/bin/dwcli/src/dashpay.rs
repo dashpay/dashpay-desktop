@@ -1844,6 +1844,9 @@ fn platform_addr_cmd(ctx: &Ctx, cmd: PlatformAddrCmd) -> Result<Value, CliError>
             let amount = credits.map_or(WithdrawAmount::All, |credits| WithdrawAmount::Credits {
                 credits,
             });
+            // What this read shows of a move a stopped run left pending is stored,
+            // so asking again later settles it. The quote makes its own read.
+            let _ = ctx.block_on(dp.platform_activity());
             let quote = ctx.block_on(dp.move_to_core_quote(amount))?;
             if quote_only {
                 return Ok(json!({"quote": quote}));
