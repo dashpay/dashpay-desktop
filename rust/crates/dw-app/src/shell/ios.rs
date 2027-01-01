@@ -54,12 +54,14 @@ pub fn end<R: Runtime>(app: &AppHandle<R>, code: i32) {
             tracing::error!(error = %e, "the wallet data did not close before the app ended");
         }
     };
-    if std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("dw-quit".into())
         .spawn(close)
-        .is_err()
     {
-        std::process::exit(code);
+        let line = format!("no thread to close the wallet data; ending the app: {e}");
+        tracing::error!("{line}");
+        log_now(&line);
+        std::process::exit(1);
     }
 }
 
