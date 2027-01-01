@@ -117,29 +117,64 @@ for (const width of [320, 360])
     });
   }
 
-// The web font, arriving after Home is drawn, widens the amounts: they step down in the frame it arrives in, and the
-// browser reports no loop of the observer that fits them.
-for (const width of [320, 360])
-  test(`a web font that arrives late fits the balances again, ${width} wide`, async ({ page }) => {
-    const waiting: (() => void)[] = [];
-    let held = true;
-    await page.route(/\.woff2?(\?|$)/, async (route) => {
-      if (held) await new Promise<void>((go) => waiting.push(go));
-      await route.continue();
-    });
-    await page.setViewportSize({ width, height: 568 });
-    // The page's load waits for the font: Home is drawn before it.
-    const opened = openPhone(page, "funded", "light", "&textScale=1.3");
-    await expect(page.getByTestId("breakdown-platform")).toBeVisible({ timeout: 20_000 });
-    await page.waitForTimeout(400);
-    const amount = page.getByTestId("hero-breakdown").locator(".breakdown-amount").first();
-    const wide = () => amount.evaluate((el) => `${getComputedStyle(el).fontSize} ${el.getBoundingClientRect().width.toFixed(1)}`);
-    const before = await wide();
-    expect(waiting.length, "fonts held back").toBeGreaterThan(0);
-    held = false;
-    for (const go of waiting.splice(0)) go();
-    await opened;
-    await settle(page);
-    expect(await wide(), "drawn in the web font").not.toBe(before);
-    expect((await read(page)).wrong).toEqual([]);
+/** From the page's first frame, notes each one drawn with the balances in which they do not fit: the strip scrolls sideways,
+ * or two balances on a line touch. Read by an observer made anew in every frame, so after the page's own have fitted it. */
+const watchFrames = (page: Page) =>
+  page.addInitScript(() => {
+    const seen = { drawn: 0, wrong: [] as string[] };
+    (window as unknown as { __strip: typeof seen }).__strip = seen;
+    const look = () => {
+      const strip = document.querySelector<HTMLElement>('[data-testid="hero-breakdown"]');
+      const cells = [...(strip?.querySelectorAll(".breakdown-cell") ?? [])].map((cell) => cell.getBoundingClientRect());
+      if (!strip || cells.length === 0 || strip.clientWidth === 0) return;
+      seen.drawn++;
+      const size = getComputedStyle(strip.querySelector(".breakdown-amount") ?? strip).fontSize;
+      if (strip.scrollWidth > strip.clientWidth) seen.wrong.push(`frame ${seen.drawn}: ${strip.scrollWidth} in ${strip.clientWidth}, at ${size}`);
+      cells.forEach((a, n) => {
+        for (const b of cells.slice(n + 1)) if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4 && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5) seen.wrong.push(`frame ${seen.drawn}: two balances overlap, at ${size}`);
+      });
+    };
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:fixed;left:0;top:0;height:1px;width:1px;visibility:hidden";
+    let last: ResizeObserver | null = null;
+    const frame = () => {
+      last?.disconnect();
+      if (!probe.isConnected) document.body?.append(probe);
+      last = new ResizeObserver(look);
+      last.observe(probe);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   });
+
+// The web font, arriving after Home is drawn, widens the amounts: they step down in the frame it arrives in, and the
+// browser reports no loop of the observer that fits them. In every frame drawn with them, before it and after, they fit.
+for (const width of [320, 360])
+  for (const scale of SCALES)
+    for (const unit of ["dash", "milliDash"])
+      test(`a web font that arrives late: the balances fit in every frame, ${width} wide, text ×${scale}, ${unit}`, async ({ page }) => {
+        const waiting: (() => void)[] = [];
+        let held = true;
+        await page.route(/\.woff2?(\?|$)/, async (route) => {
+          if (held) await new Promise<void>((go) => waiting.push(go));
+          await route.continue();
+        });
+        await watchFrames(page);
+        await page.setViewportSize({ width, height: 568 });
+        // The page's load waits for the font: Home is drawn before it.
+        const opened = openPhone(page, "funded", "light", `&textScale=${scale}${unit === "dash" ? "" : `&unit=${unit}`}`);
+        await expect(page.getByTestId("breakdown-platform")).toBeVisible({ timeout: 20_000 });
+        await page.waitForTimeout(400);
+        const frames = () => page.evaluate(() => (window as unknown as { __strip: { drawn: number; wrong: string[] } }).__strip);
+        const before = (await frames()).drawn;
+        expect(waiting.length, "fonts held back").toBeGreaterThan(0);
+        held = false;
+        for (const go of waiting.splice(0)) go();
+        await opened;
+        await settle(page);
+        const { drawn, wrong } = await frames();
+        expect(before, "frames before the font").toBeGreaterThan(0);
+        expect(drawn, "frames after it").toBeGreaterThan(before);
+        expect(wrong).toEqual([]);
+        expect((await read(page)).wrong).toEqual([]);
+      });
