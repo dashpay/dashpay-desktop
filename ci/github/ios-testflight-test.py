@@ -56,6 +56,10 @@ class Apple:
         self.served = set()  # builds that public testers could install at some time
         self.next_faults = {}  # start with the first fault
         self.testers = []  # of the group behind the public link
+        self.usages = [
+            {"dataPoints": [{"values": {"sessionCount": 4, "crashCount": 1}}, {"values": {"sessionCount": 2}}], "dimensions": {"betaTesters": {"data": "t1"}}},
+            {"dataPoints": [{"values": {"sessionCount": 1}}]}, {"dataPoints": [{"values": {"sessionCount": 0}}]}, {}]
+        self.links = {}
         self.refusal = {"code": "X", "title": "Try later", "detail": "busy"}
         self.later = None  # (n, build): the build shows up in the nth list of builds from now on
 
@@ -118,14 +122,21 @@ class Apple:
             if "filter[builds]" in query:
                 groups = [g for g in groups if g["id"] in self.by_id(query["filter[builds]"])["groups"]]
             return 200, {"data": [{"type": "betaGroups", "id": g["id"], "attributes": g} for g in groups]}
-        if "/metrics/" in path and "limit" in query:
+        if "/metrics/" in path and "limit" in query and "groupBy" not in query:
             return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "A parameter has an invalid value", "detail":
                                      "The parameter 'limit' can only be used together with 'groupBy' or 'filter' parameters"}]}
         if path == "/v1/betaGroups/ext/metrics/betaTesterUsages":
-            return 200, {"data": [{"dataPoints": [{"values": {"sessionCount": 4, "crashCount": 1}}, {"values": {"sessionCount": 3}}]}]}
+            if query.get("groupBy") != "betaTesters":
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.REQUIRED", "title": "A required parameter was not provided", "detail":
+                                         "The parameter 'groupBy' or 'filter' is required but was not provided"}]}
+            if query.get("period") != "P90D":
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "Another period", "detail": str(query)}]}
+            return 200, {"data": self.usages, "links": self.links if query["limit"] == "200" else {},
+                "included": [{"type": "betaTesters", "id": "t1", "attributes": {"firstName": "Some", "email": "some@example.org"}}]}
         if path == "/v1/betaGroups/ext/betaTesters":
             asked = query["fields[betaTesters]"].split(",")
-            return 200, {"data": [{"attributes": {name: t[name] for name in asked if name in t}} for t in self.testers]}
+            return 200, {"data": [{"attributes": {name: t[name] for name in asked if name in t}} for t in self.testers],
+                         "links": self.links if query["limit"] == "200" else {}}
         build = self.by_id(path.split("/")[3])
         if path.endswith("/metrics/betaBuildUsages"):
             return 200, {"data": [{"dataPoints": [{"values": {"installCount": 2, "sessionCount": 5}}, {"values": {"installCount": 1}}]}]}
@@ -562,8 +573,8 @@ class Testers(Case):
         self.assertIn("In the group: `1.0.2 (10002001): IN_BETA_TESTING`", out)
         self.assertIn("In review: `1.0.2 (10002003): IN_BETA_REVIEW`", out)
         self.assertIn("Used, internal testers included: `10002001: 3 installs, 5 sessions`", out)
-        self.assertIn("Public testers so far: `0 testers, 0 installed it; iPhones by build: none`", out)
-        self.assertIn("Public testers in the last 90 days: `7 sessions, 1 crashes`", out)
+        self.assertIn("Public testers so far: `0 testers, 0 installed it; devices: none`", out)
+        self.assertIn("Public testers in the last 90 days: `2 testers opened it, 7 sessions, 1 crashes`", out)
         self.assertNotIn("Name nobody may rely on", out)
         self.assertEqual(self.apple.writes, [])
 
@@ -575,7 +586,7 @@ class Testers(Case):
         out = self.asc("preflight")
         self.assertIn(": `10002002: not readable (403: X: Try later: busy); 10002001: 3 installs, 5 sessions`", out)
         self.assertIn("Public testers so far: `not readable (400: X: Try later: busy)`", out)
-        self.assertIn("Public testers in the last 90 days: `7 sessions, 1 crashes`", out)
+        self.assertIn("Public testers in the last 90 days: `2 testers opened it, 7 sessions, 1 crashes`", out)
 
     def test_public_installs_are_counted_by_build_without_names(self):
         def tester(state, *devices):
@@ -583,12 +594,25 @@ class Testers(Case):
                     "appDevices": [{"model": model, "platform": "IOS", "appBuildVersion": build} for model, build in devices]}
 
         self.apple.testers = [
-            tester("INSTALLED", ("iPhone 16 Pro", "10003005"), ("iPad Air", "10003005")), tester("INSTALLED", ("iPhone17,1", "10003005")),
-            tester("INSTALLED", ("iPhone 13", "10003004")), tester("INSTALLED", ("iPhone 13", None)),
-            {"state": "INSTALLED", "appDevices": None}, tester("ACCEPTED", ("iPhone 13", "10003005")), {"state": "INVITED"}]
+            tester("INSTALLED", ("iPhone14_7", "10003005"), ("iPad16,3", "10003005")), tester("INSTALLED", ("iPhone17,1", "10003005")),
+            tester("INSTALLED", ("iPhone 13", "1.0.3 (10003004)")), tester("INSTALLED", ("iPhone 13", None), (None, "10003004")),
+            {"state": "INSTALLED", "appDevices": None}, tester("INSTALLED"), tester("ACCEPTED", ("iPhone 13", "10003005")), {"state": "INVITED"}]
         out = self.asc("preflight")
-        self.assertIn("Public testers so far: `7 testers, 5 installed it; iPhones by build: unknown build: 1, 10003005: 2, 10003004: 1`", out)
-        self.assertNotRegex(out, "Some|Body|@|iPhone 1|iPad")
+        self.assertIn("Public testers so far: `8 testers, 6 installed it; devices: unknown device with 10003004: 1, no device given: 2, "
+                      "iPhone with an unknown build: 1, iPhone with 10003005: 2, iPhone with 1.0.3 (10003004): 1, iPad with 10003005: 1`", out)
+        self.assertNotRegex(out, "Some|Body|@|iPhone ?1|iPad ?1|t1")
+
+    def test_missing_and_partial_numbers_say_so(self):
+        self.apple.links = {"next": "https://example.org/more"}
+        out = self.asc("preflight")
+        self.assertIn("so far: `of the first 0 testers, ", out)
+        self.assertIn("90 days: `of the first 200: 2 testers opened it, ", out)
+        for usages in ([], [{}], [{"dataPoints": []}]):
+            with self.subTest(usages):
+                self.apple.usages = usages
+                self.assertIn("90 days: `Apple gave no numbers`", self.asc("preflight"))
+        self.apple.usages = [{"dataPoints": [{"values": {"sessionCount": 0}}]}]
+        self.assertIn("0 testers opened it, 0 sessions", self.asc("preflight"))
 
     def test_apples_reason_is_printed_without_addresses_and_denied_names(self):
         path = ("GET", "/v1/betaGroups/ext/betaTesters")

@@ -182,19 +182,15 @@ async function listBuilds(label, appId, filters) {
 }
 // The counts below are only information, and an upload comes after them. So each is asked for once, and none fails the run.
 const count = (label, value) => output(`- ${label}: \`${denied(value) ? 'contains a denylisted name (value withheld)' : value}\``);
-// Apple refuses `limit` for these numbers when they are neither grouped nor filtered.
-async function metrics(path) {
-  const { data } = await request('GET', path);
-  const points = (data ?? []).flatMap((item) => item.dataPoints ?? []);
-  return (name) => points.reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
-}
+const total = (items, name) => items.flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
 // Counts only, of the internal and the public testers together: nothing here says who they are.
 async function listUsage(found) {
   const counts = [];
   for (const build of found) {
     try {
-      const sum = await metrics(`/v1/builds/${build.id}/metrics/betaBuildUsages`);
-      counts.push(`${build.attributes.version}: ${sum('installCount')} installs, ${sum('sessionCount')} sessions`);
+      // Apple refuses `limit` here, because these numbers can't be grouped or filtered.
+      const { data } = await request('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages`);
+      counts.push(`${build.attributes.version}: ${total(data ?? [], 'installCount')} installs, ${total(data ?? [], 'sessionCount')} sessions`);
     } catch (error) {
       counts.push(`${build.attributes.version}: not readable (${reason(error)})`);
     }
@@ -207,18 +203,23 @@ async function listPublicUse(group) {
   await read('Public testers so far', async () => {
     const { data, links } = await request('GET', `/v1/betaGroups/${group.id}/betaTesters?fields[betaTesters]=state,appDevices&limit=200`);
     const installed = data.filter((tester) => tester.attributes.state === 'INSTALLED');
-    const iPhones = new Map();
-    for (const device of installed.flatMap((tester) => tester.attributes.appDevices ?? [])) {
-      if (!device.model?.startsWith('iPhone')) continue;
-      const build = device.appBuildVersion ?? 'unknown build';
-      iPhones.set(build, (iPhones.get(build) ?? 0) + 1);
+    const kinds = new Map();
+    for (const { attributes } of installed) {
+      // A model is "iPhone14_7": only the kind of device is printed.
+      for (const device of attributes.appDevices?.length ? attributes.appDevices : [undefined]) {
+        const kind = device ? `${device.model?.match(/^[A-Za-z]+/)?.[0] ?? 'unknown device'} with ${device.appBuildVersion ?? 'an unknown build'}` : 'no device given';
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      }
     }
-    const perBuild = [...iPhones].sort(([a], [b]) => b.localeCompare(a)).map(([build, phones]) => `${build}: ${phones}`).join(', ');
-    return `${links?.next ? 'of the first ' : ''}${data.length} testers, ${installed.length} installed it; iPhones by build: ${perBuild || 'none'}`;
+    const devices = [...kinds].sort(([a], [b]) => b.localeCompare(a)).map(([kind, times]) => `${kind}: ${times}`).join(', ');
+    return `${links?.next ? 'of the first ' : ''}${data.length} testers, ${installed.length} installed it; devices: ${devices || 'none'}`;
   });
   await read('Public testers in the last 90 days', async () => {
-    const sum = await metrics(`/v1/betaGroups/${group.id}/metrics/betaTesterUsages?period=P90D`);
-    return `${sum('sessionCount')} sessions, ${sum('crashCount')} crashes`;
+    // Apple refuses this one without a group, though its specification doesn't say so. One item is one tester.
+    const { data, links } = await request('GET', `/v1/betaGroups/${group.id}/metrics/betaTesterUsages?groupBy=betaTesters&period=P90D&limit=200`);
+    if (!data.some((tester) => tester.dataPoints?.length)) return 'Apple gave no numbers';
+    const opened = data.filter((tester) => total([tester], 'sessionCount') > 0);
+    return `${links?.next ? 'of the first 200: ' : ''}${opened.length} testers opened it, ${total(data, 'sessionCount')} sessions, ${total(data, 'crashCount')} crashes`;
   });
 }
 
