@@ -39,6 +39,7 @@ use platform_wallet::PlatformWallet;
 use super::credits::WithdrawAmount;
 use super::errors::{ContactError, CreditsError, PlatformError};
 use super::flows::GrantRequest;
+use super::grant_terms::PlatformPayment;
 use super::payment_locks::{InFlight, Pair, PayCall, Payout};
 use super::payments::{
     ContactPayOutcome, ContactPayQuote, Counterparty, LockResolution, PaymentLock, PaymentSource,
@@ -507,6 +508,8 @@ pub(crate) async fn pay(
 ) -> Result<ContactPayOutcome, ContactError> {
     refuse_on_mainnet(session)?;
     let pair = session.pay_gates(wallet_id, &call).await?;
+    let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
+    (session.platform.grant_terms).check(&call.grant, wallet_id, &payment)?;
     platform_moves::sends_active(net.sends_version().await)?;
     if !session.vault.has_wallet_secret(&wallet_id.0) {
         return Err(PlatformError::SignerUnavailable.into());
