@@ -58,12 +58,19 @@ const token = () => {
 };
 
 class ApiError extends Error {
-  constructor(message, status, codes) {
+  constructor(message, status, codes, detail) {
     super(message);
     this.status = status;
     this.codes = codes;
+    this.detail = detail;
   }
 }
+// What Apple said about a read that may fail, on one line. The log is public: no address and no denylisted name.
+const reason = (error) => {
+  const text = [error.status ?? error.name, error.codes?.join(', '), error.detail].filter(Boolean).join(': ')
+    .replace(/\S+@\S+/g, '(address withheld)').replace(/[\s`]+/g, ' ');
+  return denied(text) ? `${error.status}: the reason contains a denylisted name` : text.slice(0, 300);
+};
 async function request(method, path, body) {
   const response = await fetch(`${API}${path}`, {
     method,
@@ -85,7 +92,7 @@ async function request(method, path, body) {
       const inner = Object.values(error.meta?.associatedErrors ?? {}).flat();
       return (inner.length > 0 ? inner : [error]).map((reason) => String(reason.code));
     });
-    throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status, codes);
+    throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status, codes, detail);
   }
   return text ? JSON.parse(text) : {};
 }
@@ -140,9 +147,12 @@ async function preflight() {
     const group = await publicGroup(app.id);
     field('Group behind the public link', group ? `found, link ${group.attributes.publicLinkEnabled ? 'on' : 'off'}` : 'not found');
     await listBuilds('In review', app.id, IN_REVIEW);
-    if (group) await listUsage(await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`));
+    if (group) {
+      await listUsage(await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`));
+      await listPublicUse(group);
+    }
   } catch (error) {
-    field('State', `not readable (${error.status ?? error.name})`);
+    field('State', `not readable (${reason(error)})`);
   }
 }
 
@@ -170,19 +180,46 @@ async function listBuilds(label, appId, filters) {
   field(label, found.map((build) => `${build.marketing} (${build.attributes.version}): ${build.external}`).join(', ') || 'no build');
   return found;
 }
+// The counts below are only information, and an upload comes after them. So each is asked for once, and none fails the run.
+const count = (label, value) => output(`- ${label}: \`${denied(value) ? 'contains a denylisted name (value withheld)' : value}\``);
+// Apple refuses `limit` for these numbers when they are neither grouped nor filtered.
+async function metrics(path) {
+  const { data } = await request('GET', path);
+  const points = (data ?? []).flatMap((item) => item.dataPoints ?? []);
+  return (name) => points.reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
+}
 // Counts only, of the internal and the public testers together: nothing here says who they are.
 async function listUsage(found) {
   const counts = [];
   for (const build of found) {
     try {
-      const { data } = await api('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages?limit=200`);
-      const sum = (name) => (data ?? []).flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
+      const sum = await metrics(`/v1/builds/${build.id}/metrics/betaBuildUsages`);
       counts.push(`${build.attributes.version}: ${sum('installCount')} installs, ${sum('sessionCount')} sessions`);
     } catch (error) {
-      counts.push(`${build.attributes.version}: not readable (${error.status ?? error.name})`);
+      counts.push(`${build.attributes.version}: not readable (${reason(error)})`);
     }
   }
-  field('Used', counts.join('; ') || 'no build');
+  count('Used, internal testers included', counts.join('; ') || 'no build');
+}
+// Counts only, of the testers behind the public link. It asks for no name or address.
+async function listPublicUse(group) {
+  const read = async (label, get) => count(label, await get().catch((error) => `not readable (${reason(error)})`));
+  await read('Public testers so far', async () => {
+    const { data, links } = await request('GET', `/v1/betaGroups/${group.id}/betaTesters?fields[betaTesters]=state,appDevices&limit=200`);
+    const installed = data.filter((tester) => tester.attributes.state === 'INSTALLED');
+    const iPhones = new Map();
+    for (const device of installed.flatMap((tester) => tester.attributes.appDevices ?? [])) {
+      if (!device.model?.startsWith('iPhone')) continue;
+      const build = device.appBuildVersion ?? 'unknown build';
+      iPhones.set(build, (iPhones.get(build) ?? 0) + 1);
+    }
+    const perBuild = [...iPhones].sort(([a], [b]) => b.localeCompare(a)).map(([build, phones]) => `${build}: ${phones}`).join(', ');
+    return `${links?.next ? 'of the first ' : ''}${data.length} testers, ${installed.length} installed it; iPhones by build: ${perBuild || 'none'}`;
+  });
+  await read('Public testers in the last 90 days', async () => {
+    const sum = await metrics(`/v1/betaGroups/${group.id}/metrics/betaTesterUsages?period=P90D`);
+    return `${sum('sessionCount')} sessions, ${sum('crashCount')} crashes`;
+  });
 }
 
 const findBuild = async (appId, version, buildNumber) =>

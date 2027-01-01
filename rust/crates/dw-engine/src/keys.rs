@@ -450,6 +450,13 @@ impl Checked {
     }
 }
 
+/// A wallet an import added.
+pub(crate) struct Added {
+    pub(crate) wallet_id: WalletId,
+    /// The vault already held its seed.
+    pub(crate) had_secret: bool,
+}
+
 /// What the first, read-only part of an import found.
 struct Stored {
     wallet_id: WalletId,
@@ -1184,6 +1191,7 @@ impl NetworkSession {
             let held = this.wallet_lifecycle.hold().await;
             this.import_secret_locked(&held, checked, secret, auto_backup, origin, state)
                 .await
+                .map(|added| added.wallet_id)
         })
         .await
     }
@@ -1199,7 +1207,7 @@ impl NetworkSession {
         auto_backup: AutoBackup,
         origin: Origin,
         state: ImportedState,
-    ) -> Result<WalletId, EngineError> {
+    ) -> Result<Added, EngineError> {
         if origin != Origin::CreatedHere {
             self.require_journal()?;
         }
@@ -1469,7 +1477,10 @@ impl NetworkSession {
                 self.leases.wallet_opened(wallet_id);
                 self.schedule_automatic_backup(wallet_id);
             }
-            return Ok(wallet_id);
+            return Ok(Added {
+                wallet_id,
+                had_secret,
+            });
         }
 
         let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
@@ -1650,7 +1661,10 @@ impl NetworkSession {
             self.leases.wallet_opened(wallet_id);
             self.schedule_automatic_backup(wallet_id);
         }
-        Ok(wallet_id)
+        Ok(Added {
+            wallet_id,
+            had_secret,
+        })
     }
 
     /// Tests: stores wallet `id`'s lookahead, a failure logged.

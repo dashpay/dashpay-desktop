@@ -23,7 +23,7 @@ failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `repor
 | [`phone-ui.yml`](../.github/workflows/phone-ui.yml) | called by `ci.yml` (`main` and dispatches) and `nightly.yml`; manual | the phone layout's Playwright suite, in shards (see "The phone app") |
 | [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | `release.yml` starting on a release tag `vX.Y.Z` or `vX.Y.Z-rc.N`, manual (a dry run by default); always runs from `main` | builds, signs and uploads the iOS app and hands it to the TestFlight testers ([`MOBILE-CANDIDATES.md`](release/MOBILE-CANDIDATES.md#testflight)) |
 | [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml`, by `macos-start.yml` and by a release tag's run of `release.yml` | repeats a job of that run that GitHub dropped because it had no free machine, up to five attempts. A job that ran is never repeated, nor an attempt that published |
-| [`ios-testflight-testers.yml`](../.github/workflows/ios-testflight-testers.yml) | manual | hands a build that App Store Connect already has to the TestFlight testers |
+| [`ios-testflight-testers.yml`](../.github/workflows/ios-testflight-testers.yml) | manual | hands a build that App Store Connect already has to the TestFlight testers, or only reads how many installed the app (`only_read`) |
 | [`phone-candidate.yml`](../.github/workflows/phone-candidate.yml) | a release candidate's `release.yml` run finishing | opens, updates or closes the issue for a candidate that lost a phone app |
 
 Every action a workflow uses directly is pinned to a commit SHA (the tag is in a comment).

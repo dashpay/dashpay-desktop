@@ -18,6 +18,7 @@ use super::own_spend_disk_tests::{
     own_scripts, send, spendable, start_offline_spv, wait_stored,
 };
 use super::{block_with, deliver, elsewhere, engine_wallet, mempool, mined, reopen};
+use crate::history::TxStatusKind;
 use crate::send::CoinSource;
 use crate::session::NetworkSession;
 use crate::{Engine, WalletId};
@@ -1665,4 +1666,51 @@ fn reset_chain_data_forgets_a_conflict_kept_for_its_chain_lock_until_its_block_i
     block_for(&engine, &session, &both, &[fetcher], height, vec![winner]);
     assert!(held(&engine, &session, id).contains(&change), "D beat C");
     assert!(spendable(&engine, &session, id, change));
+}
+
+/// An abandoned payment that was sent after all says so in a new wallet too,
+/// and keeps saying it.
+#[test]
+fn an_abandoned_payment_that_was_sent_says_so_in_a_new_wallet() {
+    let (_dir, engine, session, id) = engine_wallet();
+    let to = [
+        fresh_address(&engine, &session, id),
+        fresh_address(&engine, &session, id),
+    ];
+    mined(
+        &engine,
+        &session,
+        id,
+        FUNDED_AT,
+        vec![funding(7, &to, COIN)],
+    );
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    let payment = send(&engine, &session, id, CoinSource::Any, COIN, true);
+    mempool(&engine, &session, id, &payment);
+    abandon(&engine, &session, id, payment.txid());
+    let reads = |session: &Arc<NetworkSession>| {
+        let rows = super::rows(&engine, session, id);
+        let row = rows.into_iter().find(|r| r.0 == payment.txid().to_string());
+        row.map(|(_, kind, locked, _)| (kind, locked))
+    };
+    assert_eq!(reads(&session), Some((TxStatusKind::Abandoned, false)));
+    let before = total(&engine, &session, id);
+
+    let heard = dash_spv::SyncEvent::InstantLockReceived {
+        instant_lock: lock_for(&payment),
+        validated: true,
+    };
+    dash_spv::EventHandler::on_sync_event(&*session.hub, &heard);
+    let reruns = session.hub.take_lock_reruns();
+    engine.block_on(async {
+        for run in reruns {
+            run.await.unwrap();
+        }
+    });
+    session.hub.settle_rereads();
+    let locked = Some((TxStatusKind::Unconfirmed, true));
+    assert_eq!(reads(&session), locked);
+    let session = reopen(&engine, session);
+    assert_eq!(reads(&session), locked);
+    assert_eq!(total(&engine, &session, id), before);
 }
