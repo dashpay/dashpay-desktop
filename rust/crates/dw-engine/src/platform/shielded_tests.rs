@@ -7887,6 +7887,78 @@ fn the_spends_off_refusals_wait_for_no_pass() {
     });
 }
 
+/// Each move between the wallet's own balances ends by itself when its check
+/// gets no answer; the same call for a payment or an order waits on. Nothing
+/// admits a call here, so only its check's limit can end it.
+#[test]
+fn only_the_checks_of_the_users_own_moves_have_a_limit() {
+    use crate::platform::{FundAmount, MoveFor, MovePurpose, ShieldedMoveTo, WithdrawAmount};
+    let f = super::topup_tests::fixture(true);
+    let (session, dp) = (Arc::clone(&f.session), f.session.dashpay(f.wallet));
+    *session.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(120));
+    let paused = session.gate.pause();
+    f.engine.block_on(async {
+        let (one, all) = (FundAmount::Duffs { duffs: 1 }, WithdrawAmount::All);
+        let none = String::new;
+        macro_rules! ends {
+            ($call:expr) => {
+                (tokio::time::timeout(Duration::from_secs(20), $call).await)
+                    .expect("its check ends by itself")
+                    .unwrap_err()
+                    .code()
+            };
+        }
+        macro_rules! waits {
+            ($call:expr) => {
+                (tokio::time::timeout(Duration::from_millis(700), $call).await)
+                    .expect_err("a payment's check has no limit")
+            };
+        }
+        let to_core = |purpose| dp.move_to_core(all, none(), None, none(), Some(7), purpose);
+        let moved = |what| dp.shielded_move(ShieldedMoveTo::Core, 1, none(), false, Some(7), what);
+        let ended = [
+            ends!(dp.shield_from_core(one, none(), Some(7))),
+            ends!(dp.platform_fund(one, none(), Some(7))),
+            ends!(dp.platform_shield(all, none(), Some(7))),
+            ends!(to_core(MovePurpose::Own)),
+            ends!(moved(MoveFor::Own)),
+        ];
+        assert_eq!(ended, ["platform.cancelled"; 5]);
+        waits!(to_core(MovePurpose::Payment));
+        waits!(moved(MoveFor::Payment));
+        waits!(dp.shielded_move_finish("7".into(), none(), Some(7)));
+    });
+    drop(paused);
+}
+
+/// Everything is signed only as its quote showed it: a call that asks for
+/// "all" without the figures is refused whatever the wallet holds.
+#[test]
+fn everything_without_its_figures_signs_nothing() {
+    use crate::platform::{MovePurpose, WithdrawAmount};
+    let f = super::topup_tests::fixture(true);
+    let dp = f.session.dashpay(f.wallet);
+    let (all, none) = (WithdrawAmount::All, String::new);
+    f.engine.block_on(async {
+        let codes = [
+            (dp.move_to_core(all, none(), None, none(), None, MovePurpose::Own)
+                .await)
+                .unwrap_err()
+                .code(),
+            (dp.withdraw(none(), none(), all, none()).await)
+                .unwrap_err()
+                .code(),
+            (dp.withdraw_to_platform(none(), none(), all, none()).await)
+                .unwrap_err()
+                .code(),
+            (dp.top_up_from_platform(none(), all, None, none()).await)
+                .unwrap_err()
+                .code(),
+        ];
+        assert_eq!(codes, ["credits.quote_changed"; 4]);
+    });
+}
+
 /// A Shielded-funded registration's quote, start and unsent create refuse
 /// before the pool opens while spends are off; settling a create that
 /// already named its identity still runs, on evidence alone (with no
@@ -12146,8 +12218,9 @@ fn a_balance_read_ends_a_scan_that_reads_nothing() {
 
 /// Several reads that wait for one scan end it once, and the next scan runs to
 /// its end though a read waits for it all the while and it reads nothing for
-/// just as long: reads every few seconds never keep the sync from ending. Once
-/// one has, a later scan that stalls ends for a read again.
+/// just as long: reads every few seconds never keep the sync from ending, nor
+/// does a lock between the two. Once one has, a later scan that stalls ends for
+/// a read again.
 #[test]
 fn reads_end_one_scan_once_and_the_next_runs_its_course() {
     const NOTE: u64 = 100_000_000_000;
@@ -12170,6 +12243,8 @@ fn reads_end_one_scan_once_and_the_next_runs_its_course() {
                 assert_eq!(read.expect("the balance was read").unwrap(), NOTE);
             }
             assert!(pass.await.unwrap());
+            // A lock in between, as on the way back to the app, changes nothing.
+            s.lock_vault().await.unwrap();
 
             let (ended, how) = tokio::sync::oneshot::channel();
             let scan = Arc::clone(&s);

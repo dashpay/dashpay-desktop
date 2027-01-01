@@ -650,3 +650,29 @@ fn a_transfer_to_the_platform_addresses_is_off_on_mainnet() {
     t.send(DASH).unwrap();
     assert_eq!(t.executed(), 1);
 }
+
+/// Everything moved to the wallet's own Platform address is signed as its quote showed it: unchanged it goes, and
+/// with more or less on the identity it is `credits.quote_changed`, nothing
+/// signed and the grant unused.
+#[test]
+fn everything_transferred_is_what_was_approved_or_nothing() {
+    for change in [0i64, 1, -1] {
+        let w = World::new(3 * DASH);
+        let q = w.transfer_quote(WithdrawAmount::All).unwrap();
+        let amount = WithdrawAmount::QuotedAll {
+            credits: q.credits,
+            max_credits: q.grant.max_credits,
+        };
+        let now = (3 * DASH).saturating_add_signed(change * DASH as i64);
+        *w.net.balance.lock().unwrap() = Some(now);
+        let grant = w.f.grant(q.grant.max_credits);
+        let signed = w.transfer_to(&q.to, amount, &grant);
+        if change == 0 {
+            assert_eq!(signed.unwrap().credits, q.credits);
+            continue;
+        }
+        assert_eq!(signed.unwrap_err().code(), "credits.quote_changed");
+        assert!(w.f.unused(&grant), "nothing redeemed");
+        assert!(w.executed() == 0, "nothing signed");
+    }
+}

@@ -1552,7 +1552,7 @@ impl MoveRecord {
             && self.cancel_of.is_none()
             && self.to == to
             && match amount {
-                WithdrawAmount::All => self.fee_from_output,
+                WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => self.fee_from_output,
                 WithdrawAmount::Credits { credits } => {
                     !self.fee_from_output
                         && self.inputs.iter().map(|i| i.credits).sum::<u64>() == credits
@@ -2484,6 +2484,14 @@ impl Plan {
                     && self.inputs.get(&self.fee_source) == other.inputs.get(&other.fee_source)))
     }
 
+    /// Whether `other` comes to what this plan showed: what is given, the
+    /// most it may take and the fee. Which addresses give it is no figure of
+    /// a review.
+    fn comes_to(&self, other: &Plan) -> bool {
+        let shown = |p: &Plan| (p.credits(), p.may_lose(), p.fee);
+        shown(self) == shown(other)
+    }
+
     fn fee_strategy(&self) -> AddressFundsFeeStrategy {
         if self.fee_from_output {
             return vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
@@ -2544,7 +2552,7 @@ pub(crate) fn plan(
         return Err(least);
     };
     let want = match amount {
-        WithdrawAmount::All => {
+        WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => {
             let all = (candidates.iter().map(|(_, c)| *c).sum::<u64>())
                 .saturating_sub(limits.keep(candidates.len()));
             if all < limits.min {
@@ -5534,6 +5542,14 @@ pub(crate) async fn run(
             // A new send or a top-up signs the fee its Confirm showed or
             // nothing: the read since the quote may pick another fee source.
             if quoted.is_some_and(|q| !q.takes_fee_as(&planned)) {
+                return Err(CreditsError::QuoteChanged);
+            }
+            // Everything is planned anew here: no other figures than those
+            // that were approved, whether the balance grew or fell.
+            amount.check_quoted(planned.credits(), planned.may_lose())?;
+            if let (Target::Platform(..), WithdrawAmount::All, Some(q)) = (target, amount, quoted)
+                && !q.comes_to(&planned)
+            {
                 return Err(CreditsError::QuoteChanged);
             }
             (held, planned)

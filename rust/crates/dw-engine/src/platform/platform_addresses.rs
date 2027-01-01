@@ -588,7 +588,11 @@ impl DashPay {
                     sdk: manager.sdk_arc(),
                     wallet: Arc::clone(&wallet),
                 };
-                let ask = (amount, (to.as_str(), purpose), exit_of.as_deref());
+                let ask = (
+                    amount.to_sign()?,
+                    (to.as_str(), purpose),
+                    exit_of.as_deref(),
+                );
                 platform_moves::move_to_core(&net, &session, &wallet, wallet_id, ask, &grant).await
             })
             .await
@@ -832,7 +836,7 @@ impl DashPay {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            let ask = (amount, to);
+            let ask = (amount.to_sign()?, to);
             platform_moves::shield(&net, &session, &wallet, wallet_id, ask, &grant).await
         });
         let call = move_progress::limited(&self.session, call);

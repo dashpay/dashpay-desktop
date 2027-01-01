@@ -6507,8 +6507,11 @@ where
 /// Runs a call that waits out a pass's scan as long as the scan gets on, and
 /// ends one that has read nothing for [`SCAN_STALLS`]: a node that does not
 /// answer, or a quorum SPV has not verified, holds the note store for minutes.
-/// Ended is that one scan, once for all the calls that wait for it, and the
-/// next runs to its end whatever waits ([`PassPreempt::cut_for_a_read`]).
+/// Ended is that one scan, once for all the calls that wait for it. It keeps
+/// none of the notes it read, which the next scan reads again, so that one runs
+/// to its end, whether it succeeds or fails and whatever waits for it
+/// ([`PassPreempt::cut_for_a_read`], kept with the session: a lock or a return
+/// to the app changes nothing about it).
 async fn past_a_stalled_scan<F: Future>(session: &NetworkSession, call: F) -> F::Output {
     let mut call = std::pin::pin!(call);
     loop {

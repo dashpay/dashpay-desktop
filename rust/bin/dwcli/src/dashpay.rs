@@ -1819,13 +1819,24 @@ fn dispatch(ctx: &Ctx, cmd: DashPayCommand, stdin: &mut dyn Read) -> Result<Valu
     }
 }
 
+/// `amount` to sign: everything as its quote showed it, or nothing.
+fn quoted_amount(amount: WithdrawAmount, credits: u64, grant: GrantRequest) -> WithdrawAmount {
+    match amount {
+        WithdrawAmount::All => WithdrawAmount::QuotedAll {
+            credits,
+            max_credits: grant.max_credits,
+        },
+        amount => amount,
+    }
+}
+
 fn quoted_move_amount(quote: &MoveToCoreQuote, amount: WithdrawAmount) -> WithdrawAmount {
     // A held exit moves exactly its quoted withdrawal, or nothing.
     match quote.exit_of {
         Some(_) => WithdrawAmount::Credits {
             credits: quote.withdrawal_credits,
         },
-        None => amount,
+        None => quoted_amount(amount, quote.withdrawal_credits, quote.grant),
     }
 }
 
@@ -2241,9 +2252,7 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             }
             let grant = ctx.platform_op(&dp, quote.grant)?;
             // What Confirm showed, Max included: its credits and its fee input.
-            let amount = WithdrawAmount::Credits {
-                credits: quote.credits,
-            };
+            let amount = quoted_amount(amount, quote.credits, quote.grant);
             let fee_input = quote.inputs.first().cloned();
             let outcome =
                 ctx.block_on(dp.top_up_from_platform(identity, amount, fee_input, grant))?;
@@ -2281,6 +2290,7 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             }
             let to = to.expect("clap requires --to without --quote-only");
             let grant = ctx.platform_op(&dp, quote.grant)?;
+            let amount = quoted_amount(amount, quote.credits, quote.grant);
             let outcome = ctx.block_on(dp.withdraw(identity, to, amount, grant))?;
             Ok(json!({"quote": quote, "outcome": outcome}))
         }
@@ -2847,8 +2857,13 @@ mod tests {
         };
         assert_eq!(
             quoted_move_amount(&unheld, WithdrawAmount::All),
-            WithdrawAmount::All
+            WithdrawAmount::QuotedAll {
+                credits: 39_990_000_000,
+                max_credits: credits,
+            }
         );
+        let some = WithdrawAmount::Credits { credits: 7 };
+        assert_eq!(quoted_move_amount(&unheld, some), some);
     }
 
     /// DEC-1058 #4: what Shielded is still syncing rides in the params.

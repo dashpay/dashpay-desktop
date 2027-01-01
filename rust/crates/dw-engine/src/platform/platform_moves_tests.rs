@@ -5484,6 +5484,105 @@ fn a_retry_of_a_landed_send_on_a_read_behind_it_pays_nothing() {
     assert_eq!(w.net.credits(them), DASH, "paid once");
 }
 
+// ---- everything, signed as its quote showed it ----
+
+/// What `All` is signed as after its quote.
+fn all_of(credits: u64, grant: crate::platform::GrantRequest) -> WithdrawAmount {
+    WithdrawAmount::QuotedAll {
+        credits,
+        max_credits: grant.max_credits,
+    }
+}
+
+/// A reviewed move of everything: its grant's cap, and the call that signs it.
+type Reviewed = (
+    u64,
+    Box<dyn FnOnce(&World, &str) -> Result<(), CreditsError>>,
+);
+
+/// Everything is signed as `review` showed it or not at all. Unchanged, it
+/// goes. With more or with less on the addresses, or (`by_address`) the same
+/// total on more of them, which costs another fee, it is
+/// `credits.quote_changed`: nothing recorded, nothing signed, the grant
+/// unused. A second review then shows what there is, and goes.
+fn everything_as_approved(
+    new: impl Fn() -> World,
+    review: impl Fn(&World) -> Reviewed,
+    by_address: bool,
+) {
+    for change in ["none", "more", "less", "elsewhere"] {
+        let w = new();
+        let order: Vec<PlatformAddress> = {
+            let mut pool = w.pool.clone();
+            pool.sort();
+            pool
+        };
+        w.net.fund(order[0], 3 * DASH);
+        w.net.fund(order[1], 2 * DASH);
+        let (cap, sign) = review(&w);
+        let grant = w.f.grant(cap);
+        match change {
+            "more" => w.net.fund(order[1], DASH),
+            "less" => w.net.lose(order[1], DASH),
+            "elsewhere" => {
+                w.net.lose(order[1], DASH);
+                w.net.fund(order[2], DASH);
+            }
+            _ => {}
+        }
+        let signed = sign(&w, &grant);
+        if change == "none" || (change == "elsewhere" && !by_address) {
+            signed.unwrap();
+            assert!(!w.f.unused(&grant), "{change}");
+            continue;
+        }
+        assert_eq!(
+            signed.unwrap_err().code(),
+            "credits.quote_changed",
+            "{change}"
+        );
+        assert!(
+            w.net.sent.lock().unwrap().is_empty(),
+            "{change}: nothing signed"
+        );
+        assert!(w.moves().is_empty(), "{change}: nothing recorded");
+        assert!(w.f.unused(&grant), "{change}: nothing redeemed");
+        let (cap, sign) = review(&w);
+        sign(&w, &w.f.grant(cap)).unwrap();
+    }
+}
+
+#[test]
+fn everything_moved_to_the_dash_wallet_is_what_was_approved_or_nothing() {
+    everything_as_approved(
+        World::new,
+        |w| {
+            let q = w.quote_of(WithdrawAmount::All).unwrap();
+            let amount = all_of(q.withdrawal_credits, q.grant);
+            let sign = move |w: &World, grant: &str| w.move_to(amount, &q.to, grant).map(drop);
+            (q.grant.max_credits, Box::new(sign))
+        },
+        true,
+    );
+}
+
+/// Max to someone else's Platform address, whose fee comes out of what
+/// arrives: the quote's fee source says nothing about it.
+#[test]
+fn everything_sent_is_what_was_approved_or_nothing() {
+    everything_as_approved(
+        World::new,
+        |w| {
+            let (_, to) = w.theirs(9);
+            let q = w.send_quote(WithdrawAmount::All, &to).unwrap();
+            assert!(q.fee_from_amount);
+            let sign = move |w: &World, grant: &str| w.confirm(&q.operation, grant).map(drop);
+            (q.grant.max_credits, Box::new(sign))
+        },
+        true,
+    );
+}
+
 #[path = "platform_shield_tests.rs"]
 mod shield;
 
