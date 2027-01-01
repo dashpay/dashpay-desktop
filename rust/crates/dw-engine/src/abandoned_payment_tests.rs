@@ -131,7 +131,7 @@ impl Wallet {
     }
 
     /// Sends `new`; the payment as it was handed over.
-    fn pay(&self, new: &New<'_>, ends: Handed) -> Transaction {
+    pub(super) fn pay(&self, new: &New<'_>, ends: Handed) -> Transaction {
         let (draft, net) = (self.draft(new), self.net(ends));
         *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
         let prepared = self.engine.block_on(draft.prepare(self.grant())).unwrap();
@@ -158,7 +158,7 @@ impl Wallet {
         tx
     }
 
-    fn abandon(&self, tx: &Transaction) {
+    pub(super) fn abandon(&self, tx: &Transaction) {
         abandon(&self.engine, &self.session(), self.id, tx.txid());
         self.scan();
         assert_eq!(self.row(tx), Some(Abandoned));

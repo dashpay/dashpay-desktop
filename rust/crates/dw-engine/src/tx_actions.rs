@@ -309,7 +309,8 @@ const DROP_LOCKED_PREFIX: &str = "drop_locked:";
 /// chain data, or a header naming another block. The note goes once its
 /// transaction is stored or live again, with the last orphan's drop naming
 /// it when that drop is undone, and at a load once no drop names it and
-/// nothing spends its outputs (S6). Only the held report reads it.
+/// nothing spends its outputs (S6). The held report reads it, and a load: what
+/// spends its transaction is orphaned (`find_dead`).
 const SWEPT_BY_PREFIX: &str = "swept_by:";
 
 /// Settings key prefix (wallet scope) of a transaction key-wallet swept
@@ -4559,12 +4560,13 @@ impl NetworkSession {
     /// each with its coins key-wallet holds as spent, at their blocks'
     /// heights, when its winner is mined; the truncations the hub had applied and
     /// key-wallet's last processed height; and, with `stored`, the
-    /// [`orphaned_unmined`] ones. `None` while the history is not whole.
+    /// [`orphaned_unmined`] ones, whose parent key-wallet dismissed or a sweep
+    /// note names (the third set). `None` while the history is not whole.
     async fn find_dead(
         &self,
         manager: &Manager,
         wallet: WalletId,
-        stored: Option<(&HashSet<Txid>, &HashSet<Txid>)>,
+        stored: Option<(&HashSet<Txid>, &HashSet<Txid>, &HashSet<Txid>)>,
     ) -> Option<FoundDead> {
         let wm = manager.wallet_manager_arc();
         let wm = wm.read().await;
@@ -4600,9 +4602,10 @@ impl NetworkSession {
                     (t, w, spent)
                 })
                 .collect();
-            let orphans = stored.map(|(s, exempt)| {
-                let orphans = orphaned_unmined(&h.txs, s, exempt);
-                let gone = gone_parents(&h.txs, s, &orphans);
+            let orphans = stored.map(|(s, exempt, swept)| {
+                let dead = |t: &Txid| core.is_dismissed(t) || swept.contains(t);
+                let orphans = orphaned_unmined(&h.txs, s, exempt, dead);
+                let gone = gone_parents(&h.txs, s, &orphans, dead);
                 (orphans, gone)
             });
             Some((truncations, core.last_processed_height(), beaten, orphans))
@@ -4945,6 +4948,17 @@ impl NetworkSession {
         stored: Option<(&HashSet<Txid>, &HashSet<Txid>)>,
         work: &mut VecDeque<DeadWork>,
     ) {
+        let swept: HashSet<Txid> = match stored {
+            Some(_) => match self.appdb_op(move |db| load_swept_by(db, wallet)).await {
+                Ok(notes) => notes.into_keys().collect(),
+                Err(e) => {
+                    tracing::warn!(%wallet, error = %e, "the sweep notes don't read: no payment is dropped for them");
+                    HashSet::new()
+                }
+            },
+            None => HashSet::new(),
+        };
+        let stored = stored.map(|(stored, exempt)| (stored, exempt, &swept));
         let Some((truncations, processed, beaten, mut orphans)) =
             self.find_dead(manager, wallet, stored).await
         else {
