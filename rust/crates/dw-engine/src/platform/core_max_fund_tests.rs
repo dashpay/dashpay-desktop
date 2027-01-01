@@ -99,6 +99,30 @@ fn max_waits_for_platform_to_answer() {
     max_quote(&fx, &lib).unwrap();
 }
 
+/// The network goes to a version that credits no address of the old types
+/// while Platform does not answer: Max says that it is unavailable, and once
+/// it answers, that it is refused. Neither locks a coin.
+#[test]
+fn max_locks_nothing_while_platform_is_silent_at_a_version_that_refuses_it() {
+    use super::super::platform_moves::tests::no_p2pkh_receivers;
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    max_quote(&fx, &lib).unwrap();
+    lib.risen
+        .store(no_p2pkh_receivers().protocol_version, Ordering::SeqCst);
+    for (silent, code) in [
+        (true, "platform.unavailable"),
+        (false, "credits.preflight_refused"),
+    ] {
+        lib.silent.store(silent, Ordering::SeqCst);
+        assert_eq!(max_quote(&fx, &lib).unwrap_err().code(), code);
+        let (moved, grant) = max_fund(&fx, &lib, TOTAL);
+        assert_eq!(moved.unwrap_err().code(), code);
+        unused(&fx, &grant);
+        nothing_stored(&fx, &lib);
+    }
+}
+
 /// Nothing tracked or signed on the fund's step, which is not left
 /// possibly sent: no lock exists to record in the activity.
 fn nothing_stored(fx: &Fixture, lib: &Arc<FakeFund>) {
