@@ -8,7 +8,7 @@
 // the fee in reserve.
 
 import type { AppError } from "../api/generated/commands";
-import type { ContestStatus, CostTable, PendingTopUp, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
+import type { ContestStatus, CostTable, PendingTopUp, PlatformPaymentTarget, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
 import { FIXTURE_NOW } from "./wallet";
 import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
@@ -81,6 +81,8 @@ export interface TopUpDeps {
   dashpay(w: World, walletId: string, identity?: string): DashPayWorld;
   grant(w: World, id: string, walletId: string, kinds: ["platformOp"]): FixtureGrant | null;
   useGrant(w: World, id: string): void;
+  /** Refuses `g` unless it was issued for `pays`. */
+  named(g: FixtureGrant | null, pays: PlatformPaymentTarget): void;
   costs: CostTable;
 }
 
@@ -395,6 +397,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         throw fail("credits.withdrawal_landed", "the earlier withdrawal went through", { kind: "artifact", artifact: lost.doc.id });
       }
       const g = d.grant(world, grant, walletId, ["platformOp"]);
+      d.named(g, { kind: "withdrawal", identity, to, amount });
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
       if (BigInt(g.grant.purpose.maxCredits) < total)
         throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(total), remaining: g.grant.purpose.maxCredits });

@@ -21,6 +21,7 @@ use super::dashpay::DashPay;
 use super::earlier_payment::KnownPayee;
 use super::errors::ShieldedError;
 use super::flows::{DispatchState, GrantRequest, PendingDispatch};
+use super::grant_terms::PlatformPayment;
 use super::payments::Counterparty;
 use super::platform_addresses::TopUpIntent;
 use super::shielded_pool::{
@@ -1358,6 +1359,7 @@ impl DashPay {
         progress_id: Option<u32>,
     ) -> Result<ShieldedSpendOutcome, ShieldedError> {
         valid_payee(options.tip.as_ref())?;
+        self.check_payment_grant(&grant, &PlatformPayment::shielded(&to, credits))?;
         let wallet = self.wallet_id;
         let invoice = options.invoice;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
@@ -1397,7 +1399,8 @@ impl DashPay {
 
     /// Shielded → Core: withdraws `credits` from the wallet's notes to the
     /// Core address `to`, or to the wallet's next receive address when
-    /// `None`, under a `ShieldedSpend` lease begun from `grant`;
+    /// `None`, under a `ShieldedSpend` lease begun from `grant`, for a `to` the
+    /// one issued for this payment ([`PlatformPayment::core`]);
     /// `confirm_unrecorded` as for [`Self::shielded_send`].
     pub async fn unshield_to_core(
         &self,
@@ -1408,6 +1411,9 @@ impl DashPay {
         purpose: super::MovePurpose,
         progress_id: Option<u32>,
     ) -> Result<ShieldedSpendOutcome, ShieldedError> {
+        if let Some(to) = &to {
+            self.check_payment_grant(&grant, &PlatformPayment::core(to, credits))?;
+        }
         let (wallet, asked) = (self.wallet_id, std::time::Instant::now());
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = (to.as_deref(), confirm_unrecorded);

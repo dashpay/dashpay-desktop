@@ -90,7 +90,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(flow.step).toBe("confirm");
     const going = flow.withdraw(GRANT);
     await vi.waitFor(() => expect(flow.step).toBe("running"));
-    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "184499000000" }, walletId: WALLET_A });
+    expect(vault.calls.authorize[0]).toMatchObject({ purpose: { kind: "platformOp", maxDuffs: 0, maxCredits: "184499000000", to: { kind: "withdrawal", identity: "A", to: TO, amount: { kind: "all" } } }, walletId: WALLET_A });
     await flow.withdraw(GRANT);
     expect(calls).toEqual([`withdraw A ${TO} all grant-1`]);
     // Closed while it runs, reopened to its result, which the page offers meanwhile.

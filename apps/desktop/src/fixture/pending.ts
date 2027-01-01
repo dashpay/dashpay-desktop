@@ -10,7 +10,7 @@ import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import { heldExitOp, isHeldCancel, isHeldOp, isHeldSend } from "../platform/move";
 import { classifyAddress, fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
-import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
+import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, requireNamed, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
 import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPayee, gateUnrecorded, withConfirmed, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
@@ -421,10 +421,7 @@ export function contactPayout(world: Ctx["world"], walletId: string, pair: { ide
   const q = contactPayoutQuote(world, walletId, credits);
   const g = checkGrant(world, grant, walletId, ["platformOp"]);
   if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
-  // Only the grant issued for this payment pays it.
-  const to = g.grant.purpose.to;
-  if (to?.kind !== "contact" || to.identity !== pair.identity || to.contact !== pair.contact || to.credits !== credits || to.source !== "platform")
-    throw fail("platform.grant_invalid", "grant invalid");
+  requireNamed(g, { kind: "contact", ...pair, credits, source: "platform" });
   if (BigInt(g.grant.purpose.maxCredits) < BigInt(q.grant.maxCredits))
     throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: q.grant.maxCredits, remaining: g.grant.purpose.maxCredits });
   useGrant(world, grant);
@@ -892,7 +889,7 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     admitPayee(ctx.world, payment.payee, withConfirmed(ctx.world, payment.acceptEarlier, payment.source === "shielded" && payment.confirmUnrecorded));
     const counterparty = { identity: contact, username: c.summary.username, displayName: c.summary.displayName, avatarUrl: c.profile?.avatarUrl ?? null };
     const out = payment.source === "shielded"
-      ? shieldedPayout(ctx, walletId, payment.credits, grant, counterparty, payment.confirmUnrecorded)
+      ? shieldedPayout(ctx, walletId, pair, payment.credits, grant, counterparty, payment.confirmUnrecorded)
       : contactPayout(ctx.world, walletId, pair, payment.credits, grant, counterparty);
     payoutOnContact(ctx, walletId, pair, c, out, payment.credits, payment.source);
     const p = ctx.world.pending.platform;

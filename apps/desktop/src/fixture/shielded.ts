@@ -4,12 +4,12 @@
 // with their quotes and grants, and the activity rows. A scenario switches the network off
 // (`active`), makes the next spend end unknown or refused, or the pool too small to withdraw from.
 
-import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
+import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierState, PaymentArrival, MovePurposeName, OutPoint, PurchaseIntent, PurchaseMove, TopUpIntent, UnshieldToPlatformOutcome, ContactPayQuoteInfo, PayoutStateName, PlatformPaymentTarget, TxCounterparty, PendingShield, ShieldedActivity, ShieldedSyncInfo, ShieldedAccount, ShieldedAddress, ShieldedFundraising, ShieldedViewingKey, ShieldedScanProgress, ShieldedPendingReason, ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, UnrecordedSpend, UnresolvedSpend, HeldSpend, ShieldOutcome, ShieldPayee, FundAmount, ShieldQuote, MixedShieldQuote, Utxo, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "../api/generated/types";
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
-import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
+import { checkGrant, HANDLERS, refuseUnsynced, requireNamed, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
 import type { FixtureWallet, World } from "./scenarios";
@@ -312,9 +312,11 @@ const ready = (s: ShieldedWorld) => {
   if (!s.ready) raise(SHIELDED_CODES.notSynced, "Shielded is not synced yet");
 };
 
-/** The spend's grant: a `platformOp` whose credit budget covers `needed`. */
-function spendGrant(ctx: Ctx, walletId: string, grant: string, needed: bigint) {
+/** The spend's grant: a `platformOp` whose credit budget covers `needed`, issued for `pays` where it pays someone
+ * else. */
+function spendGrant(ctx: Ctx, walletId: string, grant: string, needed: bigint, pays?: PlatformPaymentTarget) {
   const g = checkGrant(ctx.world, grant, walletId, ["platformOp"]);
+  if (pays) requireNamed(g, pays);
   if (g?.grant.purpose.kind !== "platformOp") return raise("platform.grant_invalid", "grant invalid");
   if (BigInt(g.grant.purpose.maxCredits) < needed) raise("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(needed), remaining: g.grant.purpose.maxCredits });
   useGrant(ctx.world, grant);
@@ -893,12 +895,12 @@ export function shieldedPayoutQuote(ctx: Ctx, walletId: string, credits: string)
 
 /** `contact_pay` from the Shielded balance under `grant`: an unshield to the contact's address, sent
  * or, while its result is unknown, pending with the notes held. */
-export function shieldedPayout(ctx: Ctx, walletId: string, credits: string, grant: string, contact: TxCounterparty, confirmUnrecorded: boolean): { reference: string; state: PayoutStateName } {
+export function shieldedPayout(ctx: Ctx, walletId: string, pair: { identity: string; contact: string }, credits: string, grant: string, contact: TxCounterparty, confirmUnrecorded: boolean): { reference: string; state: PayoutStateName } {
   refuseSpendsOff(ctx, walletId, "contact_pay");
   gateUnrecorded(ctx, walletId, "contact_pay", confirmUnrecorded);
   const q = spendQuote(ctx, walletId, credits, true, "contact_pay", WITHDRAWAL_DOCUMENT_FEE_CREDITS);
   const s = ctx.world.pending.shielded!;
-  spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
+  spendGrant(ctx, walletId, grant, BigInt(q.totalCredits), { kind: "contact", ...pair, credits, source: "shielded" });
   const end = endSpend(ctx, walletId, BigInt(q.totalCredits), { kind: "withdrawal", direction: "out", credits, feeCredits: q.feeCredits, counterparty: null, memo: null, contact });
   if (end.state === "done") refreshLater(ctx, walletId, s, BigInt(s.balance));
   return { reference: s.activity[0].id, state: end.state === "done" ? "sent" : "pending" };
@@ -1529,7 +1531,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const s = ctx.world.pending.shielded!;
     admitEarlier(s, to, tip, acceptEarlier);
     admitAbandoned(ctx.world, [], tip, withConfirmed(ctx.world, acceptEarlier ?? [], confirmUnrecorded));
-    spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
+    spendGrant(ctx, walletId, grant, BigInt(q.totalCredits), { kind: "shielded", to, credits });
     ctx.moveStage?.("shieldedProof");
     ctx.moveStage?.("platformSubmission");
     const end = endSpend(ctx, walletId, BigInt(q.totalCredits), { kind: "sent", direction: "out", credits, feeCredits: q.feeCredits, counterparty: to, memo, ...(tip && { contact: { ...tip, displayName: null, avatarUrl: null } }) });
@@ -1551,8 +1553,9 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
       ctx.moveStage?.("platformSubmission");
       raise(SHIELDED_CODES.poolTooSmall, "pool below the spend floor", { kind: "poolNotes", notes: 120, required: 250 });
     }
-    spendGrant(ctx, walletId, grant, BigInt(q.totalCredits));
-    // Pay's send names the Dash address; Transfer's move goes to the wallet's next receive address.
+    // Pay's send names the Dash address; Transfer's move goes to the wallet's next receive address, and a two-step
+    // payment's first step to one it picks.
+    spendGrant(ctx, walletId, grant, BigInt(q.totalCredits), payTo !== null && purpose !== "payment" ? { kind: "core", to: payTo, credits } : undefined);
     const to = payTo ?? HANDLERS.current_receive_address!({ walletId }, ctx).address;
     ctx.moveStage?.("shieldedProof");
     ctx.moveStage?.("platformSubmission");

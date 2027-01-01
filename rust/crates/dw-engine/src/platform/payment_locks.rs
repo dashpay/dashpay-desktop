@@ -1149,10 +1149,8 @@ impl NetworkSession {
             }
             .into());
         }
-        if call.source == PaymentSource::Platform {
-            let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
-            (self.platform.grant_terms).check(&call.grant, id, &payment)?;
-        }
+        let payment = PlatformPayment::to_contact(pair, call.credits, call.source);
+        (self.platform.grant_terms).check(&call.grant, id, &payment)?;
         check_payee(self.payee_state_live(id, &pair).await?, false)?;
         self.check_payment_lock(id, &pair, None)?;
         (self.money_gate(Subject::Payee(id, pair)).await)

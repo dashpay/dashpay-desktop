@@ -4128,7 +4128,7 @@ contestEndingSoon: boolean, };
 /**
  * The payment a `platformOp` grant is issued for.
  */
-export type PlatformPaymentTarget = { "kind": "contact", identity: string, contact: string, credits: string, source: PaymentSourceName, };
+export type PlatformPaymentTarget = { "kind": "contact", identity: string, contact: string, credits: string, source: PaymentSourceName, } | { "kind": "shielded", to: string, credits: string, } | { "kind": "core", to: string, credits: string, } | { "kind": "withdrawal", identity: string, to: string, amount: WithdrawAmount, };
 
 /**
  * What a proof-verified fetch of the DPNS system contract showed.

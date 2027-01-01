@@ -5,6 +5,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
+import type { PlatformPaymentTarget } from "../api/generated/types";
 import { IDENTITY } from "./dashpay";
 import { installFixture } from "./index";
 import { FIXTURE_WALLET_ID, type ScenarioName } from "./scenarios";
@@ -122,9 +123,18 @@ describe("contest_status (DP1-04's call, DP1-10 R1–R5)", () => {
 
 describe("credits withdrawal (DP6-02)", () => {
   const TO = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
-  async function credits(maxCredits: string) {
-    return (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits }, W, { kind: "passphrase", passphrase: "demo" })).id;
+  const named = { kind: "withdrawal", identity: A, to: TO, amount: { kind: "all" } } as const;
+  async function credits(maxCredits: string, to: PlatformPaymentTarget | undefined = named) {
+    return (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits, ...(to && { to }) }, W, { kind: "passphrase", passphrase: "demo" })).id;
   }
+
+  it("pays only under a grant issued for this withdrawal", async () => {
+    install("dashpay-registered");
+    const { grant } = await cmd.creditsWithdrawQuote(W, A, { kind: "all" });
+    const plain = (await cmd.authorize({ kind: "platformOp", ...grant }, W, { kind: "passphrase", passphrase: "demo" })).id;
+    const others = [plain, await credits(grant.maxCredits, { ...named, to: "other" }), await credits(grant.maxCredits, { ...named, amount: { kind: "credits", credits: "1" } })];
+    for (const id of others) expect(await code(cmd.creditsWithdraw(W, A, TO, { kind: "all" }, id))).toBe("platform.grant_invalid");
+  });
 
   it("Max keeps the fee in reserve in whole duffs; withdraws under the quote's grant and lists the document", async () => {
     install("dashpay-registered");

@@ -17,7 +17,7 @@ import { namedElsewhere } from "../tools/grant";
 import { nextMillisecond } from "./testClock";
 import { moveThrough, moveView } from "./testNotes";
 import { forgetShieldMoves, shieldArrivals, shieldedRead, shieldSending } from "./arrivals";
-import { clearOptimisticShielded, endShieldedRefresh, moveSpend, onShieldedSettled, resetShielded, shieldedEstimate, SHIELDED_COPY, shieldedCanChange, shieldedErrorText, shieldedFor, ShieldedFlow, ShieldedMoveStopped } from "./flow";
+import { clearOptimisticShielded, endShieldedRefresh, moveSpend, onShieldedSettled, resetShielded, shieldedEstimate, SHIELDED_COPY, shieldedCanChange, shieldedErrorText, shieldedFor, ShieldedFlow, ShieldedMoveStopped, type ShieldedRequest } from "./flow";
 
 const duffsOf = (a: FundAmount) => (a.kind === "duffs" ? a.duffs : 0);
 
@@ -1025,6 +1025,20 @@ describe("a move of several transitions", () => {
     await flow.run(GRANT);
     expect(api.shieldedMove).toHaveBeenCalledTimes(1);
     expect(api.unshieldToCore.mock.calls.at(-1)?.slice(1, 3)).toEqual(["10000000000", "yPayee"]);
+  });
+
+  it("asks for a grant for the payment to someone else, and names none for a move of its own", async () => {
+    const { flow, vault } = setup();
+    const asked = async (kind: "out" | "send", request: ShieldedRequest) => {
+      flow.close();
+      flow.begin(kind);
+      flow.next(request);
+      await flow.run(GRANT);
+      return vi.mocked(vault.api.authorize).mock.calls.at(-1)?.[0];
+    };
+    expect(await asked("out", { kind: "out", credits: "10000000000" })).toEqual({ kind: "platformOp", ...GRANT });
+    expect(await asked("send", { kind: "out", credits: "10000000000", to: "yPayee" })).toEqual({ kind: "platformOp", ...GRANT, to: { kind: "core", to: "yPayee", credits: "10000000000" } });
+    expect(await asked("send", { kind: "send", to: "pool", credits: "10000000000", memo: null })).toEqual({ kind: "platformOp", ...GRANT, to: { kind: "shielded", to: "pool", credits: "10000000000" } });
   });
 
   it("finishes the rest under a grant of exactly what is left, quietly where the vault needs no credential", async () => {

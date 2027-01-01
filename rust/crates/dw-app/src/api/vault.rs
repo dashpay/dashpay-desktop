@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use zeroize::Zeroizing;
 
+use crate::api::identity::credits::WithdrawAmount;
 use crate::api::social::PaymentSourceName;
 use crate::dto::platform::LockOutcome;
 use crate::payment_words::PaymentWords;
@@ -468,6 +469,27 @@ pub enum PlatformPaymentTarget {
         credits: u64,
         source: PaymentSourceName,
     },
+    /// `shieldedSend` of `credits` to the Shielded address `to`.
+    Shielded {
+        to: String,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+    },
+    /// `unshieldToCore` of `credits` to the Dash address `to`.
+    Core {
+        to: String,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+    },
+    /// `creditsWithdraw` of `amount` of `identity`'s credits to the Dash
+    /// address `to`.
+    Withdrawal {
+        identity: String,
+        to: String,
+        amount: WithdrawAmount,
+    },
 }
 
 impl PlatformPaymentTarget {
@@ -475,6 +497,11 @@ impl PlatformPaymentTarget {
         Ok(match self {
             Self::Contact { identity, contact, credits, source } => {
                 PlatformPayment::contact(identity.trim(), contact.trim(), *credits, (*source).into())?
+            }
+            Self::Shielded { to, credits } => PlatformPayment::shielded(to, *credits),
+            Self::Core { to, credits } => PlatformPayment::core(to, *credits),
+            Self::Withdrawal { identity, to, amount } => {
+                PlatformPayment::withdrawal(identity.trim(), to, (*amount).into())?
             }
         })
     }

@@ -6,6 +6,10 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use dpp::prelude::Identifier;
+
+use super::credits::WithdrawAmount;
+use super::dashpay::DashPay;
 use super::errors::{IdentityError, PlatformError};
 use super::flows::FlowKind;
 use super::payment_locks::Pair;
@@ -26,9 +30,44 @@ enum Terms {
         credits: u64,
         source: PaymentSource,
     },
+    /// `shielded_send` of `credits` to the Shielded address `to`.
+    Shielded { to: String, credits: u64 },
+    /// `unshield_to_core` of `credits` to the Dash address `to`.
+    Core { to: String, credits: u64 },
+    /// `withdraw` of `amount` of `identity`'s credits to the Dash address `to`.
+    Withdrawal {
+        identity: Identifier,
+        to: String,
+        amount: WithdrawAmount,
+    },
 }
 
 impl PlatformPayment {
+    /// `shielded_send` of `credits` to `to`.
+    pub fn shielded(to: &str, credits: u64) -> Self {
+        let to = to.trim().to_owned();
+        Self(Terms::Shielded { to, credits })
+    }
+
+    /// `unshield_to_core` of `credits` to `to`.
+    pub fn core(to: &str, credits: u64) -> Self {
+        let to = to.trim().to_owned();
+        Self(Terms::Core { to, credits })
+    }
+
+    /// `withdraw` of `amount` of `identity`'s credits to `to`.
+    pub fn withdrawal(
+        identity: &str,
+        to: &str,
+        amount: WithdrawAmount,
+    ) -> Result<Self, PlatformError> {
+        Ok(Self(Terms::Withdrawal {
+            identity: parse_identity(identity)?,
+            to: to.trim().to_owned(),
+            amount,
+        }))
+    }
+
     /// `contact_pay` of `credits` by `identity` to `contact` from `source`.
     pub fn contact(
         identity: &str,
@@ -55,6 +94,8 @@ impl PlatformPayment {
     fn flow(&self) -> FlowKind {
         match self.0 {
             Terms::Contact { .. } => FlowKind::ContactPayFromBalance,
+            Terms::Shielded { .. } | Terms::Core { .. } => FlowKind::ShieldedSpend,
+            Terms::Withdrawal { .. } => FlowKind::Withdraw,
         }
     }
 }
@@ -136,5 +177,18 @@ impl NetworkSession {
     /// `payment`: it pays that and nothing else.
     pub fn bind_platform_grant(&self, wallet: WalletId, grant: &str, payment: PlatformPayment) {
         self.platform.grant_terms.bind(grant, wallet, payment);
+    }
+}
+
+impl DashPay {
+    /// The funds gate, then [`GrantTerms::check`]: a payment to someone else
+    /// takes only the grant issued for it. Nothing is read or redeemed.
+    pub(crate) fn check_payment_grant(
+        &self,
+        grant: &str,
+        payment: &PlatformPayment,
+    ) -> Result<(), PlatformError> {
+        self.session.refuse_platform_funds(self.wallet_id)?;
+        (self.session.platform.grant_terms).check(grant, self.wallet_id, payment)
     }
 }

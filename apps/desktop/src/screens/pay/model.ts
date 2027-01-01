@@ -8,7 +8,7 @@ import { alreadyPaid, errorMessage, ownRefusal, Said, saysWhy } from "../../api/
 import { CREDITS_PER_DUFF } from "../../api/pending";
 import { RESCAN_TEXT } from "../../app/rescan";
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../../app/rescanHold";
-import type { AddressClass, AppError, ChangePolicy, ContactRecipient, CoinJoinStatus, CoinSource, EligibilityName, FeeMode, LockStatus, PreparedTxSummary, PsbtAnalysis, Recipient, TxEstimate, OutPoint, Utxo } from "../../api/generated/types";
+import type { AddressClass, AppError, ChangePolicy, ContactRecipient, CoinJoinStatus, CoinSource, EligibilityName, FeeMode, LockStatus, PlatformPaymentTarget, PreparedTxSummary, PsbtAnalysis, Recipient, TxEstimate, OutPoint, Utxo } from "../../api/generated/types";
 import { ui } from "../../app/ui";
 import { device } from "../../app/device";
 import { PHONE_MASK } from "../../format/display";
@@ -592,12 +592,12 @@ export interface PayFunding {
 }
 
 /** A payment another balance sends whole, with no transaction of the Dash wallet's to sign (a gift card's
- * Shielded invoice). `grant`: its `platformOp` caps, which name no payee, so `send` takes the payment the review
+ * Shielded invoice). `grant`: its `platformOp` caps and the payment they are for. `send` takes the payment the review
  * showed (`reviewed`) and sends that or nothing. It sends under that grant and rejects when nothing
  * left the wallet, which `said` puts in words, or with `platform.broadcast_unknown` when it may have. Its steps are told
  * under `progressId` (payments/sendSteps.ts). */
 export interface DirectPayment {
-  grant: { maxDuffs: number; maxCredits: string };
+  grant: { maxDuffs: number; maxCredits: string; to: PlatformPaymentTarget };
   send(grantId: string, reviewed: Recipient, progressId?: number): Promise<{ txid: string }>;
   said(e: unknown): string;
 }

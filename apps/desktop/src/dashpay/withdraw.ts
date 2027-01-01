@@ -295,7 +295,7 @@ export class WithdrawFlow extends Model {
     this.error = null;
     this.changed();
     try {
-      const got = await this.grants.withGrant(platformOp(grant), this.walletId, (g: AuthGrant) => {
+      const got = await this.grants.withGrant({ ...platformOp(grant), to: { kind: "withdrawal", identity, to: destination, amount } }, this.walletId, (g: AuthGrant) => {
         ran = true;
         this.step = "running";
         this.changed();

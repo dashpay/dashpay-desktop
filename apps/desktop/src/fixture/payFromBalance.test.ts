@@ -129,7 +129,7 @@ describe("fixture contact payment from a balance", () => {
     const q = await cmd.contactPayQuote(W, ME, BOB, CREDITS, "shielded");
     expect(q).toMatchObject({ source: "shielded", credits: CREDITS });
     expect(BigInt(q.grant.maxCredits)).toBe(BigInt(CREDITS) + BigInt(q.feeCredits));
-    const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: q.grant.maxDuffs, maxCredits: q.grant.maxCredits }], W, PASS);
+    const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: q.grant.maxDuffs, maxCredits: q.grant.maxCredits, to: to(BOB, CREDITS, "shielded") }], W, PASS);
     const out = await cmd.contactPay(W, ME, BOB, { credits: CREDITS, source: "shielded", note: null, confirmUnrecorded: false, payee: knownContact(BOB), acceptEarlier: [] }, grant.id);
     expect(out.state).toBe("sent");
     const [row] = await cmd.shieldedHistory(W, 0, 1);
@@ -144,7 +144,7 @@ describe("fixture contact payment from a balance", () => {
   it("an unknown Shielded payout locks the contact as Shielded's", async () => {
     fixture.world.pending.shielded!.next = "unknown";
     const q = await cmd.contactPayQuote(W, ME, BOB, CREDITS, "shielded");
-    const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits }], W, PASS);
+    const [grant] = await cmd.authorizeSet([{ kind: "platformOp", maxDuffs: 0, maxCredits: q.grant.maxCredits, to: to(BOB, CREDITS, "shielded") }], W, PASS);
     const out = await cmd.contactPay(W, ME, BOB, { credits: CREDITS, source: "shielded", note: null, confirmUnrecorded: false, payee: knownContact(BOB), acceptEarlier: [] }, grant.id);
     expect(out.state).toBe("pending");
     expect((await cmd.dashpayContact(W, ME, BOB))?.paymentLock).toMatchObject({ source: "shielded", reference: out.reference });

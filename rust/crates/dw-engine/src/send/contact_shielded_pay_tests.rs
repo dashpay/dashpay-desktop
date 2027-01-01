@@ -42,7 +42,9 @@ impl Fixture {
         })
     }
 
+    /// The payment's call, under `grant` issued for it.
     fn call(&self, to: u8, credits: u64, grant: &str, confirm: bool) -> PayCall {
+        self.approve_from(grant, to, credits, PaymentSource::Shielded);
         PayCall {
             identity: b58(ME),
             contact: b58(to),
@@ -409,9 +411,11 @@ fn a_payout_takes_only_its_own_flows_lease() {
     );
     assert!(lib.withdrawn_to().is_empty());
     assert!(f.reserved(BOB).is_none());
+    let grant = f.credits_grant();
+    f.approve_from(&grant, BOB, credits(), PaymentSource::Shielded);
     let lease = begin(
         FlowKind::ContactPayFromBalance,
-        vec![f.credits_grant()],
+        vec![grant],
         Some(PaymentSource::Shielded),
     )
     .unwrap();
@@ -691,6 +695,7 @@ fn a_flow_lease_pays_one_payout() {
         max_duffs: 0,
         max_credits: 10 * SHIELDED,
     })];
+    f.approve_from(&grants[0], BOB, credits(), PaymentSource::Shielded);
     let lease = (f.engine)
         .block_on(async move {
             let flow = FlowKind::ContactPayFromBalance;
@@ -722,6 +727,7 @@ fn two_payouts_racing_on_one_flow_lease_pay_once() {
         max_duffs: 0,
         max_credits: 10 * SHIELDED,
     })];
+    f.approve_from(&grants[0], BOB, credits(), PaymentSource::Shielded);
     let lease = f
         .engine
         .block_on(f.session.begin_flow(
