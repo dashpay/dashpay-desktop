@@ -31,7 +31,10 @@ use dw_vault::{Credential, GrantPurpose, LockState, Vault, VaultError, WalletBac
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::compat::{TEMP_MARK, is_staging_name, move_new, publish_new_private, replace_private};
+use crate::compat::{
+    TEMP_MARK, is_staging_name, move_new, publish_new_private, publish_written, replace_private,
+    stage_private,
+};
 use crate::events::unix_now;
 use crate::gate::Lifecycle;
 use crate::keys::{AutoBackup, Checked, Origin};
@@ -1954,7 +1957,8 @@ impl Drop for InFlight {
 /// Publishes the automatic backup `bytes` of `id` at the first of `names` that
 /// no complete backup has, and says which; `None` when one of those before it
 /// `stands` for this one. A file there that is not a complete one is set aside
-/// first, and kept; one that cannot be read fails the backup.
+/// first, and kept; one that cannot be read fails the backup. The backup is
+/// written once, whatever the names.
 fn publish_automatic(
     names: impl Iterator<Item = PathBuf>,
     bytes: &[u8],
@@ -1962,29 +1966,39 @@ fn publish_automatic(
     network: &str,
     stands: impl Fn(&(BackupHeader, WalletBackupBundle)) -> bool,
 ) -> std::io::Result<Option<PathBuf>> {
+    let mut names = names.peekable();
     let taken = || std::io::Error::from(std::io::ErrorKind::AlreadyExists);
-    'names: for path in names {
-        let mut set_aside_once = false;
-        for _ in 0..3 {
-            match publish_new_private(&path, bytes, &id.to_string()) {
-                Ok(()) => return Ok(Some(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    match check_automatic(&path, id, network)? {
-                        AtName::Complete(found) if stands(&found) => return Ok(None),
-                        AtName::Complete(_) => continue 'names,
-                        AtName::Missing => {}
-                        AtName::Incomplete if set_aside_once => return Err(e),
-                        AtName::Incomplete => {
-                            set_aside(&path)?;
-                            set_aside_once = true;
+    let first = names.peek().ok_or_else(taken)?;
+    let staging = stage_private(first, bytes, &id.to_string())?;
+    let mut publish = || {
+        'names: for path in names.by_ref() {
+            let mut set_aside_once = false;
+            for _ in 0..3 {
+                match publish_written(&staging, &path) {
+                    Ok(()) => return Ok(Some(path)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        match check_automatic(&path, id, network)? {
+                            AtName::Complete(found) if stands(&found) => return Ok(None),
+                            AtName::Complete(_) => continue 'names,
+                            AtName::Missing => {}
+                            AtName::Incomplete if set_aside_once => return Err(e),
+                            AtName::Incomplete => {
+                                set_aside(&path)?;
+                                set_aside_once = true;
+                            }
                         }
                     }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
             }
         }
+        Err(taken())
+    };
+    let published = publish();
+    if !matches!(published, Ok(Some(_))) {
+        let _ = std::fs::remove_file(&staging);
     }
-    Err(taken())
+    published
 }
 
 /// Whether `bundle` opens as one sealed now would, by what it says of itself:

@@ -4211,6 +4211,92 @@ fn last_ones_stay(keep: usize) {
     }
 }
 
+/// Whatever is at the highest name of the minute, a lower free one is not used:
+/// after a backup the user saved there comes the next number, and an incomplete
+/// file is set aside for the backup to take its name.
+#[test]
+fn no_name_below_the_highest_of_the_minute_is_used() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, id, bytes) = emptied(dir.path(), Arc::new(Notices::default()));
+    let backups = session.backup_directory();
+    let saved = with_header(&bytes, |h| h["automatic"] = false.into());
+    let cut = &bytes[..bytes.len() / 2];
+    for (at, file, lands) in [(4, &saved[..], 5), (4, cut, 4)] {
+        not_at_a_minute_end();
+        let names: Vec<_> = automatic_names(&id, unix_now()).take(6).collect();
+        std::fs::write(backups.join(&names[at]), file).unwrap();
+        engine.block_on(session.automatic_backup(id, false));
+        let listed = list_automatic(&backups, "regtest", None).unwrap();
+        assert!(matches!(&listed[..], [_]), "{listed:?}");
+        assert!(listed[0].path.ends_with(&names[lands]), "{listed:?}");
+        for name in file_names(&backups) {
+            std::fs::remove_file(backups.join(name)).unwrap();
+        }
+    }
+}
+
+/// With the last name of a minute taken the backup fails, and is told. Nothing
+/// is deleted or left behind, and the next minute's is written.
+#[test]
+fn a_minute_without_a_free_name_fails_the_backup_and_the_next_one_works() {
+    let dir = dw_testutil::private_tempdir();
+    let notices = Arc::new(Notices::default());
+    let (engine, session, id, bytes) = emptied(dir.path(), notices.clone());
+    engine.block_on(session.set_backup_policy(1)).unwrap();
+    let backups = session.backup_directory();
+    std::fs::write(backups.join(at_minute(id, 1)), &bytes).unwrap();
+    not_at_a_minute_end();
+    let last = automatic_names(&id, unix_now()).last().unwrap();
+    assert!(last.ends_with("-99.dwbackup"), "{last}");
+    std::fs::write(backups.join(&last), &bytes).unwrap();
+    let before = file_names(&backups);
+
+    engine.block_on(session.automatic_backup(id, true));
+    notices.wait_for_backup_failed(1);
+    assert_eq!(failures(&engine, &session).len(), 1);
+    assert_eq!(file_names(&backups), before);
+
+    std::fs::rename(backups.join(last), backups.join(at_minute(id, 2))).unwrap();
+    engine.block_on(session.automatic_backup(id, true));
+    assert!(failures(&engine, &session).is_empty());
+    assert_eq!(list_automatic(&backups, "regtest", None).unwrap().len(), 1);
+}
+
+/// A full disk leaves neither a backup nor a temporary file. The child process
+/// may write no file larger than a few bytes.
+#[cfg(unix)]
+#[test]
+fn a_backup_that_does_not_fit_leaves_no_file() {
+    const NAME: &str = "backup::backup_tests::a_backup_that_does_not_fit_leaves_no_file";
+    if let Some(root) = std::env::var_os(CHILD_DIR) {
+        // SAFETY: both calls change this child process alone.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let limit = libc::rlimit {
+                rlim_cur: 8,
+                rlim_max: 8,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+        }
+        let to = PathBuf::from(root).join("w.dwbackup");
+        publish_new_private(&to, b"eight by", "t").unwrap();
+        std::fs::remove_file(&to).unwrap();
+        publish_new_private(&to, b"more than that", "t").unwrap_err();
+        stage_private(&to, b"more than that", "t").unwrap_err();
+        return;
+    }
+    let dir = dw_testutil::private_tempdir();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--test-threads=1"])
+        .env(CHILD_DIR, dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(child.success());
+    assert!(file_names(dir.path()).is_empty());
+}
+
 /// Backups of one second are listed by the order they were written in, and a
 /// name the app never gives is not one of them.
 #[test]

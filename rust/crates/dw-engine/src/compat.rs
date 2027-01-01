@@ -1498,6 +1498,18 @@ fn holds(path: &Path, want: &[u8]) -> std::io::Result<()> {
     ))
 }
 
+/// The staging file of `dest` (`tag`) with `bytes`, for [`publish_written`].
+pub(crate) fn stage_private(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<PathBuf> {
+    let staging = staging_path(dest, tag)?;
+    write_staging(&staging, bytes)?;
+    Ok(staging)
+}
+
+fn write_staging(staging: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_new_private_io(staging, bytes)?;
+    staged_holds(staging, bytes)
+}
+
 /// [`holds`] of a staging file; one that does not goes, before anything has its
 /// name: a drive that reads everything back wrong keeps none of them.
 fn staged_holds(staging: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1598,9 +1610,11 @@ pub(crate) fn is_staging_name(name: &str, tag: &str) -> bool {
 /// sync, so `Ok` means the name is durable. A staging file it could not
 /// delete after the publish fails it too, the error naming the file.
 fn publish_staged(staging: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    publish_staged_with(staging, dest, bytes, |from, to| {
-        std::fs::hard_link(from, to)
-    })
+    publish_staged_with(staging, dest, bytes, hard_link)
+}
+
+fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)
 }
 
 fn publish_staged_with(
@@ -1609,14 +1623,34 @@ fn publish_staged_with(
     bytes: &[u8],
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    write_staging(staging, bytes)?;
+    let published = publish_written_with(staging, dest, link);
+    if matches!(&published, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+        let _ = std::fs::remove_file(staging);
+    }
+    published
+}
+
+/// Gives a staging file ([`stage_private`]) the name `dest`. Where that is
+/// taken (`AlreadyExists`) it stays, for another name or to be deleted; any
+/// other failure deletes it.
+pub(crate) fn publish_written(staging: &Path, dest: &Path) -> std::io::Result<()> {
+    publish_written_with(staging, dest, hard_link)
+}
+
+fn publish_written_with(
+    staging: &Path,
+    dest: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let dir = staging.parent().unwrap_or(Path::new("."));
-    write_new_private_io(staging, bytes)?;
-    staged_holds(staging, bytes)?;
     let moved = publish_fault(dir).and_then(|()| move_new_with(staging, dest, &link));
     let left = match moved {
         Ok(left) => left,
         Err(e) => {
-            let _ = std::fs::remove_file(staging);
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(staging);
+            }
             return Err(e);
         }
     };
