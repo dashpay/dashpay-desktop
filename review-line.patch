@@ -1,0 +1,367 @@
+diff --git a/apps/desktop/e2e/mobile/confirm-pin-keys.spec.ts b/apps/desktop/e2e/mobile/confirm-pin-keys.spec.ts
+index 3c1940e64b..cb621fd9b3 100644
+--- a/apps/desktop/e2e/mobile/confirm-pin-keys.spec.ts
++++ b/apps/desktop/e2e/mobile/confirm-pin-keys.spec.ts
+@@ -1,4 +1,6 @@
+ import { expect, test, type Page } from "./base";
++import { IDENTITY } from "../../src/fixture/dashpay";
++import { LANGS } from "../languageFit";
+ import { openPhone, settle } from "./phone";
+ import { sendFromDash } from "../helpers";
+ 
+@@ -282,10 +284,11 @@ test("at the PIN step the review closes by its ×, the scrim and system back; Se
+ 
+ /** A payment's review on a PIN wallet without biometrics, at text size 1.3, with these coins: the mixed-coin
+  * payment's (one 0.5 coin and twelve fully mixed ones), paid from mixed coins, gives the longest review. */
+-async function longReview(page: Page, width: number, height: number, insets: string, system: "ios" | "android", how: { mixed?: boolean; payees?: string[]; amount?: string; payeeAmount?: string; scale?: string }) {
++async function longReview(page: Page, width: number, height: number, insets: string, system: "ios" | "android", how: { mixed?: boolean; payees?: string[]; amount?: string; payeeAmount?: string; scale?: string; username?: string; lang?: string }) {
+   await page.setViewportSize({ width, height });
+   await page.addInitScript(watchPad, safeArea(insets));
+-  await openPhone(page, "funded", "light", `&unlock=pin-nobio${insets}&textScale=${how.scale ?? "1.3"}`, system);
++  await openPhone(page, how.username ? "dashpay-registered" : "funded", "light", `&unlock=pin-nobio${insets}&textScale=${how.scale ?? "1.3"}${how.lang ? `&lang=${how.lang}` : ""}`, system);
++  if (how.username) await page.evaluate(([id, username]) => void (window.__dwFixture!.world.dashpay.directory.find((d) => d.identity === id)!.username = username), [IDENTITY.mallory, how.username] as const);
+   if (how.mixed) {
+     await page.evaluate(`(() => {
+       const f = window.__dwFixture;
+@@ -306,7 +309,7 @@ async function longReview(page: Page, width: number, height: number, insets: str
+   }
+   await page.getByTestId("tab-money").tap();
+   await page.getByTestId("money-send").tap();
+-  await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
++  await page.getByTestId("pay-address").fill(how.username ? `dashpay://user?id=${IDENTITY.mallory}&username=${how.username}` : "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+   await page.getByTestId("compact-title").tap();
+   await sendFromDash(page);
+   await page.getByTestId("pay-amount").tap().catch(() => undefined);
+@@ -366,6 +369,72 @@ for (const [width, height, insets] of [[360, 640, "&safeTop=24&safeBottom=16"],
+     expect([...new Set(frames.flatMap((f) => f.cut))], `nothing cut where the review scrolls under its facts (scrolls ${[...new Set(frames.map((f) => f.scroll))].join(",")})`).toEqual([]);
+   });
+ 
++// A username paid at a public address: the review says so under their name, longest in French and for the longest name.
++for (const [width, height, insets] of SIZES)
++  for (const [name, username, lang] of [["a username", "mallory", "en"], ["the longest username, in French", "w".repeat(63), "fr"]] as const)
++    test(`${name} paid at a public address on a ${width} × ${height} phone at text size 1.3: Total and every key whole when the pad takes a digit`, async ({ page }, info) => {
++      await longReview(page, width, height, insets, os(info.project.name), { username, lang });
++      await expect(page.getByTestId("review-public-recipient")).toContainText(`@${username}`);
++      const body = page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
++      await body.evaluate((b) => b.scrollTo({ top: b.scrollHeight }));
++      await page.waitForTimeout(400);
++      expect(await seen(page, ["pay-confirm-fee", "pay-confirm-total"])).toEqual({ "pay-confirm-fee": true, "pay-confirm-total": true });
++      expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
++      const frames = await padFrames(page);
++      expect(frames.length, "frames with the pad").toBeGreaterThan(0);
++      expect(frames.filter((f) => f.someKey && !f.money).length, "frames with a key showing and Total or the fee not whole").toBe(0);
++    });
++
++// The same with the warning on the fees, which stands under the fee. Where the card then leaves no room for the pad, the
++// review opens at its top instead, the pad a scroll away.
++for (const [width, height, insets] of SIZES)
++  for (const scale of ["1", "1.3"])
++    for (const username of ["mallory", undefined])
++      test(`${username ? "a username paid at a public address" : "an address"} with a warning on the fees on a ${width} × ${height} phone at text size ${scale}: the facts and the warning in view at opening, the amount and the pad a scroll away at most`, async ({ page }, info) => {
++        await longReview(page, width, height, insets, os(info.project.name), { username, amount: "0.0007", scale });
++        const warning = page.getByTestId("pay-confirm-fee-warning");
++        await expect(warning).toHaveCount(1);
++        await expect(page.getByTestId("pay-confirm-fee").locator("dd")).toHaveText(/tDASH.*Fees are \d+% of this amount\.$/);
++        const facts = ["pay-confirm-total", "pay-confirm-fee", "pay-confirm-fee-warning", ...(username ? ["review-public-recipient"] : [])];
++        expect(await seen(page, facts)).toEqual(Object.fromEntries(facts.map((id) => [id, true])));
++        const opensAtPad = (await ALL_KEYS(page, safeArea(insets))).length === 0;
++        // Only a username's review on a narrow phone at the larger text has no room for both.
++        if (scale === "1" || width > 360 || !username) expect(opensAtPad, "keys not whole or covered").toBe(true);
++        else if (!opensAtPad) expect(await seen(page, ["pay-confirm-amount"])).toEqual({ "pay-confirm-amount": true });
++        const body = page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
++        // A finger scrolls it: a scroll nobody touched is taken back while the sheet settles.
++        await body.evaluate((b) => {
++          b.dispatchEvent(new Event("touchstart"));
++          b.scrollTo({ top: 0 });
++        });
++        await page.waitForTimeout(1_000);
++        expect(await seen(page, ["pay-confirm-amount"])).toEqual({ "pay-confirm-amount": true });
++        await body.evaluate((b) => b.scrollTo({ top: b.scrollHeight }));
++        await page.waitForTimeout(400);
++        expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
++        expect(await seen(page, ["pay-confirm-total", "pay-confirm-fee"])).toEqual({ "pay-confirm-total": true, "pay-confirm-fee": true });
++      });
++
++for (const [name, amount] of [["their share", "0.0007"], ["most of the payment", "0.0003"]] as const)
++  test(`the warning on the fees (${name}) is whole in every language at the largest text size on a 320 px phone`, async ({ page }, info) => {
++    test.slow();
++    await longReview(page, 320, 640, "&safeTop=24&safeBottom=16", os(info.project.name), { amount, scale: "1.5" });
++    for (const lang of ["en", ...LANGS]) {
++      await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
++      await expect(page.locator("html")).toHaveAttribute("lang", lang);
++      await settle(page);
++      const cut = await page.getByTestId("pay-confirm-fee-warning").evaluate((warning) => {
++        const card = warning.closest(".detail-list")!.getBoundingClientRect();
++        const words = document.createRange();
++        words.selectNodeContents(warning);
++        const box = warning.getBoundingClientRect();
++        const over = [...words.getClientRects()].filter((r) => r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5);
++        return { text: warning.textContent !== "", outside: box.left < card.left || box.right > card.right, over: over.length, clipped: warning.scrollWidth > warning.clientWidth + 1 };
++      });
++      expect(cut, lang).toEqual({ text: true, outside: false, over: 0, clipped: false });
++    }
++  });
++
+ // What lies above the pad growing after the sheet settled (a note whose figures arrive late): the pad is fitted
+ // again, every key whole, Total whole.
+ test("a block above the pad that grows after the review settled: the pad is fitted again", async ({ page }, info) => {
+diff --git a/apps/desktop/e2e/mobile/review-public-recipient.spec.ts b/apps/desktop/e2e/mobile/review-public-recipient.spec.ts
+new file mode 100644
+index 0000000000..6c6b9031ab
+--- /dev/null
++++ b/apps/desktop/e2e/mobile/review-public-recipient.spec.ts
+@@ -0,0 +1,4 @@
++import { test } from "@playwright/test";
++import { reviewPublic } from "../reviewPublic";
++
++reviewPublic(test, true);
+diff --git a/apps/desktop/e2e/review-public-recipient.spec.ts b/apps/desktop/e2e/review-public-recipient.spec.ts
+new file mode 100644
+index 0000000000..0f38e0252d
+--- /dev/null
++++ b/apps/desktop/e2e/review-public-recipient.spec.ts
+@@ -0,0 +1,4 @@
++import { test } from "@playwright/test";
++import { reviewPublic } from "./reviewPublic";
++
++reviewPublic(test, false);
+diff --git a/apps/desktop/e2e/reviewPublic.ts b/apps/desktop/e2e/reviewPublic.ts
+new file mode 100644
+index 0000000000..777532d097
+--- /dev/null
++++ b/apps/desktop/e2e/reviewPublic.ts
+@@ -0,0 +1,118 @@
++import { expect, type Page, type test as Test } from "@playwright/test";
++import { IDENTITY } from "../src/fixture/dashpay";
++import { authorize, fixtureUrl } from "./helpers";
++import { openPhone } from "./mobile/phone";
++import { pick } from "./sendFunds";
++import { PAYEE } from "./wallet";
++
++const USERNAME = `dashpay://user?id=${IDENTITY.mallory}&username=mallory`;
++const CONTACT = `dashpay://user?id=${IDENTITY.bob}&username=bob`;
++const CORE = "@mallory receives this at a public Dash address. Payments to it can be linked.";
++const SHIELDED = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
++const PLATFORM = "@mallory receives this at a public Platform address. Payments to it can be linked.";
++
++type Published = Partial<Record<"core" | "platform" | "shielded", string | null>>;
++/** What mallory publishes from now on, which the open app hears of. */
++const publishes = (page: Page, over: Published) =>
++  page.evaluate(([id, over]) => {
++    const f = window.__dwFixture!;
++    const dp = f.world.dashpay;
++    dp.tips![id] = { ...dp.tips![id], ...over };
++    f.emit({ kind: "platform", network: "testnet", walletId: f.world.wallets[0].summary.walletId, change: { domain: "contacts", identity: dp.identities[0].identity } });
++  }, [IDENTITY.mallory, over] as const);
++
++// Before a username is paid at a public address, the review says so, as the form does: of the address it pays.
++export function reviewPublic(test: typeof Test, phone: boolean) {
++  const note = (page: Page) => page.getByTestId("review-public-recipient");
++  const sheet = (page: Page) => page.locator(".sheet").last();
++  async function form(page: Page, to: string, over: Published = {}) {
++    if (phone) await openPhone(page, "dashpay-registered", "light", "", "ios");
++    else await page.goto(fixtureUrl("dashpay-registered", "light"));
++    await page.getByTestId("hero-amount").waitFor();
++    await publishes(page, over);
++    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
++    await page.getByTestId("pay-address").fill(to);
++    await expect(page.getByTestId("pay-amount")).toBeVisible();
++    await page.getByTestId("pay-amount").fill("0.01");
++  }
++  async function from(page: Page, source: "shielded" | "core" | "platform") {
++    if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
++    await pick(page, source);
++  }
++  const review = async (page: Page) => {
++    await page.locator('[data-testid="pay-continue"]:enabled, [data-testid="platform-pay-continue"]:enabled').click();
++    await expect(sheet(page)).toContainText(/Total/);
++  };
++
++  for (const [name, source, over, says] of [
++    ["the Dash wallet pays their Dash address", "core", {}, CORE],
++    ["Shielded pays their Dash address", "shielded", { platform: null, shielded: null }, CORE],
++    ["Platform pays their Platform address", "platform", {}, PLATFORM],
++  ] as const)
++    test(`${name}: the review says that it is public`, async ({ page }) => {
++      await form(page, USERNAME, over);
++      await from(page, source);
++      await review(page);
++      await expect(note(page)).toHaveText(says);
++      await expect(note(page)).toBeInViewport({ ratio: 1 });
++      await expect(page.getByTestId("pay-route-confirm")).toHaveCount(0);
++    });
++
++  for (const [name, to] of [["a username paid in Shielded", USERNAME], ["a contact", CONTACT], ["a Dash address", PAYEE]] as const)
++    test(`${name}: the review says nothing of a public address`, async ({ page }) => {
++      await form(page, to);
++      await from(page, to === USERNAME ? "shielded" : "core");
++      await review(page);
++      await expect(note(page)).toHaveCount(0);
++      await expect(sheet(page)).not.toContainText("public");
++    });
++
++  // The review of a payment to a Shielded address pays a username in Shielded alone, so it has no line to show.
++  test("a username paid in Shielded from the Dash wallet: the review pays their Shielded address", async ({ page }) => {
++    await form(page, USERNAME, { core: null, platform: null, shielded: SHIELDED });
++    await from(page, "core");
++    await review(page);
++    await expect(page.getByTestId("pay-route-confirm-to")).toHaveText("@mallory");
++    await expect(note(page)).toHaveCount(0);
++    await authorize(page, page.getByTestId("pay-route-go"));
++    await expect.poll(() => page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.activity.find((a) => a.kind === "sent" || a.counterparty) ?? null)?.counterparty)).toBe(SHIELDED);
++  });
++
++  test("the review keeps its line as the form behind it changes: they publish a Shielded address alone now", async ({ page }) => {
++    await form(page, USERNAME, { platform: null, shielded: null });
++    await from(page, "core");
++    await review(page);
++    await expect(note(page)).toHaveText(CORE);
++    await publishes(page, { core: null, shielded: "tdash1z" + "p".repeat(76) });
++    await expect(page.getByTestId("pay-recipient-note")).toHaveCount(0);
++    await expect(note(page)).toHaveText(CORE);
++  });
++
++  test("the line is there from the review's first frame, and nothing in it moves after", async ({ page }) => {
++    await form(page, USERNAME);
++    await from(page, "core");
++    await page.evaluate(() => {
++      const w = window as unknown as { __frames: ([top: number, line: number, facts: number] | null)[] };
++      w.__frames = [];
++      const look = () => {
++        const facts = document.querySelector<HTMLElement>('[data-testid="pay-confirm-facts"]');
++        if (facts) {
++          const line = document.querySelector<HTMLElement>('[data-testid="review-public-recipient"]');
++          w.__frames.push(line && [line.getBoundingClientRect().top - facts.getBoundingClientRect().top, line.offsetHeight, facts.offsetHeight]);
++        }
++        requestAnimationFrame(look);
++      };
++      requestAnimationFrame(look);
++    });
++    await review(page);
++    await page.waitForTimeout(1_200);
++    const frames = await page.evaluate(() => (window as unknown as { __frames: ([top: number, line: number, facts: number] | null)[] }).__frames);
++    expect(frames.length).toBeGreaterThan(10);
++    expect(frames).not.toContain(null);
++    const seen = frames.map((f) => f!);
++    expect(new Set(seen.map(([, line, facts]) => `${line} ${facts}`)).size).toBe(1);
++    // A sheet that slides in is drawn between pixels.
++    const tops = seen.map(([top]) => top);
++    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1);
++  });
++}
+diff --git a/apps/desktop/src/screens/pay/ConfirmSheet.tsx b/apps/desktop/src/screens/pay/ConfirmSheet.tsx
+index 6c356c66de..30bedc0a34 100644
+--- a/apps/desktop/src/screens/pay/ConfirmSheet.tsx
++++ b/apps/desktop/src/screens/pay/ConfirmSheet.tsx
+@@ -50,6 +50,7 @@ import { Avatar } from "../contacts/Avatar";
+ import { useActionToast } from "../contacts/afterAction";
+ import { targetTitle } from "./CoinControl";
+ import { KeepsRoom, reviewStands, type ReviewedPayee } from "./payeeName";
++import { PublicRecipient } from "./PublicRecipient";
+ import { AcceptFailed, acceptFailedText, acceptUnderLease, acceptedText, reviewNames } from "./contact";
+ import { syncRefusalText } from "./paymentSync";
+ import { usePaymentSyncHold } from "./usePaymentSyncHold";
+@@ -319,6 +320,12 @@ export function ConfirmSheet({
+   // The fee against what the payee gets (after a subtract-fee share; the change is not in it).
+   const feeWarn = payFeeWarning(estimate.fee, estimate.totalSent);
+   const mixed = mixedSendNotes(coins.coins, estimate, feeWarn !== null);
++  const FeeWarning = compact ? "span" : "p";
++  const feeWarning = feeWarn && (
++    <FeeWarning className="fee-warning" role="alert" data-testid="pay-confirm-fee-warning">
++      {feeWarningText(feeWarn)}
++    </FeeWarning>
++  );
+   const toast = useActionToast(walletId);
+   const direct = useMemo(() => draft.direct?.(estimate) ?? null, [draft, estimate]);
+   const normal = coins.coins !== "mixed" && direct === null;
+@@ -1239,6 +1246,7 @@ export function ConfirmSheet({
+           ) : tip ? (
+             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-user">
+               <span className="confirm-label verbatim">{tipName(tip)}</span>
++              <PublicRecipient tip={tip} inRow />
+             </DetailRow>
+           ) : wallet ? (
+             <DetailRow label={t("pay.confirm.payTo")} testId="pay-confirm-wallet">
+@@ -1270,6 +1278,8 @@ export function ConfirmSheet({
+           <DetailRow label={t("pay.confirm.networkFee")} testId="pay-confirm-fee">
+             <AmountText text={shown.exact(estimate.fee)} unitName={unit} glyph={false} />
+             {value(estimate.fee, "pay-confirm-fee-fiat")}
++            {/* On a phone the PIN pad covers what follows the list, so it is said where the fee is. */}
++            {compact && feeWarning}
+           </DetailRow>
+           {feeShown && feeRow}
+           {usingShown && usingRow}
+@@ -1295,11 +1305,7 @@ export function ConfirmSheet({
+             {t("pay.request.expired")}
+           </p>
+         )}
+-        {feeWarn && (
+-          <p className="fee-warning" role="alert" data-testid="pay-confirm-fee-warning">
+-            {feeWarningText(feeWarn)}
+-          </p>
+-        )}
++        {!compact && feeWarning}
+         {/* Known when the review opens: said before the user authorises it, as the result says after. */}
+         {estimate.waitsForIncoming && (
+           <p className="fee-warning" data-testid="pay-confirm-waits">
+diff --git a/apps/desktop/src/screens/pay/PayFromPlatform.tsx b/apps/desktop/src/screens/pay/PayFromPlatform.tsx
+index ab04128b3c..2810d8d5e2 100644
+--- a/apps/desktop/src/screens/pay/PayFromPlatform.tsx
++++ b/apps/desktop/src/screens/pay/PayFromPlatform.tsx
+@@ -26,6 +26,7 @@ import { GrantSheet } from "../tools/common";
+ import type { usePayAmount } from "./form";
+ import type { AmountLine } from "./model";
+ import { BalanceAmount } from "./PayFromBalance";
++import { PublicRecipient } from "./PublicRecipient";
+ import { platformHoldText } from "../../api/platformHold";
+ import { NotKept } from "../../app/KeptPage";
+ import { refusedForEarlier } from "../../shielded/flow";
+@@ -145,6 +146,7 @@ function SendSheet({
+           <>
+             <p className="sheet-text">{C.confirmText}</p>
+             <ConfirmRows q={q} credits={credits} balance={balance} duffs={duffs} who={confirmed.tip && tipName(confirmed.tip)} />
++            <PublicRecipient tip={confirmed.tip} />
+             <div className="sheet-actions">
+               <DashButton variant="tintedGray" size="large" data-testid="platform-send-cancel" disabled={flow.running} onClick={close}>
+                 {C.cancel}
+diff --git a/apps/desktop/src/screens/pay/PublicRecipient.tsx b/apps/desktop/src/screens/pay/PublicRecipient.tsx
+new file mode 100644
+index 0000000000..f0929d602e
+--- /dev/null
++++ b/apps/desktop/src/screens/pay/PublicRecipient.tsx
+@@ -0,0 +1,15 @@
++import { tipName, type TipRecipient } from "../../dashpay/tips";
++import { useT } from "../../i18n";
++
++/** What a payment review says of a username it pays at a public address, under their name (`inRow`) or under the review's
++ * list; nothing for one paid in Shielded. */
++export function PublicRecipient({ tip, inRow = false }: { tip: TipRecipient | undefined; inRow?: boolean }) {
++  const t = useT();
++  if (!tip || tip.kind === "shielded") return null;
++  const Line = inRow ? "span" : "p";
++  return (
++    <Line className={inRow ? "confirm-fiat" : "sheet-text"} data-testid="review-public-recipient">
++      {t.rich(`dashpay.tips.receives.${tip.kind}`, { name: <span className="verbatim">{tipName(tip)}</span> })}
++    </Line>
++  );
++}
+diff --git a/apps/desktop/src/styles/compact-polish.css b/apps/desktop/src/styles/compact-polish.css
+index 5023e09a18..b8a06225b1 100644
+--- a/apps/desktop/src/styles/compact-polish.css
++++ b/apps/desktop/src/styles/compact-polish.css
+@@ -167,6 +167,15 @@
+   font-size: var(--dw-type-footnote-size);
+ }
+ 
++/* What the fees are of the amount, under the fee. */
++[data-layout="compact"] .confirm .detail-value > .fee-warning {
++  display: block;
++  width: fit-content;
++  margin-inline-start: auto;
++  padding: 0 var(--dw-space-xs);
++  font-size: var(--dw-type-footnote-size);
++}
++
+ /* One reading pattern in the card (B-31): every row is its label at the start and its value at the end;
+    a value of several lines (who is paid, its full address wrapping under itself) has its label on its
+    centre (B2-02). */
