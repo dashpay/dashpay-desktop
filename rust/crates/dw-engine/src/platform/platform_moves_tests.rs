@@ -555,6 +555,8 @@ pub(crate) struct FakeMoves {
     pub(crate) shield_refused: AtomicBool,
     /// The shields proved, as (note value, claims).
     pub(crate) proved: Mutex<Vec<(u64, Claims)>>,
+    /// How long this device works on a shield's proof.
+    pub(crate) proves_for: Mutex<Option<std::time::Duration>>,
     pub(crate) read_entered: tokio::sync::Notify,
     pub(crate) read_release: tokio::sync::Notify,
     /// How far below the address proofs' height a document read's proof is.
@@ -605,6 +607,7 @@ impl FakeMoves {
             shielded_in: AtomicU64::new(0),
             shield_refused: AtomicBool::new(false),
             proved: Mutex::new(Vec::new()),
+            proves_for: Mutex::default(),
             read_entered: tokio::sync::Notify::new(),
             read_release: tokio::sync::Notify::new(),
             document_lag: AtomicU64::new(0),
@@ -1076,6 +1079,10 @@ impl MoveNet for FakeMoves {
         use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.proved.lock().unwrap().push((credits, inputs.clone()));
+        let takes = *self.proves_for.lock().unwrap();
+        if let Some(takes) = takes {
+            tokio::time::sleep(takes).await;
+        }
         if self.shield_refused.swap(false, Ordering::SeqCst) {
             use dpp::consensus::basic::state_transition::TransitionNoInputsError;
             let refused: dpp::ProtocolError =

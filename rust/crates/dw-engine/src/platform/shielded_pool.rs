@@ -3218,7 +3218,7 @@ pub(crate) async fn unshield_fee(
     let lock = wallet_lock(session, wallet);
     let _spending = lock.lock().await;
     confirm_unrecorded(session, wallet, confirmed).await?;
-    unshield_quote(lib, credits, to).await?;
+    planned(session, unshield_quote(lib, credits, to)).await?;
     let to = match to {
         Some(to) => to.to_owned(),
         None => lib.receive_address().await?,
@@ -9848,22 +9848,22 @@ async fn settles_nothing(
 /// ends for a read.
 fn scan_stalls_at(session: &NetworkSession) -> Option<tokio::time::Instant> {
     let scans = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    stalls_at(session, &scans)
+}
+
+fn stalls_at(session: &NetworkSession, scans: &PassPreempt) -> Option<tokio::time::Instant> {
     let began = scans.scanning.iter().map(|(_, since)| *since).min()?;
-    drop(scans);
     let last = session.hub.last_shielded_batch().max(Some(began))?;
     Some(last + session.platform.scan_stalls())
 }
 
 /// Ends the library's scan for the reads that wait for it, if it has stalled.
 fn end_a_stalled_scan(session: &NetworkSession) {
-    if scan_stalls_at(session).is_none_or(|at| at > tokio::time::Instant::now()) {
-        return;
-    }
     let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
-    let scans = std::mem::take(&mut state.scanning);
-    if scans.is_empty() {
+    if stalls_at(session, &state).is_none_or(|at| at > tokio::time::Instant::now()) {
         return;
     }
+    let scans = std::mem::take(&mut state.scanning);
     state.cut_for_a_read = true;
     scans.iter().for_each(|(pass, _)| pass.end());
     tracing::info!("a shielded scan that read nothing ended for a read that waits");
@@ -9884,11 +9884,12 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
         .len()
 }
 
-/// Tests: a background pass ran its course, whose stand-in scan reported
-/// nothing.
+/// Tests: [`PassPreempt::cut_for_a_read`], set to `to` from what it was; a
+/// stand-in scan reports nothing, so no pass over one runs its course.
 #[cfg(test)]
-pub(crate) fn a_pass_ran_its_course(session: &NetworkSession) {
-    super::runtime::guard(&session.platform.shielded_pass_preempt).cut_for_a_read = false;
+pub(crate) fn set_cut_for_a_read(session: &NetworkSession, to: bool) -> bool {
+    let mut state = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    std::mem::replace(&mut state.cut_for_a_read, to)
 }
 
 /// A pass's preemptible read phases (#2295). Only a background pass
@@ -10543,7 +10544,10 @@ async fn pass(
         background && no_pending_redrives(&*coordinator.store().read().await, &wallets);
     let (orphaned, _) = orphaned_dispatches(session, &coordinator, &wallets).await;
     let closable = settles_nothing(session, manager, &wallets, &orphaned).await;
-    let established = (wallets.iter()).all(|&w| session.hub.shielded_established(WalletId(w)));
+    // Of the accounts this pass scans: a wallet with none, as a watch-only
+    // one, never has a balance to read.
+    let established = (coordinator.registered_subwallets().await.iter())
+        .all(|s| session.hub.shielded_established(WalletId(s.wallet_id)));
     let Some(turn) = PassTurn::enter(session, preemptible, closable, established) else {
         return PassRun::Stopped;
     };

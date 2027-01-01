@@ -663,6 +663,7 @@ fn everything_transferred_is_what_was_approved_or_nothing() {
             credits: q.credits,
             max_credits: q.grant.max_credits,
         };
+        w.net.answer(Answer::Applied { fee: q.fee_credits });
         let now = (3 * DASH).saturating_add_signed(change * DASH as i64);
         *w.net.balance.lock().unwrap() = Some(now);
         let grant = w.f.grant(q.grant.max_credits);

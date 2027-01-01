@@ -1,6 +1,8 @@
 //! The quote of a move from the Platform addresses into Shielded
 //! (C-routes C1a-1).
 
+use std::time::Duration;
+
 use super::*;
 use crate::platform::{ShieldedError, ShieldedSyncWait};
 
@@ -490,4 +492,26 @@ fn everything_shielded_is_what_was_approved_or_nothing() {
         },
         false,
     );
+}
+
+/// A shield whose proof takes longer than its check may is no check that got
+/// no answer: it goes.
+#[test]
+fn a_long_proof_ends_no_shield() {
+    use crate::platform::shielded::move_progress;
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(200));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_millis(900));
+    let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
+    let moved = w.call(move |net, s, w, id| async move {
+        let ask = (credits(DASH), own());
+        let call = shield(&*net, &s, &w, id, ask, &grant);
+        let call = move_progress::limited(&s, call);
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    });
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
 }

@@ -4879,6 +4879,63 @@ fn a_cancelled_move_gets_no_lease_from_any_flow() {
     }
 }
 
+/// Nor may it go on under a lease that another step of its flow began.
+#[test]
+fn a_cancelled_move_gets_no_lease_begun_before() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    let begun = s.begin_lease(wallet, FlowKind::PlatformAddressMove, &[fx.grant(DASH)]);
+    let begun = fx.engine.block_on(begun).unwrap();
+    let id = begun.id().to_string();
+    assert!(matches!(s.lease_for(&wallet, &id), Some(Ok(_))));
+    let call = async {
+        assert!(s.dashpay(wallet).cancel_move_check(7).unwrap());
+        Ok::<_, ShieldedError>(())
+    };
+    let asked = async {
+        call.await?;
+        let lease = s.lease_for(&wallet, &id);
+        assert!(matches!(
+            lease,
+            Some(Err(crate::platform::lease::LeaseError::Locked))
+        ));
+        Ok(())
+    };
+    let ended = move_progress::report_move(&s, wallet, Some(7), asked, |()| None);
+    fx.engine.block_on(ended).unwrap();
+}
+
+/// The time this device takes for a proof is not the check's: a move that
+/// proves for longer than the limit goes on, and one that waits as long for an
+/// answer does not.
+#[test]
+fn a_proof_takes_none_of_the_checks_time() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let (s, wallet) = (&fx.s, fx.wallet);
+    *s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(200));
+    for proves in [true, false] {
+        let call = async {
+            let long = tokio::time::sleep(Duration::from_millis(900));
+            match proves {
+                true => move_progress::proving(long).await,
+                false => long.await,
+            }
+            Ok::<_, ShieldedError>(move_progress::passes_check())
+        };
+        let call = move_progress::limited(s, call);
+        let ended =
+            (fx.engine).block_on(move_progress::report_move(s, wallet, Some(7), call, |_| {
+                None
+            }));
+        match proves {
+            true => assert!(ended.unwrap(), "the check still runs"),
+            false => assert_eq!(ended.unwrap_err().code(), "platform.cancelled"),
+        }
+    }
+}
+
 /// A Cancel in the very moment the approval is spent: one of the two wins.
 /// Either the move gets its lease and the cancel says that it came too late,
 /// or the cancel holds, nothing is signed and the approval stays unused.

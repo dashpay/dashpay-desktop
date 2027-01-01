@@ -511,7 +511,13 @@ fn no_read_ends_the_first_scan_of_a_session() {
             assert_eq!((status.ready, status.balance), (true, 2 * VALUE));
         }
         engine.block_on(scan).unwrap();
+        // A whole scan is what ends the state after a cut: the balance is up to
+        // date again, and a read may end a later scan.
+        pool::set_cut_for_a_read(&session, true);
+        (session.platform.shielded_behind).store(true, Ordering::SeqCst);
         assert!(engine.block_on(pass(&session, true)).unwrap());
+        assert!(!pool::set_cut_for_a_read(&session, false));
+        assert!(!(session.platform.shielded_behind).load(Ordering::SeqCst));
         assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2));
         engine.block_on(engine.shutdown()).unwrap();
     }

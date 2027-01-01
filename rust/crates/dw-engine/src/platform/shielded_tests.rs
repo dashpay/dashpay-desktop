@@ -7936,7 +7936,7 @@ fn only_the_checks_of_the_users_own_moves_have_a_limit() {
 #[test]
 fn everything_without_its_figures_signs_nothing() {
     use crate::platform::{MovePurpose, WithdrawAmount};
-    let f = super::topup_tests::fixture(true);
+    let (f, _) = note_fixture(1);
     let dp = f.session.dashpay(f.wallet);
     let (all, none) = (WithdrawAmount::All, String::new);
     f.engine.block_on(async {
@@ -7954,8 +7954,11 @@ fn everything_without_its_figures_signs_nothing() {
             (dp.top_up_from_platform(none(), all, None, none()).await)
                 .unwrap_err()
                 .code(),
+            (dp.platform_shield(all, none(), None).await)
+                .unwrap_err()
+                .code(),
         ];
-        assert_eq!(codes, ["credits.quote_changed"; 4]);
+        assert_eq!(codes, ["credits.quote_changed"; 5]);
     });
 }
 
@@ -12178,12 +12181,19 @@ fn until_stopped(s: &Arc<NetworkSession>) -> impl Future<Output = ()> + Send + '
 /// end. Behind a node that does not answer, or a quorum SPV has not verified,
 /// that took minutes, and every screen that waits for the balance with it. The
 /// status after the cut is the one from before the scan, and says that it is
-/// not up to date.
+/// not up to date. A watch-only wallet beside it, which has no Shielded account,
+/// changes nothing.
 #[test]
 fn a_balance_read_ends_a_scan_that_reads_nothing() {
     const NOTE: u64 = 100_000_000_000;
     for parked_on_a_quorum in [false, true] {
         let (f, m) = note_fixture(NOTE);
+        (f.engine)
+            .block_on(
+                f.session
+                    .import_watch_only(watch_only_xpub(), crate::WatchOnlyOptions::default()),
+            )
+            .unwrap();
         let rig = QuorumRig::new();
         let (s, wallet, trust) = (Arc::clone(&f.session), f.wallet, Arc::clone(&rig.trust));
         f.engine.block_on(async move {
@@ -12263,7 +12273,7 @@ fn reads_end_one_scan_once_and_the_next_runs_its_course() {
                 assert_eq!(read.await.unwrap(), NOTE);
             }
             assert!(pass.await.unwrap());
-            pool::a_pass_ran_its_course(&s);
+            assert!(pool::set_cut_for_a_read(&s, false));
         }
         drop(dp);
     });
