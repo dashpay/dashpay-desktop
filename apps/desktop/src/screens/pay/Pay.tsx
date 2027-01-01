@@ -264,6 +264,8 @@ export function Pay({
   const [advanced, setAdvanced] = useState<Advanced>(coins?.length ? { ...DEFAULT_ADVANCED, coins: "selected", selected: coins } : DEFAULT_ADVANCED);
   /** Whom the user chose what is under Advanced for; `next`: whoever is entered first. `null`: the form chose it. */
   const [advancedFor, setAdvancedFor] = useState<{ who: string } | null>(null);
+  /** The form started on Mixed by itself, and the user picked no coins since. */
+  const [formMixed, setFormMixed] = useState(false);
   const [more, setMore] = useState<MoreRow[]>([]);
   const multi = contact === null && found === null && targetWalletId === null && multiRecipientPay(network);
   const nextRow = useRef(1);
@@ -671,9 +673,10 @@ export function Pay({
   /** Someone who is paid privately, or may be: their addresses are still being read. */
   const privately = byUsername && (published === undefined ? !publishedRead.isError : published.shielded !== null);
   const whom = contact !== null ? `contact:${contact}` : targetWalletId !== null ? `wallet:${targetWalletId}` : found !== null ? `user:${found.identity}` : address !== null ? `address:${address.address}` : null;
-  if (advancedFor !== null && plainCoins) setAdvancedFor(null);
+  const userSet = !isPlain(formMixed && advanced.coins === "mixed" ? { ...advanced, coins: DEFAULT_ADVANCED.coins } : advanced);
+  if (advancedFor !== null && !userSet) setAdvancedFor(null);
   else if (advancedFor?.who === "next" && whom !== null) setAdvancedFor({ who: whom });
-  /** Under Advanced, but not chosen for them: Mixed that the form started on, or what an earlier payment had. Coins picked
+  /** Under Advanced, but not chosen for them: Mixed that the form started on, or what was set for an earlier person. Coins picked
    * one by one are the user's for whomever they pay. */
   const leftOver = !plainCoins && advanced.coins !== "selected" && advancedFor?.who !== "next" && (advancedFor === null || advancedFor.who !== whom);
   /** For them the first look at Shielded is waited for, unless the user picked a balance. */
@@ -734,7 +737,10 @@ export function Pay({
     const key = pickedForNow.current !== sourceKey ? `${pickedForNow.current}|` : kind === null ? pickKey : `${sourceKey}|${kind === "core" ? "" : kind}`;
     setExplicitSource({ key, source: next === "mixed" ? "core" : next, before: byUser && nobody && next !== "platform", for: byUser ? entryNow.current.revision : null });
     // Of what is chosen by now: the form's own start on Mixed may not be drawn yet.
-    if (next === "mixed") setAdvanced((a) => ({ ...a, coins: "mixed" }));
+    if (next === "mixed") {
+      setAdvanced((a) => ({ ...a, coins: "mixed" }));
+      setFormMixed(false);
+    }
     if (next === "core") setAdvanced((a) => (a.coins === "mixed" ? { ...a, coins: "any" } : a));
   };
   // Its button goes as it is pressed: the focus goes to the choice it made.
@@ -808,7 +814,7 @@ export function Pay({
   // which the form can start on by itself.
   const coinsPick = shieldedMissing && !plainCoins && advanced.coins !== "mixed" ? "core" : null;
   const byCoins = !addressPicked && coinsPick !== null && tip?.kind === "core";
-  const byAdvanced = !plainCoins && advancedFor !== null && advancedFor.who === whom;
+  const byAdvanced = userSet && advancedFor !== null && advancedFor.who === whom;
   const pickedTip = useMemo(() => tip && { ...tip, chosen: !addressPicked && !byCoins, before: (addressPicked && !pickedForThem) || byCoins, byAdvanced }, [tip, addressPicked, pickedForThem, byCoins, byAdvanced]);
   useEffect(() => {
     if (!found || !payable || picks.current !== picksDrawn) return;
@@ -884,7 +890,10 @@ export function Pay({
     const start: SourceChoice<PaySource> | null = userPick !== null ? { source: userPick, by: "user" } : shieldedUnread ? { source: "core", by: "fallback" } : (suggested ?? (typed ? { source: "core", by: "fallback" } : null));
     if (start === null) return;
     setStartedOn({ key: pickKey, choice: start });
-    if (start.source === "mixed") setAdvanced((a) => (a.coins === DEFAULT_ADVANCED.coins ? { ...a, coins: "mixed" } : a));
+    if (start.source === "mixed" && advanced.coins === DEFAULT_ADVANCED.coins) {
+      setAdvanced((a) => ({ ...a, coins: "mixed" }));
+      setFormMixed(start.by !== "user");
+    }
   });
   // Said only while that source can still pay: one that ran out shows its reason instead.
   const chosenForYou = !recipientPool && explicit === null && started?.by === "funded" && choice !== "auto" && choice === started.source && chosenReason(rows, choice) === null;
@@ -1361,6 +1370,7 @@ export function Pay({
     setAdvanced(next);
     // A rate typed for one person is read a moment later, when another may be entered already: it stays the first one's.
     if (!settled) setAdvancedFor({ who: whom ?? "next" });
+    if (next.coins !== advanced.coins) setFormMixed(false);
   };
   /** An unsigned transaction is made of the Dash wallet's coins, whichever balance would pay. */
   const createUnsigned = () => {

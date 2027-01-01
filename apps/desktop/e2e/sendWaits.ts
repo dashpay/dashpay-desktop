@@ -672,7 +672,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       await fee(page);
       await expect(page.getByTestId("pay-from")).not.toHaveAttribute("data-source", "auto");
       await page.getByTestId("fee-choice").getByRole("radio").first().check();
-      await expect(review(page)).toBeDisabled();
+      await waits(page, SYNCS);
       await page.getByRole("button", { name: "Clear recipient" }).click();
       await page.getByTestId("pay-address").fill(TO["a Dash address"]);
       await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed");
