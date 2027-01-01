@@ -3262,21 +3262,19 @@ async fn read_at_one_height(
 }
 
 /// `addresses` read once (module doc, Reads), converted for `network`. With
-/// `wait`, rule 5 applies: under an enforcing mode with the fallback latch
-/// set, the read repeats until its proofs used only SPV-verified quorum
-/// keys, within the gate's wait. Without, an unverified read is refused at
-/// once.
+/// `deadline`, rule 5 applies: under an enforcing mode with the fallback
+/// latch set, the read repeats until its proofs used only SPV-verified
+/// quorum keys, until then. Without, an unverified read is refused at once.
 async fn read(
     session: &NetworkSession,
     net: &impl MoveNet,
     wallet: WalletId,
     addresses: BTreeSet<PlatformAddress>,
-    wait: bool,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<Seen, PlatformError> {
     let network = session.vault.network();
     let provenance = session.live()?.provenance;
     let waits = session.platform.money_gate.waits();
-    let deadline = tokio::time::Instant::now() + waits.wait;
     let batches = read_batches(addresses, &published_fallbacks(session, wallet).await?);
     let (height, infos) = loop {
         let (read, tally) = trust::scoped(read_at_one_height(net, &batches)).await;
@@ -3286,7 +3284,7 @@ async fn read(
         if !gated || tally.verified() {
             break read;
         }
-        if !wait || tokio::time::Instant::now() + waits.retry >= deadline {
+        if deadline.is_none_or(|end| tokio::time::Instant::now() + waits.retry >= end) {
             return Err(Refusal::Unverified.platform());
         }
         tokio::time::sleep(waits.retry).await;
@@ -3302,6 +3300,7 @@ async fn read(
 /// [`read`] of `addresses` for a plan, under rule 5: once more when
 /// it is [`behind`]. One node a block or two late is common and the SDK asks
 /// another each time (#643); a second read behind is the caller's to refuse.
+/// Both share rule 5's one wait.
 async fn read_to_plan(
     session: &NetworkSession,
     net: &impl MoveNet,
@@ -3309,11 +3308,12 @@ async fn read_to_plan(
     addresses: BTreeSet<PlatformAddress>,
     moves: &[MoveRecord],
 ) -> Result<Seen, PlatformError> {
-    let seen = read(session, net, wallet, addresses.clone(), true).await?;
+    let deadline = Some(tokio::time::Instant::now() + session.platform.money_gate.waits().wait);
+    let seen = read(session, net, wallet, addresses.clone(), deadline).await?;
     if behind(moves, &seen).is_ok() {
         return Ok(seen);
     }
-    read(session, net, wallet, addresses, true).await
+    read(session, net, wallet, addresses, deadline).await
 }
 
 /// One wallet's moves and activity reads, one at a time.
@@ -3990,7 +3990,7 @@ async fn activity_with(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let reading = read(session, net, wallet_id, covered(&pool, &moves), false);
+    let reading = read(session, net, wallet_id, covered(&pool, &moves), None);
     let ends_at_close = ends_at_close
         && !unsettled(&moves, &funds, &shielded)
         && !store
@@ -5729,7 +5729,7 @@ pub(crate) async fn run(
         }
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, wallet_id, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), None).await {
             Ok(after) => {
                 let evidence = exits(session, net, &moves, &after).await;
                 let docs = documents(session, net, &moves, &after).await;

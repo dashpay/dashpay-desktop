@@ -533,7 +533,7 @@ async fn sign(
     } else {
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, wallet_id, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), None).await {
             Ok(after) => {
                 let evidence = exits(session, net, moves, &after).await;
                 let docs = documents(session, net, moves, &after).await;

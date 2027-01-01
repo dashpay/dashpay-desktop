@@ -4839,6 +4839,8 @@ fn a_retry_of_a_landed_send_on_a_read_behind_it_pays_nothing() {
     w.activity();
     assert_eq!(w.moves()[0].state, PlatformActivityState::Done);
     w.net.state.lock().unwrap().get_mut(&a).unwrap().0 -= 1;
+    let named = w.retry_quote(one, &to, Some(&first.id)).unwrap();
+    assert_eq!(named.retry_of.as_deref(), Some(first.id.as_str()));
     let grant = w.f.grant(quote.credits);
     let out = w.confirm(&quote.operation, &grant).unwrap();
     assert_eq!(
