@@ -1337,7 +1337,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       const shieldedOverride = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.shieldedSpends);
       const shieldedSpendsOn = shieldedOverride !== undefined ? shieldedOverride : shielded?.spendsAvailable !== false;
       const available = {
-        platform: () => !platformOff && platform?.receive.address,
+        platform: () => !platformOff && !platform?.oldAddressesEnded && platform?.receive.address,
         shielded: () => shielded?.active && shieldedSpendsOn && (shielded.account ?? "bound") === "bound" && newShieldedAddress(shielded),
       };
       const address = pool === "dash" ? issueAddress(w, label).address : available[pool]();

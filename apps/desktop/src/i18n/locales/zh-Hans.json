@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "屏蔽地址",
   "receive.sheet.amount": "金额",
   "receive.sheet.copyLink": "复制付款链接",
+  "receive.sheet.ended": "此请求现在已无法支付。其中的 Platform 地址过旧，无法接收。",
   "receive.sheet.label": "标签",
   "receive.sheet.link": "链接",
   "receive.sheet.message": "留言",

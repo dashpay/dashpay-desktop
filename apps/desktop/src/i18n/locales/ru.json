@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "Экранированный адрес",
   "receive.sheet.amount": "Сумма",
   "receive.sheet.copyLink": "Скопировать платёжную ссылку",
+  "receive.sheet.ended": "Этот запрос уже нельзя оплатить. Его адрес Platform слишком старый для получения.",
   "receive.sheet.label": "Метка",
   "receive.sheet.link": "Ссылка",
   "receive.sheet.message": "Сообщение",

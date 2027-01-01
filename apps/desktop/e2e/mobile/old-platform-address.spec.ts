@@ -1,5 +1,5 @@
 import { expect, test } from "./base";
-import { endOldAddresses } from "../helpers";
+import { endOldAddresses, savePlatformRequest } from "../helpers";
 import { openPhone } from "./phone";
 
 // From protocol version 16 Dash Platform pays no address of the old types (#3282), on the phone.
@@ -27,5 +27,24 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByTestId("platform-cancel-quote-error")).toHaveText("This can't be cancelled any more. You can move the same funds to your Dash wallet instead.");
     await expect(page.getByTestId("source-detail-move-to-core")).toBeInViewport();
     await shot(page, info.project.name, "cancel");
+  });
+
+  test(`a saved request on Platform can't be paid any more, and keeps Remove (${theme})`, async ({ page }, info) => {
+    await openPhone(page, "funded", theme);
+    await savePlatformRequest(page);
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "receive" }));
+    await page.locator('[data-testid^="request-show-"]').first().tap();
+    const sheet = page.getByTestId("request-sheet");
+    await expect(sheet.getByTestId("request-qr")).toBeVisible();
+    await shot(page, info.project.name, "request-before");
+    await endOldAddresses(page, true);
+    await expect(sheet.getByTestId("request-ended")).toHaveText("This request can't be paid any more. Its Platform address is too old to receive.");
+    for (const gone of ["request-qr", "request-copy-address", "request-share", "request-copy-link", "request-uri", "request-address"]) await expect(sheet.getByTestId(gone)).toHaveCount(0);
+    await expect(sheet.getByTestId("request-ask")).toContainText("0.25");
+    await expect(sheet.getByTestId("request-date")).toBeVisible();
+    await shot(page, info.project.name, "request");
+    await sheet.locator('[data-testid^="request-remove-"]').tap();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.locator('[data-testid^="request-show-"]')).toHaveCount(0);
   });
 }

@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "Korumalı adres",
   "receive.sheet.amount": "Tutar",
   "receive.sheet.copyLink": "Ödeme bağlantısını kopyala",
+  "receive.sheet.ended": "Bu istek artık ödenemez. İstekteki Platform adresi ödeme alamayacak kadar eski.",
   "receive.sheet.label": "Etiket",
   "receive.sheet.link": "Bağlantı",
   "receive.sheet.message": "Mesaj",

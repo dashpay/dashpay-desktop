@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "Adres osłonięty",
   "receive.sheet.amount": "Kwota",
   "receive.sheet.copyLink": "Kopiuj link płatności",
+  "receive.sheet.ended": "Tego żądania nie można już opłacić. Jego adres Platform jest zbyt stary, aby odbierać.",
   "receive.sheet.label": "Etykieta",
   "receive.sheet.link": "Link",
   "receive.sheet.message": "Wiadomość",

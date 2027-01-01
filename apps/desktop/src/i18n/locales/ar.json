@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "عنوان محمي",
   "receive.sheet.amount": "المبلغ",
   "receive.sheet.copyLink": "نسخ رابط الدفع",
+  "receive.sheet.ended": "لم يعد دفع هذا الطلب ممكنًا. عنوان Platform فيه أقدم من أن يستقبل.",
   "receive.sheet.label": "التسمية",
   "receive.sheet.link": "الرابط",
   "receive.sheet.message": "رسالة",

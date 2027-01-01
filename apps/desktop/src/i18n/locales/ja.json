@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "シールドアドレス",
   "receive.sheet.amount": "金額",
   "receive.sheet.copyLink": "支払いリンクをコピー",
+  "receive.sheet.ended": "このリクエストはもう支払えません。このPlatformアドレスは古いため受け取れません。",
   "receive.sheet.label": "ラベル",
   "receive.sheet.link": "リンク",
   "receive.sheet.message": "メッセージ",

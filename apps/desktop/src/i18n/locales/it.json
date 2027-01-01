@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "Indirizzo schermato",
   "receive.sheet.amount": "Importo",
   "receive.sheet.copyLink": "Copia link di pagamento",
+  "receive.sheet.ended": "Non è più possibile pagare questa richiesta. Il suo indirizzo Platform è troppo vecchio per ricevere.",
   "receive.sheet.label": "Etichetta",
   "receive.sheet.link": "Link",
   "receive.sheet.message": "Messaggio",

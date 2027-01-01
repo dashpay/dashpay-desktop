@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "Екранована адреса",
   "receive.sheet.amount": "Сума",
   "receive.sheet.copyLink": "Копіювати посилання на оплату",
+  "receive.sheet.ended": "Цей запит уже не можна оплатити. Його адреса Platform застаріла й не може отримувати кошти.",
   "receive.sheet.label": "Мітка",
   "receive.sheet.link": "Посилання",
   "receive.sheet.message": "Повідомлення",

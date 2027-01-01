@@ -128,6 +128,8 @@ export const receive = {
     /** A phone removes a request from its sheet. */
     remove: "Remove request",
     qrLabel: "QR code of the payment request to {address}",
+    // A saved request opened after Dash Platform stopped paying addresses of its kind; only Remove is left for it.
+    ended: "This request can't be paid any more. Its Platform address is too old to receive.",
     link: "Link",
     copyLink: "Copy payment link",
     address: {

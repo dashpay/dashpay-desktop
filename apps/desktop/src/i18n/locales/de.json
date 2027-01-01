@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "Abgeschirmte Adresse",
   "receive.sheet.amount": "Betrag",
   "receive.sheet.copyLink": "Zahlungslink kopieren",
+  "receive.sheet.ended": "Diese Anforderung kann nicht mehr bezahlt werden. Ihre Platform-Adresse ist zu alt, um zu empfangen.",
   "receive.sheet.label": "Bezeichnung",
   "receive.sheet.link": "Link",
   "receive.sheet.message": "Nachricht",

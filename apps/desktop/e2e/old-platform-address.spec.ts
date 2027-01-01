@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, endOldAddresses, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, endOldAddresses, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, savePlatformRequest, trackPageErrors, type Theme } from "./helpers";
 
 // From protocol version 16 Dash Platform pays no address of the old types (#3282). Someone's old address is
 // refused as it is entered, a held move or payment can no longer be cancelled to the wallet's own one, and
@@ -9,6 +9,7 @@ import { authorize, endOldAddresses, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, 
 const PAYEE = "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h";
 const TOO_OLD = "This Platform address is too old to receive. Ask for a new one.";
 const CLOSED = "This can't be cancelled any more. You can move the same funds to your Dash wallet instead.";
+const REQUEST_ENDED = "This request can't be paid any more. Its Platform address is too old to receive.";
 
 const shots = process.env.DW_ROUTE_SHOTS;
 const themes = shots ? (["light", "dark"] as const) : FUNCTIONAL_THEMES;
@@ -85,6 +86,40 @@ for (const theme of themes) {
       expect(errors).toEqual([]);
     });
   }
+
+  test(`a saved request on Platform can't be paid any more, and says so while it is open (${theme})`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("funded", theme));
+    await page.getByTestId("sidebar-home").waitFor();
+    await savePlatformRequest(page, null);
+    await savePlatformRequest(page);
+    await page.getByTestId("sidebar-receive").click();
+    await page.locator('[data-testid^="request-show-"]').first().click();
+    const sheet = page.getByTestId("request-sheet");
+    await expect(sheet.getByTestId("request-qr")).toBeVisible();
+    await expect(sheet.getByTestId("request-uri")).toBeVisible();
+    await shot(page, theme, "request-before");
+    await endOldAddresses(page, true);
+    await expect(sheet.getByTestId("request-ended")).toHaveText(REQUEST_ENDED);
+    for (const gone of ["request-qr", "request-uri", "request-address"]) await expect(sheet.getByTestId(gone)).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: /copy|share/i })).toHaveCount(0);
+    await expect(sheet).not.toContainText("tdash1");
+    await expect(sheet.getByTestId("request-amount-value")).toContainText("0.25");
+    await expect(sheet).toContainText("Rent");
+    await expect(sheet.getByTestId("request-date")).toBeVisible();
+    await shot(page, theme, "request");
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    const removes = page.locator('[data-testid^="request-remove-"]');
+    await expect(removes).toHaveCount(2);
+    for (const remove of await removes.all()) await expect(remove).not.toHaveAccessibleName(/tdash1/);
+    await removes.first().click();
+    await expect(removes).toHaveCount(1);
+    await removes.first().click();
+    await expect(page.getByTestId("requests-empty")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
 
   test(`Receive shows no old Platform address (${theme})`, async ({ page }) => {
     const errors = trackPageErrors(page);

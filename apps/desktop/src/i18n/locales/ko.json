@@ -6445,6 +6445,7 @@
   "receive.sheet.address.shielded": "보호 주소",
   "receive.sheet.amount": "금액",
   "receive.sheet.copyLink": "결제 링크 복사",
+  "receive.sheet.ended": "이 요청은 이제 결제할 수 없습니다. 요청의 Platform 주소는 너무 오래되어 받을 수 없습니다.",
   "receive.sheet.label": "라벨",
   "receive.sheet.link": "링크",
   "receive.sheet.message": "메시지",

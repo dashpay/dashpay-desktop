@@ -7,7 +7,7 @@ import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seedExplainerDismissed } from "./coinjoin";
 import { EARLIER_STATES, saidNotArrived } from "./earlierPayment";
 import { FINISH_STATES } from "./finishReview";
-import { authorize, dashArrived, endOldAddresses, fixtureUrl, sendFromDash } from "./helpers";
+import { authorize, dashArrived, endOldAddresses, fixtureUrl, savePlatformRequest, sendFromDash } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
 import { OLD_IDENTITY_STEPS } from "./oldIdentity";
@@ -99,6 +99,16 @@ const STATES: Record<string, State> = {
       await endOldAddresses(page);
       await page.getByTestId("source-detail-cancel").click();
       await page.getByText("This can't be cancelled any more.").waitFor();
+    },
+  },
+  "sheet-request-ended": {
+    scenario: "funded",
+    go: async (page) => {
+      await savePlatformRequest(page);
+      await endOldAddresses(page, true);
+      await page.getByTestId("sidebar-receive").click();
+      await page.locator('[data-testid^="request-show-"]').first().click();
+      await page.getByText("This request can't be paid any more.").waitFor();
     },
   },
   "sheet-pay-sync-checking": paySync("checking"),
