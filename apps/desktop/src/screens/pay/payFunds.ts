@@ -127,10 +127,10 @@ function useMoved(walletId: string, wanted: boolean): { alone: Left[]; coming: n
 }
 const NOTHING_MOVED = { alone: [], coming: 0 };
 
-/** `own`: what the Dash wallet can put into the payment. `wanted`: one is being entered. */
-export function usePayFunds(walletId: string, choice: FundsChoice, own: number | undefined, wanted: boolean, joined = true): PayFunds {
+/** `own`: what the Dash wallet can put into the payment. `wanted`: one is being entered. `first` as in `useShieldedComing`. */
+export function usePayFunds(walletId: string, choice: FundsChoice, own: number | undefined, wanted: boolean, joined = true, first = false): PayFunds {
   const status = useShieldedStatus(walletId, false, wanted).data;
-  const coming = useShieldedComing(walletId, wanted);
+  const coming = useShieldedComing(walletId, wanted, { first });
   // Nothing is known of it before its first look: neither what it holds nor that it holds nothing.
   const read = useShieldedReach(walletId, wanted);
   // Nor while what it pays at most couldn't be read: the Dash wallet's figure alone would say too little.
@@ -271,8 +271,9 @@ export const jointWaits = (walletId: string): boolean => (jointClaims.get(wallet
 
 /** A payment's draft that pays from `choice`: its estimate is the review's for that balance, and `funding` the
  * move from Shielded the confirm sheet runs before it signs. `joined` as for `payFunds`; the rest as `useShieldedFunding`.
- * `keepsChange`: the draft makes change however small (`KeepsChange`). */
-export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, network: NetworkInfo, expiresAt: number, moved: string, choice: FundsChoice, joined = true, keepsChange = false): T & Required<Pick<DraftApi, "paidFrom">> {
+ * `keepsChange`: the draft makes change however small (`KeepsChange`). `first`: nothing pays, the Dash wallet neither,
+ * before the first look at Shielded (`refuseAtStart`). */
+export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, network: NetworkInfo, expiresAt: number, moved: string, choice: FundsChoice, joined = true, keepsChange = false, first = false): T & Required<Pick<DraftApi, "paidFrom">> {
   const b: Backend = useBackend();
   const client = useQueryClient();
   const fmt = useFormats(network);
@@ -318,8 +319,8 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
           if (choice === "core" || !coinsRefused(e, sumOf(spec))) throw e;
           return { refusal: e };
         });
+        const had = choice === "auto" || (choice === "core" && first) ? await refuseAtStart(b, walletId, sumOf(spec), first) : null;
         if (choice === "core") return own as TxEstimate;
-        const had = choice === "auto" ? await refuseAtStart(b, walletId, sumOf(spec)) : null;
         const subtracts = fundableAmount(spec) === null;
         const byShielded = (s: DraftSpec) => estimateAlone(b, walletId, s, keepsChange, had !== null ? saysNo : undefined);
         const alone = await (subtracts ? lessFee(spec, byShielded, () => shieldedAdds(b, walletId, true)) : byShielded(spec)).catch((e: unknown) => {
@@ -445,6 +446,6 @@ export function useChosenFunds<T extends DraftApi>(walletId: string, draft: T, n
         return plan?.alone ? sourceLabel("shielded") : plan ? listed([sourceLabel("core"), sourceLabel("shielded")]) : sourceLabel("core");
       },
     };
-  }, [b, client, walletId, estimate, prepare, choice, joined, keepsChange]);
+  }, [b, client, walletId, estimate, prepare, choice, joined, keepsChange, first]);
   return useMemo(() => ({ ...draft, ...chosen }), [draft, chosen]);
 }

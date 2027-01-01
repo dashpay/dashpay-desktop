@@ -6040,6 +6040,11 @@ established: boolean,
  */
 used: boolean | null,
 /**
+ * A pass scanned all of the account on this device, in this session or
+ * an earlier one. Absent while that can't be read.
+ */
+lookedBefore?: boolean,
+/**
  * A pass is running.
  */
 syncing: boolean, scan: ShieldedScanProgress | null,

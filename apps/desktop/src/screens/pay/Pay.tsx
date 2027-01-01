@@ -262,6 +262,8 @@ export function Pay({
   const subtractFeeByDefault = () => ui.get().prefs.subtractFeeByDefault;
   const [subtractFee, setSubtractFeeFirst] = useState(subtractFeeByDefault);
   const [advanced, setAdvanced] = useState<Advanced>(coins?.length ? { ...DEFAULT_ADVANCED, coins: "selected", selected: coins } : DEFAULT_ADVANCED);
+  /** Whom the user chose what is under Advanced for (the entry's revision). */
+  const [advancedFor, setAdvancedFor] = useState<number | null>(null);
   const [more, setMore] = useState<MoreRow[]>([]);
   const multi = contact === null && found === null && targetWalletId === null && multiRecipientPay(network);
   const nextRow = useRef(1);
@@ -666,7 +668,19 @@ export function Pay({
   const { duffs } = amount;
   const entered = amount.settled && !amount.fiat.error && typeof duffs === "number" && duffs > 0 ? duffs : null;
   const direct = address?.route === "shielded" || (found !== null && !!published?.shielded);
-  const coming = useShieldedComing(walletId, usesShielded && external === null, { duffs: entered, direct: direct || explicit === "shielded" });
+  /** Someone who is paid privately, or may be: their addresses are still being read. */
+  const privately = byUsername && (published === undefined ? !publishedRead.isError : published.shielded !== null);
+  /** Under Advanced, but not chosen for them: Mixed that the form started on, or what an earlier payment had. Coins picked
+   * one by one are the user's for whomever they pay. */
+  const leftOver = !plainCoins && advanced.coins !== "selected" && advancedFor !== entry.revision;
+  /** For them the first look at Shielded is waited for, unless the user picked a balance. */
+  const first = privately && usesShielded && external === null && explicit === null && (plainCoins || leftOver);
+  const coming = useShieldedComing(walletId, usesShielded && external === null, { duffs: entered, direct: direct || explicit === "shielded", first });
+  // What is left over gives way as the form waits: nothing of it is drawn for them.
+  if (first && leftOver && !sheets.held && (coming === undefined || coming.start)) {
+    setAdvanced(DEFAULT_ADVANCED);
+    setStartedOn(null);
+  }
   const back = coming?.back ?? 0;
   const shieldedCanPay = useShieldedPays(walletId, usesShielded && external === null, coming, (nobody && external === null) || (found !== null && published?.shielded !== null) || address?.route === "shielded", direct);
   const shieldedPays = found !== null && published?.shielded !== null && shieldedMissing ? undefined : shieldedCanPay;
@@ -849,7 +863,7 @@ export function Pay({
     // Nobody picked it: a start on another balance is made again once Shielded can pay, or is waited for, whatever is
     // entered; one left to the wallet, once it can't. What one balance alone pays has nothing to wait for, and would be
     // started and taken back without end.
-    if (started !== null && (started.by !== "user" || (!nobody && shieldedUnread)) && (started.source === "auto" ? shieldedPays === false : (autoStart === true || (autoStart === undefined && !!coming?.start)) && explicit === null)) return setStartedOn(null);
+    if (started !== null && (started.by !== "user" || first || (!nobody && shieldedUnread)) && (started.source === "auto" ? shieldedPays === false : (autoStart === true || (autoStart === undefined && !!coming?.start)) && explicit === null)) return setStartedOn(null);
     if (started !== null || autoStart === undefined) return;
     if (autoStart) return setStartedOn({ key: pickKey, choice: { source: "auto", by: "fallback" } });
     // Whom it pays, and whether Shielded can, may both still come.
@@ -904,7 +918,7 @@ export function Pay({
   const joined = coinjoin !== undefined && !mixerRuns && routes !== undefined && !anotherRoute;
   const fundsChoice: FundsChoice = !shared ? "core" : choice === "shielded" ? "shielded" : shielded.why === null || back > 0 ? "auto" : "core";
   const dashOwn = plainOffer(available, advanced.coins, core?.core, coinjoin?.state);
-  const funds = usePayFunds(walletId, fundsChoice, shared || plainCoins ? dashOwn : core?.core, shared || (shieldedPays === true && !card && !onlyOne && !shieldedTo), joined);
+  const funds = usePayFunds(walletId, fundsChoice, shared || plainCoins ? dashOwn : core?.core, shared || (shieldedPays === true && !card && !onlyOne && !shieldedTo), joined, first);
   const bare = !tip && targetWalletId === null && more.length === 0 && [label, linkLabel, message].every((text) => text.trim() === "");
   // Dash an earlier payment moved and did not spend is this one's: signed here, it moves only what is missing.
   const way = shared ? directWay(contact !== null ? "contact" : "core", bare && !anotherRoute && !funds.left) : null;
@@ -1018,7 +1032,7 @@ export function Pay({
     ...(coreGapParts ?? []).map((p) => p.text),
     ...(typeof pools.platform === "number" && pools.platform > 0 ? [t("pay.funds.inPlatform", { amount: discreet ? shown.masked() : shown.briefWithUnit(pools.platform) })] : []),
   ];
-  const chosenDraft = useChosenFunds(walletId, payDraft, network, 0, t("pay.request.fundedMoved"), fundsChoice, joined, true);
+  const chosenDraft = useChosenFunds(walletId, payDraft, network, 0, t("pay.request.fundedMoved"), fundsChoice, joined, true, first);
   // The engine found more than a review had shown: it is shown again, once the earlier payments were looked at anew,
   // and only while the form still says what was refused.
   const [returning, setReturning] = useState<{ of: string; looked: boolean; /** Review pressed while a look wasn't said yet, or the payment was worked out again: it waits for that. */ by?: "submit" | "review" | "psbt" | "platform" } | null>(null);
@@ -1028,7 +1042,7 @@ export function Pay({
   const pressWaited = useRef(false);
   if (returning?.by) pressWaited.current = true;
   const payerNamed = useRef(false);
-  if (!sheets.held) payerNamed.current = shared || (pressWaited.current && choice === "mixed") || (choice === "core" && advanced.coins === "any" && usesShielded && external === null && (explicit !== null || pressWaited.current || shieldedUnread || (shieldedHolds ?? 0) > 0 || !!coming?.start));
+  if (!sheets.held) payerNamed.current = shared || (pressWaited.current && choice === "mixed") || (choice === "core" && advanced.coins === "any" && usesShielded && external === null && (explicit !== null || pressWaited.current || shieldedUnread || shieldedRoute?.ready === false || (shieldedHolds ?? 0) > 0 || !!coming?.start));
   const namesPayer = payerNamed.current;
   const byMixed = advanced.coins === "mixed";
   const sendDraft: DraftApi = useMemo(() => ({
@@ -1233,6 +1247,8 @@ export function Pay({
   const others = multi ? more.map((r) => [r.id, r.amount, r.recipient !== null, r.subtractFee]) : [];
   const maxFor = (fee: boolean) => JSON.stringify([choice === "auto" ? [choice, funds.any ?? null] : source, advanced, available, dashOwn ?? null, fee, others]);
   const maxFilledFor = useRef<string | null>(null);
+  /** The balance Max was of. */
+  const maxChoice = useRef<SendChoice>("auto");
   const maxOn = (shared && shielded.max.on) || (amountOrigin.current === "coreMax" && maxFilledFor.current === maxFor(subtractFee));
   const othersTotal = multi ? more.reduce((n, r) => n + (r.amount ?? 0), 0) : 0;
   const ownMax = useMax(
@@ -1241,6 +1257,7 @@ export function Pay({
     shown,
     (text) => {
       maxFilledFor.current = maxFor(true);
+      maxChoice.current = dashSide;
       setAmountFrom("coreMax", text);
       setSubtractFee(true);
     },
@@ -1263,9 +1280,16 @@ export function Pay({
   const fillMax = (most: number) => {
     if (most <= othersTotal) return setMaxRefusal({ of: maxOf, other: othersTotal > 0 });
     maxFilledFor.current = maxFor(false);
+    maxChoice.current = choice;
     setAmountFrom("coreMax", fieldAmount(shown, most - othersTotal));
     setSubtractFee(false);
   };
+  // Max of the Dash wallet or Mixed alone, taken before a username was found, goes as the form waits for Shielded.
+  useLayoutEffect(() => {
+    if (!first || !coming?.start || choice !== "auto" || sheets.held || amountOrigin.current !== "coreMax" || maxChoice.current === "auto") return;
+    setAmountFrom("none", "");
+    setSubtractFee(subtractFeeByDefault());
+  });
   const maxByShielded = fundsChoice === "shielded" || funds.maxFrom === "shielded";
   // The way that pays quotes its own Max, to the duff; left to the wallet with nobody to pay yet, the room for a fee stays.
   const maxQuoted = maxByShielded && way !== null && (choice === "shielded" || contact !== null || address !== null);
@@ -1330,6 +1354,7 @@ export function Pay({
     changes();
     if (shared && choice === "shielded" && !isPlain(next)) setExplicitSource({ key: pickKey, source: "core", for: null });
     setAdvanced(next);
+    setAdvancedFor(entry.revision);
   };
   /** An unsigned transaction is made of the Dash wallet's coins, whichever balance would pay. */
   const createUnsigned = () => {
@@ -1587,6 +1612,9 @@ export function Pay({
     : mayComeBack || (shared && comesFor && payer !== "direct" && funds.from(entered!) !== "shielded") ? comesWait(shieldedRoute)
     : shared ? told.current : null;
   const longWait = useLongWait(awaited === "back");
+  // To a username it is waited for on every wallet, also where it is soon done: how to pay without it is said only then.
+  const nameWaits = awaited === "start" && privately;
+  const nameWaitsLong = useLongWait(nameWaits, CHECK_LIMIT_MS);
   const waitsForShielded = awaited !== null || (shared && moveHolds) || (shieldedUnread && external === null && !platform && !accepts && !moveFirst && (choice === "shielded" || choice === "auto" || shortUnread || address?.route === "shielded"));
   const footer = waitsForShielded || asksBalance ? { problem: null, fee: null, total: null, ready: false, incomplete: nobody || entered === null } : routed ? {
     problem: routeProblem,
@@ -1790,7 +1818,7 @@ export function Pay({
             wallets={otherWallets}
             wallet={targetWallet}
             walletChecking={walletChecking || (reading && !asksBalance)}
-            waitsFor={reading && found !== null && shieldedUnknown ? t("shell.status.syncingShielded") : null}
+            waitsFor={reading && found !== null && (shieldedUnknown || (published !== undefined && !!coming?.start)) ? t("shell.status.syncingShielded") : null}
             disabled={phase.kind !== "editing" || balanceOpen || platformSubmitting}
             addressError={walletError ?? addrError ?? fieldError("address")}
             shieldedHint={(!trezor && shieldedTo && !spendsOff && !tip) || (shieldedUnread && address?.route === "shielded" && !tip)}
@@ -2092,7 +2120,7 @@ export function Pay({
                 entered={!routed && !shieldedActive && !balancePays && spec ? asked : null}
                 shown={shown}
                 ready={steady.ready && !held && earlierHeldBy === undefined}
-                waitsFor={asksBalance ? "" : awaited !== null ? shieldedWaitWords(awaited === "back" && longWait ? "backLong" : awaited) : shared && moveHolds && shielded.why !== null ? shielded.why : checksLong && choice === "auto" ? shieldedWaitWords("start") : waitsForShielded || checksLong ? t("shell.status.syncingShielded") : steady.checks ? t("pay.checking") : undefined}
+                waitsFor={asksBalance ? "" : nameWaits && !nameWaitsLong ? t("shell.status.syncingShielded") : awaited !== null ? shieldedWaitWords(awaited === "back" && longWait ? "backLong" : awaited) : shared && moveHolds && shielded.why !== null ? shielded.why : checksLong && choice === "auto" ? shieldedWaitWords("start") : waitsForShielded || checksLong ? t("shell.status.syncingShielded") : steady.checks ? t("pay.checking") : undefined}
                 show={showMove}
                 incomplete={footer.incomplete && !(reading && entered !== null)}
                 reviewRef={reviewButton}

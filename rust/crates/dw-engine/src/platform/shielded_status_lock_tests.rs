@@ -119,6 +119,11 @@ fn a_first_scan_failing_mid_stream_holds_neither_read_and_establishes_nothing() 
     let failed = info(&engine, &session, wallet);
     assert!(failed.last_pass_failed);
     assert!(!failed.established);
+    assert_eq!(
+        failed.looked_before,
+        Some(false),
+        "a failed pass is no look"
+    );
     assert!(!failed.syncing);
     assert_eq!(failed.scan, None);
     assert_eq!(address(&engine, &session, wallet), expected);
@@ -225,6 +230,45 @@ fn a_note_a_pass_found_says_that_shielded_is_used() {
         .execute_batch("ALTER TABLE settings_kv RENAME TO gone")
         .unwrap();
     assert_eq!(used(), None);
+}
+
+/// Whether a pass ever scanned all of the account on this device: not one that
+/// failed or was skipped, nor another wallet's. It holds over a restart, goes
+/// with the wallet, and can be unreadable.
+#[test]
+fn a_pass_that_scanned_the_account_is_remembered() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    let looked = || info(&engine, &session, wallet).looked_before;
+    let pass = |scanned: bool| {
+        engine.block_on(async {
+            let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+            pool::observe_rest(&lib, scanned, crate::events::unix_now())
+                .await
+                .unwrap();
+        });
+    };
+    assert_eq!(looked(), Some(false), "restored or new");
+    pass(false);
+    assert_eq!(looked(), Some(false), "not all of it");
+    pass(true);
+    assert_eq!(looked(), Some(true));
+    assert_eq!(info(&engine, &session, wallet).used, Some(false));
+    pass(false);
+    assert_eq!(looked(), Some(true), "a later one that was cut short");
+    let appdb = session.live().unwrap().appdb;
+    let file = session.data_dir().join("app.sqlite");
+    let reopened = dw_appdb::AppDb::open(&file).unwrap();
+    assert!(pool::had_first_scan(&reopened, wallet).unwrap(), "on disk");
+    assert!(!pool::had_first_scan(&appdb, WalletId([9; 32])).unwrap());
+    appdb.delete_wallet(&wallet.to_string()).unwrap();
+    assert_eq!(looked(), Some(false), "removed");
+    rusqlite::Connection::open(file)
+        .unwrap()
+        .execute_batch("ALTER TABLE settings_kv RENAME TO gone")
+        .unwrap();
+    assert_eq!(looked(), None);
 }
 
 /// A balance is never shown before the note behind it is marked: a close

@@ -1387,6 +1387,16 @@ pub(crate) fn had_notes(
     Ok(rows.iter().any(|(key, _)| key != REST_SCANNED))
 }
 
+/// Whether a pass on this device ever scanned all of `wallet`'s account.
+/// Reads no note's time, so a corrupt one changes nothing.
+pub(crate) fn had_first_scan(
+    db: &dw_appdb::AppDb,
+    wallet: WalletId,
+) -> Result<bool, dw_appdb::AppDbError> {
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    Ok(db.setting(&scope, REST_SCANNED)?.is_some())
+}
+
 /// Adds each of `seen` the clock lacks to `wallet`'s [`RestClock`] at `at`
 /// (at `now` once the first scan is marked), and with `scanned` marks that
 /// scan complete: durably in one transaction, never moving a recorded time.
@@ -6579,6 +6589,7 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
         account: None,
         established: false,
         used: Some(false),
+        looked_before: Some(false),
         syncing: false,
         scan: None,
         last_pass_failed: false,
@@ -6597,6 +6608,7 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
     let hub = &session.hub;
     info.established = bound && hub.shielded_established(pw.wallet_id);
     info.used = used(session, pw.wallet_id).await;
+    info.looked_before = looked_before(session, pw.wallet_id).await;
     let pass_runs = session
         .manager()
         .is_ok_and(|m| m.shielded_sync().is_syncing());
@@ -6608,6 +6620,14 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
         .shielded_pass_failure_reason(pw.wallet_id)
         .map(str::to_owned);
     info
+}
+
+/// [`ShieldedSyncInfo::looked_before`]: the mark [`observe_rest`] leaves as a
+/// pass that went through ends.
+async fn looked_before(session: &NetworkSession, wallet: WalletId) -> Option<bool> {
+    (session.appdb_op(move |db| had_first_scan(db, wallet)).await)
+        .inspect_err(|error| tracing::warn!(%wallet, %error, "the mark of the first shielded scan could not be read"))
+        .ok()
 }
 
 /// [`ShieldedSyncInfo::used`]: a kept row, a note a pass found, or a
