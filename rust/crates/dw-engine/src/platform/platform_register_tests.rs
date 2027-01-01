@@ -627,6 +627,7 @@ fn a_paid_failure_beside_a_fund_does_not_add_its_funding_back() {
     w.fund_lands(a);
     w.fund_proved(a);
     drop(hold);
+    // What a create took whose identity wasn't proved doesn't fit either.
     w.waits_a_block(true);
     w.stays_received(a, &[left + beside_short()], "a failed create");
 }

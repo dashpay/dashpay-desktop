@@ -2105,9 +2105,12 @@ pub(crate) struct Baseline {
 const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
 
 /// How long after a read left open whether it shows an applied fund a later
-/// one is sure to: the SDK refuses a proof whose block time is more than 31
-/// minutes from the clock, so the later one's block is the later block.
-const PROOF_WAIT_SECS: u64 = 2 * 31 * 60;
+/// one is sure to, by the clock the SDK reads too: it refuses a proof whose
+/// block time is more than 31 minutes from that clock (rs-sdk `sdk.rs:195`
+/// at the pin, `DEFAULT_METADATA_TIME_TOLERANCE_MS`, private;
+/// `the_sdk_refuses_a_read_behind_a_fund_once_it_is_not_waited_for` fails if
+/// it grows), and that one way before the first read and the other after it.
+pub(crate) const PROOF_WAIT_SECS: u64 = 2 * 31 * 60;
 
 /// What done moves took of an address the baseline does not list: it was
 /// held when they were planned, so what it held then is on no row yet
@@ -3868,17 +3871,18 @@ async fn observe(
             .collect();
         let balances = seen.balances();
         let mut falls = Fall::unlisted(moves, seen, baseline.as_ref());
-        let recent = |fall: &Fall| unix_now().saturating_sub(fall.at) < FUND_WAIT_SECS;
+        let recent = |at: u64| unix_now().saturating_sub(at) < FUND_WAIT_SECS;
         // A proof from before a done move is not compared for an address whose
         // fall is added back: it shows what the move took as still there.
         let listed = |a: &String| (baseline.iter()).any(|b| b.balances.contains_key(a));
-        for m in (moves.iter()).filter(|m| m.group.is_none() && !m.reached(seen)) {
+        let older = |m: &&MoveRecord| m.group.is_none() && !m.reached(seen) && recent(m.at);
+        for m in moves.iter().filter(older) {
             let inputs = m.inputs.iter().filter(|i| i.unseen > 0);
             held.extend(inputs.map(|i| i.address.clone()).filter(|a| !listed(a)));
         }
         // A proof behind an applied fund would spend its rise on what came
         // before the move: the address waits for one that shows it.
-        for (address, fall) in falls.iter().filter(|(_, fall)| recent(fall)) {
+        for (address, fall) in falls.iter().filter(|(_, fall)| recent(fall.at)) {
             let is = balances.get(address).copied().unwrap_or(0);
             let applied = applied_to(funds, address);
             if fall.doubts(is, &applied) && store.may_be_behind(&applied, seen.height) {
@@ -3886,7 +3890,9 @@ async fn observe(
             }
         }
         // A pending fund would take what came before the move for its own.
-        let waits = |f: &&FundRecord| f.expects() > 0 && falls.get(&f.address).is_some_and(recent);
+        let waits = |f: &&FundRecord| {
+            f.expects() > 0 && falls.get(&f.address).is_some_and(|fall| recent(fall.at))
+        };
         if !seed_silently {
             held.extend(funds.iter().filter(waits).map(|f| f.address.clone()));
         }

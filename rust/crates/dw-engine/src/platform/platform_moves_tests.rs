@@ -2101,7 +2101,8 @@ fn a_node_behind_a_fund_beside_a_move_lists_nothing_yet() {
 }
 
 /// A fund known to be applied without a proof of its apply in this session:
-/// a later block doesn't say that a read shows it.
+/// a later block doesn't say that a read shows it. What comes to another
+/// address is listed meanwhile.
 #[test]
 fn a_fund_proved_elsewhere_beside_a_move_waits_for_a_read_that_shows_it() {
     let mut w = World::generated();
@@ -2113,12 +2114,37 @@ fn a_fund_proved_elsewhere_beside_a_move_waits_for_a_read_that_shows_it() {
         .block_on(async move { fund_applied(&s, id, beside_lock(), to, estimate).await })
         .unwrap();
     drop(hold);
+    w.net.fund(w.address(1), 5 * DASH);
     for _ in 0..3 {
-        assert!(w.received().is_empty());
+        assert_eq!(w.received(), [5 * DASH]);
         w.net.tick();
     }
     w.fund_lands(a);
-    w.stays_received(a, &[3 * DASH], "read");
+    for _ in 0..2 {
+        let mut received = w.received();
+        received.sort_unstable();
+        assert_eq!(received, [3 * DASH, 5 * DASH]);
+        w.reopen();
+        w.net.tick();
+    }
+}
+
+/// A move recorded done that no read shows: its address is compared again a
+/// day after it.
+#[test]
+fn a_move_beside_a_fund_no_read_shows_is_waited_for_a_day_at_most() {
+    let mut w = World::generated();
+    let BesideAFund { a, hold } = w.beside_a_fund();
+    let before = w.platform();
+    w.move_all(&w.f.grant(3 * DASH)).unwrap();
+    w.fund_lands(a);
+    w.fund_proved(a);
+    drop(hold);
+    w.reopen();
+    w.answered_at(before.0, &before.1);
+    assert!(w.received().is_empty());
+    w.a_day_later();
+    assert_eq!(w.received(), [3 * DASH - beside_adds().0]);
 }
 
 /// Of two funds applied beside a move the node shows one: the address waits
