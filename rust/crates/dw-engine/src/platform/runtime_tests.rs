@@ -183,22 +183,23 @@ fn create_marks_the_wallet_created_here() {
 /// A phrase the host generated and then imported (#3242) marks its wallet for
 /// the read of the Platform addresses only: it is not `created_here`, its
 /// CoinJoin coins count as a restored wallet's, and no backup carries the
-/// mark. Attached to a wallet that was already there, it marks nothing.
+/// mark. Attached to a wallet that was already there, or with a birth height,
+/// it marks nothing.
 #[test]
 fn a_generated_import_is_marked_only_as_generated_here() {
     let dir = dw_testutil::private_tempdir();
     let (engine, s) = session(dir.path());
-    let import = |phrase: &[u8]| {
+    let import = |phrase: &[u8], birth_height| {
         let (phrase, none) = (phrase.to_vec(), Zeroizing::new(Vec::new()));
+        let options = ImportOptions {
+            birth_height,
+            ..ImportOptions::default()
+        };
         engine
-            .block_on(s.import_generated_wallet(
-                Zeroizing::new(phrase),
-                none,
-                ImportOptions::default(),
-            ))
+            .block_on(s.import_generated_wallet(Zeroizing::new(phrase), none, options))
             .unwrap()
     };
-    let generated = import(ABANDON_12);
+    let generated = import(ABANDON_12, None);
     assert!(marker(&engine, &s, generated, GENERATED_HERE_KEY));
     for key in [CREATED_HERE_KEY, crate::coinjoin::TRACKED_WALLET_KEY] {
         assert!(!marker(&engine, &s, generated, key), "{key}");
@@ -218,8 +219,14 @@ fn a_generated_import_is_marked_only_as_generated_here() {
         ))
         .unwrap();
     assert!(s.vault().delete_wallet_secret(&restored.0).unwrap());
-    assert_eq!(import(other), restored);
+    assert_eq!(import(other, None), restored);
     assert!(!marker(&engine, &s, restored, GENERATED_HERE_KEY));
+
+    let dated = import(
+        b"zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+        Some(0),
+    );
+    assert!(!marker(&engine, &s, dated, GENERATED_HERE_KEY));
     engine.block_on(engine.shutdown()).unwrap();
 }
 
