@@ -395,6 +395,17 @@ impl RouteAutoRuntime {
         wait
     }
 
+    /// A wallet is removed: nobody waits for its payments any more.
+    pub(crate) fn forget_wallet(&self, wallet: WalletId) {
+        self.handed.lock().unwrap().retain(|_, handed| {
+            let stays = handed.of.0 != wallet;
+            if !stays {
+                handed.heard.notify_one();
+            }
+            stays
+        });
+    }
+
     fn arm(&self, key: AutoKey) {
         self.refused.lock().unwrap().remove(&key);
         self.armed.lock().unwrap().insert(key);
@@ -1942,9 +1953,9 @@ impl NetworkSession {
         (handing, sending): (Handing, Again),
     ) {
         let heard = (self.route_auto.handed.lock().unwrap().get(&txid))
-            .map(|handed| Arc::clone(&handed.heard))
-            .unwrap_or_default();
-        let run = self.hand_over.run_of(&txid);
+            .map(|handed| Arc::clone(&handed.heard));
+        let run = heard.as_ref().and_then(|_| self.hand_over.run_of(&txid));
+        let heard = heard.unwrap_or_default();
         let (session, id) = (Arc::downgrade(self), id.to_owned());
         let of = session.clone();
         let runs = move || {
@@ -2095,11 +2106,13 @@ impl NetworkSession {
                 drop(session);
                 weak
             };
+            // What ends the wait besides the library's own word is noted there, if it
+            // was the network's.
             let took = match refused {
                 Some(_) => false,
                 None => tokio::select! {
                     told = told => told == Ok(true),
-                    () = heard.notified() => true,
+                    () = heard.notified() => false,
                 },
             };
             let Some(session) = session.upgrade() else {

@@ -266,6 +266,10 @@ fn new_wallet(engine: &Engine, session: &Arc<NetworkSession>) -> WalletId {
     engine
         .block_on(session.adopt_signing_window_default())
         .unwrap();
+    imported(engine, session)
+}
+
+fn imported(engine: &Engine, session: &Arc<NetworkSession>) -> WalletId {
     engine
         .block_on(session.import_wallet(
             Zeroizing::new(PHRASE.as_bytes().to_vec()),
@@ -988,6 +992,155 @@ fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     f.eventually("the network has the second", &second.id, &sent_as(txid));
 }
 
+/// A new payment to the same recipient goes out meanwhile.
+#[test]
+fn another_payment_goes_out_while_one_waits_for_its_answer() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, txid) = handed_to(&[&one, &two], &Arc::default(), 600);
+    let own = f.own_address();
+    tip_at(&f, 6, vec![funding(&own, 79, EXPECTED)]);
+    f.relock_and_unlock();
+    let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
+    draft.set_payee(None, Vec::new()).unwrap();
+    let grant = f.spend_grant(AMOUNT + FEE_ROOM);
+    let prepared = f.engine.block_on(draft.prepare(grant)).unwrap();
+    let another: Txid = prepared.summary().txid.parse().unwrap();
+    let begun = Instant::now();
+    let _sending = (f.session.rt).spawn(async move { draft.broadcast(prepared).await });
+    let has = |peer: &Peer| peer.got.lock().unwrap().contains(&another);
+    until("a peer has the other one", || has(&one) || has(&two));
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    let state = f.state_of(&record.id);
+    assert!(matches!(state, RouteState::Sending { .. }), "{state:?}");
+    assert_ne!(another, txid);
+}
+
+/// A block or a lock that has it says that it is sent at once, and the library's
+/// word of it ends the wait.
+#[test]
+fn a_payment_in_a_block_or_locked_is_sent_while_it_waits_for_its_answer() {
+    for how in ["block", "lock"] {
+        let peer = Peer::new();
+        let (f, record, txid) = handed_to(&[&peer], &Arc::default(), 600);
+        let paid = f.sent_tx(&record.id);
+        if how == "block" {
+            f.mined_in_chain(6, paid);
+        } else {
+            crate::mempool_sync_tests::instant_lock(&f.engine, &f.session, f.wallet, &paid);
+        }
+        assert_eq!(f.state_of(&record.id), sent_as(txid), "{how}");
+        assert!(f.session.hand_over.runs_again(), "{how}");
+        let begun = Instant::now();
+        f.took(txid);
+        until("nobody waits any more", || {
+            !f.session.hand_over.runs_again()
+        });
+        assert!(begun.elapsed() < Duration::from_secs(10), "{how}");
+        assert_eq!(f.state_of(&record.id), sent_as(txid), "{how}");
+    }
+}
+
+/// Resume after the wait hands over the very same transaction, and a late word of
+/// it is its answer: the recipient is paid once.
+#[test]
+fn resume_after_the_wait_hands_the_same_payment_over() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, txid) = handed_to(&[&one, &two], &Arc::default(), 18);
+    f.eventually("no answer came", &record.id, &unknown(txid));
+    let signed = f.sent_tx(&record.id);
+    f.resume(&record.id).unwrap();
+    let got = || {
+        let one = one.got.lock().unwrap().clone();
+        [one, two.got.lock().unwrap().clone()].concat()
+    };
+    until("a peer has it again", || got().len() > 1);
+    f.took(txid);
+    f.eventually("the network has it", &record.id, &sent_as(txid));
+    assert!(f.auto().is_empty());
+    assert_eq!(refusal(f.resume(&record.id)), "sent");
+    assert!(got().iter().all(|t| *t == txid), "{:?}", got());
+    assert_eq!(f.sent_tx(&record.id), signed);
+    let paying = (f.session.hub.history).read_wallet(&f.wallet, |h| {
+        (h.txs.values())
+            .filter(|e| paid_to(&e.tx, FOREIGN) > 0)
+            .count()
+    });
+    assert_eq!(paying, 1, "nothing else was signed for them");
+}
+
+/// Its wallet is removed: nobody waits for it, nothing of it is kept, and the
+/// same wallet added again knows of none.
+#[test]
+fn a_removed_wallets_payment_is_waited_for_no_more() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, txid) = handed_to(&[&one, &two], &Arc::default(), 600);
+    let wipe = (f.session.vault())
+        .authorize(
+            GrantPurpose::Wipe,
+            Some(&f.wallet.0),
+            Credential::Passphrase(PASS),
+        )
+        .unwrap();
+    assert!(f.session.hand_over.runs_again());
+    let removal = f.session.remove_wallet(f.wallet, wipe.id);
+    f.engine.block_on(removal).unwrap();
+    let begun = Instant::now();
+    until("nobody waits any more", || {
+        !f.session.hand_over.runs_again()
+    });
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    let kept = || {
+        let scope = f.wallet.to_string();
+        let rows = f
+            .session
+            .appdb_op(move |db| db.settings_with_prefix(&scope, ""));
+        f.engine.block_on(rows).unwrap()
+    };
+    let of_it = |rows: Vec<(String, String)>| {
+        let id = &record.id;
+        let about = |t: &str| t.contains(id.as_str()) || t.contains(&txid.to_string());
+        (rows.into_iter())
+            .filter(|(key, value)| about(key) || about(value))
+            .collect::<Vec<_>>()
+    };
+    f.took(txid);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(of_it(kept()), [], "nothing of it is stored");
+    assert_eq!(imported(&f.engine, &f.session), f.wallet);
+    f.relock_and_unlock();
+    assert!(f.route_records().is_empty() && f.shown().is_empty());
+    assert!(f.auto().is_empty());
+    assert_eq!(of_it(kept()), []);
+}
+
+/// A removal that fails leaves the wallet for the next start: what Resume waited
+/// for is unknown there, as nobody said that the network has it.
+#[test]
+fn a_removal_that_fails_says_nothing_of_a_payment_that_is_resumed() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, record, txid) = handed_to(&[&one, &two], &Arc::default(), 18);
+    f.eventually("no answer came", &record.id, &unknown(txid));
+    f.resume(&record.id).unwrap();
+    let got = || one.got.lock().unwrap().len() + two.got.lock().unwrap().len();
+    until("a peer has it again", || got() > 1);
+    // From some seconds after the hand-over on Resume itself waits for the answer.
+    std::thread::sleep(Duration::from_secs(4));
+    let wipe = (f.session.vault())
+        .authorize(
+            GrantPurpose::Wipe,
+            Some(&f.wallet.0),
+            Credential::Passphrase(PASS),
+        )
+        .unwrap();
+    (crate::wallets::FAIL_DELETE_IN.lock().unwrap()).push(f.session.data_dir().to_path_buf());
+    let removal = f.session.remove_wallet(f.wallet, wipe.id);
+    f.engine.block_on(removal).unwrap_err();
+    // Resume notes what came of its wait.
+    std::thread::sleep(Duration::from_secs(2));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+}
+
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let limit = Instant::now() + Duration::from_secs(180);
     while !done() {
@@ -1590,6 +1743,52 @@ fn resuming_child() {
     kill9::reached(&child, &format!("{txid} {}", record.id));
 }
 
+/// A payment that waits for its answer, in a process of its own: as the app
+/// starts one, or with the consent an earlier version stored.
+#[test]
+#[ignore = "a child process of the test below"]
+fn waiting_child() {
+    let row = |row| kill9::child(row).map(|child| (child, row == "waiting-consent"));
+    let Some((child, consent)) = row("waiting").or_else(|| row("waiting-consent")) else {
+        return;
+    };
+    let peer = Peer::new();
+    let (engine, session) = open_at(&child.root, vec![peer.at.to_string()], Arc::default());
+    let wallet = new_wallet(&engine, &session);
+    let f = Fixture {
+        _dir: kill9::scratch(&child),
+        engine,
+        session,
+        wallet,
+    };
+    let record = if consent {
+        f.relock_and_unlock();
+        let (record, running) = f.begin_shown(&f.own_address(), true).unwrap();
+        f.note(&record.id, RouteStep1::Sent { reference: None });
+        drop(running);
+        f.session.route_note_unlock();
+        record
+    } else {
+        authorized_route(&f, false)
+    };
+    assert_eq!(f.route_records()[0].auto, consent);
+    *f.session.route_auto.broadcaster.lock().unwrap() = None;
+    *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(600));
+    tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+    f.with_peers(1);
+    let session = Arc::clone(&f.session);
+    let pass = (f.session.rt).spawn(async move { session.route_auto_finish().await.len() });
+    // One without an approval waits for its answer in the pass itself.
+    if !consent {
+        f.engine.block_on(pass).unwrap();
+    }
+    until("the peer has it", || !peer.got.lock().unwrap().is_empty());
+    let txid = f.bound(&record.id).unwrap();
+    let state = f.state_of(&record.id);
+    assert!(matches!(state, RouteState::Sending { .. }), "{state:?}");
+    kill9::reached(&child, &format!("{txid} {}", record.id));
+}
+
 /// The app ends while a payment is being sent, or during a Resume; the next
 /// start can't tell, and Resume hands over that one transaction.
 fn after_the_process_ended(test: &str, row: &str) {
@@ -1611,6 +1810,7 @@ fn after_the_process_ended(test: &str, row: &str) {
     f.with_peers(1);
     assert!(f.auto().is_empty());
     assert_eq!(f.state_of(id), unknown(txid));
+    std::thread::sleep(Duration::from_secs(2));
     assert!(peer.got.lock().unwrap().is_empty());
     let view = f.resume(id).unwrap();
     assert!(
@@ -1874,6 +2074,14 @@ fn a_payment_the_app_ended_beside_reads_unknown_and_resume_sends_it_once() {
 #[test]
 fn a_resume_the_app_ended_beside_can_be_pressed_again() {
     after_the_process_ended("resuming_child", "resuming");
+}
+
+/// Killed while it waits for its answer, it reads unknown, and nothing goes out
+/// before Resume: also with a stored consent and after an unlock.
+#[test]
+fn a_payment_the_app_ended_beside_while_it_waited_goes_out_with_resume_alone() {
+    after_the_process_ended("waiting_child", "waiting");
+    after_the_process_ended("waiting_child", "waiting-consent");
 }
 
 #[path = "resend_tests.rs"]
