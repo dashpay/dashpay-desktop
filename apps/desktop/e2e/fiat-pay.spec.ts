@@ -515,7 +515,7 @@ test("discreet mode: no toggle and no value line", async ({ page }) => {
   await expect(page.getByTestId("pay-amount-other")).toHaveCount(0);
 });
 
-// The contact form shares AmountFields with Pay to an address. The fixture's contacts pay testnet
+// The contact form shares the amount (`SendAmount`) with Pay to an address. The fixture's contacts pay testnet
 // addresses, which a Mainnet session refuses, so this stops at the converted amount; Confirm is the
 // first test's.
 test("paying a contact takes the amount in fiat too", async ({ page }) => {

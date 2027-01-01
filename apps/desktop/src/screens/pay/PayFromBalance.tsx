@@ -235,8 +235,8 @@ export function BalanceAmount(props: BalanceAmountProps) {
   return balanceAmount(props, { t: useT(), keepsKeypad: useKeepsKeypad() });
 }
 
-/** Send's amount, a balance's or the Dash wallet's with its coins: one field and one Max whichever it is, so a press or
- * a key goes on where it began when the recipient read, or the balance picked, changes which. */
+/** Send's amount, Shielded's or the Dash wallet's with its coins: one field and one Max for both, so a press goes on where
+ * it began when the recipient read, or the balance picked, changes which. Platform's Max is a switch: it draws its own. */
 export function SendAmount({ balance, dash }: { balance: BalanceAmountProps | null; dash: AmountFieldsProps }) {
   const tools = { t: useT(), keepsKeypad: useKeepsKeypad() };
   return balance ? balanceAmount(balance, tools) : amountFields(dash, tools);
