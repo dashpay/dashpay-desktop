@@ -3,7 +3,7 @@ name: iOS TestFlight testers
 # Brings a build that App Store Connect already has to the TestFlight testers (docs/release/MOBILE-CANDIDATES.md,
 # "TestFlight"). By hand only: ios-testflight.yml does this for every release. It builds and uploads nothing.
 # It uses the App Store Connect key and none of the signing secrets. With `only_read` it changes nothing and prints how many
-# testers have installed and opened the app.
+# testers have installed the app, and how many opened it.
 on:
   workflow_dispatch:
     inputs:

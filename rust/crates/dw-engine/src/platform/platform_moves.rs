@@ -31,7 +31,10 @@
 //! one durable transaction. A move's own spend is no `outgoing` row: while
 //! it is pending its inputs are not compared, and once it is done the first
 //! fall of each input, up to what the move took from it (and the fee, on
-//! the fee source), is the move's. An "Add from Dash wallet" (0.2,
+//! the fee source), is the move's. A move may also draw from an address the
+//! baseline does not list, held when the move was planned: what came there
+//! before is then `incoming` once the address is compared, the move's fall
+//! added back to what is left ([`Fall`]). An "Add from Dash wallet" (0.2,
 //! `platform_fund.rs`) is no `incoming` row either: while its apply runs
 //! its address is not compared, and once the apply is proved the first rise
 //! of the address, up to what the fund added, is the fund's (its own
@@ -1361,27 +1364,46 @@ pub(crate) async fn fund_address(
 }
 
 /// Records fund `txid` applied, `credited` added to `address` (the
-/// estimate when `estimated`); once.
+/// estimate when `estimated`), once, and returns the credits it recorded. A
+/// move that drew from the address and is not read yet may be in the measured
+/// `credited`: where a fund alone can't have added that, and the baseline does
+/// not list the address ([`Fall`]), it is the estimate. Where it does, the
+/// rise to read is short by the same; a group's fall is left as it is.
 pub(crate) async fn fund_applied(
     session: &NetworkSession,
     wallet: WalletId,
     lock: (OutPoint, u64),
     address: String,
     (credited, estimated): (u64, bool),
-) -> Result<(), PlatformError> {
+) -> Result<u64, PlatformError> {
     let one = wallet_lock(wallet);
     let _one = one.lock().await;
     let store = Store::of(session, wallet)?;
     let mut record = match store.fund(&lock.0.txid.to_string()).await? {
-        Some(r) if r.state == PlatformActivityState::Done => return Ok(()),
+        Some(r) if r.state == PlatformActivityState::Done => return Ok(r.credits),
         Some(r) => r,
         None => FundRecord {
             armed: true,
             ..FundRecord::pending(lock, address, credited)
         },
     };
+    let alone = record.credits..record.duffs.saturating_mul(CREDITS_PER_DUFF);
+    let drawn = (store.moves().await?.iter())
+        .filter(|m| m.group.is_none())
+        .filter(|m| m.state == PlatformActivityState::Pending || m.holds() || m.unread())
+        .any(|m| m.inputs.iter().any(|i| i.address == record.address));
+    let listed =
+        (store.baseline().await?).is_some_and(|b| b.balances.contains_key(&record.address));
+    let measured = !estimated;
+    let (credited, estimated) = match drawn && !listed && !alone.contains(&credited) {
+        true => (record.credits, true),
+        false => (credited, estimated),
+    };
     record.complete(credited, estimated);
-    commit_outcome(&store, vec![fund_write(&record)?]).await
+    commit_outcome(&store, vec![fund_write(&record)?]).await?;
+    let mut here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
+    here.entry(record.txid).or_default().proved |= measured;
+    Ok(credited)
 }
 
 /// Ends each pending fund of `funds` its lock's evidence `ev` decides
@@ -1600,6 +1622,11 @@ impl MoveRecord {
     /// It may still execute and is not known done.
     pub(crate) fn holds(&self) -> bool {
         self.can_land && self.state != PlatformActivityState::Done
+    }
+
+    /// A fall of its inputs is still to be read as its own.
+    fn unread(&self) -> bool {
+        self.inputs.iter().any(|i| i.unseen > 0)
     }
 
     /// `seen` shows every input at or past its signed nonce.
@@ -2071,6 +2098,125 @@ pub(crate) struct Baseline {
     pub(crate) height: u64,
     pub(crate) balances: Snapshot,
 }
+
+/// How long after a move an address waits for a pending fund, or a proof
+/// that shows an applied one, before what came there ahead of the move is
+/// listed: a fund whose lock is lost may stay pending.
+const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
+
+/// How long after a read left open whether it shows an applied fund a later
+/// one is sure to, by the clock the SDK reads too: it refuses a proof whose
+/// block time is more than 31 minutes from that clock (rs-sdk `sdk.rs:195`
+/// at the pin, `DEFAULT_METADATA_TIME_TOLERANCE_MS`, private;
+/// `the_sdk_refuses_a_read_behind_a_fund_once_it_is_not_waited_for` fails if
+/// it grows), and that one way before the first read and the other after it.
+pub(crate) const PROOF_WAIT_SECS: u64 = 2 * 31 * 60;
+
+/// What done moves took of an address the baseline does not list: it was
+/// held when they were planned, so what it held then is on no row yet
+/// (module doc, Activity).
+#[derive(Debug)]
+struct Fall {
+    /// The first move's nonce and the balance it was planned on.
+    first: (u32, u64),
+    /// When the first one was made.
+    at: u64,
+    /// The least they took, which the balances prove, and the most, with
+    /// the fee each unproved one may have taken.
+    least: u64,
+    most: u64,
+}
+
+impl Fall {
+    /// The falls `seen` shows, by address, of those not in `baseline`. A
+    /// group's is left out: its own is not told from what arrived.
+    fn unlisted(
+        moves: &[MoveRecord],
+        seen: &Seen,
+        baseline: Option<&Baseline>,
+    ) -> BTreeMap<String, Self> {
+        let listed = |a: &str| baseline.is_some_and(|b| b.balances.contains_key(a));
+        let mut falls: BTreeMap<String, Self> = BTreeMap::new();
+        for m in moves
+            .iter()
+            .filter(|m| m.group.is_none() && m.reached(seen))
+        {
+            for i in (m.inputs.iter()).filter(|i| i.unseen > 0 && !listed(&i.address)) {
+                let (least, most) = match m.fee_taken {
+                    // Unless its identity was proved, it may have failed in its
+                    // block, its fee alone taken (F10).
+                    None if m.kind == MoveKind::Register && !m.answered => (0, 0),
+                    None if i.fee_source => {
+                        (i.credits, i.credits + m.credits.saturating_sub(m.given()))
+                    }
+                    _ => (i.unseen, i.unseen),
+                };
+                let first = (i.nonce, i.before);
+                (falls.entry(i.address.clone()))
+                    .and_modify(|f| {
+                        f.first = f.first.min(first);
+                        f.at = f.at.min(m.at);
+                        f.least += least;
+                        f.most += most;
+                    })
+                    .or_insert(Self {
+                        first,
+                        at: m.at,
+                        least,
+                        most,
+                    });
+            }
+        }
+        falls
+    }
+
+    /// The fall the balances show of an address that holds `is`, `arrived` of
+    /// it applied funds', `off` by what at most, if the moves can have taken it.
+    fn shown(&self, is: u64, arrived: u64, off: u64) -> Option<u64> {
+        let can = self.least.saturating_sub(off)..=self.most.saturating_add(off);
+        (self.first.1.saturating_add(arrived).checked_sub(is)).filter(|shown| can.contains(shown))
+    }
+
+    /// [`Self::shown`], else the least they took, never an estimated fee.
+    fn total(&self, is: u64, arrived: u64, off: u64) -> u64 {
+        self.shown(is, arrived, off).unwrap_or(self.least)
+    }
+
+    /// Whether the balances leave open that the proof is behind one of the
+    /// `applied` funds: they don't fit with all of them, or do without one.
+    fn doubts(&self, is: u64, applied: &[&FundRecord]) -> bool {
+        let (arrived, off) = (applied.iter().map(|f| f.unseen).sum::<u64>(), off(applied));
+        let fits = |arrived| self.shown(is, arrived, off).is_some();
+        (applied.iter()).any(|f| !fits(arrived) || fits(arrived - f.unseen))
+    }
+}
+
+/// What the estimates among `applied` are off by at most: the fee each
+/// assumes.
+fn off(applied: &[&FundRecord]) -> u64 {
+    (applied.iter().filter(|f| f.estimated))
+        .map(|f| (f.duffs.saturating_mul(CREDITS_PER_DUFF)).saturating_sub(f.credits))
+        .sum()
+}
+
+/// The funds of `funds` applied to `address` whose rise is still to be read.
+fn applied_to<'a>(funds: &'a [FundRecord], address: &str) -> Vec<&'a FundRecord> {
+    (funds.iter())
+        .filter(|f| f.address == address && f.unseen > 0)
+        .collect()
+}
+
+/// What this session knows of an applied fund, by txid.
+#[derive(Debug, Default)]
+pub(crate) struct AppliedHere {
+    /// This session proved its apply.
+    proved: bool,
+    /// The height and the time of the first read that left open whether its
+    /// proof is behind the fund.
+    first: Option<(u64, u64)>,
+}
+
+pub(crate) type FundsApplied = Arc<Mutex<HashMap<String, AppliedHere>>>;
 
 /// The change rows from `before` (`None`: no read yet) to `now`, read at
 /// `height`, and the snapshot to store. `held` (a pending move's inputs, an
@@ -3311,6 +3457,7 @@ pub(crate) fn wallet_lock(wallet: WalletId) -> Arc<tokio::sync::Mutex<()>> {
 struct Store {
     appdb: Arc<dw_appdb::AppDb>,
     scope: String,
+    applied: FundsApplied,
 }
 
 impl Store {
@@ -3318,7 +3465,24 @@ impl Store {
         Ok(Self {
             appdb: session.live()?.appdb,
             scope: dw_appdb::local_scope(&wallet.to_string()),
+            applied: Arc::clone(&session.platform.funds_applied),
         })
+    }
+
+    /// Whether the proof read at `height` may be behind one of the `applied`
+    /// funds. That a later block tells it for an apply this session proved
+    /// rests on the session's SDK alone, which refuses a read behind a proof it
+    /// has verified; for any other fund only the time does.
+    fn may_be_behind(&self, applied: &[&FundRecord], height: u64) -> bool {
+        let mut here = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let (now, mut behind) = (unix_now(), false);
+        for fund in applied {
+            let fund = here.entry(fund.txid.clone()).or_default();
+            let (first, at) = *fund.first.get_or_insert((height, now));
+            let shown = fund.proved && height > first;
+            behind |= !shown && now.saturating_sub(at) < PROOF_WAIT_SECS;
+        }
+        behind
     }
 
     async fn blocking<T: Send + 'static>(
@@ -3693,7 +3857,7 @@ async fn observe(
         // taken while no evidence names its member yet (C3-9, P8, #762):
         // the member settled later carries the fall.
         let deciding = |m: &MoveRecord| m.holds() && m.reached(seen);
-        let held: BTreeSet<String> = (moves.iter())
+        let mut held: BTreeSet<String> = (moves.iter())
             .filter(|m| m.state == PlatformActivityState::Pending || deciding(m))
             .flat_map(|m| m.inputs.iter().map(|i| i.address.clone()))
             .chain(held_funds)
@@ -3706,11 +3870,47 @@ async fn observe(
             )
             .collect();
         let balances = seen.balances();
+        let mut falls = Fall::unlisted(moves, seen, baseline.as_ref());
+        let recent = |at: u64| unix_now().saturating_sub(at) < FUND_WAIT_SECS;
+        // A proof from before a done move is not compared for an address whose
+        // fall is added back: it shows what the move took as still there.
+        let listed = |a: &String| (baseline.iter()).any(|b| b.balances.contains_key(a));
+        let older = |m: &&MoveRecord| m.group.is_none() && !m.reached(seen) && recent(m.at);
+        for m in moves.iter().filter(older) {
+            let inputs = m.inputs.iter().filter(|i| i.unseen > 0);
+            held.extend(inputs.map(|i| i.address.clone()).filter(|a| !listed(a)));
+        }
+        // A proof behind an applied fund would spend its rise on what came
+        // before the move: the address waits for one that shows it.
+        for (address, fall) in falls.iter().filter(|(_, fall)| recent(fall.at)) {
+            let is = balances.get(address).copied().unwrap_or(0);
+            let applied = applied_to(funds, address);
+            if fall.doubts(is, &applied) && store.may_be_behind(&applied, seen.height) {
+                held.insert(address.clone());
+            }
+        }
+        // A pending fund would take what came before the move for its own.
+        let waits = |f: &&FundRecord| {
+            f.expects() > 0 && falls.get(&f.address).is_some_and(|fall| recent(fall.at))
+        };
+        if !seed_silently {
+            held.extend(funds.iter().filter(waits).map(|f| f.address.clone()));
+        }
         // On a restored wallet's first read, defer seeding while any funded
-        // address is held so its pre-existing balance is not omitted from the
-        // baseline and falsely reported as incoming on the next read.
-        let defer_seed = seed_silently && balances.keys().any(|a| held.contains(a));
+        // address is held, or one a move drew from, so its pre-existing balance
+        // is not omitted from the baseline and falsely reported as incoming on
+        // the next read.
+        let drawn = moves.iter().flat_map(|m| &m.inputs).map(|i| &i.address);
+        let defer_seed = seed_silently && balances.keys().chain(drawn).any(|a| held.contains(a));
         if !defer_seed {
+            falls.retain(|a, _| !held.contains(a));
+            for m in (moves.iter_mut()).filter(|m| m.group.is_none() && m.reached(seen)) {
+                for input in &mut m.inputs {
+                    if falls.contains_key(&input.address) {
+                        input.unseen = 0;
+                    }
+                }
+            }
             let mut unseen: BTreeMap<String, u64> = BTreeMap::new();
             for input in moves.iter().flat_map(|m| &m.inputs) {
                 *unseen.entry(input.address.clone()).or_default() += input.unseen;
@@ -3725,15 +3925,34 @@ async fn observe(
                 *expected.entry(record.to.clone()).or_default() += record.expects();
             }
             let mut expecting = expected.clone();
-            let (mut found, next) = changes(
+            // A restored wallet's balances from before its first read are no
+            // rows, moved or not: only what a fund added is read as its own.
+            let mut came = balances.clone();
+            for (address, fall) in &falls {
+                let is = came.entry(address.clone()).or_default();
+                let arrived = arriving.get(address).copied().unwrap_or(0);
+                let fall = fall.total(*is, arrived, off(&applied_to(funds, address)));
+                *is += if seed_silently {
+                    fall.min(arrived)
+                } else {
+                    fall
+                };
+            }
+            let (mut found, mut next) = changes(
                 baseline.as_ref().map(|b| &b.balances),
-                &balances,
+                &came,
                 &held,
                 &mut unseen,
                 &mut arriving,
                 &mut expecting,
                 (unix_now(), seen.height),
             );
+            for address in falls.keys() {
+                match balances.get(address) {
+                    Some(&is) => next.insert(address.clone(), is),
+                    None => next.remove(address),
+                };
+            }
             // What the pending funds took of a rise, the oldest's first.
             let mut took: BTreeMap<String, u64> = (expected.into_iter())
                 .map(|(a, e)| {
@@ -4298,11 +4517,17 @@ pub(crate) async fn quote(
     amount: WithdrawAmount,
 ) -> Result<MoveToCoreQuote, CreditsError> {
     let network = session.vault.network();
-    let moves = Store::of(session, wallet_id)?.moves().await?;
+    let mut moves = Store::of(session, wallet_id)?.moves().await?;
     held_exit_open_for(session, network, &moves)?;
     sends_active(net.sends_version().await)?;
     let pool = pool(wallet).await?;
     let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    // As the move will decide: settled by this read and its evidence, so a
+    // record proved unexecuted offers its exit with no Activity read before.
+    let evidence = exits(session, net, &moves, &seen).await;
+    let docs = documents(session, net, &moves, &seen).await;
+    settle_with(&mut moves, &seen, &evidence);
+    settle_payouts(&mut moves, &seen, &docs);
     if !(moves.iter()).any(|m| m.holds() && !m.reached(&seen)) {
         address_sends_open_for(session, network)?;
     }

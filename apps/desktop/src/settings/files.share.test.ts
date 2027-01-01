@@ -162,7 +162,7 @@ describe("a Core export handed to the share sheet", () => {
     fixture.world.settings.shareOutcome = outcome;
     const model = new ExportModel(b, () => AT, A, "Main");
     await model.load();
-    await model.export("dumpWallet", PASS);
+    await model.export(PASS);
     expect(model.step).toBe("done");
     expect(model.done?.shared).toBe(outcome);
   });
@@ -172,7 +172,7 @@ describe("a Core export handed to the share sheet", () => {
     await onAndroid(async () => {
       const model = new ExportModel(b, () => AT, A, "Main");
       await model.load();
-      await model.export("dumpWallet", PASS);
+      await model.export(PASS);
       expect(model.step).toBe("done");
       expect(FilesText.exported(model.done!.keyCount, model.done!.path)).toContain("Keep any copy you made safe");
     });
@@ -182,7 +182,7 @@ describe("a Core export handed to the share sheet", () => {
     fixture.world.settings.shareOutcome = false;
     const model = new ExportModel(b, () => AT, A, "Main");
     await model.load();
-    await model.export("dumpWallet", PASS);
+    await model.export(PASS);
     expect(model.step).toBe("confirm");
     expect(model.done).toBeNull();
     expect(model.error).toBeNull();

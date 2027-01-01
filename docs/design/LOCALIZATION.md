@@ -2,7 +2,7 @@
 
 The renderer's own screens are localized through one typed message catalog. English is the source, and
 every shipped language says everything English says: CI fails otherwise. The translations are made in this
-repository (docs/PLAN-1.0.md, lane P). This is how it works, how to add a string, how a screen is
+repository, by agents, each checked by a second one; there is no Transifex. This is how it works, how to add a string, how a screen is
 converted, and what stays English.
 
 ## The pieces
