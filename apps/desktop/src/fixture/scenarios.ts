@@ -2760,7 +2760,7 @@ const SCENARIOS = {
       holdsKey: false,
       running: false,
       fundsCommitted: false,
-      failure: { phase: "keysPrepared", code: "registration.funding_insufficient", retryable: true, needed: "3002260", available: "1000000" },
+      failure: { phase: "keysPrepared", code: "registration.funding_insufficient", retryable: true, needed: "3041200", available: "1000000" },
     };
     w.dashpay.runs = [];
     return w;
