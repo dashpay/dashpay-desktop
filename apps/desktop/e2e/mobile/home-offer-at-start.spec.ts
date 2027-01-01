@@ -69,6 +69,58 @@ test("put away while the wallet is behind: it is gone to the end of that sync, a
   expect(tops).toHaveLength(1);
 });
 
+test("put away while the wallet is behind, and closed before its sync ends: the next start has nothing, also while its status is read", async ({ page }) => {
+  await visitAtTip(page, false);
+  await openPhone(page, "dashpay-waiting-for-sync");
+  await page.getByTestId("home-join-dismiss").tap();
+  await expect(page.getByTestId("home-join-row")).toHaveCount(0);
+  await watch(page);
+  await openPhone(page, "dashpay-waiting-for-sync", "light", "&hold=dashpay_status");
+  await page.getByTestId("hero-amount").waitFor();
+  await settle(page);
+  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  await settle(page);
+  const { tops, cards } = await seen(page);
+  expect(cards).toEqual([""]);
+  expect(tops).toHaveLength(1);
+});
+
+test("last seen as the row, then a start that only got to the network: the next start has the row", async ({ page }) => {
+  await visitAtTip(page, false);
+  await openPhone(page, "platform-waits-for-network");
+  await page.getByTestId("hero-amount").waitFor();
+  await settle(page);
+  await watch(page);
+  await startAndSync(page);
+  const { tops, cards } = await seen(page);
+  expect(cards).toEqual(["home-join-row"]);
+  expect(tops).toHaveLength(1);
+});
+
+test("synced, then behind again while Home is shown: the row stays, and History with it", async ({ page }) => {
+  await visitAtTip(page, false);
+  await watch(page);
+  await openPhone(page, "funded");
+  await expect(page.getByTestId("home-join-row")).toBeVisible();
+  await settle(page);
+  await setSyncing(page, true);
+  await page.waitForTimeout(500);
+  await setSyncing(page, false);
+  await page.waitForTimeout(500);
+  const { tops, cards } = await seen(page);
+  expect(cards).toEqual(["home-join-row"]);
+  expect(tops).toHaveLength(1);
+});
+
+test("a wallet's first sync ends with the row, and behind again it keeps it", async ({ page }) => {
+  await startAndSync(page, () => expect(page.getByTestId("dashpay-card")).toBeVisible());
+  await expect(page.getByTestId("home-join-row")).toBeVisible();
+  await setSyncing(page, true);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("dashpay-card")).toBeHidden();
+  await expect(page.getByTestId("home-join-row")).toBeVisible();
+});
+
 test("the first sync of a wallet has the card that says to wait", async ({ page }) => {
   await openPhone(page, "dashpay-waiting-for-sync");
   await expect(page.getByTestId("dashpay-card")).toBeVisible();
