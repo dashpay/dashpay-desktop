@@ -927,6 +927,29 @@ fn the_exit_quote_settles_a_failed_top_up_with_no_activity_read() {
     assert_eq!(w.net.topped_up.load(Ordering::SeqCst), 0);
 }
 
+/// #584: a top-up whose run stopped before it read anything has no height to be
+/// judged from, and a quote stores none: the first Activity read does, and the
+/// quote after the next block names the exit.
+#[test]
+fn a_stopped_top_ups_exit_is_quoted_after_one_read_stored_its_height() {
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    w.net.then(Act::StopsAfterSigning);
+    assert!(w.top_up(credits(DASH)).is_err());
+    assert_eq!(w.moves()[0].seen_at, None);
+    for _ in 0..2 {
+        w.net.tick();
+        assert_eq!(
+            w.quote(WithdrawAmount::All).unwrap_err().code(),
+            "credits.move_pending"
+        );
+    }
+    w.activity();
+    w.net.tick();
+    let q = w.quote(WithdrawAmount::All).unwrap();
+    assert_eq!(q.exit_of, Some(w.moves()[0].id.clone()));
+}
+
 /// The held top-up lands between its exit's quote and the Confirm. Named by
 /// the quote's `exit_of`, the exit no longer stands: `credits.quote_changed`,
 /// nothing signed or recorded, and the grant kept, which a new Confirm
