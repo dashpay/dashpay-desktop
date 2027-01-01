@@ -1479,11 +1479,31 @@ fn write_new_private_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Writes `bytes` to a hidden staging file beside `dest` (mode 0600, named
-/// after `tag`), syncs it and only then gives it the name `dest`, failing
+/// after `tag`), syncs it, reads it back and only then gives it the name `dest`, failing
 /// `AlreadyExists` if that exists: a stop mid-write leaves nothing at
 /// `dest`.
 pub(crate) fn publish_new_private(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<()> {
     publish_staged(&staging_path(dest, tag)?, dest, bytes)
+}
+
+/// Checks that the file at `path` reads back as `want`.
+fn holds(path: &Path, want: &[u8]) -> std::io::Result<()> {
+    let mut found = Vec::with_capacity(want.len());
+    std::io::Read::read_to_end(&mut dw_fs::open_regular_read(path)?, &mut found)?;
+    if found == want {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "a file does not hold what was written to it",
+    ))
+}
+
+/// [`holds`] of a staging file; one that does not goes, before anything has its
+/// name: a drive that reads everything back wrong keeps none of them.
+fn staged_holds(staging: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    holds(staging, bytes).inspect_err(|_| {
+        let _ = std::fs::remove_file(staging);
+    })
 }
 
 /// Puts `bytes` in place of the file `dest`, which must still hold `was`: a
@@ -1498,16 +1518,6 @@ pub(crate) fn replace_private(
 ) -> std::io::Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     let staging = staging_path(dest, tag)?;
-    let holds = |path: &Path, want: &[u8]| {
-        let mut found = Vec::with_capacity(want.len());
-        std::io::Read::read_to_end(&mut dw_fs::open_regular_read(path)?, &mut found)?;
-        if found == want {
-            return Ok(());
-        }
-        Err(std::io::Error::other(
-            "a file changed while it was replaced",
-        ))
-    };
     write_new_private_io(&staging, bytes)?;
     let replaced = holds(&staging, bytes)
         .and_then(|()| sync_dir(dir))
@@ -1601,6 +1611,7 @@ fn publish_staged_with(
 ) -> std::io::Result<()> {
     let dir = staging.parent().unwrap_or(Path::new("."));
     write_new_private_io(staging, bytes)?;
+    staged_holds(staging, bytes)?;
     let moved = publish_fault(dir).and_then(|()| move_new_with(staging, dest, &link));
     let left = match moved {
         Ok(left) => left,
@@ -2558,6 +2569,20 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
+        }
+    }
+
+    /// A staging file that does not read back as it was written is deleted,
+    /// however often that happens.
+    #[test]
+    fn a_staging_file_that_reads_back_wrong_goes() {
+        let dir = dw_testutil::private_tempdir();
+        let staging = staging_path(&dir.path().join("out.dwbackup"), "t").unwrap();
+        for _ in 0..3 {
+            write_new_private_io(&staging, b"written").unwrap();
+            staged_holds(&staging, b"written").unwrap();
+            assert!(staged_holds(&staging, b"another").is_err());
+            assert!(names(dir.path()).is_empty());
         }
     }
 

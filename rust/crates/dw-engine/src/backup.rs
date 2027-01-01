@@ -561,9 +561,20 @@ fn automatic_wallet(name: &str) -> Option<WalletId> {
 fn automatic_parts(name: &str) -> Option<(WalletId, u32)> {
     let stem = name.strip_suffix(&format!(".{EXTENSION}"))?;
     let (id, stamp) = stem.split_once('.')?;
-    let nth = match stamp.get(16..)? {
-        "" => 1,
-        more => (2..=MOST_IN_A_MINUTE).find(|n| more == format!("-{n}"))?,
+    let minute = stamp.as_bytes().get(..16)?;
+    let written = |(n, c): (usize, &u8)| match n {
+        4 | 7 | 10 | 13 => *c == b'-',
+        _ => c.is_ascii_digit(),
+    };
+    minute.iter().enumerate().all(written).then_some(())?;
+    let nth = match stamp[16..].strip_prefix('-') {
+        None => stamp[16..].is_empty().then_some(1)?,
+        Some(nth) => {
+            let n = nth.parse().ok()?;
+            // As it is written: no sign, no zero before it.
+            let plain = nth.len() == if n < 10 { 1 } else { 2 };
+            (plain && (2..=MOST_IN_A_MINUTE).contains(&n)).then_some(n)?
+        }
     };
     Some((id.parse().ok()?, nth))
 }
@@ -1455,7 +1466,7 @@ impl NetworkSession {
         let written = move || {
             automatic_names(&id, now).any(|name| {
                 matches!(check_automatic(&d.join(name), id, &n),
-                    Ok(AtName::Complete(found)) if opens_today(&vault, &found.1))
+                    Ok(AtName::Complete(found)) if found.0.automatic && opens_today(&vault, &found.1))
             })
         };
         if !anew && matches!(tokio::task::spawn_blocking(written).await, Ok(true)) {
@@ -1492,14 +1503,19 @@ impl NetworkSession {
                 let today = |b: &WalletBackupBundle| opens_today(&vault, b);
                 let unwritable =
                     |e: std::io::Error| BackupFailure::DestinationUnwritable(e.to_string());
-                let names = automatic_names(&id, now).map(|name| d.join(name));
-                let stands = |b: &WalletBackupBundle| !anew && today(b);
+                let names: Vec<_> = automatic_names(&id, now).map(|name| d.join(name)).collect();
+                // From the last one there: a name that the clean-up freed would
+                // sort a newer backup before an older one.
+                let last = (names.iter()).rposition(|path| path.symlink_metadata().is_ok());
+                let names = names.into_iter().skip(last.unwrap_or(0));
+                let stands = |(header, bundle): &(BackupHeader, WalletBackupBundle)| {
+                    !anew && header.automatic && today(bundle)
+                };
                 let Some(path) =
                     publish_automatic(names, &bytes, id, &network, stands).map_err(unwritable)?
                 else {
                     return Ok(false);
                 };
-                read_back(&path, &bytes).map_err(unwritable)?;
                 // What opens the vault may have changed since it was sealed.
                 let written = OwnBackup::parse(bytes.to_vec(), id, &network);
                 if written.is_some_and(|b| today(&b.bundle)) {
@@ -1944,7 +1960,7 @@ fn publish_automatic(
     bytes: &[u8],
     id: WalletId,
     network: &str,
-    stands: impl Fn(&WalletBackupBundle) -> bool,
+    stands: impl Fn(&(BackupHeader, WalletBackupBundle)) -> bool,
 ) -> std::io::Result<Option<PathBuf>> {
     let taken = || std::io::Error::from(std::io::ErrorKind::AlreadyExists);
     'names: for path in names {
@@ -1954,7 +1970,7 @@ fn publish_automatic(
                 Ok(()) => return Ok(Some(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     match check_automatic(&path, id, network)? {
-                        AtName::Complete(found) if stands(&found.1) => return Ok(None),
+                        AtName::Complete(found) if stands(&found) => return Ok(None),
                         AtName::Complete(_) => continue 'names,
                         AtName::Missing => {}
                         AtName::Incomplete if set_aside_once => return Err(e),
@@ -1967,22 +1983,8 @@ fn publish_automatic(
                 Err(e) => return Err(e),
             }
         }
-        return Err(taken());
     }
     Err(taken())
-}
-
-/// Checks that the backup just written at `path` holds `bytes`. One that holds
-/// something else is no backup and goes: a drive that reads everything back
-/// wrong keeps none of them.
-fn read_back(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if read_file(path)?.as_deref() == Some(bytes) {
-        return Ok(());
-    }
-    std::fs::remove_file(path)?;
-    Err(std::io::Error::other(
-        "the backup does not read back as it was written",
-    ))
 }
 
 /// Whether `bundle` opens as one sealed now would, by what it says of itself:
@@ -2304,6 +2306,8 @@ mod tests {
             "a second one of the minute"
         );
         assert!(names.iter().all(|n| automatic_wallet(n) == Some(id)));
+        let archive = format!("{id}.personal-archive-2.dwbackup");
+        assert_eq!(automatic_wallet(&archive), None, "no minute");
         for none in ["-0", "-1", "-02", "-+2", "-1x", "-", "-100", "2", "x"] {
             let name = name.replace(".dwbackup", &format!("{none}.dwbackup"));
             assert_eq!(automatic_wallet(&name), None, "{name}");

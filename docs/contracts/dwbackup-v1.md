@@ -251,8 +251,7 @@ the asset lock is the inviter's.
   no cut of the file leaves one, and only the final newline may be missing) holding one bundle of
   that wallet and network, of a version this build reads, the file at most 1 GiB. Backups written
   by 0.3.0 meet it. Listing, rotation and the same-minute check count only complete backups.
-  Listing and rotation also skip one whose header doesn't say automatic, a file the user saved; the
-  same-minute check counts it.
+  All three also skip one whose header doesn't say automatic, a file the user saved.
   Anything but a regular file (a FIFO, a directory; a symlink is followed, and one whose target is
   missing is there, not complete) is not complete and is never opened. A file that cannot be read (other than missing) is not taken for incomplete: at
   this minute's name it fails the backup.
@@ -261,11 +260,12 @@ the asset lock is the inviter's.
   what the file says of itself: with the passphrase slot the vault has today, or, with an unencrypted vault,
   with that vault's own key. Without one (the vault was encrypted, its passphrase changed or its vault
   replaced in that minute), where the latest automatic backup failed, and after `FundingSent`, the new one is
-  written beside it under the next number. A failure record is deleted only by a backup written after it.
+  written beside it, under the number after the highest one there: a name that rotation freed is not
+  used again in that minute. A failure record is deleted only by a backup written after it.
   A file at a name of this minute that is not a complete backup is renamed
   `<name>.incomplete` (or `<name>.incomplete-<n>`) and the backup is written; if it cannot be
   renamed, the backup fails.
-- A written backup is read back before it counts: one that holds something else is deleted,
+- A backup is read back before it gets its name: one that holds something else is deleted,
   and the backup fails; the next one tries again, at the next start or change at the latest. None is deleted at rotation unless the one just written opens with what opens
   the vault then: a passphrase changed while it was written leaves every older one until the next.
   A written backup, and a failure record deleted, send `EngineEvent::Backups`.
