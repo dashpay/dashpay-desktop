@@ -20,9 +20,9 @@
 //! compares the proved balances with the baseline the last read stored, at
 //! its proof height (a read older than the baseline decides nothing; on a
 //! test network that was [`started_over`] it is the new baseline, and the moves
-//! done before it no longer say which nonces are used), and records a row for each address whose balance rose
-//! (`incoming`) or fell (`outgoing`). On a restored/imported wallet (neither `created_here` nor
-//! `generated_here`),
+//! done before it no longer say which nonces are used), and records a row for
+//! each address whose balance rose (`incoming`) or fell (`outgoing`). On a
+//! restored/imported wallet (neither `created_here` nor `generated_here`),
 //! the first read without a baseline seeds the current balances silently
 //! without emitting `incoming` rows, so pre-existing balances are never
 //! stamped with the sync time (deferring while a funded address is held).
