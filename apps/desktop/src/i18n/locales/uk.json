@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Файл",
   "settings.backups.fileFormat": "Формат файлу",
   "settings.backups.filePathLabel": "Повний шлях до файлу",
+  "settings.backups.files.alsoInCore": "Якщо ви користуєтеся цим гаманцем і в Dash Core, Dash Core може не помітити платежі, зроблені тут. Тоді він може показувати більше Dash, ніж є, а платіж із нього може так і не підтвердитися. Перш ніж платити з Dash Core, розблокуйте там гаманець і виберіть «Window ▸ Repair ▸ Rescan Chain».",
   "settings.backups.files.backupPassphrase": "Парольна фраза копії",
   "settings.backups.files.backupPassphraseHint": "Ця парольна фраза потрібна, щоб відновити копію.",
   "settings.backups.files.backupUnlocked": "Копію захищено парольною фразою вашого гаманця.",

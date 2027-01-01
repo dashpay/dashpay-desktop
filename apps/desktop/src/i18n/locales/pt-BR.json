@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Arquivo",
   "settings.backups.fileFormat": "Formato do arquivo",
   "settings.backups.filePathLabel": "Caminho completo do arquivo",
+  "settings.backups.files.alsoInCore": "Se você também usa esta carteira no Dash Core, ele pode não detectar pagamentos feitos aqui. Aí pode mostrar Dash a mais, e um pagamento feito por ele pode nunca ser confirmado. Antes de pagar pelo Dash Core, desbloqueie a carteira nele e escolha Janela ▸ Reparar ▸ Reanalisar Cadeia.",
   "settings.backups.files.backupPassphrase": "Senha do backup",
   "settings.backups.files.backupPassphraseHint": "Você precisa desta senha para restaurar o backup.",
   "settings.backups.files.backupUnlocked": "O backup é protegido pela senha da sua carteira.",

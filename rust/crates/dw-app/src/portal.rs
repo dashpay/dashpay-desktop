@@ -145,8 +145,9 @@ unsafe extern "C" {
 
 /// The next definition of `symbol` after this executable's. Aborts with a
 /// message if there is none: GTK links libgio, so that cannot happen.
+/// `RTLD_DEFAULT` would find this executable's own again, which calls this.
 fn next<T>(symbol: &CStr) -> T {
-    let ptr = unsafe { dlsym(-1isize as *mut c_void, symbol.as_ptr()) };
+    let ptr = unsafe { dlsym(libc::RTLD_NEXT, symbol.as_ptr()) };
     if ptr.is_null() {
         eprintln!(
             "dw-app: {} not found after the executable; aborting",

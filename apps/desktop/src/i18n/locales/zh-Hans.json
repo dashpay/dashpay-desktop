@@ -6571,6 +6571,7 @@
   "settings.backups.file": "文件",
   "settings.backups.fileFormat": "文件格式",
   "settings.backups.filePathLabel": "文件的完整路径",
+  "settings.backups.files.alsoInCore": "如果您也在 Dash Core 中使用此钱包，Dash Core 可能会漏掉您在这里的付款。这样它可能显示过多的 Dash，而从它发出的付款可能永远无法确认。从 Dash Core 付款前，请先在那里解锁钱包，然后选择“窗口”▸“修复”▸“重新扫描链”。",
   "settings.backups.files.backupPassphrase": "备份密码",
   "settings.backups.files.backupPassphraseHint": "恢复此备份时需要此密码。",
   "settings.backups.files.backupUnlocked": "备份由您的钱包密码保护。",

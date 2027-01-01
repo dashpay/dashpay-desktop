@@ -24,7 +24,7 @@ import { detailDate } from "../../format/tx";
 import { walletDisplayName } from "../../format/walletName";
 import { formatLocale, useT } from "../../i18n";
 import { failureText, useModel } from "../../onboarding/model";
-import { BackupModel, deletedByKeep, ExportModel, FilesText, folderErrorText, ImportFileModel, ImportKeysModel, keepAsks, KEY_KINDS, saysHowToCopy, type ImportDone, type KeyKind } from "../../settings/files";
+import { BackupModel, deletedByKeep, ExportModel, FilesText, folderErrorText, followedByCore, ImportFileModel, ImportKeysModel, isCoreFile, keepAsks, KEY_KINDS, saysHowToCopy, type ImportDone, type KeyKind } from "../../settings/files";
 import { needsItsKeys } from "../../app/needsItsKeys";
 import { useLockTimer } from "../LockScreen";
 import { BackupOutcome } from "./BackupOutcome";
@@ -574,6 +574,11 @@ function ImportFileSheet({ listed, before, onSaveCopy, onClose }: { listed?: Bac
                   {t("settings.backups.files.walletDatCopy")}
                 </p>
               )}
+              {isCoreFile(plan.kind) && (
+                <p className="form-hint" role="note" data-testid="settings-import-also-in-core">
+                  {FilesText.alsoInCore}
+                </p>
+              )}
               {plan.passphrase && (
                 <div className="form-field">
                   <CaptureGuard />
@@ -737,7 +742,7 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
       )}
       {(model.step === "confirm" || model.step === "working") && (
         <>
-          <div className="segmented" role="group" aria-label={t("settings.backups.fileFormat")}>
+          <div className="segmented core-export-formats" role="group" aria-label={t("settings.backups.fileFormat")}>
             <button type="button" className="segment" data-testid="settings-export-dumpwallet" aria-pressed={format === "dumpWallet"} onClick={() => setFormat("dumpWallet")}>
               {t("settings.backups.formats.dumpWallet")}
             </button>
@@ -762,6 +767,11 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               {FilesText.warnings[w]}
             </p>
           ))}
+          {followedByCore(format) && (
+            <p className="sheet-warning" role="note" data-testid="settings-export-also-in-core">
+              {FilesText.alsoInCore}
+            </p>
+          )}
           {model.encrypted ? (
             <PassphrasePrompt
               testId="settings-export-passphrase"
@@ -791,6 +801,11 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               {FilesText.warnings[w]}
             </p>
           ))}
+          {followedByCore(model.done.format) && (
+            <p className="sheet-warning" role="note" data-testid="settings-export-done-also-in-core">
+              {FilesText.alsoInCore}
+            </p>
+          )}
           {device.info.capabilities.fileManager && (
             <dl className="detail-list card-l1">
               <DetailRow label={t("settings.backups.file")} testId="settings-export-path">
@@ -798,7 +813,7 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               </DetailRow>
             </dl>
           )}
-          <DashButton variant="filledBlue" size="large" fill data-autofocus onClick={onClose}>
+          <DashButton variant="filledBlue" size="large" fill data-autofocus data-testid="settings-export-close" onClick={onClose}>
             {t("settings.backups.done")}
           </DashButton>
         </>
