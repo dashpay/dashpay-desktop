@@ -954,6 +954,28 @@ fn a_sent_payouts_fee_is_an_estimate_unless_its_balances_verified() {
     }
 }
 
+/// A payment to a contact is quoted and planned only on balances verified as
+/// its payee is: refused before anything is taken or signed. Mutant: plan on
+/// any balances.
+#[test]
+fn a_payout_is_planned_on_verified_balances_only() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    f.allow_unverified_reads();
+    net.set_unverified(true);
+    let refused = f.platform_quote(&net, PAY).unwrap_err();
+    assert_eq!(refused.code(), "platform.context_unavailable");
+    let grant = f.op_grant(debit());
+    let refused = f.paid(&net, BOB, PAY, &grant).unwrap_err();
+    assert_eq!(refused.code(), "platform.context_unavailable");
+    assert!(f.unused_grant(&grant));
+    assert!(f.lock(BOB).is_none() && net.sent().is_empty());
+
+    net.set_unverified(false);
+    let paid = f.paid(&net, BOB, PAY, &grant).unwrap();
+    assert_eq!(paid.state, PayoutState::Sent);
+}
+
 /// #577: a node's error after every signature of a held payout's exit proves
 /// nothing either. The exit keeps holding, and once its document is proved it
 /// is the one done, the payout not sent.
