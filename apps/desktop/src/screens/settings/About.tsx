@@ -6,7 +6,7 @@
 
 import { device } from "../../app/device";
 import { useId, useLayoutEffect, useState } from "react";
-import type { ProjectLinkName } from "../../api/generated/types";
+import type { ChosenNetwork, ProjectLinkName } from "../../api/generated/types";
 import { isAppError, type Backend } from "../../api/backend";
 import { Model, useModel } from "../../onboarding/model";
 import { useBackend, useBackupDirectory, useNodeInfo, useSyncStatus } from "../../api/queries";
@@ -161,7 +161,9 @@ function useLogsFolder() {
   return opener;
 }
 
-export function SupportSheet({ onClose }: { onClose: () => void }) {
+/** `refused`: the network whose data wouldn't open, when the app is still on another one; what the node and the
+ * sync say is that other one's, so it is left out. */
+export function SupportSheet({ onClose, refused = null }: { onClose: () => void; refused?: ChosenNetwork | null }) {
   const t = useT();
   const backend = useBackend();
   const launch = useLaunch();
@@ -193,13 +195,13 @@ export function SupportSheet({ onClose }: { onClose: () => void }) {
     logAttached: log,
     appVersion: launch.buildVersion,
     engineVersion: launch.engineVersion,
-    network: launch.network.dirName,
+    network: refused ?? launch.network.dirName,
     os: device.info.os,
     mobile: device.info.mobile,
     layout: compact ? "compact" : "regular",
     language: t.language.tag,
-    userAgent: node.data?.userAgent ?? null,
-    sync: sync ?? null,
+    userAgent: refused ? null : (node.data?.userAgent ?? null),
+    sync: refused ? null : (sync ?? null),
   });
   const report = reportWith(logAttached);
   // A copy is the text alone.

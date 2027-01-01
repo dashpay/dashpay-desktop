@@ -626,6 +626,24 @@ pub fn open_detached(target: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()>
     return mobile::open_url(target.as_ref());
 }
 
+/// Ends the app through its normal exit path. iOS's event loop ignores an
+/// exit request, so there the shell ends the process itself.
+pub fn end<R: Runtime>(app: &AppHandle<R>, code: i32) {
+    #[cfg(not(target_os = "ios"))]
+    app.exit(code);
+    #[cfg(target_os = "ios")]
+    ios::end(app, code);
+}
+
+/// Ends the app and starts it again; a phone app can't start itself, so there
+/// it only ends.
+pub fn restart<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(not(target_os = "ios"))]
+    app.request_restart();
+    #[cfg(target_os = "ios")]
+    ios::end(app, 0);
+}
+
 /// Queues the links among `args`; when there are any, brings the window
 /// forward and tells the renderer.
 pub fn deliver_links<R: Runtime>(
