@@ -11,7 +11,9 @@ use crate::precheck::{Precheck, classify_file, precheck_locked_with, precheck_wi
 use crate::sql::open_existing;
 
 /// Writes to one table's page and no other: never to page 1, the file's header.
-const ONE_ROW: &str = "UPDATE refinery_schema_history SET applied_on = 'from the log' WHERE version = (SELECT MIN(version) FROM refinery_schema_history)";
+const ONE_ROW: &str = "UPDATE refinery_schema_history SET applied_on = '2001-02-03T04:05:06Z' \
+    WHERE version = (SELECT MIN(version) FROM refinery_schema_history)";
+const IN_THE_LOG: &str = "2001-02-03T04:05:06Z";
 
 fn current() -> Fixture {
     let tmp = private_tempdir();
@@ -115,7 +117,7 @@ fn a_whole_file_opens_with_what_its_log_holds() {
     for (name, f) in stores() {
         hot_wal(&f, ONE_ROW);
         assert_opens(&f, name);
-        assert_eq!(first_applied(&f), "from the log", "{name}");
+        assert_eq!(first_applied(&f), IN_THE_LOG, "{name}");
     }
 }
 
@@ -138,7 +140,7 @@ fn a_whole_file_opens_when_its_log_is_damaged_or_cut_short() {
             fs::write(log(&f), bytes).unwrap();
             assert_opens(&f, &format!("{name}, {what}"));
         }
-        assert_ne!(first_applied(&f), "from the log", "{name}");
+        assert_ne!(first_applied(&f), IN_THE_LOG, "{name}");
     }
 }
 
