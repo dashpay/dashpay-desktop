@@ -7,7 +7,7 @@
 //! neither is a secret. Invitation links are bearer secrets: they are wrapped
 //! the moment they arrive and never logged.
 
-mod credits;
+pub(crate) mod credits;
 pub(crate) mod flows;
 mod invitations;
 mod keys;
