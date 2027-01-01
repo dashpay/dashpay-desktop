@@ -37,7 +37,10 @@ test("an export: each format has its own note, swapped at once, before and after
     await exportsAs(page, format);
     expect(await notes(page).allTextContents(), format).toEqual([says]);
   }
+  const sheet = page.getByTestId("settings-export-sheet");
+  await expect(sheet).toContainText("Anyone who gets it can take your Dash.");
   await exported(page);
+  await expect(sheet).toContainText("Anyone who gets it can take your Dash.");
   await expect(notes(page)).toHaveText([ONLY_THESE_KEYS]);
   await page.keyboard.press("Escape");
   await openExport(page);

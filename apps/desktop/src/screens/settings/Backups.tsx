@@ -803,6 +803,9 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
               {FilesText.warnings[w]}
             </p>
           ))}
+          <p className="sheet-warning" role="note" data-testid="settings-export-done-keys">
+            {FilesText.exportWarning}
+          </p>
           <p className="sheet-warning" role="note" data-testid="settings-export-done-core-note">
             {coreExportNote(model.done.format)}
           </p>

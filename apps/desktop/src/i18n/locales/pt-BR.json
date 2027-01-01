@@ -6596,7 +6596,7 @@
   "settings.backups.files.keepTitle": "Manter menos backups automáticos?",
   "settings.backups.files.keysNotImported": {"one":"{count} chave fora da carteira HD não foi importada. Mova as moedas dela para esta carteira pelo Dash Core.","other":"{count} chaves fora da carteira HD não foram importadas. Mova as moedas delas para esta carteira pelo Dash Core."},
   "settings.backups.files.labelsNotImported": {"one":"{count} etiqueta do livro de endereços não foi importada.","other":"{count} etiquetas do livro de endereços não foram importadas."},
-  "settings.backups.files.onlyTheseKeys": "Este arquivo contém só as chaves que sua carteira tem agora. O Dash Core não verá o Dash em endereços que a carteira criar depois. Para usar a carteira aqui e no Dash Core, exporte-a em outro formato.",
+  "settings.backups.files.onlyTheseKeys": "Deste arquivo, o Dash Core importa só as chaves que sua carteira tem agora. O Dash Core não verá o Dash em endereços que a carteira criar depois. Para usar a carteira aqui e no Dash Core, exporte-a em outro formato.",
   "settings.backups.files.p2pkAmount": "O arquivo salvo mostra {amount} em moedas não gastas pagas diretamente a uma chave pública. Essas moedas não aparecem nesta carteira. Quando estiverem disponíveis no Dash Core, envie-as para um endereço da tela “Receber” desta carteira.",
   "settings.backups.files.p2pkUnknownAmount": "O arquivo salvo mostra moedas pagas diretamente a uma chave pública que esta carteira não mostra. Ele não permite saber quanto ainda não foi gasto. No Dash Core, envie as moedas disponíveis para um endereço da tela “Receber” desta carteira.",
   "settings.backups.files.psbtFile": "Esta é uma transação parcialmente assinada. Abra-a em Ferramentas ▸ PSBT.",

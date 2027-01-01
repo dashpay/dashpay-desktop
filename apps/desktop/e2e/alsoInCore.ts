@@ -10,7 +10,7 @@ export const ALSO_IN_CORE =
 
 /** In their place for an export as a dumpwallet file. */
 export const ONLY_THESE_KEYS =
-  "This file holds only the keys your wallet has now. Dash Core won't see Dash at addresses the wallet makes later. To use the wallet in both, export it in another format.";
+  "From this file, Dash Core takes only the keys your wallet has now. It won't see Dash at addresses the wallet makes later. To use the wallet in both, export it in another format.";
 
 export const notes = (page: Page) => page.locator('[data-testid$="also-in-core"], [data-testid$="core-note"]');
 

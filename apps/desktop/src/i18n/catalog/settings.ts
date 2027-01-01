@@ -300,10 +300,11 @@ export const settings = {
        * the names in Dash Core's own window: each language has Dash Core's own words for them, English where it has none. */
       alsoInCore:
         "If you use this wallet in Dash Core too, Dash Core can miss payments you make here. It can then show too much Dash, and a payment from it may never confirm. Before you pay from Dash Core, unlock the wallet there and choose Window ▸ Repair ▸ Rescan Chain.",
-      /** In the place of `alsoInCore` for an export as a dumpwallet file, before and after it is written. Dash Core makes no
-       * new addresses from that file, and a rescan there finds nothing more. */
+      /** In the place of `alsoInCore` for an export as a dumpwallet file, before and after it is written. The file
+       * holds the recovery phrase and the seed too, but Dash Core reads only the listed keys: never say that the file
+       * holds only these keys. */
       onlyTheseKeys:
-        "This file holds only the keys your wallet has now. Dash Core won't see Dash at addresses the wallet makes later. To use the wallet in both, export it in another format.",
+        "From this file, Dash Core takes only the keys your wallet has now. It won't see Dash at addresses the wallet makes later. To use the wallet in both, export it in another format.",
       keepTitle: "Keep fewer automatic backups?",
       keepConfirm: { one: "Keep {count}", other: "Keep {count}" },
       keepCount: {
