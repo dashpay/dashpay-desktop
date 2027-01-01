@@ -76,6 +76,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use dashcore::hashes::sha256;
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,7 @@ use super::payout::PayoutSignature;
 use super::route_more::{self, Answer, RouteMore};
 use super::{Asks, FeeMode, Recipient, SendFailure, TxDraft, validate_recipients};
 use crate::coins::{CoinFilter, CoinInfo};
+use crate::hand_over::Again;
 use crate::platform::abandoned_payment::{self, To};
 use crate::platform::{BudgetPurpose, ContactError, FlowKind, Waiting, lease::Lease};
 use crate::session::NetworkSession;
@@ -351,6 +353,9 @@ pub(crate) struct RouteAutoRuntime {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Tests: how long a payment that was handed over is being sent at most.
+    #[cfg(test)]
+    pub(crate) answers: Mutex<Option<Duration>>,
     /// Tests: holds the next Cancel of a payment without an answer between its
     /// first look and its wait (reached, release).
     #[cfg(test)]
@@ -379,6 +384,15 @@ impl RouteAutoRuntime {
         }
         payments.remove(&key);
         None
+    }
+
+    /// How long a payment that was handed over is being sent at most.
+    fn answers(&self) -> Duration {
+        #[cfg(test)]
+        let wait = self.answers.lock().unwrap().unwrap_or(ANSWERS);
+        #[cfg(not(test))]
+        let wait = ANSWERS;
+        wait
     }
 
     fn arm(&self, key: AutoKey) {
@@ -500,6 +514,11 @@ fn waits(e: &EngineError) -> bool {
             )
     )
 }
+
+/// How long the library goes on with a transaction that was handed over: a minute,
+/// and its own 5 s for the word to get around. Tests say how long
+/// ([`RouteAutoRuntime::answers`]).
+const ANSWERS: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 65 });
 
 /// The `Payment` cap of step 2: the route's amount and room for its network
 /// fee (the renderer's Finish asks for the same).
@@ -1861,6 +1880,7 @@ impl NetworkSession {
         }
         let txid = parse_txid(&prepared.summary().txid)?;
         let handing = self.route_hands(wallet, id, txid);
+        let sending = self.hand_over.again();
         let sent = draft
             .broadcast_invoice(prepared, route_key(wallet, id))
             .await;
@@ -1871,6 +1891,18 @@ impl NetworkSession {
             Err(EngineError::Send(SendFailure::BroadcastUnknown { .. })) => Some(Answer::Unknown),
             Err(_) => None,
         };
+        // The library goes on with it: it is still being sent.
+        let goes_on = *draft.goes_on.lock().unwrap();
+        let left = goes_on.map_or(Duration::ZERO, |since| {
+            self.route_auto.answers().saturating_sub(since.elapsed())
+        });
+        if answer == Some(Answer::Unknown) && !left.is_zero() {
+            self.route_hears_on(wallet, id, txid, left, (handing, sending));
+            self.route_auto.forget(&(wallet, id.to_owned()));
+            return self
+                .route_view(wallet, record, Step1Evidence::Unknown, true)
+                .await;
+        }
         self.route_answered(wallet, id, txid, answer, handing).await;
         // Not after an answer that a later pass tries again.
         if !sent.as_ref().is_err_and(waits) {
@@ -1896,6 +1928,49 @@ impl NetworkSession {
         };
         self.route_auto.handed.lock().unwrap().insert(txid, handed);
         Handing::of(self, key)
+    }
+
+    /// Reads `txid`, which was handed over, as being sent until its answer, for
+    /// `left` at most and while the SPV client that got it runs. Holds no close and
+    /// no lock back.
+    fn route_hears_on(
+        self: &Arc<Self>,
+        wallet: WalletId,
+        id: &str,
+        txid: Txid,
+        left: Duration,
+        (handing, sending): (Handing, Again),
+    ) {
+        let heard = (self.route_auto.handed.lock().unwrap().get(&txid))
+            .map(|handed| Arc::clone(&handed.heard))
+            .unwrap_or_default();
+        let run = self.hand_over.run_of(&txid);
+        let (session, id) = (Arc::downgrade(self), id.to_owned());
+        let of = session.clone();
+        let runs = move || {
+            of.upgrade().is_some_and(|session| {
+                let now = session.manager().map(|m| m.spv().run_session()).ok();
+                session.hub.tracker().running() && now == run
+            })
+        };
+        self.rt.spawn(async move {
+            let client_ends = async {
+                while runs() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            };
+            tokio::select! {
+                () = heard.notified() => {}
+                () = client_ends => {}
+                () = tokio::time::sleep(left) => {}
+            }
+            drop(sending);
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            (session.route_answered(wallet, &id, txid, Some(Answer::Unknown), handing)).await;
+            session.payment_waits_no_more(Waiting::route(wallet, &id));
+        });
     }
 
     /// Stores the answer of a hand-off that ended, and has the routes read
@@ -2267,7 +2342,10 @@ impl NetworkSession {
             if outcome.as_ref().is_err_and(waits) {
                 return Some(outcome);
             }
-            self.payment_waits_no_more(Waiting::route(wallet, id));
+            let goes_on = |v: &RouteView| matches!(v.state, RouteState::Sending { .. });
+            if !outcome.as_ref().is_ok_and(goes_on) {
+                self.payment_waits_no_more(Waiting::route(wallet, id));
+            }
             self.route_auto.armed.lock().unwrap().remove(key);
             self.route_auto.payments.lock().unwrap().remove(key);
             if let Err(error) = &outcome {

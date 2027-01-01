@@ -825,6 +825,169 @@ fn unanswered_by(peers: &[&Peer], heard: &Arc<Heard>) -> (Fixture, RouteRecord, 
     (f, record, txid)
 }
 
+/// A session beside `peers`, whose two-step payment one of them has: the time it
+/// had to be handed over is up, no answer came so far, and it waits `wait` s for
+/// one in all.
+fn handed_to(peers: &[&Peer], heard: &Arc<Heard>, wait: u64) -> (Fixture, RouteRecord, Txid) {
+    let dir = dw_testutil::private_tempdir();
+    let at = peers.iter().map(|peer| peer.at.to_string()).collect();
+    let (engine, session) = open_at(dir.path(), at, Arc::clone(heard));
+    let wallet = new_wallet(&engine, &session);
+    let f = Fixture {
+        _dir: dir,
+        engine,
+        session,
+        wallet,
+    };
+    f.relock_and_unlock();
+    let record = route_with_approval(&f, Credential::Passphrase(PASS));
+    // As the app notes it while its first step is under way.
+    f.syncs();
+    let waits = crate::platform::Waiting::route(f.wallet, &record.id);
+    f.engine
+        .block_on(f.session.payment_waits(f.wallet, waits))
+        .unwrap();
+    *f.session.platform.spv_state_in_tests.lock().unwrap() = None;
+    tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+    f.with_peers(u32::try_from(peers.len()).unwrap());
+    *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(wait));
+    let passed = f.auto();
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    let still = RouteState::Sending {
+        txid: txid.to_string(),
+    };
+    let ended: Vec<_> = (passed.into_iter())
+        .map(|(_, _, view)| view.unwrap().state)
+        .collect();
+    assert_eq!(ended, std::slice::from_ref(&still));
+    assert_eq!(f.state_of(&record.id), still);
+    (f, record, txid)
+}
+
+/// The answer may come after the pass that sent the payment ended: it is being
+/// sent until then, for every read, pass, Resume and Cancel.
+#[test]
+fn a_payment_is_being_sent_until_its_answer_comes() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let heard = Arc::new(Heard::default());
+    let (f, record, txid) = handed_to(&[&one, &two], &heard, 600);
+    assert!(f.auto().is_empty());
+    assert_eq!(refusal(f.resume(&record.id)), "sent");
+    assert_eq!(refusal(f.cancel_asked(&record.id, Some(txid))), "sent");
+    assert!(!f.hold(), "it still waits");
+    let has = |peer: &Peer| peer.got.lock().unwrap().contains(&txid);
+    let other = if has(&one) { &two } else { &one };
+    heard.0.lock().unwrap().clear();
+    other.says(txid);
+    until("the page reads it again", || heard.reads_again());
+    f.eventually("the network has it", &record.id, &sent_as(txid));
+    until("nothing waits for it any more", || f.hold());
+    assert!(f.auto().is_empty());
+    let got = [
+        one.got.lock().unwrap().clone(),
+        two.got.lock().unwrap().clone(),
+    ];
+    assert_eq!(got.concat(), [txid], "handed over once");
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+/// No answer comes: nobody can tell, and the page hears of it. The same when the
+/// peer that has it leaves.
+#[test]
+fn a_payment_whose_answer_never_comes_reads_unknown() {
+    for leaves in [false, true] {
+        let peer = Peer::new();
+        let heard = Arc::new(Heard::default());
+        let (f, record, txid) = handed_to(&[&peer], &heard, 18);
+        heard.0.lock().unwrap().clear();
+        if leaves {
+            drop(peer);
+        }
+        until("the page reads it again", || heard.reads_again());
+        f.eventually("no answer came", &record.id, &unknown(txid));
+        until("nothing waits for it any more", || f.hold());
+        assert!(f.auto().is_empty());
+    }
+}
+
+/// Nobody waits where the hand-off itself ended without an answer.
+#[test]
+fn a_hand_off_that_ends_without_an_answer_reads_unknown_at_once() {
+    let f = fixture(true);
+    *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(600));
+    let record = authorized_route(&f, false);
+    let net = Arc::new(Net::default());
+    let (tell, told) = tokio::sync::oneshot::channel();
+    net.answers.lock().unwrap().push_back(told);
+    *f.session.route_auto.broadcaster.lock().unwrap() = Some(net);
+    tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
+    tell.send(unanswered()).unwrap();
+    let ended: Vec<_> = (f.auto().into_iter()).map(|(_, _, view)| view).collect();
+    assert!(
+        matches!(
+            &ended[..],
+            [Err(EngineError::Send(SendFailure::BroadcastUnknown { .. }))]
+        ),
+        "{ended:?}"
+    );
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+}
+
+/// The sync stops, the wallet locks or the app closes: none waits for the answer.
+#[test]
+fn what_ends_the_app_waits_for_no_answer() {
+    let soon = |begun: Instant| assert!(begun.elapsed() < Duration::from_secs(10));
+    let peer = Peer::new();
+    let (f, record, txid) = handed_to(&[&peer], &Arc::default(), 60);
+    let begun = Instant::now();
+    f.session.lock_vault_sync().unwrap();
+    soon(begun);
+    let still = f.state_of(&record.id);
+    assert!(matches!(still, RouteState::Sending { .. }), "{still:?}");
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+    f.eventually("nobody waits any more", &record.id, &unknown(txid));
+    soon(begun);
+
+    let peer = Peer::new();
+    let (f, record, txid) = handed_to(&[&peer], &Arc::default(), 60);
+    let begun = Instant::now();
+    let f = f.reopen();
+    soon(begun);
+    assert_eq!(f.state_of(&record.id), unknown(txid));
+}
+
+/// Cancel of another payment meanwhile waits for it, which keeps its answer.
+#[test]
+fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
+    let (one, two) = (Peer::new(), Peer::new());
+    let (f, first, unanswered) = unanswered_by(&[&one, &two], &Arc::default());
+    f.relock_and_unlock();
+    *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(600));
+    let second = route_with_approval(&f, Credential::Passphrase(PASS));
+    tip_at(&f, 6, vec![funding(&second.own_address, 78, EXPECTED)]);
+    until("the second is handed over", || {
+        f.auto();
+        f.bound(&second.id).is_some()
+    });
+    let txid: Txid = f.bound(&second.id).unwrap().parse().unwrap();
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, first.id.clone());
+    let cancel = (f.session.rt).spawn(async move {
+        session
+            .route_cancel(wallet, &id, Step1Evidence::Unknown, Some(unanswered))
+            .await
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!cancel.is_finished(), "Cancel waits");
+    let has = |peer: &Peer| peer.got.lock().unwrap().contains(&txid);
+    let other = if has(&one) { &two } else { &one };
+    other.says(txid);
+    let view = f.engine.block_on(cancel).unwrap().unwrap();
+    assert_eq!(view.state, RouteState::Cancelled { moved: true });
+    f.eventually("the network has the second", &second.id, &sent_as(txid));
+}
+
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let limit = Instant::now() + Duration::from_secs(180);
     while !done() {
