@@ -10576,6 +10576,8 @@ async fn pass(
         let platform = &session.platform;
         let proved = platform.shielded_proved_at.load(Ordering::Acquire);
         let before = (platform.shielded_scan_began).fetch_max(proved, Ordering::AcqRel);
+        // Every account has scanned all there is: nothing is behind either.
+        platform.shielded_behind.store(false, Ordering::Release);
         note_given_up(session, &wallets, before).await;
         return PassRun::Ran(None);
     }
