@@ -128,6 +128,29 @@ test("the first sync of a wallet has the card that says to wait", async ({ page 
   await expect(page.getByTestId("home-join-row")).toHaveCount(0);
 });
 
+test("the offer put away, and the sync finds an identity: nothing while the wallet is behind, then the identity's card", async ({ page }) => {
+  await visitAtTip(page, true);
+  await openPhone(page, "dashpay-no-username", "light", "&hold=dashpay_status");
+  await page.getByTestId("hero-amount").waitFor();
+  const found = await page.evaluate(() => window.__dwFixture!.world.dashpay.status);
+  expect(found.kind).toBe("ready");
+  await setSyncing(page, true);
+  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  await settle(page);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("dashpay-card")).toBeHidden();
+  await expect(page.getByTestId("home-join-row")).toHaveCount(0);
+  await setSyncing(page, false);
+  await page.evaluate((status) => {
+    const f = window.__dwFixture!;
+    f.world.dashpay.status = status;
+    f.emit({ kind: "sync", network: f.world.launch.network.dirName, status: f.world.sync });
+  }, found);
+  const card = page.getByTestId("dashpay-card");
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-state", "noUsername");
+});
+
 for (const scenario of ["dashpay-registering", "dashpay-contest-pending"])
   test(`the offer put away, then ${scenario}: its card shows at the next start`, async ({ page }) => {
     await visitAtTip(page, true);
