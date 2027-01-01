@@ -2240,7 +2240,7 @@ pub(crate) async fn start(
     }
     pool::unhooked(lib).await?;
     let ceiling = grant_ceiling(session, wallet, grant).await;
-    let (quote, steps) = move_plan(lib, to, credits, ceiling).await?;
+    let (quote, steps) = pool::planned(session, move_plan(lib, to, credits, ceiling)).await?;
     if steps.len() <= 1 {
         return match to {
             ShieldedMoveTo::Core => {
@@ -2270,7 +2270,7 @@ pub(crate) async fn start(
     let _moving = lock.lock().await;
     let _running = Moving::mark(session, wallet);
     pool::confirm_unrecorded(session, wallet, confirmed).await?;
-    let (quote, steps) = move_plan(lib, to, credits, ceiling).await?;
+    let (quote, steps) = pool::planned(session, move_plan(lib, to, credits, ceiling)).await?;
     let remaining = grant_cap(session, wallet, grant, BudgetPurpose::Credits).await?;
     if quote.total_credits > remaining {
         return Err(PlatformError::GrantExceeded {

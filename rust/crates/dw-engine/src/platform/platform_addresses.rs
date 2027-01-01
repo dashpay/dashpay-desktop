@@ -808,14 +808,16 @@ impl DashPay {
     /// `PlatformAddressMove` lease begun from `grant`: the pool's gates
     /// first (by protocol version only, on every network), then the move's
     /// read, hold, plan, record before signing and settlement by the
-    /// inputs' proved nonces.
+    /// inputs' proved nonces. `progress_id` names the move for
+    /// [`DashPay::cancel_move_check`].
     pub async fn platform_shield(
         &self,
         amount: WithdrawAmount,
         grant: String,
+        progress_id: Option<u32>,
     ) -> Result<PlatformShieldOutcome, CreditsError> {
         let wallet_id = self.wallet_id;
-        self.on_wallet(move |session, manager, wallet| async move {
+        let call = self.on_wallet(move |session, manager, wallet| async move {
             shielded_pool::session_keyset_closed(&session)?;
             let lib = shielded_pool::PwShielded::open(&session, wallet_id).await?;
             shielded_pool::platform_shield_gate(&lib).await?;
@@ -826,6 +828,13 @@ impl DashPay {
             };
             let ask = (amount, to);
             platform_moves::shield(&net, &session, &wallet, wallet_id, ask, &grant).await
+        });
+        move_progress::report_credits(&self.session, wallet_id, progress_id, call, |outcome| {
+            if outcome.state == PlatformActivityState::Done {
+                MoveProgressStatus::Done
+            } else {
+                MoveProgressStatus::Pending
+            }
         })
         .await
     }

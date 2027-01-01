@@ -1,5 +1,9 @@
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
+
+use tokio::sync::watch;
 
 use crate::{
     DashNetwork, EngineEvent, EventSink, MoveProgressStatus, MoveStage, NetworkSession, WalletId,
@@ -18,9 +22,82 @@ struct MoveProgress {
     wallet: WalletId,
     id: u32,
     stage: Mutex<MoveStage>,
+    check: watch::Sender<Check>,
+}
+
+/// Where a move's check against the wallet as it is now stands: the last
+/// look at amount, fee and coins before its grant is spent and a key signs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Running,
+    /// The grant is being spent: no cancel stops the move any more.
+    Passed,
+    /// Nothing was signed, and nothing will be.
+    Cancelled,
+}
+
+/// How long that check may take before the move ends with nothing sent.
+pub(in crate::platform) const CHECK_LIMIT: Duration = Duration::from_secs(60);
+
+/// The moves whose check may still be cancelled, per session.
+#[derive(Default)]
+pub(in crate::platform) struct MoveChecks {
+    running: Mutex<HashMap<(WalletId, u32), Weak<MoveProgress>>>,
+    /// Tests: in place of [`CHECK_LIMIT`].
+    #[cfg(test)]
+    pub(in crate::platform) limit: Mutex<Option<Duration>>,
+}
+
+impl MoveChecks {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(WalletId, u32), Weak<MoveProgress>>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = *self.limit.lock().unwrap() {
+            return limit;
+        }
+        CHECK_LIMIT
+    }
+
+    /// Ends the move `id` of `wallet` while it is checked: `true` when nothing
+    /// of it was signed, and nothing will be. `false` once its grant is spent,
+    /// and for a move that does not run.
+    pub(in crate::platform) fn cancel(&self, wallet: WalletId, id: u32) -> bool {
+        let running = self.lock().get(&(wallet, id)).and_then(Weak::upgrade);
+        running.is_some_and(|progress| progress.end_check(Check::Cancelled))
+    }
+}
+
+/// Takes a move off [`MoveChecks`] however its call ends.
+struct Listed<'a>(&'a MoveChecks, (WalletId, u32));
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        self.0.lock().remove(&self.1);
+    }
 }
 
 impl MoveProgress {
+    /// The running check ends as `how`; whether it stands at that now.
+    fn end_check(&self, how: Check) -> bool {
+        self.check.send_if_modified(|check| {
+            let runs = *check == Check::Running;
+            if runs {
+                *check = how;
+            }
+            runs
+        });
+        *self.check.borrow() == how
+    }
+
+    async fn cancelled(&self) {
+        let mut check = self.check.subscribe();
+        // The sender lives in `self`.
+        let _ = check.wait_for(|check| *check == Check::Cancelled).await;
+    }
+
     fn emit(&self, stage: MoveStage, status: MoveProgressStatus) {
         self.sink.emit(EngineEvent::MoveProgress {
             network: self.network.clone(),
@@ -35,6 +112,29 @@ impl MoveProgress {
 pub(in crate::platform) fn inherit<F: Future>(call: F) -> impl Future<Output = F::Output> {
     let progress = MOVE_PROGRESS.try_with(Option::clone).ok().flatten();
     MOVE_PROGRESS.scope(progress, call)
+}
+
+fn current() -> Option<Arc<MoveProgress>> {
+    MOVE_PROGRESS.try_with(Option::clone).ok().flatten()
+}
+
+/// Asked right before a move's grant is spent, after every check: `false` for
+/// one whose check was cancelled. From here on no cancel stops it.
+pub(in crate::platform) fn passes_check() -> bool {
+    current().is_none_or(|progress| progress.end_check(Check::Passed))
+}
+
+/// `wait`, given up (`None`) once the move's check is cancelled: for the long
+/// waits of a check, where nothing is half done.
+pub(in crate::platform) async fn while_checked<F: Future>(wait: F) -> Option<F::Output> {
+    let Some(progress) = current() else {
+        return Some(wait.await);
+    };
+    tokio::select! {
+        biased;
+        () = progress.cancelled() => None,
+        out = wait => Some(out),
+    }
 }
 
 pub(in crate::platform) fn advance(stage: MoveStage) {
@@ -112,7 +212,10 @@ async fn report_scoped<T, E>(
     id: Option<u32>,
     call: impl Future<Output = Result<T, E>>,
     status: impl FnOnce(&Result<T, E>) -> Option<MoveProgressStatus>,
-) -> Result<T, E> {
+) -> Result<T, E>
+where
+    E: From<PlatformError>,
+{
     let Some(id) = id else { return call.await };
     let progress = Arc::new(MoveProgress {
         sink: Arc::clone(&session.sink),
@@ -120,9 +223,29 @@ async fn report_scoped<T, E>(
         wallet,
         id,
         stage: Mutex::new(MoveStage::CheckTransfer),
+        check: watch::Sender::new(Check::Running),
     });
+    let checks = &session.platform.move_checks;
+    checks
+        .lock()
+        .insert((wallet, id), Arc::downgrade(&progress));
+    let _listed = Listed(checks, (wallet, id));
     progress.emit(MoveStage::CheckTransfer, MoveProgressStatus::Running);
-    let result = MOVE_PROGRESS.scope(Some(Arc::clone(&progress)), call).await;
+    // The call may go on in its own task after a cancel: it ends before its
+    // grant is spent (`passes_check`).
+    let call = MOVE_PROGRESS.scope(Some(Arc::clone(&progress)), call);
+    let late = async {
+        tokio::time::sleep(checks.limit()).await;
+        if !progress.end_check(Check::Cancelled) {
+            std::future::pending::<()>().await;
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        out = call => out,
+        () = progress.cancelled() => Err(PlatformError::Cancelled.into()),
+        () = late => Err(PlatformError::Cancelled.into()),
+    };
     let stage = *progress
         .stage
         .lock()

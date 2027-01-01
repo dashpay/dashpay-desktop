@@ -23,6 +23,7 @@ use crate::platform::payments::PaymentSource;
 use crate::platform::signers::VaultContactCrypto;
 use crate::{EngineError, NetworkSession, WalletId};
 
+use crate::platform::shielded::move_progress;
 use crate::platform::shielded_pool::drain_passes;
 
 /// How often a vault locked for mixing checks that a wallet still mixes.
@@ -553,6 +554,9 @@ impl NetworkSession {
         platform_address: bool,
     ) -> Result<Lease, LeaseError> {
         self.check_funds_gate(wallet, flow)?;
+        if !move_progress::passes_check() {
+            return Err(LeaseError::Locked);
+        }
         let vault = self.vault.clone();
         let epoch_vault = self.vault.clone();
         let grants = grants.to_vec();
@@ -610,6 +614,10 @@ impl NetworkSession {
         grant: &str,
     ) -> Option<Result<Lease, LeaseError>> {
         let id = parse_lease(grant)?;
+        // A lease was authorised before: what runs under one is past its check.
+        if !move_progress::passes_check() {
+            return Some(Err(LeaseError::Locked));
+        }
         Some(self.leases.lease(&id, wallet))
     }
 

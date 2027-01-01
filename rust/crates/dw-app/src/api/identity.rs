@@ -872,16 +872,18 @@ commands! {
 
     /// Moves `amount` of the Platform addresses' credits into the wallet's
     /// own shielded account in one step under `grant` (the quote's).
+    /// `progress_id`: what `cancel_move_check` names it by.
     #[facade("DashPay::platform_shield")]
     fn platform_shield(
         state,
         wallet_id: String,
         amount: WithdrawAmount,
         grant: String,
+        progress_id: Option<u32>,
     ) -> PlatformShieldOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let _in_flight = state.broadcasting();
-        Ok(dashpay.platform_shield(amount.into(), grant).await?.into())
+        Ok(dashpay.platform_shield(amount.into(), grant, progress_id).await?.into())
     }
 
     /// Moves `amount` of the Platform addresses' credits to `to` (the
@@ -1684,6 +1686,13 @@ commands! {
     ) -> ShieldedMoveOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         Ok(dashpay.shielded_move_finish(id, grant, progress_id).await?.into())
+    }
+
+    /// Ends the move between balances `progress_id` names while it is still
+    /// checked: `true` when nothing of it was signed, and nothing will be.
+    #[facade("DashPay::cancel_move_check")]
+    fn cancel_move_check(state, wallet_id: String, progress_id: u32) -> bool {
+        Ok(state.dashpay(&wallet_id).await?.cancel_move_check(progress_id)?)
     }
 
     /// Gives up the rest of the move `id`.

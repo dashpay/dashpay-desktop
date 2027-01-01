@@ -1584,6 +1584,21 @@ impl DashPay {
         .await
     }
 
+    /// Ends the move between the wallet's balances that `progress_id` names
+    /// while it is still checked against the wallet as it is now (the stage
+    /// `checkTransfer`): `true` when nothing of it was signed, and nothing
+    /// will be; its own call then ends `platform.cancelled`, the grant kept.
+    /// `false` once its grant is spent, and where no such move runs. A check
+    /// that takes longer than a minute ends the same way by itself.
+    pub fn cancel_move_check(&self, progress_id: u32) -> Result<bool, ShieldedError> {
+        let _op = self
+            .session
+            .try_enter()
+            .map_err(super::PlatformError::from)?;
+        let checks = &self.session.platform.move_checks;
+        Ok(checks.cancel(self.wallet_id, progress_id))
+    }
+
     /// Gives up the rest of the move `id`.
     pub async fn shielded_move_dismiss(
         &self,

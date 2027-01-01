@@ -6379,9 +6379,10 @@ where
 /// [`on_pool_keyset`] for a quote the user waits on that reads the notes (a
 /// send, an unshield, a move, a token transfer, a contact payout): it takes
 /// a background pass's turn as a spend does ([`SpendWaits`]), as a pass holds
-/// the note store through its scan. Not Max, nor the reads the renderer
-/// refetches on every Shielded event (a pass's first batch sends one): they
-/// would stop the passes that event came from.
+/// the note store through its scan. Not at once for Max, nor for the reads the
+/// renderer refetches on every Shielded event (a pass's first batch sends
+/// one): they would stop the passes that event came from. Those take only the
+/// turn of a scan that has stalled ([`past_a_stalled_scan`]).
 pub(crate) async fn on_pool_notes<T, F, Fut>(
     session: &Arc<NetworkSession>,
     wallet_id: WalletId,
@@ -6489,12 +6490,43 @@ where
         if keyset {
             session_keyset_closed(&session)?;
         }
-        let _asks = asks.then(|| SpendWaits::enter(&session));
-        let lib = PwShielded::open(&session, wallet_id).await?;
-        body(Arc::clone(&session), lib).await
+        let work = async {
+            let lib = PwShielded::open(&session, wallet_id).await?;
+            body(Arc::clone(&session), lib).await
+        };
+        if asks {
+            let _asks = SpendWaits::enter(&session);
+            return work.await;
+        }
+        if signing {
+            return work.await;
+        }
+        past_a_stalled_scan(&session, work).await
     }))
     .await
     .map_err(|e| PlatformError::from(crate::EngineError::from(e)))?
+}
+
+/// Runs a read that waits out a pass's scan as long as the scan gets on. One
+/// that has read nothing for [`SCAN_STALLS`] gives the read its turn, as it
+/// gives a quote one ([`SpendWaits`]): a node that does not answer, or a
+/// quorum SPV has not verified, holds the note store for minutes.
+async fn past_a_stalled_scan<F: Future>(session: &NetworkSession, read: F) -> F::Output {
+    let mut read = std::pin::pin!(read);
+    loop {
+        let looks = scan_stalls_at(session)
+            .unwrap_or_else(|| tokio::time::Instant::now() + session.platform.scan_stalls());
+        tokio::select! {
+            biased;
+            out = &mut read => return out,
+            () = tokio::time::sleep_until(looks) => {}
+        }
+        if scan_stalls_at(session).is_some_and(|at| at <= tokio::time::Instant::now()) {
+            break;
+        }
+    }
+    let _asks = SpendWaits::enter(session);
+    read.await
 }
 
 /// Tests: makes [`keyset_spends`] answer `on` in `session`, whatever this
@@ -9680,6 +9712,11 @@ pub(crate) async fn drain_passes(passes: &tokio::sync::RwLock<()>, fence: &HookF
 /// off ([`hold_passes`]); a pass scanning a large pool takes seconds.
 const SPEND_PASS_WAIT: Duration = Duration::from_secs(60);
 
+/// How long a pass's scan may read nothing before a read that waits for the
+/// note store takes its turn ([`past_a_stalled_scan`]). Past the longest a
+/// node gets for one answer: its connection's limit and then the request's.
+pub(crate) const SCAN_STALLS: Duration = Duration::from_secs(15);
+
 /// How long a first bind waits for a pass in flight before it answers
 /// "not bound yet" (`PwShielded::bind`).
 const BIND_PASS_WAIT: Duration = Duration::from_secs(5);
@@ -9696,6 +9733,8 @@ pub(crate) struct PassPreempt {
     /// The preemptible passes in flight: more than one while passes overlap
     /// before the library's slot.
     active: Vec<Arc<super::trust::Preempt>>,
+    /// Those of them in the library's scan, and since when.
+    scanning: Vec<(Arc<super::trust::Preempt>, tokio::time::Instant)>,
     /// Spends waiting in [`hold_passes`] and quotes in [`on_pool_notes`],
     /// and how many of them ask the passes for their turn (none while a
     /// move's refresh is asked for).
@@ -9798,6 +9837,17 @@ async fn settles_nothing(
     true
 }
 
+/// When the library's scan that runs now counts as stalled: [`SCAN_STALLS`]
+/// after it began, or after its last batch. `None` while no scan runs that
+/// gives up its turn.
+fn scan_stalls_at(session: &NetworkSession) -> Option<tokio::time::Instant> {
+    let scans = super::runtime::guard(&session.platform.shielded_pass_preempt);
+    let began = scans.scanning.iter().map(|(_, since)| *since).min()?;
+    drop(scans);
+    let last = session.hub.last_shielded_batch().max(Some(began))?;
+    Some(last + session.platform.scan_stalls())
+}
+
 /// Tests: the spends waiting in [`hold_passes`] and the quotes in
 /// [`on_pool_notes`].
 #[cfg(test)]
@@ -9813,6 +9863,13 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
         .len()
 }
 
+/// Tests: the next background pass runs to its end, as after one that a spend
+/// or a quote cut short.
+#[cfg(test)]
+pub(crate) fn owe_a_full_pass(session: &NetworkSession) {
+    super::runtime::guard(&session.platform.shielded_pass_preempt).owed_a_full_pass = true;
+}
+
 /// A pass's preemptible read phases (#2295). Only a background pass
 /// (periodic, on a receive, or a check's) with no stored spend to redrive, while no
 /// move's refresh is asked for, and not owed a full pass, is preemptible.
@@ -9820,6 +9877,8 @@ pub(crate) fn preemptible_passes(session: &NetworkSession) -> usize {
 struct PassTurn<'a> {
     session: &'a NetworkSession,
     preempt: Option<Arc<super::trust::Preempt>>,
+    /// A spend or a quote may take its turn, not a close alone.
+    yields: bool,
     owed: bool,
 }
 
@@ -9849,6 +9908,7 @@ impl<'a> PassTurn<'a> {
         Some(Self {
             session,
             preempt,
+            yields,
             owed,
         })
     }
@@ -9880,6 +9940,10 @@ impl<'a> PassTurn<'a> {
             return scan.await;
         };
         let batches = self.session.hub.shielded_batches();
+        if self.yields {
+            (super::runtime::guard(&self.session.platform.shielded_pass_preempt).scanning)
+                .push((Arc::clone(preempt), tokio::time::Instant::now()));
+        }
         tokio::select! {
             biased;
             out = &mut scan => out,
@@ -9901,6 +9965,7 @@ impl Drop for PassTurn<'_> {
         };
         let mut state = super::runtime::guard(&self.session.platform.shielded_pass_preempt);
         state.active.retain(|p| !Arc::ptr_eq(p, preempt));
+        state.scanning.retain(|(p, _)| !Arc::ptr_eq(p, preempt));
         state.closable.retain(|p| !Arc::ptr_eq(p, preempt));
         state.owed_a_full_pass |= preempt.cut_a_wait();
     }
@@ -9938,16 +10003,30 @@ pub(super) async fn hold_passes(
     session: &NetworkSession,
 ) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, ShieldedError> {
     let _waits = SpendWaits::enter(session);
-    let spends = session.platform.shielded_spends.write();
-    tokio::pin!(spends);
-    if let Ok(held) = tokio::time::timeout(SPEND_PASS_WAIT, &mut spends).await {
-        return Ok(held);
-    }
-    if !session.platform.shielded_refreshes.active() {
-        return Err(PlatformError::Unavailable.into());
-    }
-    (tokio::time::timeout(REFRESH_PASS_WAIT - SPEND_PASS_WAIT, spends).await)
-        .map_err(|_| PlatformError::Unavailable.into())
+    let held = async {
+        let spends = session.platform.shielded_spends.write();
+        tokio::pin!(spends);
+        if let Ok(held) = tokio::time::timeout(SPEND_PASS_WAIT, &mut spends).await {
+            return Ok(held);
+        }
+        if !session.platform.shielded_refreshes.active() {
+            return Err(PlatformError::Unavailable.into());
+        }
+        (tokio::time::timeout(REFRESH_PASS_WAIT - SPEND_PASS_WAIT, spends).await)
+            .map_err(|_| PlatformError::Unavailable.into())
+    };
+    (move_progress::while_checked(held).await).unwrap_or(Err(PlatformError::Cancelled.into()))
+}
+
+/// A spend's plan, read from the notes before it holds the passes off: it takes
+/// a stalled pass's turn as the spend does ([`hold_passes`]), and ends with the
+/// move's check.
+pub(super) async fn planned<T>(
+    session: &NetworkSession,
+    plan: impl Future<Output = Result<T, ShieldedError>>,
+) -> Result<T, ShieldedError> {
+    let _waits = SpendWaits::enter(session);
+    (move_progress::while_checked(plan).await).unwrap_or(Err(PlatformError::Cancelled.into()))
 }
 
 pub(super) const IMPORT_HISTORY_UNAVAILABLE: &str =

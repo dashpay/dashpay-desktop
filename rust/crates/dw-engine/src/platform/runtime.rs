@@ -375,6 +375,11 @@ pub(crate) struct PlatformRuntime {
     /// `shielded_pool::hold_passes`, or a quote in
     /// `shielded_pool::on_pool_notes`, may take the turn of (#2295).
     pub(crate) shielded_pass_preempt: Mutex<super::shielded_pool::PassPreempt>,
+    /// The moves between the wallet's balances that are checked now.
+    pub(super) move_checks: super::shielded::move_progress::MoveChecks,
+    /// Tests: in place of [`super::shielded_pool::SCAN_STALLS`].
+    #[cfg(test)]
+    pub(crate) scan_stalls: Mutex<Option<Duration>>,
     /// Tests: run once in place of the library's scan by the next pass,
     /// which ends it as upstream's stop does ([`Self::scan_stopped`]).
     #[cfg(test)]
@@ -890,6 +895,9 @@ impl PlatformRuntime {
             release_net: Mutex::new(None),
             shielded_spends: tokio::sync::RwLock::new(()),
             shielded_pass_preempt: Mutex::default(),
+            move_checks: Default::default(),
+            #[cfg(test)]
+            scan_stalls: Mutex::default(),
             #[cfg(test)]
             scan_stand_in: Mutex::default(),
             #[cfg(test)]
@@ -1006,6 +1014,16 @@ impl PlatformRuntime {
     /// SPV runs under a supervisor, and with it the Platform loops.
     pub(super) fn is_running(&self) -> bool {
         self.enabled && guard(&self.supervisor).as_ref().is_some_and(|s| s.running)
+    }
+
+    /// How long a pass's scan may read nothing before a waiting read takes
+    /// its turn ([`super::shielded_pool::SCAN_STALLS`]).
+    pub(super) fn scan_stalls(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(stalls) = *guard(&self.scan_stalls) {
+            return stalls;
+        }
+        super::shielded_pool::SCAN_STALLS
     }
 
     /// Hands `signal` to the supervisor, its event stamped now; dropped

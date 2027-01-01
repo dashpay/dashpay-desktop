@@ -7849,7 +7849,7 @@ fn the_spends_off_refusals_wait_for_no_pass() {
             refused!(dp.shield_quote(FundAmount::All)),
             refused!(dp.shield_mixed_quote()),
             refused!(dp.platform_shield_quote(super::WithdrawAmount::All)),
-            refused!(dp.platform_shield(super::WithdrawAmount::All, String::new())),
+            refused!(dp.platform_shield(super::WithdrawAmount::All, String::new(), None)),
             refused!(dp.shielded_send(
                 String::new(),
                 1,
@@ -12033,6 +12033,144 @@ fn a_move_quote_stops_a_background_scan_that_holds_the_note_store() {
         assert!(!how.await.unwrap(), "Max stopped no scan");
         assert!(pass.await.unwrap());
         most.await.unwrap().unwrap();
+    });
+}
+
+/// How long the stand-ins' scans may read nothing, in the tests of a read
+/// that waits for the note store.
+const STALLS: Duration = Duration::from_millis(400);
+
+/// [`pass_fixture`] with a note in the account, and [`STALLS`].
+fn note_fixture(value: u64) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
+    use platform_wallet::wallet::shielded::{ShieldedStore, SubwalletId};
+    let (f, m) = pass_fixture();
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    assert!(bound_address(&f.engine, &s, wallet).0.is_bound());
+    let version = PlatformVersion::latest().protocol_version;
+    *s.platform.protocol.test_fetch.lock().unwrap() = Some(Arc::new(move || Ok(version)));
+    *s.platform.scan_stalls.lock().unwrap() = Some(STALLS);
+    let manager = Arc::clone(&m);
+    f.engine.block_on(async move {
+        let coordinator = manager.shielded_coordinator().await.unwrap();
+        let sub = SubwalletId::new(wallet.0, dw_vault::SHIELDED_ACCOUNT);
+        let mut store = coordinator.store().write().await;
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [1; 32],
+            nullifier: [2; 32],
+            block_height: 1,
+            is_spent: false,
+            value,
+            note_data: Vec::new(),
+        };
+        store.save_note(sub, &note).unwrap();
+        store.set_last_synced_note_index(sub, 1).unwrap();
+    });
+    (f, m)
+}
+
+/// A pass whose scan holds the note store while `scan` runs, in its scope;
+/// returns once the scan holds it.
+async fn pass_that_holds_the_store(
+    s: &Arc<NetworkSession>,
+    m: &Arc<crate::session::Manager>,
+    scan: impl Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<bool> {
+    let coordinator = m.shielded_coordinator().await.unwrap();
+    let (scanning, in_scan) = tokio::sync::oneshot::channel();
+    *s.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            let _held = coordinator.store().write().await;
+            let _ = scanning.send(());
+            scan.await;
+        })
+    }));
+    let pass = tokio::spawn({
+        let (s, m) = (Arc::clone(s), Arc::clone(m));
+        async move { pool::guarded_pass(&s, &m, false).await }
+    });
+    in_scan.await.unwrap();
+    pass
+}
+
+/// The balance is read from the note store, which a pass's scan holds to its
+/// end. Behind a node that does not answer, or a quorum SPV has not verified,
+/// that took minutes, and every screen that waits for the balance with it.
+#[test]
+fn a_balance_read_takes_the_turn_of_a_scan_that_reads_nothing() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let rig = QuorumRig::new();
+    let (s, wallet, trust) = (Arc::clone(&f.session), f.wallet, Arc::clone(&rig.trust));
+    f.engine.block_on(async move {
+        let dp = s.dashpay(wallet);
+        let stopped = Arc::clone(&s);
+        let pass = pass_that_holds_the_store(&s, &m, async move {
+            stopped.platform.scan_stopped.notified().await;
+        })
+        .await;
+        let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
+            .await
+            .expect("the balance was read")
+            .unwrap();
+        assert_eq!((status.ready, status.balance), (true, NOTE));
+        assert!(pass.await.unwrap());
+        assert_eq!(pool::spends_waiting(&s), 0);
+
+        let pass = pass_that_holds_the_store(&s, &m, async move {
+            let waited = QuorumRig::lookup(&trust, 1);
+            assert!(waited.is_err(), "{waited:?}");
+        })
+        .await;
+        let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
+            .await
+            .expect("the balance was read")
+            .unwrap();
+        assert_eq!((status.ready, status.balance), (true, NOTE));
+        assert!(pass.await.unwrap());
+    });
+}
+
+/// A scan that gets on is waited for, however long it takes: each batch
+/// gives it its time again. A pass that is owed its full run keeps it too.
+#[test]
+fn a_balance_read_waits_out_a_scan_that_gets_on() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let dp = s.dashpay(wallet);
+        for owed in [false, true] {
+            if owed {
+                pool::owe_a_full_pass(&s);
+            }
+            let (ended, how) = tokio::sync::oneshot::channel();
+            let scan = Arc::clone(&s);
+            let pass = pass_that_holds_the_store(&s, &m, async move {
+                let batches = async {
+                    for _ in 0..12 {
+                        tokio::time::sleep(STALLS / 4).await;
+                        if !owed {
+                            scan.hub.note_shielded_batch();
+                        }
+                    }
+                };
+                let whole = tokio::select! {
+                    biased;
+                    () = scan.platform.scan_stopped.notified() => false,
+                    () = batches => true,
+                };
+                let _ = ended.send(whole);
+            })
+            .await;
+            let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
+                .await
+                .expect("the balance was read")
+                .unwrap();
+            assert!(how.await.unwrap(), "the scan was cut");
+            assert_eq!((status.ready, status.balance), (true, NOTE));
+            assert!(pass.await.unwrap());
+        }
     });
 }
 
