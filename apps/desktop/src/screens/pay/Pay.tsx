@@ -74,7 +74,7 @@ import { paymentTotal, routeErrorText, type PaymentQuote } from "./sendRouteFlow
 import { pairRoute } from "./sendMatrix";
 import { shieldedRoute as routeOfMove, transferFor } from "../../transfer/model";
 import { TransferSheet } from "../TransferSheet";
-import { shieldedMostShort, useSendRouteQuote, useSendRoutes, useShieldedMost } from "../../api/queries";
+import { shieldedMostShort, useEarlierStep, useSendRouteQuote, useSendRoutes, useShieldedMost } from "../../api/queries";
 import { NotKept } from "../../app/KeptPage";
 import { SelectMenu } from "../../components/SelectMenu";
 import { useServiceAgreed } from "../../services/agreed";
@@ -1260,6 +1260,7 @@ export function Pay({
   const maxProblem = maxRefusal === null || maxRefusal.of !== ("waits" in maxRefusal ? maxWaitsOf : maxOf) ? null : "waits" in maxRefusal ? (maxRefusal.waits === "move" ? shielded.why : shieldedWaitWords(maxRefusal.waits)) : "cause" in maxRefusal
     ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core")
     : t(maxRefusal.other ? "pay.error.exceedsBalance" : "common.noSpendable");
+  useEarlierStep(walletId, { recipient: address?.address ?? null, duffs: dashOwn ?? null, coins: null }, maxProblem !== null && maxRefusal && "cause" in maxRefusal ? maxRefusal.cause : null, (now) => setMaxRefusal((was) => now && was && { of: was.of, cause: now }));
   const fillMax = (most: number) => {
     if (most <= othersTotal) return setMaxRefusal({ of: maxOf, other: othersTotal > 0 });
     maxFilledFor.current = maxFor(false);

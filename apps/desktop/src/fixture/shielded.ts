@@ -927,10 +927,20 @@ function sendQuote(ctx: Ctx, walletId: string, to: string, credits: string): Shi
   return spendQuote(ctx, walletId, credits, false, "shielded_send_quote");
 }
 
+/** The step from the Dash wallet into Shielded that a payment to a Shielded address waits for (the engine's `or_earlier`). */
+function earlierStep(world: World): { artifact: string; sending: boolean } | null {
+  const sending = world.pending.shielded?.shieldWillBeSent;
+  if (sending) return { artifact: { row: SHIELD_ROW_TXID, step: SHIELD_STEP, drainStep: DRAIN_STEP }[sending], sending: true };
+  if (world.pending.shielded?.shieldUnknown) return { artifact: SHIELD_STEP, sending: false };
+  return world.coinjoin.drainUnknown === "stuck" ? { artifact: DRAIN_STEP, sending: false } : null;
+}
+
 function paymentQuote(ctx: Ctx, walletId: string, to: string, amountDuffs: number, coins: OutPoint[] | null = null) {
   refuseSpendsOff(ctx, walletId, "shield_payment_quote");
   if (!/^t?dash1z/.test(to.trim())) raise(SHIELDED_CODES.invalidAddress, "not a shielded address");
   const duffs = amountDuffs + Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF);
+  const earlier = duffs < MIN_SHIELD_DUFFS ? null : earlierStep(ctx.world);
+  if (earlier) raise(SHIELDED_CODES.earlierStep, "an earlier step into Shielded is not settled", { kind: "earlierStep", ...earlier });
   if (!coins) {
     const quote = shieldQuote(ctx, walletId, duffs);
     return { ...quote, paymentPlan: `${walletId}:${to}:${amountDuffs}:${quote.totalDuffs}` };

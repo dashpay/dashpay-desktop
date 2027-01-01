@@ -9,7 +9,7 @@ import { tipName, type TipRecipient } from "../../dashpay/tips";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../../api/generated/types";
-import { keys, SEND_ROUTE_WATCH_MS, sendRoutesNow, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
+import { keys, SEND_ROUTE_WATCH_MS, sendRoutesNow, useBackend, useEarlierStep, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
 import { routeOpen, SHIELDED_CODES } from "../../api/pending";
 import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
 import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
@@ -215,6 +215,8 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
     if (held.current && !syncHeld && isCode(flow.error?.error, "platform.sync_not_ready")) flow.clearError();
     held.current = syncHeld;
   }, [flow, syncHeld]);
+  // Its refusal for an earlier step is over once that one ended, and says how it stands until then.
+  useEarlierStep(walletId, { recipient: quote.recipient, duffs: quote.amountDuffs, coins: quote.source === "core" ? quote.coins : null }, flow.error?.call === "start" ? flow.error.error : null, (now) => (now ? flow.refusedNow(now) : flow.clearError()));
   const holdId = useId();
   const syncOff = syncOffOf(usePaymentSync(walletId, !!route && routeWaitsForSync(route)).data);
   const { refetch: rereadRoutes } = routes;

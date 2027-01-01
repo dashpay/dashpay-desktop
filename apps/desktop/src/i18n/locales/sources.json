@@ -2485,6 +2485,7 @@
   "errors.send.too_long_mempool_chain": "a7f1aa5080",
   "errors.send.tx_too_large": "04aff298e3",
   "errors.shielded.coins_unconfirmed": "01d8ba7352",
+  "errors.shielded.earlier_step": "92f663ea24",
   "errors.shielded.insufficient_funds": "a8fe11d0b5",
   "errors.shielded.invalid_address": "ad20e44844",
   "errors.shielded.not_active": "a0b10bf05e",

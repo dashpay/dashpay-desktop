@@ -2485,6 +2485,7 @@
   "errors.send.too_long_mempool_chain": "يوجد عدد كبير من الدفعات السابقة غير المؤكدة. انتظر كتلة، ثم أعد المحاولة.",
   "errors.send.tx_too_large": "المعاملة كبيرة جدًا. أرسل مبلغًا أقل، أو اختر عملات أقل.",
   "errors.shielded.coins_unconfirmed": "لم تتأكد بعد العملات المراد نقلها. أعد المحاولة بعد الكتلة التالية.",
+  "errors.shielded.earlier_step": "ربما تم إرسال دفعة سابقة أو عملية نقل سابقة إلى الرصيد المحمي. افتح «الأدوات ← الإصلاح» لحسمها أولًا.",
   "errors.shielded.insufficient_funds": "رصيدك المحمي لا يكفي لهذا ورسومه.",
   "errors.shielded.invalid_address": "أدخل عنوانًا محميًا لهذه الشبكة.",
   "errors.shielded.not_active": "الرصيد المحمي غير مفعّل على هذه الشبكة بعد.",

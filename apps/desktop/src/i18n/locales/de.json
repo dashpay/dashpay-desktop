@@ -2485,6 +2485,7 @@
   "errors.send.too_long_mempool_chain": "Zu viele frühere Zahlungen sind unbestätigt. Warte auf einen Block und versuche es dann erneut.",
   "errors.send.tx_too_large": "Die Transaktion ist zu groß. Sende einen kleineren Betrag oder wähle weniger Coins.",
   "errors.shielded.coins_unconfirmed": "Die zu verschiebenden Coins sind noch nicht bestätigt. Versuche es nach dem nächsten Block erneut.",
+  "errors.shielded.earlier_step": "Eine frühere Zahlung oder Verschiebung ins abgeschirmte Guthaben wurde vielleicht gesendet. Kläre das zuerst unter Werkzeuge ▸ Reparatur.",
   "errors.shielded.insufficient_funds": "Dein abgeschirmtes Guthaben reicht nicht für diesen Betrag und die Gebühr.",
   "errors.shielded.invalid_address": "Gib eine abgeschirmte Adresse dieses Netzwerks ein.",
   "errors.shielded.not_active": "Das abgeschirmte Guthaben ist in diesem Netzwerk noch nicht aktiv.",
