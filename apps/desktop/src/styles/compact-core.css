@@ -1281,7 +1281,7 @@
   margin-top: var(--dw-space-xxl);
 }
 
-[data-layout="compact"] .onboarding[data-hero] :is(.onboarding-title, .onboarding-advanced, .onboarding-advanced .check-row, .network-picker, .form-problem):not(.sheet *) {
+[data-layout="compact"] .onboarding[data-hero] :is(.onboarding-title, .onboarding-text, .onboarding-advanced, .onboarding-advanced .check-row, .network-picker, .form-problem):not(.sheet *) {
   color: var(--dw-role-text-on-hero);
 }
 
