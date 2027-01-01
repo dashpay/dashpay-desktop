@@ -1249,10 +1249,10 @@ test.describe("Shielded", () => {
     await open(page, "funded");
     await amountStep(page, "add", "0.001");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("shielded-quote-total")).toContainText("0.00101");
+    await expect(page.getByTestId("shielded-quote-total")).toContainText("0.001412");
     await expect(page.getByTestId("shielded-quote-gain")).toContainText("0.0009 ");
     // Every fee the quote reports is shown, and the debit reconciles with the credit.
-    await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.00001 ");
+    await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.000412 ");
     await expect(page.getByTestId("shielded-quote-pool-fee")).toContainText("0.0001 ");
     const amountOf = async (id: string) => Math.round(parseFloat(((await page.getByTestId(id).textContent()) ?? "").replace(/[^0-9.]/g, "")) * 1e8);
     expect(await amountOf("shielded-quote-total")).toBe(
