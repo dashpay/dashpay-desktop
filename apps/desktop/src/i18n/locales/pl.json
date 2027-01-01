@@ -6571,6 +6571,7 @@
   "settings.backups.file": "Plik",
   "settings.backups.fileFormat": "Format pliku",
   "settings.backups.filePathLabel": "Pełna ścieżka pliku",
+  "settings.backups.files.alsoInCore": "Jeśli używasz tego portfela także w Dash Core, Dash Core może przeoczyć płatności wykonane tutaj. Może wtedy pokazywać za dużo Dash, a płatność z niego może nigdy nie zostać potwierdzona. Zanim zapłacisz z Dash Core, odblokuj tam portfel i wybierz Okno ▸ Naprawa ▸ Przeskanuj łańcuch ponownie.",
   "settings.backups.files.backupPassphrase": "Hasło kopii zapasowej",
   "settings.backups.files.backupPassphraseHint": "To hasło jest potrzebne do przywrócenia kopii zapasowej.",
   "settings.backups.files.backupUnlocked": "Kopię zapasową chroni hasło portfela.",

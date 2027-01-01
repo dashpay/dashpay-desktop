@@ -6571,6 +6571,7 @@
   "settings.backups.file": "الملف",
   "settings.backups.fileFormat": "صيغة الملف",
   "settings.backups.filePathLabel": "المسار الكامل للملف",
+  "settings.backups.files.alsoInCore": "إذا كنت تستخدم هذه المحفظة في Dash Core أيضًا، فقد يُغفل Dash Core دفعات تجريها هنا. وعندئذٍ قد يعرض من Dash أكثر مما لديك، وقد لا تتأكد أبدًا دفعة مرسلة منه. قبل الدفع من Dash Core، افتح قفل المحفظة هناك ثم اختر «نافذة ← إصلاح ← إعادة فحص السلسلة».",
   "settings.backups.files.backupPassphrase": "عبارة مرور النسخة الاحتياطية",
   "settings.backups.files.backupPassphraseHint": "تحتاج إلى عبارة المرور هذه لاستعادة النسخة الاحتياطية.",
   "settings.backups.files.backupUnlocked": "النسخة الاحتياطية مؤمَّنة بعبارة مرور المحفظة.",
