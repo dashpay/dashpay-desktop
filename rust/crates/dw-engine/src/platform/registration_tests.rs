@@ -411,10 +411,15 @@ impl Fixture {
     }
 }
 
-fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
+fn eventually(what: &str, ok: impl FnMut() -> bool) {
+    eventually_or(|| what.to_string(), ok);
+}
+
+/// [`eventually`] whose failure says `what` as it is then.
+fn eventually_or(what: impl Fn() -> String, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !ok() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
+        assert!(Instant::now() < deadline, "timed out: {}", what());
         std::thread::sleep(Duration::from_millis(10));
     }
 }
