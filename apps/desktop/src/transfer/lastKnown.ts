@@ -13,16 +13,16 @@ import type { Pools } from "./model";
 
 /** Shielded as Transfer shows it. `status` reads the notes, which a sync pass holds while it runs, so it can be long in
  * coming; `info` answers meanwhile, and says whether Shielded can be used at all. `slow`: the status is being read again
- * and takes its time, so what it said before is the last known. */
+ * and takes its time, so what it said before is the last known. `behind`: a sync has been going on for a while. */
 export function shieldedPool(
   status: { data: ShieldedStatus | null | undefined; isError: boolean; error: unknown },
   info: ShieldedSyncInfo | null | undefined,
   kept: HomePools | undefined,
-  slow = false,
+  { slow = false, behind = false } = {},
 ): Pools["shielded"] {
   const s = status.data;
   if (s === null || (status.isError && (!info?.active || shieldedClosedReason(status.error) !== null))) return null;
-  if (s && !status.isError && (s.ready || !s.active)) return { active: s.active, syncing: false, wait: null, duffs: shieldedDuffs(s), spendsOff: shieldedSpendsOff(s), updating: slow && s.active };
+  if (s && !status.isError && (s.ready || !s.active)) return { active: s.active, syncing: false, wait: null, duffs: shieldedDuffs(s), spendsOff: shieldedSpendsOff(s), updating: slow && s.active, behind: behind && s.active };
   const of = s && !status.isError ? s : info;
   if (of === null) return null;
   if (of === undefined) return undefined;

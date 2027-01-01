@@ -107,6 +107,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   const info = useShieldedSyncInfo(walletId).data;
   const kept = useKeptPools(network.dirName, walletId);
   const slow = useLongWait(statusRead.isFetching, SLOW_READ_MS);
+  const behind = useLongWait(info?.syncing === true, SLOW_READ_MS);
   useReadAgain(coins);
   useReadAgain(statusRead, info?.active === true && shieldedClosedReason(statusRead.error) === null);
   const addressesRead = usePlatformAddresses(walletId);
@@ -148,7 +149,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
     toMixing: transferToMixing(phone, asked, coinjoinSettingsRead, keepMixing),
-    shielded: shieldedPool(statusRead, info, kept, slow),
+    shielded: shieldedPool(statusRead, info, kept, { slow, behind }),
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
     platform:
@@ -192,7 +193,7 @@ function beingRead(pool: Pool, pools: Pools): Reading | null {
   if (pool !== "shielded" && pool !== "platform") return null;
   const p = pools[pool];
   if (p === undefined) return "reading";
-  if (!p?.updating) return null;
+  if (!p?.updating) return pool === "shielded" && pools.shielded?.behind ? "updating" : null;
   return p.duffs !== null ? "updating" : p.failed ? "failed" : "reading";
 }
 

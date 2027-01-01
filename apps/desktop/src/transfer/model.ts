@@ -217,8 +217,9 @@ export interface Pools {
   /** `null`: this dw-app has no Shielded commands; `undefined`: still being read. `duffs` is `null`
    * while it is no reading. `spendsOff`: this build cannot spend from it (shielded/spends.ts). `updating`: it is being
    * read again, and `duffs` is the last figure read, as Home shows it: to look at, never a bound (transfer/lastKnown.ts).
-   * `failed`: its last read failed, and is made again. */
-  shielded: { active: boolean; syncing: boolean; wait?: ShieldedWait | null; duffs: number | null; spendsOff?: boolean; updating?: boolean; failed?: boolean } | null | undefined;
+   * `behind`: it was read, and a sync that is still to finish may change it. `failed`: its last read failed, and is made
+   * again. */
+  shielded: { active: boolean; syncing: boolean; wait?: ShieldedWait | null; duffs: number | null; spendsOff?: boolean; updating?: boolean; behind?: boolean; failed?: boolean } | null | undefined;
   /** What a move from Shielded to each end can take, in duffs, when it can't take every note (the
    * ceiling of transitions, or notes worth less than their fee); `null`: all of it; `undefined` or unset: not read. */
   shieldedMost?: { core: number | null | undefined; platform: number | null | undefined };

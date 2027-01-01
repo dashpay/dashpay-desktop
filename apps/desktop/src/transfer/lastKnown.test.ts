@@ -50,9 +50,15 @@ describe("Shielded as Transfer shows it", () => {
   });
 
   it("is the last known while the status is read again and takes its time, and bounds nothing then", () => {
-    const p = pools(shieldedPool(read(), info(), kept(8 * DASH), true));
+    const p = pools(shieldedPool(read(), info(), kept(8 * DASH), { slow: true }));
     expect(p.shielded).toMatchObject({ duffs: 3 * DASH, updating: true, syncing: false });
     expect([sourceBound("shielded", p), routeWhy("shieldedToCore", p, flows)]).toEqual([null, null]);
+  });
+
+  it("is the balance as it was read, and bounds a move, while a sync that may change it goes on", () => {
+    const p = pools(shieldedPool(read(), info(), kept(8 * DASH), { behind: true }));
+    expect(p.shielded).toMatchObject({ duffs: 3 * DASH, updating: false, behind: true, syncing: false });
+    expect([sourceBound("shielded", p), routeWhy("shieldedToCore", p, flows)]).toEqual([3 * DASH, null]);
   });
 
   it("says what only the user can end, and shows no old figure as if a read were coming", () => {

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { CORE_TO_PLATFORM_STAGES, PLATFORM_TO_CORE_STAGES, RESUME_PLATFORM_FUND_STAGES } from "../src/transfer/progress";
 import { armed, authorize, finishFromBalance, fixtureUrl, fontsReady, openTransfer, pressAsItShows, trackPageErrors } from "./helpers";
-import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
+import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, openLoading, reconciles, release, TRANSFER_STATES, UNREAD_BALANCES } from "./transfer";
 
 /** A Shielded address of the fixture's network, for Pay from Shielded. */
 const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
@@ -578,13 +578,14 @@ test.describe("Transfer quotes", () => {
   });
 
   test("the shortcut before the balances are read waits, then opens on the default route", async ({ page }) => {
-    await open(page, "funded", "&hold=shielded_status&hold=platform_addresses");
-    await page.getByTestId("shortcut-transfer").click();
+    await open(page, "funded", UNREAD_BALANCES);
+    await openLoading(page);
     await expect(page.getByTestId("transfer-loading")).toHaveText("Reading your balances…");
     await expect(page.getByTestId("transfer-unavailable")).toHaveCount(0);
     await expect(page.getByTestId("transfer-amount")).toHaveCount(0);
     await page.evaluate(() => {
       window.__dwFixture!.release("shielded_status");
+      window.__dwFixture!.release("shielded_sync_info");
       window.__dwFixture!.release("platform_addresses");
     });
     await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
@@ -598,9 +599,8 @@ test.describe("Transfer quotes", () => {
   // sheet itself (a click on the loading line).
   for (const put of ["nothing", "Cancel", "the loading line", "Close"] as const)
     test(`the shortcut before the balances are read: with focus put on ${put}, the found route ${put === "Close" ? "leaves it there" : "focuses the amount"}`, async ({ page }) => {
-      await open(page, "funded", "&hold=shielded_status&hold=platform_addresses");
-      await page.getByTestId("shortcut-transfer").click();
-      await expect(page.getByTestId("transfer-loading")).toBeVisible();
+      await open(page, "funded", UNREAD_BALANCES);
+      await openLoading(page);
       const close = page.getByTestId("transfer-sheet").getByRole("button", { name: "Close" });
       if (put === "the loading line") {
         await page.getByTestId("transfer-loading").click();
@@ -618,6 +618,7 @@ test.describe("Transfer quotes", () => {
       }
       await page.evaluate(() => {
         window.__dwFixture!.release("shielded_status");
+        window.__dwFixture!.release("shielded_sync_info");
         window.__dwFixture!.release("platform_addresses");
       });
       await expect(page.getByTestId("transfer-amount")).toBeEnabled();

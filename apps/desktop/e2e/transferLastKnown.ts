@@ -97,6 +97,20 @@ export function lastKnownTests(test: Test, open: Open) {
     expect(await boxes()).toEqual(before);
   });
 
+  test("says that the balance may still change while a sync goes on after it was read, and everything works", async ({ page }) => {
+    await open(page);
+    await openTransfer(page, "shieldedToCore");
+    await expect(reading(page)).toHaveCount(0);
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.scanning = true));
+    await shieldedIs(page, 1.25);
+    await expect(reading(page)).toHaveText(UPDATING);
+    await page.getByTestId("transfer-max").click();
+    await expect(amount(page)).not.toHaveValue("");
+    await expect(go(page)).toBeEnabled();
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.scanning = false));
+    await expect(reading(page)).toHaveCount(0, { timeout: 10_000 });
+  });
+
   test("says that a balance never read here is still being read, and the other balances can be used", async ({ page }) => {
     await open(page, "&hold=shielded_status");
     await openTransfer(page, "shieldedToCore");
