@@ -264,13 +264,15 @@ impl Fixture {
         (self.engine)
             .block_on((self.session).route_replace(self.wallet, &noted, Some(&anew)))
             .unwrap();
+        let in_line = || self.session.route_auto.in_line.load(Ordering::SeqCst);
+        let before = in_line();
         let routes = self.engine.block_on(hold_routes());
         goes_on();
-        std::thread::sleep(Duration::from_millis(300));
+        until("the attempt is in line", || in_line() == before + 1);
         let (session, wallet) = (Arc::clone(&self.session), self.wallet);
         let read = (self.session.rt)
             .spawn(async move { session.route_views(wallet, &HashMap::new()).await.unwrap() });
-        std::thread::sleep(Duration::from_millis(300));
+        until("the read is in line", || in_line() == before + 2);
         drop(routes);
         let sent = self.engine.block_on(attempt).unwrap().is_ok();
         let view = self.engine.block_on(read).unwrap().pop().unwrap();
@@ -312,25 +314,45 @@ fn a_read_beside_a_short_payment_that_is_sent_counts_it() {
     assert!(f.is_sent(&record));
 }
 
-/// The page is told of an end once the attempt counts no more, so that what it
-/// reads then is what came of it.
+/// The page is told of an end once the attempt, or the hand-over of one that
+/// arrived short, counts no more, so that what it reads then is what came of it.
 #[test]
 fn an_attempt_counts_no_more_when_the_page_hears_of_its_end() {
-    let (f, record) = ready_payment(false);
-    f.broadcast_refusing("rejected: bad-txns-something");
-    let (attempt, goes_on) = f.attempt(&record, By::Finish);
-    // Nothing is told to the page meanwhile.
-    let told = f.session.hub.pump.platform_marks.lock().unwrap();
-    goes_on();
-    let limit = Instant::now() + Duration::from_secs(20);
-    while f.reads(&record) != NOT_SENT {
-        assert!(Instant::now() < limit, "it still counts");
-        std::thread::sleep(Duration::from_millis(20));
+    for handed_over in [false, true] {
+        let f = fixture(false);
+        f.broadcast_refusing("rejected: bad-txns-something");
+        let record = f.ready(false);
+        if handed_over {
+            f.leave_short();
+        }
+        let (attempt, goes_on) = f.attempt(&record, By::Finish);
+        let pause = Arc::new(crate::coins::TestPause::default());
+        let mut goes_on = Some(goes_on);
+        if handed_over {
+            *f.session.hub.pause_hand_off.lock().unwrap() = Some(Arc::clone(&pause));
+            goes_on.take().unwrap()();
+            until("it is handed over", || pause.reached.load(Ordering::SeqCst));
+        } else {
+            // Nothing is there to pay from any more: it ends before that.
+            f.spend(OutPoint::new(Txid::from_byte_array([40; 32]), 0));
+            assert_eq!(f.reads(&record), ON_ITS_WAY);
+        }
+        // Nothing is told to the page meanwhile.
+        let told = f.session.hub.pump.platform_marks.lock().unwrap();
+        match goes_on {
+            Some(goes_on) => goes_on(),
+            None => pause.release.notify_one(),
+        }
+        let limit = Instant::now() + Duration::from_secs(20);
+        while f.reads(&record) != NOT_SENT {
+            assert!(Instant::now() < limit, "{handed_over}: it still counts");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!attempt.is_finished(), "the page is not told yet");
+        drop(told);
+        f.engine.block_on(attempt).unwrap().unwrap_err();
+        assert_eq!(f.reads(&record), NOT_SENT);
     }
-    assert!(!attempt.is_finished(), "the page is not told yet");
-    drop(told);
-    f.engine.block_on(attempt).unwrap().unwrap_err();
-    assert_eq!(f.reads(&record), NOT_SENT);
 }
 
 /// Asking whether a pass runs keeps none from running.
@@ -382,4 +404,107 @@ fn the_page_hears_of_an_attempts_start_and_end() {
     assert!(!heard.0.lock().unwrap().iter().any(history));
     assert!(heard.hears(changed), "it ended");
     assert_eq!(f.reads(&record), NOT_SENT);
+}
+
+/// The page hears that a payment is handed over, and that it no longer is,
+/// before anything else tells it: of one that arrived short, which counts from
+/// there on, also while it waits for another that began after it was prepared,
+/// and however it ends.
+#[test]
+fn the_page_hears_of_a_hand_overs_start_and_end() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Case {
+        Sent,
+        /// Another payment to the same address, from the Shielded balance, began
+        /// after this one was prepared: the hand-over waits for it.
+        AnotherBeganSince,
+        BrokenOff,
+    }
+    let changed = |e: &crate::EngineEvent| matches!(e, crate::EngineEvent::Platform { .. });
+    for case in [Case::Sent, Case::AnotherBeganSince, Case::BrokenOff] {
+        let heard = Arc::new(Heard::default());
+        let (one, two) = (Peer::new(), Peer::new());
+        let got = || {
+            [
+                one.got.lock().unwrap().clone(),
+                two.got.lock().unwrap().clone(),
+            ]
+        };
+        let dir = dw_testutil::private_tempdir();
+        let at = vec![one.at.to_string(), two.at.to_string()];
+        let (engine, session) = open_at(dir.path(), at, Arc::clone(&heard));
+        let wallet = new_wallet(&engine, &session);
+        let f = Fixture {
+            _dir: dir,
+            engine,
+            session,
+            wallet,
+        };
+        f.relock_and_unlock();
+        let record = f.ready(false);
+        f.leave_short();
+        f.with_peers(2);
+        let (attempt, goes_on) = f.attempt(&record, By::Finish);
+        assert_eq!(f.reads(&record), NOT_SENT);
+        let waits = case == Case::AnotherBeganSince;
+        let hub = &f.session.hub;
+        let stops = |at: &Mutex<Option<Arc<crate::coins::TestPause>>>| {
+            let pause = Arc::new(crate::coins::TestPause::default());
+            *at.lock().unwrap() = Some(Arc::clone(&pause));
+            pause
+        };
+        let reached = |pause: &crate::coins::TestPause| {
+            until("it stops", || pause.reached.load(Ordering::SeqCst));
+        };
+        std::thread::sleep(Duration::from_millis(1_500));
+        heard.0.lock().unwrap().clear();
+        let (pause, another) = if waits {
+            // This one is prepared and being handed over; the other begins now.
+            let (looks, waits) = (stops(&hub.pause_hand_over), stops(&hub.pause_after_sends));
+            goes_on();
+            reached(&looks);
+            let address: dashcore::Address<_> = FOREIGN.parse().unwrap();
+            let to = crate::platform::abandoned_payment::To {
+                addresses: vec![address.assume_checked()],
+                ..Default::default()
+            };
+            let another = crate::platform::Sends::to(&f.session, f.wallet, to);
+            looks.release.notify_one();
+            reached(&waits);
+            (waits, Some(another))
+        } else {
+            let pause = stops(&hub.pause_hand_off);
+            goes_on();
+            reached(&pause);
+            (pause, None)
+        };
+        assert!(heard.hears(changed), "{case:?}: it is handed over");
+        let reads = f.reads(&record);
+        match waits {
+            true => assert_eq!(reads, ON_ITS_WAY),
+            // Its transaction is known by now.
+            false => assert!(matches!(reads.0, RouteState::Sending { .. }), "{reads:?}"),
+        }
+        assert!(got().concat().is_empty(), "{case:?}");
+        std::thread::sleep(Duration::from_millis(1_500));
+        heard.0.lock().unwrap().clear();
+        if case == Case::BrokenOff {
+            attempt.abort();
+            assert!(f.engine.block_on(attempt).unwrap_err().is_cancelled());
+            assert!(heard.hears(changed), "{case:?}");
+            pause.release.notify_one();
+            continue;
+        }
+        drop(another);
+        pause.release.notify_one();
+        until("a peer has it", || !got().concat().is_empty());
+        // The other tells of it.
+        let txid = got().concat()[0];
+        let other = if got()[0].is_empty() { &one } else { &two };
+        other.says(txid);
+        f.engine.block_on(attempt).unwrap().unwrap();
+        assert!(heard.hears(changed), "{case:?}: it ended");
+        assert!(f.is_sent(&record), "{case:?}");
+        assert_eq!(got().concat(), [txid], "{case:?}: once");
+    }
 }

@@ -361,6 +361,9 @@ pub(crate) struct RouteAutoRuntime {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Tests: how many reads and sends were in line for the route lock.
+    #[cfg(test)]
+    pub(crate) in_line: std::sync::atomic::AtomicUsize,
     /// Tests: told when the next Cancel waits for the route lock.
     #[cfg(test)]
     pub(crate) cancel_waits: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -465,12 +468,14 @@ impl Drop for Passing<'_> {
     }
 }
 
-/// Holds a route's step 2 as being handed over until dropped.
+/// Holds a route's step 2 as being handed over until dropped. The host reads the
+/// routes again at both ends, as for an [`Attempting`].
 struct Handing(std::sync::Weak<NetworkSession>, AutoKey);
 
 impl Handing {
     fn of(session: &Arc<NetworkSession>, key: AutoKey) -> Self {
         (session.route_auto.handing.lock().unwrap()).insert(key.clone());
+        (session.hub.pump).mark_platform(key.0, [PlatformChange::PlatformAddresses]);
         Self(Arc::downgrade(session), key)
     }
 }
@@ -479,6 +484,7 @@ impl Drop for Handing {
     fn drop(&mut self) {
         if let Some(session) = self.0.upgrade() {
             session.route_auto.handing.lock().unwrap().remove(&self.1);
+            (session.hub.pump).mark_platform(self.1.0, [PlatformChange::PlatformAddresses]);
         }
     }
 }
@@ -1035,7 +1041,7 @@ impl NetworkSession {
         if let Some(noted) = noted_fact(&record, &state, evidence, settled, step2) {
             let _guard = match locked {
                 true => None,
-                false => Some(ROUTE_LOCK.lock().await),
+                false => Some(self.route_turn().await),
             };
             match self.route_replace(wallet, &record, Some(&noted)).await {
                 Ok(()) => record = noted,
@@ -1070,6 +1076,25 @@ impl NetworkSession {
             arrived_duffs: arrived,
         };
         Ok((view, step2))
+    }
+
+    /// The route lock.
+    #[cfg(not(test))]
+    async fn route_turn(&self) -> tokio::sync::MutexGuard<'static, ()> {
+        ROUTE_LOCK.lock().await
+    }
+
+    /// The route lock; counts who is in line for it.
+    #[cfg(test)]
+    async fn route_turn(&self) -> tokio::sync::MutexGuard<'static, ()> {
+        use std::task::Poll;
+        let mut turn = Box::pin(ROUTE_LOCK.lock());
+        let now = std::future::poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx))).await;
+        if let Poll::Ready(guard) = now {
+            return guard;
+        }
+        self.route_auto.in_line.fetch_add(1, Ordering::SeqCst);
+        turn.await
     }
 
     /// Whether an automatic pass runs now: one asked for meanwhile would try the
@@ -1805,7 +1830,7 @@ impl NetworkSession {
         draft: Arc<TxDraft>,
         grant: String,
     ) -> Result<RouteView, EngineError> {
-        let _write = ROUTE_LOCK.lock().await;
+        let _write = self.route_turn().await;
         let record = self.route_record(wallet, id).await?;
         let view = self
             .route_view(wallet, record, Step1Evidence::Unknown, true)
