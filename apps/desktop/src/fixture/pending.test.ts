@@ -897,6 +897,9 @@ it("refuses a typed amount to Shielded beside an unfinished masternode coin, but
   await expect(quote(99_000_000_000)).rejects.toMatchObject({ code: "shielded.funding_insufficient", data: { held: 100_000_000_000, heldReason: "reserved" } });
   collateral.userLocked = true;
   await expect(quote(1_000_000)).resolves.toBeTruthy();
+  Object.assign(collateral, { operationHold: true });
+  await expect(quote(1_000_000)).rejects.toMatchObject({ code: "shielded.coins_locked" });
+  Object.assign(collateral, { operationHold: false });
   collateral.userLocked = false;
   await expect(backend.platformFundQuote(W, { kind: "duffs", duffs: 1_000_000 })).rejects.toMatchObject({ code: "credits.coins_locked" });
 });
