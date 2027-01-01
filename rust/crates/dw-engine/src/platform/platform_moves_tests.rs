@@ -669,12 +669,12 @@ impl FakeMoves {
         self.tick();
     }
 
-    /// Whether reads use a key SPV does not verify from now on.
+    /// Whether reads come back unverified from now on.
     pub(crate) fn set_unverified(&self, unverified: bool) {
         self.unverified.store(unverified, Ordering::SeqCst);
     }
 
-    /// The next address read uses such a key, what is read after it does not.
+    /// The next address read comes back unverified, what is read after it does not.
     pub(crate) fn unverify_next_read(&self) {
         self.set_unverified(true);
         self.after_next_read(|net| net.set_unverified(false));
