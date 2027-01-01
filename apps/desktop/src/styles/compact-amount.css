@@ -357,7 +357,7 @@
 
 /* The recovery phrase's one German word, with the row's chevron after it. */
 [data-layout="compact"]:lang(de) .page-settings .settings-card [data-testid$="-phrase"] > .ph-item-title {
-  font-size: min(var(--dw-type-body-size), 5vw);
+  font-size: calc(min(var(--dw-type-body-size), 5vw) * var(--name-fit, 1));
 }
 
 /* A tile's name takes a second line. */
