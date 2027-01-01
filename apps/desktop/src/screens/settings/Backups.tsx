@@ -680,6 +680,9 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
               </button>
             ))}
           </div>
+          <p className="form-hint" role="note" data-testid="settings-keys-also-in-core">
+            {FilesText.alsoInCore}
+          </p>
           <div className="form-field">
             <label htmlFor={`${id}-keys`}>{kind === "hdSeed" ? t("settings.backups.hdSeedHexField") : KEY_KINDS.find((k) => k.kind === kind)!.label}</label>
             <textarea

@@ -139,13 +139,16 @@
   background-position: 4px 50%, 9px 50%;
 }
 
-/* The export's three file formats share the sheet's width, a long name on two lines: wider than the sheet, they
-   moved all of it sideways. */
+/* The export's three file formats share the sheet's width, a long name on two lines; at a large text size the last
+   goes below the others. Wider than the sheet, they moved all of it sideways. */
+[data-layout="compact"] .core-export-formats {
+  flex-wrap: wrap;
+}
+
 [data-layout="compact"] .core-export-formats > .segment {
-  flex: 1 1 auto;
+  flex: 1 1 min-content;
+  min-height: var(--ph-target);
   padding-inline: 4px;
-  /* The names can't break anywhere else: a large text size grows as far as the three fit side by side. */
-  font-size: min(var(--ph-footnote-size), 4.2vw);
   white-space: normal;
 }
 

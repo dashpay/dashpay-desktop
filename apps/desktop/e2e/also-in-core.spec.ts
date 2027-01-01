@@ -59,6 +59,20 @@ test("an import: for Dash Core's files, not for one that is refused or is no suc
   }
 });
 
+test("Import keys: for a seed and for Dash Core's descriptors, and gone once they are in", async ({ page }) => {
+  await open(page, "funded");
+  await settings(page, "backups");
+  await page.getByTestId("settings-import-keys").click();
+  for (const kind of ["descriptors", "hdSeed"]) {
+    await page.getByTestId(`settings-keys-${kind}`).click();
+    await expect(notes(page)).toHaveText([ALSO_IN_CORE]);
+  }
+  await page.getByTestId("settings-keys-text").fill("0f".repeat(64));
+  await page.getByTestId("settings-keys-import").click();
+  await expect(page.getByTestId("settings-import-done-0")).toBeVisible();
+  await expect(notes(page)).toHaveCount(0);
+});
+
 test("a restore from a file: for a dumpwallet file too", async ({ page }) => {
   await open(page, "no-wallet");
   await page.getByTestId("onboarding-restore-file").click();

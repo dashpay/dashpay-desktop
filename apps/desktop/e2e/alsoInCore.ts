@@ -78,6 +78,7 @@ export const places = (settings: (page: Page, tab: "backups" | "advanced") => Pr
       button: "settings-import-run",
       go: async (page) => (await settings(page, "backups"), await importFile(page, "walletDatBdb")),
     },
+    "import-keys": { scenario: "funded", note: "settings-keys-also-in-core", button: "settings-keys-import", go: async (page) => (await settings(page, "backups"), await page.getByTestId("settings-import-keys").click()) },
     "restore-file": { scenario: "no-wallet", note: "restore-file-also-in-core", button: "restore-file-restore", go: async (page) => (await toRestoreFile(page), await restoreFile(page, "walletDat")) },
     "restore-phrase": {
       scenario: "no-wallet",
