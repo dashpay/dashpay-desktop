@@ -5580,6 +5580,35 @@ fn one_read_behind_is_read_again() {
     assert_eq!(sent[before][&a].0, 2, "the nonce after the done move's");
 }
 
+/// Everything is compared as the read that is signed shows it: a first read
+/// behind, which shows less, refuses nothing that the second one still holds
+/// as approved, and hides no change that the second one shows.
+#[test]
+fn everything_is_compared_on_the_read_that_is_planned_on() {
+    for changed in [false, true] {
+        let (w, a) = moved_before();
+        let q = w.quote(WithdrawAmount::All).unwrap();
+        let (amount, grant) = (
+            all_of(q.withdrawal_credits, q.grant),
+            w.f.grant(q.grant.max_credits),
+        );
+        if changed {
+            w.net.fund(a, DASH);
+        }
+        w.net.lag(a, true);
+        (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+        let before = w.net.sent().len();
+        let moved = w.move_to(amount, &q.to, &grant);
+        if changed {
+            assert_eq!(moved.unwrap_err().code(), "credits.quote_changed");
+            assert_eq!(w.net.sent().len(), before, "nothing signed");
+            assert!(w.f.unused(&grant));
+        } else {
+            assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+        }
+    }
+}
+
 /// A named retry of a send that landed answers that send's outcome on a read
 /// behind it too: it signs nothing, so the stale-read refusal does not apply.
 #[test]
