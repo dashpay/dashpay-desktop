@@ -76,7 +76,7 @@ export interface DraftApi {
   paidFrom?(estimate: TxEstimate): string;
   /** The balances that pay `estimate`, for a review to name; `duffs`: each one's part, where both do. Unset where the user
    * picked the Dash wallet, or it is the only one. */
-  paidParts?(estimate: TxEstimate): readonly { source: "shielded" | "core"; label: string; duffs: number | null }[];
+  paidParts?(estimate: TxEstimate): readonly { source: "shielded" | "core" | "mixed"; label: string; duffs: number | null }[];
   /** Holds the payment to exactly `coins`; `null` gives it any again. */
   spendOnly?(coins: OutPoint[] | null): Promise<void>;
   /** Writes `spec` into the draft and returns its handle: what the payment's approval names. */
