@@ -2084,7 +2084,7 @@ async fn authorize_specs(
         .map(|spec| match spec {
             GrantPurposeSpec::PlatformOp { to: Some(to), .. } => {
                 let wallet = wallet.ok_or_else(|| AppError::invalid_argument("a payment needs its wallet"))?;
-                Ok(Some((wallet, to.payment()?)))
+                to.payment().map(|payment| Some((wallet, payment)))
             }
             _ => Ok(None),
         })
