@@ -5925,10 +5925,10 @@ yoke 0.8.3
     Unicode-3.0; https://crates.io/crates/yoke/0.8.3
 yoke-derive 0.8.2
     Unicode-3.0; https://crates.io/crates/yoke-derive/0.8.2
-zbus 5.19.2
-    MIT; https://crates.io/crates/zbus/5.19.2
-zbus_macros 5.19.2
-    MIT; https://crates.io/crates/zbus_macros/5.19.2
+zbus 5.19.3
+    MIT; https://crates.io/crates/zbus/5.19.3
+zbus_macros 5.19.3
+    MIT; https://crates.io/crates/zbus_macros/5.19.3
 zbus_names 4.3.4
     MIT; https://crates.io/crates/zbus_names/4.3.4
 zcash_note_encryption 0.4.1
@@ -31953,7 +31953,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License of: zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.4, zvariant
+License of: zbus 5.19.3, zbus_macros 5.19.3, zbus_names 4.3.4, zvariant
   5.15.2, zvariant_derive 5.15.0
 ------------------------------------------------------------------------------
 
