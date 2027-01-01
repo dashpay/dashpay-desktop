@@ -535,6 +535,8 @@ pub(crate) struct FakeShielded {
     version: u32,
     /// What a proved read of the version returns.
     refreshed: u32,
+    /// Platform does not answer.
+    silent: std::sync::atomic::AtomicBool,
     pub(crate) refreshes: AtomicU32,
     sync_success: AtomicBool,
     /// How many background refreshes were asked for.
@@ -895,6 +897,7 @@ impl Default for FakeShielded {
         Self {
             version: LATEST,
             refreshed: LATEST,
+            silent: Default::default(),
             refreshes: AtomicU32::new(0),
             sync_success: AtomicBool::new(true),
             refreshes_later: AtomicU32::new(0),
@@ -1521,6 +1524,13 @@ impl ShieldedLib for FakeShielded {
             hook();
         }
         self.refreshed
+    }
+
+    async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
+        match self.silent.load(Ordering::SeqCst) {
+            true => Err(PlatformError::Unavailable),
+            false => Ok(self.refresh_protocol_version().await),
+        }
     }
 
     async fn bind(&self) -> Result<ShieldedAccount, PlatformError> {

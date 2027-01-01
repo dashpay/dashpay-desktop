@@ -110,6 +110,8 @@ pub(crate) trait FundLib: Send + Sync {
     /// The network's protocol version after one proved read (the one held
     /// when the read fails).
     fn refresh_protocol_version(&self) -> impl Future<Output = u32> + Send;
+    /// [`Self::refresh_protocol_version`], refused while Platform does not answer.
+    fn answered_protocol_version(&self) -> impl Future<Output = Result<u32, PlatformError>> + Send;
     /// The network's protocol version as the SDK last proved it; no read.
     fn protocol_version(&self) -> u32;
     /// The wallet's tracked `AssetLockAddressTopUp` locks ([`fund_rows`]).
@@ -238,7 +240,11 @@ pub(crate) fn credit_script_of<'a>(
 /// The rules at the network's protocol version after one proved read:
 /// `platform.feature_off{platform_addresses}` below address funds.
 pub(crate) async fn gate(lib: &impl FundLib) -> Result<&'static PlatformVersion, PlatformError> {
-    let rules = super::protocol::platform_version(lib.refresh_protocol_version().await)?;
+    rules_at(lib.refresh_protocol_version().await)
+}
+
+fn rules_at(version: u32) -> Result<&'static PlatformVersion, PlatformError> {
+    let rules = super::protocol::platform_version(version)?;
     platform_moves::sends_active(rules)?;
     Ok(rules)
 }
@@ -246,7 +252,10 @@ pub(crate) async fn gate(lib: &impl FundLib) -> Result<&'static PlatformVersion,
 /// [`gate`] for a new fund: `credits.preflight_refused` once Platform no
 /// longer credits the wallet's own addresses, before any coin is locked.
 async fn pays_gate(lib: &impl FundLib) -> Result<&'static PlatformVersion, CreditsError> {
-    let rules = gate(lib).await?;
+    pays_at(gate(lib).await?)
+}
+
+fn pays_at(rules: &'static PlatformVersion) -> Result<&'static PlatformVersion, CreditsError> {
     if !platform_moves::credits_own_addresses(rules) {
         return Err(CreditsError::PreflightRefused);
     }
@@ -403,13 +412,14 @@ async fn no_open_fund(
 
 /// A Core Max's checks and reads before it takes the wallet's CoinJoin
 /// claim and coin fence, as the CoinJoin drain's: the fund's gate, an open
-/// fund, the address it pays.
+/// fund, the address it pays. Platform must answer: the library asks it before it
+/// builds the lock, which would be after Confirm.
 async fn max_gate(
     session: &NetworkSession,
     wallet: WalletId,
     lib: &impl FundLib,
 ) -> Result<(&'static PlatformVersion, PlatformAddress), CreditsError> {
-    let rules = pays_gate(lib).await?;
+    let rules = pays_at(rules_at(lib.answered_protocol_version().await?)?)?;
     no_open_fund(session, wallet, lib).await?;
     Ok((rules, lib.receive_address().await?))
 }
@@ -982,6 +992,10 @@ impl FundLib for PwFund {
     async fn refresh_protocol_version(&self) -> u32 {
         (self.pw.session.refresh_protocol_version().await)
             .unwrap_or_else(|_| self.pw.sdk.protocol_version_number())
+    }
+
+    async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
+        self.pw.session.answered_protocol_version().await
     }
 
     fn protocol_version(&self) -> u32 {

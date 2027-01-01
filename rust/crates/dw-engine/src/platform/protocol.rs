@@ -260,6 +260,20 @@ impl NetworkSession {
     /// clamped to at most `PlatformVersion::latest()` so an upgraded network
     /// blocks no flow while `protocol_compatibility` records the real version.
     pub(crate) async fn refresh_protocol_version(self: &Arc<Self>) -> Result<u32, PlatformError> {
+        Ok(self.protocol_version_now().await?.0)
+    }
+
+    /// [`Self::refresh_protocol_version`] for what Platform must answer first:
+    /// `platform.unavailable` when that read fails.
+    pub(crate) async fn answered_protocol_version(self: &Arc<Self>) -> Result<u32, PlatformError> {
+        match self.protocol_version_now().await? {
+            (version, true) => Ok(version),
+            (_, false) => Err(PlatformError::Unavailable),
+        }
+    }
+
+    /// The version to go by, and whether the read answered.
+    async fn protocol_version_now(self: &Arc<Self>) -> Result<(u32, bool), PlatformError> {
         let this = Arc::clone(self);
         Ok(self
             .on_runtime(async move {
@@ -269,12 +283,12 @@ impl NetworkSession {
                 let sdk = this.manager()?.sdk_arc();
                 // A close does not wait for this read: its guard would hold
                 // the close's gate for as long as Platform takes to answer.
-                tokio::select! {
+                let answer = tokio::select! {
                     biased;
                     () = this.gate.until_closed() => return Err(this.not_open()),
-                    _ = this.platform.protocol.fetch(&sdk) => {}
-                }
-                Ok(sdk.protocol_version_number())
+                    answer = this.platform.protocol.fetch(&sdk) => answer,
+                };
+                Ok((sdk.protocol_version_number(), answer.is_some()))
             })
             .await?)
     }
@@ -631,6 +645,11 @@ mod tests {
             session.protocol_compatibility().unwrap().network_version,
             Some(upgraded)
         );
+        // What needs the answer is told that there was none.
+        let answered = || engine.block_on(session.answered_protocol_version());
+        assert_eq!(answered().unwrap_err().code(), "platform.unavailable");
+        *session.platform.protocol.test_fetch.lock().unwrap() = Some(verified_fetch(supported));
+        answered().unwrap();
 
         engine
             .block_on(engine.close_network(DashNetwork::Regtest))

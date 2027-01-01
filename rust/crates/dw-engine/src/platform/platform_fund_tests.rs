@@ -149,6 +149,8 @@ pub(super) struct FakeFund {
     session: Arc<NetworkSession>,
     wallet: WalletId,
     pub(super) version: u32,
+    /// Platform does not answer.
+    pub(super) silent: std::sync::atomic::AtomicBool,
     pub(super) network: Network,
     /// Platform reads made: the version refreshed, a spent read.
     pub(super) platform_reads: AtomicU32,
@@ -215,6 +217,7 @@ impl FakeFund {
             session: Arc::clone(session),
             wallet,
             version: running().protocol_version,
+            silent: Default::default(),
             network: Network::Testnet,
             platform_reads: AtomicU32::new(0),
             tracked: Mutex::default(),
@@ -356,6 +359,13 @@ impl FundLib for FakeFund {
     async fn refresh_protocol_version(&self) -> u32 {
         self.platform_reads.fetch_add(1, Ordering::SeqCst);
         self.version
+    }
+
+    async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
+        match self.silent.load(Ordering::SeqCst) {
+            true => Err(PlatformError::Unavailable),
+            false => Ok(self.refresh_protocol_version().await),
+        }
     }
 
     fn protocol_version(&self) -> u32 {

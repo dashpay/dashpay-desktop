@@ -38,8 +38,8 @@ use super::lease::CallPermit;
 use super::registration_flow::FundError;
 use super::shielded::{MixedShieldQuote, ShieldOutcome};
 use super::shielded_pool::{
-    self as pool, MAX_LOCK_INPUTS, ShieldedLib, journal_unread, next_step, open_shields,
-    priced_gate, shield_pool_fee, wallet_lock,
+    self as pool, MAX_LOCK_INPUTS, ShieldedLib, drain_gate, journal_unread, next_step,
+    open_shields, shield_pool_fee, wallet_lock,
 };
 use super::signers::{CountingFundingSigner, DrainPlan, DrainRefusal};
 use crate::coinjoin::CoinJoinFailure;
@@ -145,7 +145,7 @@ async fn precheck(
     wallet: WalletId,
     lib: &impl ShieldedLib,
 ) -> Result<u64, ShieldedError> {
-    let version = priced_gate(lib).await?;
+    let version = drain_gate(lib).await?;
     if !session.leases.journal_ready() {
         return Err(journal_unread(session));
     }

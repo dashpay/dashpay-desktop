@@ -113,6 +113,28 @@ fn unused(fx: &Fixture, grant: &str) {
         .unwrap();
 }
 
+/// While Platform does not answer, Max says so before Confirm, and a Confirm
+/// shown earlier moves nothing. A typed amount doesn't need the answer.
+#[test]
+fn max_waits_for_platform_to_answer() {
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let quote = quote_of(&fx, &lib).unwrap();
+    lib.silent.store(true, Ordering::SeqCst);
+    assert_eq!(
+        quote_of(&fx, &lib).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    let grant = shield_grant(&fx, quote.grant.max_duffs);
+    let coin_set = quote.max.unwrap().coin_set;
+    let moved = shield_quoted(&fx, &lib, grant.clone(), coin_set);
+    assert_eq!(moved.unwrap_err().code(), "platform.unavailable");
+    unused(&fx, &grant);
+    assert!(lib.funded.lock().unwrap().is_empty());
+    lib.silent.store(false, Ordering::SeqCst);
+    assert_eq!(quote_of(&fx, &lib).unwrap().duffs, quote.duffs);
+}
+
 /// The quote drains every planned coin, the fee out of the lock, and
 /// names what stays; the shield under exactly its grant spends those
 /// coins in one lock and applies it, under the wallet's CoinJoin claim.

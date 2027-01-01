@@ -107,6 +107,18 @@ fn a_drain_quote_takes_every_coin_and_names_the_fully_mixed_part() {
     );
 }
 
+/// As Max: nothing is offered that Platform must answer for first.
+#[test]
+fn a_drain_waits_for_platform_to_answer() {
+    let fx = Fixture::new(0);
+    let lib = drainer(&fx, coins());
+    lib.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        quote_of(&fx, &lib).unwrap_err().code(),
+        "platform.unavailable"
+    );
+}
+
 /// The plan's refusals: a held coin (the library's drain would take it),
 /// a coin not confirmed yet (the move takes them all), no coin, more coins
 /// than one lock spends (combine them first), a lock below the pool's

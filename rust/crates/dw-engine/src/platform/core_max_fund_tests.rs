@@ -79,6 +79,26 @@ fn unused(fx: &Fixture, grant: &str) {
         .unwrap();
 }
 
+/// While Platform does not answer, Max says so before Confirm, and a Confirm
+/// shown earlier moves nothing. A typed amount doesn't need the answer.
+#[test]
+fn max_waits_for_platform_to_answer() {
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    max_quote(&fx, &lib).unwrap();
+    lib.silent.store(true, Ordering::SeqCst);
+    assert_eq!(
+        max_quote(&fx, &lib).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    let (moved, grant) = max_fund(&fx, &lib, TOTAL);
+    assert_eq!(moved.unwrap_err().code(), "platform.unavailable");
+    unused(&fx, &grant);
+    nothing_stored(&fx, &lib);
+    lib.silent.store(false, Ordering::SeqCst);
+    max_quote(&fx, &lib).unwrap();
+}
+
 /// Nothing tracked or signed on the fund's step, which is not left
 /// possibly sent: no lock exists to record in the activity.
 fn nothing_stored(fx: &Fixture, lib: &Arc<FakeFund>) {

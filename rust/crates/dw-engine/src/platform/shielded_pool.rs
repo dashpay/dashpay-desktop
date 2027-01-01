@@ -365,6 +365,8 @@ pub(crate) trait ShieldedLib: Send + Sync {
     /// The version after one proved read of Platform's (the one held when
     /// the read fails).
     fn refresh_protocol_version(&self) -> impl Future<Output = u32> + Send;
+    /// [`Self::refresh_protocol_version`], refused while Platform does not answer.
+    fn answered_protocol_version(&self) -> impl Future<Output = Result<u32, PlatformError>> + Send;
     /// Binds the account's viewing key when it is not bound (module doc):
     /// not [`ShieldedAccount::Bound`] while neither a persisted key nor a
     /// prompt-free vault has it, which says why.
@@ -852,6 +854,15 @@ pub(super) async fn priced_gate(
     lib: &impl ShieldedLib,
 ) -> Result<&'static PlatformVersion, ShieldedError> {
     rules_at(active(lib.refresh_protocol_version().await)?)
+}
+
+/// [`priced_gate`] for a lock of all there is, refused while Platform does not
+/// answer: the library asks it before it builds the lock, which would be after
+/// Confirm.
+pub(super) async fn drain_gate(
+    lib: &impl ShieldedLib,
+) -> Result<&'static PlatformVersion, ShieldedError> {
+    rules_at(active(lib.answered_protocol_version().await?)?)
 }
 
 /// `shielded.spend_refused` once Platform no longer credits the wallet's own
@@ -3514,7 +3525,7 @@ async fn shield_max_gate(
     session: &NetworkSession,
     lib: &impl ShieldedLib,
 ) -> Result<u64, ShieldedError> {
-    let version = priced_gate(lib).await?;
+    let version = drain_gate(lib).await?;
     if !session.leases.journal_ready() {
         return Err(journal_unread(session));
     }
@@ -6828,6 +6839,10 @@ impl ShieldedLib for PwShielded {
     async fn refresh_protocol_version(&self) -> u32 {
         (self.pw.session.refresh_protocol_version().await)
             .unwrap_or_else(|_| self.protocol_version())
+    }
+
+    async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
+        self.pw.session.answered_protocol_version().await
     }
 
     async fn bind(&self) -> Result<ShieldedAccount, PlatformError> {
