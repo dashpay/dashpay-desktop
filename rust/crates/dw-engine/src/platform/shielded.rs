@@ -1607,6 +1607,9 @@ impl DashPay {
             .session
             .try_enter()
             .map_err(super::PlatformError::from)?;
+        self.session
+            .require_wallet(&self.wallet_id)
+            .map_err(super::PlatformError::from)?;
         let checks = &self.session.platform.move_checks;
         Ok(checks.cancel(self.wallet_id, progress_id))
     }
