@@ -85,7 +85,7 @@ The engine reads and writes dash-qt's files (contract: [`docs/contracts/m2-engin
 | Recovery phrase, 12–24 words, BIP39 passphrase, Core-compatibility check | works |
 | `wallet.dat`, SQLite descriptor wallet or legacy Berkeley DB, encrypted or not | works when the wallet holds its mnemonic or a 64-byte seed |
 | `dumpwallet` file | HD wallet rebuilt from the phrase or 64-byte seed, checked against the header xprv; loose keys are counted, not imported |
-| `listdescriptors true` JSON (with a phrase), raw `hdseed` hex of 16 to 64 bytes | works; an xprv without a phrase: `compat.unsupported_hd_material` |
+| `listdescriptors true` JSON (with a phrase), raw 64-byte `hdseed` hex | works; a seed of 16 to 63 bytes, or an xprv without a phrase: `compat.unsupported_hd_material` |
 | Watch-only wallet from a BIP44 account xpub | works; it cannot sign or send |
 | Export for dash-qt | phrase + passphrase (`upgradetohd`), `wallet.dat` (SQLite descriptor wallet), `dumpwallet` file, `importdescriptors` JSON; written 0600, never over an existing file |
 | Backup / restore | `.dwbackup` v1 ([`docs/contracts/dwbackup-v1.md`](contracts/dwbackup-v1.md)): one wallet, encrypted, network-bound |
