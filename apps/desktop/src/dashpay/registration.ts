@@ -302,7 +302,7 @@ export function confirmModel(
     cost,
     ...(p ? { label: t("transfer.review.rows.totalAtMost"), cap: cost } : { label: REG_COPY.confirm.offer.total }),
     lines,
-    shortfall: !p && quote.availableDuffs < quote.totalDuffs ? REG_COPY.confirm.shortfall(amount(quote.totalDuffs)) : null,
+    shortfall: !p && quote.availableDuffs < quote.totalDuffs ? REG_COPY.confirm.shortfall(amount(quote.totalDuffs)) : quote.tooManyCoins ? t("errors.detail.combineFirst") : null,
   };
 }
 
@@ -661,9 +661,13 @@ export function mayHavePaid(e: unknown, registersName: boolean): boolean {
   return !(/^(name|invitation|vault)\./.test(e.code) || UNPAID.includes(e.code) || (!registersName && UNANSWERED.includes(e.code)));
 }
 
+/** Continue of an unpaid registration whose payment would spend too many coins (`tooManyCoins`). */
+export const TOO_MANY_COINS = Symbol("tooManyCoins");
+
 /** Why a start, resume or name registration was refused, as the wizard says it; `fromPlatform`: it
  * was paid from the Platform balance, whose refusals say so first. */
 export function startErrorText(e: unknown, amount: (duffs: number) => string, discreet = false, fromPlatform = false, identityOnly = false, display?: FundingDisplay): string {
+  if (e === TOO_MANY_COINS) return t("errors.detail.combineFirst");
   const held = platformHoldText(e);
   if (held) return held;
   const platform = fromPlatform ? platformRefusalText(e, amount, identityOnly) : null;

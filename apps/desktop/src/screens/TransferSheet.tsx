@@ -815,6 +815,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const b = useBackend();
   // Max from the Dash wallet is the engine's Core Max while the field holds what it filled.
   const coreMax = isCoreRoute(route) && t.isMax(route);
+  const mixedInMax = isCoreRoute(route) ? t.mixedInMax(route) : 0;
   // Mixed coins included: `pools` here already counts the whole movable CoinJoin account in the Dash
   // wallet's figure. A typed amount above what the Dash wallet alone holds can only move as a Max:
   // the mixed leg takes the whole account, in its own step first.
@@ -895,7 +896,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
         if (!ready || amount == null) return;
         // A mixed Max moves its mixed leg first, in its own step: to Shielded directly, or to the
         // Dash wallet on the way to Platform, where the next Max then includes those coins.
-        if (coreMax && mixedMovable > 0) {
+        if (mixedInMax > 0) {
           t.close();
           moveMixedFor(b, walletId).begin(route === "coreToShielded" ? "shielded" : "wallet");
           return;
@@ -974,7 +975,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           <p className="field-hint" data-testid="transfer-include-mixed-note">
             {tr("transfer.includeMixedNote")}
             {/* A mixed Max's Continue moves only the mixed coins: said here, before the move takes over the sheet. */}
-            {coreMax && mixedMovable > 0 && <> {tr("transfer.maxMixed", { amount: briefly(mixedMovable) })}</>}
+            {mixedInMax > 0 && <> {tr("transfer.maxMixed", { amount: briefly(mixedInMax) })}</>}
           </p>
         </>
       )}

@@ -209,6 +209,8 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
       return t("dashpay.topUp.error.signer");
     case "platform.grant_exceeded":
       return t("dashpay.topUp.error.grantExceeded");
+    case "credits.coins_changed":
+      return t("transfer.maxChanged");
     case "invalid_argument": {
       // The advice, where there is some: a payment takes at most 50 coins.
       return errorMessage(e, t("dashpay.topUp.error.stoppedWith", { code: e.code }));
@@ -220,7 +222,7 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
 
 /** T8: Back is offered when another amount may pass (D17). */
 export const amountCanChange = (e: unknown) =>
-  hasCode(e, "credits.funding_insufficient") || hasCode(e, "credits.below_minimum") || hasCode(e, "platform.grant_exceeded") || hasCode(e, "credits.quote_changed");
+  hasCode(e, "credits.funding_insufficient") || hasCode(e, "credits.below_minimum") || hasCode(e, "platform.grant_exceeded") || hasCode(e, "credits.quote_changed") || hasCode(e, "credits.coins_changed");
 
 /** T8: the refusal routes to Tools ▸ Repair (D16). */
 export const routesToRepair = (e: unknown) => hasCode(e, "platform.broadcast_unknown") || isRescanFirst(e);

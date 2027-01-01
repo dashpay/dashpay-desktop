@@ -11,6 +11,7 @@ import { installFixture, type FixtureHandle } from "./index";
 import { landSend, PLATFORM_PAYEE } from "./pending";
 import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W } from "./scenarios";
 import { quotedAmount } from "../platform/quotedAmount";
+import { drainFee, LOCK_INPUT_FEE } from "./wallet";
 
 let fixture: FixtureHandle;
 let backend: IpcBackend;
@@ -652,14 +653,14 @@ describe("fixture Add from Dash wallet", () => {
     const locked = fixture.world.wallets[0].coins.find((coin) => coin.spendable)!;
     locked.userLocked = true;
     const { q, outcome } = await add(50_000_000);
-    expect(q.totalDuffs).toBe(50_001_000);
+    expect(q.totalDuffs).toBe(50_041_200);
     expect(outcome.state.kind).toBe("applied");
     expect(locked.userLocked).toBe(true);
   });
 
   it("quotes the lock fee, Platform's fee and what arrives, to the wallet's receive address", async () => {
     const q = await backend.platformFundQuote(W, { kind: "duffs", duffs: 50_000_000 });
-    expect(q).toEqual({ duffs: 50_000_000, feeDuffs: 1_000, totalDuffs: 50_001_000, feeCredits: "56000000", credits: "49944000000", to: platform().receive.address, grant: { maxDuffs: 50_001_000, maxCredits: "0" }, max: null });
+    expect(q).toEqual({ duffs: 50_000_000, feeDuffs: 41_200, totalDuffs: 50_041_200, feeCredits: "56000000", credits: "49944000000", to: platform().receive.address, grant: { maxDuffs: 50_041_200, maxCredits: "0" }, max: null });
   });
 
   it("quotes a Core Max (`all`) as core_max.rs does: every final main coin, the fee out of it, and runs only under exactly its grant", async () => {
@@ -695,8 +696,9 @@ describe("fixture Add from Dash wallet", () => {
     expect(both.max!.mixedDuffs).toBe(40_000_000);
     expect(both.max!.inputs).toBe(core.max!.inputs + 1);
     expect(both.totalDuffs).toBe(core.totalDuffs + 40_000_000);
+    // The payment that brings the mixed coin to the Dash wallet, and one more coin in the lock.
+    expect(both.feeDuffs).toBe(core.feeDuffs + 192 + LOCK_INPUT_FEE);
     expect(both.max!.leftDuffs).toBe(core.max!.leftDuffs - 40_000_000);
-    expect(both.feeDuffs).toBeGreaterThan(core.feeDuffs);
     const grant = await duffsGrant(both.totalDuffs);
     await expect(backend.platformFund(W, { kind: "allWithMixed" }, grant.id)).rejects.toMatchObject({ code: "credits.coins_changed" });
   });
@@ -989,7 +991,7 @@ describe("fixture Core Max of coins still arriving", () => {
   }
 
   it("says Max can move them once they've confirmed only from the route's smallest amount plus the lock fee", async () => {
-    const fee = 1_148;
+    const fee = drainFee(1);
     for (const [route, floor] of [["shield", 10_001], ["fund", 56_001]] as const) {
       for (const [amount, arrivingClears] of [[floor + fee, true], [floor + fee - 1, false]] as const) {
         expect(await maxOfArriving(route, amount), `${route} ${amount}`).toEqual({ kind: "maxMinimum", min: floor, duffs: 0, leftDuffs: 0, arrivingDuffs: amount, arrivingClears, arrivingBlock: null, heldDuffs: 0, otherArrivingDuffs: 0 });

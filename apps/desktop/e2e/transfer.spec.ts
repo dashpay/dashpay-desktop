@@ -391,7 +391,7 @@ test.describe("Transfer grants", () => {
     await open(page, "funded");
     await openTransfer(page, "coreToShielded");
     await page.getByTestId("transfer-amount").fill("0.001");
-    expect(await grantOf(page, "shielded-go")).toEqual({ kind: "platformOp", maxDuffs: 101_000, maxCredits: "0" });
+    expect(await grantOf(page, "shielded-go")).toEqual({ kind: "platformOp", maxDuffs: 141_200, maxCredits: "0" });
     await expect(page.getByTestId("shielded-outcome-title")).toHaveText(/^Shielded$/);
   });
 
@@ -399,7 +399,7 @@ test.describe("Transfer grants", () => {
     await open(page, "funded");
     await openTransfer(page, "coreToPlatform");
     await page.getByTestId("transfer-amount").fill("0.5");
-    expect(await grantOf(page, "platform-fund-go")).toEqual({ kind: "platformOp", maxDuffs: 50_001_000, maxCredits: "0" });
+    expect(await grantOf(page, "platform-fund-go")).toEqual({ kind: "platformOp", maxDuffs: 50_041_200, maxCredits: "0" });
     await expect(page.getByTestId("platform-fund-outcome-title")).toHaveText(/^Topped Up$/);
   });
 
@@ -443,8 +443,8 @@ test.describe("Transfer grants", () => {
   }
 
   for (const [route, go, amount, maxDuffs] of [
-    ["coreToShielded", "shielded-go", "0.001", 101_000],
-    ["coreToPlatform", "platform-fund-go", "0.5", 50_001_000],
+    ["coreToShielded", "shielded-go", "0.001", 141_200],
+    ["coreToPlatform", "platform-fund-go", "0.5", 50_041_200],
   ] as const)
     test(`Dash wallet → ${route === "coreToShielded" ? "Shielded" : "Platform"}: an amount edited after Max is an amount, its fee on top`, async ({ page }) => {
       await open(page, "funded");

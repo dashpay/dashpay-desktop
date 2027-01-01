@@ -4857,6 +4857,10 @@ writesCredits: string,
  */
 availableDuffs: number,
 /**
+ * The payment would spend more coins than it may: the start refuses it.
+ */
+tooManyCoins: boolean,
+/**
  * The grant to ask for: from the Platform or Shielded balance, the
  * funding alone (`platform.debitCredits`, the denomination), which
  * pays the names and the profile too.
@@ -5620,7 +5624,7 @@ retryLater: boolean, };
 export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
 
 /**
- * Repair's payment of every coin of a stuck move back to the wallet.
+ * Repair's payment of a stuck move's coins back to the wallet.
  */
 export type ShieldRepairCost = {
 /**
