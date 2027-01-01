@@ -2961,9 +2961,6 @@ impl SessionHub {
         }
     }
 
-    /// Applies a wallet event's balance snapshot. Returns whether the
-    /// visible balances changed.
-    ///
     /// A funding locks coins of `id` for its build alone: until
     /// [`Self::let_go_of_balance`], no balance is taken, neither an event's nor
     /// a read's. Both are called under the manager's write lock, with the
@@ -2980,6 +2977,9 @@ impl SessionHub {
         lock(&self.balance_held).contains(id)
     }
 
+    /// Applies a wallet event's balance snapshot. Returns whether the
+    /// visible balances changed.
+    ///
     /// A snapshot with locked coins may have been taken while a funding
     /// held its temporary locks ([`Self::hold_balance`]), and come after they
     /// were released: it is not applied, and the balances are read again.

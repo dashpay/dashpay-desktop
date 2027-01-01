@@ -2361,6 +2361,14 @@ mod tests {
         s.hub.wallet_state(&w).unwrap().balance.confirmed()
     }
 
+    /// What the library counts as confirmed and free, which the app doesn't
+    /// take while a funding holds its locks.
+    async fn counted(s: &NetworkSession, w: WalletId) -> u64 {
+        let wallet = s.wallet(&w).await.unwrap();
+        let state = wallet.state().await;
+        state.core_wallet.balance().confirmed()
+    }
+
     async fn locked(s: &NetworkSession, w: WalletId, outpoint: OutPoint) -> Option<bool> {
         let wallet = s.wallet(&w).await.unwrap();
         let state = wallet.state().await;
@@ -2420,6 +2428,7 @@ mod tests {
                 wallet_event(&inner, w).await;
                 assert_eq!(shown(), before, "a refresh");
                 drop(fence);
+                until(|| shown() != before).await;
                 let after = shown();
                 assert_eq!(after.locked, 0);
                 assert_eq!(after.confirmed, before.confirmed);
@@ -2427,6 +2436,15 @@ mod tests {
                 Ok(())
             }))
             .unwrap();
+    }
+
+    /// Waits for `ok`: a release put off while the manager is read, or a read
+    /// of the balances, still runs.
+    async fn until(ok: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !ok() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     /// The library hears of a payment of `duffs` to the wallet.
@@ -2526,6 +2544,7 @@ mod tests {
                 inner.reread_balances(w).await;
                 assert_eq!(shown(), before);
                 drop(second);
+                until(|| shown() != before).await;
                 assert_eq!(shown().confirmed, before.confirmed);
                 assert_eq!(shown().unconfirmed, before.unconfirmed + 10_000_000);
                 Ok(())
@@ -2533,20 +2552,20 @@ mod tests {
             .unwrap();
     }
 
-    /// A wallet with a coin the person locked: every event's balance has a
-    /// locked share and goes through a read, which shows it.
+    /// A wallet with a coin the library keeps locked: every event's balance
+    /// has a locked share and goes through a read, which shows it.
     #[test]
-    fn an_event_shows_its_payment_in_a_wallet_with_a_coin_locked_by_hand() {
+    fn an_event_shows_its_payment_in_a_wallet_with_a_locked_coin() {
         let f = crate::platform::lease::session_tests::fixture(false);
         f.credit(1, 100_000_000);
-        f.credit(2, 200_000_000);
+        let kept = f.credit(2, 200_000_000);
         let (s, w) = (Arc::clone(&f.session), f.wallet);
         let inner = Arc::clone(&s);
         f.engine
             .block_on(s.on_runtime(async move {
-                let coins = inner.utxos(w, CoinFilter::default()).await?;
-                let coin = coins.iter().find(|c| c.amount == 200_000_000).unwrap();
-                inner.lock_outpoints(w, vec![coin.outpoint]).await?;
+                let wallet = inner.wallet(&w).await?;
+                assert!(wallet.lock_outpoint(kept).await.unwrap());
+                wallet_event(&inner, w).await;
                 let wm = inner.manager()?.wallet_manager_arc();
                 let mut queue = wm.read().await.subscribe_events();
                 let shown = || inner.hub.wallet_state(&w).unwrap().balances();
@@ -2554,11 +2573,8 @@ mod tests {
                     let before = shown();
                     arrival(&inner, w, arrived).await;
                     inner.hub.apply_wallet_event(&queue.try_recv().unwrap());
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                    while shown().unconfirmed != before.unconfirmed + arrived {
-                        assert!(std::time::Instant::now() < deadline, "{:?}", shown());
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
+                    until(|| shown() != before).await;
+                    assert_eq!(shown().unconfirmed, before.unconfirmed + arrived);
                     assert_eq!(shown().locked, 200_000_000);
                     assert_eq!(shown().confirmed, 100_000_000);
                 }
@@ -2720,7 +2736,7 @@ mod tests {
                 }
                 wallet_event(&inner, w).await;
                 let under = locked(&inner, w, denom).await;
-                let during = confirmed(&inner, w);
+                let during = counted(&inner, w).await;
                 drop(fence);
                 wallet_event(&inner, w).await;
                 let after = locked(&inner, w, denom).await;
@@ -2810,7 +2826,7 @@ mod tests {
                 let before = confirmed(&inner, w);
                 let fence = funding_fence(&inner, w).await;
                 wallet_event(&inner, w).await;
-                let during = confirmed(&inner, w);
+                let during = counted(&inner, w).await;
                 let flag = locked(&inner, w, denom).await;
                 let large =
                     build_from_bip44(&inner, w, needs_both, SelectionStrategy::LargestFirst).await;
