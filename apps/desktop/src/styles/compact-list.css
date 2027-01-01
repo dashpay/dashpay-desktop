@@ -180,6 +180,27 @@
   line-height: var(--dw-type-body-line);
 }
 
+/* A switch or a stepper never gives way, so a word longer than the room beside it can't hold the row open: it would
+   push the control past the edge, and the page would move sideways. useNameFit draws the name smaller (`--name-fit`),
+   or lets its words break. */
+[data-layout="compact"] :is(.checkbox-row, .stepper-row).ph-item.ph-row > .ph-item-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .checkbox-row.ph-item.ph-row > .ph-item-title,
+[data-layout="compact"] .stepper-row.ph-item.ph-row .stepper-row-title {
+  font-size: calc(var(--dw-type-body-size) * var(--name-fit, 1));
+}
+
+[data-layout="compact"] .stepper-row.ph-item.ph-row .stepper-row-note {
+  font-size: calc(var(--dw-type-footnote-size) * var(--name-fit, 1));
+}
+
+[data-layout="compact"] :is(.checkbox-row, .stepper-row)[data-breaks] > .ph-item-title {
+  hyphens: auto;
+}
+
 [data-layout="compact"] :is(.ph-group, .more-group) .ph-item-note,
 [data-layout="compact"] .page-settings .settings-card .ph-item-note {
   color: var(--dw-role-text-secondary);
