@@ -21,6 +21,7 @@ use tokio_util::codec::Framed;
 
 use super::*;
 use crate::kill9;
+use crate::send::route_more::{Answer, By};
 
 const PASS: &[u8] = b"pass phrase";
 const KEPT: &str = "send-route-more:";
@@ -1047,6 +1048,113 @@ fn a_payment_in_a_block_or_locked_is_sent_while_it_waits_for_its_answer() {
     }
 }
 
+impl Fixture {
+    fn kept(&self, id: &str) -> String {
+        self.setting(&format!("{KEPT}{id}")).unwrap_or_default()
+    }
+
+    /// A payment whose answer is awaited is seen in a block meanwhile, and the
+    /// wait ends: with what the network says, or without an answer.
+    fn seen_in_a_block_while_it_waits(peer: &Peer, accepted: bool) -> (Self, RouteRecord, Txid) {
+        let wait = if accepted { 600 } else { 25 };
+        let (f, record, txid) = handed_to(&[peer], &Arc::default(), wait);
+        f.mined_in_chain(6, f.sent_tx(&record.id));
+        f.noted_in_a_block(&record.id, txid);
+        assert!(f.session.payment_is_waiting(), "it still waits");
+        if accepted {
+            f.took(txid);
+        }
+        until("the wait is over", || !f.session.payment_is_waiting());
+        assert!(f.kept(&record.id).contains("mined"), "accepted {accepted}");
+        (f, record, txid)
+    }
+
+    fn replaces_the_block(&self) {
+        crate::mempool_sync_tests::deliver(&self.engine, &self.session, self.wallet, |wm| {
+            Box::pin(async move {
+                wm.truncate_above(5).unwrap();
+            })
+        });
+        self.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
+    }
+}
+
+/// A payment that was seen in a block while its answer was awaited stays recorded
+/// that way, whatever the wait ends with.
+#[test]
+fn a_payment_seen_in_a_block_while_it_waits_stays_recorded_that_way() {
+    for accepted in [false, true] {
+        let peer = Peer::new();
+        let (f, record, txid) = Fixture::seen_in_a_block_while_it_waits(&peer, accepted);
+        let f = f.reopen();
+        assert_eq!(f.state_of(&record.id), sent_as(txid), "accepted {accepted}");
+    }
+}
+
+/// It goes by its block from then on: one that is replaced says nothing any more.
+#[test]
+fn a_payment_seen_in_a_block_while_it_waits_goes_by_that_block() {
+    let peer = Peer::new();
+    let (f, record, txid) = Fixture::seen_in_a_block_while_it_waits(&peer, true);
+    f.replaces_the_block();
+    f.eventually("another block is there", &record.id, &unknown(txid));
+}
+
+/// Resume of a payment that a block has by the time it begins takes nothing back.
+#[test]
+fn resume_leaves_what_a_block_says() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    let (reached, looked) = std::sync::mpsc::channel();
+    let (go, release) = tokio::sync::oneshot::channel();
+    *f.session.route_auto.resume_looked.lock().unwrap() = Some((reached, release));
+    let (session, wallet, id) = (Arc::clone(&f.session), f.wallet, record.id.clone());
+    let resumed = (f.session.rt).spawn(async move { session.route_resume(wallet, &id).await });
+    looked.recv_timeout(Duration::from_secs(60)).unwrap();
+    f.mined_in_chain(6, f.sent_tx(&record.id));
+    f.noted_in_a_block(&record.id, txid);
+    go.send(()).unwrap();
+    let _ = f.engine.block_on(resumed).unwrap();
+    assert!(f.kept(&record.id).contains("mined"));
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+/// Only the chain says anything else of a payment that was seen in a block: that it
+/// is final, that another block has it, or that its block is gone.
+#[test]
+fn only_the_chain_replaces_what_a_block_says() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(unanswered());
+    let f = f.reopen();
+    let paid = f.sent_tx(&record.id);
+    f.mined_in_chain(6, paid.clone());
+    f.noted_in_a_block(&record.id, txid);
+    let mined = f.kept(&record.id);
+    let note = |answer, by| {
+        let id = txid.to_string();
+        let noted = (f.session).route_note_answer(f.wallet, &record.id, &id, answer, by);
+        f.engine.block_on(noted).unwrap();
+        f.kept(&record.id)
+    };
+    let another = Answer::Mined {
+        height: 7,
+        block: dashcore::BlockHash::from_byte_array([7; 32]),
+    };
+    for answer in [Answer::Asked, Answer::Unknown, Answer::Taken] {
+        assert_eq!(note(answer, By::HandOff), mined, "{answer:?}");
+    }
+    for (answer, says) in [(another, "\"height\":7"), (Answer::Unknown, "\"unknown\"")] {
+        let kept = note(answer, By::Chain);
+        assert!(kept.contains(says), "{kept}");
+    }
+
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+    assert_eq!(f.kept(&record.id), mined);
+    crate::mempool_sync_tests::instant_lock(&f.engine, &f.session, f.wallet, &paid);
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+    assert!(f.kept(&record.id).contains("\"taken\""), "final");
+}
+
 /// Resume after the wait hands over the very same transaction, and a late word of
 /// it is its answer: the recipient is paid once.
 #[test]
@@ -1173,8 +1281,10 @@ fn a_removal_that_fails_says_nothing_of_a_payment_that_is_resumed() {
     f.resume(&record.id).unwrap();
     let got = || one.got.lock().unwrap().len() + two.got.lock().unwrap().len();
     until("a peer has it again", || got() > 1);
-    // From some seconds after the hand-over on Resume itself waits for the answer.
-    std::thread::sleep(Duration::from_secs(4));
+    until("Resume waits for the answer", || {
+        f.session.route_auto.resume_waits(&txid)
+    });
+    assert!(f.kept(&record.id).contains("\"asked\""));
     let wipe = (f.session.vault())
         .authorize(
             GrantPurpose::Wipe,
@@ -1185,8 +1295,9 @@ fn a_removal_that_fails_says_nothing_of_a_payment_that_is_resumed() {
     (crate::wallets::FAIL_DELETE_IN.lock().unwrap()).push(f.session.data_dir().to_path_buf());
     let removal = f.session.remove_wallet(f.wallet, wipe.id);
     f.engine.block_on(removal).unwrap_err();
-    // Resume notes what came of its wait.
-    std::thread::sleep(Duration::from_secs(2));
+    until("Resume notes what came of its wait", || {
+        f.kept(&record.id).contains("\"unknown\"")
+    });
     let f = f.reopen();
     assert_eq!(f.state_of(&record.id), unknown(txid));
 }
@@ -1531,9 +1642,9 @@ fn a_block_a_lock_or_an_acceptance_ends_what_nobody_could_tell() {
             }
         }
         f.eventually(how, &record.id, &sent_as(txid));
-        let unknown = crate::send::route_more::Answer::Unknown;
+        let unknown = Answer::Unknown;
         let id = txid.to_string();
-        let late = (f.session).route_note_answer(f.wallet, &record.id, &id, unknown);
+        let late = (f.session).route_note_answer(f.wallet, &record.id, &id, unknown, By::HandOff);
         f.engine.block_on(late).unwrap();
         assert_eq!(
             f.state_of(&record.id),
@@ -1565,7 +1676,8 @@ fn a_payment_whose_transaction_the_wallet_lost_can_only_be_put_away() {
             f.wallet,
             &record.id,
             &txid.to_string(),
-            crate::send::route_more::Answer::Unknown,
+            Answer::Unknown,
+            By::HandOff,
         ))
         .unwrap();
     let gone = RouteState::Unknown {

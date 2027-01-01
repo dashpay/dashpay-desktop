@@ -82,7 +82,7 @@ use dashcore::hashes::sha256;
 use serde::{Deserialize, Serialize};
 
 use super::payout::PayoutSignature;
-use super::route_more::{self, Answer, RouteMore};
+use super::route_more::{self, Answer, By, RouteMore};
 use super::{Asks, FeeMode, Recipient, SendFailure, TxDraft, validate_recipients};
 use crate::coins::{CoinFilter, CoinInfo};
 use crate::hand_over::Again;
@@ -366,6 +366,16 @@ pub(crate) struct RouteAutoRuntime {
             tokio::sync::oneshot::Receiver<()>,
         )>,
     >,
+    /// Tests: holds the next Resume between its look and what it notes (reached,
+    /// release).
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) resume_looked: Mutex<
+        Option<(
+            std::sync::mpsc::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     /// Tests: how many reads and sends were in line for the route lock.
     #[cfg(test)]
     pub(crate) in_line: std::sync::atomic::AtomicUsize,
@@ -404,6 +414,13 @@ impl RouteAutoRuntime {
             }
             stays
         });
+    }
+
+    /// Whether Resume of `txid` waits for its answer.
+    #[cfg(test)]
+    pub(crate) fn resume_waits(&self, txid: &Txid) -> bool {
+        let handed = self.handed.lock().unwrap();
+        (handed.get(txid)).is_some_and(|handed| Arc::strong_count(&handed.heard) > 1)
     }
 
     fn arm(&self, key: AutoKey) {
@@ -1176,7 +1193,7 @@ impl NetworkSession {
                     _ => Answer::Taken,
                 };
                 if answer != Some(now) {
-                    self.route_store_answer(wallet, &record.id, &txid, now)
+                    self.route_store_answer(wallet, &record.id, &txid, now, By::Chain)
                         .await;
                 }
                 if step2 == Step2::Final {
@@ -1200,7 +1217,7 @@ impl NetworkSession {
                 // Another block replaced it, which the headers know before the
                 // wallet does: nobody can tell again, also at the next start.
                 if !step2.paid() {
-                    self.route_store_answer(wallet, &record.id, &txid, Answer::Unknown)
+                    self.route_store_answer(wallet, &record.id, &txid, Answer::Unknown, By::Chain)
                         .await;
                 }
                 None
@@ -1222,7 +1239,7 @@ impl NetworkSession {
                 return RouteState::Sending { txid };
             }
             // Stored: a sync that falls behind again takes nothing back.
-            self.route_store_answer(wallet, &record.id, &txid, Answer::Unknown)
+            self.route_store_answer(wallet, &record.id, &txid, Answer::Unknown, By::HandOff)
                 .await;
         }
         RouteState::Unknown {
@@ -1231,8 +1248,15 @@ impl NetworkSession {
         }
     }
 
-    async fn route_store_answer(&self, wallet: WalletId, id: &str, txid: &str, answer: Answer) {
-        if let Err(e) = self.route_note_answer(wallet, id, txid, answer).await {
+    async fn route_store_answer(
+        &self,
+        wallet: WalletId,
+        id: &str,
+        txid: &str,
+        answer: Answer,
+        by: By,
+    ) {
+        if let Err(e) = (self.route_note_answer(wallet, id, txid, answer, by)).await {
             tracing::warn!(%txid, error = %e, "a two-step payment's answer was not stored");
         }
     }
@@ -2006,13 +2030,14 @@ impl NetworkSession {
         };
         let id_of = txid.to_string();
         if let Some(answer) = answer {
-            self.route_store_answer(wallet, id, &id_of, answer).await;
+            self.route_store_answer(wallet, id, &id_of, answer, By::HandOff)
+                .await;
         }
         // Accepted while that was stored; from the drop on, a late acceptance
         // stores itself.
         drop(handing);
         if answer == Some(Answer::Unknown) && accepted() {
-            self.route_store_answer(wallet, id, &id_of, Answer::Taken)
+            self.route_store_answer(wallet, id, &id_of, Answer::Taken, By::HandOff)
                 .await;
         }
         self.hub.pump.mark_history(wallet, None);
@@ -2034,7 +2059,7 @@ impl NetworkSession {
         if self.route_handed(of.0, &of.1) {
             return;
         }
-        (self.route_store_answer(of.0, &of.1, &txid.to_string(), Answer::Taken)).await;
+        (self.route_store_answer(of.0, &of.1, &txid.to_string(), Answer::Taken, By::HandOff)).await;
         self.hub.pump.mark_history(of.0, None);
     }
 
@@ -2078,7 +2103,15 @@ impl NetworkSession {
         // The client that got it before, if this session handed it over.
         let had = self.hand_over.run_of(&txid);
         let handing = self.route_hands(wallet, id, txid);
-        (self.route_store_answer(wallet, id, &txid.to_string(), Answer::Asked)).await;
+        #[cfg(test)]
+        {
+            let held = self.route_auto.resume_looked.lock().unwrap().take();
+            if let Some((reached, release)) = held {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
+        (self.route_store_answer(wallet, id, &txid.to_string(), Answer::Asked, By::HandOff)).await;
         // What refuses it at once is told here; one that waits for another
         // Resume, or for an SPV client that runs anew, takes a while.
         let at_once = had != Some(run) && mine.is_some();
