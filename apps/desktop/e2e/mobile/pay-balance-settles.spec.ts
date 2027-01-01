@@ -64,6 +64,40 @@ const TITLES = {
   en: { unknown: "Payment status unknown", sent: "Payment sent", notSent: "Payment not sent", finish: { sent: "Done", notSent: "Back to payment" }, show: "Show in Activity", close: "Close" },
 } as const;
 
+/** Records every press and pick, and when the From sheet opens and closes. Once, the amount under it stayed locked after a
+ * pick, and nothing said why: if it happens again, the failure says what the page saw. */
+async function recordPicks(page: Page) {
+  await page.evaluate(() => {
+    const log: string[] = [];
+    (window as unknown as { __picks: string[] }).__picks = log;
+    const say = (what: string) => log.push(`${Math.round(performance.now())} ${what}`);
+    const name = (t: EventTarget | null) => {
+      const el = t instanceof Element ? t : null;
+      return `${el?.tagName.toLowerCase()} in ${el?.closest<HTMLElement>("[data-testid]")?.dataset.testid}`;
+    };
+    for (const type of ["pointerdown", "pointerup", "pointercancel", "touchstart", "touchend", "touchcancel", "click", "change"])
+      window.addEventListener(type, (e) => say(`${type} ${name(e.target)}${e.defaultPrevented ? " prevented" : ""}`), { capture: true, passive: true });
+    let was = "";
+    new MutationObserver(() => {
+      const now = `${document.querySelector('[data-testid="pay-from-fold-sheet"]') ? "From open" : "From closed"}, paid from ${document.querySelector<HTMLElement>('[data-testid="pay-from"]')?.dataset.source}`;
+      if (now !== was) say((was = now));
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-source"] });
+  });
+}
+
+/** Taps the amount; where it stays locked, fails with what holds it and what was pressed. */
+async function tapAmount(page: Page) {
+  await page.getByTestId("pay-amount").tap({ timeout: 12_000 }).catch(async (e: Error) => {
+    const seen = await page.evaluate(() => {
+      const holds: string[] = [];
+      for (let el = document.querySelector<HTMLElement>('[data-testid="pay-amount"]'); el; el = el.parentElement) if (el.inert) holds.push(`${el.tagName.toLowerCase()}.${el.className}`);
+      const sheets = [...document.querySelectorAll<HTMLElement>(".sheet")].map((el) => `${el.dataset.testid} ${[...el.attributes].map((a) => a.name).filter((n) => n.startsWith("data-") && n !== "data-testid").join(" ")}`);
+      return [`locked by: ${holds.join(", ") || "nothing"}`, `sheets: ${sheets.join("; ") || "none"}`, ...(window as unknown as { __picks: string[] }).__picks.slice(-60)].join("\n");
+    });
+    throw new Error(`the amount can't be tapped after the pick\n${seen}\n${e.message}`);
+  });
+}
+
 for (const { name, lang } of CASES)
   for (const outcome of ["sent", "notSent"] as const)
     for (const [w, h] of [[360, 640], [390, 844]] as const)
@@ -78,12 +112,13 @@ for (const { name, lang } of CASES)
               c.profile = null;
               c.usernames = [long];
             }, LONG);
+          await recordPicks(page);
           await tab(page, "contacts");
           await page.getByTestId("contacts-group-contacts").getByTestId("contact-row").filter({ hasText: name }).first().tap();
           await page.getByTestId("contact-pay").tap();
           await page.getByTestId("pay-from-fold").tap();
           await page.getByTestId("pay-from-platform").tap();
-          await page.getByTestId("pay-amount").tap();
+          await tapAmount(page);
           for (const k of "0.1") await page.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
           await page.getByTestId("pay-continue").tap();
           await page.getByTestId("pay-balance-go").waitFor();

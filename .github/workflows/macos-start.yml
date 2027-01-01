@@ -1,0 +1,136 @@
+name: Candidate starts on macOS
+
+# Opens every published release candidate on an Intel and on an Apple silicon Mac (#3153). For weeks the app didn't start on
+# Intel Macs (#3146), and nobody noticed, because every check opened it on Apple silicon. The Release run opens each half of the
+# app before it is signed; this opens what people download. It always runs from main, once the tag's Release run has ended, so it
+# takes no Mac from the build or the signing. A candidate is never held by it. One that release-publish-signed.yml publishes later
+# (DW_SIGN_RC=1) has to be opened by hand.
+#   check   is that run a candidate's, and is its disk image published? (ios-testflight-tag.sh, macos-start.sh)
+#   open    macos-qa.yml on each Mac, up to its step `welcome`: the disk image's origin, checksum, signatures and notarization, a
+#           window, and Welcome. It spends nothing and doesn't wait for the app tests.
+#   again   starts ios-testflight-again.yml when GitHub had no free Mac for it; never after a job that ran.
+#   report  opens the issue "Nightly failure: a candidate's start on macOS" when it failed, or comments on it, and closes it with
+#           the next that starts. A run by hand changes no issue.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release candidate to open, vX.Y.Z-rc.N
+        type: string
+        required: true
+
+run-name: Start of ${{ github.event.workflow_run.head_branch || inputs.tag }} on macOS
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Is this a published candidate?
+    # Saves a runner for the many other Release runs; the scripts decide.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')
+      && contains(github.event.workflow_run.head_branch, '-rc.')) }}
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.published.outputs.go }}
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
+          DRY_RUN: "true"
+        run: ci/github/ios-testflight-tag.sh
+      - name: Is its disk image published?
+        id: published
+        if: ${{ steps.tag.outputs.go == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: ci/github/macos-start.sh
+
+  open:
+    name: Open it (${{ matrix.mac }})
+    needs: check
+    if: ${{ needs.check.outputs.go == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [intel, arm64]
+    uses: ./.github/workflows/macos-qa.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+      sha: ${{ needs.check.outputs.sha }}
+      mac: ${{ matrix.mac }}
+      only: welcome
+
+  again:
+    name: Did GitHub drop a job?
+    needs: [check, open]
+    # GitHub calls a dropped job "abandoned" here, also when it is `check`, which then says nothing about the tag.
+    # Only main's script gets the write permission: a manual run on another branch ends in `check`.
+    if: >-
+      ${{ always() && github.ref == 'refs/heads/main' && needs.open.result != 'success' && (needs.check.outputs.go == 'true'
+      || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    outputs:
+      dropped: ${{ steps.look.outputs.dropped }}
+      again: ${{ steps.look.outputs.again }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start it again if so
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ github.event.workflow_run.head_branch || inputs.tag }}
+          REPEAT_AS: ${{ github.event_name == 'workflow_run' && 'macos-start' || 'macos-start-by-hand' }}
+        run: ci/github/ios-testflight-again.sh check
+
+  report:
+    name: Report a candidate that doesn't start
+    needs: [check, open, again]
+    if: >-
+      ${{ always() && github.event_name == 'workflow_run' && needs.again.outputs.again != 'true'
+      && (needs.check.outputs.go == 'true' || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.again.outputs.dropped == 'true' && 'dropped' || needs.open.result }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ci/github/ios-testflight-issue.sh "$RESULT" "a candidate's start on macOS" "$TAG" "$RUN" "was not seen to start on both kinds of Mac"

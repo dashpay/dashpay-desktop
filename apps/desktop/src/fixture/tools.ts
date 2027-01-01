@@ -739,5 +739,5 @@ const sameOutpoint = (a: OutPoint, b: OutPoint) => a.txid === b.txid && a.vout =
 function setLocks(w: FixtureWallet, outpoints: OutPoint[], locked: boolean) {
   for (const u of w.coins)
     if (outpoints.some((o) => sameOutpoint(o, u.outpoint)) && !u.reserved)
-      Object.assign(u, { userLocked: locked, spendable: !locked && u.confirmations > 0 });
+      Object.assign(u, { userLocked: locked, lockedByHand: locked, spendable: !locked && u.confirmations > 0 });
 }

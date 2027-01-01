@@ -24,7 +24,7 @@ mod contact;
 #[cfg(test)]
 mod contact_tests;
 #[cfg(test)]
-mod flow_tests;
+pub(crate) mod flow_tests;
 pub(crate) mod payout;
 pub(crate) mod plan;
 pub(crate) mod psbt;
@@ -960,6 +960,8 @@ pub struct TxDraft {
     /// pooled with other coins, signed as a CoinJoin payment is.
     coinjoin_exempt: bool,
     check_dispatch_exclusions: bool,
+    /// When the library got it, where it goes on with it on its own.
+    pub(crate) goes_on: Mutex<Option<std::time::Instant>>,
     /// Stands in for the library's broadcast, so the leased hand-off runs
     /// end to end without SPV (E0-04 L5, review P2a r1 F3).
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -1295,6 +1297,7 @@ impl NetworkSession {
             exempt,
             coinjoin_exempt,
             check_dispatch_exclusions,
+            goes_on: Mutex::new(None),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             broadcaster: Mutex::new(None),
         }))
@@ -2863,6 +2866,8 @@ impl TxDraft {
         // After an Abandon since it was prepared it is asked again: nothing is
         // sent, and it is released. Held until its sent mark is stored.
         let asks = (prepared.asks.as_ref()).filter(|_| *prepared.phase() == Phase::Pending);
+        #[cfg(test)]
+        crate::coins::pause_at(&self.session.hub.pause_hand_over).await;
         // One from the Shielded balance that is being sent is on no record yet:
         // it is waited for while nothing is held.
         if let Some(asks) = asks
@@ -3235,12 +3240,14 @@ impl TxDraft {
             }
             Ok::<_, EngineError>((wallet, seam))
         };
+        let entered = &std::sync::OnceLock::new();
         // `Phase::Broadcasting` keeps abandon and drop away while the
         // broadcast awaits the network (up to about a minute).
         let handed = self
             .session
             .leases
             .hand_off(deadline, ready, |(wallet, seam)| async move {
+                let _ = entered.set(std::time::Instant::now());
                 let tx = tx?;
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 if let Some(seam) = seam {
@@ -3265,6 +3272,7 @@ impl TxDraft {
             // Never entered at or past the deadline.
             HandOff::NotEntered => return Err(SendFailure::Cancelled.into()),
             HandOff::Cut => {
+                *self.goes_on.lock().unwrap() = entered.get().copied();
                 return Err(SendFailure::BroadcastUnknown {
                     reason: "the lease's deadline passed during the hand-off".into(),
                 }

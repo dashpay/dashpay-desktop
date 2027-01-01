@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, ty
 import { useQuery } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
 import { useBackend } from "../../api/queries";
+import { usePlatformReach } from "../../api/syncItems";
 import { navigate, openPaymentRequest } from "../../app/ui";
 import { useDebounced } from "../../app/useDebounced";
 import { DashButton, Glyph, VisuallyHidden } from "../../components/basics";
@@ -16,6 +17,7 @@ import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
 import { initials, NETWORK_DEBOUNCE_MS, NETWORK_LIMIT, NETWORK_LIMIT_MAX, NETWORK_SHOWN, networkPrefix, publicly, relationTitle, SEARCH_DEBOUNCE_MS } from "../../contacts/model";
 import { useNetworkSearch, useScreenScanMode } from "../../contacts/queries";
+import { marked, useAskedAgain } from "../../contacts/searchWait";
 import { useUsernameCheck } from "../../dashpay/queries";
 import { shortAddress } from "../../format/tx";
 import { useT } from "../../i18n";
@@ -125,14 +127,17 @@ export function RecipientField({
   const check = directRecipient(parsed) && address === null && external === null && !selectedRecipient && !disabled ? parsed.text : "";
   const checked = useDebounced(check, SETTLE_MS);
   const bareSolana = bareSolanaAllowed(owner);
+  const platform = usePlatformReach(walletId);
   const resolution = useQuery({
     queryKey: ["pay-recipient", walletId, network, checked, bareSolana] as const,
-    queryFn: () => resolveRecipient(b, walletId, network, parseRecipientInput(checked), bareSolana),
+    queryFn: () => marked(() => resolveRecipient(b, walletId, network, parseRecipientInput(checked), bareSolana), platform.now),
     enabled: check !== "" && check === checked && (parsed.kind !== "userLink" || identity !== null),
     retry: false,
     staleTime: parsed.kind === "userLink" ? 0 : Infinity,
     gcTime: 0,
   });
+  // A username's code read before the app was ready to look them up: it goes on once it is.
+  const resolutionWaits = useAskedAgain(check && check === checked && resolution.isError && !resolution.isFetching ? resolution.error : null, platform.reach, () => resolution.refetch({ cancelRefetch: false }))?.early === true;
   const resolved = check && check === checked && !resolution.isFetching && !resolution.isError ? resolution.data : null;
   useEffect(() => {
     if (resolved?.kind === "address") onAddress(resolved, check);
@@ -285,7 +290,7 @@ export function RecipientField({
   const invalid = addressOnly && parsed.kind === "userLink" ? t("pay.error.invalidAddress")
     : fallbackMatched ? null
     : resolved?.kind === "invalid" ? resolved.error
-    : check && check === checked && resolution.isError ? errorMessage(resolution.error)
+    : check && check === checked && resolution.isError && !resolutionWaits ? errorMessage(resolution.error)
     : problem ? problem.text
     : namesFinished && unmatched && !username.isLoading ? t("pay.error.invalidAddress")
     : null;
@@ -729,7 +734,7 @@ export function RecipientField({
                     if (!phone) inputRef.current?.focus();
                   }}>{t("pay.contact.retry")}</DashButton>
                 </>
-              ) : checking || unpicked ? <span className="pay-scan-hint">{waitsFor ?? t(unpicked === "starting" ? "pay.contact.starting" : unpicked && remote.waits ? "dashpay.wait.network" : "pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
+              ) : checking || unpicked ? <span className="pay-scan-hint">{waitsFor ?? t(unpicked === "starting" ? "pay.contact.starting" : (unpicked ? remote.waits : resolutionWaits) ? "dashpay.wait.network" : "pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
           )
         )}
       </div>

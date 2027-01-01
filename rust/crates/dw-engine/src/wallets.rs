@@ -495,6 +495,7 @@ impl NetworkSession {
                 .remove_from_manager(&this.leases, &live.manager, &live.appdb, id)
                 .await?;
             this.hub.forget_wallet(&id);
+            this.route_auto.forget_wallet(id);
             this.clear_coinjoin_rounds_history(id);
             this.coin_fences.forget(&id);
             this.platform.forget(&id);

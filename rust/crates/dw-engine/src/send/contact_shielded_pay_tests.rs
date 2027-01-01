@@ -207,6 +207,27 @@ fn a_shielded_payout_unshields_to_the_contacts_reserved_address() {
     );
 }
 
+/// The Shielded balance's check is the Dash wallet's: a contact who published
+/// only a payment address is paid, and one whose name changed is not.
+#[test]
+fn a_shielded_payout_reaches_a_contact_who_published_only_an_address() {
+    let f = fixture(false);
+    let lib = f.hooked();
+    let platform = f.gated(TrustMode::Enforcing, Proof::Verified);
+    let document = |name| profile_document(name, &[ProfilePaymentAddressKind::Shielded]);
+    let cached = platform.answer_profile_document(id(BOB), document(None));
+    f.cache_profile(BOB, cached.expect("the library holds the address"));
+    let paid = f.shielded(&lib, BOB, &f.credits_grant()).unwrap();
+    assert_eq!(paid.state, PayoutState::Sent);
+
+    let cached = platform.answer_profile_document(id(BOB), document(Some("Bob")));
+    f.cache_profile(BOB, cached.unwrap());
+    platform.answer_profile_document(id(BOB), document(Some("Mallory")));
+    let refused = f.shielded(&lib, BOB, &f.credits_grant()).unwrap_err();
+    assert_eq!(code(&refused), "platform.context_unavailable");
+    assert_eq!(lib.withdrawn_to().len(), 1, "paid once");
+}
+
 /// P9 and the double submit: an unconfirmed spend is pending and holds the
 /// contact against a second payment from every source, the same grant
 /// again included; the Repair acknowledgement settles nothing; only the

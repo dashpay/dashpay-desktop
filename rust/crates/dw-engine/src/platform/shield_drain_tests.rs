@@ -889,7 +889,7 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
     excluded.coin.reserved = true;
     excluded.coin.excluded = Some(crate::ExclusionReason::PendingUnproven);
     // Dust protection's: not in the list at all, confirmed or not.
-    let mut dust = mixed(11, false, cj);
+    let mut dust = mixed(11, true, cj);
     dust.coin.user_locked = true;
     dust.coin.dust_locked = true;
     let mut dust_arriving = dust.clone();

@@ -220,7 +220,7 @@ pub(super) fn set_avatar(properties: &mut ProfileProperties, avatar: Published) 
 /// The profile the library caches for a document of `properties`, as its
 /// own fetch parses one (`fetch_contact_profiles_chunk`): an avatar URL it
 /// would not trust dropped, and `None` when no field is left.
-fn library_profile(properties: &ProfileProperties) -> Option<DashPayProfile> {
+pub(super) fn library_profile(properties: &ProfileProperties) -> Option<DashPayProfile> {
     let text = |key: &str| {
         (properties.get(key).and_then(Value::as_str))
             .filter(|s| !s.is_empty())
@@ -590,6 +590,17 @@ mod gone_tests {
         assert_eq!(cached.core_payment_address, Some(core));
         assert_eq!(cached.platform_payment_address, Some(platform));
         assert_eq!(cached.shielded_address, Some(orchard));
+
+        let document = ProfileDocument {
+            id: id(2),
+            revision: 1,
+            properties: props,
+        };
+        let read = super::super::tips::addresses(Some(&document), dashcore::Network::Testnet);
+        assert!(
+            read.core.is_some() && read.platform.is_some() && read.shielded.is_some(),
+            "someone who is no contact is paid at these: {read:?}"
+        );
     }
 
     /// #263: a profile update, for a wallet gone from the manager, fails; no

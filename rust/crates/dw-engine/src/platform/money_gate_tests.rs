@@ -8,18 +8,24 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dpp::address_funds::{OrchardAddress, PlatformAddress};
+use dpp::document::{Document, DocumentV0};
 use dpp::identity::{IdentityPublicKey, KeyID};
+use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 use dw_appdb::AppDb;
-use platform_wallet::ContactRequest;
+use platform_wallet::wallet::identity::DashPayProfile;
+use platform_wallet::{ContactRequest, ProfilePaymentAddressKind};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::errors::PlatformError;
 use super::money_gate::{GateEnv, Refusal, Signals, Waits, recheck, run};
+use super::profiles::{ProfileProperties, library_profile};
 use super::provenance::Provenance;
 use super::reverify::{self, Held, Refetcher, ShownProfile};
 use super::runtime::{LockView, guard};
+use super::shielded_tests::ABANDON_MAINNET;
 use super::trust::{self, BoxFuture, Rule5, TrustMode};
 use crate::{NetworkSession, WalletId};
 
@@ -80,15 +86,31 @@ impl FakePlatform {
     }
 
     /// Platform holds `id`'s DashPay profile as `profile`.
-    pub(crate) fn answer_profile(
-        &self,
-        id: Identifier,
-        profile: &platform_wallet::wallet::identity::DashPayProfile,
-    ) {
+    pub(crate) fn answer_profile(&self, id: Identifier, profile: &DashPayProfile) {
         self.answer(&[Held::Profile {
             id,
             shown: ShownProfile::of(profile),
         }]);
+    }
+
+    /// Platform holds `id`'s `profile` document with `properties`. Returns
+    /// the profile the library caches for it.
+    pub(crate) fn answer_profile_document(
+        &self,
+        id: Identifier,
+        properties: ProfileProperties,
+    ) -> Option<DashPayProfile> {
+        let cached = library_profile(&properties);
+        let shown = ShownProfile::from_document(&Document::V0(DocumentV0 {
+            properties,
+            ..Default::default()
+        }));
+        let profiles = &mut guard(&self.answers).profiles;
+        match shown {
+            Some(shown) => profiles.insert(id, shown),
+            None => profiles.remove(&id),
+        };
+        cached
     }
 
     /// Platform holds exactly what `held` says.
@@ -366,6 +388,29 @@ async fn recheck_on(world: &Arc<World>, platform: &Arc<FakePlatform>) -> Result<
     recheck(world, move || Ok(fetch), waits()).await
 }
 
+/// A `profile` document's properties: `name` set as the display name, and a
+/// valid address published for each of `addresses`.
+pub(crate) fn profile_document(
+    name: Option<&str>,
+    addresses: &[ProfilePaymentAddressKind],
+) -> ProfileProperties {
+    let address = |kind: ProfilePaymentAddressKind| match kind {
+        ProfilePaymentAddressKind::Core => [&[0][..], &[7; 20]].concat(),
+        ProfilePaymentAddressKind::Platform => PlatformAddress::P2pkh([8; 20]).to_bytes(),
+        ProfilePaymentAddressKind::Shielded => OrchardAddress::from_bech32m_string(ABANDON_MAINNET)
+            .unwrap()
+            .to_raw_bytes()
+            .to_vec(),
+    };
+    (addresses.iter())
+        .map(|kind| {
+            let bytes = address(*kind);
+            (kind.property_name_of(&bytes).into(), Value::Bytes(bytes))
+        })
+        .chain(name.map(|name| ("displayName".into(), Value::Text(name.into()))))
+        .collect()
+}
+
 fn platform_holding(held: &[Held], proof: Proof) -> Arc<FakePlatform> {
     let platform = FakePlatform::new(proof);
     platform.answer(held);
@@ -599,6 +644,53 @@ async fn a_differing_refetch_records_nothing() {
         left.iter()
             .all(|h| !matches!(h, Held::ContactRequest(r) if r.created_at == 1_000))
     );
+}
+
+/// A contact who published only a payment address is held with a profile that
+/// shows nothing, and their document shows nothing either: the two match. What
+/// one side shows and the other does not still refuses.
+#[tokio::test(start_paused = true)]
+async fn a_profile_with_only_a_payment_address_verifies() {
+    use ProfilePaymentAddressKind::{Core, Platform, Shielded};
+    type Published = (Option<&'static str>, &'static [ProfilePaymentAddressKind]);
+    const NOTHING: Published = (None, &[]);
+    const SHIELDED: Published = (None, &[Shielded]);
+    const BOB: Published = (Some("Bob"), &[Shielded]);
+    const MALLORY: Published = (Some("Mallory"), &[Shielded]);
+    for (library, on_platform, verifies) in [
+        (SHIELDED, SHIELDED, true),
+        ((None, &[Core][..]), (None, &[Core][..]), true),
+        ((None, &[Platform][..]), (None, &[Platform][..]), true),
+        (SHIELDED, NOTHING, true),
+        (BOB, BOB, true),
+        (BOB, SHIELDED, false),
+        (BOB, NOTHING, false),
+        (BOB, MALLORY, false),
+        (SHIELDED, MALLORY, false),
+    ] {
+        let id = Identifier::from([2; 32]);
+        let platform = FakePlatform::new(Proof::Verified);
+        let document = |(name, addresses): Published| profile_document(name, addresses);
+        let cached = platform.answer_profile_document(id, document(library));
+        platform.answer_profile_document(id, document(on_platform));
+        let shown = ShownProfile::of(&cached.unwrap());
+        let held = Held::Profile { id, shown };
+        let world = World::new(vec![held.clone()], true);
+        let passed = gate(&world, &platform, Rule5::Enforce).await;
+        let want = if verifies {
+            Ok(())
+        } else {
+            Err(Refusal::Unverified)
+        };
+        let case = format!("held {library:?}, on Platform {on_platform:?}");
+        assert_eq!(passed, want, "{case}");
+        assert_eq!(world.verified(), verifies, "{case}");
+
+        platform.set_proof(Proof::Unverified);
+        let world = World::new(vec![held], true);
+        let unproved = gate(&world, &platform, Rule5::Enforce).await;
+        assert_eq!(unproved, Err(Refusal::Unverified), "unproved: {case}");
+    }
 }
 
 /// Race: another task (the background re-fetch) records the payee while

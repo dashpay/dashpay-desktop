@@ -1673,7 +1673,7 @@ fn inspect(dir: &Path, live: &LiveState) -> Result<Found> {
 }
 
 /// SQLite read the store as corrupt or as not a database.
-fn damaged(e: &rusqlite::Error) -> bool {
+pub(crate) fn damaged(e: &rusqlite::Error) -> bool {
     matches!(
         e.sqlite_error_code(),
         Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)

@@ -253,7 +253,7 @@ test("IOS-050 C8: an accept that went through with a payment that did not says b
   // Only the accept needed the Dash wallet: this one is paid as any other, from Shielded first.
   await expect(page.getByTestId("pay-balance-confirm")).toContainText("from your Shielded balance");
   await authorize(page, page.getByTestId("pay-balance-go"));
-  await expect(page.getByTestId("pay-balance-outcome-title")).toContainText(/sent/i);
+  await expect(page.getByTestId("pay-balance-outcome-title")).toHaveAttribute("data-state", "sent");
   expect(await world(page, (w) => w.leases.filter((l) => l.flow === "acceptAndPay"))).toHaveLength(1);
 });
 

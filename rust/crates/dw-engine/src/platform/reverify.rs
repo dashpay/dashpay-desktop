@@ -65,8 +65,9 @@ impl ShownProfile {
     }
 
     /// A `profile` document's fields as platform-wallet caches them. `None`
-    /// when no field is set: the library stores no profile then.
-    fn from_document(doc: &Document) -> Option<Self> {
+    /// when no field is set: it shows nothing. The library still holds a
+    /// profile if the document publishes a payment address ([`check`]).
+    pub(super) fn from_document(doc: &Document) -> Option<Self> {
         let props = doc.properties();
         let text = |key: &str| {
             props
@@ -334,8 +335,9 @@ pub(super) async fn check(h: &Held, fetch: &dyn Refetcher) -> Check {
             Held::Identity { id, keys } => {
                 (fetch.identity_keys(*id).await).map(|fetched| fetched.as_ref() == Some(keys))
             }
+            // An absent profile and an empty one show the same: nothing.
             Held::Profile { id, shown } => {
-                (fetch.profile(*id).await).map(|fetched| fetched.as_ref() == Some(shown))
+                (fetch.profile(*id).await).map(|fetched| fetched.unwrap_or_default() == *shown)
             }
             Held::Label {
                 label,

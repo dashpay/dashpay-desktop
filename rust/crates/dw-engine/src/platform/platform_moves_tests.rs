@@ -1210,6 +1210,24 @@ impl World {
         Self::over(Fixture::new(0))
     }
 
+    /// [`Self::new`] with a wallet of a phrase the host generated and then
+    /// imported, the way the app makes its wallets.
+    fn generated() -> Self {
+        let mut f = Fixture::new(0);
+        let phrase =
+            dw_vault::mnemonic::generate(12, dw_vault::mnemonic::Language::English).unwrap();
+        let s = Arc::clone(&f.s);
+        f.wallet = (f.engine)
+            .block_on(async move {
+                let none = zeroize::Zeroizing::new(Vec::new());
+                let phrase = zeroize::Zeroizing::new(phrase.to_vec());
+                s.import_generated_wallet(phrase, none, crate::ImportOptions::default())
+                    .await
+            })
+            .unwrap();
+        Self::over(f)
+    }
+
     /// [`Self::new`] on a session with Platform on, so a proved protocol
     /// version reaches the pre-check.
     pub(crate) fn with_platform() -> Self {
@@ -1424,6 +1442,139 @@ fn created_wallet_records_incoming_received_before_first_read() {
             DASH
         )]
     );
+}
+
+/// As above for a phrase the host generated and then imported, the way the
+/// app makes its wallets (#3242): what was at an address before the first
+/// read is one incoming row, in the next start too, and what comes later
+/// another.
+#[test]
+fn an_imported_new_phrase_records_incoming_received_before_first_read() {
+    let mut w = World::generated();
+    let addr = w.address(0);
+    let row = |credits| {
+        (
+            PlatformActivityKind::Incoming,
+            bech32m(&addr, Network::Regtest),
+            credits,
+        )
+    };
+    w.net.fund(addr, 2 * DASH);
+    assert_eq!(kinds(&w.activity()), [row(2 * DASH)]);
+    w.reopen();
+    w.net.tick();
+    assert_eq!(kinds(&w.activity()), [row(2 * DASH)], "listed once");
+    w.net.fund(addr, DASH);
+    assert_eq!(kinds(&w.activity()), [row(DASH), row(2 * DASH)]);
+}
+
+/// The wallet's own transfers before its first activity read are no
+/// "Received on Platform" (#3242): what the Dash wallet added is its own
+/// row, still listed once after a restart, and only a later rise is
+/// incoming.
+#[test]
+fn a_generated_wallets_fund_before_the_first_read_is_one_row() {
+    let mut w = World::generated();
+    let (a, id) = (w.address(0), w.f.wallet);
+    let to = bech32m(&a, Network::Regtest);
+    let lock = (
+        dashcore::OutPoint::new("ab".repeat(32).parse().unwrap(), 0),
+        1_000_000,
+    );
+    let (s, at) = (Arc::clone(&w.f.s), to.clone());
+    (w.f.engine)
+        .block_on(async move { record_fund(&s, id, lock, at, 2 * DASH, true).await })
+        .unwrap();
+    w.net.fund(a, 2 * DASH);
+    let (s, at) = (Arc::clone(&w.f.s), to.clone());
+    (w.f.engine)
+        .block_on(async move { fund_applied(&s, id, lock, at, (2 * DASH, false)).await })
+        .unwrap();
+    let added = [(PlatformActivityKind::FromCore, to, 2 * DASH)];
+    let first = w.activity();
+    assert_eq!(kinds(&first), added);
+    assert_eq!(first[0].state, PlatformActivityState::Done);
+    w.reopen();
+    w.net.tick();
+    assert_eq!(kinds(&w.activity()), added);
+    w.net.fund(a, DASH);
+    assert_eq!(incoming_total(&w.activity()), DASH);
+}
+
+/// The same for a transfer from Shielded, first read while it is pending
+/// or once it is done.
+#[test]
+fn a_generated_wallets_unshield_before_the_first_read_is_one_row() {
+    use dw_appdb::dispatch::ArtifactStatus;
+    for read_pending in [true, false] {
+        let mut w = World::generated();
+        let a = w.address(0);
+        w.arm_unshield(1, a, 2 * DASH).unwrap();
+        w.net.fund(a, 2 * DASH);
+        let row = [(
+            PlatformActivityKind::FromShielded,
+            bech32m(&a, Network::Regtest),
+            2 * DASH,
+        )];
+        if read_pending {
+            assert_eq!(kinds(&w.activity()), row);
+        }
+        w.settle_unshield(1, ArtifactStatus::Executed);
+        let done = w.activity();
+        assert_eq!(kinds(&done), row, "{read_pending}");
+        assert_eq!(done[0].state, PlatformActivityState::Done);
+        w.reopen();
+        w.net.tick();
+        assert_eq!(kinds(&w.activity()), row, "{read_pending}");
+        w.net.fund(a, DASH);
+        assert_eq!(incoming_total(&w.activity()), DASH, "{read_pending}");
+    }
+}
+
+/// The same for a registration's refund, on the address its create named.
+#[test]
+fn a_generated_wallets_registration_refund_before_the_first_read_is_one_row() {
+    let mut w = World::generated();
+    let fallback = published_fallback(&w);
+    let address = parse(&fallback).unwrap();
+    let draft = insert_shielded_row(&w, &fallback, "keys_prepared", true);
+    w.net.fund(address, DASH);
+    w.arm_refund_for(draft, 9, address, 2 * DASH, (0, w.height()));
+    let refund = [(PlatformActivityKind::RegistrationRefund, fallback, DASH)];
+    assert_eq!(kinds(&w.activity()), refund);
+    w.reopen();
+    w.net.tick();
+    assert_eq!(kinds(&w.activity()), refund);
+    w.net.fund(address, DASH);
+    assert_eq!(incoming_total(&w.activity()), DASH);
+}
+
+/// Received, then all of it moved to the Dash wallet before the first
+/// activity read: the move's own read lists what was received, and the fee
+/// left over on the address is not incoming.
+#[test]
+fn a_generated_wallets_move_all_before_the_first_read_records_both() {
+    let mut w = World::generated();
+    let a = w.address(0);
+    w.net.fund(a, 3 * DASH);
+    let out = w.move_all(&w.f.grant(3 * DASH)).unwrap();
+    assert_eq!(out.state, PlatformActivityState::Done);
+    let estimate = Limits::at(PlatformVersion::latest()).unwrap().fee(1);
+    assert_eq!(w.net.credits(a), estimate - w.net.fee());
+    assert!(w.net.credits(a) > 0);
+    for _ in 0..2 {
+        let activity = w.activity();
+        assert_eq!(activity.len(), 2, "{activity:?}");
+        let incoming = find(&activity, PlatformActivityKind::Incoming);
+        assert_eq!(incoming.credits, 3 * DASH);
+        let moved = find(&activity, PlatformActivityKind::MoveToCore);
+        assert_eq!(
+            (moved.state, moved.credits),
+            (PlatformActivityState::Done, 3 * DASH)
+        );
+        w.reopen();
+        w.net.tick();
+    }
 }
 
 /// A restored wallet whose first read runs while a funded address is held

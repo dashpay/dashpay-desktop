@@ -747,6 +747,7 @@ pub(crate) async fn stuck<L: TopUpLib>(
                     .and_then(|i| identity_at(&identities, i))
                     .cloned(),
                 identity_index: identity_index.unwrap_or(u32::MAX),
+                worked_on: (session.leases.lock_worked_on(wallet, &step)).map(|t| t.to_string()),
                 step,
                 state,
             }

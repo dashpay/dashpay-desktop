@@ -3,6 +3,7 @@
 
 mod copy_table;
 mod crash;
+mod damaged_file;
 mod fixtures;
 mod load_dump;
 mod log_race;

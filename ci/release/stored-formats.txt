@@ -61,6 +61,11 @@ rust/crates/dw-walletconnect/src/persistence.rs STORE_VERSION
 # Nor is what is kept beside the record of a two-step payment there (send/route_more.rs: send-route-more:). The record stays
 # as 1.0.0 to 1.0.2 write it, so that they show the payment as they always did: they can cancel it until its second step was
 # handed over, and dismiss it. They leave the entry
+# Nor is the block of a payout to a contact from the Platform or the Shielded balance (platform/payout_blocks.rs:
+# payout_block:<reference>, as height:hash), in the wallet's local settings, which no backup holds. An older app ignores it: it
+# counts such a payout as it always did. A newer one notes the block when it sees it
+# Nor is the mark of a phrase made here, wallet.generated_here (platform/bringup.rs): an older app doesn't read it
+# and takes the wallet for a restored one, as it did before
 
 # Orders, sealed in app.sqlite without a version. A status the older app does not know can hide every order from it
 rust/crates/dw-app/src/api/dex/mod.rs type:DexOrder

@@ -14,7 +14,7 @@ use platform_wallet_storage::{
 use crate::adopters::Adopters;
 use crate::classify::{Classification, ForkState, Stage, classify};
 use crate::error::{Result, StoreUpgradeError};
-use crate::snapshot::STORE_FILES;
+use crate::snapshot::{STORE_FILES, damaged};
 use crate::sql::{map_sqlite, open_existing, open_immutable};
 
 /// What a network directory's `wallet.sqlite` is to this build.
@@ -149,26 +149,11 @@ fn check(
     if non_empty(&side(network_dir, "-wal")) || non_empty(&side(network_dir, "-journal")) {
         return Ok(Precheck::NeedsLockedCheck);
     }
-    let path = wallet_path(network_dir);
-    let checked = open_immutable(&path)
-        .map_err(map_sqlite("open wallet.sqlite read-only"))
-        .and_then(|conn| classify(&conn, adopters));
-    let found = match checked {
-        Err(StoreUpgradeError::Sqlite { source, .. })
-            if matches!(
-                source.sqlite_error_code(),
-                Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
-            ) =>
-        {
-            return Ok(Precheck::Refuse {
-                reason: StoreUpgradeError::SnapshotSourceDamaged {
-                    store: STORE_FILES[0].into(),
-                    detail: source.to_string(),
-                },
-            });
-        }
-        other => other?,
-    };
+    let found = classify_file(
+        "open wallet.sqlite read-only",
+        open_immutable(&wallet_path(network_dir)),
+        adopters,
+    )?;
     match found {
         Classification::Fork(state) if state.stage != Stage::Migrated => {
             if let Some(refused) = refuse_unopenable_file(network_dir)? {
@@ -189,10 +174,12 @@ fn check_locked(
         return Ok(early);
     }
     let copy = ScratchCopy::of(network_dir)?;
-    let conn = open_existing(&copy.wallet).map_err(map_sqlite("open the wallet.sqlite copy"))?;
-    let found = classify(&conn, adopters);
-    drop(conn);
-    match found? {
+    let found = classify_file(
+        "open the wallet.sqlite copy",
+        open_existing(&copy.wallet),
+        adopters,
+    )?;
+    match found {
         Classification::Fork(state) if state.stage != Stage::Migrated => {
             match refuse_unopenable_file(network_dir)? {
                 Some(refused) => Ok(refused),
@@ -200,6 +187,28 @@ fn check_locked(
             }
         }
         other => Ok(verdict(other)),
+    }
+}
+
+/// [`classify`] on `wallet.sqlite`, or on its copy with the log applied. A
+/// file SQLite reads as corrupt or as no database is refused as damaged: a
+/// retry reads it the same way. Any other error stays an error.
+pub(crate) fn classify_file(
+    context: &'static str,
+    opened: rusqlite::Result<rusqlite::Connection>,
+    adopters: &Adopters,
+) -> Result<Classification> {
+    match opened
+        .map_err(map_sqlite(context))
+        .and_then(|conn| classify(&conn, adopters))
+    {
+        Err(StoreUpgradeError::Sqlite { source, .. }) if damaged(&source) => Ok(
+            Classification::Refuse(StoreUpgradeError::SnapshotSourceDamaged {
+                store: STORE_FILES[0].into(),
+                detail: source.to_string(),
+            }),
+        ),
+        found => found,
     }
 }
 

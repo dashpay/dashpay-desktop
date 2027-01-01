@@ -132,12 +132,16 @@ on:
       - .github/workflows/release-sign-stable.yml
       - .github/workflows/windows-artifact-signing-dry-run.yml
       - .github/workflows/ios-testflight*.yml
+      - .github/workflows/macos-qa.yml
+      - .github/workflows/macos-start.yml
       - ci/**
       - docs/release/MOBILE-CANDIDATES.md
       - scripts/sign-stable-release*.sh
       - packaging/**
       - rust/crates/dw-app/linux/**
       - rust/crates/dw-app/tauri.conf.json
+      - rust/.cargo/config.toml
+      - rust/crates/dw-desktop/build.rs
   schedule:
     - cron: "47 2 * * *"
   workflow_dispatch:
@@ -210,6 +214,7 @@ jobs:
       - run: ci/github/tauri-bundler-tools-test.sh
       - run: python3 -I ci/github/appimage-runtime-test.py
       - run: python3 -I ci/github/macos-rpath-check-test.py
+      - run: python3 -I ci/github/macos-start-test.py
       - run: ci/github/release-build-facts-test.sh
       - run: ci/github/release-preempt-test.sh
       - run: python3 -I ci/github/android-registrar-check-test.py
@@ -488,6 +493,7 @@ jobs:
             echo "::error::the dmg's app is $archs, not universal (arm64 and x86_64)" >&2
             exit 1
           }
+          python3 -I ci/github/macos-rpath-check.py "$app/Contents/MacOS/dashpay-desktop"
           codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier"
           (cd "$RUNNER_TEMP/app" && find "DashPay Desktop.app" | LC_ALL=C sort)
           plutil -p "$app/Contents/Info.plist"

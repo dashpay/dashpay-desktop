@@ -2163,6 +2163,20 @@ impl LeaseTable {
         self.stuck_steps(wallet, "topup/", top_up_step_order, |_, _, _| true)
     }
 
+    /// The tracked lock of funding `step` while the call that signed it runs.
+    /// `None` once it ended, however it did, and where the step's lock isn't
+    /// known.
+    pub(crate) fn lock_worked_on(&self, wallet: WalletId, step: &str) -> Option<Txid> {
+        self.with_j(|i, _| {
+            let [lock] = i.fence.signed_locks(&wallet, step) else {
+                return None;
+            };
+            let tracked =
+                (i.mode_b.snapshots.get(&wallet)?.rows.iter()).any(|r| r.txid == lock.txid);
+            (tracked && funding_call_of(i, wallet, step)).then_some(lock.txid)
+        })
+    }
+
     /// `wallet`'s shield funding steps (`shield/<k>/funding`, a shield's or
     /// a drain's) that the funding gate holds as possibly sent, as
     /// [`Self::stuck_top_up_steps`]: each refuses every later shield and
@@ -2480,6 +2494,8 @@ impl Resumer for SessionTracked {
         if session.wallet_platform_held(wallet) {
             return Resumed::NotRun;
         }
+        #[cfg(test)]
+        session.leases.stops.at_pass().await;
         let Ok(w) = session.wallet(&wallet).await else {
             return Resumed::NotRun;
         };
@@ -2510,6 +2526,12 @@ impl Resumer for SessionTracked {
         let wait = None;
         #[cfg(test)]
         let wait = *session.platform.resume_wait.lock().unwrap();
+        #[cfg(test)]
+        let await_asset_lock_resume = {
+            let stops = Arc::clone(&session.leases.stops);
+            let state = Arc::clone(w.wallet_manager());
+            move |gate, resume| await_asset_lock_resume(gate, stops.watched(txid, state, resume))
+        };
         drop(session);
         match await_asset_lock_resume(gate, async move {
             w.asset_locks().resume_asset_lock(&out_point, wait).await
@@ -2637,6 +2659,7 @@ impl NetworkSession {
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        check_funding_call(lease, &step, key, &fence)?;
         let snapshot = self.fenced_coins(&fence).await?;
         self.exclude_funding_under_fence(&fence, &snapshot).await?;
         self.quoted_funding_call_permit(lease, label, inputs_duffs, Some(0), step, key, fence)
@@ -2671,34 +2694,8 @@ impl NetworkSession {
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        let own_key = check_funding_call(lease, &step, key, &fence)?;
         let refuse = |detail: String| Err(PlatformError::InvalidArgument { detail });
-        if fence.wallet_id() != lease.wallet() {
-            return refuse("the coin fence is another wallet's".into());
-        }
-        if !is_funding_step(&step) {
-            return refuse(format!("{step} is not a funding step"));
-        }
-        let own_key = if step.starts_with("topup/") {
-            Some((AssetLockFundingType::IdentityTopUp, "top-up"))
-        } else if step.starts_with("shield/") {
-            Some((
-                AssetLockFundingType::AssetLockShieldedAddressTopUp,
-                "shield",
-            ))
-        } else if step.starts_with("paddr/") {
-            Some((
-                AssetLockFundingType::AssetLockAddressTopUp,
-                "Platform address fund",
-            ))
-        } else {
-            None
-        };
-        if let Some((funding_type, flow)) = own_key
-            && key.funding_type != funding_type
-        {
-            return refuse(format!("{key:?} is no {flow}'s funding key"));
-        }
-        let top_up = own_key.is_some();
         let wallet = lease.wallet();
         let fee_bound_worst = match fee_bound_worst {
             Some(bound) => bound,
@@ -2708,7 +2705,7 @@ impl NetworkSession {
             return Err(LeaseError::FundingBlocked(FundingBlock::RowsUnknown).into());
         }
         match self.leases.draft_key(wallet, &step) {
-            _ if top_up => {}
+            _ if own_key => {}
             Some(d) if d.matches(&key) => {}
             Some(_) => return refuse(format!("{key:?} is not the funding key of {step}'s draft")),
             None => return refuse(format!("{step}'s draft has no funding key")),
@@ -2738,6 +2735,44 @@ impl NetworkSession {
                 e => e.into(),
             })
     }
+}
+
+/// Refuses a funding call whose fence, step or key is another's; whether the
+/// step has a funding key of its own, so that it needs no draft's.
+fn check_funding_call(
+    lease: &Lease,
+    step: &str,
+    key: FundingKey,
+    fence: &CoinFence,
+) -> Result<bool, PlatformError> {
+    let refuse = |detail: String| Err(PlatformError::InvalidArgument { detail });
+    if fence.wallet_id() != lease.wallet() {
+        return refuse("the coin fence is another wallet's".into());
+    }
+    if !is_funding_step(step) {
+        return refuse(format!("{step} is not a funding step"));
+    }
+    let own_key = if step.starts_with("topup/") {
+        Some((AssetLockFundingType::IdentityTopUp, "top-up"))
+    } else if step.starts_with("shield/") {
+        Some((
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            "shield",
+        ))
+    } else if step.starts_with("paddr/") {
+        Some((
+            AssetLockFundingType::AssetLockAddressTopUp,
+            "Platform address fund",
+        ))
+    } else {
+        None
+    };
+    if let Some((funding_type, flow)) = own_key
+        && key.funding_type != funding_type
+    {
+        return refuse(format!("{key:?} is no {flow}'s funding key"));
+    }
+    Ok(own_key.is_some())
 }
 
 /// Logs what [`LeaseTable::note_spent_nullifiers`] did: each marker cleared,

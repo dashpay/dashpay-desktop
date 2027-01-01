@@ -294,22 +294,36 @@ export async function lateFrames(page: Page, ms = 500) {
 
 export type TransferRoute = "coreToShielded" | "coreToPlatform" | "coreToMixing" | "shieldedToCore" | "shieldedToPlatform" | "platformToCore" | "platformToShielded";
 
+/** Opens `row`'s list and picks `option`. The row is brought into view a frame before the press: pressed in the frame that
+ * scrolls it, as a script can and a finger can't, its list would close on that scroll. */
+async function pickFrom(page: Page, row: string, option: string) {
+  const choice = page.getByTestId(option);
+  if (!(await choice.isVisible())) {
+    await page.getByTestId(row).scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.getByTestId(row).click();
+  }
+  await choice.click();
+}
+
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */
 export async function openTransfer(page: Page, route: TransferRoute) {
   const body = page.getByTestId("transfer-body");
-  await page.getByTestId("shortcut-transfer").click();
-  await body.waitFor();
+  let presses = 0;
+  await expect(async () => {
+    if (!(await body.isVisible())) {
+      await page.getByTestId("shortcut-transfer").click({ timeout: 2_000 });
+      if (++presses > 1) console.log(`Transfer's shortcut needed press ${presses}`);
+    }
+    await body.waitFor({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   if (route === "platformToCore" || route === "platformToShielded" || route === "shieldedToCore" || route === "shieldedToPlatform") {
     const pool = route === "platformToCore" || route === "platformToShielded" ? "platform" : "shielded";
-    if (!(await page.getByTestId(`transfer-picker-${pool}`).isVisible())) await page.getByTestId("transfer-from").click();
-    await page.getByTestId(`transfer-picker-${pool}`).click();
-    if ((await body.getAttribute("data-route")) !== route) {
-      await page.getByTestId("transfer-to").click();
-      await page.getByTestId(route === "shieldedToPlatform" ? "transfer-picker-platform" : route === "platformToShielded" ? "transfer-picker-shielded" : "transfer-picker-core").click();
-    }
+    await pickFrom(page, "transfer-from", `transfer-picker-${pool}`);
+    if ((await body.getAttribute("data-route")) !== route)
+      await pickFrom(page, "transfer-to", route === "shieldedToPlatform" ? "transfer-picker-platform" : route === "platformToShielded" ? "transfer-picker-shielded" : "transfer-picker-core");
   } else if ((await body.getAttribute("data-route")) !== route) {
-    await page.getByTestId("transfer-to").click();
-    await page.getByTestId(route === "coreToShielded" ? "transfer-picker-shielded" : route === "coreToMixing" ? "transfer-picker-mixing" : "transfer-picker-platform").click();
+    await pickFrom(page, "transfer-to", route === "coreToShielded" ? "transfer-picker-shielded" : route === "coreToMixing" ? "transfer-picker-mixing" : "transfer-picker-platform");
   }
   await expect(body).toHaveAttribute("data-route", route);
 }
@@ -407,8 +421,14 @@ export async function expectWatchOnlyPayment(page: Page) {
   await expect(sheet).toHaveCount(0);
 }
 
-/** Pay: opens one of the form's folded sections, "Add note" (`pay-add-note`) or "Advanced"
- * (`pay-more-options`), by its button in the options row, unless it is already open. */
+/** The sheet is drawn where it stays. WebKit, when busy, can end its slide by the clock and draw it part way a moment
+ * longer: it looks still, and a press begun there ends on another row as it jumps to its place, so nothing is clicked. */
+const inPlace = (sheet: Locator) =>
+  expect.poll(() => sheet.evaluate((el) => {
+    const at = getComputedStyle(el).transform;
+    return at === "none" || Math.abs(new DOMMatrixReadOnly(at).m42) < 0.5;
+  })).toBe(true);
+
 /** On Send, for a test about the Dash wallet's payment: picks the Dash wallet where the form is left to the wallet's own
  * choice, which is Shielded first. A balance the test picked itself, or a form with none to pick, stays as it is. */
 export async function sendFromDash(page: Page) {
@@ -422,11 +442,14 @@ export async function sendFromDash(page: Page) {
     if ((await page.getByTestId("pay-from-fold-sheet").count()) === 0) await fold.click();
     await expect(page.getByTestId("pay-from-core")).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
+  if (folded) await inPlace(page.getByTestId("pay-from-fold-sheet"));
   await page.getByTestId("pay-from-core").click();
   await expect(from).toHaveAttribute("data-source", "core");
   if (folded) await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
 }
 
+/** Pay: opens one of the form's folded sections, "Add note" (`pay-add-note`) or "Advanced"
+ * (`pay-more-options`), by its button in the options row, unless it is already open. */
 export async function openPaySection(page: Page, section: "pay-add-note" | "pay-more-options") {
   const toggle = page.getByTestId(`${section}-toggle`);
   await toggle.waitFor();

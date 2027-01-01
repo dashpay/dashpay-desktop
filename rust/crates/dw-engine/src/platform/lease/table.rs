@@ -376,6 +376,8 @@ pub struct LeaseTable {
     pub(crate) test_hold_rows: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     #[cfg(test)]
     pub(in crate::platform) test_begin_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    #[cfg(test)]
+    pub(crate) stops: Arc<super::resume::Stops>,
     /// Tests: holds the next shielded artifact's write before it runs.
     #[cfg(test)]
     pub(crate) hold_artifact_write: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -440,6 +442,8 @@ impl LeaseTable {
             test_hold_rows: Default::default(),
             #[cfg(test)]
             test_begin_waiting: Default::default(),
+            #[cfg(test)]
+            stops: Default::default(),
             #[cfg(test)]
             hold_artifact_write: Default::default(),
             #[cfg(test)]

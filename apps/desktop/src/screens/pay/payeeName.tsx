@@ -6,27 +6,32 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBackend } from "../../api/queries";
+import { usePlatformReach } from "../../api/syncItems";
 import { type Named } from "../../contacts/model";
+import { marked, useAskedAgain } from "../../contacts/searchWait";
 import { payeeOf, type Payee } from "./contact";
 
 /** An answer older than this is asked for again when a review opens. */
 const FRESH_MS = 5 * 60_000;
 
-/** Whether `who`'s username is still theirs: `null` until Platform answers, and when it did not.
+/** Whether `who`'s username is still theirs: `null` until Platform answers, and when it did not. Asked before the app was
+ * ready, or offline, it is asked again by itself.
  * `recheck`, as a review opens: asks again after a failure or an old answer. */
 export function useNameStillTheirs(walletId: string, who: Named | null): { theirs: boolean | null; recheck: () => void } {
   const b = useBackend();
   const client = useQueryClient();
   const username = who?.username?.trim() || null;
+  const { reach, now } = usePlatformReach(walletId);
   const queryKey = ["payeeName", walletId, who?.contact, username] as const;
   const answer = useQuery({
     queryKey,
-    queryFn: async () => (await b.resolveUser(walletId, username!))?.identity === who!.contact,
+    queryFn: () => marked(async () => (await b.resolveUser(walletId, username!))?.identity === who!.contact, now),
     enabled: username !== null,
     retry: false,
     staleTime: Infinity,
     gcTime: 0,
   });
+  useAskedAgain(answer.isError && !answer.isFetching ? answer.error : null, reach, () => answer.refetch({ cancelRefetch: false }));
   return {
     theirs: answer.isError ? null : (answer.data ?? null),
     recheck: () => {

@@ -6243,7 +6243,12 @@ identity: string | null,
 /**
  * `maybeSent` or `willBeSent`.
  */
-state: DispatchStateName, };
+state: DispatchStateName,
+/**
+ * Its lock's txid while the top-up that signed it runs: a pending
+ * top-up with nothing to repair.
+ */
+workedOn: string | null, };
 
 /**
  * Why a proposal whose fee confirmed is not submitted (yet).
