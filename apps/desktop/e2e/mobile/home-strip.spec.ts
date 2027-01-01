@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "./base";
 import { LANGS } from "../languageFit";
+import { failOnResizeLoops } from "../resizeLoops";
 import { openPhone, settle } from "./phone";
+
+failOnResizeLoops();
 
 // On a short phone Home's balances are side by side. Whatever the amounts, their unit, the text size and the language,
 // each is whole and clear of every glyph and text around it: one that is cut or touches a glyph can be misread.
@@ -65,6 +68,7 @@ for (const width of [320, 360])
     });
 
     test(`long amounts step down or take a second line, never too small, ${width} wide, text ×${scale}`, async ({ page }) => {
+      test.slow(); // it opens Home four times, with five balances each
       const found: string[] = [];
       for (const [unit, extra] of [["dash", ""], ["dash in Arabic", "&lang=ar"], ["milliDash", "&unit=milliDash"], ["duffs", "&unit=duffs"]]) {
         await open(page, width, scale, extra);
@@ -113,3 +117,91 @@ for (const width of [320, 360])
       expect(found).toEqual([]);
     });
   }
+
+/** From the page's first frame, counts those drawn with the balances, and of them those in the web font (`inFont`), and notes
+ * each in which they do not fit: the strip scrolls sideways, or two balances on a line touch. Read by an observer made anew
+ * in every frame, so after the page's own have fitted it. */
+const watchFrames = (page: Page) =>
+  page.addInitScript(() => {
+    const seen = { drawn: 0, inFont: 0, wrong: [] as string[] };
+    (window as unknown as { __strip: typeof seen }).__strip = seen;
+    const look = () => {
+      const strip = document.querySelector<HTMLElement>('[data-testid="hero-breakdown"]');
+      const cells = [...(strip?.querySelectorAll(".breakdown-cell") ?? [])].map((cell) => cell.getBoundingClientRect());
+      if (!strip || cells.length === 0 || strip.clientWidth === 0) return;
+      seen.drawn++;
+      const type = getComputedStyle(strip.querySelector(".breakdown-amount") ?? strip);
+      const size = type.fontSize;
+      if ([...document.fonts].some((face) => face.status === "loaded" && face.weight === type.fontWeight)) seen.inFont++;
+      if (strip.scrollWidth > strip.clientWidth) seen.wrong.push(`frame ${seen.drawn}: ${strip.scrollWidth} in ${strip.clientWidth}, at ${size}`);
+      cells.forEach((a, n) => {
+        for (const b of cells.slice(n + 1)) if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4 && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5) seen.wrong.push(`frame ${seen.drawn}: two balances overlap, at ${size}`);
+      });
+    };
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:fixed;left:0;top:0;height:1px;width:1px;visibility:hidden";
+    let last: ResizeObserver | null = null;
+    const frame = () => {
+      last?.disconnect();
+      if (!probe.isConnected) document.body?.append(probe);
+      last = new ResizeObserver(look);
+      last.observe(probe);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+
+const drawn = (page: Page) => page.evaluate(() => (window as unknown as { __strip: { drawn: number; inFont: number; wrong: string[] } }).__strip);
+
+/** Opens Home with the web font held back until it is drawn without it; `arriving` runs between the two. */
+async function fontLate(page: Page, width: number, extra: string, arriving?: () => Promise<void>) {
+  const waiting: (() => void)[] = [];
+  let held = true;
+  await page.route(/\.woff2?(\?|$)/, async (route) => {
+    if (held) await new Promise<void>((go) => waiting.push(go));
+    await route.continue();
+  });
+  await page.setViewportSize({ width, height: 568 });
+  // The page's load waits for the font: Home is drawn before it.
+  const opened = openPhone(page, "funded", "light", extra);
+  await expect(page.getByTestId("breakdown-platform")).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(400);
+  expect(waiting.length, "fonts held back").toBeGreaterThan(0);
+  await arriving?.();
+  held = false;
+  for (const go of waiting.splice(0)) go();
+  await opened;
+  await settle(page);
+  // An idle WebKit draws nothing, and fits nothing, until it has to: a picture makes it.
+  await page.screenshot();
+}
+
+// The web font, arriving after Home is drawn, widens the amounts and they step down. The browser reports no loop of the
+// observer that fits them (`failOnResizeLoops`). Apart from the test below: what watches the frames there hides a loop.
+for (const width of [320, 360])
+  test(`a web font that arrives late fits the balances again, with no resize loop, ${width} wide`, async ({ page }) => {
+    const amount = page.getByTestId("hero-breakdown").locator(".breakdown-amount").first();
+    const wide = () => amount.evaluate((el) => `${getComputedStyle(el).fontSize} ${el.getBoundingClientRect().width.toFixed(1)}`);
+    let before = "";
+    await fontLate(page, width, "&textScale=1.3", async () => void (before = await wide()));
+    expect(await wide(), "drawn in the web font").not.toBe(before);
+    expect((await read(page)).wrong).toEqual([]);
+  });
+
+// In every frame drawn with the balances they fit, before the web font and from the frame it is first drawn in.
+for (const width of [320, 360])
+  for (const scale of SCALES)
+    for (const unit of ["dash", "milliDash"])
+      test(`the balances fit in every frame, the web font late, ${width} wide, text ×${scale}, ${unit}`, async ({ page }, info) => {
+        await watchFrames(page);
+        let before = { drawn: 0, inFont: 0 };
+        await fontLate(page, width, `&textScale=${scale}${unit === "dash" ? "" : `&unit=${unit}`}`, async () => void (before = await drawn(page)));
+        expect((await read(page)).wrong).toEqual([]);
+        const frames = await drawn(page);
+        expect(frames.wrong).toEqual([]);
+        expect(before.inFont, "frames in the web font while it is held back").toBe(0);
+        const webkit = info.project.name === "iphone-webkit";
+        test.skip(webkit && frames.inFont === 0, "this WebKit drew no frame in the web font");
+        if (!webkit) expect(before.drawn, "frames before the font").toBeGreaterThan(0);
+        expect(frames.inFont, "frames in the web font").toBeGreaterThan(0);
+      });
