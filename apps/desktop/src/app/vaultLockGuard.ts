@@ -299,10 +299,12 @@ export function startVaultLockGuard(
   };
 
   const onReturn = () => {
-    if (!away) return;
+    const counted = away;
     away = false;
-    if (disposed || timer.expireIfDue()) return;
-    timer.disarm();
+    if (disposed || (counted && timer.expireIfDue())) return;
+    if (counted) timer.disarm();
+    // A window that was hidden, or a page in a browser: as the shell's `front` below.
+    if (!walletGateClosed()) readMoneyAgain(client);
   };
 
   // The shell keeps the clock from here (its `presence`): a deadline started here goes.

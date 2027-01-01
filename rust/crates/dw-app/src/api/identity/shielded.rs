@@ -1453,6 +1453,7 @@ mod tests {
         let reviewed = ReviewedMove {
             total_credits: 3,
             expected_duffs: Some(2),
+            transitions: 1,
         };
         for reviewed in [None, Some(reviewed)] {
             let own = MovePurposeName::what(Some(MovePurposeName::Own), None, reviewed);
@@ -1636,7 +1637,7 @@ impl MovePurposeName {
 }
 
 /// What the review of the user's own move out of Shielded showed: the quote's
-/// `totalCredits` and `expectedDuffs`.
+/// `totalCredits`, `expectedDuffs` and `transitions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewedMove {
@@ -1645,6 +1646,7 @@ pub struct ReviewedMove {
     pub total_credits: u64,
     #[ts(type = "number | null")]
     pub expected_duffs: Option<u64>,
+    pub transitions: u32,
 }
 
 impl From<ReviewedMove> for engine::ReviewedMove {
@@ -1652,10 +1654,12 @@ impl From<ReviewedMove> for engine::ReviewedMove {
         let ReviewedMove {
             total_credits,
             expected_duffs,
+            transitions,
         } = r;
         Self {
             total_credits,
             expected_duffs,
+            transitions,
         }
     }
 }

@@ -417,6 +417,15 @@ describe("the shielded flow", () => {
       expect([c.flow.step, c.flow.notice]).toEqual(["confirm", null]);
     });
 
+    it("keeps Cancel while the engine does not know the move yet", async () => {
+      const c = await checking(async () => false);
+      c.flow.cancelCheck();
+      await new Promise((r) => setTimeout(r));
+      expect([c.flow.canCancel, c.flow.cancelTooLate]).toEqual([true, false]);
+      c.end(appError("platform.unavailable" as never));
+      await c.going;
+    });
+
     it("says that a cancel came too late, and changes nothing else", async () => {
       const c = await checking(async () => false);
       at(c.flow, c.id(), "checkTransfer");
@@ -1126,7 +1135,7 @@ describe("a move of several transitions", () => {
     const { flow, api } = setup();
     flow.begin("out");
     flow.next({ kind: "out", credits: "10000000000" });
-    const shown = { totalCredits: "10020000000", expectedDuffs: 9_990_000 };
+    const shown = { totalCredits: "10020000000", expectedDuffs: 9_990_000, transitions: 1 };
     await flow.run(GRANT, false, undefined, null, shown);
     expect(api.shieldedMove).toHaveBeenCalledWith(WALLET_A, "core", "10000000000", expect.any(String), false, expect.any(Number), undefined, "own", shown);
     flow.close();

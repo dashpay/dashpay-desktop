@@ -31,6 +31,8 @@ export class MoveCheck {
   private past = false;
   /** The user asked to cancel it after that. */
   tooLate = false;
+  /** The engine said something of this move: before that it may not know it yet. */
+  private known = false;
 
   constructor(
     private readonly api: Partial<Pick<Backend, "cancelMoveCheck">>,
@@ -42,11 +44,14 @@ export class MoveCheck {
     this.asked = false;
     this.past = false;
     this.tooLate = false;
+    this.known = false;
   }
 
   /** What the engine says of the move that runs: once nothing stops it, no later or earlier word changes that. */
   heard({ progressId, canCancel }: MoveProgressUpdate) {
-    if (progressId === this.id && !canCancel) this.past = true;
+    if (progressId !== this.id) return;
+    this.known = true;
+    if (!canCancel) this.past = true;
   }
 
   /** Whether Cancel may still stop the move that runs. */
@@ -62,7 +67,7 @@ export class MoveCheck {
     const stopped = await this.api.cancelMoveCheck!(this.walletId, id).catch(() => null);
     if (this.id !== id) return;
     this.asked = stopped === true;
-    if (stopped === false) this.past = this.tooLate = true;
+    if (stopped === false && this.known) this.past = this.tooLate = true;
     changed();
   }
 

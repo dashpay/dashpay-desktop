@@ -4866,6 +4866,7 @@ fn a_move_that_got_cheaper_since_its_review_signs_nothing() {
         let reviewed = ReviewedMove {
             total_credits: quoted.total_credits,
             expected_duffs: quoted.expected_duffs,
+            transitions: quoted.transitions,
         };
         let grant = fx.grant(quoted.total_credits);
         let go = || {
@@ -5044,38 +5045,71 @@ fn a_proof_takes_none_of_the_checks_time() {
 
 /// A Cancel in the very moment the approval is spent: one of the two wins.
 /// Either the move gets its lease and the cancel says that it came too late,
-/// or the cancel holds, nothing is signed and the approval stays unused.
+/// or the cancel holds, nothing is signed and the approval stays unused. Each
+/// order is forced once; then the two meet as they come.
 #[test]
 fn a_cancel_as_the_approval_is_spent_has_one_winner() {
     use super::super::shielded::move_progress;
+    use tokio::sync::oneshot::channel;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum First {
+        Cancel,
+        Lease,
+        Either(u64),
+    }
     let fx = Fixture::new(0);
-    let mut won = [0, 0];
-    for round in 0..60u64 {
+    let orders = [First::Cancel, First::Lease];
+    for first in orders.into_iter().chain((0..60).map(First::Either)) {
         let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
         let grant = fx.grant(DASH);
-        let (ready, at_the_line) = tokio::sync::oneshot::channel::<()>();
+        let (ready, at_the_line) = channel::<()>();
+        let (go, gone) = channel::<()>();
         let asks = grant.clone();
         let call = fx.s.rt.spawn(async move {
             let on = Arc::clone(&s);
-            let task = async move {
-                let _ = ready.send(());
-                tokio::time::sleep(Duration::from_micros(round * 7 % 200)).await;
-                let lease = on
-                    .begin_lease(wallet, FlowKind::ShieldedSpend, &[asks])
-                    .await;
-                Ok::<_, ShieldedError>(lease.map(|lease| lease.end()).is_ok())
+            let lease = async move {
+                let lease = on.begin_lease(wallet, FlowKind::ShieldedSpend, &[asks]);
+                lease.await.map(|lease| lease.end()).is_ok()
             };
+            let task = move_progress::inherit(async move {
+                match first {
+                    First::Lease => {
+                        let went = lease.await;
+                        let _ = ready.send(());
+                        let _ = gone.await;
+                        went
+                    }
+                    First::Cancel => {
+                        let _ = ready.send(());
+                        let _ = gone.await;
+                        lease.await
+                    }
+                    First::Either(round) => {
+                        let _ = ready.send(());
+                        tokio::time::sleep(Duration::from_micros(round * 7 % 200)).await;
+                        lease.await
+                    }
+                }
+            });
+            let task = async { Ok::<_, ShieldedError>(task.await) };
             move_progress::report_move(&s, wallet, Some(7), task, |_| None).await
         });
         let cancelled = fx.engine.block_on(async {
             at_the_line.await.unwrap();
-            tokio::time::sleep(Duration::from_micros(round * 13 % 200)).await;
-            fx.s.dashpay(wallet).cancel_move_check(7).unwrap()
+            if let First::Either(round) = first {
+                tokio::time::sleep(Duration::from_micros(round * 13 % 200)).await;
+            }
+            let cancelled = fx.s.dashpay(wallet).cancel_move_check(7).unwrap();
+            let _ = go.send(());
+            cancelled
         });
         let went = matches!(fx.engine.block_on(call).unwrap(), Ok(true));
-        assert_ne!(cancelled, went, "round {round}");
-        assert_eq!(fx.unused(&grant), cancelled, "round {round}");
-        won[usize::from(went)] += 1;
+        assert_ne!(cancelled, went, "{first:?}");
+        assert_eq!(fx.unused(&grant), cancelled, "{first:?}");
+        match first {
+            First::Cancel => assert!(cancelled),
+            First::Lease => assert!(went),
+            First::Either(_) => {}
+        }
     }
-    assert!(won[0] > 0 && won[1] > 0, "both orders were met: {won:?}");
 }

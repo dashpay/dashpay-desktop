@@ -135,7 +135,7 @@ export function ShieldedReview({ quote: q, request, fmt, flow, balance }: {
 }
 
 /** What the review of an own move out of Shielded showed: the engine signs nothing else. */
-const reviewedMove = (q: ShieldedQuoteView): ReviewedMove | undefined => (q.kind === "add" ? undefined : { totalCredits: q.quote.totalCredits, expectedDuffs: q.quote.expectedDuffs });
+const reviewedMove = (q: ShieldedQuoteView): ReviewedMove | undefined => (q.kind === "add" ? undefined : { totalCredits: q.quote.totalCredits, expectedDuffs: q.quote.expectedDuffs, transitions: q.quote.transitions });
 
 /** What a review asks to approve. */
 const reviewed = (q: ShieldedQuoteView): string =>

@@ -60,13 +60,13 @@ describe("fixture move out of Shielded", () => {
     expect(view.activities).toHaveLength(2);
   });
 
-  it("signs only what the review showed: another fee or payout is refused, the grant not used", async () => {
+  it("signs only what the review showed: another fee, payout or number of steps is refused, the grant not used", async () => {
     start("shielded-nine-notes");
     const q = await backend.shieldedMoveQuote(W, "core", String(WHOLE));
-    const shown = { totalCredits: q.totalCredits, expectedDuffs: q.expectedDuffs };
+    const shown = { totalCredits: q.totalCredits, expectedDuffs: q.expectedDuffs, transitions: q.transitions };
     const grant = (await opGrant("750000000000")).id;
     const go = (reviewed: typeof shown) => backend.shieldedMove(W, "core", String(WHOLE), grant, false, undefined, undefined, "own", reviewed);
-    for (const other of [{ ...shown, totalCredits: String(BigInt(q.totalCredits) + 1n) }, { ...shown, expectedDuffs: q.expectedDuffs! - 1 }])
+    for (const other of [{ ...shown, totalCredits: String(BigInt(q.totalCredits) + 1n) }, { ...shown, expectedDuffs: q.expectedDuffs! - 1 }, { ...shown, transitions: q.transitions + 1 }])
       await expect(go(other)).rejects.toMatchObject({ code: SHIELDED_CODES.coinsChanged });
     expect((await go(shown)).view).toMatchObject({ state: "done", movedCredits: String(WHOLE) });
   });

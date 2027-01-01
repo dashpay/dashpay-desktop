@@ -5039,9 +5039,9 @@ check: PhraseCheck, };
 
 /**
  * What the review of the user's own move out of Shielded showed: the quote's
- * `totalCredits` and `expectedDuffs`.
+ * `totalCredits`, `expectedDuffs` and `transitions`.
  */
-export type ReviewedMove = { totalCredits: string, expectedDuffs: number | null, };
+export type ReviewedMove = { totalCredits: string, expectedDuffs: number | null, transitions: number, };
 
 export type RevokeCauseName = "lock" | "close" | "passphraseChange" | "walletRemoved" | "walletClosed";
 

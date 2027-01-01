@@ -56,13 +56,15 @@ impl MoveFor {
     }
 }
 
-/// What the quote the user approved takes and brings. A move that would come to
+/// What the quote the user approved takes and brings, and in how many parts. A move that would come to
 /// anything else by now, more or less, is refused before its grant is spent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewedMove {
     pub total_credits: u64,
     /// What reaches the Dash wallet; `None` for a move to Platform.
     pub expected_duffs: Option<u64>,
+    /// In how many transitions.
+    pub transitions: u32,
 }
 
 impl ReviewedMove {
@@ -70,6 +72,7 @@ impl ReviewedMove {
         let now = Self {
             total_credits: now.total_credits,
             expected_duffs: now.expected_duffs,
+            transitions: now.transitions,
         };
         if self == now {
             Ok(())

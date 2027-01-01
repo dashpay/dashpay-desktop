@@ -2050,6 +2050,7 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
             let own = MoveFor::Own(Some(ReviewedMove {
                 total_credits: quote.total_credits,
                 expected_duffs: quote.expected_duffs,
+                transitions: quote.transitions,
             }));
             let outcome =
                 ctx.block_on(dp.shielded_move(to, credits, grant, confirm_unrecorded, None, own))?;

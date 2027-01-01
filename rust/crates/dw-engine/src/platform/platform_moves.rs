@@ -5535,8 +5535,7 @@ pub(crate) async fn run(
         .into());
     }
     let lock = wallet_lock(wallet_id);
-    // The waits of the check end with it, and the lock with them: a cancelled
-    // move holds up no other.
+    // The waits for an answer end with the move's check, and the lock with them.
     let _one = (while_checked(lock.lock()).await).ok_or(PlatformError::Cancelled)?;
     let network = session.vault.network();
     let store = Store::of(session, wallet_id)?;
