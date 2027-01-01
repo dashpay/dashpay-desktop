@@ -5072,8 +5072,8 @@ fn a_cancel_as_the_approval_is_spent_has_one_winner() {
                 let lease = on.begin_lease(wallet, FlowKind::ShieldedSpend, &asks);
                 lease.await.map(|lease| lease.end()).is_ok()
             };
-            let task = move_progress::inherit(async move {
-                match first {
+            let task = async move {
+                let went = match first {
                     First::Lease => {
                         let went = lease.await;
                         let _ = ready.send(());
@@ -5090,9 +5090,9 @@ fn a_cancel_as_the_approval_is_spent_has_one_winner() {
                         tokio::time::sleep(Duration::from_micros(round * 7 % 200)).await;
                         lease.await
                     }
-                }
-            });
-            let task = async { Ok::<_, ShieldedError>(task.await) };
+                };
+                Ok::<_, ShieldedError>(went)
+            };
             move_progress::report_move(&s, wallet, Some(7), task, |_| None).await
         });
         let cancelled = fx.engine.block_on(async {
