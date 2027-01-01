@@ -2879,6 +2879,13 @@ impl TxDraft {
             let _ = prepared.give_up().await;
             return Err(ContactError::from(e).into());
         }
+        // One that waits for the contact is refused for that, and can be tried again.
+        if asks.is_some()
+            && let Some((pair, _)) = &prepared.contact
+        {
+            let own = Some(prepared.summary.txid.as_str());
+            (self.session).check_payment_lock(self.wallet_id, pair, own)?;
+        }
         let paying = match asks {
             Some(asks) => {
                 let paying = self.session.paying(self.wallet_id).await;

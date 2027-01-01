@@ -547,11 +547,13 @@ fn a_payment_the_network_refused_is_not_sent_and_waits_for_finish() {
 }
 
 #[test]
-fn a_payment_without_an_answer_stays_in_sight_and_stops_no_other() {
+fn a_payment_without_an_answer_stays_in_sight_and_the_next_one_asks() {
     let (heard, f, record, done, another) = from_the_hand_off_to(unanswered());
     assert!(heard.reads_again());
-    assert_eq!((done.as_str(), another.as_str()), ("ok", "ok"));
+    assert_eq!(done, "ok");
     let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    assert!(another.contains(&format!("EarlierOpen {{ txid: \"{txid}\" }}")));
+    f.begin_past(&f.own_address(), &[txid]);
     assert_eq!(f.state_of(&record.id), unknown(txid));
     assert_eq!(refusal(f.finish(&record.id)), "unsure");
 }
