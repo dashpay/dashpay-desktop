@@ -371,6 +371,15 @@ const CORE: Screen[] = [
   },
 ];
 
+// axe can't read a colour over the hero's gradient.
+for (const theme of THEMES)
+  test(`a Welcome that only restores has its line in the title's colour (${theme})`, async ({ page }) => {
+    await openPhone(page, "no-wallet", theme, "&restored=yes");
+    const color = (el: Element) => getComputedStyle(el).color;
+    const line = await page.getByTestId("onboarding-welcome-text").evaluate(color);
+    expect(line).toBe(await page.locator("[data-testid=onboarding-welcome] .onboarding-title").evaluate(color));
+  });
+
 for (const screen of CORE) {
   test(`a11y: ${screen.name} has no serious axe violation, light or dark`, async ({ page }) => {
     test.slow();
