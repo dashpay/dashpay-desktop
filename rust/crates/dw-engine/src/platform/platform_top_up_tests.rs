@@ -892,6 +892,41 @@ fn the_core_quote_beside_a_held_top_up_is_its_exit() {
     );
 }
 
+/// #584: a top-up that never executed is stored pending until something
+/// settles it. Once a proof above the one its call ended on shows its nonces
+/// unused, the exit's quote settles it itself: with no Activity read between,
+/// it names the exit, which then runs. The stored record is the move's to
+/// settle, never the quote's.
+#[test]
+fn the_exit_quote_settles_a_failed_top_up_with_no_activity_read() {
+    let w = World::new();
+    let a = w.address(0);
+    w.net.fund(a, 5 * DASH);
+    w.net.then(Act::Lost);
+    assert_eq!(
+        w.top_up(credits(DASH)).unwrap().state,
+        PlatformActivityState::Pending
+    );
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "credits.move_pending",
+        "the same height proves nothing"
+    );
+    w.net.tick();
+    let q = w.quote(WithdrawAmount::All).unwrap();
+    let held = w.moves();
+    assert_eq!(held[0].state, PlatformActivityState::Pending, "as stored");
+    assert_eq!(q.exit_of, Some(held[0].id.clone()));
+    w.net.fee.store(1, Ordering::SeqCst);
+    let exit = w.exit(&q, &w.f.grant(q.credits)).unwrap();
+    assert_eq!(exit.state, PlatformActivityState::Done);
+    let sent = w.net.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].keys().collect::<Vec<_>>(), vec![&a]);
+    assert_eq!(sent[1][&a].0, sent[0][&a].0, "the same nonce");
+    assert_eq!(w.net.topped_up.load(Ordering::SeqCst), 0);
+}
+
 /// The held top-up lands between its exit's quote and the Confirm. Named by
 /// the quote's `exit_of`, the exit no longer stands: `credits.quote_changed`,
 /// nothing signed or recorded, and the grant kept, which a new Confirm
