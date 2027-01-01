@@ -15,7 +15,7 @@ import { ContactActions, type Refresh } from "./actions";
 import { nextRead } from "./add";
 import { contactsOwner, NETWORK_LIMIT, type ContactsOwner } from "./model";
 import { enableBanner, type EnableBanner } from "./pane";
-import { due, marked, markOf } from "./searchWait";
+import { marked, useAskedAgain } from "./searchWait";
 
 /** Whose contacts show (D2): the DashPay status, the shell's query; `retry` reads it again (the
  * page shows "starting" while it runs). */
@@ -89,11 +89,7 @@ export function useNetworkSearch(walletId: string, identity: string, prefix: str
     retry: false,
     staleTime: NETWORK_SEARCH_FRESH_MS,
   });
-  const { refetch } = search;
-  const mark = prefix !== null && search.isError && !search.isFetching ? markOf(search.error) : null;
-  useEffect(() => {
-    if (mark && due(mark, reach)) void refetch({ cancelRefetch: false });
-  }, [mark, reach, refetch]);
+  const mark = useAskedAgain(prefix !== null && search.isError && !search.isFetching ? search.error : null, reach, () => search.refetch({ cancelRefetch: false }));
   // More names than the first page's are asked for with a button, which offers to try again.
   const waits = mark?.early === true && limit === NETWORK_LIMIT;
   const running = waits ? { ...search, status: "pending", data: undefined, error: null, isError: false, isPending: true, isFetching: true } : search;

@@ -270,6 +270,13 @@ manual run of `ios-testflight-testers.yml` on `main`:
 gh workflow run ios-testflight-testers.yml -R dashpay/dashpay-desktop -f version=1.0.2 -f build_number=10002003
 ```
 
+The same workflow with `only_read` changes nothing. It prints how many testers have installed and opened the app, in counts
+only, without names or addresses. Every upload prints the same before it starts.
+
+```sh
+gh workflow run ios-testflight-testers.yml -R dashpay/dashpay-desktop -f only_read=true
+```
+
 **Export compliance.** The app declares `ITSAppUsesNonExemptEncryption = NO`: standard algorithms, no documentation
 needed, with France left out of the App Store territories. Declaring YES without a documentation code is refused at
 upload (ITMS-90592). Before adding France, file the French encryption declaration and configure its code.

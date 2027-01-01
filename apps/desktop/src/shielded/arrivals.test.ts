@@ -358,6 +358,12 @@ describe("a move that waits for the user's Finish is told apart from what arrive
     expect(both([asks()])).toEqual([null, GAIN]);
   });
 
+  it("one that Platform refused still waits for it, with this session's figure", () => {
+    shieldSending(W, GAIN)(outcome("notApplied", OTHER));
+    for (const waits of [true, false]) expect(both([asks({ waits })])).toEqual([null, GAIN]);
+    expect(both([asks({ asks: false })])).toEqual([null, null]);
+  });
+
   it("late too, however long ago it was sent, where one that does not ask is waited for no more", () => {
     shieldSending(W, GAIN)(outcome("proofWaiting", OTHER));
     vi.setSystemTime(T0 + ARRIVING_MS);

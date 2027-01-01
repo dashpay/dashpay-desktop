@@ -1394,12 +1394,15 @@ pub(crate) async fn fund_applied(
         .any(|m| m.inputs.iter().any(|i| i.address == record.address));
     let listed =
         (store.baseline().await?).is_some_and(|b| b.balances.contains_key(&record.address));
+    let measured = !estimated;
     let (credited, estimated) = match drawn && !listed && !alone.contains(&credited) {
         true => (record.credits, true),
         false => (credited, estimated),
     };
     record.complete(credited, estimated);
     commit_outcome(&store, vec![fund_write(&record)?]).await?;
+    let mut here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
+    here.entry(record.txid).or_default().proved |= measured;
     Ok(credited)
 }
 
@@ -2096,10 +2099,18 @@ pub(crate) struct Baseline {
     pub(crate) balances: Snapshot,
 }
 
-/// How long after a move an address waits for a pending fund before what
-/// came there ahead of the move is listed: a fund whose lock is lost may
-/// stay pending.
+/// How long after a move an address waits for a pending fund, or a proof
+/// that shows an applied one, before what came there ahead of the move is
+/// listed: a fund whose lock is lost may stay pending.
 const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
+
+/// How long after a read left open whether it shows an applied fund a later
+/// one is sure to, by the clock the SDK reads too: it refuses a proof whose
+/// block time is more than 31 minutes from that clock (rs-sdk `sdk.rs:195`
+/// at the pin, `DEFAULT_METADATA_TIME_TOLERANCE_MS`, private;
+/// `the_sdk_refuses_a_read_behind_a_fund_once_it_is_not_waited_for` fails if
+/// it grows), and that one way before the first read and the other after it.
+pub(crate) const PROOF_WAIT_SECS: u64 = 2 * 31 * 60;
 
 /// What done moves took of an address the baseline does not list: it was
 /// held when they were planned, so what it held then is on no row yet
@@ -2108,7 +2119,7 @@ const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
 struct Fall {
     /// The first move's nonce and the balance it was planned on.
     first: (u32, u64),
-    /// When the last one was made.
+    /// When the first one was made.
     at: u64,
     /// The least they took, which the balances prove, and the most, with
     /// the fee each unproved one may have taken.
@@ -2132,8 +2143,9 @@ impl Fall {
         {
             for i in (m.inputs.iter()).filter(|i| i.unseen > 0 && !listed(&i.address)) {
                 let (least, most) = match m.fee_taken {
-                    // It may have failed in its block, its fee alone taken (F10).
-                    None if m.kind == MoveKind::Register => (0, 0),
+                    // Unless its identity was proved, it may have failed in its
+                    // block, its fee alone taken (F10).
+                    None if m.kind == MoveKind::Register && !m.answered => (0, 0),
                     None if i.fee_source => {
                         (i.credits, i.credits + m.credits.saturating_sub(m.given()))
                     }
@@ -2143,7 +2155,7 @@ impl Fall {
                 (falls.entry(i.address.clone()))
                     .and_modify(|f| {
                         f.first = f.first.min(first);
-                        f.at = f.at.max(m.at);
+                        f.at = f.at.min(m.at);
                         f.least += least;
                         f.most += most;
                     })
@@ -2158,16 +2170,53 @@ impl Fall {
         falls
     }
 
-    /// The fall of an address that holds `is`, `arrived` of it applied
-    /// funds', `off` by what at most: what the balances show if the moves can
-    /// have taken it, else the least, never an estimated fee.
-    fn total(&self, is: u64, arrived: u64, off: u64) -> u64 {
+    /// The fall the balances show of an address that holds `is`, `arrived` of
+    /// it applied funds', `off` by what at most, if the moves can have taken it.
+    fn shown(&self, is: u64, arrived: u64, off: u64) -> Option<u64> {
         let can = self.least.saturating_sub(off)..=self.most.saturating_add(off);
-        (self.first.1.saturating_add(arrived).checked_sub(is))
-            .filter(|shown| can.contains(shown))
-            .unwrap_or(self.least)
+        (self.first.1.saturating_add(arrived).checked_sub(is)).filter(|shown| can.contains(shown))
+    }
+
+    /// [`Self::shown`], else the least they took, never an estimated fee.
+    fn total(&self, is: u64, arrived: u64, off: u64) -> u64 {
+        self.shown(is, arrived, off).unwrap_or(self.least)
+    }
+
+    /// Whether the balances leave open that the proof is behind one of the
+    /// `applied` funds: they don't fit with all of them, or do without one.
+    fn doubts(&self, is: u64, applied: &[&FundRecord]) -> bool {
+        let (arrived, off) = (applied.iter().map(|f| f.unseen).sum::<u64>(), off(applied));
+        let fits = |arrived| self.shown(is, arrived, off).is_some();
+        (applied.iter()).any(|f| !fits(arrived) || fits(arrived - f.unseen))
     }
 }
+
+/// What the estimates among `applied` are off by at most: the fee each
+/// assumes.
+fn off(applied: &[&FundRecord]) -> u64 {
+    (applied.iter().filter(|f| f.estimated))
+        .map(|f| (f.duffs.saturating_mul(CREDITS_PER_DUFF)).saturating_sub(f.credits))
+        .sum()
+}
+
+/// The funds of `funds` applied to `address` whose rise is still to be read.
+fn applied_to<'a>(funds: &'a [FundRecord], address: &str) -> Vec<&'a FundRecord> {
+    (funds.iter())
+        .filter(|f| f.address == address && f.unseen > 0)
+        .collect()
+}
+
+/// What this session knows of an applied fund, by txid.
+#[derive(Debug, Default)]
+pub(crate) struct AppliedHere {
+    /// This session proved its apply.
+    proved: bool,
+    /// The height and the time of the first read that left open whether its
+    /// proof is behind the fund.
+    first: Option<(u64, u64)>,
+}
+
+pub(crate) type FundsApplied = Arc<Mutex<HashMap<String, AppliedHere>>>;
 
 /// The change rows from `before` (`None`: no read yet) to `now`, read at
 /// `height`, and the snapshot to store. `held` (a pending move's inputs, an
@@ -3408,6 +3457,7 @@ pub(crate) fn wallet_lock(wallet: WalletId) -> Arc<tokio::sync::Mutex<()>> {
 struct Store {
     appdb: Arc<dw_appdb::AppDb>,
     scope: String,
+    applied: FundsApplied,
 }
 
 impl Store {
@@ -3415,7 +3465,24 @@ impl Store {
         Ok(Self {
             appdb: session.live()?.appdb,
             scope: dw_appdb::local_scope(&wallet.to_string()),
+            applied: Arc::clone(&session.platform.funds_applied),
         })
+    }
+
+    /// Whether the proof read at `height` may be behind one of the `applied`
+    /// funds. That a later block tells it for an apply this session proved
+    /// rests on the session's SDK alone, which refuses a read behind a proof it
+    /// has verified; for any other fund only the time does.
+    fn may_be_behind(&self, applied: &[&FundRecord], height: u64) -> bool {
+        let mut here = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let (now, mut behind) = (unix_now(), false);
+        for fund in applied {
+            let fund = here.entry(fund.txid.clone()).or_default();
+            let (first, at) = *fund.first.get_or_insert((height, now));
+            let shown = fund.proved && height > first;
+            behind |= !shown && now.saturating_sub(at) < PROOF_WAIT_SECS;
+        }
+        behind
     }
 
     async fn blocking<T: Send + 'static>(
@@ -3806,10 +3873,27 @@ async fn observe(
             .collect();
         let balances = seen.balances();
         let mut falls = Fall::unlisted(moves, seen, baseline.as_ref());
+        let recent = |at: u64| unix_now().saturating_sub(at) < FUND_WAIT_SECS;
+        // A proof from before a done move is not compared for an address whose
+        // fall is added back: it shows what the move took as still there.
+        let listed = |a: &String| (baseline.iter()).any(|b| b.balances.contains_key(a));
+        let older = |m: &&MoveRecord| m.group.is_none() && !m.reached(seen) && recent(m.at);
+        for m in moves.iter().filter(older) {
+            let inputs = m.inputs.iter().filter(|i| i.unseen > 0);
+            held.extend(inputs.map(|i| i.address.clone()).filter(|a| !listed(a)));
+        }
+        // A proof behind an applied fund would spend its rise on what came
+        // before the move: the address waits for one that shows it.
+        for (address, fall) in falls.iter().filter(|(_, fall)| recent(fall.at)) {
+            let is = balances.get(address).copied().unwrap_or(0);
+            let applied = applied_to(funds, address);
+            if fall.doubts(is, &applied) && store.may_be_behind(&applied, seen.height) {
+                held.insert(address.clone());
+            }
+        }
         // A pending fund would take what came before the move for its own.
         let waits = |f: &&FundRecord| {
-            let recent = |fall: &Fall| unix_now().saturating_sub(fall.at) < FUND_WAIT_SECS;
-            f.expects() > 0 && falls.get(&f.address).is_some_and(recent)
+            f.expects() > 0 && falls.get(&f.address).is_some_and(|fall| recent(fall.at))
         };
         if !seed_silently {
             held.extend(funds.iter().filter(waits).map(|f| f.address.clone()));
@@ -3849,12 +3933,7 @@ async fn observe(
             for (address, fall) in &falls {
                 let is = came.entry(address.clone()).or_default();
                 let arrived = arriving.get(address).copied().unwrap_or(0);
-                // An estimate is off by no more than the fee it assumes.
-                let off = (funds.iter())
-                    .filter(|f| f.address == *address && f.unseen > 0 && f.estimated)
-                    .map(|f| (f.duffs.saturating_mul(CREDITS_PER_DUFF)).saturating_sub(f.credits))
-                    .sum();
-                let fall = fall.total(*is, arrived, off);
+                let fall = fall.total(*is, arrived, off(&applied_to(funds, address)));
                 *is += if seed_silently {
                     fall.min(arrived)
                 } else {

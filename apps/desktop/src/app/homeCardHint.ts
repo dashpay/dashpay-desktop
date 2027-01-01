@@ -1,7 +1,8 @@
-/** Which DashPay row a phone's Home showed after its last read, per network and wallet: nothing, the
- * join row, or another card. It holds only that word, in the web view's storage, read once the wallet
- * is open and Home draws, and is deleted with the wallet. A wallet last seen with nothing says nothing
- * while its status is read again, so no "Looking…" row comes and goes. The read always decides. */
+/** Which DashPay row Home showed after its last read, per network and wallet: nothing, the
+ * join offer, or another card. It holds only that word, in the web view's storage, read once the wallet
+ * is open and Home draws, and is deleted with the wallet. A phone's wallet last seen with nothing says nothing
+ * while its status is read again, so no "Looking…" row comes and goes; one last seen with the offer has it from the
+ * next start on, not first the card that waits for the sync. The read always decides. */
 export type HomeCardHint = "none" | "join" | "card";
 
 const PREFIX = "dashpay.home.card:";

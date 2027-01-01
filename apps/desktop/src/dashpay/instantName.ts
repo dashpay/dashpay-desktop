@@ -6,6 +6,7 @@
 // (offer); Android `strings` (same-name line).
 
 import type { NameAvailability, UsernameCheck } from "../api/generated/types";
+import { markedAs } from "../contacts/searchWait";
 import { Model } from "../onboarding/model";
 import { homographSafe, INSTANT_COPY } from "./instantOffer";
 import { AVAILABILITY_DEBOUNCE_MS, availabilityLine, MAX_LABEL, RULE_TEXT, type AvailabilityLine } from "./registration";
@@ -82,17 +83,22 @@ export class AvailabilityChecker extends Model {
     this.#answer = null;
     const seq = ++this.#seq;
     clearTimeout(this.#timer);
-    if (label !== null) {
-      this.#timer = setTimeout(() => {
-        const settle = (availability: NameAvailability) => {
-          if (seq !== this.#seq) return;
-          this.#answer = { label, availability };
-          this.changed();
-        };
-        this.lookup(label).then(settle, () => settle({ kind: "unknown" }));
-      }, this.delay);
-    }
+    if (label !== null) this.#timer = setTimeout(() => this.#ask(label, seq), this.delay);
     this.changed();
+  }
+
+  #ask(label: string, seq: number) {
+    const settle = (availability: NameAvailability) => {
+      if (seq !== this.#seq) return;
+      this.#answer = { label, availability };
+      this.changed();
+    };
+    this.lookup(label).then(settle, (e: unknown) => settle(markedAs({ kind: "unknown" }, e)));
+  }
+
+  /** Looks the label up again; the last answer stays meanwhile. */
+  again() {
+    if (this.#label !== null) this.#ask(this.#label, ++this.#seq);
   }
 
   /** The label set now. */

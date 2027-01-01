@@ -1721,7 +1721,7 @@ impl NetworkSession {
     pub(crate) async fn signing_preflight(
         &self,
         signing: bool,
-    ) -> Result<Option<tokio::sync::RwLockReadGuard<'_, ()>>, EngineError> {
+    ) -> Result<Option<crate::platform::runtime::PreflightCall<'_>>, EngineError> {
         if !signing {
             return Ok(None);
         }
@@ -2642,6 +2642,43 @@ mod tests {
         let sdk_options =
             SdkOptions::validate(opts.ca_cert_path.as_deref(), opts.initial_protocol_version)?;
         build_sdk(&DashNetwork::Regtest, &opts, sdk_options, context, None)
+    }
+
+    /// The Platform activity waits for a read that shows a fund only as long
+    /// as the SDK lets a read be behind it (`platform_moves`): by block time
+    /// for [`PROOF_WAIT_SECS`], also when the clock jumped forward that far,
+    /// and by height not at all behind a proof it has verified.
+    ///
+    /// [`PROOF_WAIT_SECS`]: crate::platform::platform_moves::PROOF_WAIT_SECS
+    #[test]
+    fn the_sdk_refuses_a_read_behind_a_fund_once_it_is_not_waited_for() {
+        use crate::platform::platform_moves::PROOF_WAIT_SECS;
+        use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+        use dash_sdk::error::{Error, StaleNodeError};
+        let sdk = sdk_with(SessionOptions::default()).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        let read = |height, time_ms| {
+            let at = ResponseMetadata {
+                height,
+                time_ms,
+                ..ResponseMetadata::default()
+            };
+            (sdk.verify_response_metadata("get_addresses_infos", &at)).map_err(Box::new)
+        };
+        let past_half = (PROOF_WAIT_SECS / 2 + 60) * 1000;
+        for time in [now - past_half, now + past_half] {
+            let refused = read(101, time).unwrap_err();
+            assert!(
+                matches!(*refused, Error::StaleNode(StaleNodeError::Time { .. })),
+                "{refused:?}"
+            );
+        }
+        read(101, now).unwrap();
+        let refused = read(100, now).unwrap_err();
+        assert!(
+            matches!(*refused, Error::StaleNode(StaleNodeError::Height { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]

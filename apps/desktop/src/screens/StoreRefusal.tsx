@@ -371,7 +371,8 @@ export function StoreRefusalView({ refusal, problem, failedLink = null, restoreA
       return { ...b, label: textFor(tr, b.key, b.label, folder), action };
     })
     .filter((b) => b.action !== "restore" || restoreAvailable);
-  const hint = screen.hint ? textFor(tr, screen.hint.key, screen.hint.text, folder) : null;
+  const issuesHint = screen.hint?.key === ISSUES_HINT && screen.hint.text === ENGLISH.get(ISSUES_HINT);
+  const hint = issuesHint ? tr(ISSUES_HINT) : screen.hint ? textFor(tr, screen.hint.key, screen.hint.text, folder) : null;
   // Report a problem always has the issues warning under it (MG); a screen whose one hint is another line gets it too.
   const warn = buttons.some((b) => b.action === "report") && screen.hint?.key !== ISSUES_HINT;
   return (

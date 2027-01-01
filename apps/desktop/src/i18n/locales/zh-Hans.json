@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "问题跟踪页面",
   "settings.about.links.issues": "报告问题",
   "settings.about.links.issuesHint": "报告是公开的。切勿附上您的助记词、钱包密码或私钥，也绝不要发给任何索要它们的人。",
-  "settings.about.links.issuesHint@mobile": "报告是公开的：切勿附上您的助记词或密钥。",
+  "settings.about.links.issuesHint@mobile": "报告发送到哪里由您选择。支持问题页面是公开的。切勿附上您的助记词、钱包密码或私钥，也绝不要发给任何索要它们的人。",
   "settings.about.links.sourceCode": "源代码",
   "settings.about.links.title": "帮助与源代码",
   "settings.about.links.website": "Dash 网站",

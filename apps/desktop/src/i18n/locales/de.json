@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Issue-Tracker",
   "settings.about.links.issues": "Problem melden",
   "settings.about.links.issuesHint": "Meldungen sind öffentlich. Nenne darin niemals deine Wiederherstellungsphrase, Passphrase oder privaten Schlüssel, und sende sie niemandem, der danach fragt.",
-  "settings.about.links.issuesHint@mobile": "Meldungen sind öffentlich: Nenne niemals deine Wiederherstellungsphrase oder Schlüssel.",
+  "settings.about.links.issuesHint@mobile": "Du wählst, wohin der Bericht geht. Die Seite mit den Support-Meldungen ist öffentlich. Nenne im Bericht niemals deine Wiederherstellungsphrase, Passphrase oder privaten Schlüssel, und sende sie niemandem, der danach fragt.",
   "settings.about.links.sourceCode": "Quellcode",
   "settings.about.links.title": "Hilfe und Quellcode",
   "settings.about.links.website": "Dash-Website",

@@ -87,6 +87,15 @@ describe("start_registration", () => {
     expect((await cmd.registrationQuote(W, coreRequest(LABEL))).availableDuffs).toBe(0);
   });
 
+  it("gives no costs beside a masternode's coin that something unfinished holds, as the start then refuses", async () => {
+    const w = install().world.wallets[0];
+    const coin = w.coins.find((c) => c.spendable && c.coinjoinRounds === null)!;
+    w.coins.push({ ...coin, amount: 100_000_000_000, outpoint: { ...coin.outpoint, vout: 88 }, reserved: true, spendable: false });
+    await expect(cmd.registrationQuote(W, coreRequest(LABEL))).rejects.toMatchObject({ code: "registration.coins_locked" });
+    await expect(cmd.startRegistration(W, coreRequest(LABEL), await grant())).rejects.toMatchObject({ code: "registration.coins_locked" });
+    expect(await cmd.registrationQuote(W, platformRequest(LABEL))).toBeTruthy();
+  });
+
   it("starts past a registration whose funding is unknown only when told to", async () => {
     install("tools-stuck-funding");
     await expect(cmd.startRegistration(W, coreRequest(LABEL), await grant())).rejects.toMatchObject({ code: "registration.in_progress", data: { draft: "reg-1" } });

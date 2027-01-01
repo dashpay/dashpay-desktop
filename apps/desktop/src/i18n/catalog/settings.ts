@@ -575,7 +575,8 @@ export const settings = {
       /** About's and More's link to the same public issues page, beside Report a problem, which composes the report. */
       issueTracker: "Issue tracker",
       issuesHint: "Reports are public. Never include your recovery phrase, passphrase or private keys, and never send them to anyone who asks.",
-        "issuesHint@mobile": "Reports are public: never include your recovery phrase or keys.",
+        /** A phone's Report a problem opens the share sheet; only the issues page is public. */
+        "issuesHint@mobile": "You choose where the report goes. The support issues page is public. Never include your recovery phrase, passphrase or private keys, and never send them to anyone who asks.",
       sourceCode: "Source code",
       website: "Dash website",
       /** `{url}` follows as selectable text with a copy button. */
