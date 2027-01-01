@@ -2663,20 +2663,20 @@ mod tests {
                 time_ms,
                 ..ResponseMetadata::default()
             };
-            sdk.verify_response_metadata("get_addresses_infos", &at)
+            (sdk.verify_response_metadata("get_addresses_infos", &at)).map_err(Box::new)
         };
         let past_half = (PROOF_WAIT_SECS / 2 + 60) * 1000;
         for time in [now - past_half, now + past_half] {
             let refused = read(101, time).unwrap_err();
             assert!(
-                matches!(refused, Error::StaleNode(StaleNodeError::Time { .. })),
+                matches!(*refused, Error::StaleNode(StaleNodeError::Time { .. })),
                 "{refused:?}"
             );
         }
         read(101, now).unwrap();
         let refused = read(100, now).unwrap_err();
         assert!(
-            matches!(refused, Error::StaleNode(StaleNodeError::Height { .. })),
+            matches!(*refused, Error::StaleNode(StaleNodeError::Height { .. })),
             "{refused:?}"
         );
     }
