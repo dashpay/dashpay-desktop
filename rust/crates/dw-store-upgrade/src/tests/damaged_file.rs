@@ -8,7 +8,9 @@ use super::*;
 use crate::classify::Classification;
 use crate::copy::ProvedState;
 use crate::error::StoreUpgradeError;
-use crate::precheck::{Precheck, classify_file, finding, precheck_locked_with, precheck_with};
+use crate::precheck::{
+    Precheck, READ_IN_ORDER, classify_file, finding, precheck_locked_with, precheck_with,
+};
 use crate::sql::{integrity_ok, integrity_report, open_existing, open_immutable};
 
 /// Writes to one table's page and no other: never to page 1, the file's header.
@@ -285,6 +287,35 @@ fn a_file_that_can_not_be_read_in_order_is_checked_all_the_same() {
             assert_eq!(refused, damage, "{first:?}");
         }
     }
+}
+
+/// Only this process's first look at a folder reads the file in order: not one
+/// after an earlier check, nor one after a store that was open there. What the
+/// check says stays the same.
+#[test]
+fn only_the_first_look_at_a_folder_reads_its_file_in_order() {
+    let reads = |f: &Fixture, at: &str| {
+        let before = READ_IN_ORDER.get();
+        assert!(matches!(checked(f), Ok(Precheck::NotForked)), "{at}");
+        READ_IN_ORDER.get() - before
+    };
+    let f = current();
+    assert_eq!(reads(&f, "first"), 1);
+    assert_eq!(reads(&f, "again"), 0);
+    drop(PersisterOpened::open(config(&f.net)).unwrap());
+    assert_eq!(reads(&f, "after a store"), 0);
+
+    let other = current();
+    drop(PersisterOpened::open(config(&other.net)).unwrap());
+    assert_eq!(reads(&other, "opened unchecked"), 0);
+    damage_page(&other, "table");
+    assert_damaged(&other, "damaged since");
+
+    let damaged = current();
+    damage_page(&damaged, "table");
+    let before = READ_IN_ORDER.get();
+    assert_damaged(&damaged, "damaged");
+    assert_eq!(READ_IN_ORDER.get() - before, 1);
 }
 
 /// Some bytes that no wallet and no transaction of the file has.

@@ -147,14 +147,16 @@ fn check(
     if let Some(early) = refuse_early(network_dir, adopters)? {
         return Ok(early);
     }
+    let first = crate::token::first_look(network_dir);
     if non_empty(&side(network_dir, "-wal")) || non_empty(&side(network_dir, "-journal")) {
         return Ok(Precheck::NeedsLockedCheck);
     }
+    let file = wallet_path(network_dir);
     let found = classify_file(
         "open wallet.sqlite read-only",
-        open_immutable(&wallet_path(network_dir)),
+        open_immutable(&file),
         adopters,
-        Some(&wallet_path(network_dir)),
+        first.then_some(&*file),
     )?;
     match found {
         Classification::Fork(state) if state.upgrade_writes() => {
@@ -196,7 +198,8 @@ fn check_locked(
 /// [`classify`] on `wallet.sqlite`, or on its copy with the log applied. A
 /// file SQLite reads as corrupt or as no database is refused as damaged: a
 /// retry reads it the same way. Any other error stays an error. `cold`: the
-/// file, when nothing has read it yet ([`read_in_order`]).
+/// file, at this process's [first look](crate::token::first_look) at it
+/// ([`read_in_order`]).
 pub(crate) fn classify_file(
     context: &'static str,
     opened: rusqlite::Result<rusqlite::Connection>,
@@ -289,11 +292,19 @@ fn broken_link(conn: &rusqlite::Connection) -> rusqlite::Result<Option<String>> 
     Ok(found)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READ_IN_ORDER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// SQLite and upstream's open after it read all of the file in the order of its
 /// trees, which takes long from a disk. Read once from start to end, piece by
 /// piece, most of it is still in the system's memory for them. An error says
-/// nothing here: they meet it themselves.
+/// nothing here: they meet it themselves. Closing the file ends the locks this
+/// process has on it, so no connection that needs one may be open.
 fn read_in_order(file: &Path) {
+    #[cfg(test)]
+    READ_IN_ORDER.set(READ_IN_ORDER.get() + 1);
     let _ = fs::File::open(file).and_then(|mut file| io::copy(&mut file, &mut io::sink()));
 }
 
