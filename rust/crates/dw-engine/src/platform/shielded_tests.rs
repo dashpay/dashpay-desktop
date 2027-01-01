@@ -12274,10 +12274,10 @@ fn a_scan_that_was_stopped_never_counts_as_ended() {
             let pass = pass_that_holds_the_store(&s, &m, until_stopped(&s)).await;
             let stops = async {
                 match by {
-                    "a read" => drop(dp.shielded_status().await.unwrap()),
+                    "a read" => assert!(dp.shielded_status().await.unwrap().ready),
                     "a quote" => {
                         let quote = dp.shielded_move_quote(super::ShieldedMoveTo::Core, NOTE / 10);
-                        drop(quote.await.unwrap());
+                        assert_eq!(quote.await.unwrap().credits, NOTE / 10);
                     }
                     _ => pool::end_scans_at_close(&s),
                 }
