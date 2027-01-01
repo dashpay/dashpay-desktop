@@ -790,6 +790,7 @@ fn a_stored_plan_of_a_network_started_over_is_made_again() {
     assert_eq!(new.inputs[0].1, 1, "its first nonce");
     assert_ne!(new.identity, old.identity);
     assert_eq!(out, RegisterOutcome::Registered(new.identity));
+}
 
 /// A payout of two inputs that executed unseen, the nonce of its first, `a`,
 /// one behind: the next read settles the payout by its document, and shows the
@@ -835,7 +836,10 @@ fn a_registration_beside_a_payout_settled_by_the_same_read_waits_for_a_current_o
 
         let refused = w.pass(&mut row, true).unwrap_err();
         assert_eq!(refused.code(), "platform.unavailable", "stored: {stored}");
-        assert!(!w.moves().iter().any(MoveRecord::holds), "the payout is done");
+        assert!(
+            !w.moves().iter().any(MoveRecord::holds),
+            "the payout is done"
+        );
         assert_eq!(row.plan.is_some(), stored, "no plan written");
         assert!(w.registers().is_empty());
         assert_eq!(w.net.sent().len(), sent, "nothing signed");
