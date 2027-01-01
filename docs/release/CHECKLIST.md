@@ -5,7 +5,8 @@
 
 How a release owner cuts `vX.Y.Z` (or a release candidate `vX.Y.Z-rc.N`). Every step comes from the repository as
 it is: `.github/workflows/release.yml`, `ci/github/release-*.sh`, the test bar in
-[`RELEASE-PLAN.md`](../research/gap-2026-10-31/RELEASE-PLAN.md). Steps marked **when available** need pasta's certificates or keys and are skipped
+[`RELEASE-PLAN.md`](../research/gap-2026-10-31/RELEASE-PLAN.md) and the 1.0 dates in
+[`PLAN-1.0.md`](../PLAN-1.0.md). Steps marked **when available** need pasta's certificates or keys and are skipped
 (and the notes say so) until they exist.
 
 Work through it top to bottom and tick each box in the release's tracking issue or pull request.
@@ -335,7 +336,7 @@ checksum and the author's access, and the release page links the result.
 
 ### Once it is Latest
 
-- [ ] Update the README's tagged-release mention if it names a version.
+- [ ] Update the State column of `docs/PLAN-1.0.md` and the README's tagged-release mention if it names a version.
 
 ## 8. Rollback
 
