@@ -182,18 +182,24 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
     }
 
     async fn readiness(&self) -> Readiness {
+        let hold = || {
+            let hold = self.lib.funding_hold();
+            self.session.platform.ask_on_startup_hold(self.wallet, hold)
+        };
         let rules = match fund::answered_gate(self.lib).await {
             Ok(rules) => rules,
             Err(e @ PlatformError::FeatureOff { .. }) => {
                 return Readiness::NotActive(e.code().into());
             }
-            Err(e) => return Readiness::Held(e.code().into()),
+            Err(e) => {
+                let why = hold().map_or(e, super::topup::held);
+                return Readiness::Held(why.code().into());
+            }
         };
         if let Err(code) = super::own_address_end::for_lock(rules) {
             return Readiness::Ended(code);
         }
-        let hold = self.lib.funding_hold();
-        match self.session.platform.ask_on_startup_hold(self.wallet, hold) {
+        match hold() {
             Some(wait) => Readiness::Held(super::topup::held(wait).code().into()),
             None => Readiness::Ready,
         }

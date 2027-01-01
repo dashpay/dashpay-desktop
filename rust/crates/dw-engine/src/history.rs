@@ -618,6 +618,11 @@ impl TxEntry {
         self.context.block_info().is_some() || instant_locked(self)
     }
 
+    /// Whether it is InstantSend-locked or under a ChainLock.
+    pub(crate) fn network_settled(&self) -> bool {
+        self.context.is_chain_locked() || instant_locked(self)
+    }
+
     /// How far it is from its ChainLock, for Repair
     /// ([`crate::coins::unsettled_spends`]); `None` once it has it, or
     /// abandoned.

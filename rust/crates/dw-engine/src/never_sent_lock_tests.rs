@@ -18,7 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::codec::Framed;
 
 use super::super::own_spend_disk_tests::{coins, eventually_within, start_offline_spv};
-use super::super::{balances, rows};
+use super::super::sent_again_tests::lock_heard;
+use super::super::{balances, instant_lock, rows};
 use super::*;
 use crate::DashNetwork;
 use crate::history::TxStatusKind;
@@ -256,6 +257,28 @@ impl Fx {
         self.engine.block_on(gone).unwrap();
     }
 
+    /// The lock is in a block.
+    fn mine_lock(&self) {
+        let txs = vec![self.lock.clone()];
+        mined(&self.engine, &self.session, self.id, TIP + 1, txs);
+    }
+
+    /// That block has its ChainLock.
+    fn chain_lock_it(&self) {
+        let hash = block_with(vec![self.lock.clone()]).block_hash();
+        chain_lock(&self.engine, &self.session, self.id, TIP + 1, hash);
+    }
+
+    /// What holds the lock back now.
+    fn held(&self) -> Result<(), CreditsError> {
+        let (s, id, txid) = (Arc::clone(&self.session), self.id, self.txid());
+        let asked = self.session.on_runtime(async move {
+            let wallet = s.wallet(&id).await?;
+            Ok(crate::platform::own_address_end::for_sending(&s, &wallet, txid).await)
+        });
+        self.engine.block_on(asked).unwrap()
+    }
+
     fn connect(&self) {
         start_offline_spv(&self.engine, &self.session);
         self.wait_connected();
@@ -269,6 +292,20 @@ impl Fx {
 
     fn txid(&self) -> Txid {
         self.lock.txid()
+    }
+
+    /// The network locks the lock, as dash-spv and key-wallet hear it, and the
+    /// app has stored that.
+    fn instant_locked(&self) {
+        lock_heard(&self.session, &self.lock);
+        instant_lock(&self.engine, &self.session, self.id, &self.lock);
+        let reruns = self.session.hub.take_lock_reruns();
+        self.engine.block_on(async {
+            for run in reruns {
+                run.await.unwrap();
+            }
+        });
+        self.session.hub.settle_rereads();
     }
 
     /// Activity's rows of the lock: their state and amount.
@@ -318,6 +355,35 @@ impl Fx {
                 (all.into_iter()).map(|s| s.step).collect()
             }
             Kind::Registration => vec![],
+        }
+    }
+
+    fn assert_reads_sent(&self) {
+        // A resume can wait a minute for the peer, which says nothing.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(100);
+        loop {
+            refresh(&self.engine, &self.session, self.id);
+            let now = status(&self.session, self.id, &self.step);
+            if now == Some(DispatchState::Sent) {
+                return;
+            }
+            if std::time::Instant::now() > deadline {
+                let (s, id) = (Arc::clone(&self.session), self.id);
+                let rows = self.session.on_runtime(async move {
+                    let wallet = s.wallet(&id).await?;
+                    let state = wallet.state().await;
+                    Ok(format!("{:?}", state.tracked_asset_locks))
+                });
+                let marked = self.session.abandon_marked(self.id, self.txid());
+                panic!(
+                    "not sent: {now:?}, stuck {:?}, listed {:?}, marked {}, rows {:?}",
+                    self.stuck(),
+                    self.listed(),
+                    self.engine.block_on(marked),
+                    self.engine.block_on(rows)
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 
@@ -501,33 +567,33 @@ fn sent_once_platform_answers(kind: Kind) {
 
 /// The network has an Add's lock when Platform goes to a version that credits
 /// none of the wallet's addresses: it is still read, so the step reads sent,
-/// whether its block came before the next start or after that start held it
-/// back.
-fn read_where_platform_credits_none(mined_first: bool) {
+/// whether that was known before the next start or came after that start held
+/// it back.
+fn read_where_platform_credits_none(known_first: bool) {
     let mut fx = Fx::new(Kind::PlatformAddress);
     fx.connect();
     eventually("the lock is sent", || !fx.peer.got().is_empty());
-    let mine = |fx: &Fx| {
-        let block = block_with(vec![fx.lock.clone()]);
-        let txs = vec![fx.lock.clone()];
-        mined(&fx.engine, &fx.session, fx.id, TIP + 1, txs);
-        chain_lock(&fx.engine, &fx.session, fx.id, TIP + 1, block.block_hash());
-    };
-    if mined_first {
-        mine(&fx);
+    if known_first {
+        fx.instant_locked();
     }
     fx.sdk = sdk_refusing_old_addresses();
     fx.restart();
     fx.connect();
-    if !mined_first {
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        mine(&fx);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let held = fx.held();
+    if known_first {
+        assert_eq!(held, Ok(()));
+        fx.mine_lock();
+        fx.chain_lock_it();
+    } else {
+        assert_eq!(held, Err(CreditsError::PreflightRefused));
+        assert_eq!(fx.stuck(), [fx.step.as_str()]);
+        fx.instant_locked();
     }
-    let limit = std::time::Duration::from_secs(60);
-    eventually_within("the step reads sent", limit, || {
-        refresh(&fx.engine, &fx.session, fx.id);
-        status(&fx.session, fx.id, &fx.step) == Some(DispatchState::Sent)
-    });
+    fx.assert_reads_sent();
+    if !known_first {
+        assert_eq!(fx.peer.got(), [fx.txid()]);
+    }
     let dp = fx.session.dashpay(fx.id);
     let pending = fx.engine.block_on(dp.unfinished_transfers()).unwrap();
     assert_eq!(pending.locks.len(), 1, "{pending:?}");
@@ -540,7 +606,7 @@ fn a_transfer_to_platform_the_network_has_is_read_where_platform_credits_none() 
 }
 
 #[test]
-fn a_transfer_to_platform_held_back_at_the_start_is_read_once_it_is_in_a_block() {
+fn a_transfer_to_platform_held_back_at_the_start_is_read_once_the_network_has_it() {
     read_where_platform_credits_none(false);
 }
 
@@ -674,39 +740,102 @@ fn paid_back_under_repair(fx: &Fx, sent: bool) -> Transaction {
     back
 }
 
+/// How the network takes the lock in [`lands_beside_its_way_back`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lands {
+    InstantLocked,
+    Mined,
+    /// The app is closed between the block and its ChainLock.
+    MinedBeforeAStart,
+}
+
 /// The network takes the lock after all, once its coins are on their way
 /// back: both spend the same coin, so the lock counts and the payment back does
-/// not, in the total and in Activity.
+/// not, in the total and in Activity, and Repair offers it no more. So it stays
+/// after a restart.
+fn lands_beside_its_way_back(kind: Kind, lands: Lands) {
+    let mut fx = Fx::new(kind);
+    let sent = kind != Kind::PlatformAddress;
+    if !sent {
+        fx.sdk = sdk_refusing_old_addresses();
+        fx.restart();
+    }
+    let back = paid_back_under_repair(&fx, sent);
+    // What the payment back started has ended.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    match lands {
+        Lands::InstantLocked => fx.instant_locked(),
+        Lands::Mined => {
+            fx.mine_lock();
+            fx.chain_lock_it();
+        }
+        Lands::MinedBeforeAStart => {
+            fx.mine_lock();
+            fx.restart();
+            fx.connect();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            assert_ne!(
+                status(&fx.session, fx.id, &fx.step),
+                Some(DispatchState::Sent)
+            );
+            fx.chain_lock_it();
+        }
+    }
+    fx.assert_reads_sent();
+    for start in 0..=1 {
+        if start == 1 {
+            fx.restart();
+            fx.assert_reads_sent();
+        }
+        let spent = COIN - change(&fx.engine, &fx.session, fx.id, &fx.lock);
+        let whole = COIN * u64::try_from(fx.paid.output.len()).unwrap();
+        assert_eq!(balances(&fx.session, fx.id).total, whole - spent);
+        let all = rows(&fx.engine, &fx.session, fx.id);
+        let listed: Vec<_> = (all.iter())
+            .filter(|r| r.0 == fx.txid().to_string())
+            .collect();
+        assert_eq!(listed.len(), 1, "start {start}: {listed:?}");
+        match lands {
+            Lands::InstantLocked => assert_eq!(
+                (listed[0].1, listed[0].2),
+                (TxStatusKind::Unconfirmed, true),
+                "start {start}"
+            ),
+            _ => assert!(matches!(
+                listed[0].1,
+                TxStatusKind::Confirming | TxStatusKind::Confirmed
+            )),
+        }
+        let other = all.iter().find(|r| r.0 == back.txid().to_string());
+        assert!(
+            other
+                .is_none_or(|r| !matches!(r.1, TxStatusKind::Confirming | TxStatusKind::Confirmed)),
+            "{other:?}"
+        );
+        assert_eq!(fx.stuck(), [""; 0]);
+        let again = resolve(&fx.engine, &fx.session, fx.id, &fx.step);
+        assert!(again.is_err(), "sent back again: {again:?}");
+    }
+}
+
 #[test]
-fn a_transfer_to_platform_that_lands_beside_its_way_back_counts_once() {
-    let mut fx = Fx::new(Kind::PlatformAddress);
-    fx.sdk = sdk_refusing_old_addresses();
-    fx.restart();
-    let back = paid_back_under_repair(&fx, false);
-    let block = block_with(vec![fx.lock.clone()]);
-    let txs = vec![fx.lock.clone()];
-    mined(&fx.engine, &fx.session, fx.id, TIP + 1, txs);
-    chain_lock(&fx.engine, &fx.session, fx.id, TIP + 1, block.block_hash());
-    eventually("the step reads sent", || {
-        refresh(&fx.engine, &fx.session, fx.id);
-        status(&fx.session, fx.id, &fx.step) == Some(DispatchState::Sent)
-    });
-    let spent = COIN - change(&fx.engine, &fx.session, fx.id, &fx.lock);
-    let whole = COIN * u64::try_from(fx.paid.output.len()).unwrap();
-    assert_eq!(balances(&fx.session, fx.id).total, whole - spent);
-    let listed = fx.listed();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(!matches!(
-        listed[0].0,
-        TxStatusKind::Unconfirmed | TxStatusKind::Abandoned | TxStatusKind::Conflicted
-    ));
-    let all = rows(&fx.engine, &fx.session, fx.id);
-    let other = all.iter().find(|r| r.0 == back.txid().to_string());
-    assert!(
-        other.is_none_or(|r| !matches!(r.1, TxStatusKind::Confirming | TxStatusKind::Confirmed)),
-        "{other:?}"
-    );
-    assert_eq!(fx.stuck(), [""; 0]);
+fn a_transfer_to_platform_locked_beside_its_way_back_counts_once() {
+    lands_beside_its_way_back(Kind::PlatformAddress, Lands::InstantLocked);
+}
+
+#[test]
+fn a_transfer_to_platform_mined_beside_its_way_back_counts_once() {
+    lands_beside_its_way_back(Kind::PlatformAddress, Lands::Mined);
+}
+
+#[test]
+fn a_transfer_to_platform_mined_beside_its_way_back_before_a_start_counts_once() {
+    lands_beside_its_way_back(Kind::PlatformAddress, Lands::MinedBeforeAStart);
+}
+
+#[test]
+fn a_transfer_to_shielded_locked_beside_its_way_back_counts_once() {
+    lands_beside_its_way_back(Kind::Shield, Lands::InstantLocked);
 }
 
 fn given_up_under_repair(mut fx: Fx, sent: bool) {

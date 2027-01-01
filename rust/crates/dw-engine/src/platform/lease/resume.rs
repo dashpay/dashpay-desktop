@@ -31,7 +31,9 @@
 //! write that succeeds after one failed, `Effects::resume`), and for one
 //! wallet when it is opened again ([`LeaseTable::wallet_opened`]), and for
 //! one half a minute after Platform did not answer what it is asked before
-//! a transfer to Shielded or to Platform is sent ([`Resumed::PlatformSilent`]).
+//! a transfer to Shielded or to Platform is sent ([`Resumed::PlatformSilent`]),
+//! and for one whose asset lock the network settles: the lock may be one
+//! nothing sends ([`Resumed::Suppressed`]).
 //!
 //! **No send before a durable record** (§2a.7, review OD-01). The library
 //! tracks a funding call's lock `Built` before its store reaches the

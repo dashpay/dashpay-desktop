@@ -17,7 +17,7 @@ use platform_wallet::{AssetLockFundingType, PlatformWallet, PlatformWalletInfo};
 use super::errors::{CreditsError, PlatformError, ShieldedError};
 use super::lease::TrackedStatus;
 use super::platform_moves::credits_own_addresses;
-use crate::NetworkSession;
+use crate::{NetworkSession, WalletId};
 
 /// "Add from Dash wallet" and the move of a username's balance.
 pub(super) fn for_credits(version: &PlatformVersion) -> Result<(), CreditsError> {
@@ -65,19 +65,31 @@ pub(crate) async fn for_sending(
     wallet: &PlatformWallet,
     txid: Txid,
 ) -> Result<(), CreditsError> {
-    if !waits(wallet, &txid).await {
+    if !waits(session, wallet, &txid).await {
         return Ok(());
     }
     // Its block can be in the store alone.
     (session.recall(wallet, txid).await).map_err(PlatformError::from)?;
-    if !waits(wallet, &txid).await {
+    if !waits(session, wallet, &txid).await {
         return Ok(());
     }
+    // A network's version never goes down: what is known to end it does.
+    for_credits(
+        session
+            .manager()
+            .map_err(PlatformError::from)?
+            .sdk_arc()
+            .version(),
+    )?;
     let version = session.answered_protocol_version().await?;
     for_credits(super::protocol::platform_version(version)?)
 }
 
-async fn waits(wallet: &PlatformWallet, txid: &Txid) -> bool {
+async fn waits(session: &NetworkSession, wallet: &PlatformWallet, txid: &Txid) -> bool {
+    // After a restart an InstantSend lock can be in the history alone.
+    if session.network_has(WalletId(wallet.wallet_id()), txid) {
+        return false;
+    }
     let wallets = wallet.wallet_manager().read().await;
     (wallets.get_wallet_info(&wallet.wallet_id())).is_some_and(|info| waits_to_go(info, txid))
 }

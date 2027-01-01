@@ -4118,6 +4118,7 @@ fn an_amount_locks_nothing_while_platform_is_silent() {
 
     lib.silent.store(false, Ordering::SeqCst);
     lib.risen.store(0, Ordering::SeqCst);
+    lib.answer(Answer::Done(None));
     fund_of(&fx, &lib).unwrap();
 }
 

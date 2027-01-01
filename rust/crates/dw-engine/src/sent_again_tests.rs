@@ -93,7 +93,7 @@ impl TestBroadcaster for Net {
 }
 
 /// dash-spv hears that the network locks `tx`.
-fn lock_heard(session: &NetworkSession, tx: &Transaction) {
+pub(super) fn lock_heard(session: &NetworkSession, tx: &Transaction) {
     use dash_spv::EventHandler;
     let lock = dashcore::InstantLock {
         txid: tx.txid(),
