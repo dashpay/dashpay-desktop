@@ -31,6 +31,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -342,6 +343,28 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The waits before each further sync of a folder whose sync failed.
+pub(crate) const SYNC_AGAIN_AFTER: [Duration; 5] = [1, 5, 30, 120, 600].map(Duration::from_secs);
+
+/// Syncs again after each of `waits` until that holds, and says in the log
+/// whether it did.
+pub(crate) fn sync_again(waits: &[Duration], sync: impl Fn() -> std::io::Result<()>) -> bool {
+    for (n, wait) in waits.iter().enumerate() {
+        std::thread::sleep(*wait);
+        match sync() {
+            Ok(()) => {
+                tracing::info!("the vault folder is synced after all");
+                return true;
+            }
+            Err(e) if n + 1 == waits.len() => {
+                tracing::warn!(error = %e, "the vault folder was not synced: a power cut may undo the last change");
+            }
+            Err(_) => {}
+        }
+    }
+    false
+}
+
 /// How many replaced copies are in `dir`. A directory that can't be read
 /// counts none.
 pub(crate) fn replaced_copies(dir: &Path) -> u32 {
@@ -588,6 +611,25 @@ mod tests {
         drop(reader);
         write(dir, &a_vault_file(2)).unwrap();
         assert_eq!(read(dir).unwrap().unwrap(), a_vault_file(2));
+    }
+
+    /// A folder whose sync failed is synced again until that holds, or the last wait is over.
+    #[test]
+    fn a_folder_is_synced_again_until_it_holds() {
+        let run = |holds_at: usize| {
+            let syncs = std::cell::Cell::new(0);
+            let synced = sync_again(&[Duration::from_millis(1); 4], || {
+                syncs.set(syncs.get() + 1);
+                match syncs.get() >= holds_at {
+                    true => Ok(()),
+                    false => Err(std::io::Error::other("busy")),
+                }
+            });
+            (synced, syncs.get())
+        };
+        assert_eq!(run(1), (true, 1));
+        assert_eq!(run(3), (true, 3));
+        assert_eq!(run(5), (false, 4));
     }
 
     /// Only the move's own `Ok` ends in a save that worked, and only a file held open is tried again.

@@ -1062,8 +1062,9 @@ impl Vault {
     /// Writes `next` to disk: a write that failed is tried again, and then
     /// what is on disk decides. A file that landed although its write failed
     /// counts as written: with the one before it in memory, the next write of
-    /// any kind would put that back, and a restart would not. An error means
-    /// that the file is not there, or that it can't be read.
+    /// any kind would put that back, and a restart would not. Its name is then
+    /// synced again in the background, as a power cut could still lose it. An
+    /// error means that the file is not there, or that it can't be read.
     fn write_or_read_back(&self, next: &VaultFile) -> Result<(), VaultError> {
         let mut written = Ok(());
         for _ in 0..3 {
@@ -1074,6 +1075,10 @@ impl Vault {
         }
         if matches!(file::read(&self.shared.dir), Ok(Some(there)) if there == *next) {
             tracing::warn!("the vault file landed, though each of its writes failed");
+            let dir = self.shared.dir.clone();
+            std::thread::spawn(move || {
+                file::sync_again(&file::SYNC_AGAIN_AFTER, || file::sync_dir(&dir));
+            });
             return Ok(());
         }
         written
