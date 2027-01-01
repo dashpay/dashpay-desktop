@@ -15,7 +15,7 @@ import { nextRowAt, type PlatformWorld } from "./pending";
 import type { FixtureWallet, World } from "./scenarios";
 import { fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
 import { arriveLater } from "./incoming";
-import { FIXTURE_NOW } from "./wallet";
+import { drainFee, FIXTURE_NOW, LOCK_FEE_DUFFS } from "./wallet";
 
 const CREDITS_PER_DUFF = 1000n;
 /** Platform's flat fee for a shield, in credits. */
@@ -34,8 +34,6 @@ export const UNSHIELD_ADDRESS_FEE_CREDITS = 222n * STORAGE_CREDIT_PER_BYTE;
 /** A withdrawal to Core's flat cost on top of the spend's fee (`compute_shielded_withdrawal_fee`): the
  * withdrawal document it writes, 4,100 bytes at 27,000 + 400 credits a byte. */
 export const WITHDRAWAL_DOCUMENT_FEE_CREDITS = 4_100n * STORAGE_CREDIT_PER_BYTE;
-/** The lock's fee bound, in duffs. */
-const LOCK_FEE_DUFFS = 1_000;
 /** The smallest lock whose credits clear the pool fee. */
 const MIN_SHIELD_DUFFS = 20_000;
 const NOW = Math.floor(FIXTURE_NOW.getTime() / 1000);
@@ -376,9 +374,6 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
   return { duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
 }
-
-/** A drain lock's fee bound (`asset_lock_fee_bound`), in duffs. */
-const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_INPUTS);
 
 /** A Core Max's plan (`core_max.rs`): one lock of every final coin of the funding accounts (BIP44, BIP32,
  * DashPay receiving: not a CoinJoin coin), the fee out of it. A locked or held coin stays (`heldDuffs`, without a small one

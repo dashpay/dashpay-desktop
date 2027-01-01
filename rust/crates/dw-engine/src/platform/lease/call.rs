@@ -33,19 +33,11 @@
 //! and passes the gate of [`super::mode_b`] first. Its signer is
 //! [`CallPermit::funding_signer`], which counts like the identity signer.
 //!
-//! Mode B residual (D5, design Q8): the cap is not re-checked against the
-//! call's own coin selection. key-wallet shows the signer the selected
-//! inputs before the first signature (`Signer::approve_inputs`, since the
-//! rust-dashcore pin 8e7ad2c1), but the funding signer checks only the
-//! input bound and a shield's plan there (`lock_inputs::Capped`,
-//! `CountingFundingSigner`), not the debit, so the exact debit is checked
-//! only in Mode A (at `register`).
-//! `fee_bound_worst` is an upper bound instead: the fee of spending every
-//! coin of the funding accounts, at most key-wallet's 500 inputs (it
-//! refuses a larger selection). It counts the coins when the permit is
-//! taken: a coin received before the build that the selection then picks
-//! is not in it, so below 500 coins the bound can fall short by that
-//! coin's input (149 duffs each).
+//! `fee_bound_worst` is the most a lock of the amount costs from the coins
+//! read when the permit is taken, by the number of them the library's builder
+//! takes. The builder shows the signer its build before the first signature
+//! (`Signer::approve_inputs`), and one that takes more than the quote from the
+//! wallet, as coins that came or went since can make it, is refused there.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -950,7 +942,8 @@ impl CallPermit {
             self.lease.call_funding_signer()?,
             self.signatures(),
             release,
-        );
+        )
+        .with_debit_cap(self.funding_charge());
         Ok(match &self.checked {
             Some(free) => signer.with_checked_inputs(Arc::clone(free)),
             None => signer,

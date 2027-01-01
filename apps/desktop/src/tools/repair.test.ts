@@ -517,7 +517,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       "Repair sends the move's 2 mixed coins (1.1 DASH) back to your wallet's main balance, at a network fee of 0.0000034 DASH.",
     );
     expect(RepairText.shieldRepair(false, 1, "1.1 DASH", "0.0000034 DASH", true)).toBe(
-      "Repair sends the one spendable coin of your main balance (1.1 DASH) back to your wallet, at a network fee of 0.0000034 DASH.",
+      "Repair sends one coin (1.1 DASH) back to your wallet, at a network fee of 0.0000034 DASH.",
     );
     for (const [mixed, n] of [[true, 1], [true, 2], [false, 1], [false, 2]] as const) {
       const on = RepairText.shieldRepair(mixed, n, "1.1 DASH", "0.0000034 DASH");
@@ -560,12 +560,12 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
 
   it("a stuck shield from the main balance says Repair sends every spendable coin of it", () => {
     expect(RepairText.shieldRepair(false, 4, "2 DASH", "0.000006 DASH")).toBe(
-      "Repair sends all 4 spendable coins of your main balance (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
+      "Repair sends 4 coins (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
     );
     expect(RepairText.resolveStuckShieldQuestion(false, 4, "2 DASH", "0.000006 DASH")).toBe(
-      "Send all 4 spendable coins of your main balance (2 DASH) back to your wallet? You pay a network fee of 0.000006 DASH. Whether the move's payment reached the network is settled either way.",
+      "Send 4 coins (2 DASH) back to your wallet? You pay a network fee of 0.000006 DASH. Whether the move's payment reached the network is settled either way.",
     );
-    expect(RepairText.shieldRepair(false, 1, "1 DASH", "0.000002 DASH")).toMatch(/^Repair sends the one spendable coin of your main balance \(1 DASH\)/);
+    expect(RepairText.shieldRepair(false, 1, "1 DASH", "0.000002 DASH")).toMatch(/^Repair sends one coin \(1 DASH\)/);
   });
 
   it("a cancelled passphrase sends nothing", async () => {

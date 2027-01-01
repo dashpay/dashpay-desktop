@@ -68,8 +68,8 @@ export interface CoinJoinWorld {
 /** The step of the fixture's drain left possibly sent. */
 export const DRAIN_STEP = "shield/0/funding";
 
-/** Repair's self-spend fee for `inputs` coins: the engine's size estimate at 1 duff per byte. */
-export const selfSpendFee = (inputs: number) => 10 + 148 * inputs + 34;
+/** Repair's self-spend fee for `inputs` coins: the engine's size estimate at 100 duffs per byte. */
+export const selfSpendFee = (inputs: number) => 100 * (10 + 148 * inputs + 34);
 
 const NO_PROGRESS: CoinJoinProgress = { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 0 };
 

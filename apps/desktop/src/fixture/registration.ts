@@ -32,7 +32,7 @@ import { fundingHeld, isAssetLockSpendable, refusesFunding } from "./send";
 import type { PlatformWorld } from "./pending";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { ShieldedWorld } from "./shielded";
-import { FIXTURE_NOW, secs } from "./wallet";
+import { FIXTURE_NOW, LOCK_FEE_DUFFS, secs } from "./wallet";
 import { openVotes, voteOn } from "../dashpay/status";
 
 /** names.rs `MIN_LENGTH` and `MAX_LENGTH` (DP1-03's cap below DPNS's 63). */
@@ -562,9 +562,9 @@ function platformDebit(dp: DashPayWorld, row: RegistrationStatus) {
 export function costs(label: string, temporaryLabel: string | null = null) {
   const contested = checkUsername(label).contested;
   const lockDuffs = contested ? 25_000_000 : 3_000_000;
-  const totalDuffs = lockDuffs + 2_260;
+  const totalDuffs = lockDuffs + LOCK_FEE_DUFFS;
   const credits = !label ? 0n : contested && temporaryLabel !== null ? 2n * NAME_CREDITS : NAME_CREDITS;
-  return { contested, lockDuffs, feeDuffs: 2_260, totalDuffs, credits };
+  return { contested, lockDuffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs, credits };
 }
 
 export function checkRegistration(request: RegistrationRequest) {

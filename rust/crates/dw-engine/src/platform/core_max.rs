@@ -196,12 +196,12 @@ pub(crate) fn plan(
     let total_duffs: u64 = read.coins.iter().map(|c| c.value).sum();
     let mixed_duffs: u64 = mixed_coins.iter().map(|c| c.value).sum();
     let fee_duffs = if mixed_coins.is_empty() {
-        crate::fees::asset_lock_fee_bound(inputs)
+        crate::fees::asset_lock_drain_fee(inputs)
     } else {
         let batched = |n: usize| -> u64 {
             (0..n)
                 .step_by(MAX_LOCK_INPUTS)
-                .map(|i| crate::fees::asset_lock_fee_bound((n - i).min(MAX_LOCK_INPUTS)))
+                .map(|i| crate::fees::asset_lock_drain_fee((n - i).min(MAX_LOCK_INPUTS)))
                 .sum()
         };
         batched(mixed_coins.len()) + batched(core_coins.len())
@@ -301,6 +301,7 @@ pub(crate) fn coins_of(
                     && !c.reserved
                     && c.excluded.is_none()
                     && value > dw_coinjoin::recovery::SWEEP_MIN_COIN
+                    && !c.costs_a_lock()
             })
         });
         if let Some(path) = taken {
@@ -334,6 +335,10 @@ pub(crate) fn coins_of(
         {
             out.held_duffs += value;
             out.stays_by = Some(reason.first(out.stays_by));
+            continue;
+        }
+        // Too small to add anything: it counts nowhere either.
+        if fin && c.costs_a_lock() {
             continue;
         }
         let path = (path.clone()).filter(|p| is_funding_address(p, network));
@@ -489,7 +494,7 @@ async fn fund_pooled(
     minimum_lock_duffs: u64,
     key: FundingKey,
 ) -> Result<OutPoint, FundError> {
-    let duffs = total_duffs.saturating_sub(crate::fees::asset_lock_fee_bound(coins.len()));
+    let duffs = total_duffs.saturating_sub(crate::fees::asset_lock_drain_fee(coins.len()));
     if duffs < minimum_lock_duffs {
         permit.abort_unsent();
         return Err(FundError::BelowMinimum {

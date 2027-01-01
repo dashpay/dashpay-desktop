@@ -324,7 +324,7 @@ impl Fixture {
 
     fn fee_bound(&self) -> u64 {
         self.engine
-            .block_on(self.session.fee_bound_worst(self.wallet))
+            .block_on(self.session.fee_bound_worst(self.wallet, DUFFS))
             .unwrap()
     }
 
@@ -797,8 +797,8 @@ impl TopUpLib for Fake {
         Ok(self.w().spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session().fee_bound_worst(self.wallet).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session().fee_bound_worst(self.wallet, duffs).await
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {

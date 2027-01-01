@@ -91,7 +91,7 @@ export const RepairText = {
   /** A stuck move into Shielded's line: what happened, and what Repair does about it. */
   shield: (mixed: boolean) => (mixed ? t("tools.repair.shieldMixed") : t("tools.repair.shieldMain")),
   /** What Repair's payment for it spends: a move of mixed coins sends back only those coins, to the
-   * main balance; a shield sends every spendable coin of the main balance. */
+   * main balance; a shield sends back as many of its own coins as it takes. */
   shieldRepair: (mixed: boolean, coins: number, total: string, fee: string, spendsOff = false) =>
     t(
       spendsOff
@@ -483,7 +483,7 @@ export class RepairModel extends Model {
     if (this.progress && this.progress.startedAt !== previous) resetSyncProgress(this.api);
   }
 
-  /** Sends every coin of the wallet to itself, so the funding is spent either way; the grant
+  /** Sends a coin of the funding to the wallet itself, so that it is spent either way; the grant
    * covers the fee only, capped at the engine's maximum (U-05 D12). A move into Shielded's grant
    * is the fee its question showed: a dearer payment is refused, not paid. */
   async resolveStuck(target: StuckTarget) {

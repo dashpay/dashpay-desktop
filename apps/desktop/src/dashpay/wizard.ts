@@ -387,7 +387,7 @@ export class RegistrationWizard extends Model {
         if (draft !== null) this.#started(draft);
       } catch (e) {
         // The refused quote is never paid again: Pay waits for one read since.
-        if (hasCode(e, "registration.quote_changed")) this.requoteAt = Date.now();
+        if (hasCode(e, "registration.quote_changed") || hasCode(e, "platform.grant_exceeded")) this.requoteAt = Date.now();
         throw e;
       }
     });

@@ -10,6 +10,14 @@ import type { Balances, AppError, CsvUnitName, HistoryRequest, HistoryRows, Hist
  * `large`: 10,000 transactions (paging and render cost). */
 export type HistoryVariant = "default" | "xss" | "empty" | "large";
 
+const MAX_LOCK_INPUTS = 50;
+
+/** The fee of an asset lock that takes `inputs` coins whole, at 100 duffs a byte (dw-engine fees.rs `asset_lock_drain_fee`). */
+export const drainFee = (inputs: number) => 100 * (81 + 149 * Math.min(inputs, MAX_LOCK_INPUTS));
+
+/** The most a lock of a fixed amount from one coin costs (`asset_lock_fee_bound`). */
+export const LOCK_FEE_DUFFS = drainFee(1) + 18_200;
+
 /** Fixed "now": Tuesday 6 October 2026, 12:00 local time. */
 export const FIXTURE_NOW = new Date(2026, 9, 6, 12, 0, 0);
 

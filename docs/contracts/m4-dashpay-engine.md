@@ -253,8 +253,9 @@ bodies decided where the rows leave room:
 - **Costs.** The lock is 0.03 DASH (3 000 000 duffs) for a plain name, as the iOS wallet locks, and for a contested
   one the contest fund at the network's protocol version plus 0.05 DASH: 0.25 DASH (iOS's figure) before protocol
   version 14, 0.15 DASH from it (§7 item 68); either is raised when the credits below need more. The fee is the funding permit's own bound,
-  `fees::asset_lock_fee_bound`, over every spendable coin of the funding sources (200 + n × 149 bytes at 1 duff/byte
-  plus a dust remainder), a true upper bound on the library's selection (D29 of DP1-09). `grant.max_duffs` is the
+  `fees::asset_lock_fee`, over the n coins the library's own builder takes for that amount (81 + n × 149 bytes at
+  100 duffs/byte, plus a rest of up to 18 200 duffs the builder gives to the fee instead of returning it). A build
+  that costs more, because the coins changed since, is refused before it is signed (D29 of DP1-09). `grant.max_duffs` is the
   total plus one duff for a Core-funded lock: the funding call charges the total, and the identity step's proof
   signer needs a Funding budget left (the one duff Finish transfers asks for); it is never charged (D30 of DP1-09).
   `grant.max_credits` is IdentityCreate (bounded at 300 000 000 credits until DP1-06's cost table) plus

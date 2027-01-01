@@ -124,8 +124,8 @@ pub(crate) trait FundLib: Send + Sync {
     /// [`Spendable::duffs`] counts).
     fn coin_values(&self) -> impl Future<Output = Result<Vec<u64>, PlatformError>> + Send;
     fn spendable(&self) -> impl Future<Output = Result<Spendable, PlatformError>> + Send;
-    /// E0-04's `fee_bound_worst`: the lock's fee quote.
-    fn fee_bound(&self) -> impl Future<Output = Result<u64, PlatformError>> + Send;
+    /// E0-04's `fee_bound_worst`: the fee quote of a lock of `duffs`.
+    fn fee_bound(&self, duffs: u64) -> impl Future<Output = Result<u64, PlatformError>> + Send;
     /// What holds a funding back (SPV behind, the bring-up not answered).
     fn funding_hold(&self) -> Option<RegistrationWait>;
     /// No peer is connected (`RegistrationLib::no_peers`).
@@ -334,7 +334,7 @@ async fn plan(
         return Err(CreditsError::BelowMinimum { min, max: None });
     }
     no_open_fund(session, wallet, lib).await?;
-    let fee_duffs = lib.fee_bound().await?;
+    let fee_duffs = lib.fee_bound(duffs).await?;
     let spendable = lib.spendable().await?;
     let total_duffs = duffs.saturating_add(fee_duffs);
     if spendable.duffs < total_duffs {
@@ -1002,8 +1002,9 @@ impl FundLib for PwFund {
         Reg::spendable(&self.pw).await
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.pw.session.fee_bound_worst(self.pw.wallet_id).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        let pw = &self.pw;
+        pw.session.fee_bound_worst(pw.wallet_id, duffs).await
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {

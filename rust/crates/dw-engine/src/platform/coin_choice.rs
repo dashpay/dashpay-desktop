@@ -36,7 +36,7 @@ pub(crate) struct ChosenCoins {
     pub unusable: usize,
 }
 
-/// A lock of the chosen coins: its fee bound, what it takes at most, and
+/// A lock of the chosen coins: its fee at most, what it takes at most, and
 /// the choice it is bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChoicePlan {
@@ -68,14 +68,14 @@ pub(crate) fn coins_of(snapshot: &CoinSnapshot, chosen: &[OutPoint]) -> ChosenCo
 }
 
 /// The lock of `duffs` from `read`: every chosen coin usable, and their sum
-/// covering the lock and its fee bound, that of a lock spending them all.
+/// covering the lock and its fee.
 pub(crate) fn plan(read: &ChosenCoins, duffs: u64) -> Result<ChoicePlan, ShieldedError> {
     if read.unusable > 0 {
         return Err(ShieldedError::CoinsLocked);
     }
-    let fee_duffs = crate::fees::asset_lock_fee_bound(read.coins.len());
-    let total_duffs = duffs.saturating_add(fee_duffs);
     let values: Vec<u64> = read.coins.iter().map(|(_, value)| *value).collect();
+    let fee_duffs = crate::fees::asset_lock_fee(&values, duffs);
+    let total_duffs = duffs.saturating_add(fee_duffs);
     let available = values.iter().fold(0u64, |sum, v| sum.saturating_add(*v));
     if available < total_duffs {
         return Err(ShieldedError::FundingInsufficient {

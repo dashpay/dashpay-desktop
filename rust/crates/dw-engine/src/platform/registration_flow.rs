@@ -140,11 +140,10 @@ const LOCK_WRITE_TRIES: u32 = 3;
 const LOCK_WRITE_RETRY: Duration = Duration::from_millis(100);
 const NETWORK_RETRY_MAX: Duration = Duration::from_secs(60);
 
-/// Mode B's worst-case funding fee (E0-04 §2a.3): spending every
-/// spendable coin of the funding sources, a true upper bound on what the
-/// library's coin selection can pay. The funding permit charges the same
-/// bound (`fee_bound_worst` in `lease/mode_b.rs`), so a quote's grant
-/// covers it exactly (DP1-09 D29).
+/// Mode B's worst-case funding fee (E0-04 §2a.3) of a lock from `inputs`
+/// coins. The funding permit charges the bound of the coins it reads
+/// (`fee_bound_worst` in `lease/mode_b.rs`), so a quote's grant covers it
+/// while the lock takes no more of them (DP1-09 D29).
 pub(crate) fn fee_bound_worst(inputs: usize) -> u64 {
     crate::fees::asset_lock_fee_bound(inputs)
 }
@@ -247,8 +246,7 @@ pub(crate) fn known_index(status: LockStatus, identity_index: u32) -> Option<u32
 pub(crate) struct Spendable {
     /// Confirmed and InstantSend-locked coins eligible for asset-lock funding.
     pub(crate) duffs: u64,
-    /// Every coin of the sources, user-locked ones too: the library does
-    /// not know the engine's locks, so the fee bound counts them all.
+    /// How many coins `duffs` are.
     pub(crate) inputs: usize,
     /// A held coin of a collateral's size without its own lock refuses the funding.
     pub(crate) protected: usize,
@@ -310,6 +308,10 @@ pub(crate) trait RegistrationLib: Send + Sync {
     /// The wallet's identities: (index, base58 id).
     fn identities(&self) -> impl Future<Output = Result<Vec<(u32, String)>, PlatformError>> + Send;
     fn spendable(&self) -> impl Future<Output = Result<Spendable, PlatformError>> + Send;
+    /// The fee quote of a lock of `duffs` ([`fee_bound_worst`]).
+    fn fee_bound(&self, _duffs: u64) -> impl Future<Output = Result<u64, PlatformError>> + Send {
+        async { Ok(fee_bound_worst(self.spendable().await?.inputs)) }
+    }
     /// A replay read live (0.1.x-bal §1), whose re-credits read held (no
     /// `CoinsLocked`): `ContextUnavailable` while one runs (a sync wait),
     /// `RescanInterrupted` while a rescan the user stopped must run again.
@@ -2579,7 +2581,11 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             Ok(spendable) => spendable,
             Err(e) => return Ok(self.failed(&e)),
         };
-        let needed = lock_duffs.saturating_add(fee_bound_worst(spendable.inputs));
+        let fee = match self.lib.fee_bound(lock_duffs).await {
+            Ok(fee) => fee,
+            Err(e) => return Ok(self.failed(&e)),
+        };
+        let needed = lock_duffs.saturating_add(fee);
         let remaining = match lease.available(BudgetPurpose::Funding) {
             Ok(remaining) => remaining,
             Err(e) => return Ok(self.failed(&e.into())),
@@ -4119,6 +4125,9 @@ fn call_error(
             FundError::CoinsChanged
         };
     }
+    if signer.over_quote() {
+        return FundError::CoinsChanged;
+    }
     if signer.locked_midway() {
         return FundError::NotSent(PlatformError::SignerUnavailable);
     }
@@ -4222,7 +4231,7 @@ fn spendable_of(snapshot: &crate::coins::CoinSnapshot) -> Spendable {
         protected: policy.refused.len(),
         held_duffs: held().map(|c| c.value).sum(),
         held_reason,
-        inputs: snapshot.coins.iter().filter(|c| c.send_account).count(),
+        inputs: policy.values.len(),
         duffs: policy.values.into_iter().fold(0, u64::saturating_add),
     }
 }
@@ -4443,6 +4452,10 @@ impl RegistrationLib for PwLib {
         let fence = self.session.coin_fence(self.wallet_id).await?;
         let snapshot = self.session.fenced_coins(&fence).await?;
         Ok(spendable_of(&snapshot))
+    }
+
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session.fee_bound_worst(self.wallet_id, duffs).await
     }
 
     async fn replay_refusal(&self) -> Option<PlatformError> {

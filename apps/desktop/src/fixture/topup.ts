@@ -9,7 +9,7 @@
 
 import type { AppError } from "../api/generated/commands";
 import type { ContestStatus, CostTable, PendingTopUp, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
-import { FIXTURE_NOW } from "./wallet";
+import { FIXTURE_NOW, LOCK_FEE_DUFFS } from "./wallet";
 import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
@@ -67,9 +67,6 @@ export const withdrawPayout = (credits: bigint) => Number(credits / 1000n) - WIT
 
 /** A withdrawal document id (Base58, 44 characters). */
 export const withdrawalId = (n: number) => `Wd${String(n).padStart(4, "0")}`.padEnd(44, "x");
-
-/** The fee bound a top-up's funding pays (duffs), as the registration quote's. */
-export const TOP_UP_FEE_DUFFS = 2_260;
 
 /** A top-up funding step, as the engine names it (`topup/<index>-<k>/funding`). */
 export const topUpStep = (index: number, k: number) => `topup/${index}-${k}/funding`;
@@ -236,7 +233,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
     if (duffs < d.costs.topUpMinDuffs) throw fail("credits.below_minimum", "below the minimum", { kind: "limit", duffs: d.costs.topUpMinDuffs });
     const pending = c.pending.find((p) => p.identityIndex === me.index);
     if (pending) throw fail("credits.top_up_pending", "a top-up is pending", { kind: "txid", txid: pending.txid });
-    const totalDuffs = duffs + TOP_UP_FEE_DUFFS;
+    const totalDuffs = duffs + LOCK_FEE_DUFFS;
     const available = fundable(d.wallet(world, walletId));
     if (available < totalDuffs) {
       const held = fundingHeld(world, d.wallet(world, walletId));
@@ -271,7 +268,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
     },
     credits_top_up_quote: ({ walletId, identity, duffs }, { world }) => {
       const { totalDuffs } = check(world, walletId, identity, duffs);
-      return { feeDuffs: TOP_UP_FEE_DUFFS, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
+      return { feeDuffs: LOCK_FEE_DUFFS, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
     },
     credits_top_up: ({ walletId, identity, duffs, grant }, ctx) => {
       const { world } = ctx;

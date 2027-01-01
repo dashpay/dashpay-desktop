@@ -386,8 +386,8 @@ impl FundLib for FakeFund {
         Ok(self.spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session.fee_bound_worst(self.wallet, duffs).await
     }
 
     fn no_peers(&self) -> bool {
@@ -693,7 +693,7 @@ fn exact_grant(fx: &Fixture, duffs: u64) -> u64 {
     let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
     duffs
         + fx.engine
-            .block_on(async move { s.fee_bound_worst(wallet).await })
+            .block_on(async move { s.fee_bound_worst(wallet, duffs).await })
             .unwrap()
 }
 

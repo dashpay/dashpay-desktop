@@ -654,7 +654,7 @@ async fn plan<L: RegistrationLib>(
             Ok(Plan {
                 funding: Funding::CoreBalance { lock_duffs },
                 lock_duffs,
-                fee_duffs: flow::fee_bound_worst(spendable.inputs),
+                fee_duffs: lib.fee_bound(lock_duffs).await?,
                 credits,
                 credits_held: lock_duffs.saturating_mul(flow::CREDITS_PER_DUFF),
                 available_duffs: spendable.duffs,
@@ -1627,7 +1627,8 @@ pub(crate) async fn statuses<L: RegistrationLib>(
                         None => *spendable.insert(lib.spendable().await.ok()),
                     };
                     if let Some(s) = s {
-                        needed = Some(lock_duffs.saturating_add(flow::fee_bound_worst(s.inputs)));
+                        needed = (lib.fee_bound(lock_duffs).await.ok())
+                            .map(|fee| lock_duffs.saturating_add(fee));
                         available = Some(s.duffs);
                         held = Some(s.held_duffs);
                         held_reason = s.held_reason;

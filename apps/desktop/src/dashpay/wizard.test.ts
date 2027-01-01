@@ -637,6 +637,18 @@ describe("the source step (C-funding F18, F19, mobile parity)", () => {
     expect(wiz.requoteAt).toBe(at);
   });
 
+  it("a start from the Dash wallet refused for a higher fee pays only a quote read since", async () => {
+    const { wiz, api } = setup();
+    viaSource(wiz, "core");
+    const read = Date.now() - 1;
+    api.startRegistration.mockRejectedValueOnce(appError("platform.grant_exceeded"));
+    await wiz.confirm(quote("alice-77"));
+    expect(wiz.error).toMatchObject({ code: "platform.grant_exceeded" });
+    expect(wiz.step).toBe("confirm");
+    expect(wiz.quoteStands(read)).toBe(false);
+    expect(wiz.quoteStands(wiz.requoteAt!)).toBe(true);
+  });
+
   it("F5: from the Shielded balance, the start carries the quote's denomination under its grant with no duffs", async () => {
     const { wiz, api, vault } = setup();
     viaSource(wiz, "shielded");

@@ -11,6 +11,7 @@ use dw_vault::{
     VaultConfig, VaultError,
 };
 use key_wallet::Utxo;
+use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
 use zeroize::Zeroizing;
 
 use super::session::issue;
@@ -450,6 +451,19 @@ impl Fixture {
     /// Repair of stuck `step`: its self-spend, sent and ChainLocked, then
     /// read. Returns the self-spend.
     pub(crate) fn repair(&self, step: &'static str) -> dashcore::Transaction {
+        let tx = self.send_repair(step);
+        let block = BlockInfo::new(2, dashcore::BlockHash::all_zeros(), 0);
+        self.record_tx(
+            tx.clone(),
+            TransactionContext::InChainLockedBlock(block),
+            true,
+        );
+        self.refresh();
+        tx
+    }
+
+    /// Sends the self-spend of stuck `step`, which the wallet doesn't see yet.
+    fn send_repair(&self, step: &'static str) -> dashcore::Transaction {
         let s = &self.session;
         let draft = (self.engine)
             .block_on(s.stuck_funding_draft(self.wallet, step))
@@ -461,23 +475,11 @@ impl Fixture {
             seen: Default::default(),
         });
         *draft.broadcaster.lock().unwrap() = Some(seam.clone());
-        let grant = self.grant(GrantPurpose::Spend { max_duffs: 10_000 }, Credential::None);
+        let grant = self.grant(GrantPurpose::Spend { max_duffs: 100_000 }, Credential::None);
         (self.engine)
             .block_on(s.send_self_spend(&draft, step, grant))
             .unwrap();
         let (tx, _) = seam.seen.lock().unwrap().take().expect("broadcast");
-        self.record_tx(
-            tx.clone(),
-            key_wallet::transaction_checking::TransactionContext::InChainLockedBlock(
-                key_wallet::transaction_checking::BlockInfo::new(
-                    2,
-                    dashcore::BlockHash::all_zeros(),
-                    0,
-                ),
-            ),
-            true,
-        );
-        self.refresh();
         tx
     }
 
@@ -1895,8 +1897,10 @@ fn mode_b_a_funding_permit_counts_its_signer_and_the_facade_reads_its_status() {
     f.credit(2, COIN);
     assert_eq!(f.registration_draft(0), 1);
     let s = &f.session;
-    let fee = f.engine.block_on(s.fee_bound_worst(f.wallet)).unwrap();
-    assert_eq!(fee, crate::fees::asset_lock_fee_bound(2));
+    let fee = (f.engine)
+        .block_on(s.fee_bound_worst(f.wallet, 1_000_000))
+        .unwrap();
+    assert_eq!(fee, crate::fees::asset_lock_fee_bound(1));
     let dashpay = s.dashpay(f.wallet);
     assert_eq!(
         f.engine
@@ -2817,6 +2821,45 @@ fn mode_b_a_signed_locks_inputs_are_held_until_repair_resolves_its_step() {
     assert!(s.leases.unresolved_lock_inputs(f.wallet).is_empty());
 }
 
+/// A way back spends one coin of the lock. The lock's other coins stay held
+/// until that is ChainLocked: until then the lock may still confirm instead.
+#[test]
+fn a_locks_other_coins_are_free_once_its_way_back_is_chain_locked() {
+    const STEP: &str = "registration/1/funding";
+    let f = fixture(false);
+    let (a, b) = (f.credit(1, COIN), f.credit(2, COIN + 1));
+    f.stuck_signing(STEP, 70, &[a, b]);
+    f.refresh();
+    let held = || f.session.leases.unresolved_lock_inputs(f.wallet);
+    let pay = || {
+        let plain = f.draft(1_000);
+        plain.set_source(CoinSource::Outpoints(vec![a])).unwrap();
+        f.engine.block_on(plain.estimate())
+    };
+    let tx = f.send_repair(STEP);
+    let spent: Vec<_> = tx.input.iter().map(|i| i.previous_output).collect();
+    assert_eq!(spent, [b], "the largest, alone");
+
+    let block = BlockInfo::new(2, dashcore::BlockHash::all_zeros(), 0);
+    for context in [
+        TransactionContext::Mempool,
+        TransactionContext::InBlock(block),
+    ] {
+        f.record_tx(tx.clone(), context.clone(), true);
+        f.refresh();
+        assert!(held().contains(&a), "{context:?}");
+        assert_eq!(
+            send_failure(pay()),
+            SendFailure::OutpointUnavailable(a),
+            "{context:?}"
+        );
+    }
+    f.record_tx(tx, TransactionContext::InChainLockedBlock(block), true);
+    f.refresh();
+    assert!(held().is_empty());
+    pay().unwrap();
+}
+
 /// Repair's resolution outlives the wallet (DP1-02 PA-3, ownership r2 Sol
 /// item 4): a backup taken while the step was stuck, restored after the
 /// wallet's removal, brings back its app rows and a wallet with no history
@@ -2908,7 +2951,6 @@ fn mode_b_a_repaired_step_stays_resolved_across_removal_and_a_pre_repair_restore
 /// an input of every tracked row of the step. Repair refuses otherwise.
 #[test]
 fn repair_refuses_a_self_spend_that_could_miss_the_lock() {
-    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use platform_wallet::AssetLockStatus;
     const STEP: &str = "registration/1/funding";
     let f = fixture(false);
@@ -3294,7 +3336,6 @@ fn mode_b_a_funding_permit_holds_the_coin_fence_until_its_lock_is_built() {
         tokio::time::timeout(Duration::from_secs(5), async {
             assert!(s.leases.refresh_funding(f.wallet).await);
             s.leases.request_refresh(f.wallet);
-            s.fee_bound_worst(f.wallet).await.unwrap();
             dashpay.dispatch_status(step.clone()).await.unwrap();
         })
         .await

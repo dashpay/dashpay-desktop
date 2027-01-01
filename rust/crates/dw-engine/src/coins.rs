@@ -313,6 +313,12 @@ impl WalletCoin {
         )
     }
 
+    /// Whether the coin costs an asset lock as much as it brings: every lock
+    /// leaves it out.
+    pub(crate) fn costs_a_lock(&self) -> bool {
+        self.utxo.value() <= crate::fees::LOCK_INPUT_FEE
+    }
+
     pub(crate) fn asset_lock_selectable(&self, height: u32) -> bool {
         self.send_account
             && !self.counted_denomination
@@ -477,6 +483,9 @@ impl CoinSnapshot {
                 CoinHold::Denomination
             } else if !coin.asset_lock_selectable(self.height) {
                 CoinHold::Unavailable
+            } else if coin.costs_a_lock() {
+                policy.excluded.push(outpoint);
+                continue;
             } else {
                 policy.values.push(coin.utxo.value());
                 continue;
@@ -503,6 +512,11 @@ impl CoinSnapshot {
             }
         }
         policy
+    }
+
+    /// The most an asset lock of `duffs` from the free coins costs.
+    pub(crate) fn lock_fee_bound(&self, duffs: u64) -> u64 {
+        crate::fees::asset_lock_fee(&self.funding_policy().values, duffs)
     }
 
     /// The coins no lock, reservation or hold keeps back: all a library
@@ -1354,20 +1368,6 @@ fn unseen_collateral_sized(
     })
 }
 
-/// How many unspent outputs the asset-lock builder may fund from: every coin
-/// of the accounts platform-wallet's `ASSET_LOCK_FUNDING_SOURCES` pools
-/// (BIP44, BIP32, DashPay receiving), whatever its maturity, locks or
-/// reservations, which the library does not all see (E0-04 §2a.3's
-/// `fee_bound_worst` counts a superset, so its bound stays an upper one).
-pub(crate) async fn funding_coin_count(wallet: &PlatformWallet) -> Result<usize, EngineError> {
-    let state = crate::wallet_read::info_of(wallet).await?;
-    Ok(read_coins(&state.core_wallet)
-        .coins
-        .iter()
-        .filter(|c| c.send_account)
-        .count())
-}
-
 impl NetworkSession {
     /// Runs a dw-appdb call on the blocking pool.
     pub(crate) async fn appdb_op<T, F>(&self, f: F) -> Result<T, EngineError>
@@ -1488,8 +1488,9 @@ impl NetworkSession {
     }
 
     /// Keeps the explicit funding policy exclusions, denominations and the
-    /// CoinJoin account's coins that dust protection locked out of the
-    /// library's selection until `fence` drops.
+    /// CoinJoin account's coins that dust protection locked or that cost a
+    /// lock as much as they bring out of the library's selection until
+    /// `fence` drops.
     pub(crate) async fn exclude_funding_under_fence(
         &self,
         fence: &CoinFence,
@@ -1500,7 +1501,7 @@ impl NetworkSession {
             .iter()
             .filter(|c| {
                 (c.send_account && (c.counted_denomination || c.excluded.is_some()))
-                    || (c.coinjoin_account && c.dust_locked)
+                    || (c.coinjoin_account && (c.dust_locked || c.costs_a_lock()))
             })
             .map(|c| c.utxo.outpoint);
         self.lock_under_fence(
@@ -2052,7 +2053,7 @@ impl NetworkSession {
                             .then_some(m.rounds as u32),
                         coinjoin_account: c.coinjoin_account,
                         spendable: can_spend && c.chosen_selectable(height),
-                        asset_lock_spendable: c.asset_lock_selectable(height),
+                        asset_lock_spendable: c.asset_lock_selectable(height) && !c.costs_a_lock(),
                         excluded: c.excluded,
                         pending_unproven: restore_outputs.contains(&u.outpoint.txid)
                             || restore_inputs.contains(&u.outpoint),

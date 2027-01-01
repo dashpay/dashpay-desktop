@@ -1907,12 +1907,10 @@ fn a_grant_of_the_quote_runs_to_done() {
         let f = fixture(false);
         let lib = f.fake();
         lib.w().spendable.inputs = 0;
-        let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
+        let real = (f.session).fee_bound_worst(f.wallet, flow::LOCK_DUFFS);
         assert_eq!(
-            f.engine
-                .block_on(crate::coins::funding_coin_count(&wallet))
-                .unwrap(),
-            0,
+            f.engine.block_on(real).unwrap(),
+            crate::fees::asset_lock_fee_bound(0),
             "the permit counts the fixture wallet's real coins"
         );
         let quote = f

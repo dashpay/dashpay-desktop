@@ -2074,7 +2074,7 @@ impl ShieldedLib for FakeShielded {
         Ok(self.spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
+    async fn fee_bound(&self, _duffs: u64) -> Result<u64, PlatformError> {
         Ok(1_000)
     }
 
@@ -2120,7 +2120,7 @@ impl ShieldedLib for FakeShielded {
         crate::coins::pause_at(&self.fund_hold).await;
         if self.short_at_build {
             return Err(FundError::Insufficient {
-                needed: duffs + self.fee_bound().await.unwrap(),
+                needed: duffs + self.fee_bound(duffs).await.unwrap(),
                 available: 0,
             });
         }

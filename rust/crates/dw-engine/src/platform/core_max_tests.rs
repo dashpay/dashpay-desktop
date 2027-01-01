@@ -528,7 +528,7 @@ fn core_max_leaves_other_accounts() {
             .unwrap()
             .assume_checked();
         let txout = TxOut {
-            value: 1_000 * u64::from(n),
+            value: 100_000 * u64::from(n),
             script_pubkey: address.script_pubkey(),
         };
         let outpoint = OutPoint::new(Txid::from_byte_array([n; 32]), 0);
@@ -584,6 +584,9 @@ fn core_max_leaves_other_accounts() {
     dust_other.utxo.is_confirmed = false;
     dust_other.user_locked = true;
     dust_other.dust_locked = true;
+    // Worth no more than it costs a lock: it counts nowhere.
+    let mut small = coin(18, true);
+    small.utxo.txout.value = crate::fees::LOCK_INPUT_FEE;
     let mut withheld = coin(15, true);
     withheld.utxo.is_confirmed = false;
     withheld.excluded = Some(crate::ExclusionReason::PendingUnproven);
@@ -609,6 +612,7 @@ fn core_max_leaves_other_accounts() {
             denomination_other,
             pending_other,
             dust_other,
+            small,
         ],
         spend_unconfirmed: true,
         excluded: Default::default(),
@@ -628,6 +632,7 @@ fn core_max_leaves_other_accounts() {
         (8, path("m/44'/1'/0'/0/8")),
         (9, path("m/44'/1'/0'/0/9")),
         (15, path("m/44'/1'/0'/0/15")),
+        (18, path("m/44'/1'/0'/0/18")),
         (10, path("m/0'/0/10")),
         (11, path("m/9'/1'/5'/0'/0'/0'/0'")),
     ]
@@ -660,11 +665,11 @@ fn core_max_leaves_other_accounts() {
         .map(|c| (c.outpoint.txid.to_byte_array()[0], c.held, c.confirmed))
         .collect();
     assert_eq!(arriving, [(2, false, false), (7, false, false)]);
-    assert_eq!(read.arriving_duffs, 2_000 + 7_000);
-    assert_eq!(read.held_duffs, 4_000 + 5_000 + 9_000);
+    assert_eq!(read.arriving_duffs, 200_000 + 700_000);
+    assert_eq!(read.held_duffs, 400_000 + 500_000 + 900_000);
     assert_eq!(read.stays_by, Some(MaxHeldReason::UserLocked));
-    assert_eq!(read.other_arriving_duffs, 16_000);
-    assert_eq!(read.left_duffs, 13_000 + 14_000);
+    assert_eq!(read.other_arriving_duffs, 1_600_000);
+    assert_eq!(read.left_duffs, 1_300_000 + 1_400_000);
     assert_eq!(read.held_reason, Some(MaxHeldReason::Denomination));
 }
 
@@ -1064,7 +1069,7 @@ fn mixed_max_plan_caps_only_the_core_leg() {
 /// move of mixed coins takes: confirmed, free, above `SWEEP_MIN_COIN`, on
 /// a CoinJoin path. They join the plan marked mixed and are no longer
 /// left; a locked, unconfirmed or dust CoinJoin coin stays behind, never
-/// held, so it refuses nothing. Without the mixed read every CoinJoin
+/// held, so it refuses nothing, and so does one worth no more than its fee. Without the mixed read every CoinJoin
 /// coin stays left, as before.
 #[test]
 fn mixed_read_takes_the_coins_a_mixed_move_takes() {
@@ -1105,19 +1110,20 @@ fn mixed_read_takes_the_coins_a_mixed_move_takes() {
     let snapshot = || {
         let locked = WalletCoin {
             user_locked: true,
-            ..coin(14, 14_000, false)
+            ..coin(14, 140_000, false)
         };
-        let mut instant = coin(15, 15_000, false);
+        let mut instant = coin(15, 150_000, false);
         instant.utxo.is_confirmed = false;
         instant.utxo.is_instantlocked = true;
         CoinSnapshot {
             height: 200,
             coins: vec![
                 coin(1, 1_000_000, true),
-                coin(13, 13_000, false),
+                coin(13, 130_000, false),
                 locked,
                 instant,
                 coin(16, dw_coinjoin::recovery::SWEEP_MIN_COIN, false),
+                coin(17, crate::fees::LOCK_INPUT_FEE, false),
             ],
             spend_unconfirmed: true,
             excluded: Default::default(),
@@ -1133,7 +1139,7 @@ fn mixed_read_takes_the_coins_a_mixed_move_takes() {
         )
     };
     let account = [at(1, "m/44'/1'/0'/0/1")].into_iter().collect();
-    let mixed = (13..=16)
+    let mixed = (13..=17)
         .map(|n| at(n, &format!("m/9'/1'/4'/0'/0/{n}")))
         .collect();
 
@@ -1157,8 +1163,8 @@ fn mixed_read_takes_the_coins_a_mixed_move_takes() {
     let taken: Vec<(u64, bool, bool)> = (with.coins.iter())
         .map(|c| (c.value, c.fully_mixed, c.held))
         .collect();
-    assert_eq!(taken, [(1_000_000, false, false), (13_000, true, false)]);
-    assert_eq!(with.left_duffs, without.left_duffs - 13_000);
+    assert_eq!(taken, [(1_000_000, false, false), (130_000, true, false)]);
+    assert_eq!(with.left_duffs, without.left_duffs - 130_000);
     assert!(core_max::plan(with, 10_000, None).is_ok());
 }
 

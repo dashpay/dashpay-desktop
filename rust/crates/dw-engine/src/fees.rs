@@ -185,39 +185,85 @@ fn summarize(
     s
 }
 
-/// The asset-lock builder's fee rate at the pin, duffs per kB:
-/// platform-wallet `asset_lock::manager::DEFAULT_FEE_PER_KB` (not exported),
-/// which `build_asset_lock_transaction_fenced` passes to key-wallet.
-const ASSET_LOCK_FEE_PER_KB: u64 = 1_000;
+/// The rate the library builds every asset lock at, duffs per kB.
+const ASSET_LOCK_FEE_PER_KB: u64 = platform_wallet::CORE_FEE_RATE_DUFFS_PER_KB;
 /// A P2PKH input at its largest: the outpoint (36), the script's length
 /// (1), a 72-byte DER signature with its hash type and push (74), a
 /// compressed key with its push (34), the sequence (4).
 const MAX_INPUT_BYTES: u64 = 149;
-/// An asset lock without its inputs, bounded generously: it is at most
-/// 103 bytes (version and type 4, the input count's varint at its widest 9,
-/// the output count 1, the burn output 12, a change output 34, the lock
-/// time 4, and the payload with its length, 39, for one credit output).
-const ASSET_LOCK_BASE_BYTES: u64 = 200;
-/// key-wallet's `MAX_STANDARD_TX_INPUTS`: its builder refuses a selection
-/// of more inputs, so no asset lock spends more.
-const MAX_LOCK_INPUTS: usize = 500;
+/// An asset lock without its inputs and without change, as the builder sizes
+/// it: version and type (4), the input count (1), the output count (1), the
+/// burn output (34, more than its 11), the lock time (4), and the payload with
+/// its length (37) for one credit output.
+const ASSET_LOCK_BASE_BYTES: u64 = 81;
+/// What the builder gives to the fee rather than return it: a rest below what
+/// a change output costs to make (34 bytes) and to spend later (148).
+const MAX_REST_BYTES: u64 = 34 + 148;
+/// Every lock's signer refuses a build of more inputs.
+const MAX_LOCK_INPUTS: usize = crate::platform::shielded_pool::MAX_LOCK_INPUTS;
 
-/// E0-04 §2a.3's `fee_bound_worst` for a wallet whose funding accounts hold
-/// `inputs` unspent outputs: the fee of an asset lock spending every one of
-/// them at the builder's rate, plus a change remainder at the dust
-/// threshold, which the builder pays as fee instead of an output. A true
-/// upper bound on the fee of any asset lock the library can build from
-/// those coins: coin selection picks a subset, every input is at most
-/// [`MAX_INPUT_BYTES`], and the fee is the size's at the fixed rate plus
-/// at most one dust remainder.
+const fn at_lock_rate(bytes: u64) -> u64 {
+    bytes.saturating_mul(ASSET_LOCK_FEE_PER_KB).div_ceil(1000)
+}
+
+/// What one more input adds to a lock's fee. A coin worth no more than that
+/// adds nothing to a lock: no funding takes it.
+pub(crate) const LOCK_INPUT_FEE: u64 = at_lock_rate(MAX_INPUT_BYTES);
+
+/// The fee of an asset lock that takes `inputs` coins whole, without change.
+pub(crate) fn asset_lock_drain_fee(inputs: usize) -> u64 {
+    let inputs = inputs.min(MAX_LOCK_INPUTS) as u64;
+    at_lock_rate(ASSET_LOCK_BASE_BYTES + inputs * MAX_INPUT_BYTES)
+}
+
+/// The most an asset lock of a fixed amount from `inputs` coins costs: with a
+/// change output, or with the rest the builder gives to the fee instead.
 pub(crate) fn asset_lock_fee_bound(inputs: usize) -> u64 {
-    let bytes = (inputs.min(MAX_LOCK_INPUTS) as u64)
-        .saturating_mul(MAX_INPUT_BYTES)
-        .saturating_add(ASSET_LOCK_BASE_BYTES);
-    ASSET_LOCK_FEE_PER_KB
-        .saturating_mul(bytes)
-        .div_ceil(1000)
-        .saturating_add(dust_threshold(CHANGE_SCRIPT_LEN))
+    let rest = at_lock_rate(MAX_REST_BYTES).max(dust_threshold(CHANGE_SCRIPT_LEN));
+    asset_lock_drain_fee(inputs).saturating_add(rest)
+}
+
+/// How many of coins worth `values` the library takes for an asset lock of
+/// `duffs`, and what that lock costs: its own builder's choice, nothing signed
+/// or reserved. `None` when they don't cover the lock and its fee.
+fn asset_lock_built(values: &[u64], duffs: u64) -> Option<(usize, u64)> {
+    use dashcore::address::Payload;
+    use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+    use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dashcore::{Address, Network, PubkeyHash, TxOut};
+    use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
+    const HEIGHT: u32 = 1;
+    let to = Payload::PubkeyHash(PubkeyHash::from_byte_array([0; 20]));
+    let to = Address::new(Network::Mainnet, to);
+    let out = |value| TxOut {
+        value,
+        script_pubkey: to.script_pubkey(),
+    };
+    let coins = (0u32..).zip(values).map(|(vout, value)| {
+        let outpoint = OutPoint {
+            vout,
+            ..OutPoint::null()
+        };
+        let mut coin = Utxo::new(outpoint, out(*value), to.clone(), HEIGHT, false);
+        coin.is_confirmed = true;
+        coin
+    });
+    let lock = AssetLockPayload::new(vec![out(duffs)]);
+    TransactionBuilder::new()
+        .set_fee_rate(FeeRate::new(ASSET_LOCK_FEE_PER_KB))
+        .set_current_height(HEIGHT)
+        .set_special_payload(TransactionPayload::AssetLockPayloadType(lock))
+        .set_change_address(to.clone())
+        .add_inputs(coins.collect::<Vec<_>>())
+        .build_unsigned_reserved()
+        .ok()
+        .map(|(tx, fee, _)| (tx.input.len(), fee))
+}
+
+/// The most an asset lock of `duffs` from coins worth `values` costs. Where
+/// they don't cover it, the fee of all of them, or of as many as a lock takes.
+pub(crate) fn asset_lock_fee(values: &[u64], duffs: u64) -> u64 {
+    asset_lock_fee_bound(asset_lock_built(values, duffs).map_or(values.len(), |(n, _)| n))
 }
 
 impl NetworkSession {
@@ -441,18 +487,86 @@ mod tests {
         assert_eq!(said(&many(501), 600_000_000, false), (true, None, 0));
     }
 
+    /// A lock pays what Dash Core v24.1 asks of any coin, the recommended rate.
     #[test]
-    fn the_asset_lock_fee_bound_covers_every_input_at_its_largest() {
-        // No coins: the base and a dust remainder.
-        assert_eq!(asset_lock_fee_bound(0), 200 + 546);
-        // 10 inputs: 1690 bytes at 1000 duff/kB, plus the dust remainder.
-        assert_eq!(asset_lock_fee_bound(10), 1_690 + 546);
-        // Above what key-wallet's estimate charges for the same inputs
-        // (148 bytes each).
-        assert!(asset_lock_fee_bound(500) > 500 * 148);
-        // No lock spends more than 500 inputs.
-        assert_eq!(asset_lock_fee_bound(usize::MAX), asset_lock_fee_bound(500));
-        assert_eq!(asset_lock_fee_bound(500), 74_700 + 546);
+    fn an_asset_lock_pays_the_recommended_rate() {
+        assert_eq!(ASSET_LOCK_FEE_PER_KB, RECOMMENDED_FEE_PER_KB);
+        assert_eq!(LOCK_INPUT_FEE, 14_900);
+        // 81 bytes and 149 for each input; a rest of up to 18,200 duffs.
+        assert_eq!(asset_lock_drain_fee(1), 23_000);
+        assert_eq!(asset_lock_fee_bound(1), 23_000 + 18_200);
+        assert_eq!(asset_lock_fee_bound(50), 753_100 + 18_200);
+        // No lock takes more coins.
+        assert_eq!(asset_lock_fee_bound(usize::MAX), asset_lock_fee_bound(50));
+        assert!(asset_lock_fee_bound(usize::MAX) < MAX_TX_FEE);
+    }
+
+    /// The library's builder gives a rest to the fee up to what change costs,
+    /// and returns one above it: the fee jumps there, and stays in the bound.
+    #[test]
+    fn a_lock_costs_no_more_than_its_bound_around_the_change_it_keeps() {
+        const LOCK: u64 = 3_000_000;
+        // One coin of 148 bytes, the builder's own size of an input.
+        let bare = 8_100 + 14_800;
+        for (rest, fee) in [
+            (0, bare),
+            (1, bare + 1),
+            (18_199, bare + 18_199),
+            (18_200, bare + 18_200),
+            (18_201, bare + 3_400),
+            (1_000_000, bare + 3_400),
+        ] {
+            let built = asset_lock_built(&[LOCK + bare + rest], LOCK);
+            assert_eq!(built, Some((1, fee)), "a rest of {rest}");
+            assert!(fee <= asset_lock_fee(&[LOCK + bare + rest], LOCK));
+        }
+        assert_eq!(asset_lock_built(&[LOCK + bare - 1], LOCK), None, "short");
+    }
+
+    /// A lock of as many coins as one takes, with a rest at the jump.
+    #[test]
+    fn a_lock_of_fifty_coins_costs_no_more_than_its_bound() {
+        let values = vec![1_000_000; MAX_LOCK_INPUTS];
+        let bare = 8_100 + 50 * 14_800;
+        for (rest, fee) in [(18_200, bare + 18_200), (18_201, bare + 3_400)] {
+            let duffs = 50_000_000 - bare - rest;
+            assert_eq!(asset_lock_built(&values, duffs), Some((50, fee)));
+            assert!(fee <= asset_lock_fee(&values, duffs));
+        }
+        assert_eq!(asset_lock_fee(&values, 50_000_000), 771_300);
+    }
+
+    /// Whatever the coins, no lock costs more than the quote, and the quote is
+    /// that of the coins it takes, not of every coin of the wallet.
+    #[test]
+    fn a_quote_covers_the_lock_the_library_builds() {
+        let mut seed = 7u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        let mut most = 0;
+        for _ in 0..400 {
+            let mut values = Vec::new();
+            for _ in 0..1 + next(45) {
+                let most = 10u64.pow(5 + next(4) as u32);
+                values.push(LOCK_INPUT_FEE + 1 + next(most));
+            }
+            let duffs = 1 + next(values.iter().sum());
+            let quoted = asset_lock_fee(&values, duffs);
+            if let Some((n, fee)) = asset_lock_built(&values, duffs) {
+                most = most.max(n);
+                let case = format!("{duffs} of {values:?}");
+                assert!(fee <= quoted, "{fee} > {quoted}: {case}");
+                assert_eq!(quoted, asset_lock_fee_bound(n), "{case}");
+            } else {
+                assert!(duffs + quoted > values.iter().sum::<u64>());
+            }
+        }
+        assert!(most > 10, "{most}");
+        let mut many = vec![1_000_000; 40];
+        many.push(100_000_000);
+        assert_eq!(asset_lock_fee(&many, 50_000_000), asset_lock_fee_bound(1));
     }
 
     #[test]

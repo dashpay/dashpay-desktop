@@ -1080,6 +1080,8 @@ impl StuckFundingRefusal {
 /// Result of [`LeaseTable::check_stuck_funding_for_repair`].
 pub(crate) struct StuckFundingCheck {
     pub(crate) locks: Vec<(Txid, Vec<OutPoint>)>,
+    /// The coins earlier self-spends of the step took of its locks.
+    pub(crate) paid_back: HashSet<OutPoint>,
     pub(crate) other_lock_inputs: HashSet<OutPoint>,
 }
 
@@ -1426,8 +1428,15 @@ impl LeaseTable {
             let locks = conflict_locks(i, wallet, step);
             let own: HashSet<Txid> = locks.iter().map(|(t, _)| *t).collect();
             let other_lock_inputs = other_pending_lock_inputs(i, wallet, step, &own);
+            let spends = i.fence.call_step_info(&wallet, step).self_spends;
+            let paid_back = (spends.into_iter())
+                .filter_map(|s| s.conflicts)
+                .flatten()
+                .map(|(_, coin)| coin)
+                .collect();
             Ok(StuckFundingCheck {
                 locks,
+                paid_back,
                 other_lock_inputs,
             })
         })
@@ -2578,19 +2587,24 @@ impl NetworkSession {
         .map(Some)
     }
 
-    /// E0-04 §2a.3's `fee_bound_worst` for `wallet_id`: the fee of an asset
-    /// lock spending every coin of its funding accounts
-    /// ([`crate::fees::asset_lock_fee_bound`]). Computed outside J; the
+    /// E0-04 §2a.3's `fee_bound_worst` for a lock of `duffs`: the most the
+    /// library's builder makes it cost ([`CoinSnapshot::lock_fee_bound`]).
+    /// The permit refuses a build that costs more
+    /// ([`super::CallPermit::funding_signer`]). Computed outside J; the
     /// funding gate only compares.
-    pub(crate) async fn fee_bound_worst(&self, wallet_id: WalletId) -> Result<u64, PlatformError> {
-        let wallet = self.wallet(&wallet_id).await?;
-        Ok(crate::fees::asset_lock_fee_bound(
-            crate::coins::funding_coin_count(&wallet).await?,
-        ))
+    ///
+    /// [`CoinSnapshot::lock_fee_bound`]: crate::coins::CoinSnapshot::lock_fee_bound
+    pub(crate) async fn fee_bound_worst(
+        &self,
+        wallet_id: WalletId,
+        duffs: u64,
+    ) -> Result<u64, PlatformError> {
+        let fence = self.coin_fence(wallet_id).await?;
+        Ok(self.fenced_coins(&fence).await?.lock_fee_bound(duffs))
     }
 
     /// Takes a Mode B funding call's permit (§2a.3): the quote is `amount`
-    /// plus the wallet's `fee_bound_worst`, the wallet's tracked rows are
+    /// plus its `fee_bound_worst`, the wallet's tracked rows are
     /// read first, so the gate decides on fresh rows, and the step's marker
     /// is durable when it returns. DP1-02's registration and top-up
     /// funding take their permits here.
@@ -2672,7 +2686,7 @@ impl NetworkSession {
             .await
     }
 
-    /// The permit of all three: `fee_bound_worst` the wallet's when `None`.
+    /// The permit of all three: `fee_bound_worst` the amount's when `None`.
     #[allow(clippy::too_many_arguments)]
     async fn quoted_funding_call_permit(
         &self,
@@ -2689,7 +2703,7 @@ impl NetworkSession {
         let wallet = lease.wallet();
         let fee_bound_worst = match fee_bound_worst {
             Some(bound) => bound,
-            None => self.fee_bound_worst(wallet).await?,
+            None => self.fenced_coins(&fence).await?.lock_fee_bound(amount),
         };
         if !self.leases.refresh_funding(wallet).await {
             return Err(LeaseError::FundingBlocked(FundingBlock::RowsUnknown).into());
