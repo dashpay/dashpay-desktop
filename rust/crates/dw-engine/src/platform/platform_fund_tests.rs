@@ -2063,6 +2063,31 @@ fn counted_once(w: &World, credits: u64, estimated: bool) {
     assert_eq!(incoming(&rows), [7 * 100_000_000_000], "{rows:?}");
 }
 
+/// A move from the address while the fund is applied lowers what the apply
+/// shows it gained: the reply says what the activity says, not that.
+#[test]
+fn a_fund_beside_a_move_answers_with_what_its_record_says() {
+    let (w, lib) = fund_world();
+    let held = 3 * 100_000_000_000;
+    w.net.fund(w.address(0), held);
+    w.net.then(platform_moves::tests::Act::Lost);
+    let to = platform_moves::bech32m(&w.address(0), Network::Regtest);
+    let hold = platform_moves::FundHold::new(&w.f.s.platform.fund_holds, w.f.wallet, to);
+    let moved = w.move_all(&w.f.grant(held)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Pending);
+    drop(hold);
+    lib.answer(Answer::Done(Some(0)));
+    let credits = estimate();
+    assert_eq!(
+        fund_of(&w.f, &lib).unwrap().state,
+        PlatformFundState::Applied { credits }
+    );
+    assert_eq!(
+        fund_rows(&w.activity()),
+        [(PlatformActivityState::Done, credits, true)]
+    );
+}
+
 /// Restarted after the library marked the lock consumed (the apply
 /// executed) and before the settle: the next read completes the fund with
 /// its estimate.

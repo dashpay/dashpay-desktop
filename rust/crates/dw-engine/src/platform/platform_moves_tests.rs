@@ -1292,7 +1292,7 @@ impl World {
         })
     }
 
-    fn move_all(&self, grant: &str) -> Result<MoveToCoreOutcome, CreditsError> {
+    pub(crate) fn move_all(&self, grant: &str) -> Result<MoveToCoreOutcome, CreditsError> {
         self.move_to(WithdrawAmount::All, &self.to.clone(), grant)
     }
 
@@ -1835,12 +1835,36 @@ fn a_move_beside_a_fund_that_did_not_execute_adds_nothing_back() {
         w.fund_proved(a);
         drop(hold);
         w.reopen();
-        assert!(w.received().iter().sum::<u64>() <= 3 * DASH + beside_short());
+        assert!(w.received().iter().sum::<u64>() <= 3 * DASH);
         w.net.tick();
         w.activity();
         assert_eq!(w.moves()[0].state, PlatformActivityState::Failed);
-        w.stays_received(a, &[3 * DASH + beside_short()], "not executed");
+        w.stays_received(a, &[3 * DASH], "not executed");
     }
+}
+
+/// Of two moves with other terms at one nonce nothing says which executed.
+/// Their fall is not added back, so the fund keeps what was measured.
+#[test]
+fn a_group_beside_a_fund_leaves_what_the_fund_was_measured_to_add() {
+    let mut w = World::generated();
+    let BesideAFund { a, hold } = w.beside_a_fund();
+    let part = |w: &World, credits: u64| {
+        let amount = WithdrawAmount::Credits { credits };
+        w.move_to(amount, &w.to, &w.f.grant(2 * DASH)).unwrap()
+    };
+    w.net.then(Act::Lost);
+    assert_eq!(part(&w, DASH).state, PlatformActivityState::Pending);
+    w.net.tick();
+    w.activity();
+    assert_eq!(w.moves()[0].state, PlatformActivityState::Failed);
+    w.net.then(Act::EarlierExecutes(0));
+    assert_eq!(part(&w, DASH / 2).state, PlatformActivityState::Done);
+    assert!(w.moves().iter().any(|m| m.group.is_some()));
+    w.fund_lands(a);
+    w.fund_proved(a);
+    drop(hold);
+    w.stays_received(a, &[3 * DASH], "a group");
 }
 
 /// The app is closed before the fund's outcome is known, which ends its

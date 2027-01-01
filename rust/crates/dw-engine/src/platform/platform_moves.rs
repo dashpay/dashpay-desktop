@@ -1364,39 +1364,43 @@ pub(crate) async fn fund_address(
 }
 
 /// Records fund `txid` applied, `credited` added to `address` (the
-/// estimate when `estimated`); once. A move that drew from the address and
-/// is not read yet may be in the measured `credited`: the estimate then, if
-/// the baseline does not list the address ([`Fall`]). Where it does, the
-/// rise to read is short by the same.
+/// estimate when `estimated`), once, and returns the credits it recorded. A
+/// move that drew from the address and is not read yet may be in the measured
+/// `credited`: where a fund alone can't have added that, and the baseline does
+/// not list the address ([`Fall`]), it is the estimate. Where it does, the
+/// rise to read is short by the same; a group's fall is left as it is.
 pub(crate) async fn fund_applied(
     session: &NetworkSession,
     wallet: WalletId,
     lock: (OutPoint, u64),
     address: String,
     (credited, estimated): (u64, bool),
-) -> Result<(), PlatformError> {
+) -> Result<u64, PlatformError> {
     let one = wallet_lock(wallet);
     let _one = one.lock().await;
     let store = Store::of(session, wallet)?;
     let mut record = match store.fund(&lock.0.txid.to_string()).await? {
-        Some(r) if r.state == PlatformActivityState::Done => return Ok(()),
+        Some(r) if r.state == PlatformActivityState::Done => return Ok(r.credits),
         Some(r) => r,
         None => FundRecord {
             armed: true,
             ..FundRecord::pending(lock, address, credited)
         },
     };
+    let alone = record.credits..record.duffs.saturating_mul(CREDITS_PER_DUFF);
     let drawn = (store.moves().await?.iter())
+        .filter(|m| m.group.is_none())
         .filter(|m| m.state == PlatformActivityState::Pending || m.holds() || m.unread())
         .any(|m| m.inputs.iter().any(|i| i.address == record.address));
     let listed =
         (store.baseline().await?).is_some_and(|b| b.balances.contains_key(&record.address));
-    let (credited, estimated) = match drawn && !listed {
+    let (credited, estimated) = match drawn && !listed && !alone.contains(&credited) {
         true => (record.credits, true),
         false => (credited, estimated),
     };
     record.complete(credited, estimated);
-    commit_outcome(&store, vec![fund_write(&record)?]).await
+    commit_outcome(&store, vec![fund_write(&record)?]).await?;
+    Ok(credited)
 }
 
 /// Ends each pending fund of `funds` its lock's evidence `ev` decides
