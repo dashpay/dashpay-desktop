@@ -15,7 +15,7 @@ import { nextRowAt, type PlatformWorld } from "./pending";
 import type { FixtureWallet, World } from "./scenarios";
 import { fundingHeld, isAssetLockSpendable, moveCoreBalance, paysALock, refusesFunding } from "./send";
 import { arriveLater } from "./incoming";
-import { drainFee, FIXTURE_NOW, LOCK_FEE_DUFFS } from "./wallet";
+import { drainFee, FIXTURE_NOW, LOCK_FEE_DUFFS, LOCK_INPUT_FEE } from "./wallet";
 
 const CREDITS_PER_DUFF = 1000n;
 /** Platform's flat fee for a shield, in credits. */
@@ -395,7 +395,7 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const said = [...stays].filter((u) => !u.dustLocked);
   const heldDuffs = said.reduce((n, u) => n + u.amount, 0);
   const heldReason = (["userLocked", "masternode", "reserved"] as const).find((reason) => said.some((u) => (u.masternodeHeld ? "masternode" : u.reserved ? "reserved" : "userLocked") === reason));
-  const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u));
+  const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u) && u.amount > LOCK_INPUT_FEE);
   const coreFinal = main.filter(isFinal);
   if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg

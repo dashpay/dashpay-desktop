@@ -250,7 +250,7 @@ async function secondArrival(page: Page, route: "coreToShielded" | "coreToPlatfo
     const f = window.__dwFixture!;
     const w = f.world.wallets[0];
     const first = w.coins[0];
-    w.coins = [...w.coins, { ...first, amount: 195_000, outpoint: { ...first.outpoint, vout: first.outpoint.vout + 1 } }];
+    w.coins = [...w.coins, { ...first, amount: 180_000, outpoint: { ...first.outpoint, vout: first.outpoint.vout + 1 } }];
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
   });
   await expect(page.getByTestId("transfer-fee")).not.toHaveText(MAX_ARRIVING_TOO_SMALL);
@@ -261,7 +261,7 @@ async function secondArrival(page: Page, route: "coreToShielded" | "coreToPlatfo
 const maxArrivingCantMove = (amount: string) => `Your Dash is still arriving (${amount} tDASH), and Max can't move it as it is.`;
 
 const MAX_ALL_ARRIVING = "Your Dash is still arriving (0.002 tDASH). Max can move it once it's confirmed.";
-const MAX_ARRIVING_TOO_SMALL = "Your Dash is still arriving (0.00005 tDASH), and it's less than the smallest amount you can move.";
+const MAX_ARRIVING_TOO_SMALL = "Your Dash is still arriving (0.0002 tDASH), and it's less than the smallest amount you can move.";
 const MAX_NOTHING = "Max has nothing to move: your CoinJoin funds are kept apart from this transfer.";
 
 /** Max from the Dash wallet whose one coin came from a contact: it fills the amount and Continue runs,
