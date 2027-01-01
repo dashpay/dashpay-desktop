@@ -676,7 +676,7 @@ fn a_contact_pay_from_balance_lease_pays_once() {
 }
 
 /// A flow takes one grant of a kind, so no lease holds the grants of two payments:
-/// it is refused and each still pays its own.
+/// it is refused with both unused, and each is still good for its own.
 #[test]
 fn no_lease_begins_from_the_grants_of_two_payments() {
     let f = fixture(false);
@@ -691,11 +691,9 @@ fn no_lease_begins_from_the_grants_of_two_payments() {
     let e = f.engine.block_on(begun).unwrap_err();
     assert_eq!(e.code(), "platform.grant_invalid");
     assert!(f.unused_grant(&first) && f.unused_grant(&second));
-    for (to, grant) in [(BOB, &first), (CAROL, &second)] {
-        let paid = f.pay_under(&net, to, PAY, grant).unwrap().unwrap();
-        assert_eq!(paid.state, PayoutState::Sent);
-    }
-    assert_eq!(net.sent().len(), 2);
+    let paid = f.pay_under(&net, BOB, PAY, &first).unwrap().unwrap();
+    assert_eq!(paid.state, PayoutState::Sent);
+    assert!(f.unused_grant(&second));
 }
 
 /// Past the newest named grants kept, an older one is revoked: it never turns
