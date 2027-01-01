@@ -10,7 +10,7 @@ import { CREDITS_PER_DUFF, creditsToDuffs, fundAmount, type RefusalMasks } from 
 import { usePendingPlatformFunds, usePlatformActivity, usePlatformAddresses, usePlatformFundQuote } from "../api/queries";
 import { DashButton } from "../components/basics";
 import { MoveSteps } from "../components/MoveSteps";
-import { TransferOutcome } from "../components/TransferOutcome";
+import { CheckLate, TransferOutcome } from "../components/TransferOutcome";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
 import { useDisplay } from "../format/display";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
@@ -64,12 +64,11 @@ export function PlatformFundReview({ quote: q, duffs, remember }: { quote: Platf
 }
 
 function ConfirmStep({ flow, walletId, fmt, masked, masks }: { masks: RefusalMasks; flow: PlatformFundFlow; walletId: string; fmt: Formats; masked: Formats }) {
-  const tr = useT();
+  useT();
   const request = flow.request?.kind === "add" ? flow.request : null;
   const quote = usePlatformFundQuote(walletId, request ? fundAmount(request) : null, flow.running);
   const q = quote.data;
-  const figures = q && !quote.isFetching && !quote.isError && !quote.isPlaceholderData ? [q.duffs, q.feeDuffs, q.feeCredits, q.credits].join() : null;
-  useReviewHolds(request, figures, quote.isError && !quote.isFetching && fundMoved(quote.error), flow.running, () => flow.sendBack());
+  useReviewHolds(request, quote, (now) => [now.duffs, now.feeDuffs, now.feeCredits, now.credits].join(), fundMoved, flow);
   const { duffs } = fmt;
   const notes = q && request?.all ? coreMaxNotes(q.max, masked.duffs) : [];
   // The fees (the lock's and Platform's) against what is added.
@@ -101,11 +100,7 @@ function ConfirmStep({ flow, walletId, fmt, masked, masks }: { masks: RefusalMas
           {feeWarningText(warning)}
         </p>
       )}
-      {flow.notice === "late" && (
-        <p className="form-problem" role="alert" data-testid="platform-fund-check-late">
-          {tr("transfer.checkLate")}
-        </p>
-      )}
+      <CheckLate notice={flow.notice} prefix="platform-fund" />
       <div className="sheet-actions">
         <DashButton variant="tintedGray" size="large" data-testid="platform-fund-back" disabled={flow.running} onClick={() => flow.back()}>
           {C.confirm.back}

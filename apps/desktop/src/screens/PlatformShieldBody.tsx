@@ -1,14 +1,12 @@
 // Platform → Shielded's steps after the form (platform/shield.ts): the review of the quoted amount, the
 // move while Dash Platform confirms it, and its outcome. One step, from the Platform balance.
 
-import { useEffect, useRef } from "react";
-
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses, useReturns } from "../api/queries";
 import { DashButton } from "../components/basics";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
-import { TransferOutcome } from "../components/TransferOutcome";
+import { CheckLate, TransferOutcome } from "../components/TransferOutcome";
 import { useDisplay } from "../format/display";
 import { useUi } from "../app/ui";
 import { useT } from "../i18n";
@@ -16,6 +14,7 @@ import { useModel } from "../onboarding/model";
 import { moveCanRetry } from "../platform/move";
 import { PLATFORM_SHIELD_COPY as C, platformShieldErrorText, type PlatformShieldFlow } from "../platform/shield";
 import { reviewFigures } from "../transfer/review";
+import { useQuoteAgain } from "../transfer/reviewHolds";
 
 /** Platform → Shielded's review of `q`. The quote's debit is the approval cap across the selected
  * Platform addresses, so the Total and fee are shown as limits. */
@@ -44,7 +43,7 @@ export function PlatformShieldReview({ quote: q, amount, remember, balance }: { 
 }
 
 export function PlatformShieldBody({ flow, walletId, network, fromMax = false }: { fromMax?: boolean; flow: PlatformShieldFlow; walletId: string; network: NetworkInfo }) {
-  const tr = useT();
+  useT();
   useModel(flow);
   const shown = useDisplay(network);
   const activity = usePlatformActivity(walletId);
@@ -55,15 +54,7 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
   const mask = discreet ? shown.masked() : undefined;
   const masks = { balance: mask, needed: fromMax || flow.amount?.kind === "all" ? mask : undefined };
   const { step, quote: q } = flow;
-  const held = `${addresses?.movableCredits} ${useReturns()}`;
-  const quotedAt = useRef(held);
-  // While the move runs it is the engine's to check; an approval given up since leaves the review to be read again.
-  const { running } = flow;
-  useEffect(() => {
-    if (running || quotedAt.current === held) return;
-    quotedAt.current = held;
-    void flow.quoteAgain();
-  }, [flow, held, running]);
+  useQuoteAgain(`${addresses?.movableCredits} ${useReturns()}`, flow.running, () => flow.quoteAgain());
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   const pending = flow.outcome?.state === "pending" && row?.state !== "done";
   const figures = q ? reviewFigures({ route: "platformToShielded", quote: q }) : null;
@@ -83,11 +74,7 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
           ) : (
             <PlatformShieldReview quote={q!} amount={amount} remember={{ owner: flow, key: flow.quote }} balance={addresses?.movableCredits} />
           )}
-          {flow.notice === "late" && (
-            <p className="form-problem" role="alert" data-testid="platform-shield-check-late">
-              {tr("transfer.checkLate")}
-            </p>
-          )}
+          <CheckLate notice={flow.notice} prefix="platform-shield" />
           <div className="sheet-actions">
             <DashButton variant="tintedGray" size="large" data-testid="platform-shield-back" disabled={flow.running} onClick={() => flow.back()}>
               {C.back}

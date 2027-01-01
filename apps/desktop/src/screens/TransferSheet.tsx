@@ -992,9 +992,9 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           )}
         </p>
       )}
-      <p className={`transfer-fee ph-slot ${problem || flow.notice === "changed" ? "form-problem" : "field-hint"}`} id={`${id}-fee`} role="status" data-testid="transfer-fee" ref={feeLine}>
+      <p className={`transfer-fee ph-slot ${problem || sentBack ? "form-problem" : "field-hint"}`} id={`${id}-fee`} role="status" data-testid="transfer-fee" ref={feeLine}>
         {/* Sent back from the review: said until the amount is edited, ahead of what the amount itself has against it. */}
-        {flow.notice === "changed" ? <span data-testid="transfer-changed">{tr("transfer.changed")}</span> : (problem ?? unavailable ?? fee ?? "")}
+        {sentBack ? <span data-testid="transfer-changed">{tr("transfer.changed")}</span> : (problem ?? unavailable ?? fee ?? "")}
       </p>
       {pools.rescanHold && isCoreRoute(route) && <RescanHoldAction before={() => t.close()} />}
       {route === "coreToPlatform" && mixing && mixing.state !== "idle" && <div className="card-actions"><DashButton variant="tintedBlue" size="small" data-testid="transfer-pause-mixing" disabled={pause.busy} onClick={() => void pause.run("stop")}>{tr("transfer.pauseMixing")}</DashButton></div>}

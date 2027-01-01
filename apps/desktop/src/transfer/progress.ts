@@ -1,4 +1,4 @@
-import { isAppError } from "../api/backend";
+import { isAppError, type Backend } from "../api/backend";
 import type { AppEvent, MoveProgressStatus, MoveStage } from "../api/generated/types";
 
 export type MoveProgressEvent = Extract<AppEvent, { kind: "moveProgress" }>;
@@ -30,7 +30,10 @@ export class MoveCheck {
   /** The engine said that it is too late to cancel. */
   private past = false;
 
-  constructor(private readonly cancelCheck: ((progressId: number) => Promise<boolean>) | undefined) {}
+  constructor(
+    private readonly api: Partial<Pick<Backend, "cancelMoveCheck">>,
+    private readonly walletId: string,
+  ) {}
 
   begin(progressId: number | undefined) {
     this.id = progressId;
@@ -40,7 +43,7 @@ export class MoveCheck {
 
   /** Whether Cancel may still stop the move that runs, at `stage` (`undefined`: none heard of yet). */
   canCancel(stage: MoveStage | undefined): boolean {
-    return this.cancelCheck !== undefined && this.id !== undefined && !this.past && (stage === undefined || stage === "checkTransfer");
+    return this.api.cancelMoveCheck !== undefined && this.id !== undefined && !this.past && (stage === undefined || stage === "checkTransfer");
   }
 
   /** Asks the engine to end the move. The move's own call says that it did. */
@@ -48,7 +51,7 @@ export class MoveCheck {
     const id = this.id;
     if (id === undefined || this.asked) return;
     this.asked = true;
-    const stopped = await this.cancelCheck!(id).catch(() => false);
+    const stopped = await this.api.cancelMoveCheck!(this.walletId, id).catch(() => false);
     if (this.id !== id) return;
     this.past = !stopped;
     this.asked = stopped;

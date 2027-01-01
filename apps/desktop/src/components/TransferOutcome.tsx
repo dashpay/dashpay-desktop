@@ -4,6 +4,7 @@ import { useBackend } from "../api/queries";
 import { useCompact } from "../app/layout";
 import { explorerUrl } from "../format/explorer";
 import { useT } from "../i18n";
+import type { CheckEnd } from "../transfer/progress";
 import { DashButton } from "./basics";
 import { CopyValue } from "./detail";
 import { DetailsSheet } from "./DetailsSheet";
@@ -13,6 +14,17 @@ import { DetailsPanel, FeeParts, type FeeLineData } from "./ReviewSummary";
 
 /** The check before signing usually takes a moment: only one that takes longer offers Cancel. */
 const CANCEL_AFTER_MS = 2_000;
+
+/** On a review that came back because the last check before signing got no answer in time. */
+export function CheckLate({ notice, prefix }: { notice: CheckEnd; prefix: string }) {
+  const t = useT();
+  if (notice !== "late") return null;
+  return (
+    <p className="form-problem" role="alert" data-testid={`${prefix}-check-late`}>
+      {t("transfer.checkLate")}
+    </p>
+  );
+}
 
 export function TransferOutcome({
   title, text, balance, refreshing, success = false, details, identifiers = [],

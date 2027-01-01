@@ -86,6 +86,8 @@ export class PlatformShieldFlow extends Model {
   outcome: PlatformShieldOutcome | null = null;
   error: unknown = null;
   running = false;
+  /** The review's figures are read again: nothing is approved meanwhile. */
+  rereading = false;
   /** Why the sheet came back to the form or the review with nothing sent. */
   notice: CheckEnd = null;
   readonly grants: GrantModel;
@@ -98,7 +100,7 @@ export class PlatformShieldFlow extends Model {
     readonly walletId: string,
   ) {
     super();
-    this.check = new MoveCheck(api.cancelMoveCheck && ((id) => api.cancelMoveCheck!(walletId, id)));
+    this.check = new MoveCheck(api, walletId);
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
@@ -167,9 +169,6 @@ export class PlatformShieldFlow extends Model {
     if ("quote" in now) this.quote = now.quote;
     this.changed();
   }
-
-  /** The review's figures are read again: nothing is approved meanwhile. */
-  rereading = false;
 
   /** Opens the sheet: at a fresh form, or where a running or unseen call is. */
   begin() {

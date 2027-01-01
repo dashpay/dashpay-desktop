@@ -1,15 +1,15 @@
 // "Move to Dash wallet" (platform/move.ts): the steps Transfer shows for it (the quote, Confirm & move,
 // progress and outcome), and what holds a move back.
 
-import { useReviewHolds } from "../transfer/reviewHolds";
-import { useEffect, useId, useRef } from "react";
+import { useQuoteAgain, useReviewHolds } from "../transfer/reviewHolds";
+import { useEffect, useId } from "react";
 import type { MoveToCoreQuote, NetworkInfo } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote } from "../api/queries";
 import { openActivity } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { useT } from "../i18n";
-import { TransferOutcome } from "../components/TransferOutcome";
+import { CheckLate, TransferOutcome } from "../components/TransferOutcome";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/ReviewSummary";
 import { MoveSteps } from "../components/MoveSteps";
 import { usePhoneAmount } from "../components/phoneAmount";
@@ -55,23 +55,13 @@ export function PlatformMoveReview({ quote: q, amount, remember, balance }: { qu
 }
 
 function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }: { flow: PlatformMoveFlow; walletId: string; credits: (c: string) => string; balanceCredits: (c: string) => string; amount: (duffs: number) => string; block: MoveBlock | null }) {
-  const tr = useT();
+  useT();
   const quote = usePlatformMoveQuote(walletId, true);
   const activity = usePlatformActivity(walletId);
   const addresses = usePlatformAddresses(walletId).data;
   const q = quote.data;
-  const figures = q && !quote.isFetching && !quote.isError ? [q.credits, q.feeCredits, q.withdrawalCredits, q.expectedDuffs, q.exitOf].join() : null;
-  const held = addresses?.movableCredits;
-  const quotedAt = useRef(held);
-  const quoteAgain = quote.refetch;
-  // While the move runs it is the engine's to check; an approval given up since leaves the review to be read again.
-  const { running } = flow;
-  useEffect(() => {
-    if (running || quotedAt.current === held) return;
-    quotedAt.current = held;
-    void quoteAgain();
-  }, [held, running, quoteAgain]);
-  useReviewHolds(flow, figures, quote.isError && !quote.isFetching && moveCanRetry(quote.error), flow.running, () => flow.sendBack());
+  useQuoteAgain(addresses?.movableCredits, flow.running, quote.refetch);
+  useReviewHolds(flow, quote, (now) => [now.credits, now.feeCredits, now.withdrawalCredits, now.expectedDuffs, now.exitOf].join(), moveCanRetry, flow);
   const withdrawal = q ? BigInt(q.withdrawalCredits) : 0n;
   const warning = q ? feeWarning(BigInt(q.feeCredits), withdrawal) : null;
   // The move is the way out of a payment, move or cancel that may still go through: only one goes through.
@@ -118,11 +108,7 @@ function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }:
           {feeWarningText(warning)}
         </p>
       )}
-      {flow.notice === "late" && (
-        <p className="form-problem" role="alert" data-testid="platform-move-check-late">
-          {tr("transfer.checkLate")}
-        </p>
-      )}
+      <CheckLate notice={flow.notice} prefix="platform-move" />
       <div className="sheet-actions">
         <DashButton variant="tintedGray" size="large" data-testid="platform-move-cancel" disabled={flow.running} onClick={() => flow.close()}>
           {C.back}

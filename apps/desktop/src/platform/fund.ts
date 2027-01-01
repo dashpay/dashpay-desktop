@@ -293,7 +293,7 @@ export class PlatformFundFlow extends Model {
     readonly walletId: string,
   ) {
     super();
-    this.check = new MoveCheck(api.cancelMoveCheck && ((id) => api.cancelMoveCheck!(walletId, id)));
+    this.check = new MoveCheck(api, walletId);
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());

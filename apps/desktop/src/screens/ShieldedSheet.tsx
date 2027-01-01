@@ -11,7 +11,7 @@ import { ui, useUi } from "../app/ui";
 import { useCompact } from "../app/layout";
 import { DashButton } from "../components/basics";
 import { MoveSteps } from "../components/MoveSteps";
-import { TransferOutcome } from "../components/TransferOutcome";
+import { CheckLate, TransferOutcome } from "../components/TransferOutcome";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/ReviewSummary";
 import { usePhoneAmount } from "../components/phoneAmount";
 import { DetailRow } from "../components/detail";
@@ -155,8 +155,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
   const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
   // Its review goes back to Transfer's form.
-  const own = flow.ownMove;
-  useReviewHolds(own ? flow.request : null, own && q && !quote.isFetching && !quote.isError && !quote.isPlaceholderData ? reviewed(q) : null, own && quote.isError && !quote.isFetching && balanceMoved(quote.error), flow.running, () => flow.sendBack());
+  useReviewHolds(flow.ownMove ? flow.request : null, quote, reviewed, balanceMoved, flow);
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const masked = useFormats(network);
   const notes = q?.kind === "add" && coreMax ? coreMaxNotes(q.quote.max, masked.duffs) : [];
@@ -197,11 +196,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
           {feeWarningText(warning)}
         </p>
       )}
-      {flow.notice === "late" && (
-        <p className="form-problem" role="alert" data-testid="shielded-check-late">
-          {translate("transfer.checkLate")}
-        </p>
-      )}
+      <CheckLate notice={flow.notice} prefix="shielded" />
       {kind !== "add" && (
         <p className="field-hint" data-testid="shielded-slow">
           {slowText(q?.kind === "spend" ? q.quote.transitions : 1)} {status && !status.proverReady ? C.confirm.slowFirst : ""}
