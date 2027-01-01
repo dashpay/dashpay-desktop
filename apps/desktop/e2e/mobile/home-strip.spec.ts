@@ -117,18 +117,21 @@ for (const width of [320, 360])
     });
   }
 
-/** From the page's first frame, notes each one drawn with the balances in which they do not fit: the strip scrolls sideways,
- * or two balances on a line touch. Read by an observer made anew in every frame, so after the page's own have fitted it. */
+/** From the page's first frame, counts those drawn with the balances, and of them those in the web font (`inFont`), and notes
+ * each in which they do not fit: the strip scrolls sideways, or two balances on a line touch. Read by an observer made anew
+ * in every frame, so after the page's own have fitted it. */
 const watchFrames = (page: Page) =>
   page.addInitScript(() => {
-    const seen = { drawn: 0, wrong: [] as string[] };
+    const seen = { drawn: 0, inFont: 0, wrong: [] as string[] };
     (window as unknown as { __strip: typeof seen }).__strip = seen;
     const look = () => {
       const strip = document.querySelector<HTMLElement>('[data-testid="hero-breakdown"]');
       const cells = [...(strip?.querySelectorAll(".breakdown-cell") ?? [])].map((cell) => cell.getBoundingClientRect());
       if (!strip || cells.length === 0 || strip.clientWidth === 0) return;
       seen.drawn++;
-      const size = getComputedStyle(strip.querySelector(".breakdown-amount") ?? strip).fontSize;
+      const type = getComputedStyle(strip.querySelector(".breakdown-amount") ?? strip);
+      const size = type.fontSize;
+      if (document.fonts.check(`${type.fontWeight} ${size} ${type.fontFamily}`, "0.12")) seen.inFont++;
       if (strip.scrollWidth > strip.clientWidth) seen.wrong.push(`frame ${seen.drawn}: ${strip.scrollWidth} in ${strip.clientWidth}, at ${size}`);
       cells.forEach((a, n) => {
         for (const b of cells.slice(n + 1)) if (Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 4 && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5) seen.wrong.push(`frame ${seen.drawn}: two balances overlap, at ${size}`);
@@ -147,7 +150,7 @@ const watchFrames = (page: Page) =>
     requestAnimationFrame(frame);
   });
 
-const drawn = (page: Page) => page.evaluate(() => (window as unknown as { __strip: { drawn: number; wrong: string[] } }).__strip);
+const drawn = (page: Page) => page.evaluate(() => (window as unknown as { __strip: { drawn: number; inFont: number; wrong: string[] } }).__strip);
 
 /** Opens Home with the web font held back until it is drawn without it; `arriving` runs between the two. */
 async function fontLate(page: Page, width: number, extra: string, arriving?: () => Promise<void>) {
@@ -190,13 +193,14 @@ for (const width of [320, 360])
     for (const unit of ["dash", "milliDash"])
       test(`the balances fit in every frame, the web font late, ${width} wide, text ×${scale}, ${unit}`, async ({ page }, info) => {
         await watchFrames(page);
-        let before = 0;
-        await fontLate(page, width, `&textScale=${scale}${unit === "dash" ? "" : `&unit=${unit}`}`, async () => void (before = (await drawn(page)).drawn));
-        const frames = await drawn(page);
-        const webkit = info.project.name === "iphone-webkit";
-        if (!webkit) expect(before, "frames before the font").toBeGreaterThan(0);
-        test.skip(webkit && frames.drawn === before, "this WebKit drew no frame after the font");
-        expect(frames.drawn, "frames after it").toBeGreaterThan(before);
-        expect(frames.wrong).toEqual([]);
+        let before = { drawn: 0, inFont: 0 };
+        await fontLate(page, width, `&textScale=${scale}${unit === "dash" ? "" : `&unit=${unit}`}`, async () => void (before = await drawn(page)));
         expect((await read(page)).wrong).toEqual([]);
+        const frames = await drawn(page);
+        expect(frames.wrong).toEqual([]);
+        expect(before.inFont, "frames in the web font while it is held back").toBe(0);
+        const webkit = info.project.name === "iphone-webkit";
+        test.skip(webkit && frames.inFont === 0, "this WebKit drew no frame in the web font");
+        if (!webkit) expect(before.drawn, "frames before the font").toBeGreaterThan(0);
+        expect(frames.inFont, "frames in the web font").toBeGreaterThan(0);
       });
