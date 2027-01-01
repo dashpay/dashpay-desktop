@@ -177,7 +177,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
     });
     test("paused registration", async ({ page }) => {
       await open(page, "dashpay-registering-paused");
-      const cost = "Not enough Dash to pay for the username: 0.0300226 tDASH needed";
+      const cost = "Not enough Dash to pay for the username: 0.030412 tDASH needed";
       const at = page.getByTestId("dashpay-card-lines").getByText(/^Not enough Dash/);
       await check(at, cost + ".", cost + ", 0.01 tDASH available.", "0.01");
     });

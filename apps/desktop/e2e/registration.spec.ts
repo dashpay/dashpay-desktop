@@ -266,7 +266,7 @@ test("IOS-067 / IOS-068: Confirm & pay, the progress through its steps on the pa
   await page.getByTestId("join-create").click();
   await payFromDashWallet(page);
   await chooseName(page, LABEL);
-  await expect(page.getByTestId("registration-fee")).toHaveText("0.0300226 tDASH");
+  await expect(page.getByTestId("registration-fee")).toHaveText("0.030412 tDASH");
   await expect(page.getByTestId("registration-accept")).toHaveCount(0);
   await authorize(page, page.getByTestId("registration-pay"));
 
@@ -658,7 +658,7 @@ test("IOS-068 contested: I accept before paying, then voting has begun", async (
   await page.getByTestId("join-create").click();
   await payFromDashWallet(page);
   await chooseName(page, "alice");
-  await expect(page.getByTestId("registration-fee")).toHaveText("0.2500226 tDASH");
+  await expect(page.getByTestId("registration-fee")).toHaveText("0.250412 tDASH");
   await expect(page.getByTestId("registration-confirm-contested")).toBeVisible();
   await expect(page.getByTestId("registration-confirm-contested")).toHaveText("Goes to a vote for 1 hour 30 minutes. If someone else gets it or it's blocked, the payment isn't returned.");
   await expect(page.getByTestId("registration-pay")).toBeEnabled();
@@ -851,7 +851,7 @@ test("D5: a shortfall against what the wallet can spend holds Confirm & pay", as
   await chooseName(page, LABEL);
   // The Dash is spent elsewhere meanwhile.
   await setDash(page, 0);
-  await expect(page.getByTestId("registration-shortfall")).toHaveText("You need at least 0.0300226 tDASH to create this username.");
+  await expect(page.getByTestId("registration-shortfall")).toHaveText("You need at least 0.030412 tDASH to create this username.");
   await armed(page.getByTestId("registration-pay"));
   await expect(page.getByTestId("registration-pay")).toBeDisabled();
 });
@@ -1209,7 +1209,7 @@ test.describe("the instant username beside a contested one", () => {
     await expect(line).toHaveText("Username available");
     await page.getByTestId("registration-next").click();
     await expect(page.getByTestId("registration-confirm-instant")).toHaveText("Instant username: @alice2");
-    await expect(page.getByTestId("registration-fee")).toHaveText("0.2500226 tDASH");
+    await expect(page.getByTestId("registration-fee")).toHaveText("0.250412 tDASH");
     await authorize(page, page.getByTestId("registration-pay"));
     expect(await startRequests(page)).toEqual([["alice", "alice2"]]);
     await complete(page, await draftOf(page));

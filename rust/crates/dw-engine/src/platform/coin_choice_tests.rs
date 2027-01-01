@@ -365,6 +365,18 @@ fn fund(
     hold: bool,
 ) -> (Result<OutPoint, FundError>, u64, FlowOutcome, [u64; 3]) {
     let fee = crate::fees::asset_lock_fee_bound(coin_choice::distinct(coins).len());
+    fund_quoted(w, coins, duffs, hold, fee)
+}
+
+/// [`fund`] with `quoted` as the fee the person confirmed.
+fn fund_quoted(
+    w: &Wallet,
+    coins: &[OutPoint],
+    duffs: u64,
+    hold: bool,
+    quoted: u64,
+) -> (Result<OutPoint, FundError>, u64, FlowOutcome, [u64; 3]) {
+    let fee = crate::fees::asset_lock_fee_bound(coin_choice::distinct(coins).len());
     let grant = (w.session.vault())
         .authorize(
             dw_vault::GrantPurpose::PlatformOp {
@@ -391,7 +403,7 @@ fn fund(
             .chosen_call_permit(
                 &lease,
                 step.clone(),
-                (duffs, plan.fee_duffs),
+                (duffs, quoted),
                 step,
                 pool::SHIELD_KEY,
                 fence,
@@ -436,6 +448,25 @@ fn the_library_locks_from_the_chosen_coins_alone() {
     assert_eq!(signatures, 2, "one signature per chosen coin");
     assert_eq!(outcome, FlowOutcome::Cancelled, "not sent: no peer");
     assert_eq!(before, after, "the charge refunded");
+}
+
+/// A lock that came out a single duff dearer than the fee the person
+/// confirmed is refused unsigned, `CoinsChanged`, its charge refunded; at
+/// that fee it is signed.
+#[test]
+fn a_lock_dearer_than_its_quote_is_refused_unsigned() {
+    const FEE: u64 = 8_100 + 2 * 14_800 + 3_400;
+    let (w, [a, b, _]) = wallet_with_a_larger_coin();
+    let duffs = COIN + COIN / 4;
+    let (result, signatures, outcome, [before, _, after]) =
+        fund_quoted(&w, &[a, b], duffs, true, FEE - 1);
+    assert_eq!(result, Err(FundError::CoinsChanged));
+    assert_eq!(signatures, 0);
+    assert_eq!(outcome, FlowOutcome::Cancelled);
+    assert_eq!(before, after, "the charge refunded");
+    let (result, signatures, ..) = fund_quoted(&w, &[a, b], duffs, true, FEE);
+    assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
+    assert_eq!(signatures, 2);
 }
 
 /// The same lock with the other coins left in the library's sight: it

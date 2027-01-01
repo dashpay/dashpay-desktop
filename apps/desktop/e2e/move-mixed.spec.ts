@@ -144,8 +144,8 @@ test("MIX-SHIELD Tools ▸ Repair lists the possibly sent move, sends its coins 
   await expect(row).toContainText(/Repair sends the move's 3 mixed coins \(0\.30 t?DASH\) back to your wallet's main balance, at a network fee of [\u2066\u2068]*<0\.0001\u2069 t?DASH[\u2069]?\./);
   await page.getByTestId("repair-resolve-shield/0/funding").click();
   const sheet = page.getByTestId("repair-confirm");
-  await expect(sheet).toContainText(/You pay a network fee of 0\.00000488 t?DASH\./);
-  await expect(page.getByTestId("repair-confirm-ok")).toHaveText(/^Send back and pay 0\.00000488 t?DASH$/);
+  await expect(sheet).toContainText(/You pay a network fee of 0\.000488 t?DASH\./);
+  await expect(page.getByTestId("repair-confirm-ok")).toHaveText(/^Send back and pay 0\.000488 t?DASH$/);
   expect(await seriousAxeViolations(page)).toEqual([]);
   await page.getByTestId("repair-confirm-cancel").click();
   await expect(row).toBeVisible();
