@@ -3299,6 +3299,24 @@ async fn read(
     })
 }
 
+/// [`read`] of the wallet's addresses for a plan, under rule 5: once more when
+/// it is [`behind`]. One node a block or two late is common and the SDK asks
+/// another each time (#643); a second read behind is the caller's to refuse.
+async fn read_to_plan(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    wallet: WalletId,
+    pool: &BTreeMap<PlatformAddress, DerivationPath>,
+    moves: &[MoveRecord],
+) -> Result<Seen, PlatformError> {
+    let addresses = covered(pool, moves);
+    let seen = read(session, net, wallet, addresses.clone(), true).await?;
+    if behind(moves, &seen).is_ok() {
+        return Ok(seen);
+    }
+    read(session, net, wallet, addresses, true).await
+}
+
 /// One wallet's moves and activity reads, one at a time.
 pub(crate) fn wallet_lock(wallet: WalletId) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: LazyLock<Mutex<HashMap<WalletId, Arc<tokio::sync::Mutex<()>>>>> =
@@ -4302,10 +4320,12 @@ pub(crate) async fn quote(
     held_exit_open_for(session, network, &moves)?;
     sends_active(net.sends_version().await)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
     if !(moves.iter()).any(|m| m.holds() && !m.reached(&seen)) {
         address_sends_open_for(session, network)?;
     }
+    // As the move will refuse it (#643).
+    behind(&moves, &seen)?;
     // A move, send, cancel, contact payment, top-up or registration's create
     // not settled: the move beside it takes exactly its inputs (C-routes
     // C3-9, #762, #1006), as `run` plans it, so Confirm shows that move; one
@@ -4437,10 +4457,12 @@ pub(crate) async fn cancel_quote(
     let moves = Store::of(session, wallet_id)?.moves().await?;
     new_cancel_open_for(session, network, &moves, of)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
     let held = (moves.iter())
         .find(|m| m.id == of && m.kind.withdraws() && m.holds() && !m.reached(&seen))
         .ok_or(CreditsError::QuoteChanged)?;
+    // As the cancel will refuse it (#643).
+    behind(&moves, &seen)?;
     // As the cancel will decide: nothing pending, and it follows only
     // withdrawals at that key.
     if let Some(p) = (moves.iter()).find(|m| m.state == PlatformActivityState::Pending) {
@@ -4559,7 +4581,9 @@ pub(crate) async fn contact_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
+    // As the payout will refuse it (#643).
+    behind(&moves, &seen)?;
     if let Some(h) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -4616,7 +4640,7 @@ pub(crate) async fn send_quote(
     let version = net.sends_version().await;
     sends_active(version)?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
     let target = Target::Platform(address, None);
     let limits = target.limits(version)?;
     let to = bech32m(&address, network);
@@ -4629,6 +4653,11 @@ pub(crate) async fn send_quote(
         Some(id) => Some(retried(&moves, id, (&to, amount))?),
         None => moves.iter().find(|m| m.holds()),
     };
+    // As the send will refuse it (#643). A retry of a send that landed is
+    // answered, never signed, whatever the read shows.
+    if !held.is_some_and(|h| h.state == PlatformActivityState::Done) {
+        behind(&moves, &seen)?;
+    }
     let (planned, retry_of) = match held {
         Some(h) if retry_of.is_some() || h.retried_by(&to, amount) => {
             if h.state == PlatformActivityState::Pending && !h.reached(&seen) {
@@ -4690,7 +4719,7 @@ pub(crate) async fn shield_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
     // A shield signs no other record's terms, so any hold refuses it, as
     // the shield will decide it: settled by this read and its evidence.
     let evidence = exits(session, net, &moves, &seen).await;
@@ -4875,7 +4904,7 @@ pub(crate) async fn top_up_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
     // A top-up signs no other record's terms, so any hold refuses it, as
     // the submit will decide it: settled by this read and its evidence.
     let evidence = exits(session, net, &moves, &seen).await;
@@ -5119,7 +5148,7 @@ pub(crate) async fn run(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, &pool, &moves).await?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
