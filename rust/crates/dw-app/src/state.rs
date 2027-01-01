@@ -838,8 +838,8 @@ impl AppState {
             #[cfg(test)]
             quit_lock_waits: StdMutex::new(Duration::ZERO),
             recovery_choice_pending: Mutex::new(HashMap::new()),
-            exit: Box::new(move |code| handle.exit(code)),
-            restart: Box::new(move || restarting.request_restart()),
+            exit: Box::new(move |code| crate::shell::end(&handle, code)),
+            restart: Box::new(move || crate::shell::restart(&restarting)),
             sends: SendHandles::default(),
             memory,
             payment_policy: Arc::default(),

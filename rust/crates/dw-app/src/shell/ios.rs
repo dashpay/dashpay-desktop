@@ -25,7 +25,23 @@ use objc2::encode::{Encode, Encoding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AnyThread as _, class, define_class, msg_send, sel};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Manager, Runtime, Wry};
+
+use crate::state::AppState;
+
+/// Closes the wallet data, within the quit's limit, then ends the process:
+/// tao ignores an exit request on iOS and never sends `RunEvent::Exit`.
+pub fn end<R: Runtime>(app: &AppHandle<R>, code: i32) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(state) = app.try_state::<AppState>()
+            && let Err(e) = tauri::async_runtime::block_on(Box::pin(state.shutdown_engine()))
+        {
+            tracing::error!(error = %e, "the wallet data did not close before the app ended");
+        }
+        std::process::exit(code);
+    });
+}
 
 /// Sends every line written to stdout or stderr to the unified log
 /// (`syslog`, which, unlike `NSLog`, never writes back to stderr), from a
