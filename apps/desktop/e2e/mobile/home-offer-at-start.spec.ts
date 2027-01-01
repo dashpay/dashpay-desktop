@@ -1,29 +1,10 @@
 import { setSyncing } from "../dashpay";
+import { seen, watch } from "../offerAtStart";
 import { expect, test, type Page } from "./base";
 import { openPhone, settle } from "./phone";
 
 // The username offer on Home, from a start behind the network to the end of its sync: a wallet last seen with the row has
 // the row, one whose owner put the offer away has nothing, and History under it stays where it is all the way.
-
-type Seen = { tops: number[]; cards: string[] };
-
-/** In every frame from the page's start: where History is in its column, and which DashPay rows are drawn. */
-const watch = (page: Page) =>
-  page.addInitScript(() => {
-    const seen: Seen = { tops: [], cards: [] };
-    (window as unknown as { __offer: Seen }).__offer = seen;
-    const note = <T,>(list: T[], now: T) => void (list.at(-1) !== now && list.push(now));
-    const look = () => {
-      const history = document.querySelector('[data-testid="history-header"]');
-      if (history?.checkVisibility({ visibilityProperty: true })) {
-        note(seen.tops, Math.round(history.getBoundingClientRect().top - history.closest(".page-column")!.getBoundingClientRect().top));
-        note(seen.cards, ["dashpay-card", "home-join-row", "home-looking-row"].filter((id) => document.querySelector(`[data-testid="${id}"]`)?.checkVisibility()).join(" "));
-      }
-      requestAnimationFrame(look);
-    };
-    requestAnimationFrame(look);
-  });
-const seen = (page: Page) => page.evaluate(() => (window as unknown as { __offer: Seen }).__offer);
 
 /** A start behind the network, then its sync to the end. */
 async function startAndSync(page: Page, atStart?: () => Promise<void>) {
@@ -56,6 +37,13 @@ test("last seen as the row: the next start has the row, through the end of its s
   const { tops, cards } = await seen(page);
   expect(cards).toEqual(["home-join-row"]);
   expect(tops).toHaveLength(1);
+});
+
+test("the row pressed before the sync is done says what it waits for", async ({ page }) => {
+  await visitAtTip(page, false);
+  await openPhone(page, "dashpay-waiting-for-sync");
+  await page.getByTestId("home-join-open").tap();
+  await expect(page.getByTestId("join-waiting")).toBeVisible();
 });
 
 test("put away: the next start has nothing of the offer, through the end of its sync, and History never moves", async ({ page }) => {
