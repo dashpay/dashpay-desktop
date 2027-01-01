@@ -1721,7 +1721,7 @@ impl NetworkSession {
     pub(crate) async fn signing_preflight(
         &self,
         signing: bool,
-    ) -> Result<Option<tokio::sync::RwLockReadGuard<'_, ()>>, EngineError> {
+    ) -> Result<Option<crate::platform::runtime::PreflightCall<'_>>, EngineError> {
         if !signing {
             return Ok(None);
         }
