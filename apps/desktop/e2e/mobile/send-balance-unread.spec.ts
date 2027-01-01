@@ -61,8 +61,14 @@ for (const by of ["a press", "itself"] as const)
     await settle(page);
     const review = page.getByTestId("pay-continue");
     const before = (await review.boundingBox())!;
+    // Held, so that no read of the app's own takes the button away before it is pressed.
+    const release = by === "a press" ? await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_status", undefined, true)) : null;
     await page.evaluate(() => window.__dwFixture!.fail("shielded_status", null));
-    if (by === "a press") await again.tap();
+    if (release) {
+      await again.tap();
+      await expect(again).toBeDisabled();
+      await release.evaluate((go) => go());
+    }
     await expect(page.getByTestId("shielded-missing")).toHaveCount(0, { timeout: 20_000 });
     await expect(review).toBeEnabled();
     if (by === "a press") return void (await expect(pad).toBeVisible());
