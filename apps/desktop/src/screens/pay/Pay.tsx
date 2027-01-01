@@ -48,6 +48,7 @@ import { ShieldedMemo, useShieldedPay } from "./PayFromShielded";
 import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFunds, usePayFunds, type FundsChoice, type PaidFrom } from "./payFunds";
 import { directWay, forItsBalance, mostOf, mostText, payerOf, shieldPaymentMax, useShieldedPays, type SendChoice } from "./sendFunds";
 import { CHECK_LIMIT_MS, comesWait, ShieldedComes, shieldedWaitWords, useLongWait, useShieldedComing } from "./shieldedComes";
+import { PRESS_WAITS_MS, useSteady } from "./steadyReview";
 import { paymentShortfall, type FundedEstimate } from "../giftCards/funding";
 import { pendingShortfall } from "../../format/spendable";
 import { activityTxid, creditsToDuffs, routeOpen } from "../../api/pending";
@@ -1011,10 +1012,14 @@ export function Pay({
     ...(typeof pools.platform === "number" && pools.platform > 0 ? [t("pay.funds.inPlatform", { amount: discreet ? shown.masked() : shown.briefWithUnit(pools.platform) })] : []),
   ];
   const chosenDraft = useChosenFunds(walletId, payDraft, network, 0, t("pay.request.fundedMoved"), fundsChoice, joined, true);
+  // The engine found more than a review had shown: it is shown again, once the earlier payments were looked at anew,
+  // and only while the form still says what was refused.
+  const [returning, setReturning] = useState<{ of: string; looked: boolean; /** Review pressed while a look wasn't said yet, or the payment was worked out again: it waits for that. */ by?: "submit" | "review" | "psbt" | "platform" } | null>(null);
   // The review names the balance that pays wherever another one could have: also one the wallet took by itself.
+  // So does one that a press waited for: the form may have said another balance as Review was pressed.
   // An open review keeps what it says: Shielded can still answer behind it.
   const payerNamed = useRef(false);
-  if (!sheets.held) payerNamed.current = shared || (choice === "core" && advanced.coins === "any" && usesShielded && external === null && (explicit !== null || shieldedUnread || (shieldedHolds ?? 0) > 0 || !!coming?.start));
+  if (!sheets.held) payerNamed.current = shared || (choice === "core" && advanced.coins === "any" && usesShielded && external === null && (explicit !== null || returning?.by !== undefined || shieldedUnread || (shieldedHolds ?? 0) > 0 || !!coming?.start));
   const namesPayer = payerNamed.current;
   const sendDraft: DraftApi = useMemo(() => ({
     ...chosenDraft,
@@ -1330,9 +1335,6 @@ export function Pay({
     : coreForm
       ? amountLineOf(shown, amount, fieldLine(), max)
       : amountLineOf(shown, amount, null, { error: balanceMaxError, line: balanceMaxError ? { line: t("pay.amountLine.maxRefused"), hint: balanceMaxError } : null });
-  // The engine found more than a review had shown: it is shown again, once the earlier payments were looked at anew,
-  // and only while the form still says what was refused.
-  const [returning, setReturning] = useState<{ of: string; looked: boolean; /** Review pressed while a look wasn't said yet: it waits for that. */ by?: "submit" | "review" | "psbt" | "platform" } | null>(null);
   // The question is above Review: the button waits for its answer too.
   const unsignedWhy = (returning && !returning.looked ? t("pay.earlier.checking") : earlierWords(earlier, who, shown.withUnit, balanceMask)) ?? reviewBlockedReason(shared ? !!spec && !locked && !sheets.held && openToThem === null && !choiceUnread : ready, [addrError, inputProblem, fieldError("address"), amount.fiat.error, amount.error, fieldError("amount"), max.error, general, asksBalance && entered !== null ? t("pay.shieldedMissing.alone") : null], !!spec, missing);
   const [duplicateAsk, setDuplicateAsk] = useState<"review" | "psbt" | null>(null);
@@ -1386,7 +1388,7 @@ export function Pay({
   };
   /** What an earlier payment to them asks comes first, whatever opened the review. */
   const goReview = (from: "review" | "psbt") => {
-    if (earlier.quiet) return setReturning({ of: formSays, looked: true, by: from });
+    if (earlier.quiet) return setReturning({ of: typedKey, looked: true, by: from });
     if (!earlier.holds) afterWarning(() => doReview(from));
   };
   // A payment the phone's scanner read with an amount: its review opens once it is ready. An edit,
@@ -1588,14 +1590,18 @@ export function Pay({
     ready,
     incomplete: !spec,
   };
+  // What the user entered and picked, whichever balance the form pays it from by itself.
+  const typedKey = JSON.stringify([walletId, address?.address ?? contact, who?.identity, explicit, amount.text, memo, advanced, subtractFee, more.map((r) => [r.recipient?.address, r.amount, r.subtractFee])]);
+  // The same payment worked out again, as the wallet has news: Review stays on, and waits for it if pressed.
+  const steady = useSteady(footer, typedKey, !waitsForShielded && !asksBalance && !locked && !held && !sheets.held && !balanceOpen && !shieldedFlow.running && routeConfirm === null);
   // A refresh that takes long holds back the balance and its quote alike.
   const checksLong = useLongWait(
     !waitsForShielded && !asksBalance && (shared || toShielded) && (choice === "auto" || choice === "shielded") && shieldedStatusRead.isFetching && !footer.ready && footer.problem === null && !footer.incomplete, CHECK_LIMIT_MS,
   );
   // From's tiles: the wallet's own choice first, saying what pays, where Shielded can.
   const paying: PaidFrom | null = shared
-    ? payer === "direct" ? (footer.ready ? "shielded" : null) : !ready || !estimate.data ? null : !(estimate.data as FundedEstimate).fundedBy ? "core" : (estimate.data as FundedEstimate).fundedBy!.alone ? "shielded" : "both"
-    : toShielded && footer.ready ? (shieldedActive ? "shielded" : "core") : null;
+    ? payer === "direct" ? (steady.ready ? "shielded" : null) : !ready || !estimate.data ? null : !(estimate.data as FundedEstimate).fundedBy ? "core" : (estimate.data as FundedEstimate).fundedBy!.alone ? "shielded" : "both"
+    : toShielded && steady.ready ? (shieldedActive ? "shielded" : "core") : null;
   const anyDuffs = platform ? rows.find((r) => r.source === "platform")?.duffs : accepts ? dashOwn : shieldedTo ? Math.max(shieldedHolds ?? 0, dashOwn ?? 0) : funds.any;
   // Listed for its place alone, it is off: the wallet has nothing to choose from until Shielded can pay.
   const anyOff = choice !== "auto" && (!shieldedPays || accepts);
@@ -1659,6 +1665,10 @@ export function Pay({
   const form = useRef<HTMLFormElement>(null);
   /** What the user does next ends a press that waits. */
   const changes = () => setReturning((r) => (r?.by ? null : r));
+  // Off while it checks, Review makes no click of its own: pressed again, it still waits. A key presses a button with a click alone.
+  const changesAt = (e: { target: EventTarget }) => {
+    if (!reviewButton.current?.contains(e.target as Node)) changes();
+  };
   const backToReview = () => {
     const asked = { of: formSays, looked: false };
     setReturning(asked);
@@ -1668,7 +1678,7 @@ export function Pay({
   useEffect(() => {
     if (!returning) return;
     const { by } = returning;
-    if (returning.of !== formSays || (!platformPay && footer.problem)) return setReturning(null);
+    if (returning.of !== (by ? typedKey : formSays) || (by && locked) || (!platformPay && footer.problem)) return setReturning(null);
     // Its form has a Review of its own, which waits for the look.
     if (platformPay && (!by || earlier.asks)) return returning.looked ? setReturning(null) : undefined;
     if (platformPay) return earlier.looking ? undefined : (setReturning(null), reviewButton.current?.click());
@@ -1680,7 +1690,13 @@ export function Pay({
     if (by === "review" || by === "psbt") return goReview(by);
     if (!by && coreForm && !balancePays && openedBy.current === "psbt") review("psbt");
     else form.current?.requestSubmit();
-  }, [returning, ownRead, formSays, footer.problem, earlier.looking, earlier.holds, earlier.arrived, footer.ready, choosesAnew, who?.identity, platformPay]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [returning, ownRead, typedKey, formSays, locked, footer.problem, earlier.looking, earlier.holds, earlier.arrived, footer.ready, choosesAnew, who?.identity, platformPay]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A review that opens long after the press would come as a surprise: the form says by then what it waits for.
+  useEffect(() => {
+    if (!returning?.by) return;
+    const over = setTimeout(() => setReturning((r) => (r === returning ? null : r)), PRESS_WAITS_MS);
+    return () => clearTimeout(over);
+  }, [returning]);
   // Left meanwhile (Send may be kept behind another page): nothing opens there.
   useEffect(() => () => setReturning(null), []);
   // A phone's cards say the network and what arrives; a window says them here. A request's own amount is said in both.
@@ -1715,10 +1731,10 @@ export function Pay({
   return (
     <div ref={pageKeep}>
       <NotKept when={sheets.inFlight || shieldedSending || platformSendMayLand(walletId)} />
-      <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={() => (setScanReview(false), changes())} onInput={changes} onSubmit={(e) => {
+      <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={(e) => (setScanReview(false), changesAt(e))} onClickCapture={changesAt} onInput={changes} onSubmit={(e) => {
         e.preventDefault();
         if (sheets.held || lookingAgain || waitsForShielded || asksBalance) return;
-        if (earlier.quiet && footer.ready && !external && !moveFirst && !platform) return setReturning({ of: formSays, looked: true, by: "submit" });
+        if ((earlier.quiet ? steady.ready : steady.again && !earlier.holds) && !external && !moveFirst && !platform) return setReturning({ of: typedKey, looked: true, by: "submit" });
         if (external) {
           if (asksForSwap) setAskingSwap(true);
           else continueInDex();
@@ -1863,7 +1879,7 @@ export function Pay({
             )}
             {platformPay && (
               <section className="pay-section">
-                <PayFromPlatform fromMax={fromMax} amountSlot={amountSlot} amountLine={amountLine} tip={pickedTip} payee={knownPayee} earlierNotice={earlierNotice} heldBy={earlierHeldBy} onReview={(open) => (earlier.quiet ? setReturning({ of: formSays, looked: true, by: "platform" }) : afterWarning(() => open(acceptEarlier)))} onLookAgain={backToReview} reviewRef={reviewButton} key={revision} walletId={walletId} network={network} to={address.address} amount={amount} onSent={clearAddressForm} onLeave={(paid) => finished(paid && found?.identity === paid.identity ? found : null)} recipientBusy={scanner.busy} recipientRevision={revision} payInstance={instance} inputRef={bindAmountField} />
+                <PayFromPlatform fromMax={fromMax} amountSlot={amountSlot} amountLine={amountLine} tip={pickedTip} payee={knownPayee} earlierNotice={earlierNotice} heldBy={earlierHeldBy} onReview={(open) => (earlier.quiet ? setReturning({ of: typedKey, looked: true, by: "platform" }) : afterWarning(() => open(acceptEarlier)))} onLookAgain={backToReview} reviewRef={reviewButton} key={revision} walletId={walletId} network={network} to={address.address} amount={amount} onSent={clearAddressForm} onLeave={(paid) => finished(paid && found?.identity === paid.identity ? found : null)} recipientBusy={scanner.busy} recipientRevision={revision} payInstance={instance} inputRef={bindAmountField} />
               </section>
             )}
             {(coinsChosen || (routeSource === "core" && routeCoinsShown)) && (
@@ -2044,17 +2060,17 @@ export function Pay({
             ) : !platform && !moveFirst && (
               <PayFooter
                 mask={mask}
-                above={balanceNotice || earlierNotice(footer.ready)}
+                above={balanceNotice || earlierNotice(steady.ready)}
                 heldBy={balanceNotice ? SHIELDED_MISSING_TEXT : earlierHeldBy}
                 form={missing}
                 reviewLabel={!routed && contact === null && unsignedOnly ? t("pay.toAddress.reviewPsbt") : t("pay.form.review")}
                 problem={footer.problem}
                 offer={routed || shieldedActive || balancePays || offer === null || !amount.settled ? null : { amount: offer, accept: () => setSubtractFee(true) }}
-                fee={footer.fee}
-                total={footer.total}
+                fee={steady.fee}
+                total={steady.total}
                 entered={!routed && !shieldedActive && !balancePays && spec ? asked : null}
                 shown={shown}
-                ready={footer.ready && !held && earlierHeldBy === undefined}
+                ready={steady.ready && !held && earlierHeldBy === undefined}
                 waitsFor={asksBalance ? "" : awaited !== null ? shieldedWaitWords(awaited === "back" && longWait ? "backLong" : awaited) : shared && moveHolds && shielded.why !== null ? shielded.why : checksLong && choice === "auto" ? shieldedWaitWords("start") : waitsForShielded || checksLong ? t("shell.status.syncingShielded") : undefined}
                 show={showMove}
                 incomplete={footer.incomplete && !(reading && entered !== null)}
