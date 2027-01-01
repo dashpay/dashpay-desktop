@@ -610,6 +610,23 @@ mod tests {
         assert_eq!(quoted(&values, 50_000_000), (50, 771_300));
     }
 
+    /// The shown bound keeps a spare byte for each coin: a DER signature may be
+    /// 72 bytes, and the builder counts the 71 of the longest with a low `S`. So
+    /// the fee is at most what was shown, and coins are enough with what the
+    /// builder asks.
+    #[test]
+    fn the_shown_bound_keeps_a_spare_byte_for_each_coin() {
+        // Outpoint, script length, the signature with its hash type and push,
+        // the key with its push, sequence.
+        let input = |signature: u64| 36 + 1 + (signature + 1 + 1) + 34 + 4;
+        assert_eq!(MAX_INPUT_BYTES, input(72));
+        assert_eq!(BUILT_INPUT_BYTES, input(71));
+        for inputs in [1, 2, MAX_LOCK_INPUTS] {
+            let spare = asset_lock_drain_fee(inputs) - asset_lock_least_fee(inputs);
+            assert_eq!(spare, at_lock_rate(inputs as u64));
+        }
+    }
+
     /// Coins that pay the amount and the fee without change are enough, and the
     /// quote is what they leave, never below that fee.
     #[test]
