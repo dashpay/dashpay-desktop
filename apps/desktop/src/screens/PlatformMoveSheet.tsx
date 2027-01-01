@@ -64,11 +64,13 @@ function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }:
   const held = addresses?.movableCredits;
   const quotedAt = useRef(held);
   const quoteAgain = quote.refetch;
+  // While the move runs it is the engine's to check; an approval given up since leaves the review to be read again.
+  const { running } = flow;
   useEffect(() => {
-    if (quotedAt.current === held) return;
+    if (running || quotedAt.current === held) return;
     quotedAt.current = held;
-    if (!flow.running) void quoteAgain();
-  }, [flow, held, quoteAgain]);
+    void quoteAgain();
+  }, [held, running, quoteAgain]);
   useReviewHolds(flow, figures, quote.isError && !quote.isFetching && moveCanRetry(quote.error), flow.running, () => flow.sendBack());
   const withdrawal = q ? BigInt(q.withdrawalCredits) : 0n;
   const warning = q ? feeWarning(BigInt(q.feeCredits), withdrawal) : null;

@@ -219,10 +219,10 @@ export const transfer = {
   /** Under From's figure while that balance is read again: the figure is the last one read on this device. */
   updating: "Still updating",
   /** In the same place for a balance that was never read on this device: it has no figure yet. */
-  stillReading: "Still being read",
+  stillReading: "Still loading",
   /** In the same place once reading it failed: it is read again every few seconds. */
-  readFailed: "Couldn't be read. Trying again.",
-  /** Above the amount, once a newer balance or fee no longer fits what was reviewed or approved. Nothing was sent. */
+  readFailed: "Couldn't load. Trying again.",
+  /** In the fee line, once a newer balance or fee no longer fits what was reviewed or approved. Nothing was sent. */
   changed: "Your balance or the fee changed. Nothing was sent. Check the amount, then continue.",
   /** The same for a withdrawal of the whole Platform balance, which has no amount to change. */
   changedWhole: "Your balance or the fee changed. Nothing was sent. Check the new figures, then continue.",

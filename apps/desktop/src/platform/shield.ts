@@ -231,13 +231,14 @@ export class PlatformShieldFlow extends Model {
     this.changed();
   }
 
-  /** Confirm & move: the quote's grant, then `platform_shield` of the amount Continue asked for. */
+  /** Confirm & move: the quote's grant, then `platform_shield` of the amount it showed. */
   async confirm(): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     const q = this.quote;
-    const amount = this.amount;
-    if (this.running || this.rereading || !q || !amount) return;
+    if (this.running || this.rereading || !q || !this.amount) return;
+    // The figure that was reviewed, never "all": that would be planned anew, and could be less by the signature.
+    const amount: WithdrawAmount = { kind: "credits", credits: q.credits };
     let ran = false;
     this.running = true;
     this.error = null;

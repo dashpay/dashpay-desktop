@@ -44,7 +44,7 @@ import { useKeptPools } from "../app/lastPools";
 import { SHIELDED_COPY, shieldedClosedReason, shieldedErrorText } from "../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff } from "../shielded/spends";
 import { SHIELDED_SYNC_COPY, shieldedWait, syncingRefusal } from "../shielded/syncing";
-import { shieldedPool } from "../transfer/lastKnown";
+import { shieldedPool, useReadAgain } from "../transfer/lastKnown";
 import {
   canSwap,
   coreUnavailable,
@@ -90,7 +90,10 @@ import { ShieldedBody } from "./ShieldedSheet";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 import { RescanHoldAction } from "./RescanHoldAction";
-import { useAskAgain, useLongWait } from "./pay/shieldedComes";
+import { useLongWait } from "../components/useLongWait";
+
+/** A balance read again takes a moment: one that takes longer makes its figure the last known one. */
+const SLOW_READ_MS = 1_500;
 
 /** The balances the sheet shows and checks, from the reads Home's cards use. */
 export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>, keepMixing = false): Pools {
@@ -103,11 +106,12 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   const pools = usePoolBalances(walletId);
   const info = useShieldedSyncInfo(walletId).data;
   const kept = useKeptPools(network.dirName, walletId);
-  useAskAgain(coins, true);
-  useAskAgain(statusRead, info?.active === true && shieldedClosedReason(statusRead.error) === null);
+  const slow = useLongWait(statusRead.isFetching, SLOW_READ_MS);
+  useReadAgain(coins);
+  useReadAgain(statusRead, info?.active === true && shieldedClosedReason(statusRead.error) === null);
   const addressesRead = usePlatformAddresses(walletId);
   const addresses = addressesRead.data;
-  useAskAgain(addressesRead, true);
+  useReadAgain(addressesRead);
   const prefs = useUi((s) => s.prefs);
   const fmt = useAmount(network);
   const sync = useSyncStatus().data;
@@ -144,7 +148,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
     toMixing: transferToMixing(phone, asked, coinjoinSettingsRead, keepMixing),
-    shielded: shieldedPool(statusRead, info, kept),
+    shielded: shieldedPool(statusRead, info, kept, slow),
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
     platform:
@@ -172,9 +176,11 @@ function platformKept(kept: HomePools | undefined, hold: ReturnType<typeof usePl
   return { duffs, dust: false, dustText: "", block: hold.block ?? "checking", waitingText: hold.waitingText, updating: true, failed };
 }
 
-/** What a balance being read says of itself: its figure is the last one read here, none was ever read here, or its last
- * read failed and is made again. `null`: it is as it was just read. */
+/** What a balance being read says of itself: its figure is the last one read here; or there is none, as it was never read
+ * here, and the read is out, or failed and is made again. `null`: it is as it was just read. */
 type Reading = "updating" | "reading" | "failed";
+/** From's line that says so, which also says why Max is off meanwhile. */
+const READING_ID = "transfer-from-reading";
 const READING: Record<Reading, () => string> = {
   updating: () => t("transfer.updating"),
   reading: () => t("transfer.stillReading"),
@@ -187,7 +193,7 @@ function beingRead(pool: Pool, pools: Pools): Reading | null {
   const p = pools[pool];
   if (p === undefined) return "reading";
   if (!p?.updating) return null;
-  return p.failed ? "failed" : p.duffs === null ? "reading" : "updating";
+  return p.duffs !== null ? "updating" : p.failed ? "failed" : "reading";
 }
 
 export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }, keepMixing = false): boolean | undefined {
@@ -337,7 +343,7 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
       )}
       {/* From keeps the line the Dash wallet's difference takes, so nothing moves as From changes. */}
       {gap === null && end === "from" && reading !== null && (
-        <span className="field-hint transfer-from-gap" data-testid="transfer-from-reading" data-state={reading}>
+        <span className="field-hint transfer-from-gap" id={READING_ID} data-testid="transfer-from-reading" data-state={reading}>
           {READING[reading]()}
         </span>
       )}
@@ -778,7 +784,10 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const to = ROUTES[route].to;
   const most = from === "shielded" && (to === "core" || to === "platform") ? pools.shieldedMost?.[to] : undefined;
   const maxBound = coreCoinRows ? coreCoinRows.filter((c) => c.assetLockSpendable).map((c) => `${c.outpoint.txid}:${c.outpoint.vout}`).sort().join(",") : most === undefined ? null : String(most);
-  const canMax = !!coins && probe !== null;
+  // Nor from a figure that is only the last known: Max is of what the balance holds.
+  const updating = pools.shielded?.updating === true;
+  const reading = beingRead(from, pools);
+  const canMax = !!coins && probe !== null && !(from === "shielded" && updating);
   const unavailable = why === null && isCoreRoute(route) ? coreUnavailable(pools, discreet ? () => mask : shown.withUnit) : null;
   // The fee line follows the amount once it is read, and the source balance; nothing is quoted while
   // the route can't run.
@@ -817,8 +826,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const masks = { chain: shown.chain, balance: discreet ? mask : undefined, needed: discreet && fromMax ? mask : undefined };
   const credits = (c: string) => shown.withUnit(creditsToDuffs(c));
   // Shielded is read by the engine before it can be quoted: no refusal of this amount, which is quoted again once it is.
-  const updating = pools.shielded?.updating === true;
-  const unread = line.state.kind === "refused" && isAppError(line.state.error) && syncingRefusal(line.state.error.code, updating);
+  const unread = updating && line.state.kind === "refused" && isAppError(line.state.error) && syncingRefusal(line.state.error.code, updating);
   useEffect(() => {
     if (!updating) line.again();
   }, [line, updating]);
@@ -855,9 +863,10 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const continueWhy = why ?? problem ?? (amount == null ? T.why.amount : null);
   // A reason longer than the fee line's two held lines grows the sheet: up above the pinned actions as it lands.
   const feeLine = useRef<HTMLParagraphElement>(null);
+  const sentBack = flow.notice === "changed";
   useLayoutEffect(() => {
-    if (problem && feeLine.current) revealRow(feeLine.current);
-  }, [problem]);
+    if ((problem || sentBack) && feeLine.current) revealRow(feeLine.current);
+  }, [problem, sentBack]);
   const maxOff = blocked || !own || !canMax || line.maxing;
   const takeMax = () =>
     probe !== null &&
@@ -895,11 +904,6 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
         else t.flows.shielded.next({ kind: route === "shieldedToPlatform" ? "toPlatform" : "out", credits: String(BigInt(amount) * CREDITS_PER_DUFF) });
       }}
     >
-      {flow.notice === "changed" ? (
-        <p className="sheet-text" role="status" data-testid="transfer-changed">
-          {tr("transfer.changed")}
-        </p>
-      ) : (
       <p className="sheet-text" data-testid={INTRO[route].testId}>
         {INTRO[route].text}
         {HOW[route] && (
@@ -911,7 +915,6 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           </CompactOnly>
         )}
       </p>
-      )}
       {why && (
         <p className="field-hint" role="status" id={`${id}-why`} data-testid="transfer-unavailable">
           {why}
@@ -948,9 +951,9 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           aria-pressed={phone ? maxOn : undefined}
           aria-busy={line.maxing}
           disabled={maxOff}
-          why={why ?? (probe === null || coins === null ? T.loading : null)}
+          why={why ?? (reading !== null ? READING[reading]() : probe === null || coins === null ? T.loading : null)}
           title={line.maxing ? T.why.max : undefined}
-          whyId={why ? `${id}-why` : undefined}
+          whyId={why ? `${id}-why` : reading !== null ? READING_ID : undefined}
           onClick={takeMax}
         >
           {T.max}<span className="spinner" aria-hidden="true" style={{ visibility: line.maxing ? "visible" : "hidden" }} />
@@ -988,8 +991,9 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           )}
         </p>
       )}
-      <p className={`transfer-fee ph-slot ${problem ? "form-problem" : "field-hint"}`} id={`${id}-fee`} role="status" data-testid="transfer-fee" ref={feeLine}>
-        {problem ?? unavailable ?? fee ?? ""}
+      <p className={`transfer-fee ph-slot ${problem || flow.notice === "changed" ? "form-problem" : "field-hint"}`} id={`${id}-fee`} role="status" data-testid="transfer-fee" ref={feeLine}>
+        {/* Sent back from the review: said until the amount is edited, ahead of what the amount itself has against it. */}
+        {flow.notice === "changed" ? <span data-testid="transfer-changed">{tr("transfer.changed")}</span> : (problem ?? unavailable ?? fee ?? "")}
       </p>
       {pools.rescanHold && isCoreRoute(route) && <RescanHoldAction before={() => t.close()} />}
       {route === "coreToPlatform" && mixing && mixing.state !== "idle" && <div className="card-actions"><DashButton variant="tintedBlue" size="small" data-testid="transfer-pause-mixing" disabled={pause.busy} onClick={() => void pause.run("stop")}>{tr("transfer.pauseMixing")}</DashButton></div>}
@@ -1055,9 +1059,7 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
           )}
         </p>
       ) : (
-        <p className="sheet-text" role={move.notice === "changed" ? "status" : undefined} data-testid={move.notice === "changed" ? "transfer-changed" : undefined}>
-          {move.notice === "changed" ? tr("transfer.changedWhole") : INTRO.platformToCore.text}
-        </p>
+        <p className="sheet-text">{INTRO.platformToCore.text}</p>
       )}
       {why && (
         <p className="field-hint" role="status" id={`${id}-why`} data-testid="transfer-unavailable">
@@ -1096,8 +1098,8 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
       <p className="field-hint" id={`${id}-whole`} data-testid="transfer-whole">
         {T.wholeBalance}
       </p>
-      <p className={refusal ? "form-problem" : "field-hint"} id={`${id}-fee`} role="status" data-testid="transfer-fee">
-        {blocked ? "" : (refusal ?? (q ? moveFeeLine(q) : T.quoting))}
+      <p className={refusal || move.notice === "changed" ? "form-problem" : "field-hint"} id={`${id}-fee`} role="status" data-testid="transfer-fee">
+        {move.notice === "changed" ? <span data-testid="transfer-changed">{tr("transfer.changedWhole")}</span> : blocked ? "" : (refusal ?? (q ? moveFeeLine(q) : T.quoting))}
       </p>
       <div className="sheet-actions">
         <DashButton variant="tintedGray" size="large" type="button" data-testid="transfer-cancel" onClick={() => t.close()}>
@@ -1124,7 +1126,10 @@ function useTransferReceive(t: TransferModel, route: RouteId | "unsupported" | n
   if (route === "coreToMixing") return parsed != null && t.flows.mix.accepted === text.trim() ? parsed : null;
   if (route === "platformToCore") return move.data?.expectedDuffs ?? null;
   if (amountRoute === null || parsed === null) return null;
-  const bound = sourceBound(ROUTES[amountRoute].from, pools);
+  const from = ROUTES[amountRoute].from;
+  // A balance with no figure yet may hold less: nothing is promised of it.
+  if (from === "shielded" && pools.shielded?.updating && pools.shielded.duffs === null) return null;
+  const bound = sourceBound(from, pools);
   if (line.state.kind === "refused" || (parsed !== undefined && bound !== null && parsed > bound)) return null;
   if (line.state.kind !== "quoted") return parsed ?? null;
   const q = line.state.quote;

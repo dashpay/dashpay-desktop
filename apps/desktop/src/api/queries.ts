@@ -458,9 +458,18 @@ export function usePlatformMoveQuote(walletId: string, enabled: boolean) {
   });
 }
 
+let returns = 0;
+const returnListeners = new Set<() => void>();
+const onReturn = (f: () => void) => (returnListeners.add(f), () => void returnListeners.delete(f));
+
+/** How often the user came back from another app: what a flow keeps of its own is read again with each. */
+export const useReturns = (): number => useSyncExternalStore(onReturn, () => returns, () => 0);
+
 /** What stands for the wallet's money as it was: read again once the user is back from another app, where time has passed
  * and another device may have paid. A read under way goes on. */
 export function readMoneyAgain(client: QueryClient) {
+  returns++;
+  for (const f of returnListeners) f();
   const roots: ReadonlySet<unknown> = new Set(["balance", "coins", "shieldedQuote", "platformFundQuote", "platformMoveQuote"]);
   const pools = [keys.shieldedStatusAll, ["dashpay", "platformAddresses"]] as const;
   void client.invalidateQueries({ predicate: ({ queryKey }) => roots.has(queryKey[0]) || pools.some((pool) => partialMatchKey(queryKey, pool)) });

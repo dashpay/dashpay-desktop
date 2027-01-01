@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
-import { usePlatformActivity, usePlatformAddresses } from "../api/queries";
+import { usePlatformActivity, usePlatformAddresses, useReturns } from "../api/queries";
 import { DashButton } from "../components/basics";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
 import { TransferOutcome } from "../components/TransferOutcome";
@@ -55,13 +55,15 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
   const mask = discreet ? shown.masked() : undefined;
   const masks = { balance: mask, needed: fromMax || flow.amount?.kind === "all" ? mask : undefined };
   const { step, quote: q } = flow;
-  const held = addresses?.movableCredits;
+  const held = `${addresses?.movableCredits} ${useReturns()}`;
   const quotedAt = useRef(held);
+  // While the move runs it is the engine's to check; an approval given up since leaves the review to be read again.
+  const { running } = flow;
   useEffect(() => {
-    if (quotedAt.current === held) return;
+    if (running || quotedAt.current === held) return;
     quotedAt.current = held;
     void flow.quoteAgain();
-  }, [flow, held]);
+  }, [flow, held, running]);
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   const pending = flow.outcome?.state === "pending" && row?.state !== "done";
   const figures = q ? reviewFigures({ route: "platformToShielded", quote: q }) : null;

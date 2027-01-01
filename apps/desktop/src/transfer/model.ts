@@ -301,7 +301,7 @@ export function offeredAsSource(pool: Pool, pools: Pools): boolean {
     case "mixed":
       return !!pools.mixed && (pools.mixed.duffs > 0 || pools.mixed.movable > 0);
     case "shielded":
-      return pools.shielded?.duffs !== 0;
+      return pools.shielded?.updating === true || pools.shielded?.duffs !== 0;
     case "platform": {
       const p = pools.platform;
       return !p || p.duffs !== 0 || p.dust || p.block !== null || !!p.mainnet?.held;

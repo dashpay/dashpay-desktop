@@ -16,8 +16,8 @@ const go = (page: Page) => page.getByTestId("transfer-continue");
 const changed = (page: Page) => page.getByTestId("transfer-changed");
 
 export const UPDATING = "Still updating";
-export const UNREAD = "Still being read";
-export const FAILED = "Couldn't be read. Trying again.";
+export const UNREAD = "Still loading";
+export const FAILED = "Couldn't load. Trying again.";
 export const CHANGED = "Your balance or the fee changed. Nothing was sent. Check the amount, then continue.";
 
 /** How the fixture books a move to the Dash wallet of one transition. */
@@ -32,6 +32,23 @@ export const shieldedIs = (page: Page, dash: number, tell = true) =>
       if (tell) f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
     },
     { credits: String(Math.round(dash * 1e11)), tell },
+  );
+
+/** Another device paid: the Dash wallet keeps one small coin, or the Platform balance a tenth, from now on. */
+export const sourceFalls = (page: Page, core: boolean, tell = true) =>
+  page.evaluate(
+    ({ core, tell }) => {
+      const f = window.__dwFixture!;
+      const w = f.world.wallets[0];
+      const of = { network: f.world.launch.network.dirName, walletId: w.summary.walletId };
+      if (core) w.coins = w.coins.filter((c) => c.assetLockSpendable).slice(0, 1).map((c) => ({ ...c, amount: 5_000_000 }));
+      if (core) w.summary.balances = { ...w.summary.balances!, confirmed: 5_000_000, total: 5_000_000 };
+      else for (const a of f.world.pending.platform!.addresses) a.credits = String(BigInt(a.credits) / 10n);
+      if (!tell) return;
+      if (core) f.emit({ kind: "balances", ...of, balances: w.summary.balances });
+      else f.emit({ kind: "platform", ...of, change: { domain: "platformAddresses" } } as never);
+    },
+    { core, tell },
   );
 
 /** The user left the app for a while and is back in it. */
@@ -70,6 +87,7 @@ export function lastKnownTests(test: Test, open: Open) {
     await expect(reading(page)).toHaveText(UPDATING);
     await amount(page).fill("0.5");
     await expect(go(page)).toBeEnabled();
+    await expect(page.getByTestId("transfer-fee")).toContainText(/^Fee /);
     const boxes = () => Promise.all([from(page), amount(page), go(page)].map((l) => l.boundingBox()));
     const before = await boxes();
     await page.evaluate(() => window.__dwFixture!.release("shielded_status"));
@@ -87,7 +105,8 @@ export function lastKnownTests(test: Test, open: Open) {
     await expect(go(page)).toBeDisabled();
     await amount(page).fill("0.2");
     await expect(amount(page)).toHaveValue("0.2");
-    await page.getByTestId("transfer-cancel").click();
+    await expect(page.getByTestId("transfer-to")).not.toContainText("+");
+    await page.getByTestId("transfer-sheet").getByRole("button", { name: "Close" }).click();
     await openTransfer(page, "platformToCore");
     await expect(go(page)).toBeEnabled();
   });
@@ -129,6 +148,7 @@ export function lastKnownTests(test: Test, open: Open) {
     await settled(page);
     await expect(page.getByTestId("shielded-go")).toBeEnabled();
     await shieldedIs(page, 0.4);
+    await expect(changed(page)).toBeVisible();
     await expect(changed(page)).toHaveText(CHANGED);
     await expect(amount(page)).toHaveValue("0.9");
     await expect(from(page)).toContainText("0.4");
@@ -147,6 +167,7 @@ export function lastKnownTests(test: Test, open: Open) {
     await expect.poll(() => callsOf(page, MOVE)).toBe(1);
     await shieldedIs(page, 0.4, false);
     await release(page);
+    await expect(changed(page)).toBeVisible();
     await expect(changed(page)).toHaveText(CHANGED);
     await expect(amount(page)).toHaveValue("0.9");
     expect(await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.balance)).toBe("40000000000");
@@ -189,6 +210,7 @@ export function lastKnownTests(test: Test, open: Open) {
     await expect(page.getByTestId("shielded-go")).toBeEnabled();
     await shieldedIs(page, 0.4, false);
     await wasAway(page);
+    await expect(changed(page)).toBeVisible();
     await expect(changed(page)).toHaveText(CHANGED);
     await expect(from(page)).toContainText("0.4");
     expect(await callsOf(page, MOVE)).toBe(0);
@@ -203,4 +225,50 @@ export function lastKnownTests(test: Test, open: Open) {
     await amount(page).fill("0.2");
     await expect(go(page)).toBeEnabled();
   });
+
+  // The other routes' reviews: what each takes from falls while it is shown, or between the approval and the signature.
+  const ROUTES = [
+    { route: "coreToShielded", typed: "20", go: "shielded-go", command: "shield_from_core" },
+    { route: "coreToPlatform", typed: "20", go: "platform-fund-go", command: "platform_fund" },
+    { route: "platformToShielded", typed: "0.3", go: "platform-shield-go", command: "platform_shield" },
+    { route: "platformToCore", typed: null, go: "platform-move-go", command: "platform_move_to_core" },
+  ] as const;
+  const review = async (page: Page, { route, typed, go: button }: (typeof ROUTES)[number]) => {
+    await openTransfer(page, route);
+    if (typed) await amount(page).fill(typed);
+    await expect(go(page)).toBeEnabled();
+    await go(page).click();
+    await expect(page.getByTestId(button)).toBeEnabled();
+  };
+  const back = async (page: Page, { route, typed }: (typeof ROUTES)[number]) => {
+    await expect(changed(page)).toBeVisible();
+    await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-view", "form");
+    await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", route);
+    if (typed) await expect(amount(page)).toHaveValue(typed);
+  };
+  for (const r of ROUTES) {
+    test(`${r.route}: a balance that falls on the review goes back to the form`, async ({ page }) => {
+      await open(page);
+      await review(page, r);
+      await sourceFalls(page, r.route.startsWith("core"));
+      await back(page, r);
+      expect(await callsOf(page, r.command)).toBe(0);
+    });
+
+    test(`${r.route}: one that falls after the approval sends nothing, and Cancel ends the check`, async ({ page }) => {
+      await open(page);
+      await review(page, r);
+      await hold(page, r.command, "checkTransfer");
+      await authorize(page, page.getByTestId(r.go));
+      await page.getByTestId(`${r.go.replace(/-go$/, "")}-check-cancel`).click();
+      await expect(page.getByTestId(r.go)).toBeEnabled();
+      await hold(page, r.command, "checkTransfer");
+      await authorize(page, page.getByTestId(r.go));
+      await expect.poll(() => callsOf(page, r.command)).toBe(2);
+      await sourceFalls(page, r.route.startsWith("core"), false);
+      await release(page);
+      await back(page, r);
+      expect(await page.evaluate(() => window.__dwFixture!.world.pending.platform!.activity.filter((a) => a.state === "pending").length)).toBe(0);
+    });
+  }
 }

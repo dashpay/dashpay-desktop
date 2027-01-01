@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ShieldedStatus, ShieldedSyncInfo } from "../api/generated/types";
 import { sourceBound } from "../screens/TransferSheet";
 import { shieldedPool } from "./lastKnown";
-import { defaultRoute, routeWaits, routeWhy, type Pools } from "./model";
+import { defaultRoute, offeredAsSource, routeWaits, routeWhy, type Pools } from "./model";
 
 const DASH = 100_000_000;
 const read = (over: Partial<ShieldedStatus> = {}) => ({ data: { active: true, ready: true, spendsAvailable: true, balance: String(3 * DASH * 1000), account: "bound", ...over } as ShieldedStatus, isError: false, error: null });
@@ -40,6 +40,19 @@ describe("Shielded as Transfer shows it", () => {
     expect(routeWhy("shieldedToCore", p, flows)).toBe("Shielded is still syncing. Try again when it finishes.");
     expect([routeWaits("shieldedToCore", p), routeWaits("coreToShielded", p)]).toEqual([true, true]);
     expect(routeWhy("coreToPlatform", { ...p, platform: { duffs: 0, dust: false, dustText: "", block: null, waitingText: "" } }, flows)).toBeNull();
+  });
+
+  it("waits for the read where the last figure is zero: Dash may have come since", () => {
+    const p = pools(shieldedPool(out, info(), kept(0)));
+    expect(p.shielded).toMatchObject({ duffs: 0, updating: true, syncing: true, wait: "syncing" });
+    expect([routeWhy("shieldedToCore", p, flows), routeWaits("shieldedToCore", p), offeredAsSource("shielded", p)]).toEqual(["Shielded is still syncing. Try again when it finishes.", true, true]);
+    expect(offeredAsSource("shielded", pools(shieldedPool(read({ balance: "0" }), info(), kept(0))))).toBe(false);
+  });
+
+  it("is the last known while the status is read again and takes its time, and bounds nothing then", () => {
+    const p = pools(shieldedPool(read(), info(), kept(8 * DASH), true));
+    expect(p.shielded).toMatchObject({ duffs: 3 * DASH, updating: true, syncing: false });
+    expect([sourceBound("shielded", p), routeWhy("shieldedToCore", p, flows)]).toEqual([null, null]);
   });
 
   it("says what only the user can end, and shows no old figure as if a read were coming", () => {

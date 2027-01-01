@@ -140,7 +140,7 @@ describe("Platform → Shielded", () => {
     vi.spyOn(flow.grants, "withGrant").mockImplementation(async (_p, _w, run) => ({ value: await run({ id: "g1" } as never) }) as never);
     await flow.confirm();
     expect(a.platformShield).toHaveBeenCalledTimes(1);
-    expect(a.platformShield).toHaveBeenCalledWith("w", { kind: "all" }, "g1", expect.any(Number));
+    expect(a.platformShield).toHaveBeenCalledWith("w", { kind: "credits", credits: "396000000" }, "g1", expect.any(Number));
     expect([flow.step, flow.outcome?.state]).toEqual(["done", "done"]);
   });
 

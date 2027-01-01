@@ -86,7 +86,7 @@ describe("Move to Dash wallet", () => {
     expect(api.platformMoveToCore.mock.calls[0].at(-1)).toBe("own");
     // One call at a time.
     await flow.move(QUOTE);
-    expect(calls).toEqual([`move all ${TO} grant-1`]);
+    expect(calls).toEqual([`move 39998000000 ${TO} grant-1`]);
     flow.close();
     expect(flow.unseen).toBe(false);
     answer(OUTCOME);
