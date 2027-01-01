@@ -87,6 +87,8 @@ pub struct SyncSnapshot {
     /// Height of the best validated ChainLock.
     pub chainlock_height: Option<u32>,
     pub connected_peers: u32,
+    /// How many peers have connected so far, those gone since included.
+    pub peer_arrivals: u64,
     /// dash-spv reached its steady state. See [`caught_up`].
     pub caught_up: bool,
     /// Seconds since the last progress, of the sync while it is not caught up
@@ -348,6 +350,7 @@ pub(crate) struct SyncTracker {
     /// Height `tip_time` belongs to.
     tip_time_height: Option<u32>,
     peers: BTreeMap<SocketAddr, PeerEntry>,
+    peer_arrivals: u64,
     filters_verified: u32,
     filters_stored: u32,
     blocks_downloaded: u32,
@@ -386,6 +389,7 @@ impl Default for SyncTracker {
             tip_time: None,
             tip_time_height: None,
             peers: BTreeMap::new(),
+            peer_arrivals: 0,
             filters_verified: 0,
             filters_stored: 0,
             blocks_downloaded: 0,
@@ -676,6 +680,7 @@ impl SyncTracker {
                     self.standstill.has_peer();
                 }
                 for a in addresses {
+                    self.peer_arrivals += u64::from(!self.peers.contains_key(a));
                     self.peers.entry(*a).or_insert(PeerEntry {
                         connected_since: now,
                     });
@@ -685,6 +690,7 @@ impl SyncTracker {
             NetworkEvent::PeerConnected(address) => {
                 self.standstill.has_peer();
                 let fresh = !self.peers.contains_key(address);
+                self.peer_arrivals += u64::from(fresh);
                 self.peers.entry(*address).or_insert(PeerEntry {
                     connected_since: unix_now(),
                 });
@@ -1029,6 +1035,7 @@ impl SyncTracker {
             } else {
                 0
             },
+            peer_arrivals: self.peer_arrivals,
             caught_up,
             seconds_since_progress: (running && !caught_up)
                 .then(|| self.last_progress.elapsed())
@@ -2339,16 +2346,26 @@ mod tests {
         let a: SocketAddr = "10.0.0.1:9999".parse().unwrap();
         let b: SocketAddr = "10.0.0.2:9999".parse().unwrap();
         assert!(t.on_network_event(&NetworkEvent::PeerConnected(a)));
+        assert_eq!(t.snapshot().peer_arrivals, 1);
         assert!(t.on_network_event(&NetworkEvent::PeersUpdated {
             addresses: vec![a, b],
             best_height: 0,
         }));
+        assert_eq!(t.snapshot().peer_arrivals, 2, "one is new");
         assert!(t.on_network_event(&NetworkEvent::PeerDisconnected(a)));
+        assert_eq!(t.snapshot().peer_arrivals, 2);
         let peers = t.peers();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].address, b.to_string());
         assert!(peers[0].connected_since.is_some());
         assert!(peers[0].user_agent.is_none());
+        t.on_network_event(&NetworkEvent::PeerConnected(a));
+        assert_eq!(t.snapshot().peer_arrivals, 3, "it came back");
+        t.set_running(false);
+        t.set_running(true);
+        assert_eq!(t.snapshot().peer_arrivals, 3);
+        t.on_network_event(&NetworkEvent::PeerConnected(a));
+        assert_eq!(t.snapshot().peer_arrivals, 4, "after a new start, too");
     }
 
     /// Hosts see a check of the stored data only once it takes a while, and no

@@ -22,6 +22,7 @@ const view = (state: SendRouteView["state"], source: SendRouteView["source"] = "
   state,
   arrivedDuffs: 0,
   step1Known: true,
+  cancelWaits: false,
   acceptEarlier: [],
   auto: { kind: "off" },
 });
@@ -110,6 +111,7 @@ describe("two-step payment words", () => {
     expect(routeErrorText(refused("changed"), "start", fmt)).toBe("The fees changed. Check the amounts and start again.");
     expect(routeErrorText(refused("moving"), "finish", fmt)).toBe("Payment pending. This can take a few minutes.");
     expect(routeErrorText(refused("sent"), "cancel", fmt)).toBe("Payment sent.");
+    expect(routeErrorText(refused("busy"), "cancel", fmt)).toBe("Not cancelled: another payment was still being sent. Try again.");
     expect(routeErrorText(refused("whatever"), "finish", fmt)).toBe("Payment unavailable. Try again in a moment.");
   });
 

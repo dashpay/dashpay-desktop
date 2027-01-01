@@ -92,6 +92,8 @@ export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, sour
         return t("pay.route.card.sent");
       case "cancelled":
         return t("pay.route.refused.cancelled");
+      case "busy":
+        return call === "cancel" ? t("pay.route.refused.cancelGaveUp") : t("pay.route.refused.retry");
       case "notMoved":
         return t("pay.route.card.notMoved");
       default:
@@ -204,6 +206,9 @@ export class SendRouteFlow extends Model {
   busy: Busy | null = null;
   /** The route the last call was for, which call it was, and its refusal; `null` when it ended well. */
   error: { id: string | null; call: Busy; error: unknown } | null = null;
+  /** Why the last Cancel of a route was refused, until the next call for that route: whoever left its sheet reads it when
+   * they open the payment again, whatever they did meanwhile. */
+  readonly cancelRefused = new Map<string, unknown>();
   /** The route the sheet that started it is showing: its card stays out of the way meanwhile. */
   watched: string | null = null;
   /** Start has its authorization and is sending. */
@@ -231,11 +236,13 @@ export class SendRouteFlow extends Model {
     if (this.busy !== null) return null;
     this.busy = busy;
     this.error = null;
+    if (id !== null) this.cancelRefused.delete(id);
     this.changed();
     try {
       return await call();
     } catch (e) {
       this.error = { id, call: busy, error: e };
+      if (busy === "cancel" && id !== null) this.cancelRefused.set(id, e);
       return null;
     } finally {
       this.busy = null;
@@ -362,6 +369,12 @@ export class SendRouteFlow extends Model {
     if (this.watched === id) return;
     this.watched = id;
     this.changed();
+  }
+
+  /** The refusal of route `id`'s last call, where it is still known. */
+  refusalOf(id: string): { call: Busy; error: unknown } | null {
+    if (this.error?.id === id) return this.error;
+    return this.cancelRefused.has(id) ? { call: "cancel", error: this.cancelRefused.get(id) } : null;
   }
 
   /** Drops a shown refusal. */

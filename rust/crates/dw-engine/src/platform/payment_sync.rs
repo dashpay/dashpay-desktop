@@ -284,9 +284,10 @@ impl NetworkSession {
         self.payment_is_being_sent() || self.waiting(|_| true)
     }
 
-    /// Whether a payment is handed to the network now.
+    /// Whether a payment is handed to the network now, or one in two steps waits for
+    /// its answer.
     fn payment_is_being_sent(&self) -> bool {
-        self.platform.broadcasts.load(Ordering::SeqCst) > 0
+        self.platform.broadcasts.load(Ordering::SeqCst) > 0 || self.hand_over.answer_is_awaited()
     }
 
     /// Whether anything is on its way that a restart of the sync could cost its

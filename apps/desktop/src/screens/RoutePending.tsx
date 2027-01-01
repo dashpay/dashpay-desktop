@@ -25,6 +25,7 @@ import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
 import { EarlierWarning } from "./pay/EarlierPayment";
 import { syncOffOf } from "./pay/paymentSync";
 import { routeOpen } from "../api/pending";
+import { useCancelWaits } from "./pay/cancelWaits";
 import { autoRefusalText, finishCap, refusalAdds, resumeRefusalText, routeCancellable, routeErrorText, routeResumable, routeText, routeWaitsForSync, sendRouteFor, type SendRouteFlow } from "./pay/sendRouteFlow";
 import { useFormats } from "./ShieldedSheet";
 import { GrantSheet } from "./tools/common";
@@ -250,7 +251,8 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
   const format = { credits: masked.credits, duffs: masked.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
   const unknown = v.state.kind === "unknown";
   // A refusal of this payment's last call, or of the engine's own step 2, while it is not settled.
-  const own = flow.error?.id === v.id && (routeOpen(v) || unknown) && refusalAdds(v, flow.error.error) ? routeErrorText(flow.error.error, flow.error.call, format) : null;
+  const last = flow.refusalOf(v.id);
+  const own = last !== null && (routeOpen(v) || unknown) && refusalAdds(v, last.error) ? routeErrorText(last.error, last.call, format) : null;
   const refusal = own ?? resumeRefusalText(v, format) ?? autoRefusalText(v, format);
   const syncOff = syncOffOf(usePaymentSync(walletId, routeWaitsForSync(v)).data);
   // It may have been paid since the last read, and "Not paid yet" is not said of that.
@@ -258,9 +260,10 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
     if (syncOff) void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   }, [syncOff, client, walletId]);
   // On its way: no words but Pending. Otherwise what is known of the money.
-  // One waiting on the user (a device unlock did not send it) says so instead.
-  const onItsWay = v.state.kind === "sending" || (routeOpen(v) && refusal === null && !(v.state.kind === "ready" && v.arrivedDuffs < v.amountDuffs) && v.auto.kind !== "awaitingPassphrase" && !syncOff);
+  // One that waits for Resume, or for an unlock with the passphrase, says so instead.
+  const onItsWay = v.state.kind === "sending" || (routeOpen(v) && refusal === null && !(v.state.kind === "ready" && (v.arrivedDuffs < v.amountDuffs || v.auto.kind !== "armed")) && v.auto.kind !== "awaitingPassphrase" && !syncOff);
   const text = onItsWay ? null : routeText(v, fmt.duffs, encrypted, syncOff);
+  const waits = useCancelWaits<HTMLParagraphElement>(unknown && v.cancelWaits);
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   // A refusal stays (Home's line keeps saying it) until the next call on the payment.
   const close = () => {
@@ -275,7 +278,7 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
     });
   const asReview = (facts: ReactNode) => (compact ? <div className="review-rows">{facts}</div> : facts);
   return (
-    <Sheet title={tr(unknown ? "pay.result.title.unknown" : "pay.route.pending.title")} width="small" testId="route-sheet" grants={flow.grants} onClose={close}>
+    <Sheet title={tr(unknown ? "pay.result.title.unknown" : "pay.route.pending.title")} width="small" testId="route-sheet" grants={flow.grants} focusKey={flow.busy === "cancel" ? "cancels" : "payment"} onClose={close}>
       {/* A phone draws it as every review: one card of rows, Pending as history's chip (B2-24). */}
       {asReview(<>
       <dl className={compact ? "detail-list card-l1" : "detail-list"} data-testid="route-sheet-facts" data-state={v.state.kind} data-auto={v.auto.kind} {...summaryMark(tr("components.pinStep.action.send", { amount: fmt.duffs(v.amountDuffs) }), tr("components.pinStep.tail.send", { who: v.recipient }))}>
@@ -309,14 +312,14 @@ function RouteSheetBody({ view: v, flow, walletId, network }: { view: SendRouteV
         )}
       </dl>
       {text && (
-        <p className="sheet-text" data-testid="route-sheet-text" role="status">
-          {text}
+        <p ref={waits.ref} className="sheet-text" data-testid="route-sheet-text" role="status" style={{ minHeight: waits.minHeight }}>
+          {waits.says ? tr("pay.route.card.cancelWaits") : text}
         </p>
       )}
       {refusal && (
         <p className="form-problem" role="alert" data-testid="route-sheet-refused">
           {refusal}
-          <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(own !== null ? flow.error?.error : v.auto.kind === "refused" ? v.auto.error : null)} />
+          <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(own !== null ? last?.error : v.auto.kind === "refused" ? v.auto.error : null)} />
         </p>
       )}
       </>)}

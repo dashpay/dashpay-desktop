@@ -76,7 +76,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dashcore::hashes::sha256;
 use serde::{Deserialize, Serialize};
@@ -90,8 +90,8 @@ use crate::platform::abandoned_payment::{self, To};
 use crate::platform::{BudgetPurpose, ContactError, FlowKind, Waiting, lease::Lease};
 use crate::session::NetworkSession;
 use crate::{EngineError, PlatformChange, WalletId};
-use dashcore::Txid;
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
+use dashcore::{OutPoint, Txid};
 use dw_vault::{Credential, GrantPurpose, LockState, VaultError};
 
 /// Settings key prefix of a route record in its wallet's scope.
@@ -318,12 +318,16 @@ pub(crate) struct RouteAutoRuntime {
     /// One pass at a time; `again`: a pass was asked for while one ran.
     pass: tokio::sync::Mutex<()>,
     again: AtomicBool,
+    /// The routes whose automatic attempt ended for want of a peer.
+    rests: Mutex<HashMap<AutoKey, Rest>>,
     /// A pass runs: [`Passing`] holds it.
     passing: AtomicBool,
     /// The attempts at a step 2 that run now.
-    attempts: Mutex<Vec<Arc<Attempt>>>,
+    pub(super) attempts: Mutex<Vec<Arc<Attempt>>>,
     /// Routes whose step 2 is being handed over now.
     handing: Mutex<HashSet<AutoKey>>,
+    /// Routes whose Cancel waits until another payment is sent.
+    cancelling: Mutex<HashSet<AutoKey>>,
     /// The step 2 transactions handed over since this session opened.
     handed: Mutex<HashMap<Txid, Handed>>,
     /// Tests: stands in for the quorum signature check of a payout (the
@@ -425,6 +429,7 @@ impl RouteAutoRuntime {
 
     fn arm(&self, key: AutoKey) {
         self.refused.lock().unwrap().remove(&key);
+        self.rests.lock().unwrap().remove(&key);
         self.armed.lock().unwrap().insert(key);
     }
 
@@ -433,6 +438,27 @@ impl RouteAutoRuntime {
         self.payments.lock().unwrap().remove(key);
         self.armed.lock().unwrap().remove(key);
         self.refused.lock().unwrap().remove(key);
+        self.rests.lock().unwrap().remove(key);
+    }
+
+    /// Whether the route's last attempt ended for want of a peer just now and
+    /// nothing changed since it began: what the attempt itself changed says
+    /// nothing of a peer.
+    fn rests(&self, key: &AutoKey, seen: &Seen) -> bool {
+        let rests = self.rests.lock().unwrap();
+        (rests.get(key)).is_some_and(|rest| rest.seen == *seen && Instant::now() < rest.until)
+    }
+
+    /// Notes what came of an attempt that began when `seen` was so.
+    fn note_rest(&self, key: &AutoKey, seen: Seen, outcome: &Result<RouteView, EngineError>) {
+        let mut rests = self.rests.lock().unwrap();
+        match outcome {
+            Err(EngineError::Send(SendFailure::NoPeers)) => {
+                let until = Instant::now() + ROUTE_REST;
+                rests.insert(key.clone(), Rest { seen, until });
+            }
+            _ => drop(rests.remove(key)),
+        }
     }
 
     /// A full unlock was noted and the pass that arms open routes has not
@@ -461,8 +487,29 @@ struct Handed {
     heard: Arc<tokio::sync::Notify>,
 }
 
+/// How long a route rests after an automatic attempt that found no peer, unless
+/// something changes. A read wakes no pass either so soon after the last.
+pub const ROUTE_REST: Duration = Duration::from_secs(5);
+
+/// What can have a payment sent that no peer took: a peer that came since, a
+/// block, a coin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    peer_arrivals: u64,
+    height: Option<u32>,
+    /// Each coin with its block and whether it is InstantSend-locked.
+    coins: Vec<(OutPoint, Option<u32>, bool)>,
+}
+
+/// An automatic attempt that ended for want of a peer.
+struct Rest {
+    /// From before it began.
+    seen: Seen,
+    until: Instant,
+}
+
 /// An attempt at a route's step 2.
-struct Attempt {
+pub(super) struct Attempt {
     of: AutoKey,
     /// The vault's when it began: once another, its approval is gone.
     epoch: u64,
@@ -474,8 +521,8 @@ struct Attempt {
 struct Attempting(std::sync::Weak<NetworkSession>, Arc<Attempt>);
 
 impl Attempting {
-    fn of(session: &Arc<NetworkSession>, of: AutoKey) -> Self {
-        let (wallet, epoch) = (of.0, session.vault().epoch());
+    fn of(session: &Arc<NetworkSession>, of: AutoKey, epoch: u64) -> Self {
+        let wallet = of.0;
         let attempt = Arc::new(Attempt { of, epoch });
         (session.route_auto.attempts.lock().unwrap()).push(Arc::clone(&attempt));
         (session.hub.pump).mark_platform(wallet, [PlatformChange::PlatformAddresses]);
@@ -519,6 +566,32 @@ impl Handing {
         (session.route_auto.handing.lock().unwrap()).insert(key.clone());
         (session.hub.pump).mark_platform(key.0, [PlatformChange::PlatformAddresses]);
         Self(Arc::downgrade(session), key)
+    }
+}
+
+/// Holds a route's Cancel as waiting for another payment until dropped. The host
+/// reads the routes again at both ends.
+struct CancelWaits(std::sync::Weak<NetworkSession>, AutoKey);
+
+impl CancelWaits {
+    fn of(session: &Arc<NetworkSession>, key: AutoKey) -> Self {
+        (session.route_auto.cancelling.lock().unwrap()).insert(key.clone());
+        (session.hub.pump).mark_platform(key.0, [PlatformChange::PlatformAddresses]);
+        Self(Arc::downgrade(session), key)
+    }
+}
+
+impl Drop for CancelWaits {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.upgrade() {
+            session
+                .route_auto
+                .cancelling
+                .lock()
+                .unwrap()
+                .remove(&self.1);
+            (session.hub.pump).mark_platform(self.1.0, [PlatformChange::PlatformAddresses]);
+        }
     }
 }
 
@@ -619,6 +692,8 @@ pub struct RouteView {
     /// for a route given up for a new one while its source held no record
     /// of it: a read can miss one.
     pub step1_known: bool,
+    /// Cancel was chosen and waits until another payment is sent.
+    pub cancel_waits: bool,
 }
 
 /// The coins at a route's address.
@@ -1117,6 +1192,8 @@ impl NetworkSession {
         let view = RouteView {
             accept_earlier: more.accept_earlier,
             step1_known: known,
+            cancel_waits: (self.route_auto.cancelling.lock().unwrap())
+                .contains(&(wallet, record.id.clone())),
             auto,
             record,
             state,
@@ -1698,6 +1775,12 @@ impl NetworkSession {
         evidence: Step1Evidence,
         unanswered: Option<Txid>,
     ) -> Result<RouteView, EngineError> {
+        // Another payment that is being sent can hold the route lock for its answer.
+        let key = (wallet, id.to_owned());
+        let held = || ROUTE_LOCK.try_lock().is_err() || self.hand_over.one.try_lock().is_err();
+        let others = || self.something_is_being_sent() || held();
+        let asked = unanswered.is_some() && !self.route_handed(wallet, id);
+        let mut waits = (asked && others()).then(|| CancelWaits::of(self, key.clone()));
         let mut _write = self.route_cancel_lock().await?;
         let record = self.route_record(wallet, id).await?;
         let mut view = self.route_view(wallet, record, evidence, true).await?;
@@ -1715,10 +1798,16 @@ impl NetworkSession {
                     let _ = release.await;
                 }
             }
+            if waits.is_none() && others() {
+                waits = Some(CancelWaits::of(self, key.clone()));
+            }
             let _turn = self.hand_over_turn().await?;
             let limit = self.send_limit();
             let mut busy;
             loop {
+                if waits.is_none() && self.something_is_being_sent() {
+                    waits = Some(CancelWaits::of(self, key.clone()));
+                }
                 let sent = self.others_are_sent(limit).await;
                 _write = self.route_cancel_lock().await?;
                 busy = self.something_is_being_sent();
@@ -1727,6 +1816,7 @@ impl NetworkSession {
                 }
                 drop(_write);
             }
+            drop(waits.take());
             let record = self.route_record(wallet, id).await?;
             view = self.route_view(wallet, record, evidence, true).await?;
             if to_abandon(&view.state, unanswered)?.is_some() {
@@ -1741,8 +1831,12 @@ impl NetworkSession {
                 return self.route_view(wallet, view.record, evidence, true).await;
             }
         }
+        drop(waits);
         if view.record.cancelled {
-            return Ok(view);
+            return Ok(RouteView {
+                cancel_waits: false,
+                ..view
+            });
         }
         let before = view.record;
         let after = RouteRecord {
@@ -1826,15 +1920,6 @@ impl NetworkSession {
         wallet: WalletId,
         id: &str,
     ) -> Result<Arc<TxDraft>, EngineError> {
-        Ok(self.route_draft_of(wallet, id).await?.0)
-    }
-
-    /// [`Self::route_draft`], and whether what arrived covers the amount.
-    async fn route_draft_of(
-        self: &Arc<Self>,
-        wallet: WalletId,
-        id: &str,
-    ) -> Result<(Arc<TxDraft>, bool), EngineError> {
         let record = self.route_record(wallet, id).await?;
         let view = self
             .route_view(wallet, record, Step1Evidence::Unknown, false)
@@ -1870,7 +1955,7 @@ impl NetworkSession {
         // The rate step 1 moved the fee for: a route begun before an update
         // finishes at its own.
         draft.set_fee(FeeMode::PerKb(record.fee_per_kb))?;
-        Ok((draft, view.arrived_duffs >= view.record.amount_duffs))
+        Ok(draft)
     }
 
     /// Step 2: prepares `draft` (from [`Self::route_draft`]) under `grant`
@@ -1915,7 +2000,7 @@ impl NetworkSession {
         }
         let txid = parse_txid(&prepared.summary().txid)?;
         let handing = self.route_hands(wallet, id, txid);
-        let sending = self.hand_over.again();
+        let sending = [self.hand_over.again(), self.hand_over.answer()];
         let sent = draft
             .broadcast_invoice(prepared, route_key(wallet, id))
             .await;
@@ -1974,7 +2059,7 @@ impl NetworkSession {
         id: &str,
         txid: Txid,
         left: Duration,
-        (handing, sending): (Handing, Again),
+        (handing, sending): (Handing, [Again; 2]),
     ) {
         let heard = (self.route_auto.handed.lock().unwrap().get(&txid))
             .map(|handed| Arc::clone(&handed.heard));
@@ -2123,6 +2208,7 @@ impl NetworkSession {
                 None => resuming.lock_owned().await,
             };
             let anew = session.client_runs_anew(had).await;
+            let waits = session.hand_over.answer();
             let (answer, told) = tokio::sync::oneshot::channel();
             let handed = match anew {
                 Ok(()) => (session.resend_invoice_answered(wallet, txid, key, answer)).await,
@@ -2148,6 +2234,7 @@ impl NetworkSession {
                     () = heard.notified() => false,
                 },
             };
+            drop(waits);
             let Some(session) = session.upgrade() else {
                 return;
             };
@@ -2187,9 +2274,24 @@ impl NetworkSession {
         grant: String,
         accept_earlier: Vec<String>,
     ) -> Result<RouteView, EngineError> {
-        let (draft, whole) = self.route_draft_of(wallet, id).await?;
-        // One that arrived short says so until it is handed over.
-        let _attempt = whole.then(|| Attempting::of(self, (wallet, id.to_owned())));
+        self.route_finish_by(true, wallet, id, grant, accept_earlier)
+            .await
+    }
+
+    /// [`Self::route_finish`]; the automatic step 2 (`by_hand`: false) holds its
+    /// attempt itself.
+    async fn route_finish_by(
+        self: &Arc<Self>,
+        by_hand: bool,
+        wallet: WalletId,
+        id: &str,
+        grant: String,
+        accept_earlier: Vec<String>,
+    ) -> Result<RouteView, EngineError> {
+        // From before the draft is read: a lock meanwhile takes the approval.
+        let epoch = self.vault().epoch();
+        let draft = self.route_draft(wallet, id).await?;
+        let _attempt = by_hand.then(|| Attempting::of(self, (wallet, id.to_owned()), epoch));
         if !accept_earlier.is_empty() {
             let mut accepted = self.route_more(wallet, id).await?.accept_earlier;
             accepted.extend(accept_earlier);
@@ -2334,6 +2436,24 @@ impl NetworkSession {
         Ok(())
     }
 
+    /// What a route that rests waits for, as it is now.
+    async fn route_seen(self: &Arc<Self>, wallet: WalletId) -> Result<Seen, EngineError> {
+        let filter = CoinFilter {
+            include_locked: true,
+            ..Default::default()
+        };
+        let mut coins: Vec<_> = (self.utxos(wallet, filter).await?.iter())
+            .map(|coin| (coin.outpoint, coin.block_height, coin.instant_locked))
+            .collect();
+        coins.sort_unstable();
+        let sync = self.hub.tracker().snapshot();
+        Ok(Seen {
+            peer_arrivals: sync.peer_arrivals,
+            height: sync.tip_height,
+            coins,
+        })
+    }
+
     /// The automatic step 2 of one armed route: `None` while it waits
     /// (still moving, a failed read, or the signing window does not cover
     /// it: it stays armed) or ended (it is forgotten).
@@ -2380,11 +2500,22 @@ impl NetworkSession {
                 return None;
             }
         }
+        let seen = match self.route_seen(wallet).await {
+            Ok(seen) => seen,
+            Err(e) => {
+                tracing::debug!(error = %e, "the automatic step 2 reads the coins again at a later pass");
+                return None;
+            }
+        };
+        if self.route_auto.rests(key, &seen) {
+            return None;
+        }
         if let Some(lease) = self.route_auto.payment(wallet, &view.record) {
-            let _attempt = Attempting::of(self, key.clone());
+            let _attempt = Attempting::of(self, key.clone(), self.vault().epoch());
             let outcome = self
-                .route_finish(wallet, id, lease.id_string(), Vec::new())
+                .route_finish_by(false, wallet, id, lease.id_string(), Vec::new())
                 .await;
+            self.route_auto.note_rest(key, seen, &outcome);
             if outcome.as_ref().is_err_and(waits) {
                 return Some(outcome);
             }
@@ -2423,7 +2554,7 @@ impl NetworkSession {
         if self.route_auto_window_short(cap) {
             return None;
         }
-        let _attempt = Attempting::of(self, key.clone());
+        let _attempt = Attempting::of(self, key.clone(), self.vault().epoch());
         // One attempt per arming: a refusal waits for Finish or the next unlock.
         self.route_auto.armed.lock().unwrap().remove(key);
         let wallet_key = wallet.0;
@@ -2454,7 +2585,9 @@ impl NetworkSession {
                     let _ = release.await;
                 }
                 let id_of_grant = grant.id.clone();
-                let out = self.route_finish(wallet, id, grant.id, Vec::new()).await;
+                let out = self
+                    .route_finish_by(false, wallet, id, grant.id, Vec::new())
+                    .await;
                 if out.is_err() {
                     self.vault().revoke_grant(&id_of_grant);
                 }
@@ -2462,6 +2595,7 @@ impl NetworkSession {
             }
             Err(e) => Err(e),
         };
+        self.route_auto.note_rest(key, seen, &outcome);
         if let Err(e) = &outcome {
             // Cancelled, sent or no longer ready meanwhile: that answer is the card's.
             let route_answer = matches!(e, EngineError::Send(SendFailure::RouteRefused { .. }));
