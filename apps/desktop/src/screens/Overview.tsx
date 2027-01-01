@@ -839,6 +839,8 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   // leaving an empty spacer above History.
   const phone = device.info.mobile;
   const [kept] = useState(() => (phone ? readHomeCardHint(network.dirName, walletId) : null));
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const joinShown = dismissedFor !== walletId && !joinRowDismissed(walletId);
   // A reopened wallet with a recent discovery result can skip startup, even on a sync snapshot.
   const [absence, setAbsence] = useState<NoIdentityReason | null>();
   const read = homeCard(inputs);
@@ -853,17 +855,20 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   if (checking && absence !== undefined) {
     card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
   } else if (phone && (firstPending || checking)) {
-    card = firstPending && kept === "none" ? null : (read ?? lookingCard());
+    card = firstPending && (kept === "none" || (kept === null && !joinShown)) ? null : (read ?? lookingCard());
   }
+  // Behind the network, as at every start, a phone's wallet keeps what it was last seen with: nothing, or the join row,
+  // gone where the offer was put away. Only one that showed neither yet (its first sync) has the card that says to wait.
+  const waits = phone && card?.state === "joinWaiting";
+  if (waits && joinShown && kept === "none") card = null;
+  const join = card?.state === "join" || (waits && (!joinShown || kept === "join"));
   const room = useKeptRoom(phone, card !== null && (!firstPending || card.state !== "looking"), card !== null);
   // DP1-10 D8: "Buy credits" (and the voting card's Top up) opens My Profile with the top-up sheet.
   const onAction = (kind: CardActionKind) => {
     if (identityCardAction(b, walletId, inputs.main, kind, card)) return;
     return defaultCardAction(kind, retry, () => moveToDashWallet(b, walletId));
   };
-  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
-  const joinShown = dismissedFor !== walletId && !joinRowDismissed(walletId);
-  const shown: HomeCardHint | null = !phone || statusPending || inputs.statusError || inputs.mainFailed ? null : !read || (read.state === "join" && !joinShown) ? "none" : read.state === "join" ? "join" : "card";
+  const shown: HomeCardHint | null = !phone || statusPending || inputs.statusError || inputs.mainFailed || read?.state === "joinWaiting" ? null : !read || (read.state === "join" && !joinShown) ? "none" : read.state === "join" ? "join" : "card";
   useEffect(() => {
     if (shown) keepHomeCardHint(network.dirName, walletId, shown);
   }, [shown, network.dirName, walletId]);
@@ -876,7 +881,6 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
     );
   // A phone offers joining as one row it can put away, and says it is looking in a row of that same
   // build, so one becomes the other in place; the card stays a window's.
-  const join = card.state === "join";
   const looking = card.state === "looking";
   return (
     <>
