@@ -16,8 +16,8 @@ use dw_vault::{Credential, GrantPurpose};
 use platform_wallet::PlatformWalletError;
 
 use super::own_spend_disk_tests::{
-    COIN, FOREIGN, FUNDED_AT, TIP, abandon, eventually, foreign, fresh_address, funding,
-    header_chain, own_scripts, spendable, start_offline_spv, synced, wait_stored,
+    COIN, FOREIGN, FUNDED_AT, TIP, abandon, eventually, eventually_within, foreign, fresh_address,
+    funding, header_chain, own_scripts, spendable, start_offline_spv, synced, wait_stored,
 };
 use super::{balances, engine_wallet, instant_lock, mempool, mined, relay, reopen, rows};
 use crate::history::TxStatusKind::{Abandoned, Confirmed, Confirming, Unconfirmed};
@@ -363,13 +363,27 @@ impl Wallet {
         tx.input.iter().any(|i| i.previous_output == coin)
     }
 
+    /// Waits up to `limit` until `coin`, which an abandon gave back, is held no more: its scan
+    /// is over, and the client that still sent the payment has stopped. [`Self::scan`] does not
+    /// wait for the client.
+    fn given_back(&self, coin: OutPoint, limit: std::time::Duration, when: &str) {
+        let session = self.session();
+        let free =
+            || (session.hub.history).read_wallet(&self.id, |h| !h.rescan_holds.contains_key(&coin));
+        eventually_within(&format!("{when}: {coin} is given back"), limit, free);
+    }
+
     /// The coins but those of `spent` are offered and counted, with `more` Dash.
     pub(super) fn assert_free_but(&self, spent: &[&Transaction], more: u64, when: &str) {
         let session = self.session();
+        let is_free = |coin| !spent.iter().any(|tx| self.uses(tx, coin));
+        for coin in self.coins.into_iter().filter(|c| is_free(*c)) {
+            self.given_back(coin, std::time::Duration::from_secs(60), when);
+        }
         session.hub.settle_rereads();
         let mut free = 0;
         for coin in self.coins {
-            let is_free = !spent.iter().any(|tx| self.uses(tx, coin));
+            let is_free = is_free(coin);
             free += u64::from(is_free) * COIN;
             let offered = spendable(&self.engine, &session, self.id, coin);
             assert_eq!(offered, is_free, "{when}: {coin}");
@@ -880,6 +894,36 @@ fn only_the_payment_sent_again_waits() {
         assert_eq!(detail(&other).as_deref(), Some("other"), "{when}");
         wallet.restart();
     }
+}
+
+/// The client that still sent an abandoned payment stops only after the scan: its Dash waits
+/// until then, and is free without another scan.
+#[test]
+fn a_client_that_stops_after_the_scan_frees_the_dash() {
+    let wallet = Wallet::new();
+    let session = wallet.session();
+    start_offline_spv(&wallet.engine, &session);
+    let source = CoinSource::Outpoints(vec![wallet.coins[0]]);
+    let (sent, seen) = wallet.send(source, COIN, true, Handed::Over, None);
+    sent.unwrap();
+    let tx = seen[0].0.clone();
+    mempool(&wallet.engine, &session, wallet.id, &tx);
+    wait_stored(&session, wallet.id, &[tx.txid()]);
+    let manager = session.manager().unwrap();
+    let first = manager.spv().run_session();
+    abandon(&wallet.engine, &session, wallet.id, tx.txid());
+    eventually("the client has restarted", || {
+        manager.spv().run_session() > first
+            && session.spv_state().unwrap() == crate::SpvState::Running
+    });
+    session.hub.begin_rebroadcast_holds();
+    session
+        .hub
+        .hold_rebroadcast_coins(wallet.id, &wallet.coins[..1]);
+    wallet.scan();
+    wallet.assert_free_but(&[&tx], 0, "the client still runs");
+    session.hub.end_rebroadcast_holds();
+    wallet.assert_abandoned(&tx, "the client has stopped");
 }
 
 /// What an ordinary abandon gives back beside it is free at once, whichever comes first.
