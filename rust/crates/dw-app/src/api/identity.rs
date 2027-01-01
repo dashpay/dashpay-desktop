@@ -969,7 +969,7 @@ commands! {
     }
 
     /// The wallet's two-step payments, oldest first, each with its state.
-    #[facade("NetworkSession::route_views")]
+    #[facade("NetworkSession::route_views", "NetworkSession::route_auto_runs")]
     fn send_routes(state, wallet_id: String) -> Vec<SendRouteView> {
         let wallet = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
