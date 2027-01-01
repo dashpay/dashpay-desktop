@@ -460,6 +460,10 @@ fn a_row_held_for_the_network_asks_about_the_vote_after_the_wait() {
         let platform = Arc::new(PartialBringUp::default());
         *guard(&f.session.platform.recovery.mock) = Some(Arc::clone(&platform) as _);
         f.engine.block_on(f.session.start_spv()).unwrap();
+        // A rerun asked for before is asked for again only 5 s later.
+        eventually("SPV", || {
+            f.session.spv_state().unwrap() == SpvState::Running
+        });
         eventually("the wait for the network", || {
             f.session.dashpay_startup(&f.wallet).unwrap().startup
                 == StartupStatus::WaitingForNetwork
