@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // `pnpm lint`, in the nightly: rules that find mistakes, none about style. What is known today is in scripts/lint-known.txt.
+  "plugins": ["react", "typescript", "unicorn", "oxc"],
+  "categories": { "correctness": "error" },
+  "options": { "reportUnusedDisableDirectives": "off" },
+  "ignorePatterns": ["dist", "dist-fixture", "src/api/generated"],
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    // `a && b()`, `a ? b() : c()` and a parameter named `_` are meant.
+    "no-unused-expressions": ["error", { "allowShortCircuit": true, "allowTernary": true }],
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+
+    // For code the React Compiler builds; this app does not use it.
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "react/immutability": "off",
+    "react/purity": "off",
+    "react/globals": "off",
+    "react/preserve-manual-memoization": "off",
+    "react/use-memo": "off",
+
+    // Style: another way to write the same thing.
+    "react/no-children-prop": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/prefer-string-starts-ends-with": "off",
+    "no-useless-escape": "off",
+
+    // Meant wherever they are: texts named `then`, filters for control characters, Playwright's `({}, info)`.
+    "unicorn/no-thenable": "off",
+    "no-control-regex": "off",
+    "no-empty-pattern": "off"
+  },
+  "overrides": [
+    {
+      // `useGrant` and the like are plain functions there, no hooks.
+      "files": ["e2e/**", "e2e-tauri/**", "scripts/**", "src/fixture/**", "**/*.test.ts", "**/*.test.tsx"],
+      "rules": { "react/rules-of-hooks": "off" }
+    },
+    {
+      // Platform's "no end" time is past what a number holds exactly; a statement may only ask for layout, or hold two calls.
+      "files": ["e2e/**", "src/fixture/**", "**/*.test.ts", "**/*.test.tsx"],
+      "rules": { "no-loss-of-precision": "off", "no-unused-expressions": "off", "no-setter-return": "off" }
+    }
+  ]
+}
