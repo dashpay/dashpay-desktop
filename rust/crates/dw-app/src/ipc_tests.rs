@@ -3008,8 +3008,13 @@ fn a_grant_is_issued_for_the_payment_it_names() {
     let purpose = named["purpose"].clone();
     let prompt = json!({ "title": "Pay", "subtitle": null, "cancel": "Cancel" });
     let device = json!({ "kind": "device", "prompt": prompt });
-    let with = |wallet: &Value| json!({ "purpose": purpose, "walletId": wallet, "credential": device });
-    demo.err("authorize", with(&wallet), "app.device_unlock_not_protected");
+    let with =
+        |wallet: &Value| json!({ "purpose": purpose, "walletId": wallet, "credential": device });
+    demo.err(
+        "authorize",
+        with(&wallet),
+        "app.device_unlock_not_protected",
+    );
     demo.err("authorize", with(&Value::Null), "invalid_argument");
     let set = json!({ "purposes": [purpose], "walletId": null, "credential": device });
     demo.err("authorize_set", set, "invalid_argument");
