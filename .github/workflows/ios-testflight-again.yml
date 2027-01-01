@@ -1,6 +1,6 @@
 name: Repeat a dropped run
 
-# Repeats a run of ios-testflight.yml, or a release tag's run of release.yml, when GitHub had no free machine for one of its
+# Repeats a run of ios-testflight.yml or macos-start.yml, or a release tag's run of release.yml, when GitHub had no free machine for one of its
 # jobs (ci/github/ios-testflight-again.sh).
 # That run starts this one, as a run can only be repeated once it has ended. Nothing runs on a timer.
 on:
@@ -19,11 +19,11 @@ on:
         type: string
         required: true
       event:
-        description: What started that run; only a release tag's TestFlight run (workflow_run) gets an issue
+        description: What started that run, or macos-start or macos-start-by-hand; only workflow_run (a release tag's TestFlight run) and macos-start get an issue
         type: string
         required: true
 
-run-name: Repeat ${{ inputs.event == 'push' && 'Release' || 'iOS TestFlight' }} ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
+run-name: Repeat ${{ inputs.event == 'push' && 'Release' || startsWith(inputs.event, 'macos-start') && 'macOS start' || 'iOS TestFlight' }} ${{ inputs.subject }} (after attempt ${{ inputs.attempt }})
 
 permissions:
   contents: read
@@ -56,7 +56,7 @@ jobs:
   report:
     name: Report a tag that could not be repeated
     needs: again
-    if: ${{ always() && github.ref == 'refs/heads/main' && inputs.event == 'workflow_run' && needs.again.result != 'success' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && (inputs.event == 'workflow_run' || inputs.event == 'macos-start') && needs.again.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -72,4 +72,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SUBJECT: ${{ inputs.subject }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.run }}
-        run: ci/github/ios-testflight-issue.sh dropped "TestFlight upload of a release tag" "$SUBJECT" "$RUN"
+          SOURCE: ${{ inputs.event == 'macos-start' && 'a candidate''s start on macOS' || 'TestFlight upload of a release tag' }}
+          FAILED: ${{ inputs.event == 'macos-start' && 'was not seen to start on both kinds of Mac' || '' }}
+        run: ci/github/ios-testflight-issue.sh dropped "$SOURCE" "$SUBJECT" "$RUN" "$FAILED"
