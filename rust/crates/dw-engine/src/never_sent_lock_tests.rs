@@ -80,7 +80,17 @@ async fn answer(mut stream: TcpStream, at: std::net::SocketAddr, got: Arc<Mutex<
     let mut first = [0; 4];
     // The encrypted handshake starts with something else: refused, so the
     // client comes back with the plain one.
-    if stream.peek(&mut first).await.is_err() || first != magic.to_le_bytes() {
+    let opening = async {
+        loop {
+            match stream.peek(&mut first).await {
+                Ok(4) => return true,
+                Ok(0) | Err(_) => return false,
+                Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+            }
+        }
+    };
+    let whole = tokio::time::timeout(std::time::Duration::from_secs(10), opening).await;
+    if !whole.unwrap_or(false) || first != magic.to_le_bytes() {
         let _ = stream.read_exact(&mut [0]).await;
         let _ = stream.shutdown().await;
         return;
@@ -257,6 +267,18 @@ impl Fx {
             }
         });
         self.session.hub.settle_rereads();
+    }
+
+    /// The store has `blob` as the verified InstantSend lock of the lock.
+    fn store_as_its_lock(&self, blob: Vec<u8>) {
+        let db = self.session.data_dir().join(crate::session::WALLET_DB_FILE);
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let txid = dashcore::hashes::Hash::to_byte_array(self.txid());
+        let sql = "INSERT OR REPLACE INTO core_instant_locks \
+                   (wallet_id, txid, islock_blob, verified) VALUES (?1, ?2, ?3, 1)";
+        let row = rusqlite::params![&self.id.0[..], &txid[..], blob];
+        assert_eq!(db.execute(sql, row).unwrap(), 1);
     }
 
     /// Activity's rows of the lock: their state and amount.
@@ -954,37 +976,29 @@ fn a_stopped_transfer_the_network_locked_whose_record_did_not_read_is_read_later
     record_did_not_read(true);
 }
 
+/// A lock of `tx` as the store keeps it.
+fn stored_lock_of(tx: &Transaction) -> Vec<u8> {
+    let lock = dashcore::InstantLock {
+        txid: tx.txid(),
+        inputs: tx.input.iter().map(|i| i.previous_output).collect(),
+        ..Default::default()
+    };
+    bincode::serde::encode_to_vec(&lock, bincode::config::standard()).unwrap()
+}
+
 /// A stored InstantSend lock settles it only while it reads and is its own.
 #[test]
 fn a_stopped_transfer_whose_stored_lock_does_not_read_stays_stopped() {
     let fx = Fx::new(Kind::Shield);
     fx.stop();
     rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
-    let db = fx.session.data_dir().join(crate::session::WALLET_DB_FILE);
-    let db = rusqlite::Connection::open(db).unwrap();
-    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-    let txid = dashcore::hashes::Hash::to_byte_array(fx.txid());
-    let store = |blob: Vec<u8>| {
-        let sql = "INSERT OR REPLACE INTO core_instant_locks \
-                   (wallet_id, txid, islock_blob, verified) VALUES (?1, ?2, ?3, 1)";
-        let row = rusqlite::params![&fx.id.0[..], &txid[..], blob];
-        assert_eq!(db.execute(sql, row).unwrap(), 1);
-    };
-    let lock_of = |tx: &Transaction| {
-        let lock = dashcore::InstantLock {
-            txid: tx.txid(),
-            inputs: tx.input.iter().map(|i| i.previous_output).collect(),
-            ..Default::default()
-        };
-        bincode::serde::encode_to_vec(&lock, bincode::config::standard()).unwrap()
-    };
-    for blob in [vec![0], vec![], lock_of(&fx.paid)] {
-        store(blob);
+    for blob in [vec![0], vec![], stored_lock_of(&fx.paid)] {
+        fx.store_as_its_lock(blob);
         fx.attempted();
         assert!(!fx.may_be_read());
     }
     assert_eq!(fx.peer.got(), []);
-    store(lock_of(&fx.lock));
+    fx.store_as_its_lock(stored_lock_of(&fx.lock));
     assert!(fx.may_be_read());
 }
 
@@ -1005,6 +1019,56 @@ fn a_stopped_transfer_whose_coin_another_payment_took_stays_stopped() {
     fx.attempted();
     assert!(!fx.may_be_read());
     assert!(!fx.peer.got().contains(&fx.txid()));
+}
+
+/// Its note names the very block it is in: it is asked about again once the headers have
+/// put it back there, with no further word of it.
+#[test]
+fn a_stopped_transfer_whose_note_names_its_block_is_read_once_its_headers_come() {
+    let mut fx = Fx::stopped_and_final(Kind::Shield);
+    let block = block_with(vec![fx.lock.clone()]).block_hash();
+    let appdb = Arc::clone(&fx.session.live().unwrap().appdb);
+    let note = crate::fork_marks::writes(&[(fx.txid(), block)], &Default::default());
+    for (key, value) in note {
+        (appdb.set_setting(&fx.id.to_string(), &key, value.as_deref())).unwrap();
+    }
+    drop(appdb);
+    fx.restart();
+    fx.after_an_attempt(Fx::connect);
+    fx.attempted();
+    assert!(!fx.may_be_read(), "without its header");
+    assert_eq!(fx.peer.got(), []);
+    fx.after_an_attempt(|fx| {
+        fx.headers(true);
+        let synced = dash_spv::SyncState::Synced;
+        super::super::scanned_block_tests::headers_up_to(&fx.session, synced, TIP + 2);
+    });
+    fx.assert_reads_sent();
+    fx.assert_counts_once("once its headers are there");
+}
+
+/// A block gives its coin to another payment while its lock is looked up: that counts.
+#[test]
+fn a_stopped_transfer_whose_coin_goes_during_the_look_stays_stopped() {
+    let fx = Fx::new(Kind::Shield);
+    let back = paid_back_under_repair(&fx);
+    fx.attempted();
+    let heard = |h: &mut crate::history::WalletHistory| h.session_locks.insert(fx.txid());
+    assert!(fx.session.hub.history.with_wallet(fx.id, heard));
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *fx.session.hub.awaits_evidence.pause.lock().unwrap() = Some(Arc::clone(&pause));
+    let (session, id, txid) = (Arc::clone(&fx.session), fx.id, fx.txid());
+    let look = fx.session.rt.spawn(async move {
+        let wallet = session.wallet(&id).await.unwrap();
+        let gate = session.asset_lock_resume_gate(&wallet, txid).await;
+        gate.unwrap().is_some()
+    });
+    eventually("its lock is known", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![back]);
+    pause.release.notify_one();
+    assert!(!fx.engine.block_on(look).unwrap());
 }
 
 /// Finish has its proof, too, also while no peer is there.

@@ -585,19 +585,21 @@ pub(crate) fn txids_with_outputs_and_locks(
     Ok((with_outputs, locked))
 }
 
-/// Whether `wallet` has a verified InstantSend lock of `txid` stored. One that does not
-/// decode, or that names another transaction, is an error: it says nothing.
-pub(crate) fn verified_lock(
-    db_path: &Path,
+/// What the store has of a payment's InstantSend lock that is stored as verified.
+pub(crate) enum VerifiedLock {
+    Absent,
+    Valid(dashcore::InstantLock),
+    /// It does not decode, is too large, or names another transaction: it says nothing.
+    Unreadable,
+}
+
+/// The lock row of `txid` that `wallet` has stored as verified.
+pub(crate) fn read_verified_lock(
+    conn: &rusqlite::Connection,
     wallet: WalletId,
     txid: &Txid,
-) -> Result<bool, rusqlite::Error> {
+) -> Result<VerifiedLock, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
-    let conn = rusqlite::Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     let blob: Option<Option<Vec<u8>>> = conn
         .query_row(
             "SELECT CASE WHEN length(islock_blob) <= ?3 THEN islock_blob END \
@@ -611,11 +613,30 @@ pub(crate) fn verified_lock(
         )
         .optional()?;
     let Some(blob) = blob else {
-        return Ok(false);
+        return Ok(VerifiedLock::Absent);
     };
-    match blob.as_deref().and_then(decode_lock) {
-        Some(lock) if lock.txid == *txid => Ok(true),
-        _ => Err(rusqlite::Error::InvalidColumnType(
+    Ok(match blob.as_deref().and_then(decode_lock) {
+        Some(lock) if lock.txid == *txid => VerifiedLock::Valid(lock),
+        _ => VerifiedLock::Unreadable,
+    })
+}
+
+/// Whether `wallet` has a verified InstantSend lock of `txid` stored; an error where
+/// that says nothing ([`VerifiedLock::Unreadable`]).
+pub(crate) fn verified_lock(
+    db_path: &Path,
+    wallet: WalletId,
+    txid: &Txid,
+) -> Result<bool, rusqlite::Error> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    match read_verified_lock(&conn, wallet, txid)? {
+        VerifiedLock::Absent => Ok(false),
+        VerifiedLock::Valid(_) => Ok(true),
+        VerifiedLock::Unreadable => Err(rusqlite::Error::InvalidColumnType(
             0,
             "islock_blob".to_owned(),
             rusqlite::types::Type::Blob,
@@ -2161,6 +2182,7 @@ impl NetworkSession {
             return false;
         }
         self.hub.pump.mark_history(wallet, Some(&changed));
+        self.hub.resume_put_back(wallet, &changed);
         if let (Ok(marks), Ok(live)) = (marks, self.live()) {
             let (appdb, forks) = (Arc::clone(&live.appdb), Arc::clone(&live.store.forks));
             drop(live);
@@ -2972,6 +2994,56 @@ mod lock_row_tests {
         let config = bincode::config::standard()
             .with_limit::<{ platform_wallet_storage::SIZE_LIMIT_BYTES }>();
         bincode::serde::encode_to_vec(lock, config).unwrap()
+    }
+
+    /// A lock row reads as absent, as its payment's lock, or as unreadable, the same for
+    /// everyone who asks. An unverified one is absent.
+    #[test]
+    fn a_stored_lock_is_absent_valid_or_unreadable() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE core_instant_locks (wallet_id BLOB, txid BLOB, islock_blob BLOB, verified INTEGER);",
+        )
+        .unwrap();
+        let (wallet, txid) = (WalletId([1; 32]), Txid::from_byte_array([10; 32]));
+        let lock = |txid: Txid| {
+            encode(&dashcore::InstantLock {
+                txid,
+                ..Default::default()
+            })
+        };
+        let read = || match read_verified_lock(&conn, wallet, &txid).unwrap() {
+            VerifiedLock::Absent => "absent",
+            VerifiedLock::Valid(lock) if lock.txid == txid => "valid",
+            VerifiedLock::Valid(_) => "valid for another",
+            VerifiedLock::Unreadable => "unreadable",
+        };
+        assert_eq!(read(), "absent", "no row");
+        let mut oversize = lock(txid);
+        oversize.resize(platform_wallet_storage::SIZE_LIMIT_BYTES + 1, 0);
+        for (blob, verified, want) in [
+            (Some(lock(txid)), false, "absent"),
+            (Some(lock(txid)), true, "valid"),
+            (
+                Some(lock(Txid::from_byte_array([11; 32]))),
+                true,
+                "unreadable",
+            ),
+            (Some(vec![0xff; 8]), true, "unreadable"),
+            (Some(vec![]), true, "unreadable"),
+            (None, true, "unreadable"),
+            (Some(oversize), true, "unreadable"),
+        ] {
+            let size = blob.as_ref().map(Vec::len);
+            conn.execute("DELETE FROM core_instant_locks", []).unwrap();
+            let row = rusqlite::params![&wallet.0[..], &txid.as_byte_array()[..], blob, verified];
+            conn.execute(
+                "INSERT INTO core_instant_locks VALUES (?1, ?2, ?3, ?4)",
+                row,
+            )
+            .unwrap();
+            assert_eq!(read(), want, "{size:?} bytes, verified {verified}");
+        }
     }
 
     /// A verified lock row with no record links its transaction to the
