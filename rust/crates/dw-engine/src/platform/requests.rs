@@ -917,7 +917,7 @@ async fn read_together(
 /// Puts `keys` of an update Platform confirmed at `revision` into the wallet's
 /// own copy and stores them: what they are is known from the update itself. A
 /// copy already at that revision or past it keeps the keys as it has them.
-/// `platform.storage` when they can't be stored, with the copy as it was, so
+/// `storage` when they can't be stored, with the copy as it was, so
 /// the next read stores them.
 async fn keep_keys(
     wallet: &PlatformWallet,

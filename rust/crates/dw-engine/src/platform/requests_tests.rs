@@ -2611,7 +2611,7 @@ fn confirmed_keys_that_cannot_be_stored_are_said_so() {
     let store = Arc::clone(&f.s.live().unwrap().store);
     *store.fail_store.lock().unwrap() = Some(Box::new(|cs| cs.identity_keys.is_some()));
     let grant = f.grant(KEY_UPDATE_CREDITS);
-    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.storage");
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "storage");
     assert_eq!(f.me().revision(), 0, "the copy matches the disk");
     assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 2);
 
