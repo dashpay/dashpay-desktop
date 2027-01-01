@@ -2599,8 +2599,8 @@ birthHeight: number | null,
  */
 coreCompat: boolean,
 /**
- * Address lookahead (gap limit) of the BIP44 chains, 1..=1000; `null`:
- * 30, or 1000 with `coreCompat` (QT-105).
+ * Address lookahead (gap limit) of the receive and change chains,
+ * 1..=1000; `null`: 1000 (QT-105).
  */
 lookahead: number | null, };
 
@@ -4862,6 +4862,10 @@ writesCredits: string,
  */
 availableDuffs: number,
 /**
+ * The payment would spend more coins than it may: the start refuses it.
+ */
+tooManyCoins: boolean,
+/**
  * The grant to ask for: from the Platform or Shielded balance, the
  * funding alone (`platform.debitCredits`, the denomination), which
  * pays the names and the profile too.
@@ -5187,7 +5191,11 @@ auto: SendRouteAuto,
 /**
  * The earlier payments to them that the user was warned of at Start.
  */
-acceptEarlier: Array<string>, };
+acceptEarlier: Array<string>,
+/**
+ * Cancel was chosen and waits until another payment is sent.
+ */
+cancelWaits: boolean, };
 
 /**
  * Thousands separators (dash-qt `SeparatorStyle`), U+2009 thin spaces.
@@ -5621,7 +5629,7 @@ retryLater: boolean, };
 export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
 
 /**
- * Repair's payment of every coin of a stuck move back to the wallet.
+ * Repair's payment of a stuck move's coins back to the wallet.
  */
 export type ShieldRepairCost = {
 /**
@@ -6044,6 +6052,11 @@ established: boolean,
  * waiting for. `null` while the records can't be read.
  */
 used: boolean | null,
+/**
+ * A pass scanned all of the account on this device, in this session or
+ * an earlier one. Absent while that can't be read.
+ */
+lookedBefore?: boolean,
 /**
  * A pass is running.
  */
@@ -7452,7 +7465,7 @@ name: string | null,
  */
 birthHeight: number | null,
 /**
- * Gap limit of the watched chains, 1..=1000; `null`: 30.
+ * Gap limit of the watched chains, 1..=1000; `null`: 1000.
  */
 lookahead: number | null, };
 

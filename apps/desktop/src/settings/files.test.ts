@@ -467,10 +467,10 @@ describe("export for Dash Core", () => {
     const model = new ExportModel(b, () => AT, A, "Main");
     await model.load();
     expect(model.warnings).toEqual(["mnemonicNotCoreCompatible"]);
-    await model.export("dumpWallet", "wrong");
+    await model.export("wrong");
     expect(model.message).toContain(WRONG_PASSPHRASE);
     expect(fixture.calls).not.toContain("export_for_core");
-    await model.export("dumpWallet", PASS);
+    await model.export(PASS);
     expect(model.step).toBe("done");
     expect(model.done).toMatchObject({ path: `${FIXTURE_BACKUP_DIR}/Main-2026-10-06-09-05-00-dumpwallet.txt`, keyCount: 62, warnings: ["mnemonicNotCoreCompatible"] });
   });
@@ -479,7 +479,7 @@ describe("export for Dash Core", () => {
     const model = new ExportModel(b, () => AT, A, "Main");
     await model.load();
     const release = fixture.hold("authorize");
-    const exporting = model.export("dumpWallet", PASS);
+    const exporting = model.export(PASS);
     await vi.waitFor(() => expect(fixture.calls).toContain("authorize"));
     expect(model.busy).toBe(true);
     model.cancel();
@@ -494,7 +494,7 @@ describe("export for Dash Core", () => {
     await model.load();
     // StrictMode runs the sheet's cleanup once and mounts the same model again (D37).
     model.cancel();
-    await model.export("dumpWallet", PASS);
+    await model.export(PASS);
     expect(model.step).toBe("done");
     expect(fixture.calls).toContain("export_for_core");
   });
@@ -506,7 +506,8 @@ describe("export for Dash Core", () => {
     expect(model.step).toBe("confirm");
     expect(model.warnings).toEqual([]);
     // A passphrase grant carries its own key, so a locked vault exports too.
-    await model.export("importDescriptorsJson", PASS);
+    model.choose("importDescriptorsJson");
+    await model.export(PASS);
     expect(model.done?.path).toBe(`${FIXTURE_BACKUP_DIR}/Main-2026-10-06-09-05-00-descriptors.json`);
   });
 });

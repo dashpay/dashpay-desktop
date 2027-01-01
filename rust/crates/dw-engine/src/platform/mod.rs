@@ -66,7 +66,9 @@ pub mod keys_policy;
 #[cfg(test)]
 mod known_wallets_tests;
 pub mod lease;
-mod lock_inputs;
+#[cfg(test)]
+mod lock_fee_regtest_tests;
+pub(crate) mod lock_inputs;
 mod marketplace;
 pub(crate) mod money_gate;
 #[cfg(test)]

@@ -34,6 +34,27 @@ Path shorthands: `PW/` = `packages/rs-platform-wallet/src/`, `PWS/` = `packages/
 
 ---
 
+## Who it is for, and what it must do great
+
+1. **Dash holders who live on their computer.** They use DashPay on their phone, or want to, and want the same wallet
+   with the same recovery phrase on a big screen: pay people by username, see what came in, keep their savings private.
+2. **The Dash community, at a demo.** A merchant, a meetup or a conference booth: someone sends you Dash, it shows up at
+   once, you pay `@someone` back, and the app looks like it belongs next to the best wallets.
+3. **Masternode owners:** vote and keep an eye on their nodes without running dash-qt.
+
+Power users keep dash-qt. We add a Core feature only when an ordinary desktop user would miss it.
+
+- **Money in, money out, instantly and visibly.** A payment someone sends shows up within seconds, with its amount, who
+  sent it and a clear status, even while the wallet is catching up.
+- **People, not addresses.** Usernames, faces and names everywhere a transaction or a payment appears.
+- **Plain words.** No protocol jargon (asset lock, 0/unconfirmed, ProTx) and no developer leftovers (task IDs,
+  command-line flags) on any screen an ordinary user reaches.
+- **Calm privacy.** Mixing and the shielded balance work in the background and explain themselves in one sentence.
+- **Feels like a native, finished app** in light and dark: it opens fast, nothing overflows or misrenders, and empty
+  screens point to the next step.
+
+---
+
 ## 0. Decisions at a glance
 
 | # | Topic | Decision | Status |

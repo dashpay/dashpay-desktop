@@ -272,6 +272,8 @@ export interface World {
   sendRoutePaysAfterMs?: number | null;
   /** What Start of a two-step payment fails with once its record is written and its step 1 is out (the engine failing while it settles its own records); unset: it answers the payment. */
   sendRouteStartFailure?: AppError;
+  /** Cancel of a two-step payment without an answer waits for another payment until `ends` says how. */
+  sendRouteCancel?: { ends: "goes" | "busy" | null };
   /** What the next Finish of a two-step payment is refused with (its step 2 failing at the Dash wallet); unset: it pays. */
   sendRouteFinishRefusal?: AppError;
   /** Gift card order reads (PiggyCards, CTX, Bitrefill) don't confirm the stored quote (giftCards.ts); unset: they do. */
@@ -2760,7 +2762,7 @@ const SCENARIOS = {
       holdsKey: false,
       running: false,
       fundsCommitted: false,
-      failure: { phase: "keysPrepared", code: "registration.funding_insufficient", retryable: true, needed: "3002260", available: "1000000" },
+      failure: { phase: "keysPrepared", code: "registration.funding_insufficient", retryable: true, needed: "3041200", available: "1000000" },
     };
     w.dashpay.runs = [];
     return w;

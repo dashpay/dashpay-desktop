@@ -105,19 +105,22 @@ pub(crate) async fn register_fund<'w>(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, wallet_id, addresses, true).await?;
+    let seen = read_to_plan(session, net, wallet_id, addresses, &moves).await?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
     let docs = documents(session, net, &moves, &seen).await;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-    if observe(&store, records, held, (&seen, &evidence, &docs)).await? {
+    if observe(&store, records, held, (&seen, &evidence, &docs), false).await? {
         session
             .hub
             .pump
             .mark_platform(wallet_id, [PlatformChange::PlatformAddresses]);
     }
     crate::platform::contact_payout::settled(session, wallet_id, &moves).await;
+    // Beside every move done by now, this pass's included, and before a stored
+    // plan is taken up, whose nonces that read would show free.
+    behind(&moves, &seen)?;
     let plan = match &ask.plan {
         Some(plan) => plan.clone(),
         None => {
@@ -172,6 +175,17 @@ pub(crate) async fn register_fund<'w>(
         }
         return Ok(RegisterOutcome::Replan(None));
     }
+    // A nonce past the next one can't execute now. The plan of a test network that
+    // was started over never will: made here, as the move before it was, and never
+    // recorded, so never signed, it is made again. Any other waits.
+    let ahead: Vec<_> = (plan.inputs.iter().zip(&nonces))
+        .filter(|((_, signed, _), now)| now.is_some_and(|n| n.saturating_add(1) < *signed))
+        .map(|((address, signed, _), _)| (address, *signed))
+        .collect();
+    let made_here = (ahead.iter()).any(|(a, signed)| took_on_old_chain(&moves, a, signed - 1));
+    if seen.strict && made_here && !store.has_move(&id).await? {
+        return Ok(RegisterOutcome::Replan(None));
+    }
     // Every nonce unused: the plan may still execute.
     let beside = (moves.iter().enumerate()).find(|(i, m)| {
         Some(*i) != mine && (m.holds() || m.state == PlatformActivityState::Pending)
@@ -211,6 +225,9 @@ pub(crate) async fn register_fund<'w>(
             return Err(internal("a held create's record differs from its plan").into());
         }
     }
+    if !ahead.is_empty() {
+        return Err(PlatformError::Unavailable.into());
+    }
     let lease = signing(lease)?;
     sign(
         net,
@@ -246,10 +263,9 @@ fn signing(lease: Option<&Lease>) -> Result<&Lease, PlatformError> {
     Ok(lease)
 }
 
-/// A new plan for `ask`'s numbers over `seen`: refused while any move may
-/// still execute or the read is behind one already settled, when it no
-/// longer gives the quoted numbers, or when its inputs could not be moved
-/// to Core afterwards.
+/// A new plan for `ask`'s numbers over `seen`, which is not [`behind`]: refused
+/// while any move may still execute, when it no longer gives the quoted numbers,
+/// or when its inputs could not be moved to Core afterwards.
 fn new_plan(
     moves: &[MoveRecord],
     seen: &Seen,
@@ -261,7 +277,6 @@ fn new_plan(
     {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
-    behind(moves, seen)?;
     let balances = proved_balances(pool, seen, network);
     let nonces = (pool.keys())
         .filter_map(|a| Some((*a, seen.nonce(&bech32m(a, network))?)))
@@ -304,8 +319,7 @@ async fn identity(
     seen: &Seen,
 ) -> Option<bool> {
     let (read, tally) = trust::scoped(net.identity_exists(id)).await;
-    let gated = session.trust.rule_5() == Rule5::Enforce
-        && session.live().is_ok_and(|l| l.provenance.fallback_used());
+    let gated = gated(session, session.trust.rule_5());
     match read {
         Ok(_) if gated && !tally.verified() => {
             tracing::info!(%id, "a registration's identity read was unverified");
@@ -533,7 +547,7 @@ async fn sign(
     } else {
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, wallet_id, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), None).await {
             Ok(after) => {
                 let evidence = exits(session, net, moves, &after).await;
                 let docs = documents(session, net, moves, &after).await;

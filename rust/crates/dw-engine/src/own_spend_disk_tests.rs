@@ -376,7 +376,11 @@ pub(super) fn eventually(what: &str, done: impl FnMut() -> bool) {
 }
 
 /// Waits up to `limit` for `done`.
-fn eventually_within(what: &str, limit: std::time::Duration, mut done: impl FnMut() -> bool) {
+pub(super) fn eventually_within(
+    what: &str,
+    limit: std::time::Duration,
+    mut done: impl FnMut() -> bool,
+) {
     let deadline = std::time::Instant::now() + limit;
     while std::time::Instant::now() < deadline {
         if done() {
