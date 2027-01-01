@@ -2137,35 +2137,40 @@ struct Fall {
     /// the fee each unproved one may have taken.
     least: u64,
     most: u64,
+    /// One's answer never came and no balance shows its fee: its nonces are
+    /// taken, no more is known. Another device may have taken them, and a create
+    /// may have failed in its block, its fee alone taken (F10).
+    open: bool,
 }
 
 impl Fall {
-    /// The falls `seen` shows that are still to be read, by address. A group's
-    /// is left out: its own is not told from what arrived; and that of a listed
-    /// address whose move an earlier build settled ([`FALL_RULE`]).
+    /// Whether the fall of `m` is added back to `address`. A group's is not: its
+    /// own is not told from what arrived; nor is that of a listed address whose
+    /// move an earlier build settled ([`FALL_RULE`]).
+    fn counts(m: &MoveRecord, address: &str, seen: &Seen, baseline: Option<&Baseline>) -> bool {
+        m.group.is_none()
+            && m.reached(seen)
+            && (m.rule >= FALL_RULE || listed(baseline, address).is_none())
+    }
+
+    /// The falls `seen` shows that are still to be read, by address.
     fn to_read(
         moves: &[MoveRecord],
         seen: &Seen,
         baseline: Option<&Baseline>,
     ) -> BTreeMap<String, Self> {
-        let listed = |i: &MoveInput| listed(baseline, &i.address).is_some();
         let mut falls: BTreeMap<String, Self> = BTreeMap::new();
-        for m in moves
-            .iter()
-            .filter(|m| m.group.is_none() && m.reached(seen))
-        {
-            for i in
-                (m.inputs.iter()).filter(|i| i.unseen > 0 && (m.rule >= FALL_RULE || !listed(i)))
+        for m in moves {
+            let planned = m.credits.saturating_sub(m.given());
+            // More than planned may be what another input lost beside the move.
+            let fee = (m.fee_taken).filter(|fee| m.fee_from_output || *fee <= planned);
+            let open = fee.is_none() && !m.answered;
+            for i in (m.inputs.iter())
+                .filter(|i| i.unseen > 0 && Self::counts(m, &i.address, seen, baseline))
             {
-                let (least, most) = match m.fee_taken {
-                    // Unless its identity was proved, it may have failed in its
-                    // block, its fee alone taken (F10).
-                    None if m.kind == MoveKind::Register && !m.answered => {
-                        (0, if listed(i) { i.unseen } else { 0 })
-                    }
-                    None if i.fee_source => {
-                        (i.credits, i.credits + m.credits.saturating_sub(m.given()))
-                    }
+                let (least, most) = match fee {
+                    None if open => (0, i.unseen),
+                    None if i.fee_source => (i.credits, i.unseen.max(i.credits + planned)),
                     _ => (i.unseen, i.unseen),
                 };
                 let first = (i.nonce, i.before);
@@ -2175,12 +2180,14 @@ impl Fall {
                         f.at = f.at.min(m.at);
                         f.least += least;
                         f.most += most;
+                        f.open |= open;
                     })
                     .or_insert(Self {
                         first,
                         at: m.at,
                         least,
                         most,
+                        open,
                     });
             }
         }
@@ -2198,25 +2205,36 @@ impl Fall {
     /// fall added back is [`Self::shown`], else the least they took, a rise then
     /// short by what the estimates are off by, so that no more is listed than
     /// arrived. Of a fall beyond the most they took, with no fund in it, the
-    /// rest is not theirs.
+    /// rest is not theirs. An open one is taken for what leads back to the
+    /// balance the first was planned on, which may have had the funds already.
+    /// What was listed since is not in that balance: what they can have taken of
+    /// it is theirs too.
     fn undone(&self, is: u64, had: u64, arrived: u64, off: u64) -> u64 {
-        if let Some(shown) = self.shown(is, arrived, off) {
-            return is.saturating_add(shown);
-        }
-        if arrived == 0 && self.first.1.saturating_sub(is) > self.most {
-            return is.saturating_add(self.most);
-        }
-        let undone = is.saturating_add(self.least);
-        if undone > had {
-            undone.saturating_sub(off).max(had + 1)
+        let all = is.saturating_add(self.most);
+        let least = is.saturating_add(self.least);
+        let short = |undone: u64| match undone > had {
+            true => undone.saturating_sub(off).max(had + 1),
+            false => undone,
+        };
+        let undone = if self.open {
+            short(self.first.1.clamp(least, all))
+        } else if let Some(shown) = self.shown(is, arrived, off) {
+            is.saturating_add(shown)
+        } else if arrived == 0 && self.first.1.saturating_sub(is) > self.most {
+            all
         } else {
-            undone
-        }
+            short(least)
+        };
+        undone.max(had.saturating_add(arrived).min(all))
     }
 
     /// Whether the balances leave open that the proof is behind one of the
-    /// `applied` funds: they don't fit with all of them, or do without one.
+    /// `applied` funds: they don't fit with all of them, or do without one. An
+    /// open fall fits with too much to tell.
     fn doubts(&self, is: u64, applied: &[&FundRecord]) -> bool {
+        if self.open {
+            return !applied.is_empty();
+        }
         let (arrived, off) = (applied.iter().map(|f| f.unseen).sum::<u64>(), off(applied));
         let fits = |arrived| self.shown(is, arrived, off).is_some();
         (applied.iter()).any(|f| !fits(arrived) || fits(arrived - f.unseen))
@@ -3972,11 +3990,15 @@ async fn observe(
         let defer_seed = seed_silently && balances.keys().chain(drawn).any(|a| held.contains(a));
         if !defer_seed {
             falls.retain(|a, _| !held.contains(a));
-            for m in (moves.iter_mut()).filter(|m| m.group.is_none() && m.reached(seen)) {
-                for input in &mut m.inputs {
-                    if falls.contains_key(&input.address) {
-                        input.unseen = 0;
-                    }
+            for m in moves.iter_mut() {
+                let read: Vec<bool> = (m.inputs.iter())
+                    .map(|i| {
+                        falls.contains_key(&i.address)
+                            && Fall::counts(m, &i.address, seen, baseline.as_ref())
+                    })
+                    .collect();
+                for (input, _) in m.inputs.iter_mut().zip(read).filter(|(_, read)| *read) {
+                    input.unseen = 0;
                 }
             }
             let mut unseen: BTreeMap<String, u64> = BTreeMap::new();
@@ -4018,6 +4040,10 @@ async fn observe(
                 (unix_now(), seen.height),
             );
             for address in falls.keys() {
+                // A fund the proof shows is read, whether a rise is left or not.
+                if !store.may_be_behind(&applied_to(funds, address), seen.height) {
+                    arriving.insert(address.clone(), 0);
+                }
                 match balances.get(address) {
                     Some(&is) => next.insert(address.clone(), is),
                     None => next.remove(address),

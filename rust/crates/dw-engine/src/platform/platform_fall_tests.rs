@@ -156,9 +156,10 @@ fn with_ten(w: World) -> (World, PlatformAddress) {
 
 /// `arrives` comes to the address of each kind of move, before it executes or
 /// before the next read after it, its call answered or not: what is listed is
-/// that, or less by the fee where no balance shows the fee (the call reads the
-/// balances itself, unless what arrives comes meanwhile or it ends before); once,
-/// and nothing is listed as lost.
+/// that, or less where no balance shows what the move took (the call reads the
+/// balances itself, unless what arrives comes meanwhile or it ends before): by
+/// the fee if the call was answered, else by all it may have taken; once, and
+/// nothing is listed as lost.
 fn every_kind_lists(arrives: fn(&World) -> u64, closed: bool) {
     let cases: Vec<(usize, bool, bool)> = (0..KINDS.len())
         .flat_map(|k| [(true, false), (false, false), (true, true)].map(|(a, d)| (k, a, d)))
@@ -214,6 +215,8 @@ fn a_kind_lists(
     };
     let listed = if kind.output_pays || read {
         x
+    } else if kind.late {
+        x.saturating_sub(DASH + fee)
     } else {
         x.saturating_sub(fee)
     };
@@ -280,8 +283,9 @@ fn a_move_an_earlier_version_settled_is_not_added_back() {
 }
 
 /// A move still open when the version changes is settled by this one, and read
-/// as one of its own, unless its record lacks the balance before: then what
-/// arrived is listed less all the move took, as before.
+/// as one of its own (answered: its fee alone is open), unless its record lacks
+/// the balance before: then what arrived is listed less all the move took, as
+/// before.
 #[test]
 fn a_move_open_at_an_update_is_read_by_this_version() {
     for (rule, balance_on_record) in [(HOLD_RULE, true), (0, true), (0, false)] {
@@ -291,6 +295,7 @@ fn a_move_open_at_an_update_is_read_by_this_version() {
         assert!(out.is_err());
         w.with_record(|m| {
             m.rule = rule;
+            m.answered = true;
             if !balance_on_record {
                 m.inputs[0].before = 0;
             }
@@ -542,6 +547,230 @@ fn what_arrives_beside_a_move_is_listed_once_after_a_failed_write() {
         assert_eq!(rows_of(&w, a), (13 * DASH, 0));
         w.net.tick();
     }
+}
+
+/// What was listed after a move was planned that lands later is not lost with
+/// it: no row says so, whether an "Add from Dash wallet" is read with it or not,
+/// and what comes later is listed.
+#[test]
+fn what_is_listed_before_a_move_lands_late_is_not_lost() {
+    for name in ["to a contact", "failed, then landed", "registration"] {
+        for added in [0, 2 * DASH] {
+            let (mut w, a) = with_ten(World::new());
+            let five = WithdrawAmount::Credits { credits: 5 * DASH };
+            if name == "registration" {
+                let mut row = w.row(1);
+                row.funding = 5 * DASH;
+                w.net.then(Act::Lost);
+                assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+                w.net.tick();
+                w.activity();
+            } else {
+                let held = w.held_move(five);
+                if name == "to a contact" {
+                    cancel_exit::as_payout(&w, &held.id);
+                }
+            }
+            w.net.fund(a, 3 * DASH);
+            let case = format!("{name}, added: {added}");
+            assert_eq!(rows_of(&w, a), (13 * DASH, 0), "{case}");
+            if added > 0 {
+                let hold = w.fund_of(1, a, added);
+                w.net.fund(a, added);
+                w.fund_adds(1, a, added, added);
+                drop(hold);
+            }
+            w.net.tick();
+            assert!(w.net.execute_sent(0), "{case}");
+            for _ in 0..2 {
+                w.net.tick();
+                assert_eq!(rows_of(&w, a), (13 * DASH, 0), "{case}, landed");
+                // Restarted, it would wait for a read sure to show what was added.
+                if added == 0 {
+                    w.reopen();
+                }
+            }
+            w.net.fund(a, DASH);
+            assert_eq!(rows_of(&w, a), (14 * DASH, 0), "{case}, later");
+        }
+    }
+}
+
+/// Another device took the nonce of a move whose answer never came, for less
+/// than the move: nothing arrived, and nothing is listed as received.
+#[test]
+fn a_move_whose_nonce_another_device_took_adds_nothing_back() {
+    for held in [false, true] {
+        let (mut w, a) = listed_with_ten();
+        if held {
+            w.held_send(
+                WithdrawAmount::Credits { credits: 5 * DASH },
+                &w.theirs(9).1,
+            );
+        } else {
+            w.net.then(Act::StopsAfterSigning);
+            let amount = WithdrawAmount::Credits { credits: 5 * DASH };
+            let out = w.move_to(amount, &w.to, &w.f.grant(20 * DASH));
+            assert!(out.is_err());
+            w.reopen();
+        }
+        {
+            let mut state = w.net.state.lock().unwrap();
+            let there = state.get_mut(&a).unwrap();
+            *there = (there.0 + 1, there.1 - DASH / 2);
+        }
+        for _ in 0..2 {
+            w.net.tick();
+            assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{held}");
+        }
+        w.net.fund(a, DASH);
+        assert_eq!(rows_of(&w, a), (11 * DASH, 0), "{held}, later");
+    }
+}
+
+/// A move lands after a later payment was listed, and an "Add from Dash wallet"
+/// after it. Restarted, a node that shows the move but not yet the fund reads
+/// neither: the fund is not listed when it shows.
+#[test]
+fn a_fund_behind_a_late_landing_is_not_listed() {
+    let (mut w, a) = listed_with_ten();
+    w.held_send(
+        WithdrawAmount::Credits { credits: 5 * DASH },
+        &w.theirs(9).1,
+    );
+    w.net.fund(a, 6 * DASH);
+    assert_eq!(rows_of(&w, a), (16 * DASH, 0));
+    w.net.tick();
+    assert!(w.net.execute_sent(0));
+    let behind = w.platform();
+    let hold = w.fund_of(1, a, 2 * DASH);
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    drop(hold);
+    w.net.tick();
+    let now = w.platform();
+    w.reopen();
+    w.answered_at(behind.0, &behind.1);
+    assert_eq!(rows_of(&w, a), (16 * DASH, 0), "behind");
+    w.answered_at(now.0, &now.1);
+    for _ in 0..2 {
+        assert_eq!(rows_of(&w, a), (16 * DASH, 0));
+        w.net.tick();
+    }
+    w.proof_wait_over();
+    assert_eq!(rows_of(&w, a), (16 * DASH, 0), "no longer waited for");
+    w.net.tick();
+    w.net.fund(a, DASH);
+    assert_eq!(rows_of(&w, a), (17 * DASH, 0), "later");
+}
+
+/// A fund that landed before a create was planned is in the balance it was
+/// planned on. The create fails, its fee alone taken: the fund is not added
+/// twice.
+#[test]
+fn a_fund_a_failed_create_was_planned_on_is_not_listed() {
+    let (w, a) = listed_with_ten();
+    let hold = w.fund_of(1, a, 2 * DASH);
+    w.net.fund(a, 2 * DASH);
+    w.net.tick();
+    w.net.create_fails.store(true, Ordering::SeqCst);
+    let mut row = w.row(1);
+    row.funding = 5 * DASH;
+    w.net.then(Act::ExecutesUnanswered);
+    assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    drop(hold);
+    for _ in 0..3 {
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+        w.net.tick();
+    }
+    w.net.fund(a, DASH);
+    assert_eq!(rows_of(&w, a), (11 * DASH, 0), "later");
+}
+
+/// Another device spends from one of a move's two addresses before the move is
+/// settled: that is gone there, and nothing was received on the other.
+#[test]
+fn what_another_device_spends_beside_a_move_is_not_received_elsewhere() {
+    for answered in [true, false] {
+        let (mut w, a) = listed_with_ten();
+        let b = w.address(1);
+        w.net.fund(b, 10 * DASH);
+        assert_eq!(rows_of(&w, b), (10 * DASH, 0));
+        w.net.tick();
+        w.net.then(Act::StopsAfterSigning);
+        let amount = WithdrawAmount::Credits { credits: 15 * DASH };
+        let out = w.move_to(amount, &w.to, &w.f.grant(20 * DASH));
+        assert!(out.is_err());
+        w.reopen();
+        let fee = w.net.fee();
+        w.with_record(|m| {
+            m.answered = answered;
+            assert_eq!(m.inputs.len(), 2);
+            let planned = m.credits - m.given();
+            m.inputs.iter_mut().for_each(|i| i.credits = 5 * DASH);
+            m.credits = m.given() + planned;
+        });
+        let moved = &w.moves()[0];
+        for address in [a, b] {
+            let name = bech32m(&address, Network::Regtest);
+            let input = moved.inputs.iter().find(|i| i.address == name).unwrap();
+            let took = if input.fee_source { fee } else { 2 * DASH };
+            let mut state = w.net.state.lock().unwrap();
+            state.insert(address, (input.nonce, 5 * DASH - took));
+        }
+        for _ in 0..2 {
+            w.net.tick();
+            let mut rows = [rows_of(&w, a), rows_of(&w, b)];
+            rows.sort_unstable();
+            assert!(rows[1].1 > 0, "{answered}: {rows:?}");
+            assert!(rows[1].1 <= 2 * DASH, "{answered}: {rows:?}");
+            assert_eq!(rows[0], (10 * DASH, 0), "{answered}");
+            assert_eq!(rows[1].0, 10 * DASH, "{answered}");
+        }
+    }
+}
+
+/// A fund read together with a fall that leaves no rise is spent: what comes
+/// later is listed whole.
+#[test]
+fn a_fund_read_without_a_rise_takes_nothing_of_a_later_payment() {
+    let (w, a) = listed_with_ten();
+    let hold = w.fund_of(1, a, 2 * DASH);
+    w.net.then(Act::FeeSourceFundedThenExecutes(3 * DASH));
+    let five = WithdrawAmount::Credits { credits: 5 * DASH };
+    w.move_to(five, &w.to, &w.f.grant(6 * DASH)).unwrap();
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().1 -= 7 * DASH;
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    drop(hold);
+    for _ in 0..3 {
+        w.net.tick();
+        let (received, gone) = rows_of(&w, a);
+        assert!(received == 10 * DASH && gone <= 7 * DASH, "{gone}");
+    }
+    w.net.fund(a, 3 * DASH);
+    assert_eq!(rows_of(&w, a).0, 13 * DASH, "later");
+}
+
+/// A move an earlier version settled and didn't read stays that address's fall
+/// beside one of this version: neither is listed as gone.
+#[test]
+fn an_unread_move_of_an_earlier_version_is_read_beside_a_new_one() {
+    let (w, a) = listed_with_ten();
+    let hold = w.held_for_a_fund(a);
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.with_record(|m| m.rule = HOLD_RULE);
+    let five = WithdrawAmount::Credits { credits: 5 * DASH };
+    w.move_to(five, &w.to, &w.f.grant(6 * DASH)).unwrap();
+    assert!(w.moves().iter().all(MoveRecord::unread));
+    drop(hold);
+    for _ in 0..2 {
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+    }
+    w.net.fund(a, DASH);
+    assert_eq!(rows_of(&w, a), (11 * DASH, 0), "later");
 }
 
 /// What leaves without a move on record (the phrase in use elsewhere) is
