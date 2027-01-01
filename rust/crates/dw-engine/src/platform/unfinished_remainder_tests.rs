@@ -551,9 +551,17 @@ fn a_recover_signs_with_the_locks_credit_key_only() {
 
 /// A failure after the signature keeps the lock listed and its record
 /// armed; the next recover's proved read shows it used up, so it was this
-/// wallet's: settled, its record done with its estimate.
+/// wallet's: settled, its record done with its estimate. Also where Platform
+/// went to a version that credits its address no more in between.
 #[test]
 fn a_recover_that_failed_after_signing_settles_on_the_next_proved_read() {
+    let ended = super::platform_moves::tests::no_p2pkh_receivers().protocol_version;
+    for (risen, by_quote) in [(0, false), (ended, false), (ended, true)] {
+        a_failed_recover_settles(risen, by_quote);
+    }
+}
+
+fn a_failed_recover_settles(risen: u32, by_quote: bool) {
     let fx = Fixture::new(0);
     let lib = Arc::new(FakeFund::new(&fx));
     let at = shield_lock(&fx, &lib, 0x5B).out_point;
@@ -569,9 +577,14 @@ fn a_recover_that_failed_after_signing_settles_on_the_next_proved_read() {
     assert!(pending.armed && pending.recovered);
     assert_eq!(pending.activity().state, PlatformActivityState::Pending);
 
+    lib.risen.store(risen, std::sync::atomic::Ordering::SeqCst);
     lib.proves(at, SpentRead::Consumed);
     let again = grant(&fx, 1, left);
-    assert_eq!(recover(&fx, &lib, at, &again).unwrap(), LockFinish::Applied);
+    match by_quote {
+        true => assert_eq!(quote(&fx, &lib, at), RecoverQuote::Finished),
+        false => assert_eq!(recover(&fx, &lib, at, &again).unwrap(), LockFinish::Applied),
+    }
+    assert!(kept(&fx, &again), "the grant is not redeemed");
     assert_eq!(lib.recovered.lock().unwrap().len(), 1, "not applied again");
     assert!(marks(&fx, Mark::Settled).contains(&at));
     let done = record(&fx, at).unwrap().activity();

@@ -200,6 +200,10 @@ pub(super) struct FakeFund {
     core_built: Mutex<Option<Vec<super::shield_drain::DrainCoin>>>,
     core_drained: Mutex<Vec<Vec<OutPoint>>>,
     core_fenced: Mutex<Vec<bool>>,
+    /// The locks the network has: a resume sends none of them.
+    landed: Mutex<HashSet<OutPoint>>,
+    /// The proof waits begun, each of which may send its lock.
+    waits: AtomicU32,
     /// Platform's proved spent read of each outpoint; unread when unset.
     spent: Mutex<HashMap<OutPoint, SpentRead>>,
     /// Every recover (`apply_remainder`): the outpoint and the address it
@@ -253,6 +257,8 @@ impl FakeFund {
             core_built: Mutex::default(),
             core_drained: Mutex::default(),
             core_fenced: Mutex::default(),
+            landed: Mutex::default(),
+            waits: AtomicU32::new(0),
             spent: Mutex::default(),
             recovered: Mutex::default(),
         }
@@ -536,7 +542,17 @@ impl FundLib for FakeFund {
         Ok(outpoint)
     }
 
+    async fn may_send(&self, outpoint: OutPoint) -> Result<(), CreditsError> {
+        if self.landed.lock().unwrap().contains(&outpoint) {
+            return Ok(());
+        }
+        let version = self.answered_protocol_version().await?;
+        let rules = super::protocol::platform_version(version)?;
+        super::own_address_end::for_credits(rules)
+    }
+
     async fn wait_proof(&self, _: OutPoint, _: Duration) -> Result<(), FundError> {
+        self.waits.fetch_add(1, Ordering::SeqCst);
         crate::coins::pause_at(&self.proof_hold).await;
         Err(FundError::Refused(PlatformError::Unavailable))
     }
@@ -4069,4 +4085,122 @@ fn no_finish_pays_an_address_platform_does_not_credit() {
         resume_of(&fx, &lib, outpoint).unwrap(),
         PlatformFundState::Applied { .. }
     ));
+}
+
+/// A typed amount, as a Max, locks nothing while Platform does not answer,
+/// whatever version it last had: at the quote, and at a Confirm shown before.
+#[test]
+fn an_amount_locks_nothing_while_platform_is_silent() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    quote_of(&fx, &lib, 1_000_000).unwrap();
+    for risen in [0, no_p2pkh_receivers().protocol_version] {
+        lib.risen.store(risen, Ordering::SeqCst);
+        lib.silent.store(true, Ordering::SeqCst);
+        assert_eq!(
+            quote_of(&fx, &lib, 1_000_000).unwrap_err(),
+            CreditsError::Platform(PlatformError::Unavailable)
+        );
+        let (wallet, grant) = (fx.wallet, grant(&fx, exact_grant(&fx, 1_000_000), 0));
+        let g = grant.clone();
+        let funded = run(&fx, &lib, move |s, lib| async move {
+            let amount = FundAmount::Duffs { duffs: 1_000_000 };
+            fund::fund(&s, wallet, &*lib, amount, &g).await
+        });
+        assert_eq!(
+            funded.unwrap_err(),
+            CreditsError::Platform(PlatformError::Unavailable)
+        );
+        assert!(fx.unused(&grant), "risen {risen}");
+    }
+    assert_eq!(lib.funds.load(Ordering::SeqCst), 0, "no lock built");
+    assert!(lib.tracked.lock().unwrap().is_empty());
+
+    lib.silent.store(false, Ordering::SeqCst);
+    lib.risen.store(0, Ordering::SeqCst);
+    fund_of(&fx, &lib).unwrap();
+}
+
+/// An Add whose lock waits for its proof when Platform stops crediting P2PKH
+/// addresses: one the network doesn't have is not sent again, and the press
+/// says why, its grant unused. Nor is it while Platform does not answer. One
+/// the network has is read, as before.
+#[test]
+fn a_waiting_add_is_not_sent_again_for_an_address_platform_does_not_credit() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    *lib.funding.lock().unwrap() = Script::Unproved;
+    fund_of(&fx, &lib).unwrap();
+    let outpoint = lib.outpoint(0);
+    assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Confirming);
+    let press = || {
+        let (wallet, txid) = (fx.wallet, outpoint.txid.to_string());
+        let grant = grant(&fx, 1, 0);
+        let g = grant.clone();
+        let out = run(&fx, &lib, move |s, lib| async move {
+            fund::resume(&s, wallet, &*lib, &txid, &g).await
+        });
+        assert!(fx.unused(&grant));
+        out.map(|o| o.state)
+    };
+    assert_eq!(press().unwrap(), PlatformFundState::ProofWaiting);
+    let waits = || lib.waits.load(Ordering::SeqCst);
+    assert_eq!(waits(), 1);
+
+    lib.silent.store(true, Ordering::SeqCst);
+    let silent = CreditsError::Platform(PlatformError::Unavailable);
+    assert_eq!(press().unwrap_err(), silent);
+    lib.silent.store(false, Ordering::SeqCst);
+    lib.risen
+        .store(no_p2pkh_receivers().protocol_version, Ordering::SeqCst);
+    assert_eq!(press().unwrap_err(), CreditsError::PreflightRefused);
+    assert_eq!(waits(), 1, "nothing that could send it ran");
+    assert!(lib.applied().is_empty());
+
+    lib.landed.lock().unwrap().insert(outpoint);
+    assert_eq!(press().unwrap(), PlatformFundState::ProofWaiting);
+    assert_eq!(waits(), 2);
+}
+
+/// An Add that Platform took before it stopped crediting P2PKH addresses,
+/// whose answer was lost: Check again reads it used and settles it, with no
+/// grant redeemed and nothing signed. One that it did not take waits.
+#[test]
+fn an_add_platform_took_before_is_settled_where_it_credits_none_now() {
+    for used in [true, false] {
+        let fx = Fixture::new(0);
+        let lib = Arc::new(FakeFund::new(&fx));
+        let outpoint = own_open_fund(&fx, &lib);
+        lib.answer(Answer::Failed);
+        resume_of(&fx, &lib, outpoint).unwrap();
+        assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Checking);
+        let applied = lib.applied().len();
+        lib.risen
+            .store(no_p2pkh_receivers().protocol_version, Ordering::SeqCst);
+        let read = match used {
+            true => SpentRead::Consumed,
+            false => SpentRead::Unspent,
+        };
+        lib.proves(outpoint, read);
+        let (wallet, txid) = (fx.wallet, outpoint.txid.to_string());
+        let grant = grant(&fx, 1, 0);
+        let g = grant.clone();
+        let out = run(&fx, &lib, move |s, lib| async move {
+            fund::resume(&s, wallet, &*lib, &txid, &g).await
+        });
+        let refused = PlatformFundState::NotApplied {
+            error: CreditsError::PreflightRefused.code().into(),
+        };
+        assert_eq!(
+            out.unwrap().state,
+            match used {
+                true => PlatformFundState::ConsumptionUnknown,
+                false => refused,
+            }
+        );
+        assert_eq!(reported(&fx, &lib).contains(&outpoint), used);
+        assert_eq!(states_of(&fx, &lib).is_empty(), used);
+        assert!(fx.unused(&grant));
+        assert_eq!(lib.applied().len(), applied, "nothing signed");
+    }
 }

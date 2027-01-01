@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "这笔向 {recipient} 支付 {amount} 的付款金额过小，无法取消。您可以改为将同一笔资金划转到您的 Dash 钱包。两者只有一个能完成：如果划转完成，{recipient} 不会收到付款，扣除手续费后的金额会进入您的 Dash 钱包。",
   "platform.cancel.pending": "正在取消。等待确认最终完成的是哪一个。",
   "platform.mainnetSendOff": "此版本仅在测试网络上支持从 Platform 地址发送。",
+  "platform.preflight.addEnded": "Dash Platform 已不再接受这笔划转，因此应用不会发送它。如需取回这笔 Dash，请打开“工具”▸“修复”。",
   "platform.preflight.refused": "Dash Platform 会拒绝此操作，因此没有发送任何内容。如果持续出现，请更新 DashPay Desktop。",
   "platform.preflight.refusedHeld": "Dash Platform 会拒绝此操作，因此没有发送任何内容。您先前的付款、划转或取消操作仍可能完成：重试前请先查看“活动”。",
   "platform.preflight.refusedHeldTopUp": "Dash Platform 会拒绝此操作，因此没有发送任何内容。您先前的充值仍可能完成：重试前请先查看“活动”。",

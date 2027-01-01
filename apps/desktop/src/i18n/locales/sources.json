@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "e8a9655737",
   "platform.cancel.pending": "92d24342b5",
   "platform.mainnetSendOff": "ecb82681d4",
+  "platform.preflight.addEnded": "867e14f7c1",
   "platform.preflight.refused": "70a2e6a18d",
   "platform.preflight.refusedHeld": "45ae4b5128",
   "platform.preflight.refusedHeldTopUp": "06863c087c",

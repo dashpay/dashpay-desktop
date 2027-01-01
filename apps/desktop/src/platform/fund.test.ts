@@ -41,6 +41,13 @@ afterEach(() => resetPlatformFunds());
 const pendingFund = (p: Partial<PendingPlatformFund> = {}): PendingPlatformFund => ({ txid: "lock1", duffs: 5_000, proved: true, consumptionUnknown: false, state: "ready", ...p });
 
 describe("the Add from Dash wallet flow", () => {
+  it("names Repair for an add that waits to be sent and that Platform takes no more", () => {
+    const refused = appError("credits.preflight_refused");
+    const repair = "Dash Platform no longer accepts this transfer, so the app won't send it. To get this Dash back, open Tools ▸ Repair.";
+    expect(fundErrorText(refused, credits, duffs, { request: { kind: "resume", txid: "aa" } })).toBe(repair);
+    expect(fundErrorText(refused, credits, duffs, { request: { kind: "add", duffs: 1 } })).not.toBe(repair);
+  });
+
   it("says it is preparing once an add's call has been pending for a second, and only then", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

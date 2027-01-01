@@ -130,9 +130,9 @@ use super::resume::{Resumed, Resumer};
 use super::table::{Effects, Entry, Inner, LeaseTable};
 use super::{ArtifactId, FlowOutcome, Lease, LeaseError};
 use crate::platform::credit_costs;
-use crate::platform::errors::PlatformError;
+use crate::platform::errors::{CreditsError, PlatformError};
 use crate::platform::flows::{DispatchResolution, DispatchState, is_funding_step};
-use crate::platform::registration_look;
+use crate::platform::{own_address_end, registration_look};
 use crate::{CoinFence, NetworkSession, WalletId};
 
 /// A tracked row's status (platform-wallet `AssetLockStatus`).
@@ -2506,6 +2506,17 @@ impl Resumer for SessionTracked {
             tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
             return Resumed::NotRun;
         }
+        match own_address_end::for_sending(&session, &w, txid).await {
+            Ok(()) => {}
+            Err(CreditsError::PreflightRefused) => {
+                tracing::info!(wallet_id = %wallet, %txid, "an Add's lock is not sent: Platform credits what it pays no more");
+                return Resumed::Suppressed;
+            }
+            Err(CreditsError::Platform(PlatformError::Unavailable)) => {
+                return Resumed::PlatformSilent;
+            }
+            Err(_) => return Resumed::NotRun,
+        }
         #[cfg(not(test))]
         let wait = None;
         #[cfg(test)]
@@ -2542,8 +2553,11 @@ impl NetworkSession {
         Ok((!self.read_abandon_mark(wallet, txid).await?).then_some(gate))
     }
 
+    /// One resume of the lock at `outpoint`; `None` when it is not to be
+    /// sent: abandoned, or an Add's that Platform doesn't credit or answer
+    /// for ([`own_address_end::for_sending`]).
     pub(crate) async fn resume_asset_lock_once(
-        &self,
+        self: &Arc<Self>,
         wallet: Arc<platform_wallet::PlatformWallet>,
         outpoint: dashcore::OutPoint,
         timeout: std::time::Duration,
@@ -2555,6 +2569,10 @@ impl NetworkSession {
             return Ok(None);
         };
         self.recall(&wallet, outpoint.txid).await?;
+        if let Err(held) = own_address_end::for_sending(self, &wallet, outpoint.txid).await {
+            tracing::info!(%outpoint, error = %held, "an Add's lock is not sent");
+            return Ok(None);
+        }
         await_asset_lock_resume(gate, async move {
             wallet
                 .asset_locks()

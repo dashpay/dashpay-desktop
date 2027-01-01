@@ -80,7 +80,7 @@ fn unused(fx: &Fixture, grant: &str) {
 }
 
 /// While Platform does not answer, Max says so before Confirm, and a Confirm
-/// shown earlier moves nothing. A typed amount doesn't need the answer.
+/// shown earlier moves nothing.
 #[test]
 fn max_waits_for_platform_to_answer() {
     let fx = Fixture::new(0);

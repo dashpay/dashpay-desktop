@@ -324,14 +324,14 @@ const heldSendOf = (p: PlatformWorld): PlatformActivity | null => p.activity.fin
  * is its exit, beside its re-sends. */
 const heldCancelOf = (p: PlatformWorld): PlatformActivity | null => p.activity.filter(isHeldCancel).at(-1) ?? null;
 
-/** A held move or contact payment Platform answered that is too small to cancel and has no cancel:
- * "Move to Dash wallet" at its inputs is its exit. */
-const tooSmallOf = (p: PlatformWorld): PlatformActivity | null =>
-  p.activity.find((a) => (a.kind === "moveToCore" || a.kind === "contactPayment") && a.state === "failed" && a.mayLand && BigInt(a.credits) < CANCEL_MIN_CREDITS && !p.activity.some((c) => c.cancels === a.id && isHeldOp(c))) ?? null;
+/** A held move or contact payment Platform answered that can't be cancelled (too small, or Platform pays the
+ * address of a cancel no more) and has no cancel: "Move to Dash wallet" at its inputs is its exit. */
+const uncancellableOf = (p: PlatformWorld): PlatformActivity | null =>
+  p.activity.find((a) => (a.kind === "moveToCore" || a.kind === "contactPayment") && a.state === "failed" && a.mayLand && (p.oldAddressesEnded || BigInt(a.credits) < CANCEL_MIN_CREDITS) && !p.activity.some((c) => c.cancels === a.id && isHeldOp(c))) ?? null;
 
 /** What a move is the named exit of, as the engine's quote names it: a held top-up, send or cancel, or a
- * held move or payment too small to cancel. */
-const namedExitOf = (p: PlatformWorld): PlatformActivity | null => heldTopUp(p) ?? heldSendOf(p) ?? heldCancelOf(p) ?? tooSmallOf(p);
+ * held move or payment that can't be cancelled. */
+const namedExitOf = (p: PlatformWorld): PlatformActivity | null => heldTopUp(p) ?? heldSendOf(p) ?? heldCancelOf(p) ?? uncancellableOf(p);
 
 /** Whether `a` is the held cancel `cancel` sent again on its own terms: of the same item, the same amount, fee
  * and address (the engine's `resends`). */
@@ -1135,6 +1135,9 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     if (!fund) throw fail("invalid_argument", "not a pending add", { kind: "reason", reason: "not a pending add" });
     if (fund.state === "tooSmall" || fund.state === "unsupported") throw fail("invalid_argument", "can't be finished in this version", { kind: "reason", reason: "can't be finished in this version" });
     moveStage?.("confirmCoreLock");
+    // As the engine: one that waits to be sent is refused before anything goes out, one the network has is not applied.
+    if (p.oldAddressesEnded && !fund.proved) preCheck(p, "refused");
+    if (p.oldAddressesEnded) return { txid, state: { kind: "notApplied", error: "credits.preflight_refused" } };
     const g = checkGrant(world, grant, walletId, ["platformOp"]);
     if (g?.grant.purpose.kind !== "platformOp" || g.grant.purpose.maxDuffs < 1) throw fail("platform.grant_invalid", "grant invalid");
     useGrant(world, grant);

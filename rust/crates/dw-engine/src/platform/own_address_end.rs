@@ -7,10 +7,17 @@
 //! This module goes out as a whole once the wallet receives on the new
 //! address type.
 
+use std::sync::Arc;
+
+use dashcore::Txid;
 use dpp::version::PlatformVersion;
+use key_wallet::transaction_checking::TransactionContext;
+use platform_wallet::{AssetLockFundingType, PlatformWallet, PlatformWalletInfo};
 
 use super::errors::{CreditsError, PlatformError, ShieldedError};
+use super::lease::TrackedStatus;
 use super::platform_moves::credits_own_addresses;
+use crate::NetworkSession;
 
 /// "Add from Dash wallet" and the move of a username's balance.
 pub(super) fn for_credits(version: &PlatformVersion) -> Result<(), CreditsError> {
@@ -48,4 +55,51 @@ pub(super) fn for_feature(version: &PlatformVersion, feature: &str) -> Result<()
 /// Showing one to receive at, and publishing one in the profile.
 pub(super) fn for_receiving(version: &PlatformVersion) -> Result<(), PlatformError> {
     for_feature(version, "platform_addresses")
+}
+
+/// Sending the Core transaction `txid` again: one that locks Dash for an Add
+/// goes out only once Platform has answered that it credits what the Add
+/// pays. A lock the network has is only read, and nothing is asked for it.
+pub(crate) async fn for_sending(
+    session: &Arc<NetworkSession>,
+    wallet: &PlatformWallet,
+    txid: Txid,
+) -> Result<(), CreditsError> {
+    if !waits(wallet, &txid).await {
+        return Ok(());
+    }
+    // Its block can be in the store alone.
+    (session.recall(wallet, txid).await).map_err(PlatformError::from)?;
+    if !waits(wallet, &txid).await {
+        return Ok(());
+    }
+    let version = session.answered_protocol_version().await?;
+    for_credits(super::protocol::platform_version(version)?)
+}
+
+async fn waits(wallet: &PlatformWallet, txid: &Txid) -> bool {
+    let wallets = wallet.wallet_manager().read().await;
+    (wallets.get_wallet_info(&wallet.wallet_id())).is_some_and(|info| waits_to_go(info, txid))
+}
+
+/// Whether `txid` locks Dash for an Add and the wallet has nothing that shows
+/// the network has it: no proof, no block and no InstantSend lock.
+pub(crate) fn waits_to_go(info: &PlatformWalletInfo, txid: &Txid) -> bool {
+    let waiting = |l: &platform_wallet::TrackedAssetLock| {
+        l.out_point.txid == *txid
+            && l.funding_type == AssetLockFundingType::AssetLockAddressTopUp
+            && l.proof.is_none()
+            && TrackedStatus::from(&l.status).pending()
+    };
+    info.tracked_asset_locks.values().any(waiting)
+        && !(info.core_wallet.accounts.all_accounts().iter())
+            .filter_map(|a| a.transactions().get(txid))
+            .any(|r| !matches!(r.context, TransactionContext::Mempool))
+}
+
+/// Whether Resend is not offered for `txid`, as far as it is known without
+/// asking Platform.
+pub(crate) fn held_back(session: &NetworkSession, info: &PlatformWalletInfo, txid: &Txid) -> bool {
+    waits_to_go(info, txid)
+        && (session.manager()).is_ok_and(|m| for_credits(m.sdk_arc().version()).is_err())
 }

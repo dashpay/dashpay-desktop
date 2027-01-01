@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "Este pagamento de {amount} para {recipient} é pequeno demais para cancelar. Você pode mover os mesmos fundos para sua carteira Dash. Só uma das duas operações pode ser efetuada: se for a movimentação, {recipient} não recebe o pagamento, e o valor, menos as taxas, vai para sua carteira Dash.",
   "platform.cancel.pending": "Cancelando. Aguardando para ver qual das duas operações foi efetuada.",
   "platform.mainnetSendOff": "Esta versão só envia de endereços da Platform em redes de teste.",
+  "platform.preflight.addEnded": "A Dash Platform não aceita mais esta transferência, então o app não vai enviá-la. Para recuperar esse Dash, abra Ferramentas ▸ Reparo.",
   "platform.preflight.refused": "A Dash Platform recusaria isto, então nada foi enviado. Se isso continuar acontecendo, atualize o DashPay Desktop.",
   "platform.preflight.refusedHeld": "A Dash Platform recusaria isto, então nada foi enviado. Seu pagamento, movimentação ou cancelamento anterior ainda pode ser efetuado: verifique a Atividade antes de tentar novamente.",
   "platform.preflight.refusedHeldTopUp": "A Dash Platform recusaria isto, então nada foi enviado. Sua recarga anterior ainda pode ser efetuada: verifique a Atividade antes de tentar novamente.",

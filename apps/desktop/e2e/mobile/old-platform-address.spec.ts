@@ -27,6 +27,12 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByTestId("platform-cancel-quote-error")).toHaveText("This can't be cancelled any more. You can move the same funds to your Dash wallet instead.");
     await expect(page.getByTestId("source-detail-move-to-core")).toBeInViewport();
     await shot(page, info.project.name, "cancel");
+    await page.getByTestId("source-detail-move-to-core").tap();
+    await page.getByTestId("transfer-continue").tap();
+    await expect(page.getByTestId("platform-move-exit-send")).toHaveAttribute("data-exit", "payment");
+    await expect(page.getByTestId("platform-move-go")).toBeInViewport();
+    await expect(page.getByTestId("platform-move-go")).toBeEnabled();
+    await shot(page, info.project.name, "move-beside");
   });
 
   test(`a saved request on Platform can't be paid any more, and keeps Remove (${theme})`, async ({ page }, info) => {

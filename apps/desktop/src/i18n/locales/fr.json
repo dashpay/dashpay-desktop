@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "Ce paiement de {amount} à {recipient} est trop petit pour être annulé. Vous pouvez plutôt transférer les mêmes fonds vers votre portefeuille Dash. Un seul des deux peut aboutir : si le transfert aboutit, {recipient} n’est pas payé et le montant, moins les frais, va dans votre portefeuille Dash.",
   "platform.cancel.pending": "Annulation en cours. En attente de voir lequel des deux a abouti.",
   "platform.mainnetSendOff": "Cette version n’envoie depuis les adresses Platform que sur les réseaux de test.",
+  "platform.preflight.addEnded": "Dash Platform n’accepte plus ce transfert : l’application ne l’enverra donc pas. Pour récupérer ces Dash, ouvrez Outils ▸ Réparation.",
   "platform.preflight.refused": "Dash Platform refuserait ceci : rien n’a donc été envoyé. Si cela se reproduit, mettez DashPay Desktop à jour.",
   "platform.preflight.refusedHeld": "Dash Platform refuserait ceci : rien n’a donc été envoyé. Votre paiement, transfert ou annulation précédent peut encore aboutir : consultez Activité avant de réessayer.",
   "platform.preflight.refusedHeldTopUp": "Dash Platform refuserait ceci : rien n’a donc été envoyé. Votre recharge précédente peut encore aboutir : consultez Activité avant de réessayer.",

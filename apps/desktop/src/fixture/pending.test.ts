@@ -537,6 +537,7 @@ describe("fixture pending commands", () => {
     platform().oldAddressesEnded = true;
     await expect(backend.platformCancelQuote(W, "pm-held")).rejects.toMatchObject({ code: "credits.preflight_refused" });
     const exit = await backend.platformMoveToCoreQuote(W, { kind: "all" });
+    expect(exit.exitOf).toBe("pm-held");
     expect(await backend.platformMoveToCore(W, { kind: "credits", credits: exit.withdrawalCredits }, exit.to, exit.exitOf, (await opGrant(exit.grant.maxCredits)).id)).toMatchObject({ state: "done" });
   });
 

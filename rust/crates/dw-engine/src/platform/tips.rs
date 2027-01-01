@@ -278,6 +278,15 @@ pub(super) async fn others(
 }
 
 impl TipChange {
+    /// Refuses an address that [`Self::reserve`] would refuse at this version
+    /// of Platform, before the approval is used.
+    pub(super) fn open(&self, session: &NetworkSession) -> Result<(), PlatformError> {
+        match (self.kind, &self.address) {
+            (TipKind::Platform, Some(_)) => platform_moves::tip_address_open(session),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) async fn reserve(
         &self,
         session: &NetworkSession,

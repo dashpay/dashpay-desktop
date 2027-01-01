@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "Ta płatność {amount} do odbiorcy {recipient} jest zbyt mała, aby ją anulować. Zamiast tego możesz przenieść te same środki do portfela Dash. Przejść może tylko jedno z dwóch: jeśli przejdzie przeniesienie, odbiorca {recipient} nie otrzyma płatności, a kwota, po odjęciu opłat, trafi do portfela Dash.",
   "platform.cancel.pending": "Anulowanie. Oczekiwanie, aż okaże się, która operacja przeszła.",
   "platform.mainnetSendOff": "Ta wersja wysyła z adresów Platform tylko w sieciach testowych.",
+  "platform.preflight.addEnded": "Dash Platform nie przyjmuje już tego przeniesienia, więc aplikacja go nie wyśle. Aby odzyskać te monety Dash, otwórz Narzędzia ▸ Naprawa.",
   "platform.preflight.refused": "Dash Platform nie przyjęłaby tego, więc nic nie wysłano. Jeśli to się powtarza, zaktualizuj DashPay Desktop.",
   "platform.preflight.refusedHeld": "Dash Platform nie przyjęłaby tego, więc nic nie wysłano. Twoja wcześniejsza płatność, przeniesienie lub anulowanie może jeszcze przejść: sprawdź Aktywność, zanim spróbujesz ponownie.",
   "platform.preflight.refusedHeldTopUp": "Dash Platform nie przyjęłaby tego, więc nic nie wysłano. Twoje wcześniejsze doładowanie może jeszcze przejść: sprawdź Aktywność, zanim spróbujesz ponownie.",

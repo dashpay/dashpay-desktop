@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "{recipient}への{amount}のこの支払いは少額すぎてキャンセルできません。代わりに同じ資金をDashウォレットへ移動できます。成立するのはどちらか一方だけです。移動が成立した場合、{recipient}には支払われず、手数料を差し引いた金額がDashウォレットに入ります。",
   "platform.cancel.pending": "キャンセル中です。どちらが成立したかを確認しています。",
   "platform.mainnetSendOff": "このバージョンがPlatformアドレスから送金できるのは、テストネットワークのみです。",
+  "platform.preflight.addEnded": "Dash Platformはこの振替を受け付けなくなったため、アプリは送信しません。このDashを取り戻すには、「ツール」▸「修復」を開いてください。",
   "platform.preflight.refused": "Dash Platformが拒否するため、何も送金されていません。繰り返し起きる場合は、DashPay Desktopを更新してください。",
   "platform.preflight.refusedHeld": "Dash Platformが拒否するため、何も送金されていません。以前の支払い、移動、またはキャンセルは、まだ完了する可能性があります。もう一度試す前に履歴を確認してください。",
   "platform.preflight.refusedHeldTopUp": "Dash Platformが拒否するため、何も送金されていません。以前のチャージは、まだ完了する可能性があります。もう一度試す前に履歴を確認してください。",

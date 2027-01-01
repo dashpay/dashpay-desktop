@@ -6629,8 +6629,16 @@ section. The choice is kept in `<data root>/network.json` (`dw_engine::network_c
     can refuse an address when it is entered. `platform_send_quote` of a new send answers
     `credits.recipient_invalid{old_address}`; a held send's exact retry is quoted as before and refused at the send
     (`credits.preflight_refused`), as the earlier one may have gone. `platform_cancel_quote` is
-    `credits.preflight_refused` where the cancel would pay such an address, and "Move to Dash wallet" is the way out.
+    `credits.preflight_refused` where the cancel would pay such an address, and "Move to Dash wallet" is the way out:
+    its quote names the held move or payment (`exit_of`), as for one too small to cancel.
     Every address of this wallet is P2PKH until it receives on the new type. Until then `platform_receive_address` and a
     Platform address for the profile are `platform.feature_off{platform_addresses}`, and finishing a `platform_fund` and
-    `recover_transfer` answer `NotApplied{credits.preflight_refused}` with nothing signed and the lock as it was
+    `recover_transfer` answer `NotApplied{credits.preflight_refused}` with nothing signed and the lock as it was; one
+    that Platform took before is settled first. A profile address is refused before the grant is redeemed. A new
+    `platform_fund`, of an amount as of a Max, and its quote are `platform.unavailable` while Platform does not answer.
+    A fund's lock that waits for its proof is sent, by a start, a connection or `resume_platform_fund`, only once
+    Platform has answered that it credits what the fund pays; else the resume is `credits.preflight_refused` or
+    `platform.unavailable`, its grant unused, and Activity offers no Resend. The network client repeats a
+    transaction it was handed until it is confirmed or the app restarts. A lock the network has is read as before,
+    and Tools ▸ Repair brings back the coins of one that was never sent
     (`src/platform/own_address_end.rs`, which goes out as a whole with the new type).

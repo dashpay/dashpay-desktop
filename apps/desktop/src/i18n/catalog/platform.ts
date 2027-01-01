@@ -11,6 +11,9 @@ export const platform = {
     rulesUnsupported:
       "Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.",
     refused: "Dash Platform would refuse this, so nothing was sent. If this keeps happening, update DashPay Desktop.",
+    /** An Add that waits to be sent, or its payment in Activity, is pressed to go out, and Dash Platform takes it
+     * no more. */
+    addEnded: "Dash Platform no longer accepts this transfer, so the app won't send it. To get this Dash back, open Tools ▸ Repair.",
     /** The same refusals of the exact retry of a send that still holds: the earlier payment may land. */
     refusedRetry:
       "Dash Platform would refuse this, so nothing was sent. Your earlier payment may still go through: check Activity before you pay again.",

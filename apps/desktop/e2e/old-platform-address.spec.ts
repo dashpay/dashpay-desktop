@@ -9,6 +9,7 @@ import { authorize, endOldAddresses, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, 
 const PAYEE = "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h";
 const TOO_OLD = "This Platform address is too old to receive. Ask for a new one.";
 const CLOSED = "This can't be cancelled any more. You can move the same funds to your Dash wallet instead.";
+const ADD_ENDED = "Dash Platform no longer accepts this transfer, so the app won't send it. To get this Dash back, open Tools ▸ Repair.";
 const REQUEST_ENDED = "This request can't be paid any more. Its Platform address is too old to receive.";
 
 const shots = process.env.DW_ROUTE_SHOTS;
@@ -80,12 +81,82 @@ for (const theme of themes) {
       expect(await seriousAxeViolations(page)).toEqual([]);
       await page.getByTestId("source-detail-move-to-core").click();
       await page.getByTestId("transfer-continue").click();
+      await expect(page.getByTestId("platform-move-exit-send")).toHaveAttribute("data-exit", kind);
+      await expect(page.getByTestId("platform-move-go")).toBeEnabled();
+      await shot(page, theme, `move-beside-${kind}`);
+      expect(await seriousAxeViolations(page)).toEqual([]);
       await authorize(page, page.getByTestId("platform-move-go"));
       await expect(page.getByTestId(moved)).toBeVisible();
       expect(await calls(page, "platform_cancel")).toBe(0);
       expect(errors).toEqual([]);
     });
+
+    test(`a held ${kind} that goes through before Confirm ends the move beside it (${theme})`, async ({ page }) => {
+      await page.goto(fixtureUrl(scenario, theme));
+      await page.getByTestId("sidebar-activity").click();
+      await page.locator(`button[data-txid="${txid}"]`).click();
+      await endOldAddresses(page);
+      await page.getByTestId("source-detail-cancel").click();
+      await page.getByTestId("source-detail-move-to-core").click();
+      await page.getByTestId("transfer-continue").click();
+      await expect(page.getByTestId("platform-move-go")).toBeEnabled();
+      const credits = await page.evaluate((id) => {
+        const platform = window.__dwFixture!.world.pending.platform!;
+        const held = platform.activity.find((a) => a.id === id)!;
+        Object.assign(held, { state: "done", mayLand: false });
+        return platform.addresses.map((a) => a.credits);
+      }, txid.split(":")[2]!);
+      await authorize(page, page.getByTestId("platform-move-go"));
+      await expect(page.getByTestId("platform-move-refusal")).toHaveText("What you can move changed. Review it again.");
+      await expect(page.getByTestId(moved)).toHaveCount(0);
+      expect(await page.evaluate(() => window.__dwFixture!.world.pending.platform!.addresses.map((a) => a.credits))).toEqual(credits);
+    });
   }
+
+  test(`Finish of an add that was never sent names Repair, and of one the network has does not (${theme})`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await page.addInitScript((id) => {
+      // Home offers Finish for an add seen for over 20 minutes.
+      const get = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key) {
+        return key.startsWith("dw.pendingSeen.") ? JSON.stringify({ [id]: Date.now() - 30 * 60_000 }) : get.call(this, key);
+      };
+    }, `platform:${"f0aa".padEnd(64, "d")}`);
+    await page.goto(fixtureUrl("paddr-fund-proof-waiting", theme));
+    const line = page.getByTestId("transfer-attention");
+    await expect(line).toContainText("is taking longer than usual");
+    await endOldAddresses(page, true);
+    await authorize(page, line.getByRole("button"));
+    await expect(page.getByTestId("platform-fund-refusal")).toHaveText(ADD_ENDED);
+    await shot(page, theme, "add-waiting");
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await page.getByTestId("platform-fund-close").click();
+    await page.evaluate(() => {
+      const { world, emit } = window.__dwFixture!;
+      const platform = world.pending.platform!;
+      platform.funds = platform.funds.map((f) => ({ ...f, proved: true, state: "ready" }));
+      emit({ kind: "eventsOverflowed" });
+    });
+    await expect(line).toBeVisible();
+    await authorize(page, line.getByRole("button"));
+    await expect(page.getByTestId("platform-fund-outcome-title")).toHaveText("Not added yet");
+    await expect(page.getByTestId("platform-fund-body")).not.toContainText("Repair");
+    expect(errors).toEqual([]);
+  });
+
+  test(`Resend opened before the change is refused after it, and names Repair (${theme})`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("abandon-platform-funding-hidden", theme));
+    await page.getByTestId("sidebar-activity").click();
+    await page.locator(`.tx-row[data-txid="${"57".repeat(32)}"]`).first().click();
+    await expect(page.getByTestId("tx-resend")).toBeVisible();
+    await endOldAddresses(page);
+    await page.getByTestId("tx-resend").click();
+    await expect(page.getByTestId("tx-action-note")).toHaveText(ADD_ENDED);
+    await shot(page, theme, "resend");
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
 
   test(`a saved request on Platform can't be paid any more, and says so while it is open (${theme})`, async ({ page }) => {
     const errors = trackPageErrors(page);

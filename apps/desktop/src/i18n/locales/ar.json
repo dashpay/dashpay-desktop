@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "دفعة {amount} إلى {recipient} أصغر من أن تُلغى. يمكنك نقل الأموال نفسها إلى محفظة Dash بدلًا من ذلك. لا يمكن أن يتم إلا أحد الأمرين: إذا تم النقل، فلن يُدفع إلى {recipient}، ويذهب المبلغ، بعد خصم الرسوم، إلى محفظة Dash.",
   "platform.cancel.pending": "جارٍ الإلغاء. في انتظار معرفة أي العمليتين تمت.",
   "platform.mainnetSendOff": "يرسل هذا الإصدار من عناوين Platform على شبكات الاختبار فقط.",
+  "platform.preflight.addEnded": "لم تعد Dash Platform تقبل هذا التحويل، لذا لن يرسله التطبيق. لاستعادة مبلغ Dash هذا، افتح «الأدوات ← الإصلاح».",
   "platform.preflight.refused": "سترفض Dash Platform هذا، لذا لم يُرسل شيء. إذا تكرر ذلك، فحدّث DashPay Desktop.",
   "platform.preflight.refusedHeld": "سترفض Dash Platform هذا، لذا لم يُرسل شيء. قد تكتمل دفعتك أو عملية النقل أو الإلغاء السابقة رغم ذلك: تحقق من «النشاط» قبل إعادة المحاولة.",
   "platform.preflight.refusedHeldTopUp": "سترفض Dash Platform هذا، لذا لم يُرسل شيء. قد تكتمل عملية شحنك السابقة رغم ذلك: تحقق من «النشاط» قبل إعادة المحاولة.",

@@ -4388,13 +4388,15 @@ fn beside<'m>(moves: &'m [MoveRecord], seen: &Seen) -> Option<&'m MoveRecord> {
 
 /// A held withdrawal or payout with no cancel at `version`: its cancel's
 /// output, less the fee, would fall below a transfer's least
-/// (`cancel_plan`'s `credits.send_out_of_range`, #1006).
+/// (`cancel_plan`'s `credits.send_out_of_range`, #1006), or Platform no
+/// longer credits the wallet's own address that a cancel pays (#3282).
 fn uncancellable(held: &MoveRecord, version: &PlatformVersion) -> bool {
     held.kind.withdraws()
-        && matches!(
-            cancel_plan(held, &Limits::transfer_at(version)),
-            Err(CreditsError::SendOutOfRange { .. })
-        )
+        && (!credits_own_addresses(version)
+            || matches!(
+                cancel_plan(held, &Limits::transfer_at(version)),
+                Err(CreditsError::SendOutOfRange { .. })
+            ))
 }
 
 /// The addresses the held withdrawals and payouts at `cancel`'s inputs pay,
@@ -6082,19 +6084,25 @@ pub(super) async fn owns_platform_address(
     .map_err(PlatformError::from)
 }
 
-pub(super) async fn platform_tip_address(
-    session: &NetworkSession,
-    wallet: &PlatformWallet,
-    confirm: Option<&str>,
-) -> Result<String, PlatformError> {
+/// Whether the profile may publish one of the wallet's Platform addresses, as
+/// far as it is known without asking Platform.
+pub(super) fn tip_address_open(session: &NetworkSession) -> Result<(), PlatformError> {
     if !session.platform.enabled() {
         return Err(PlatformError::FeatureOff {
             feature: "platform".into(),
         });
     }
+    address_sends_open_for(session, session.vault.network())?;
+    super::own_address_end::for_receiving(session.manager()?.sdk_arc().version())
+}
+
+pub(super) async fn platform_tip_address(
+    session: &NetworkSession,
+    wallet: &PlatformWallet,
+    confirm: Option<&str>,
+) -> Result<String, PlatformError> {
+    tip_address_open(session)?;
     let network = session.vault.network();
-    address_sends_open_for(session, network)?;
-    super::own_address_end::for_receiving(session.manager()?.sdk_arc().version())?;
     let _issue = session.address_issue.lock().await;
     retire_handed_out(session, wallet).await?;
     let (address, index) = with_payment_pool(wallet, |pool, source| {

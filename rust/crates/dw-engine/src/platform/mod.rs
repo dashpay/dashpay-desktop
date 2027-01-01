@@ -77,7 +77,7 @@ mod notifications;
 mod notifications_tests;
 mod old_identity;
 mod open_sends;
-mod own_address_end;
+pub(crate) mod own_address_end;
 pub(crate) mod payment_locks;
 mod payment_sync;
 mod payments;

@@ -1408,11 +1408,28 @@ fn no_move_credits_a_p2pkh_address_once_platform_refuses_them() {
     assert_eq!(w.sent_count(), sent, "no cancel signed");
     assert!(w.record(&held.id).holds(), "the move still holds");
 
-    let again = w
-        .move_to(one(), &w.to.clone(), &w.f.grant(3 * DASH))
-        .unwrap();
+    let q = w.quote(WithdrawAmount::All).unwrap();
+    assert_eq!(q.exit_of.as_deref(), Some(held.id.as_str()));
+    let again = w.exit_as(&q, &w.f.grant(q.credits)).unwrap();
     assert_eq!(again.state, PlatformActivityState::Done);
     assert!(!w.record(&held.id).holds(), "the same funds moved once");
+}
+
+/// A P2SH address is one of the old types too: paid while Platform credits
+/// it, and refused at the quote once it does not.
+#[test]
+fn a_send_to_a_p2sh_address_is_refused_once_platform_refuses_it() {
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    let to = PlatformAddress::P2sh([7; 20]).to_bech32m_string(w.network());
+    w.send_quote(one(), &to).unwrap();
+    *w.net.version.lock().unwrap() = no_p2pkh_receivers();
+    assert_eq!(
+        w.send_quote(one(), &to).unwrap_err(),
+        CreditsError::RecipientInvalid {
+            reason: RecipientProblem::OldAddress
+        }
+    );
 }
 
 /// A held send to an address Platform pays no more: its exact retry is quoted

@@ -9,7 +9,8 @@
 //! value lands on the wallet's own Platform receive address, the only
 //! destination (no caller names one), through the library's
 //! `fund_from_shielded_remainder_asset_lock`, signed with the lock's credit
-//! key alone ([`LockKeySigner`]). It is off on mainnet ([`FEATURE`]), refused
+//! key alone ([`LockKeySigner`]). Where Platform credits that address no
+//! more, one that executed before is still settled and no other goes out. It is off on mainnet ([`FEATURE`]), refused
 //! first. Before anything is read it passes the shield flow's own network
 //! gate and the fund's; then, under the shield and fund
 //! locks, it reads Platform's proved state again and goes on only for a
@@ -252,7 +253,6 @@ async fn gates(lib: &impl FundLib) -> Result<&'static PlatformVersion, String> {
     pool::active(lib.protocol_version()).map_err(|e| e.code().to_owned())?;
     let rules = fund::gate(lib).await.map_err(|e| e.code().to_owned())?;
     pool::active(rules.protocol_version).map_err(|e| e.code().to_owned())?;
-    super::own_address_end::for_lock(rules)?;
     Ok(rules)
 }
 
@@ -312,6 +312,12 @@ async fn standing(
         SpentRead::Remaining { credits } => {
             if remaining.get(&outpoint) != Some(&credits) {
                 locks::record_remaining(session, wallet, kind, outpoint, credits).await;
+            }
+            // As that read proved the version, and after it: one recovered
+            // before is settled whatever the version.
+            let now = super::protocol::platform_version(lib.protocol_version())?;
+            if let Err(code) = super::own_address_end::for_lock(now) {
+                return Ok(Standing::Refused(code));
             }
             match credits < floor {
                 true => Standing::TooSmall { credits, floor },

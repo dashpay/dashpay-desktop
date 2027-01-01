@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "{amount} tutarındaki bu ödeme (alıcı: {recipient}) iptal edilemeyecek kadar küçük. Bunun yerine aynı parayı Dash cüzdanınıza taşıyabilirsiniz. İkisinden yalnızca biri gerçekleşebilir: taşıma gerçekleşirse {recipient} ödeme almaz ve tutar, ücretler düşülerek Dash cüzdanınıza gider.",
   "platform.cancel.pending": "İptal ediliyor. Hangisinin gerçekleştiği bekleniyor.",
   "platform.mainnetSendOff": "Bu sürüm, Platform adreslerinden yalnızca test ağlarında gönderim yapar.",
+  "platform.preflight.addEnded": "Dash Platform bu transferi artık kabul etmiyor, bu yüzden uygulama onu göndermeyecek. Bu Dash’i geri almak için Araçlar ▸ Onarım bölümünü açın.",
   "platform.preflight.refused": "Dash Platform bunu reddedeceği için hiçbir şey gönderilmedi. Bu sürerse DashPay Desktop uygulamasını güncelleyin.",
   "platform.preflight.refusedHeld": "Dash Platform bunu reddedeceği için hiçbir şey gönderilmedi. Önceki ödeme, taşıma veya iptal yine de gerçekleşebilir: tekrar denemeden önce Etkinlik’i kontrol edin.",
   "platform.preflight.refusedHeldTopUp": "Dash Platform bunu reddedeceği için hiçbir şey gönderilmedi. Önceki bakiye eklemeniz yine de gerçekleşebilir: tekrar denemeden önce Etkinlik’i kontrol edin.",

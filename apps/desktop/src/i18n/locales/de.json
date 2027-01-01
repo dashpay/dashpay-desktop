@@ -6324,6 +6324,7 @@
   "platform.cancel.payment.tooSmall": "Diese Zahlung von {amount} an {recipient} ist zu klein, um sie abzubrechen. Du kannst dasselbe Guthaben stattdessen in deine Dash-Wallet verschieben. Nur eines von beidem kann durchgehen: Geht die Verschiebung durch, wird {recipient} nicht bezahlt, und der Betrag kommt abzüglich Gebühren in deine Dash-Wallet.",
   "platform.cancel.pending": "Wird abgebrochen. Warten, welches von beidem durchgeht.",
   "platform.mainnetSendOff": "Diese Version sendet von Platform-Adressen nur in Testnetzwerken.",
+  "platform.preflight.addEnded": "Dash Platform nimmt diese Übertragung nicht mehr an, daher sendet die App sie nicht. Um diese Dash zurückzubekommen, öffne Werkzeuge ▸ Reparatur.",
   "platform.preflight.refused": "Dash Platform würde das ablehnen, daher wurde nichts gesendet. Wenn das weiter passiert, aktualisiere DashPay Desktop.",
   "platform.preflight.refusedHeld": "Dash Platform würde das ablehnen, daher wurde nichts gesendet. Deine frühere Zahlung, Verschiebung oder dein Abbruch kann noch durchgehen: Prüfe die Aktivität, bevor du es erneut versuchst.",
   "platform.preflight.refusedHeldTopUp": "Dash Platform würde das ablehnen, daher wurde nichts gesendet. Deine frühere Aufladung kann noch durchgehen: Prüfe die Aktivität, bevor du es erneut versuchst.",

@@ -141,6 +141,10 @@ pub(crate) trait FundLib: Send + Sync {
         key: FundingKey,
         duffs: u64,
     ) -> impl Future<Output = Result<CallPermit, FundError>> + Send;
+    /// Whether a resume may send the tracked lock at `outpoint`
+    /// ([`super::own_address_end::for_sending`]).
+    fn may_send(&self, outpoint: OutPoint)
+    -> impl Future<Output = Result<(), CreditsError>> + Send;
     /// Builds, tracks and broadcasts the lock with `permit`'s counting
     /// funding signer, and waits for its InstantSend lock.
     fn fund(
@@ -249,13 +253,18 @@ fn rules_at(version: u32) -> Result<&'static PlatformVersion, PlatformError> {
     Ok(rules)
 }
 
-/// [`gate`] for a new fund: `credits.preflight_refused` once Platform no
-/// longer credits the wallet's own addresses, before any coin is locked.
-async fn pays_gate(lib: &impl FundLib) -> Result<&'static PlatformVersion, CreditsError> {
-    pays_at(gate(lib).await?)
+/// [`gate`], refused while Platform does not answer.
+pub(crate) async fn answered_gate(
+    lib: &impl FundLib,
+) -> Result<&'static PlatformVersion, PlatformError> {
+    rules_at(lib.answered_protocol_version().await?)
 }
 
-fn pays_at(rules: &'static PlatformVersion) -> Result<&'static PlatformVersion, CreditsError> {
+/// [`answered_gate`] for a new fund: `credits.preflight_refused` once
+/// Platform no longer credits the wallet's own addresses, before any coin is
+/// locked.
+async fn pays_gate(lib: &impl FundLib) -> Result<&'static PlatformVersion, CreditsError> {
+    let rules = answered_gate(lib).await?;
     super::own_address_end::for_credits(rules)?;
     Ok(rules)
 }
@@ -417,7 +426,7 @@ async fn max_gate(
     wallet: WalletId,
     lib: &impl FundLib,
 ) -> Result<(&'static PlatformVersion, PlatformAddress), CreditsError> {
-    let rules = pays_at(rules_at(lib.answered_protocol_version().await?)?)?;
+    let rules = pays_gate(lib).await?;
     no_open_fund(session, wallet, lib).await?;
     Ok((rules, lib.receive_address().await?))
 }
@@ -793,7 +802,9 @@ pub(crate) async fn fund(
 /// Applies the pending fund lock `txid` again ("Pending — finish", "Check
 /// again"), whatever its consumption: `FromExistingAssetLock` of the same
 /// outpoint, to the address its record names (else the receive address),
-/// never a new lock. Platform executes at most one apply of an outpoint
+/// never a new lock. One that waits for its proof is not sent again where
+/// Platform credits it no more ([`FundLib::may_send`]). Platform executes at
+/// most one apply of an outpoint
 /// (module doc); only a proved apply settles it. The grant is redeemed only
 /// once every refusal that can be read beforehand has passed.
 pub(crate) async fn resume(
@@ -817,7 +828,11 @@ pub(crate) async fn resume(
         })?;
     let outpoint = OutPoint::new(txid, pending.vout);
     move_progress::advance(MoveStage::ConfirmCoreLock);
-    if pending.state == UnfinishedState::Confirming
+    let confirming = pending.state == UnfinishedState::Confirming;
+    if confirming {
+        lib.may_send(outpoint).await?;
+    }
+    if confirming
         && !session
             .proved_unless_closed(lib.wait_proof(outpoint, RESUME_PROOF_WAIT))
             .await
@@ -1050,6 +1065,11 @@ impl FundLib for PwFund {
         self.pw
             .fund_capped(AssetLockFundingType::AssetLockAddressTopUp, duffs, permit)
             .await
+    }
+
+    async fn may_send(&self, outpoint: OutPoint) -> Result<(), CreditsError> {
+        let (session, wallet) = (&self.pw.session, &self.pw.wallet);
+        super::own_address_end::for_sending(session, wallet, outpoint.txid).await
     }
 
     async fn wait_proof(&self, outpoint: OutPoint, timeout: Duration) -> Result<(), FundError> {
