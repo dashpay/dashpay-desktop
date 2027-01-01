@@ -13,7 +13,7 @@ import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
 import type { FixtureWallet, World } from "./scenarios";
-import { fundingHeld, isAssetLockSpendable, moveCoreBalance } from "./send";
+import { fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
 import { arriveLater } from "./incoming";
 import { FIXTURE_NOW } from "./wallet";
 
@@ -368,9 +368,10 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   const w = wallet(ctx.world, walletId);
   const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
   if (total > available) {
-    const held = fundingHeld(w);
+    const held = fundingHeld(ctx.world, w);
     raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available, ...held });
   }
+  if (w.coins.some(refusesFunding)) raise(SHIELDED_CODES.coinsLocked, "coins locked");
   const inputs = lockInputs(w, total);
   if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
   return { duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
