@@ -80,14 +80,28 @@ test("a page of switches open while its width changes fits its names again, with
     window.addEventListener("error", (e) => w.__errors.push(e.message));
   });
   await page.setViewportSize({ width: 430, height: 740 });
-  await openPhone(page, "funded", "light", "&textScale=1.3", info.project.name.startsWith("android") ? "android" : "ios");
-  await fromMore(page, "settings-advanced");
-  await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
-  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
-  for (const [width, smaller] of [[430, false], [360, true], [430, false], [360, true]] as const) {
-    await page.setViewportSize({ width, height: 740 });
-    await settle(page);
-    await expect.poll(async () => (await names(page)).smaller > 0, { message: `${width}` }).toBe(smaller);
+  await openPhone(page, "funded", "light", "&textScale=1.5", info.project.name.startsWith("android") ? "android" : "ios");
+  await fromMore(page, "settings-security");
+  const rows = () =>
+    page.locator("main .checkbox-row, main .stepper-row").evaluateAll((all) =>
+      (all as HTMLElement[]).map((row) => ({
+        fit: Number(row.style.getPropertyValue("--name-fit") || 1),
+        breaks: row.hasAttribute("data-breaks"),
+      })),
+    );
+  for (const lang of ["pl", "uk"]) {
+    await page.evaluate((tag) => window.__dwFixture!.setLanguage(tag), lang);
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    for (const width of [430, 320, 430, 320]) {
+      await page.setViewportSize({ width, height: 740 });
+      await settle(page);
+      const fitted = async () => (await rows()).some((row) => row.fit < 1 || row.breaks);
+      await expect.poll(fitted, { message: `${lang} ${width}` }).toBe(width === 320);
+    }
+    const narrow = await rows();
+    for (const row of narrow) expect(row.fit, lang).toBeGreaterThanOrEqual(0.85);
+    // A name too long even at its smallest breaks instead.
+    if (lang === "uk") expect(narrow.some((row) => row.breaks)).toBe(true);
   }
   expect(await page.evaluate(() => (window as unknown as { __errors: string[] }).__errors)).toEqual([]);
 });

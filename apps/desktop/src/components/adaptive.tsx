@@ -183,18 +183,27 @@ export function useNameFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
     const el = row.current;
     const name = el?.querySelector<HTMLElement>(":scope > .ph-item-title");
     if (!el || !name || !drawn || typeof ResizeObserver === "undefined") return;
+    const width = () => name.getBoundingClientRect().width;
+    /** As wide as what no line can break: a word, or in a script without spaces a character. */
+    const longest = () => {
+      Object.assign(name.style, { flex: "none", width: "min-content", overflowWrap: "normal" });
+      const widest = width();
+      name.removeAttribute("style");
+      return widest;
+    };
     const fit = () => {
       el.style.removeProperty("--name-fit");
       el.removeAttribute("data-breaks");
-      const room = name.getBoundingClientRect().width;
-      // As wide as what no line can break: a word, or in a script without spaces a character.
-      Object.assign(name.style, { flex: "none", width: "min-content", overflowWrap: "normal" });
-      const longest = name.getBoundingClientRect().width;
-      name.removeAttribute("style");
-      if (room <= 0 || longest <= room) return;
-      const ratio = Math.floor(((room - 0.5) / longest) * 1000) / 1000;
-      if (ratio >= NAME_SMALLEST) el.style.setProperty("--name-fit", String(ratio));
-      else el.setAttribute("data-breaks", "");
+      const room = width();
+      const word = longest();
+      if (room <= 0 || word <= room) return;
+      const ratio = Math.floor(((room - 0.5) / word) * 1000) / 1000;
+      if (ratio >= NAME_SMALLEST) {
+        el.style.setProperty("--name-fit", String(ratio));
+        if (longest() <= room) return;
+        el.style.removeProperty("--name-fit");
+      }
+      el.setAttribute("data-breaks", "");
     };
     let live = true;
     // A script's letters load only once it is drawn, and its words are wider or narrower then.
@@ -280,8 +289,9 @@ export function SwitchRow({
   const name = useId();
   const row = useRef<HTMLLabelElement>(null);
   const compact = useCompact();
-  useRowFit(row, compact);
+  // First the name: a row measured before it would change height afterwards, and be reported again in the same frame.
   useNameFit(row, compact);
+  useRowFit(row, compact);
   return (
     <label ref={row} className="checkbox-row ph-item ph-row" data-testid={rowTestId}>
       <SwitchInput aria-labelledby={input["aria-label"] ? undefined : name} {...input} />
