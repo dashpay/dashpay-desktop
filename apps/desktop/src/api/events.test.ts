@@ -234,6 +234,23 @@ describe("event bridge", () => {
     expect(client.getQueryData(keys.lastLockReport)).toEqual(newer);
   });
 
+  it("a top-up that ends while the list of stuck ones is first read has it read anew", async () => {
+    const client = new QueryClient();
+    let emit: (e: AppEvent) => void = () => undefined;
+    const fake = { onEvent: async (l: (e: AppEvent) => void) => ((emit = l), () => undefined) } as unknown as Backend;
+    await bridged(fake, client, "testnet");
+    const answers: ((v: string) => void)[] = [];
+    const queryKey = profileKeys.stuckTopUps("w");
+    const observer = new QueryObserver(client, { queryKey, queryFn: () => new Promise<string>((r) => answers.push(r)), retry: false });
+    bridges.push(observer.subscribe(() => undefined));
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    emit({ kind: "leaseChanged", network: "testnet", lease: { flow: "topUp" } as never });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[0]("still running");
+    answers[1]("ended");
+    await vi.waitFor(() => expect(client.getQueryData(queryKey)).toBe("ended"));
+  });
+
   it("a steady stream of events still reconciles, and unsubscribing drops a pending one", async () => {
     vi.useFakeTimers();
     try {

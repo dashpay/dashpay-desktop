@@ -592,7 +592,8 @@ export async function bridgeEvents(backend: Backend, client: QueryClient, networ
           (event.kind === "balances" && queryKey[0] === mnKeys.listAll[0] && queryKey[1] === "list" && queryKey[2] === event.walletId) ||
           // A first read still out may predate the change: it is cancelled, not joined.
           queryKey[0] === keys.payoutUnlocks("")[0] ||
-          queryKey[0] === keys.shieldLocks("")[0]
+          queryKey[0] === keys.shieldLocks("")[0] ||
+          queryKey === profileKeys.stuckTopUpsAll
         )
           void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
         else if (queryKey === keys.dashpayAll) {
