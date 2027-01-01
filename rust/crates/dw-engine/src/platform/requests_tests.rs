@@ -144,6 +144,10 @@ pub(crate) struct FakeRequests {
     pub(crate) profile_keys: Mutex<Vec<KeyID>>,
     /// Platform's `profile` type, when not the bundled contract's.
     pub(crate) profile_schema: Mutex<Option<Option<ProfileSchema>>>,
+    /// Identity nonce state & block height per identity.
+    pub(crate) nonces: Mutex<HashMap<Identifier, (u64, u64)>>,
+    /// Exact nonces passed to `add_keys`.
+    pub(crate) add_keys_nonces: Mutex<Vec<u64>>,
 }
 
 impl FakeRequests {
@@ -297,14 +301,29 @@ impl RequestNet for FakeRequests {
         Ok(ours)
     }
 
+    async fn identity_nonce(&self, id: Identifier) -> Result<(u64, u64), PlatformError> {
+        self.up()?;
+        Ok(self
+            .nonces
+            .lock()
+            .unwrap()
+            .get(&id)
+            .copied()
+            .unwrap_or((0, 1)))
+    }
+
     async fn add_keys(
         &self,
         _: &PlatformWallet,
-        id: Identifier,
+        identity: &Identity,
+        _master_key_id: KeyID,
         keys: Vec<IdentityPublicKey>,
+        nonce: u64,
         signer: &VaultIdentitySigner,
     ) -> Result<(), PlatformError> {
+        let id = identity.id();
         self.sign(id, signer).await?;
+        self.add_keys_nonces.lock().unwrap().push(nonce);
         let landed = self.write();
         if landed.is_ok() || self.landed.load(Ordering::SeqCst) {
             let mut platform = self.platform.lock().unwrap();
@@ -313,6 +332,10 @@ impl RequestNet for FakeRequests {
                 copy.add_public_key(k);
             }
             copy.set_balance(copy.balance() - self.fee);
+            let mut nonces = self.nonces.lock().unwrap();
+            let entry = nonces.entry(id).or_insert((0, 1));
+            entry.0 = entry.0.max(nonce);
+            entry.1 += 1;
         }
         landed
     }
@@ -2367,4 +2390,47 @@ fn a_sent_request_of_a_wallet_gone_from_the_manager_is_not_recorded() {
     let f = Fixture::new(u64::MAX / 2);
     let w = f.detach();
     (f.engine).block_on(remember_sent(&w, &request(ME, BOB, 7_000)));
+}
+
+/// A transfer of ours signed at nonce `k` and not seen executed.
+fn hold_nonce(f: &Fixture, k: u64) {
+    use super::super::withdrawal::{Effect, Signed};
+    let effect = Effect {
+        to: dpp::address_funds::PlatformAddress::P2pkh([1; 20]),
+        credits: 100_000,
+        to_before: 0,
+        identity_before: 10 * KEY_UPDATE_CREDITS,
+    };
+    let st_hash = [0x42; 32];
+    (f.s.withdrawal_nonces).signed(id(ME), k, Signed::Transfer { st_hash, effect });
+}
+
+/// #1066: enabling keys never takes the nonce a transfer may still execute at,
+/// nor one this session saw used: both refuse with the grant unused and nothing
+/// signed, the transfer still unresolved. Once the transfer is resolved and the
+/// read is current, the update signs at the nonce after it, and the next write
+/// of the identity past that one. Mutants: drop the owner check; sign at the
+/// SDK's own next nonce.
+#[test]
+fn enabling_keys_never_takes_a_pending_transfers_nonce() {
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    let signed = || f.net.add_keys_nonces.lock().unwrap().clone();
+    hold_nonce(&f, 1);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
+    assert!(f.s.withdrawal_nonces.unconfirmed(id(ME)).is_some());
+
+    f.s.withdrawal_nonces.executed(id(ME), 1);
+    assert_eq!(
+        Fixture::code(f.enable_keys(&grant)),
+        "platform.unavailable",
+        "a read from before the transfer"
+    );
+    assert!(signed().is_empty(), "nothing signed");
+    assert!(f.unused(&grant));
+
+    f.net.nonces.lock().unwrap().insert(id(ME), (1, 2));
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(signed(), [2]);
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 3);
 }

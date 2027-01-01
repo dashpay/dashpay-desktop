@@ -22,6 +22,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
@@ -35,7 +36,7 @@ use platform_wallet::{AutoAcceptProofSource, ContactRequest, PlatformWallet};
 use super::balances::now_ms;
 use super::contacts::{Eligibility, RequestOutcome};
 use super::contacts_model::identifier;
-use super::errors::{ContactError, IdentityError, PlatformError};
+use super::errors::{ContactError, CreditsError, IdentityError, PlatformError};
 use super::flows::{BudgetPurpose, CONTACT_REQUEST_CREDITS, FlowKind, KEY_UPDATE_CREDITS};
 use super::identity::KeyPurpose;
 use super::identity_writes::identity_locks;
@@ -807,6 +808,67 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
     }
 }
 
+/// The nonce an update of `identity`'s keys signs at, from its proved nonce
+/// `state` read at `height` (#1066): the next one, and never one another write
+/// of this wallet may still take. `credits.move_pending` while a transfer, a
+/// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
+/// what this session signed or saw used. Nothing is signed or redeemed yet.
+async fn update_nonce(
+    session: &NetworkSession,
+    wallet_id: WalletId,
+    identity: Identifier,
+    (state, height): (u64, u64),
+) -> Result<u64, ContactError> {
+    use super::app_connect::{DisconnectNonceKind, pending_disconnects_for_identity};
+    use super::withdrawal::{NonceOwner, Signed, takes};
+    let nonces = &session.withdrawal_nonces;
+    match nonces.ownership(identity, state) {
+        NonceOwner::Free => {}
+        NonceOwner::Pending => {
+            let held = (nonces.unconfirmed(identity))
+                .and_then(|(_, writes)| writes.into_iter().next())
+                .map(|s| match s {
+                    Signed::Withdrawal { document, .. } => b58(&document),
+                    Signed::Transfer { st_hash, .. } => hex::encode(st_hash),
+                });
+            let id = held.unwrap_or_else(|| b58(&identity));
+            return Err(CreditsError::MovePending { id }.into());
+        }
+        NonceOwner::Behind => return Err(PlatformError::Unavailable.into()),
+    }
+    let tip = state & IDENTITY_NONCE_VALUE_FILTER;
+    let mut nonce = tip.saturating_add(1);
+    for (held, id, kind) in pending_disconnects_for_identity(session, wallet_id, identity).await? {
+        match kind {
+            _ if !takes(state, held, identity) => {
+                if held > tip {
+                    return Err(PlatformError::Unavailable.into());
+                }
+            }
+            DisconnectNonceKind::Pending => {
+                return Err(CreditsError::MovePending { id }.into());
+            }
+            // A retired Disconnect can only use up its own nonce: signed past
+            // it, on a read as recent as the one that retired it.
+            DisconnectNonceKind::Reserved {
+                observed_tip,
+                observed_height,
+            } => {
+                if observed_tip.is_none_or(|seen| tip < seen)
+                    || observed_height.is_none_or(|seen| height < seen)
+                {
+                    return Err(PlatformError::Unavailable.into());
+                }
+                nonce = nonce.max(held.saturating_add(1));
+            }
+        }
+    }
+    if !takes(state, nonce, identity) {
+        return Err(PlatformError::Unavailable.into());
+    }
+    Ok(nonce)
+}
+
 /// `DashPay::enable_dashpay_keys` (F9): adds the DashPay keys the identity
 /// lacks on Platform. Nothing missing: `Ok`, nothing sent, the grant left
 /// unused.
@@ -829,8 +891,10 @@ pub(super) async fn enable_keys(
     let _write = locks.write.lock().await;
     let own = Own::of(wallet, &pair).await?;
     let local_max_id = own.identity.public_keys().keys().max().copied();
-    // Platform's key set, revision and balance, into the library's copy too:
-    // the update is built on the cached revision.
+    // The update signs at this read's next nonce, and the identity is read
+    // after it, so its revision is no older than the nonce.
+    let (nonce_state, nonce_height) = net.identity_nonce(identity).await?;
+    // Platform's key set, revision and balance, into the library's copy too.
     let current = net.refresh(wallet, identity).await?;
     let specs = upgrade_specs(current.public_keys().values(), local_max_id);
     if specs.is_empty() {
@@ -839,6 +903,7 @@ pub(super) async fn enable_keys(
     let index = own.index()?;
     let before = current.balance();
     cover(before, KEY_UPDATE_CREDITS)?;
+    let nonce = update_nonce(session, wallet_id, identity, (nonce_state, nonce_height)).await?;
     let lease = write_lease(
         session,
         wallet_id,
@@ -856,9 +921,24 @@ pub(super) async fn enable_keys(
         .map_err(PlatformError::from)?;
     let added: Vec<KeyID> = keys.keys().copied().collect();
     let signer = flow_signer(&permit, index, &current, &added)?;
+    let master_key_id = first_auth_key(&current, FlowKind::EnableDashPayKeys, |k| {
+        signer.can_sign_with(k)
+    })
+    .ok_or_else(|| {
+        PlatformError::from(IdentityError::KeysMissing {
+            purpose: KeyPurpose::Authentication,
+        })
+    })?;
     let written = leased(
         &lease,
-        net.add_keys(wallet, identity, keys.into_values().collect(), &signer),
+        net.add_keys(
+            wallet,
+            &current,
+            master_key_id,
+            keys.into_values().collect(),
+            nonce,
+            &signer,
+        ),
     )
     .await;
     drop(signer);
@@ -873,6 +953,7 @@ pub(super) async fn enable_keys(
         }
         tracing::info!("the key upgrade landed despite: {e}");
     }
+    session.withdrawal_nonces.advance_floor(identity, nonce);
     match after {
         Ok(after) => note_charge(&identity, before, after.balance()),
         Err(e) => tracing::info!("keys added; the refresh after failed: {e}"),
