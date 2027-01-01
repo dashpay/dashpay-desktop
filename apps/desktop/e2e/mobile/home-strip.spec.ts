@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "./base";
 import { LANGS } from "../languageFit";
+import { failOnResizeLoops } from "../resizeLoops";
 import { openPhone, settle } from "./phone";
+
+failOnResizeLoops();
 
 // On a short phone Home's balances are side by side. Whatever the amounts, their unit, the text size and the language,
 // each is whole and clear of every glyph and text around it: one that is cut or touches a glyph can be misread.
@@ -113,3 +116,30 @@ for (const width of [320, 360])
       expect(found).toEqual([]);
     });
   }
+
+// The web font, arriving after Home is drawn, widens the amounts: they step down in the frame it arrives in, and the
+// browser reports no loop of the observer that fits them.
+for (const width of [320, 360])
+  test(`a web font that arrives late fits the balances again, ${width} wide`, async ({ page }) => {
+    const waiting: (() => void)[] = [];
+    let held = true;
+    await page.route(/\.woff2?(\?|$)/, async (route) => {
+      if (held) await new Promise<void>((go) => waiting.push(go));
+      await route.continue();
+    });
+    await page.setViewportSize({ width, height: 568 });
+    // The page's load waits for the font: Home is drawn before it.
+    const opened = openPhone(page, "funded", "light", "&textScale=1.3");
+    await expect(page.getByTestId("breakdown-platform")).toBeVisible({ timeout: 20_000 });
+    await page.waitForTimeout(400);
+    const amount = page.getByTestId("hero-breakdown").locator(".breakdown-amount").first();
+    const wide = () => amount.evaluate((el) => `${getComputedStyle(el).fontSize} ${el.getBoundingClientRect().width.toFixed(1)}`);
+    const before = await wide();
+    expect(waiting.length, "fonts held back").toBeGreaterThan(0);
+    held = false;
+    for (const go of waiting.splice(0)) go();
+    await opened;
+    await settle(page);
+    expect(await wide(), "drawn in the web font").not.toBe(before);
+    expect((await read(page)).wrong).toEqual([]);
+  });
