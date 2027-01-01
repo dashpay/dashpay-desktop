@@ -12,6 +12,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use dashcore::{OutPoint, Txid};
+use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use dpp::version::v13::PROTOCOL_VERSION_13;
 use dpp::version::v14::PROTOCOL_VERSION_14;
