@@ -2966,6 +2966,9 @@ fn platform_grant(demo: &Demo, wallet: &Value) -> Value {
 #[test]
 fn a_grant_is_issued_for_the_payment_it_names() {
     let demo = launched_on_mainnet();
+    if let Some(settings) = demo.state().test_endpoints.lock().unwrap().as_mut() {
+        settings.no_platform = false;
+    }
     demo.ok("switch_network", json!({ "network": "testnet" }));
     let (wallet, _) = mainnet_wallet_and_draft(&demo);
     let (me, them) = (
