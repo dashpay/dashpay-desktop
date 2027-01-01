@@ -5288,11 +5288,19 @@ fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
             )
             .unwrap()
             .id;
+        engine.block_on(session.ensure_background());
+        assert!(session.leases.background(&id).is_some());
         for _ in 0..3 {
             dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), fault);
         }
         let removed = engine.block_on(session.remove_wallet(id, wipe));
         assert_eq!(removed.is_ok(), landed, "{fault:?}: {removed:?}");
+        // What runs in the background without a prompt goes on for a wallet that stays.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !landed && session.leases.background(&id).is_none() {
+            assert!(std::time::Instant::now() < until, "{fault:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let there = |session: &NetworkSession| {
             (
                 session.wallet_info(&id).is_ok(),

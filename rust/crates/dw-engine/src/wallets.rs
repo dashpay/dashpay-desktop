@@ -488,7 +488,11 @@ impl NetworkSession {
             // DEC-134: the vault records first; their failure fails the
             // removal closed, before anything else of the wallet goes.
             let vault = this.vault.clone();
-            tokio::task::spawn_blocking(move || vault.wipe_wallet_secret(&id.0, &token)).await??;
+            let wiped = tokio::task::spawn_blocking(move || vault.wipe_wallet_secret(&id.0, &token));
+            if let Err(e) = wiped.await? {
+                this.spawn_ensure_background();
+                return Err(e.into());
+            }
             // Its gate once more, fail closed (`ShieldedSpendUnresolved`,
             // the seed gone: removing it again finishes the removal).
             (this.platform)

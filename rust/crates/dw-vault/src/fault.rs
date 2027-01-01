@@ -19,11 +19,11 @@ pub enum Fault {
     /// The new file's move into place, as when another program keeps the old one open:
     /// the vault file stays as it was.
     Move,
-    /// The directory's fsync after the rename (the file is on disk, the
-    /// vault's memory still has the old one).
+    /// The directory's fsync after the rename: the file is on disk. Most
+    /// writes are tried three times, so only that many make the last one fail.
     DirSync,
-    /// The read-back check after the write (the file is on disk and in
-    /// memory).
+    /// The read-back check of changed records after the write (the file is on
+    /// disk and in memory).
     ReadBack,
 }
 

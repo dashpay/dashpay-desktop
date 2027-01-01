@@ -580,8 +580,8 @@ impl Masternodes {
     /// recorded only after it succeeded, so an interruption leaves a key
     /// without an id, which holds no role, never an id that names a key
     /// the vault doesn't hold (D24). A failed write may have stored the key
-    /// all the same (a read-back or directory fsync failing after the
-    /// rename), so no id is put back: the next session records the id of
+    /// all the same (where its file can't be read back), so no id is put
+    /// back: the next session records the id of
     /// what the vault then holds (D31).
     pub(super) async fn write_key(
         &self,

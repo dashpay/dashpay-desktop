@@ -505,6 +505,10 @@ pub(crate) fn remove_all(dir: &Path) -> Result<(), VaultError> {
     for path in [file_path(dir), dir.join(TMP_NAME)] {
         remove_if_there(&path)?;
     }
+    #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
+    if crate::fault::take(dir, crate::fault::Fault::DirSync) {
+        return Err(std::io::Error::other("injected folder sync failure").into());
+    }
     Ok(sync_dir(dir)?)
 }
 
