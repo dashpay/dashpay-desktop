@@ -266,8 +266,9 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
 export const fundCanChange = (e: unknown): boolean =>
   isAppError(e) && ["credits.below_minimum", "credits.funding_insufficient", "platform.grant_exceeded", "credits.too_many_inputs", "credits.coins_changed"].includes(e.code);
 
-/** The balance, its coins or the fee are unlike what was reviewed or approved. */
-export const fundMoved = (e: unknown): boolean => fundCanChange(e) && !(isAppError(e) && e.code === "credits.below_minimum");
+/** The balance, its coins or the fee are unlike what was reviewed or approved. Too many coins for one payment are not: only
+ * a smaller amount helps, which the refusal says. */
+export const fundMoved = (e: unknown): boolean => isAppError(e) && ["credits.funding_insufficient", "platform.grant_exceeded", "credits.coins_changed"].includes(e.code);
 
 export class PlatformFundFlow extends Model {
   /** The sheet is shown. */

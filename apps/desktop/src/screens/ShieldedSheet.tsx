@@ -134,9 +134,6 @@ export function ShieldedReview({ quote: q, request, fmt, flow, balance }: {
   );
 }
 
-/** A move between the wallet's own balances: its review goes back to Transfer's form. */
-const ownMove = (r: ShieldedFlow["request"]): boolean => r?.kind === "add" || r?.kind === "toPlatform" || (r?.kind === "out" && !r.to);
-
 /** What a review asks to approve. */
 const reviewed = (q: ShieldedQuoteView): string =>
   q.kind === "add"
@@ -157,7 +154,8 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
   const compact = useCompact();
   const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
-  const own = ownMove(flow.request);
+  // Its review goes back to Transfer's form.
+  const own = flow.ownMove;
   useReviewHolds(own ? flow.request : null, own && q && !quote.isFetching && !quote.isError && !quote.isPlaceholderData ? reviewed(q) : null, own && quote.isError && !quote.isFetching && balanceMoved(quote.error), flow.running, () => flow.sendBack());
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const masked = useFormats(network);

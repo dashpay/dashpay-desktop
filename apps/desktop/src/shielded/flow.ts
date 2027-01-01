@@ -674,7 +674,7 @@ export class ShieldedFlow extends Model {
   }
 
   /** The user's own move between the wallet's balances: not Pay's send, nor the finish of an earlier lock. */
-  private get ownMove(): boolean {
+  get ownMove(): boolean {
     const r = this.request;
     return r?.kind === "add" || r?.kind === "toPlatform" || (r?.kind === "out" && !r.to);
   }

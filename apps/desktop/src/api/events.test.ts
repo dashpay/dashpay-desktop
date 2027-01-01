@@ -1,4 +1,5 @@
 import { forgetScanned, readScanned } from "./walletScanned";
+import { platformShieldFor, resetPlatformShields } from "../platform/shield";
 import { unsentKeeper, unsentOf } from "../screens/pay/unsent";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -157,6 +158,25 @@ describe("event bridge", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("tells a move from Platform to Shielded how far it is, so Cancel goes once its check is over", async () => {
+    let emit: (e: AppEvent) => void = () => undefined;
+    const fake = { onEvent: async (l: (e: AppEvent) => void) => ((emit = l), () => undefined) } as unknown as Backend;
+    await bridged(fake, new QueryClient(), "testnet");
+    const flow = platformShieldFor({ cancelMoveCheck: async () => false } as never, "w");
+    vi.spyOn(flow.grants, "withGrant").mockImplementation((_p, _w, run) => run({ id: "g" } as never) as never);
+    const sent = vi.fn(() => new Promise<never>(() => undefined));
+    Object.assign(flow, { api: { platformShield: sent }, step: "confirm", amount: { kind: "all" }, quote: { credits: "1", grant: { maxDuffs: 0, maxCredits: "2" } } });
+    void flow.confirm();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+    const progressId = (sent.mock.calls[0] as unknown[])[3] as number;
+    const at = (stage: "checkTransfer" | "platformSubmission") => emit({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage, status: { kind: "running" } } as never);
+    at("checkTransfer");
+    expect(flow.canCancel).toBe(true);
+    at("platformSubmission");
+    expect(flow.canCancel).toBe(false);
+    resetPlatformShields();
   });
 
   it("refreshes Quick Receive and the lock report from payload-free signals", async () => {
