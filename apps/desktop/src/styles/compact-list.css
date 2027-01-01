@@ -180,24 +180,23 @@
   line-height: var(--dw-type-body-line);
 }
 
-/* A switch or a stepper never gives way, so a word longer than the room beside it can't hold the row open: it would
-   push the control past the edge, and the page would move sideways. useNameFit draws the name smaller (`--name-fit`),
-   or lets its words break. */
-[data-layout="compact"] :is(.checkbox-row, .stepper-row).ph-item.ph-row > .ph-item-title {
+/* A name whose longest word is wider than the room beside the row's icon and its control or arrow would push that past
+   the edge, or onto a line of its own: useRowFit draws the name smaller (`--name-fit`), or lets its words break. */
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-[data-layout="compact"] .checkbox-row.ph-item.ph-row > .ph-item-title,
-[data-layout="compact"] .stepper-row.ph-item.ph-row .stepper-row-title {
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title,
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title > :is(.stepper-row-title, .more-row-title, .fold-row-title) {
   font-size: calc(var(--dw-type-body-size) * var(--name-fit, 1));
 }
 
-[data-layout="compact"] .stepper-row.ph-item.ph-row .stepper-row-note {
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title > .ph-item-note {
   font-size: calc(var(--dw-type-footnote-size) * var(--name-fit, 1));
 }
 
-[data-layout="compact"] :is(.checkbox-row, .stepper-row)[data-breaks] > .ph-item-title {
+[data-layout="compact"] .ph-item.ph-row[data-breaks] > .ph-item-title {
   hyphens: auto;
 }
 

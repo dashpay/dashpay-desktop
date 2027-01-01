@@ -88,7 +88,7 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
     const plain = isFund(f) || spendsOff;
     const stops = isStoppable(f);
     const detail = f.repair
-      ? RepairText.shieldRepair(f.repair.mixed, f.repair.inputs, amount(f.repair.totalDuffs), amount(f.repair.feeDuffs), plain)
+      ? RepairText.shieldRepair(f.repair.mixed, f.repair.inputs, amount(f.repair.totalDuffs), exactAmount(f.repair.feeDuffs), plain)
       : stops
         ? t("tools.repair.ownUnconfirmed")
       : f.blocked

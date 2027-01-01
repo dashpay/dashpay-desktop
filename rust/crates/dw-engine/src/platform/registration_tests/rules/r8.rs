@@ -346,7 +346,7 @@ fn a_copy_with_another_funding_key_does_not_inherit_an_orphan_step() {
             let fence = f.session.coin_fence(f.wallet).await.unwrap();
             let quote = crate::platform::lease::FundingQuote {
                 amount: flow::LOCK_DUFFS,
-                fee_bound_worst: flow::fee_bound_worst(2),
+                fee_bound_worst: crate::fees::asset_lock_fee_bound(2),
             };
             let permit = lease
                 .call_permit_step_fenced(

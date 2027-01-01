@@ -21,10 +21,10 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Closest upstream | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `fc18136c75` | Platform 5.1.3 desktop port with the existing integration topics and selected 5.1.3 fixes | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
+| 8 crates from a fork of `dashpay/platform` | `PastaPastaPasta/platform` rev `272c47d916` | Platform 5.1.3 desktop port with the existing integration topics and selected 5.1.3 fixes | 92 non-merge commits (118 with merges) past current `v5.2-dev`; 3 topics have no upstream PR, 3 were closed with rust-dashcore's dismissals | Merge the open upstream PRs in §1, file the 3 unfiled topics, settle dismissals (§2), then repin to an upstream revision (own funds-path PR, checks per #1030) |
 | 5 crates from a fork of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` rev `22f5d46835` | `dev@385d0d05e6` (2026-12-02) plus 25 commits; lockfile version `0.47.0` | 16 commits tied to upstream PRs #1509–#1523, two for opt-in filter retention, one for #1707, one for late block reports, #1545 and #1544 from `dev`, one for the order in which the first filter batch is stored, and #1711 from `dev` (§2) | #1509, #1512, #1519, #1544, #1545 and #1711 have merged upstream, #1602, #1707 and #1713 are open. The others were declined or closed: the app has to move to upstream's design or keep them for good (§2). Next pin bump moves to a `dev` revision (own funds-path PR) |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.0.0` | The tag is the current upstream release; platform pins the same tag | None — not a fork | Follow platform's grovedb pin; use crates.io if grovedb publishes 7.x there (§3) |
-| `tools/drive-disconnect-fee-probe` | fork platform rev `fc18136c75` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
+| `tools/drive-disconnect-fee-probe` | fork platform rev `272c47d916` | Same as the app pin | None of its own | Live manual tool with a CI pin check (§4) |
 | `tools/trust-spike/pin` and `tools/trust-spike/dev` | upstream platform `bc41f1bc23`, upstream rust-dashcore `40268cc040` and `c19973abb0` | All three are plain upstream commits | None — no forks | Frozen research probes; keep for reproducibility, delete only with the research report (§5) |
 | 5 transitive git sources in `rust/Cargo.lock` | via the platform and rust-dashcore pins | Upstream `dashpay/*` repos | None of ours | They follow the two fork pins; nothing to drop here directly (§6) |
 
@@ -43,7 +43,7 @@ repin, not before.
 ### Where it is pinned
 
 All eight lines are in `rust/Cargo.toml` (`[workspace.dependencies]`), at rev
-`fc18136c7520dec346e6b9e81ad9d9d1548131f2` of
+`272c47d916d5a3ec34093ebb3ebe0065f9c42828` of
 `https://github.com/PastaPastaPasta/platform`:
 
 | Crate | Line |
@@ -64,9 +64,10 @@ dashcore type.
 
 ### Closest upstream, and how far behind
 
-The rev is seven commits past `019555a032`: three that only change tests of
+The rev is eight commits past `019555a032`: three that only change tests of
 `platform-wallet`, so that they compile and pass again, three that move the
-rust-dashcore pin, and one that checks a shielded identity create's keys. `019555a032` is the head of `feat/desktop-retain-filters`
+rust-dashcore pin, one that checks a shielded identity create's keys, and one
+that pays the network's new minimum fee for asset locks. `019555a032` is the head of `feat/desktop-retain-filters`
 after two fork PRs merged into it: [PastaPastaPasta/platform#1](https://github.com/PastaPastaPasta/platform/pull/1)
 (`1360dfe68d`, the Shielded token journal hook and vault keyset entry point)
 and [PastaPastaPasta/platform#2](https://github.com/PastaPastaPasta/platform/pull/2)
@@ -93,6 +94,7 @@ one topic; appendix A lists every fork-only commit. "Upstream" is
 | Topic (why it exists) | Fork commits | Upstream status | Drop condition |
 |---|---|---|---|
 | Restore the asset-lock funding key pools (identity, invitation, address and shielded top-up keys) on a SQLite load, so a queued lock past the first gap window resumes and no used credit key is handed out again (#2275) | `475525a6f0` | **Not filed.** Fork PR [#2](https://github.com/PastaPastaPasta/platform/pull/2) only | File an upstream PR or record why it stays desktop-only |
+| Asset locks pay 100 duffs per byte, the minimum relay fee of Dash Core v24.1 (dashpay/dash#8303) | `272c47d916` | Merged as [#6499](https://github.com/dashpay/platform/pull/6499) (`429a000c31`), which also covers the other Core builders | Drops at the next repin to 5.2 |
 | Separate shielded receipts from same-batch sends and change | `5c86e7d5fc` | [#6886](https://github.com/dashpay/platform/pull/6886) | Repin to an upstream revision containing the receipt fix |
 | Export `AssetLockBuildAmount` so the host can build drain-all asset locks | `e3371ee509` | [#5784](https://github.com/dashpay/platform/pull/5784) closed unmerged; the export landed with [#6750](https://github.com/dashpay/platform/pull/6750), **merged** | Drops at the next repin |
 | Persist coins a block re-scan credits, incl. UTXO restore into the deriving account | 27 commits, `bcb17a4007`…`bed09ba7a1` (appendix A) | [#5792](https://github.com/dashpay/platform/pull/5792) closed unmerged; partly superseded by [#6847](https://github.com/dashpay/platform/pull/6847), **merged**. That one persists the coins a block credits to a known transaction, without the separate `rescan_utxos` field and store path | Before dropping: compare a re-scan below the stored checkpoint, reorgs, and a coin added to a transaction finalized without a record |

@@ -28,11 +28,11 @@ import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
 import { finishRestored, reportOf } from "./recovery";
 import { isHeldOp } from "../platform/move";
-import { fundingHeld, isAssetLockSpendable, refusesFunding } from "./send";
+import { fundingHeld, paysALock, refusesFunding } from "./send";
 import type { PlatformWorld } from "./pending";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { ShieldedWorld } from "./shielded";
-import { FIXTURE_NOW, secs } from "./wallet";
+import { FIXTURE_NOW, lockCoins, secs } from "./wallet";
 import { openVotes, voteOn } from "../dashpay/status";
 
 /** names.rs `MIN_LENGTH` and `MAX_LENGTH` (DP1-03's cap below DPNS's 63). */
@@ -115,6 +115,7 @@ export function existingNameQuote(dp: DashPayWorld, request: RegistrationRequest
     feeDuffs: 0,
     totalDuffs: 0,
     availableDuffs: 0,
+    tooManyCoins: false,
     remainingCredits: String(balance > credits ? balance - credits : 0n),
     writesCredits: String(credits),
     grant: { maxDuffs: 0, maxCredits: String(credits) },
@@ -295,7 +296,7 @@ export interface RegistrationDeps {
 
 /** The wallet's eligible coins for a `CoreBalance` funding (the quote's `availableDuffs`). */
 export function fundable(w: FixtureWallet): number {
-  return w.coins.filter(isAssetLockSpendable).reduce((total, coin) => total + coin.amount, 0);
+  return w.coins.filter(paysALock).reduce((total, coin) => total + coin.amount, 0);
 }
 
 /** PV13's smallest member, 0.03 Dash in credits: a plain name's Shielded registration (C-funding F14). */
@@ -378,6 +379,7 @@ export function shieldedQuote(label: string, s: ShieldedWorld | null | undefined
     remainingCredits: String(held > credits ? held - credits : 0n),
     writesCredits: String(credits),
     availableDuffs: 0,
+    tooManyCoins: false,
     grant: { maxDuffs: 0, maxCredits: String(denomination) },
     readiness,
     platform: null,
@@ -540,6 +542,7 @@ export function platformQuote(label: string, p: PlatformWorld | null, mainnet: b
     remainingCredits: String(plan.funding - credits),
     writesCredits: String(credits),
     availableDuffs: 0,
+    tooManyCoins: false,
     grant: { maxDuffs: 0, maxCredits: String(debit) },
     readiness: null,
     platform: { fundingCredits: String(plan.funding), feeCredits: String(plan.fee), feeReserveCredits: String(plan.reserve), debitCredits: String(debit) },
@@ -562,9 +565,14 @@ function platformDebit(dp: DashPayWorld, row: RegistrationStatus) {
 export function costs(label: string, temporaryLabel: string | null = null) {
   const contested = checkUsername(label).contested;
   const lockDuffs = contested ? 25_000_000 : 3_000_000;
-  const totalDuffs = lockDuffs + 2_260;
   const credits = !label ? 0n : contested && temporaryLabel !== null ? 2n * NAME_CREDITS : NAME_CREDITS;
-  return { contested, lockDuffs, feeDuffs: 2_260, totalDuffs, credits };
+  return { contested, lockDuffs, credits };
+}
+
+/** What `w` pays for a lock of `lockDuffs` (registration.rs `plan`): its fee, the total, and why its coins won't do. */
+export function lockPaidBy(w: FixtureWallet, lockDuffs: number) {
+  const { feeDuffs, refusal } = lockCoins(w.coins.filter(paysALock).map((c) => c.amount), lockDuffs);
+  return { feeDuffs, totalDuffs: lockDuffs + feeDuffs, refusal };
 }
 
 export function checkRegistration(request: RegistrationRequest) {
@@ -647,13 +655,15 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
     if (blocker) throw fail("registration.in_progress", "a registration is in progress", { kind: "draft", draft: blocker.draft });
     lookElsewhere(ctx, walletId, dp);
     if (plan) return startFromPlatform(ctx, walletId, request, grantId, plan);
-    const { totalDuffs, credits: names } = costs(request.label, request.temporaryLabel);
+    const { lockDuffs, credits: names } = costs(request.label, request.temporaryLabel);
+    const { totalDuffs, refusal } = lockPaidBy(w, lockDuffs);
     const credits = request.identityOnly ? CREATE_CREDITS : names;
     const g = d.grant(world, grantId, walletId, ["platformOp"]);
     if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
     const { maxDuffs, maxCredits } = g.grant.purpose;
-    if (maxDuffs < totalDuffs)
-      throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "funding", needed: String(totalDuffs), remaining: String(maxDuffs) });
+    // D30: the identity step needs a duff past the total.
+    if (maxDuffs < totalDuffs + 1)
+      throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "funding", needed: String(totalDuffs + 1), remaining: String(maxDuffs) });
     if (BigInt(maxCredits) < credits)
       throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(credits), remaining: maxCredits });
     if (w.coins.some(refusesFunding)) throw fail("registration.coins_locked", "coins locked");
@@ -662,6 +672,7 @@ export function registrationHandlers(d: RegistrationDeps): Handlers {
       const held = fundingHeld(world, w);
       throw fail("registration.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available, ...held });
     }
+    if (refusal) throw fail("invalid_argument", refusal);
 
     const [, lease] = d.newLease(ctx, walletId, "registration", [g]);
     d.setLease(ctx, { ...lease, fundsCommitted: true, budgets: lease.budgets.map((b) => (b.purpose === "funding" ? { ...b, spent: String(totalDuffs) } : b)) });

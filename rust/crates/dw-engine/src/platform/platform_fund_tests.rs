@@ -386,8 +386,8 @@ impl FundLib for FakeFund {
         Ok(self.spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session.fee_bound_worst(self.wallet, duffs).await
     }
 
     fn no_peers(&self) -> bool {
@@ -693,7 +693,7 @@ fn exact_grant(fx: &Fixture, duffs: u64) -> u64 {
     let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
     duffs
         + fx.engine
-            .block_on(async move { s.fee_bound_worst(wallet).await })
+            .block_on(async move { s.fee_bound_worst(wallet, duffs).await })
             .unwrap()
 }
 
@@ -934,9 +934,9 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
         "credits.coins_locked"
     );
     assert_eq!(
-        with(|l| l.coins = vec![20_000; 60]).unwrap_err(),
+        with(|l| l.coins = vec![34_000; 60]).unwrap_err(),
         CreditsError::TooManyInputs {
-            inputs: 51,
+            inputs: 52,
             max: 50
         }
     );
@@ -3693,7 +3693,11 @@ fn finish_all_with_only_a_shielded_lock_does_not_wait_on_the_bring_up() {
     let at = restored_lock(&engine, &s, wallet, shielded, grant(1));
     engine.block_on(async {
         let lease = s
-            .begin_lease(wallet, FlowKind::Shield, &[grant(1_001_000)])
+            .begin_lease(
+                wallet,
+                FlowKind::Shield,
+                &[grant(1_000_000 + crate::fees::asset_lock_fee_bound(1))],
+            )
             .await
             .unwrap();
         super::shielded_tests::record_deposit(&s, wallet, &lease, at).await;
