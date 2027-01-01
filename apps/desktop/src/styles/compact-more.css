@@ -139,6 +139,24 @@
   background-position: 4px 50%, 9px 50%;
 }
 
+/* A sheet's choice of long names (the formats of an export, the kinds of keys): they share its width, a name on two
+   lines, and at a large text size go onto more rows. Wider than the sheet, they moved all of it sideways. One weight,
+   so that a choice moves none of them. */
+[data-layout="compact"] .segments-wrap {
+  flex-wrap: wrap;
+}
+
+[data-layout="compact"] .segments-wrap > .segment {
+  flex: 1 1 min-content;
+  min-height: var(--ph-target);
+  padding-inline: 4px;
+  white-space: normal;
+}
+
+[data-layout="compact"] .segments-wrap > .segment[aria-pressed] {
+  font-weight: var(--ph-weight-medium);
+}
+
 /* A segmented choice runs the width of its row, under the row's name. */
 [data-layout="compact"] .page-settings .settings-row:has(> .segmented) {
   flex-direction: column;

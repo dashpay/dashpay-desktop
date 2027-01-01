@@ -145,6 +145,11 @@ pub struct ShieldedSyncInfo {
     /// an operation of it: before it is `established`, that balance is worth
     /// waiting for. `null` while the records can't be read.
     pub used: Option<bool>,
+    /// A pass scanned all of the account on this device, in this session or
+    /// an earlier one. Absent while that can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub looked_before: Option<bool>,
     /// A pass is running.
     pub syncing: bool,
     pub scan: Option<ShieldedScanProgress>,
@@ -166,6 +171,7 @@ impl From<engine::ShieldedSyncInfo> for ShieldedSyncInfo {
             account,
             established,
             used,
+            looked_before,
             syncing,
             scan,
             last_pass_failed,
@@ -177,6 +183,7 @@ impl From<engine::ShieldedSyncInfo> for ShieldedSyncInfo {
             account: account.map(Into::into),
             established,
             used,
+            looked_before,
             syncing,
             scan: scan.map(Into::into),
             last_pass_failed,
