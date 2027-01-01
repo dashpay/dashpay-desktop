@@ -489,6 +489,27 @@ for (const from of [844, 915])
     expect(await at640()).toEqual(inTime);
   });
 
+// The PIN half typed as the screen gets shorter (a split screen, a rotation): the digits in stay in, the keys and Total
+// stay on screen, and the next digit counts, typed on a keyboard with the focus still on the sheet's × or tapped.
+for (const by of ["keyboard", "finger"] as const)
+  test(`three paid, two digits of the PIN in by ${by}, the screen 844 → 640 tall: the keys stay, and the next digit counts`, async ({ page }, info) => {
+    const insets = "&safeTop=24&safeBottom=16";
+    await longReview(page, 390, 844, insets, os(info.project.name), REVIEWS["three paid"]);
+    await page.waitForTimeout(1000);
+    const dots = page.getByTestId("pay-confirm-pin-dots");
+    const digit = (d: string) => (by === "keyboard" ? page.keyboard.press(d) : page.getByTestId(`pay-confirm-pin-key-${d}`).tap());
+    await digit("1");
+    await digit("2");
+    await expect(dots).toHaveAttribute("data-count", "2");
+    await page.setViewportSize({ width: 390, height: 640 });
+    await page.waitForTimeout(1200);
+    await expect(dots).toHaveAttribute("data-count", "2");
+    expect(await seen(page, ["pay-confirm-fee", "pay-confirm-total"])).toEqual({ "pay-confirm-fee": true, "pay-confirm-total": true });
+    expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
+    await digit("3");
+    await expect(dots).toHaveAttribute("data-count", "3");
+  });
+
 // A block above the pad that changes while the sheet slides is measured where the slide has it, a hair beside where it
 // ends: the review still scrolls to the whole pixel, and nothing of what goes under the facts shows below them.
 test("measured at any point of the sheet's slide, the review leaves nothing showing under its facts", async ({ page }, info) => {

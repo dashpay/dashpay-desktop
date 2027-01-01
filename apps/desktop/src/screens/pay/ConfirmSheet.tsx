@@ -410,20 +410,20 @@ export function ConfirmSheet({
   // drawn as it then stays, Send in its place (not yet pressable, its spinner showing the reading) with no line under
   // it, the reading also said out of sight, so the sheet keeps one height from opening to the prompt (B-19).
   const promptAhead = compact && pinWallet && !pinGone && pinBiometric && !!actions.send && (!policyKnown || !waitKnown);
-  // A short phone at a large text size: the review is taller than its sheet (#2436). While the pad shows, the
-  // review's facts stay on screen above it, the card stuck at the top of the sheet's body with what lies between
-  // it and the pad scrolling under it. Where the card (who is paid, the fee, Total) and the whole pad fit, the
-  // pad is scrolled whole into view at once, the headline amount (which Total states) scrolled away, and the
-  // edge things scroll under stops between two blocks or rows, never across one, the room that takes added
-  // under the pad. Where they miss it by a little, the card's rows stand closer. Where they still do not (three
-  // people paid or more on a short phone), the review opens at its top
-  // as it would without the pad: every payee is read on the way down, and the fee and Total stay pinned while
-  // they scroll away, down to the whole pad. Which of the two is decided before the pad's first frame, and again
-  // only when the screen changes size. Fitted before the pad's first frame, again when what lies above the pad
-  // changes size (a note arriving), and while the sheet settles (the form's keypad going): checked each frame,
-  // and on a timer in case frames stall, until three quarters of a second pass with nothing changed. Nothing runs
-  // at rest.
+  // A short phone at a large text size: the review is taller than its sheet (#2436). While the pad shows, the review's
+  // facts stay on screen above it, the card stuck at the top of the sheet's body with what lies between it and the pad
+  // scrolling under it. Where the card (who is paid, the fee, Total) and the whole pad fit, the pad is scrolled whole
+  // into view at once, the headline amount (which Total states) scrolled away, and the edge things scroll under stops
+  // between two blocks or rows, never across one, the room that takes added under the pad. Where they miss it by a
+  // little, the card's rows stand closer. Where they still do not (three people paid or more on a short phone), the
+  // review opens at its top as it would without the pad: every payee is read on the way down, and the fee and Total
+  // stay pinned while they scroll away, down to the whole pad. With digits of the PIN already in, it stays at the pad.
+  // Which of the two is decided before the pad's first frame, and again only when the screen changes size. Fitted
+  // before the pad's first frame, again when what lies above the pad changes size (a note arriving), and while the
+  // sheet settles (the form's keypad going): checked each frame, and on a timer in case frames stall, until three
+  // quarters of a second pass with nothing changed. Nothing runs at rest.
   const credential = useRef<HTMLDivElement>(null);
+  const pinDigits = useRef(0);
   const padShown = compact && (padAhead || pinPad);
   // Why it can't be sent yet, said on a phone where its PIN pad will be: nothing above the pad is sure to be in view.
   const padHeld = compact && pinPad && syncHold !== null && !busy;
@@ -453,6 +453,7 @@ export function ConfirmSheet({
         // (not where the sheet's slide has it yet) to the screen's foot.
         let laidOut = 0;
         for (let el: HTMLElement | null = body; el; el = el.offsetParent as HTMLElement | null) laidOut += el.offsetTop;
+        const deciding = whole === null;
         const together = () => facts.offsetHeight + gap + block.offsetHeight + parseFloat(style.paddingBottom);
         if (whole === null) {
           const fits = () => together() <= window.innerHeight - laidOut;
@@ -469,7 +470,8 @@ export function ConfirmSheet({
         const fee = facts.querySelector<HTMLElement>('[data-testid="pay-confirm-fee"]');
         form.style.setProperty("--facts-pinned-top", whole || !fee ? "0px" : `${-fee.offsetTop}px`);
         if (!whole) {
-          if (left > 0 && !userScrolls) body.scrollTop = 0;
+          if (deciding && pinDigits.current > 0) body.scrollTop = body.scrollHeight;
+          else if (left > 0 && !userScrolls) body.scrollTop = 0;
           left = -1;
           fitted = sized();
           return;
@@ -644,6 +646,7 @@ export function ConfirmSheet({
       return !pinRefused.current;
     },
   });
+  pinDigits.current = pinEntry.count;
   // The last digit sends: it waits as Send does. The digits before it stay, and take no wait.
   const padEntry = countdown > 0 && pinEntry.count === pinLength - 1 ? { ...pinEntry, press: () => undefined } : pinEntry;
   // Digits typed for a payee the review names otherwise now are typed again; a username that is only
