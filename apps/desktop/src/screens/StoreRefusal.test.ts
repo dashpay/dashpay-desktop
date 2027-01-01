@@ -15,6 +15,7 @@ import type { Backend } from "../api/backend";
 import { BackendContext, keys } from "../api/queries";
 import { NOT_PRIVATE_REASONS, RESTORE_CAUSES, RESTORE_HOLD_CAUSES, type NotPrivateData, type RestoreState, type StoreRefusedData, type StoreRestoreData, type StoreScreen } from "../api/storeOpen";
 import { App } from "../app/App";
+import { installDeviceBridge, webDeviceInfo } from "../app/device";
 import { DEFAULT_PREFS, ui } from "../app/ui";
 import {
   notPrivateFailure,
@@ -36,6 +37,7 @@ import { pendingHandlers } from "../fixture/pending";
 import { buildWorld } from "../fixture/scenarios";
 import { t } from "../i18n";
 import { flatten } from "../i18n/core";
+import { variantBase } from "../i18n/deviceCopy";
 import { en } from "../i18n/en";
 import {
   buttonAction,
@@ -184,10 +186,48 @@ describe("the store refusal screen", () => {
 
   it("has every refusal line and button copy.rs names in its catalog, verbatim", () => {
     const named = new Map([...COPY_RS.matchAll(/(?:line|button)\(\s*"(storeUpgrade\.refused\.[\w.]+)",\s*"((?:[^"\\]|\\.)*)",?\s*\)/g)].map((m) => [m[1], m[2]]));
-    const catalog = [...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.refused."));
+    const catalog = [...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.refused.") && variantBase(k) === null);
     expect(named.size).toBeGreaterThan(20);
     expect(catalog.sort()).toEqual([...named.keys()].sort());
     for (const [key, english] of named) expect(ENGLISH.get(key), key).toBe(english);
+  });
+
+  describe("on a phone, where removing the app deletes the wallet data", () => {
+    const back = /reinstall|install (?:that|the latest) version|(?:an|any) earlier version|earlier versions|version you used before/i;
+    const phone = (os: "ios" | "android") => installDeviceBridge({ info: webDeviceInfo("", `?device=${os}`) });
+    afterEach(() => installDeviceBridge({ info: webDeviceInfo("", "") }));
+
+    it("never sends the person back to an earlier version", () => {
+      const texts = (k: string) => [ENGLISH.get(k)].filter((m): m is string => typeof m === "string");
+      const sending = [...ENGLISH.keys()].filter((k) => /^(?:storeUpgrade|app\.openFailure)\./.test(k) && variantBase(k) === null && texts(k).some((m) => back.test(m) || /open it with that version/i.test(m)));
+      expect(sending.length).toBeGreaterThan(8);
+      for (const key of sending) {
+        const [text] = texts(`${key}@mobile`);
+        expect(text, key).toBeDefined();
+        expect(text, key).not.toMatch(back);
+      }
+    });
+
+    it.each(["ios", "android"] as const)("says on every refusal not to remove the app (%s)", (os) => {
+      phone(os);
+      for (const [name, refusal] of FIXTURES) {
+        const html = renderRefusal(refusal);
+        expect(html, name).toContain(escaped("Don't remove the app: that deletes the wallet data on this phone"));
+        expect(html, name).not.toMatch(back);
+        expect(html, name).not.toContain("DashPay Desktop");
+      }
+    });
+
+    it("offers Report a problem where a computer's way out is the earlier version", () => {
+      const refusal = STORE_SCREENS.refusedPrevious(FOLDER);
+      const report = "store-refused-button-storeUpgrade.refused.report";
+      expect(button(renderRefusal(refusal), report)).toBeNull();
+      phone("android");
+      const html = renderRefusal(refusal);
+      expect(button(html, report)?.label).toBe("Report a problem");
+      expect(html.indexOf(report)).toBeLessThan(html.indexOf("store-refused-button-storeUpgrade.refused.quit"));
+      expect(html).toContain('data-testid="store-refused-issues-hint"');
+    });
   });
 
   it("marks the keys copy.rs lists as pending MG as pending in its catalog", () => {
@@ -329,7 +369,7 @@ describe("the retry screen", () => {
     const key = (name: string) => new RegExp(`const ${name}: Button = button\\("([^"]+)"`).exec(COPY_RS)?.[1];
     expect(RETRY_BUTTONS).toEqual([key("REPORT"), key("QUIT")]);
     for (const k of RETRY_BUTTONS) expect(buttonAction(k), k).not.toBeNull();
-    expect([...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.retry.")).sort()).toEqual(["storeUpgrade.retry.noSpace.text", "storeUpgrade.retry.noSpace.title"]);
+    expect([...ENGLISH.keys()].filter((k) => k.startsWith("storeUpgrade.retry.") && variantBase(k) === null).sort()).toEqual(["storeUpgrade.retry.noSpace.text", "storeUpgrade.retry.noSpace.title"]);
   });
 
   for (const theme of THEMES)

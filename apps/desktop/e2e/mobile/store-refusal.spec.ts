@@ -1,0 +1,64 @@
+// The screens instead of the wallet on a phone: removing the app deletes the wallet data there and no
+// earlier version can be installed, so none sends the person back to one; Report a problem opens the
+// report with the app's log, which the share sheet takes.
+
+import { fixtureUrl } from "../helpers";
+import { expect, test, type Page } from "./base";
+
+const BACK = /reinstall|earlier version|version you used before/i;
+const KEEP = "Don't remove the app: that deletes the wallet data on this phone";
+const osOf = (project: string) => (project.startsWith("android") ? "android" : "ios");
+
+const SCREENS = [
+  ["refusedPrevious", "&openRefused=refusedPrevious", "store-refused"],
+  ["refusedSupport", "&openRefused=refusedSupport", "store-refused"],
+  ["refusedRestore", "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused"],
+  ["retiredBackup", "&openRefused=retiredBackup", "store-refused"],
+  ["retry", "&openRetry=yes", "store-retry"],
+  ["incomplete", "&openRestore=incomplete:other", "store-restore"],
+] as const;
+
+async function open(page: Page, project: string, extra: string, testId: string) {
+  await page.goto(fixtureUrl("funded", "light", `&device=${osOf(project)}${extra}`));
+  await page.getByTestId(testId).waitFor();
+}
+
+for (const [name, extra, testId] of SCREENS)
+  test(`${name}: says to keep the app, and every button can be reached on a small phone with large text`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await open(page, info.project.name, `${extra}&textScale=1.5`, testId);
+    const text = page.getByTestId(`${testId}-text`);
+    await expect(text).toContainText("Don't remove the app");
+    await expect(text).not.toContainText(BACK);
+    await expect(text).not.toContainText("DashPay Desktop");
+    for (const button of await page.getByTestId(testId).locator("button").all()) {
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 1 });
+      await button.click({ trial: true });
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  });
+
+test("a file only the earlier version opens offers the report with the app's log, and the share sheet takes it", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __shared: unknown[] };
+    w.__shared = [];
+    navigator.share = async (data) => void w.__shared.push(data);
+  });
+  await open(page, info.project.name, "&openRefused=refusedPrevious", "store-refused");
+  await expect(page.getByTestId("store-refused-text")).toContainText(KEEP);
+  await expect(page.getByTestId("store-refused").locator("button")).toHaveText(["Report a problem", "Quit"]);
+  await page.getByTestId("store-refused-button-storeUpgrade.refused.report").tap();
+  await expect(page.getByTestId("contact-support-diagnostics")).toContainText("Logs: attached.");
+  await page.getByTestId("contact-support-share").tap();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __shared: { supportLog?: boolean }[] }).__shared.map((s) => s.supportLog))).toEqual([true]);
+});
+
+test("Restore earlier data says the data is upgraded again", async ({ page }, info) => {
+  await open(page, info.project.name, "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused");
+  await page.getByTestId("store-refused-button-storeUpgrade.refused.restore").tap();
+  const text = page.getByTestId("restore-confirm-text");
+  await expect(text.first()).toContainText("and upgrades it again");
+  await expect(text.first()).toContainText("Don't remove the app: that deletes it");
+  for (const paragraph of await text.all()) await expect(paragraph).not.toContainText(BACK);
+});
