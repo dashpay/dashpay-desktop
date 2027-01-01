@@ -5601,6 +5601,27 @@ fn one_answer_of_a_network_started_over_leaves_no_trace() {
     w.quote(WithdrawAmount::All).unwrap();
 }
 
+/// #643: the app stopped between the two reads: the moves, the rows and the last
+/// read are as they were, and one more read alone doesn't count either.
+#[test]
+fn an_app_stopped_between_the_two_reads_starts_over_with_both() {
+    let (mut w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let before = (w.moves(), w.rows_and_baseline());
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(|net| {
+        net.stop_in_read.store(true, Ordering::SeqCst)
+    }));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.activity())).unwrap_err();
+    w.reopen();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
+        net.height.store(4_999, Ordering::SeqCst);
+        net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+    }));
+    w.activity();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+}
+
 /// The mark of an old chain in a done move is read as a height nowhere: it
 /// settles nothing, shows nothing and is stored and read back as it is.
 #[test]
