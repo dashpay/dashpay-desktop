@@ -12244,7 +12244,11 @@ fn a_balance_read_ends_a_scan_that_reads_nothing() {
             assert_eq!((status.ready, status.balance), (true, NOTE));
             assert_eq!(status.last_sync_at, before.last_sync_at);
             assert!(pass.await.unwrap());
-            assert_eq!(looked().await, Some(false), "a scan that was ended is no look");
+            assert_eq!(
+                looked().await,
+                Some(false),
+                "a scan that was ended is no look"
+            );
             if !parked_on_a_quorum {
                 let info = dp.shielded_sync_info().await.unwrap();
                 let status = dp.shielded_status().await.unwrap();
