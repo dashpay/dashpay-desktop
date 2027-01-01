@@ -417,7 +417,8 @@ export function ConfirmSheet({
   // between two blocks or rows, never across one, the room that takes added under the pad. Where they miss it by a
   // little, the card's rows stand closer. Where they still do not (three people paid or more on a short phone), the
   // review opens at its top as it would without the pad: every payee is read on the way down, and the fee and Total
-  // stay pinned while they scroll away, down to the whole pad. With digits of the PIN already in, it stays at the pad.
+  // stay pinned while they scroll away, down to the whole pad. Where those and the pad do not fit either (the
+  // narrowest phone, the largest text), Total alone stays. With digits of the PIN already in, it stays at the pad.
   // Which of the two is decided before the pad's first frame, and again only when the screen changes size. Fitted
   // before the pad's first frame, again when what lies above the pad changes size (a note arriving), and while the
   // sheet settles (the form's keypad going): checked each frame, and on a timer in case frames stall, until three
@@ -454,9 +455,11 @@ export function ConfirmSheet({
         let laidOut = 0;
         for (let el: HTMLElement | null = body; el; el = el.offsetParent as HTMLElement | null) laidOut += el.offsetTop;
         const deciding = whole === null;
-        const together = () => facts.offsetHeight + gap + block.offsetHeight + parseFloat(style.paddingBottom);
+        const room = window.innerHeight - laidOut;
+        const under = gap + block.offsetHeight + parseFloat(style.paddingBottom);
+        const together = () => facts.offsetHeight + under;
         if (whole === null) {
-          const fits = () => together() <= window.innerHeight - laidOut;
+          const fits = () => together() <= room;
           form.removeAttribute("data-facts-close");
           whole = fits();
           if (!whole) {
@@ -467,8 +470,9 @@ export function ConfirmSheet({
         }
         // Pinned whole only while the body has room for it and the pad now (the form's keypad may still be going).
         form.toggleAttribute("data-facts-pinned", !whole || together() <= body.clientHeight);
-        const fee = facts.querySelector<HTMLElement>('[data-testid="pay-confirm-fee"]');
-        form.style.setProperty("--facts-pinned-top", whole || !fee ? "0px" : `${-fee.offsetTop}px`);
+        const rows = ["pay-confirm-fee", "pay-confirm-total"].map((id) => facts.querySelector<HTMLElement>(`[data-testid="${id}"]`)).filter((row) => row !== null);
+        const from = rows.find((row) => facts.offsetHeight - row.offsetTop + under <= room) ?? rows.at(-1);
+        form.style.setProperty("--facts-pinned-top", whole || !from ? "0px" : `${-from.offsetTop}px`);
         if (!whole) {
           if (deciding && pinDigits.current > 0) body.scrollTop = body.scrollHeight;
           else if (left > 0 && !userScrolls) body.scrollTop = 0;

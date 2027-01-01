@@ -510,6 +510,59 @@ for (const by of ["keyboard", "finger"] as const)
     await expect(dots).toHaveAttribute("data-count", "3");
   });
 
+const reviewBody = (page: Page) => page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
+
+test("three paid, two digits of the PIN in, the screen shorter: who is paid is a scroll away, and the digits stay; taller again, all is as before", async ({ page }, info) => {
+  const insets = "&safeTop=24&safeBottom=16";
+  await longReview(page, 390, 844, insets, os(info.project.name), REVIEWS["three paid"]);
+  await page.waitForTimeout(1000);
+  const dots = page.getByTestId("pay-confirm-pin-dots");
+  const at = async () => {
+    const { pinTop, scroll, ch, sh } = await fitState(page);
+    return { pinTop, scroll, ch, sh };
+  };
+  const tall = await at();
+  for (const d of "12") await page.getByTestId(`pay-confirm-pin-key-${d}`).tap();
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.waitForTimeout(1200);
+  const body = reviewBody(page);
+  const drag = async (by: number) => {
+    const box = (await body.boundingBox())!;
+    const cdp = info.project.name.startsWith("android") ? await page.context().newCDPSession(page) : null;
+    if (!cdp) return void (await body.evaluate((b, by) => (b.dispatchEvent(new Event("touchstart")), b.scrollBy(0, by)), by));
+    const touch = (type: string, y: number) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: type === "touchEnd" ? [] : [{ x: box.x + 40, y }] });
+    const from = box.y + (by < 0 ? 40 : box.height - 40);
+    await touch("touchStart", from);
+    for (let i = 1; i <= 12; i++) await touch("touchMove", from - (by * i) / 12);
+    await touch("touchEnd", from - by);
+  };
+  await drag(-400);
+  await expect.poll(() => seen(page, ["pay-confirm-recipient-0", "pay-confirm-recipient-1", "pay-confirm-recipient-2"])).toEqual({ "pay-confirm-recipient-0": true, "pay-confirm-recipient-1": true, "pay-confirm-recipient-2": true });
+  await expect(dots).toHaveAttribute("data-count", "2");
+  await drag(400);
+  await expect.poll(() => ALL_KEYS(page, safeArea(insets)), { message: "keys not whole or covered, back at the pad" }).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(1200);
+  await expect(dots).toHaveAttribute("data-count", "2");
+  expect(await at()).toEqual(tall);
+  expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered on the tall screen").toEqual([]);
+});
+
+// The narrowest phone at the largest text, with little height: the dots and the keys come first, then Total, then the fee.
+for (const to of [568, 520, 480])
+  test(`three paid, two digits of the PIN in, 320 wide at text size 1.5, the screen 844 → ${to} tall: the dots, every key and Total whole`, async ({ page }, info) => {
+    const insets = "&safeTop=24&safeBottom=16";
+    await longReview(page, 320, 844, insets, os(info.project.name), { ...REVIEWS["three paid"], scale: "1.5" });
+    await page.waitForTimeout(1000);
+    await reviewBody(page).evaluate((b) => (b.dispatchEvent(new Event("touchstart")), b.scrollTo({ top: b.scrollHeight })));
+    for (const d of "12") await page.getByTestId(`pay-confirm-pin-key-${d}`).tap();
+    await page.setViewportSize({ width: 320, height: to });
+    await page.waitForTimeout(1200);
+    await expect(page.getByTestId("pay-confirm-pin-dots")).toHaveAttribute("data-count", "2");
+    expect(await ALL_KEYS(page, safeArea(insets)), "keys or dots not whole or covered").toEqual([]);
+    expect(await seen(page, ["pay-confirm-total"])).toEqual({ "pay-confirm-total": true });
+  });
+
 // A block above the pad that changes while the sheet slides is measured where the slide has it, a hair beside where it
 // ends: the review still scrolls to the whole pixel, and nothing of what goes under the facts shows below them.
 test("measured at any point of the sheet's slide, the review leaves nothing showing under its facts", async ({ page }, info) => {
