@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "İmzala/doğrula",
   "transfer.amountIn": "Tutar ({unit})",
   "transfer.balanceNotKnown": "bakiye bilinmiyor",
+  "transfer.cancelTooLate": "İptal için artık çok geç. Transfer zaten sürüyor.",
   "transfer.changed": "Bakiyeniz veya ücret değişti. Hiçbir şey gönderilmedi. Tutarı kontrol edip devam edin.",
   "transfer.changedWhole": "Bakiyeniz veya ücret değişti. Hiçbir şey gönderilmedi. Yeni tutarları kontrol edip devam edin.",
   "transfer.checkLate": "Son kontrol çok uzun sürdü, bu yüzden hiçbir şey gönderilmedi. Tekrar deneyin.",

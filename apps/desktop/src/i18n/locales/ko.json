@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "서명/검증",
   "transfer.amountIn": "금액 ({unit})",
   "transfer.balanceNotKnown": "잔액을 알 수 없음",
+  "transfer.cancelTooLate": "취소하기에는 너무 늦었습니다. 이체가 이미 진행 중입니다.",
   "transfer.changed": "잔액 또는 수수료가 변경되었습니다. 아무것도 전송되지 않았습니다. 금액을 확인한 후 계속하세요.",
   "transfer.changedWhole": "잔액 또는 수수료가 변경되었습니다. 아무것도 전송되지 않았습니다. 새 금액을 확인한 후 계속하세요.",
   "transfer.checkLate": "최종 확인이 너무 오래 걸려 아무것도 전송되지 않았습니다. 다시 시도하세요.",

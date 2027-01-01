@@ -472,8 +472,9 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
       }
       const network = world.launch.network.dirName;
       const progress = (MOVE_COMMANDS.has(key) && walletId && typeof progressId === "number")
-        ? (stage: MoveStage, status: MoveProgressStatus) => ctx.emit({
+        ? (stage: MoveStage, status: MoveProgressStatus, approved = false) => ctx.emit({
           kind: "moveProgress", network, walletId, progressId, stage, status,
+          canCancel: stage === "checkTransfer" && status.kind === "running" && !approved,
         })
         : null;
       // A held call that is set to fail fails late, as it answers.
@@ -490,7 +491,8 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         progress("checkTransfer", { kind: "running" });
         const cancelled = await Promise.race([inCheck.promise.then(() => false), new Promise<boolean>((r) => checks.set(progressId!, () => r(true)))]);
         checks.delete(progressId!);
-        if (cancelled) {
+        if (!cancelled) progress("checkTransfer", { kind: "running" }, true);
+        else {
           progress("checkTransfer", { kind: "failed", code: "platform.cancelled" });
           throw { code: "platform.cancelled", message: "fixture: cancelled before anything was sent", data: null } satisfies AppError;
         }

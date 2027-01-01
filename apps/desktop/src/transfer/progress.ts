@@ -2,7 +2,7 @@ import { isAppError, type Backend } from "../api/backend";
 import type { AppEvent, MoveProgressStatus, MoveStage } from "../api/generated/types";
 
 export type MoveProgressEvent = Extract<AppEvent, { kind: "moveProgress" }>;
-export type MoveProgressUpdate = Pick<MoveProgressEvent, "progressId" | "stage" | "status">;
+export type MoveProgressUpdate = Pick<MoveProgressEvent, "progressId" | "stage" | "status" | "canCancel">;
 export type MoveStep = { stage: MoveStage; state: "upcoming" | "current" | "done" | "waiting" } | { stage: MoveStage; state: "failed"; code?: string };
 
 export const CORE_TO_PLATFORM_STAGES = ["checkTransfer", "coreAssetLock", "platformSubmission", "creditPlatform"] as const satisfies readonly MoveStage[];
@@ -27,8 +27,10 @@ export type CheckEnd = "late" | "changed" | null;
 export class MoveCheck {
   private id: number | undefined;
   private asked = false;
-  /** The engine said that it is too late to cancel. */
+  /** The engine said that nothing stops the move any more. */
   private past = false;
+  /** The user asked to cancel it after that. */
+  tooLate = false;
 
   constructor(
     private readonly api: Partial<Pick<Backend, "cancelMoveCheck">>,
@@ -39,22 +41,28 @@ export class MoveCheck {
     this.id = progressId;
     this.asked = false;
     this.past = false;
+    this.tooLate = false;
   }
 
-  /** Whether Cancel may still stop the move that runs, at `stage` (`undefined`: none heard of yet). */
-  canCancel(stage: MoveStage | undefined): boolean {
-    return this.api.cancelMoveCheck !== undefined && this.id !== undefined && !this.past && (stage === undefined || stage === "checkTransfer");
+  /** What the engine says of the move that runs: once nothing stops it, no later or earlier word changes that. */
+  heard({ progressId, canCancel }: MoveProgressUpdate) {
+    if (progressId === this.id && !canCancel) this.past = true;
   }
 
-  /** Asks the engine to end the move. The move's own call says that it did. */
+  /** Whether Cancel may still stop the move that runs. */
+  get canCancel(): boolean {
+    return this.api.cancelMoveCheck !== undefined && this.id !== undefined && !this.past;
+  }
+
+  /** Asks the engine to end the move. The move's own call says that it did. Without an answer Cancel stays. */
   async cancel(changed: () => void): Promise<void> {
     const id = this.id;
     if (id === undefined || this.asked) return;
     this.asked = true;
-    const stopped = await this.api.cancelMoveCheck!(this.walletId, id).catch(() => false);
+    const stopped = await this.api.cancelMoveCheck!(this.walletId, id).catch(() => null);
     if (this.id !== id) return;
-    this.past = !stopped;
-    this.asked = stopped;
+    this.asked = stopped === true;
+    if (stopped === false) this.past = this.tooLate = true;
     changed();
   }
 

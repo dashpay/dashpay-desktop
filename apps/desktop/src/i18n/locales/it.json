@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "Firma/verifica",
   "transfer.amountIn": "Importo ({unit})",
   "transfer.balanceNotKnown": "saldo sconosciuto",
+  "transfer.cancelTooLate": "È troppo tardi per annullare. Il trasferimento è già in corso.",
   "transfer.changed": "Il saldo o la commissione sono cambiati. Non è stato inviato nulla. Controlla l’importo, poi continua.",
   "transfer.changedWhole": "Il saldo o la commissione sono cambiati. Non è stato inviato nulla. Controlla le nuove cifre, poi continua.",
   "transfer.checkLate": "Il controllo finale ha richiesto troppo tempo, quindi non è stato inviato nulla. Riprova.",

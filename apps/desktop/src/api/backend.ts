@@ -12,7 +12,7 @@ import type { SyncWait, WifiAnswer } from "./generated/types";
 import type { SharedBackup } from "./generated/types";
 import type { ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind } from "./generated/types";
 import type { KeyImportLine, MnWithdrawal, MnWithdrawalMark, MnWithdrawalQuote, MnWithdrawalRequest, MnWithdrawalReview } from "./generated/types";
-import type { HeldTransaction, MovePurposeName, PaymentSyncName } from "./generated/types";
+import type { HeldTransaction, MovePurposeName, PaymentSyncName, ReviewedMove } from "./generated/types";
 
 export interface Backend {
   readonly kind: "tauri" | "fixture";
@@ -143,7 +143,7 @@ export interface Backend {
   /** The most a spend of `kind` moves out of Shielded now: in one transition, and in a move of several. */
   shieldedMost(walletId: string, kind: ShieldedSpendKind): Promise<ShieldedMost>;
   /** `purchase`: the payment a move to the Dash wallet is made for (`purchaseMoves`); `purpose` of any other. */
-  shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId?: number, purchase?: PurchaseIntent, purpose?: MovePurposeName): Promise<ShieldedMoveOutcome>;
+  shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId?: number, purchase?: PurchaseIntent, purpose?: MovePurposeName, reviewed?: ReviewedMove): Promise<ShieldedMoveOutcome>;
   /** Runs the rest of an unfinished move under a grant of at least what is left of its reviewed total. */
   shieldedMoveFinish(walletId: string, id: string, grant: string, progressId?: number): Promise<ShieldedMoveOutcome>;
   /** Ends the move between balances `progressId` names while it is still checked: `true` when nothing of it was signed, and nothing will be. */

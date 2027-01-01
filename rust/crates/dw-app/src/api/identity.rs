@@ -46,7 +46,7 @@ use self::registration::{
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
 pub(crate) use self::shielded::{FinishReviewData, KnownPayee, PaidFrom};
 use self::shielded::{
-    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
+    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ReviewedMove, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress, ShieldedFundraising,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
     ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, ShieldedViewingKey, StuckShieldFunding,
@@ -1646,7 +1646,9 @@ commands! {
     /// `purchase`: the payment a move to the Dash wallet is for.
     /// `purpose` of any other: what is not said is a payment, refused while
     /// the sync is not running (`platform.sync_not_ready`) before `grant` is
-    /// used, as a gift card's is.
+    /// used, as a gift card's is. `reviewed`: what the user's own move showed;
+    /// one that comes to anything else by now is `shielded.coins_changed`, its
+    /// `grant` not used.
     #[facade("DashPay::shielded_move")]
     fn shielded_move(
         state,
@@ -1658,10 +1660,11 @@ commands! {
         progress_id: Option<u32>,
         purchase: Option<PurchaseIntent>,
         purpose: Option<MovePurposeName>,
+        reviewed: Option<ReviewedMove>,
     ) -> ShieldedMoveOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&credits)?;
-        let what = MovePurposeName::what(purpose, purchase);
+        let what = MovePurposeName::what(purpose, purchase, reviewed);
         Ok(dashpay
             .shielded_move(
                 to.into(),

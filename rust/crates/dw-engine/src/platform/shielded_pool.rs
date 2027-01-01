@@ -2654,7 +2654,7 @@ async fn spend(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    credits: u64,
+    (credits, reviewed): (u64, Option<super::ReviewedMove>),
     grant: &str,
     to: &To,
     memo: [u8; MEMO_BYTES],
@@ -2662,7 +2662,11 @@ async fn spend(
     let flow = FlowKind::ShieldedSpend;
     let redeems = session.lease_for(&wallet, grant).is_none();
     let of = (credits, to.quoting());
-    let armed = arm(session, wallet, lib, of, grant, flow).await?;
+    let as_reviewed = |quote: &ShieldedSpendQuote, _: &[ShieldedNote]| {
+        reviewed.map_or(Ok(()), |reviewed| reviewed.check(quote))
+    };
+    let check = (None, as_reviewed);
+    let armed = arm_checked(session, wallet, lib, of, grant, flow, check).await?;
     let lease = armed.lease.clone();
     let sent = send_armed(session, wallet, lib, armed, to, memo).await;
     if redeems && sent.as_ref().is_err_and(super::shielded_move::held_back) {
@@ -2683,24 +2687,13 @@ pub(super) async fn arm<'s>(
     grant: &str,
     flow: FlowKind,
 ) -> Result<Armed<'s>, ShieldedError> {
-    arm_checked(
-        session,
-        wallet,
-        lib,
-        spend,
-        grant,
-        flow,
-        None::<(u32, SpendCheck)>,
-    )
-    .await
+    let any = (None, |_: &ShieldedSpendQuote, _: &[ShieldedNote]| Ok(()));
+    arm_checked(session, wallet, lib, spend, grant, flow, any).await
 }
 
-/// What [`arm_checked`] asks of a spend's quote and the notes it selects from.
-pub(super) type SpendCheck = fn(&ShieldedSpendQuote, &[ShieldedNote]) -> Result<(), ShieldedError>;
-
-/// [`arm`], with the spend's account forced and `check` asked of the quote
-/// and that account's notes under the hold, before the grant's cap is read
-/// or the grant redeemed, so its refusal keeps the grant. A forced account
+/// [`arm`], with the spend's account forced if one is named, and `check` asked
+/// of the quote and its account's notes under the hold, before the grant's cap
+/// is read or the grant redeemed, so its refusal keeps the grant. A forced account
 /// that cannot fund the spend refuses it: another account is never
 /// quoted.
 pub(super) async fn arm_checked<'s>(
@@ -2710,10 +2703,10 @@ pub(super) async fn arm_checked<'s>(
     (credits, quoting): (u64, Quoting<'_>),
     grant: &str,
     flow: FlowKind,
-    check: Option<(
-        u32,
+    (source, check): (
+        Option<u32>,
         impl FnOnce(&ShieldedSpendQuote, &[ShieldedNote]) -> Result<(), ShieldedError>,
-    )>,
+    ),
 ) -> Result<Armed<'s>, ShieldedError> {
     // Again under the wallet's lock, before the quote, the grant or a key.
     unhooked(lib).await?;
@@ -2728,24 +2721,20 @@ pub(super) async fn arm_checked<'s>(
     // redeemed, so every refusal keeps it: a fee above what the grant
     // confirmed is `platform.grant_exceeded`, nothing signed (Opus r1 m1).
     super::shielded_move::settle_for_spend(session, wallet, lib).await?;
-    let source = check.as_ref().map(|(account, _)| *account);
     let (account, quote) = match quoting {
         Quoting::Send(text) => send_quote_source(lib, text, credits, source).await?,
         Quoting::Token(payment) => (SHIELDED_ACCOUNT, token_plan(lib, payment).await?),
         Quoting::Withdraw(_) => unshield_plan_source(lib, credits, source).await?,
         Quoting::Unshield => unshield_to_platform_plan(lib, credits, source).await?,
     };
-    if let Some((forced, check)) = check {
-        if account != forced {
-            return Err(ShieldedError::CoinsChanged);
-        }
-        let notes = lib
-            .spend_sources()
-            .await?
-            .remove(&forced)
-            .unwrap_or_default();
-        check(&quote, &notes)?;
+    if source.is_some_and(|forced| account != forced) {
+        return Err(ShieldedError::CoinsChanged);
     }
+    let notes = match source {
+        Some(forced) => lib.spend_sources().await?.remove(&forced),
+        None => None,
+    };
+    check(&quote, &notes.unwrap_or_default())?;
     let remaining = grant_cap(session, wallet, grant, BudgetPurpose::Credits).await?;
     if quote.total_credits > remaining {
         return Err(PlatformError::GrantExceeded {
@@ -3102,7 +3091,7 @@ pub(super) async fn send_token(
     token_settled(session, wallet, lib).await?;
     // The signing window's limit counts DASH, not tokens.
     session.require_asked(grant).map_err(PlatformError::from)?;
-    spend(session, wallet, lib, 0, grant, &to, [0; MEMO_BYTES]).await?;
+    spend(session, wallet, lib, (0, None), grant, &to, [0; MEMO_BYTES]).await?;
     Ok(())
 }
 
@@ -3157,7 +3146,7 @@ pub(crate) async fn send(
     };
     let to = To::Shielded(address, to.trim().to_owned());
     let payee = (options.tip).map(|payee| PayeeSlot::set(session, wallet, payee));
-    let spent = spend(session, wallet, lib, credits, grant, &to, memo).await?;
+    let spent = spend(session, wallet, lib, (credits, None), grant, &to, memo).await?;
     drop(payee);
     if spent.state == ShieldedSpendState::Done {
         super::payee_paid(
@@ -3188,7 +3177,7 @@ pub(crate) async fn unshield(
         session,
         wallet,
         lib,
-        credits,
+        (credits, None),
         (to, None),
         grant,
         (confirmed, purpose),
@@ -3204,7 +3193,7 @@ pub(crate) async fn unshield_fee(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    credits: u64,
+    (credits, reviewed): (u64, Option<super::ReviewedMove>),
     (to, purchase): (Option<&str>, Option<MovePurchase>),
     grant: &str,
     (confirmed, purpose): (bool, super::MovePurpose),
@@ -3233,7 +3222,7 @@ pub(crate) async fn unshield_fee(
         session,
         wallet,
         lib,
-        credits,
+        (credits, reviewed),
         grant,
         &to_core,
         [0; MEMO_BYTES],
@@ -3256,7 +3245,8 @@ pub(crate) async fn unshield_to_platform(
 ) -> Result<UnshieldToPlatformOutcome, ShieldedError> {
     let to = (to, None);
     let (outcome, _) =
-        unshield_to_platform_fee(session, wallet, lib, credits, to, grant, confirmed).await?;
+        unshield_to_platform_fee(session, wallet, lib, (credits, None), to, grant, confirmed)
+            .await?;
     Ok(outcome)
 }
 
@@ -3268,7 +3258,7 @@ pub(crate) async fn unshield_to_platform_fee(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
     lib: &impl ShieldedLib,
-    credits: u64,
+    (credits, reviewed): (u64, Option<super::ReviewedMove>),
     (to, top_up): (Option<&str>, Option<TopUpIntent>),
     grant: &str,
     confirmed: bool,
@@ -3280,7 +3270,8 @@ pub(crate) async fn unshield_to_platform_fee(
     let address = own_platform_address(lib, to).await?;
     unshield_to_platform_plan(lib, credits, None).await?;
     let to = To::Platform(address, top_up);
-    let spent = spend(session, wallet, lib, credits, grant, &to, [0; MEMO_BYTES]).await?;
+    let of = (credits, reviewed);
+    let spent = spend(session, wallet, lib, of, grant, &to, [0; MEMO_BYTES]).await?;
     let outcome = UnshieldToPlatformOutcome {
         credits,
         balance: spent.balance,

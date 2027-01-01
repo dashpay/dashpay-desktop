@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "署名・検証",
   "transfer.amountIn": "金額（{unit}）",
   "transfer.balanceNotKnown": "残高不明",
+  "transfer.cancelTooLate": "キャンセルはもうできません。振替はすでに実行中です。",
   "transfer.changed": "残高または手数料が変わりました。何も送信されていません。金額を確認してから続けてください。",
   "transfer.changedWhole": "残高または手数料が変わりました。何も送信されていません。新しい金額を確認してから続けてください。",
   "transfer.checkLate": "最後の確認に時間がかかりすぎたため、何も送信されていません。もう一度お試しください。",

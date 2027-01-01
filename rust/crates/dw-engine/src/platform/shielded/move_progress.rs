@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::watch;
 
@@ -24,9 +23,49 @@ struct MoveProgress {
     id: u32,
     stage: Mutex<MoveStage>,
     check: watch::Sender<Check>,
-    /// This device works on a proof: no wait for an answer, so its time is not
-    /// the check's.
-    proving: AtomicBool,
+    clock: Mutex<CheckClock>,
+}
+
+/// How long a move's check has taken. Its limit is for answers that do not
+/// come, so the time this device works on a proof is not counted. The time the
+/// app stood still is, in a proof too: what comes after it is not what the user
+/// approved a minute ago.
+struct CheckClock {
+    limit: Option<Duration>,
+    taken: Duration,
+    looked: (Instant, SystemTime),
+    proving: bool,
+}
+
+/// Far above the second between two looks at a running app's clock
+/// ([`limited`]): after a longer one the app stood still.
+const STOOD_STILL: Duration = Duration::from_secs(10);
+
+impl CheckClock {
+    fn new() -> Self {
+        Self {
+            limit: None,
+            taken: Duration::ZERO,
+            looked: (Instant::now(), SystemTime::now()),
+            proving: false,
+        }
+    }
+
+    /// Counts the time since the last look. By the wall clock where that is
+    /// more: the other one may stand while the device sleeps.
+    fn look(&mut self) {
+        let (at, wall) = self.looked;
+        let passed = at.elapsed().max(wall.elapsed().unwrap_or_default());
+        self.looked = (Instant::now(), SystemTime::now());
+        if !self.proving || passed > STOOD_STILL {
+            self.taken += passed;
+        }
+    }
+
+    fn late(&mut self) -> bool {
+        self.look();
+        self.limit.is_some_and(|limit| self.taken >= limit)
+    }
 }
 
 /// Where a move's check against the wallet as it is now stands: the last
@@ -72,6 +111,28 @@ impl MoveChecks {
         let running = self.lock().get(&(wallet, id)).and_then(Weak::upgrade);
         running.is_some_and(|progress| progress.end_check(Check::Cancelled))
     }
+
+    /// Lists a move for as long as its call runs. Another that runs under the
+    /// same number refuses it: a cancel could end the wrong one.
+    fn list(&self, progress: &Arc<MoveProgress>) -> Result<Listed<'_>, PlatformError> {
+        let key = (progress.wallet, progress.id);
+        let mut running = self.lock();
+        if running.get(&key).is_some_and(|p| p.strong_count() > 0) {
+            return Err(PlatformError::InvalidArgument {
+                detail: "a move with this progress id runs".into(),
+            });
+        }
+        running.insert(key, Arc::downgrade(progress));
+        Ok(Listed(self, key))
+    }
+
+    /// Tests: the app stood still for `gap` since the move's clock was last
+    /// looked at.
+    #[cfg(test)]
+    pub(in crate::platform) fn stood_still(&self, wallet: WalletId, id: u32, gap: Duration) {
+        let progress = self.lock()[&(wallet, id)].upgrade().unwrap();
+        progress.clock().looked.1 -= gap;
+    }
 }
 
 /// Takes a move off [`MoveChecks`] however its call ends.
@@ -96,6 +157,33 @@ impl MoveProgress {
         *self.check.borrow() == how
     }
 
+    /// The check is over and the grant is about to be spent: `false`, and
+    /// nothing may be signed, once it was cancelled or has taken too long.
+    /// Says so to the host, which takes its Cancel away.
+    fn pass(&self) -> bool {
+        if self.clock().late() {
+            self.end_check(Check::Cancelled);
+        }
+        let was_open = self.can_cancel();
+        let passed = self.end_check(Check::Passed);
+        if passed && was_open {
+            self.emit(self.stage(), MoveProgressStatus::Running);
+        }
+        passed
+    }
+
+    fn can_cancel(&self) -> bool {
+        *self.check.borrow() == Check::Running
+    }
+
+    fn clock(&self) -> std::sync::MutexGuard<'_, CheckClock> {
+        self.clock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stage(&self) -> MoveStage {
+        *self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     async fn cancelled(&self) {
         let mut check = self.check.subscribe();
         // The sender lives in `self`.
@@ -108,6 +196,7 @@ impl MoveProgress {
             wallet_id: self.wallet,
             progress_id: self.id,
             stage,
+            can_cancel: status == MoveProgressStatus::Running && self.can_cancel(),
             status,
         });
     }
@@ -123,9 +212,10 @@ fn current() -> Option<Arc<MoveProgress>> {
 }
 
 /// Asked right before a move's grant is spent, after every check: `false` for
-/// one whose check was cancelled. From here on no cancel stops it.
+/// one whose check was cancelled or has taken too long. From here on no cancel
+/// stops it.
 pub(in crate::platform) fn passes_check() -> bool {
-    current().is_none_or(|progress| progress.end_check(Check::Passed))
+    current().is_none_or(|progress| progress.pass())
 }
 
 /// `wait`, given up (`None`) once the move's check is cancelled: for the long
@@ -143,7 +233,8 @@ pub(in crate::platform) async fn while_checked<F: Future>(wait: F) -> Option<F::
 
 /// The call of a move between the wallet's own balances that the user has just
 /// approved: its check ends by itself after [`CHECK_LIMIT`], as a cancel ends
-/// it ([`MoveChecks::cancel`]).
+/// it ([`MoveChecks::cancel`]). [`passes_check`] asks the same clock: an app
+/// that stood still goes on with whatever is ready first.
 pub(in crate::platform) async fn limited<T, E>(
     session: &NetworkSession,
     call: impl Future<Output = Result<T, E>>,
@@ -151,12 +242,14 @@ pub(in crate::platform) async fn limited<T, E>(
     let Some(progress) = current() else {
         return call.await;
     };
+    let limit = session.platform.move_checks.limit();
+    *progress.clock() = CheckClock {
+        limit: Some(limit),
+        ..CheckClock::new()
+    };
     let late = async {
-        let step = session.platform.move_checks.limit() / 60;
-        let mut waited = 0;
-        while waited < 60 {
-            tokio::time::sleep(step).await;
-            waited += u32::from(!progress.proving.load(Ordering::Acquire));
+        while !progress.clock().late() {
+            tokio::time::sleep(limit / 60).await;
         }
         progress.end_check(Check::Cancelled);
         std::future::pending::<std::convert::Infallible>().await
@@ -174,7 +267,9 @@ pub(in crate::platform) async fn proving<F: Future>(proof: F) -> F::Output {
     let progress = current();
     let set = |on: bool| {
         if let Some(progress) = &progress {
-            progress.proving.store(on, Ordering::Release);
+            let mut clock = progress.clock();
+            clock.look();
+            clock.proving = on;
         }
     };
     set(true);
@@ -270,13 +365,9 @@ where
         id,
         stage: Mutex::new(MoveStage::CheckTransfer),
         check: watch::Sender::new(Check::Running),
-        proving: AtomicBool::new(false),
+        clock: Mutex::new(CheckClock::new()),
     });
-    let checks = &session.platform.move_checks;
-    checks
-        .lock()
-        .insert((wallet, id), Arc::downgrade(&progress));
-    let _listed = Listed(checks, (wallet, id));
+    let _listed = session.platform.move_checks.list(&progress)?;
     progress.emit(MoveStage::CheckTransfer, MoveProgressStatus::Running);
     // The call may go on in its own task after a cancel: it ends before its
     // grant is spent (`passes_check`).
@@ -286,12 +377,15 @@ where
         out = call => out,
         () = progress.cancelled() => Err(PlatformError::Cancelled.into()),
     };
-    let stage = *progress
-        .stage
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    // Its own refusal may come first: of a lease it was not given, say.
+    let result = match result {
+        Err(_) if *progress.check.borrow() == Check::Cancelled => {
+            Err(PlatformError::Cancelled.into())
+        }
+        result => result,
+    };
     if let Some(status) = status(&result) {
-        progress.emit(stage, status);
+        progress.emit(progress.stage(), status);
     }
     result
 }
@@ -326,5 +420,39 @@ pub(in crate::platform) fn spend_outcome(state: ShieldedSpendState) -> MoveProgr
     match state {
         ShieldedSpendState::Done => MoveProgressStatus::Done,
         ShieldedSpendState::Pending => MoveProgressStatus::Pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The time a proof takes is not the check's, the time the app stood still
+    /// in it is.
+    #[test]
+    fn only_a_proof_stops_the_clock_of_a_check() {
+        for (proving, gap, late) in [
+            (false, 59, false),
+            (false, 61, true),
+            (true, 9, false),
+            (true, 61, true),
+        ] {
+            let mut clock = CheckClock {
+                limit: Some(CHECK_LIMIT),
+                proving,
+                ..CheckClock::new()
+            };
+            clock.looked.1 -= Duration::from_secs(gap);
+            assert_eq!(clock.late(), late, "proving {proving}, {gap} s");
+        }
+        let mut long_proof = CheckClock {
+            limit: Some(CHECK_LIMIT),
+            proving: true,
+            ..CheckClock::new()
+        };
+        for _ in 0..20 {
+            long_proof.looked.1 -= Duration::from_secs(9);
+            assert!(!long_proof.late());
+        }
     }
 }

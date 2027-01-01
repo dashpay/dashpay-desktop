@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "签名/验证",
   "transfer.amountIn": "金额（{unit}）",
   "transfer.balanceNotKnown": "余额未知",
+  "transfer.cancelTooLate": "现在取消已经太迟。划转已在进行中。",
   "transfer.changed": "您的余额或手续费发生了变化。未发送任何款项。请核对金额，然后继续。",
   "transfer.changedWhole": "您的余额或手续费发生了变化。未发送任何款项。请核对新的数额，然后继续。",
   "transfer.checkLate": "最终检查耗时过长，因此未发送任何款项。请重试。",

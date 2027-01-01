@@ -7930,7 +7930,7 @@ fn only_the_checks_of_the_users_own_moves_have_a_limit() {
             ends!(dp.platform_fund(one, none(), Some(7))),
             ends!(dp.platform_shield(all, none(), Some(7))),
             ends!(to_core(MovePurpose::Own)),
-            ends!(moved(MoveFor::Own)),
+            ends!(moved(MoveFor::Own(None))),
         ];
         assert_eq!(ended, ["platform.cancelled"; 5]);
         waits!(to_core(MovePurpose::Payment));
@@ -10031,6 +10031,7 @@ fn shield_move_reports_order_and_the_failed_step() {
                     progress_id,
                     stage,
                     status,
+                    can_cancel: _,
                 } = event
                 else {
                     return None;
@@ -10042,7 +10043,9 @@ fn shield_move_reports_order_and_the_failed_step() {
                 Some((*stage, status.clone()))
             })
             .collect();
+        // The second says that no cancel stops it any more.
         let mut expected = vec![
+            (Stage::CheckTransfer, Status::Running),
             (Stage::CheckTransfer, Status::Running),
             (Stage::CoreAssetLock, Status::Running),
             (Stage::ShieldedProof, Status::Running),

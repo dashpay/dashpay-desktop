@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "Podpisz/zweryfikuj",
   "transfer.amountIn": "Kwota ({unit})",
   "transfer.balanceNotKnown": "saldo nieznane",
+  "transfer.cancelTooLate": "Za późno, by anulować. Przenoszenie już trwa.",
   "transfer.changed": "Twoje saldo lub opłata się zmieniły. Nic nie zostało wysłane. Sprawdź kwotę i kontynuuj.",
   "transfer.changedWhole": "Twoje saldo lub opłata się zmieniły. Nic nie zostało wysłane. Sprawdź nowe kwoty i kontynuuj.",
   "transfer.checkLate": "Końcowe sprawdzenie trwało zbyt długo, więc nic nie zostało wysłane. Spróbuj ponownie.",

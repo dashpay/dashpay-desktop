@@ -1447,12 +1447,21 @@ mod tests {
             Some(MovePurposeName::Payment),
             Some(MovePurposeName::Own),
         ] {
-            let what = MovePurposeName::what(said, Some(order()));
+            let what = MovePurposeName::what(said, Some(order()), None);
             assert_eq!(what, engine::MoveFor::Purchase(order().into()));
         }
-        let own = MovePurposeName::what(Some(MovePurposeName::Own), None);
-        assert_eq!(own, engine::MoveFor::Own);
-        assert_eq!(MovePurposeName::what(None, None), engine::MoveFor::Payment);
+        let reviewed = ReviewedMove {
+            total_credits: 3,
+            expected_duffs: Some(2),
+        };
+        for reviewed in [None, Some(reviewed)] {
+            let own = MovePurposeName::what(Some(MovePurposeName::Own), None, reviewed);
+            assert_eq!(own, engine::MoveFor::Own(reviewed.map(Into::into)));
+            assert_eq!(
+                MovePurposeName::what(None, None, reviewed),
+                engine::MoveFor::Payment
+            );
+        }
     }
 
     #[test]
@@ -1611,12 +1620,42 @@ impl MovePurposeName {
         }
     }
 
-    /// As [`Self::of`]; a purchase wins over what was said.
-    pub(super) fn what(said: Option<Self>, purchase: Option<PurchaseIntent>) -> engine::MoveFor {
+    /// As [`Self::of`]; a purchase wins over what was said. `reviewed` is the
+    /// user's own move's.
+    pub(super) fn what(
+        said: Option<Self>,
+        purchase: Option<PurchaseIntent>,
+        reviewed: Option<ReviewedMove>,
+    ) -> engine::MoveFor {
         match (purchase, Self::of(said)) {
             (Some(order), _) => engine::MoveFor::Purchase(order.into()),
             (None, engine::MovePurpose::Payment) => engine::MoveFor::Payment,
-            (None, engine::MovePurpose::Own) => engine::MoveFor::Own,
+            (None, engine::MovePurpose::Own) => engine::MoveFor::Own(reviewed.map(Into::into)),
+        }
+    }
+}
+
+/// What the review of the user's own move out of Shielded showed: the quote's
+/// `totalCredits` and `expectedDuffs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedMove {
+    #[ts(type = "string")]
+    #[serde(with = "crate::dto::credits")]
+    pub total_credits: u64,
+    #[ts(type = "number | null")]
+    pub expected_duffs: Option<u64>,
+}
+
+impl From<ReviewedMove> for engine::ReviewedMove {
+    fn from(r: ReviewedMove) -> Self {
+        let ReviewedMove {
+            total_credits,
+            expected_duffs,
+        } = r;
+        Self {
+            total_credits,
+            expected_duffs,
         }
     }
 }

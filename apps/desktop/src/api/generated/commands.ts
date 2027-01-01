@@ -273,6 +273,7 @@ import type {
   RestoreStatus,
   RevealedMasternodeKey,
   RevealedMnemonic,
+  ReviewedMove,
   RowKind,
   ScannedContactInfo,
   ScannerStart,
@@ -3491,10 +3492,12 @@ export function shieldedMost(walletId: string, kind: ShieldedSpendKind): Promise
  * `purchase`: the payment a move to the Dash wallet is for.
  * `purpose` of any other: what is not said is a payment, refused while
  * the sync is not running (`platform.sync_not_ready`) before `grant` is
- * used, as a gift card's is.
+ * used, as a gift card's is. `reviewed`: what the user's own move showed;
+ * one that comes to anything else by now is `shielded.coins_changed`, its
+ * `grant` not used.
  */
-export function shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId: number | null, purchase: PurchaseIntent | null, purpose: MovePurposeName | null): Promise<ShieldedMoveOutcome> {
-  return invoke<ShieldedMoveOutcome>("shielded_move", { walletId, to, credits, grant, confirmUnrecorded, progressId, purchase, purpose });
+export function shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId: number | null, purchase: PurchaseIntent | null, purpose: MovePurposeName | null, reviewed: ReviewedMove | null): Promise<ShieldedMoveOutcome> {
+  return invoke<ShieldedMoveOutcome>("shielded_move", { walletId, to, credits, grant, confirmUnrecorded, progressId, purchase, purpose, reviewed });
 }
 
 /**
@@ -6349,7 +6352,7 @@ export type CommandArgs = {
   unshield_to_platform: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null; topUp: TopUpIntent | null };
   shielded_move_quote: { walletId: string; to: ShieldedMoveTo; credits: string };
   shielded_most: { walletId: string; kind: ShieldedSpendKind };
-  shielded_move: { walletId: string; to: ShieldedMoveTo; credits: string; grant: string; confirmUnrecorded: boolean; progressId: number | null; purchase: PurchaseIntent | null; purpose: MovePurposeName | null };
+  shielded_move: { walletId: string; to: ShieldedMoveTo; credits: string; grant: string; confirmUnrecorded: boolean; progressId: number | null; purchase: PurchaseIntent | null; purpose: MovePurposeName | null; reviewed: ReviewedMove | null };
   shielded_move_finish: { walletId: string; id: string; grant: string; progressId: number | null };
   cancel_move_check: { walletId: string; progressId: number };
   shielded_move_dismiss: { walletId: string; id: string };

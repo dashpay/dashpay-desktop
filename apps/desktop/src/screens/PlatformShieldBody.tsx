@@ -89,7 +89,7 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
         <TransferOutcome
           kind={network.kind}
           prefix="platform-shield"
-          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
+          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined} cancelTooLate={flow.cancelTooLate}
           success={step === "done" && !pending}
           title={step === "running" ? C.running.title : pending ? C.pending.title : C.done.title}
           text={step === "running" ? C.running.text : pending ? C.pending.text : C.done.text(credits(flow.outcome!.credits))}

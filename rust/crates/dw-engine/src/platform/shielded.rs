@@ -1469,6 +1469,7 @@ impl DashPay {
         let wallet = self.wallet_id;
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = ((to.as_deref(), top_up), confirm_unrecorded);
+            let credits = (credits, None);
             let sent = pool::unshield_to_platform_fee(
                 &session, wallet, &lib, credits, to, &grant, confirmed,
             );
@@ -1527,7 +1528,9 @@ impl DashPay {
     /// does ([`PlatformError::SyncNotReady`], nothing moved), and a gift card's is
     /// kept with its order before it is sent, so a restart finds it
     /// ([`Self::purchase_moves`]). An order without a seller, an id or an
-    /// amount, or of a move to Platform, is `invalid_argument`.
+    /// amount, or of a move to Platform, is `invalid_argument`. The user's own
+    /// is refused `shielded.coins_changed`, its grant kept, when it no longer
+    /// takes and brings what its review showed ([`super::ReviewedMove`]).
     pub async fn shielded_move(
         &self,
         to: super::ShieldedMoveTo,
@@ -1538,7 +1541,7 @@ impl DashPay {
         what: super::MoveFor,
     ) -> Result<super::ShieldedMoveOutcome, ShieldedError> {
         let (wallet, asked) = (self.wallet_id, std::time::Instant::now());
-        let (purpose, purchase) = what.split();
+        let (purpose, purchase, reviewed) = what.split();
         if let Some(purchase) = &purchase {
             purchase.check(to)?;
         }
@@ -1549,7 +1552,7 @@ impl DashPay {
                 wallet,
                 &lib,
                 to,
-                credits,
+                (credits, reviewed),
                 &grant,
                 (confirm_unrecorded, purpose),
             )

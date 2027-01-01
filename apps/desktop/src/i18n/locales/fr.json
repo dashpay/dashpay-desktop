@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "Signer/vérifier",
   "transfer.amountIn": "Montant ({unit})",
   "transfer.balanceNotKnown": "solde inconnu",
+  "transfer.cancelTooLate": "Trop tard pour annuler. Le transfert est déjà en cours.",
   "transfer.changed": "Votre solde ou les frais ont changé. Rien n’a été envoyé. Vérifiez le montant, puis continuez.",
   "transfer.changedWhole": "Votre solde ou les frais ont changé. Rien n’a été envoyé. Vérifiez les nouveaux montants, puis continuez.",
   "transfer.checkLate": "La vérification finale a pris trop de temps : rien n’a été envoyé. Réessayez.",

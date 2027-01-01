@@ -226,8 +226,8 @@ export interface Pools {
   /** What later moves would take after one move's most, in duffs, to each end; `null`: nothing, or not read. */
   shieldedRest?: { core: number | null; platform: number | null };
   /** `null`: this dw-app has no Platform addresses; `undefined`: still being read. `duffs`: what a
-   * move of everything would take. */
-  platform: { duffs: number | null; dust: boolean; dustText: string; block: MoveBlock | null; waitingText: string; mainnet?: MainnetOff; updating?: boolean; failed?: boolean } | null | undefined;
+   * move of everything would take. `behind`: it was read, and reading it again failed and is made again. */
+  platform: { duffs: number | null; dust: boolean; dustText: string; block: MoveBlock | null; waitingText: string; mainnet?: MainnetOff; updating?: boolean; behind?: boolean; failed?: boolean } | null | undefined;
   /** The wallet's Core sync is running and not caught up: a shield's funding waits for it. */
   coreSyncing?: boolean;
   /** Every coin is held until a rescan (app/rescanHold.ts): the Dash wallet offers nothing until then. */

@@ -515,3 +515,76 @@ fn a_long_proof_ends_no_shield() {
     });
     assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
 }
+
+/// A shield as the facade runs it, its progress named 7.
+fn shielding(
+    w: &World,
+    grant: String,
+) -> tokio::task::JoinHandle<Result<PlatformShieldOutcome, CreditsError>> {
+    use crate::platform::shielded::move_progress;
+    let (net, s, wallet) = (Arc::clone(&w.net), Arc::clone(&w.f.s), w.f.wallet);
+    w.f.s.rt.spawn(async move {
+        let dp = s.dashpay(wallet);
+        let call = dp.on_wallet(move |s, _, w| async move {
+            shield(&*net, &s, &w, wallet, (credits(DASH), own()), &grant).await
+        });
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    })
+}
+
+/// A shield goes from its check to Platform with no stage between: the host
+/// still hears when its Cancel ends.
+#[test]
+fn the_host_hears_when_a_shield_can_be_cancelled_no_more() {
+    use crate::{MoveProgressStatus as Status, MoveStage};
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    let call = shielding(&w, w.f.grant(100 * DASH));
+    w.f.engine.block_on(call).unwrap().unwrap();
+    let told: Vec<_> = (w.f.events.0.lock().unwrap().iter())
+        .filter_map(|event| match event {
+            crate::EngineEvent::MoveProgress {
+                stage,
+                status,
+                can_cancel,
+                ..
+            } => Some((*stage, status.clone(), *can_cancel)),
+            _ => None,
+        })
+        .collect();
+    let check = MoveStage::CheckTransfer;
+    assert_eq!(
+        told,
+        [
+            (check, Status::Running, true),
+            (check, Status::Running, false),
+            (check, Status::Done, false),
+        ]
+    );
+}
+
+/// A cancelled move that Platform keeps waiting holds up no other of the
+/// wallet, and what it was waiting for signs nothing later.
+#[test]
+fn a_cancelled_shield_lets_go_of_the_wallet() {
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    w.net.block_read.store(true, Ordering::SeqCst);
+    let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
+    let call = shielding(&w, grant.clone());
+    w.f.engine.block_on(async {
+        w.net.read_entered.notified().await;
+        assert!(w.f.s.dashpay(wallet).cancel_move_check(7).unwrap());
+        let ended = call.await.unwrap();
+        assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+        let lock = wallet_lock(wallet);
+        tokio::time::timeout(Duration::from_secs(20), lock.lock())
+            .await
+            .expect("the wallet's next move goes ahead");
+    });
+    assert!(w.net.sent().is_empty() && w.moves().is_empty());
+    assert!(w.f.unused(&grant));
+}

@@ -140,6 +140,9 @@ pub enum EngineEvent {
         progress_id: u32,
         stage: MoveStage,
         status: MoveProgressStatus,
+        /// Whether [`crate::DashPay::cancel_move_check`] may still end it:
+        /// `false` from the moment its grant is spent, whatever the stage.
+        can_cancel: bool,
     },
     /// App Connect approval progress: emitted as `app_connect_approve` (or
     /// `app_connect_retry_send`) enters and finishes each step

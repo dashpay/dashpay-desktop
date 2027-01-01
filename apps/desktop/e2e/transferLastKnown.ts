@@ -18,6 +18,7 @@ const changed = (page: Page) => page.getByTestId("transfer-changed");
 export const UPDATING = "Still updating";
 export const UNREAD = "Still loading";
 export const FAILED = "Couldn't load. Trying again.";
+export const CANCEL_LATE = "Too late to cancel. The transfer is already under way.";
 export const CHANGED = "Your balance or the fee changed. Nothing was sent. Check the amount, then continue.";
 
 /** How the fixture books a move to the Dash wallet of one transition. */
@@ -206,6 +207,21 @@ export function lastKnownTests(test: Test, open: Open) {
     expect(await page.evaluate(() => window.__dwFixture!.world.pending.shielded!.balance)).toBe("125000000000");
   });
 
+  test("says so when Cancel comes too late, and the transfer goes through", async ({ page }) => {
+    await open(page);
+    await openTransfer(page, "platformToShielded");
+    await amount(page).fill("0.3");
+    await go(page).click();
+    await hold(page, "platform_shield");
+    await authorize(page, page.getByTestId("platform-shield-go"));
+    await page.getByTestId("platform-shield-check-cancel").click();
+    await expect(page.getByTestId("platform-shield-cancel-late")).toHaveText(CANCEL_LATE);
+    await expect(page.getByTestId("platform-shield-check-cancel")).toHaveCount(0);
+    await release(page);
+    await expect(page.getByTestId("platform-shield-outcome-title")).toBeVisible();
+    await expect(page.getByTestId("platform-shield-cancel-late")).toHaveCount(0);
+  });
+
   test("says that nothing was sent when that check gets no answer in time", async ({ page }) => {
     await open(page);
     await toReview(page, "0.9");
@@ -256,6 +272,23 @@ export function lastKnownTests(test: Test, open: Open) {
       await expect(page.getByTestId("platform-move-go")).toBeEnabled();
       await expect(page.getByTestId("platform-move-quote-duffs")).toContainText("0.19");
     });
+
+  test("says that the Platform balance may still change while reading it again fails, and holds nothing back", async ({ page }) => {
+    await open(page);
+    await openTransfer(page, "platformToCore");
+    await expect(reading(page)).toHaveCount(0);
+    const shown = await from(page).innerText();
+    await page.evaluate(() => {
+      const f = window.__dwFixture!;
+      f.fail("platform_addresses", { code: "internal", message: "", data: null } as never);
+      f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "platformAddresses" } } as never);
+    });
+    await expect(reading(page)).toHaveText(UPDATING);
+    await expect(go(page)).toBeEnabled();
+    await page.evaluate(() => window.__dwFixture!.fail("platform_addresses", null));
+    await expect(reading(page)).toHaveCount(0, { timeout: 15_000 });
+    expect(await from(page).innerText()).toBe(shown);
+  });
 
   test("a coin list that can't be read is asked for again, and holds nothing back", async ({ page }) => {
     await open(page, "&fail=utxos:none");

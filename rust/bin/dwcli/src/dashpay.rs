@@ -44,7 +44,7 @@ use dw_engine::platform::{
     GrantAction, GrantRequest, IdentityError, InitialProfile, InvitationError, LockKindId, MoveFor,
     MovePurpose, MoveToCoreQuote, NameError, PlatformError, PrivateDetails, ProfileBaseline,
     ProfileEdit, ProfileError, RegistrationError, RegistrationFunding, RegistrationRequest,
-    RegistrationWait, ScannedCode, ShieldedError, ShieldedMoveTo, ShieldedSpendKind,
+    RegistrationWait, ReviewedMove, ScannedCode, ShieldedError, ShieldedMoveTo, ShieldedSpendKind,
     ShieldedStatus, WithdrawAmount, check_username,
 };
 use dw_engine::{
@@ -2047,7 +2047,10 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
             }
             let grant = ctx.platform_op(&dp, quote.grant)?;
             let started = std::time::Instant::now();
-            let own = MoveFor::Own;
+            let own = MoveFor::Own(Some(ReviewedMove {
+                total_credits: quote.total_credits,
+                expected_duffs: quote.expected_duffs,
+            }));
             let outcome =
                 ctx.block_on(dp.shielded_move(to, credits, grant, confirm_unrecorded, None, own))?;
             let seconds = started.elapsed().as_secs_f64();

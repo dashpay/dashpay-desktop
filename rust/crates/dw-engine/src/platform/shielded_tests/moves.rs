@@ -12,7 +12,6 @@ use dpp::shielded::compute_shielded_withdrawal_fee;
 
 use platform_wallet::key_wallet_manager::WalletManager;
 
-use super::super::PaymentSync;
 use super::super::incoming::PurchaseIntent;
 use super::super::shielded::ShieldedSpendQuote;
 use super::super::shielded_move::plan_tests::{
@@ -23,6 +22,7 @@ use super::super::shielded_move::{
     self as moves, MoveRecord, MoveStep, RECORD_V, ShieldedMoveState as State,
     ShieldedMoveTo as To, StepNote,
 };
+use super::super::{PaymentSync, ReviewedMove};
 use super::*;
 
 const DASH: u64 = 100_000_000_000;
@@ -60,7 +60,7 @@ fn start(
     let (wallet, grant) = (fx.wallet, grant.to_owned());
     run(fx, lib, move |s, lib| async move {
         let own = (false, crate::platform::MovePurpose::Own);
-        moves::start(&s, wallet, &*lib, (to, None), credits, &grant, own).await
+        moves::start(&s, wallet, &*lib, (to, None), (credits, None), &grant, own).await
     })
 }
 
@@ -3948,7 +3948,7 @@ fn start_for(
     let to = (to, purchase.map(Into::into));
     let payment = (false, crate::platform::MovePurpose::Payment);
     run(fx, lib, move |s, lib| async move {
-        moves::start(&s, wallet, &*lib, to, credits, &grant, payment).await
+        moves::start(&s, wallet, &*lib, to, (credits, None), &grant, payment).await
     })
 }
 
@@ -4079,7 +4079,7 @@ fn a_purchases_move_is_a_payments() {
         "platform.sync_not_ready"
     );
     assert_eq!(code(MoveFor::Payment), "platform.sync_not_ready");
-    assert_ne!(code(MoveFor::Own), "platform.sync_not_ready");
+    assert_ne!(code(MoveFor::Own(None)), "platform.sync_not_ready");
 }
 
 /// A start looks through the stored blocks, and so does a restart, which holds
@@ -4310,7 +4310,8 @@ fn the_sync_cannot_stop_while_a_payments_grant_is_redeemed() {
             .redeeming_in_tests(async move {
                 let ask = (false, crate::platform::MovePurpose::Payment);
                 let to = (To::Core, None);
-                (moves::start(&paying, wallet, &*lib, to, DASH / 2, &grant, ask).await).map(drop)
+                (moves::start(&paying, wallet, &*lib, to, (DASH / 2, None), &grant, ask).await)
+                    .map(drop)
             })
             .await;
         assert!(!task.is_finished(), "the lock holds the redeeming");
@@ -4371,7 +4372,8 @@ fn a_rescan_that_begins_while_a_payments_grant_is_redeemed_refuses_its_move() {
                     let to = (To::Core, None);
                     match credits {
                         Some(credits) => {
-                            (moves::start(&paying, wallet, &*lib, to, credits, &grant, ask).await)
+                            (moves::start(&paying, wallet, &*lib, to, (credits, None), &grant, ask)
+                                .await)
                                 .map(drop)
                         }
                         None => (pool::unshield(&paying, wallet, &*lib, DASH, None, &grant, ask)
@@ -4565,7 +4567,7 @@ fn every_transition_of_a_move_for_a_purchase_names_it() {
             sync_is(&fx, crate::SpvState::Running);
             run(&fx, &lib, move |s, lib| async move {
                 let payment = (false, crate::platform::MovePurpose::Payment);
-                moves::start(&s, wallet, &*lib, to, credits, &grant, payment).await
+                moves::start(&s, wallet, &*lib, to, (credits, None), &grant, payment).await
             })
             .unwrap();
             assert_eq!(*lib.probed.lock().unwrap(), vec![named; transitions]);
@@ -4721,6 +4723,7 @@ fn moving(
     let grant = grant.to_owned();
     fx.s.rt.spawn(async move {
         let own = (false, crate::platform::MovePurpose::Own);
+        let credits = (credits, None);
         let call = moves::start(&s, wallet, &*lib, (To::Core, None), credits, &grant, own);
         let call = move_progress::limited(&s, call);
         move_progress::report_move(&s, wallet, Some(7), call, move_progress::move_outcome).await
@@ -4783,6 +4786,108 @@ fn a_move_that_ends_in_its_check_signs_nothing() {
         let got = start(&fx, &lib, To::Core, all, &grant).unwrap();
         assert_eq!(got.view.state, State::Done);
         assert_eq!(lib.spent().len(), 2);
+    }
+}
+
+/// The app stood still in a move's check, past the check's limit. Whatever is
+/// ready first once it runs again, nothing is signed and the grant is unused.
+#[test]
+fn a_move_whose_app_stood_still_in_its_check_signs_nothing() {
+    let fx = Fixture::new(0);
+    let lib = wallet_of(nine());
+    let all = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+    let grant = fx.grant(7 * DASH + DASH / 2);
+    let s = Arc::clone(&fx.s);
+    let pass = fx
+        .engine
+        .block_on(async { s.platform.shielded_spends.read().await });
+    let call = moving(&fx, &lib, all, &grant);
+    until_it_waits(&fx);
+    let gap = Duration::from_secs(300);
+    fx.s.platform.move_checks.stood_still(fx.wallet, 7, gap);
+    drop(pass);
+    let ended = fx.engine.block_on(call).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+    assert!(lib.spent().is_empty());
+    assert!(records(&fx).is_empty());
+    assert!(fx.unused(&grant));
+}
+
+/// The number of a move that runs names no second one: a cancel would end the
+/// wrong one of them.
+#[test]
+fn two_moves_that_run_never_share_a_number() {
+    use super::super::shielded::move_progress;
+    let fx = Fixture::new(0);
+    let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
+    let named = |id| {
+        let (s, (listed, runs)) = (Arc::clone(&s), tokio::sync::oneshot::channel());
+        let call = s.clone().rt.spawn(async move {
+            let stands = async {
+                let _ = listed.send(());
+                std::future::pending::<Result<(), ShieldedError>>().await
+            };
+            move_progress::report_move(&s, wallet, Some(id), stands, |()| None).await
+        });
+        (call, runs)
+    };
+    let (first, runs) = named(7);
+    fx.engine.block_on(runs).unwrap();
+    let (second, _) = named(7);
+    let refused = fx.engine.block_on(second).unwrap();
+    assert_eq!(refused.unwrap_err().code(), "invalid_argument");
+    let (other, runs) = named(8);
+    fx.engine.block_on(runs).unwrap();
+    assert!(cancel_check(&fx), "the first is still the one it names");
+    let ended = fx.engine.block_on(first).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+    assert!(!other.is_finished());
+    let (again, runs) = named(7);
+    fx.engine.block_on(runs).unwrap();
+    assert!(cancel_check(&fx), "the number is free again");
+    let ended = fx.engine.block_on(again).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+}
+
+/// A note that arrives after the approval makes the move cheaper, in one
+/// transition or in fewer: it takes and brings something else than its review
+/// showed, so it is refused although the grant covers it. As reviewed it goes.
+#[test]
+fn a_move_that_got_cheaper_since_its_review_signs_nothing() {
+    let several = 7 * DASH + DASH / 2 - wfee(6) - wfee(3);
+    for (to, credits, arrives) in [
+        (To::Core, several, 20 * DASH),
+        (To::Core, 2 * DASH + DASH / 4, 20 * DASH),
+        (To::Platform, 2 * DASH + DASH / 4, 20 * DASH),
+    ] {
+        let fx = Fixture::new(0);
+        let lib = wallet_of(nine());
+        let quoted = quote(&fx, &lib, to, credits).unwrap();
+        let reviewed = ReviewedMove {
+            total_credits: quoted.total_credits,
+            expected_duffs: quoted.expected_duffs,
+        };
+        let grant = fx.grant(quoted.total_credits);
+        let go = || {
+            let (wallet, grant) = (fx.wallet, grant.clone());
+            run(&fx, &lib, move |s, lib| async move {
+                let own = (false, crate::platform::MovePurpose::Own);
+                let credits = (credits, Some(reviewed));
+                moves::start(&s, wallet, &*lib, (to, None), credits, &grant, own).await
+            })
+        };
+        let notes = lib.notes_now.lock().unwrap().clone().unwrap();
+        let mut more = notes.clone();
+        more.push(note(40, arrives));
+        *lib.notes_now.lock().unwrap() = Some(more);
+        let now = quote(&fx, &lib, to, credits).unwrap();
+        assert!(now.total_credits < quoted.total_credits, "{to:?} {credits}");
+        assert_eq!(go().unwrap_err().code(), "shielded.coins_changed");
+        assert!(lib.spent().is_empty());
+        assert!(records(&fx).is_empty());
+        assert!(fx.unused(&grant));
+        *lib.notes_now.lock().unwrap() = Some(notes);
+        assert_eq!(go().unwrap().view.state, State::Done, "{to:?} {credits}");
     }
 }
 

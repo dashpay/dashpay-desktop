@@ -28,7 +28,7 @@ export function CheckLate({ notice, prefix }: { notice: CheckEnd; prefix: string
 
 export function TransferOutcome({
   title, text, balance, refreshing, success = false, details, identifiers = [],
-  kind, prefix, onDone, onCancel, focusDone = true, doneId, progressTextId, currentStep, fees,
+  kind, prefix, onDone, onCancel, cancelTooLate = false, focusDone = true, doneId, progressTextId, currentStep, fees,
 }: {
   title: ReactNode;
   text?: ReactNode;
@@ -49,6 +49,8 @@ export function TransferOutcome({
   onDone?: () => void;
   /** Stops what runs, while nothing of it is signed: offered once that takes a while, in Done's place. */
   onCancel?: () => void;
+  /** Cancel was pressed and nothing stops it any more: said in Cancel's place. */
+  cancelTooLate?: boolean;
 }) {
   const t = useT();
   const id = useId();
@@ -102,7 +104,8 @@ export function TransferOutcome({
           </div>
         </Disclosure>
       ) : null}
-      <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={(!onDone && !offersCancel) || undefined}>
+      <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={(!onDone && !offersCancel && !cancelTooLate) || undefined}>
+        {cancelTooLate && !onDone && <p className="field-hint" role="status" data-testid={`${prefix}-cancel-late`}>{t("transfer.cancelTooLate")}</p>}
         {offersCancel && !onDone && (
           <DashButton variant="tintedGray" size="medium" data-testid={`${prefix}-check-cancel`} onClick={onCancel}>{t("common.cancel")}</DashButton>
         )}

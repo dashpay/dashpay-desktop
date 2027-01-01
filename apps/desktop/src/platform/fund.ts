@@ -310,6 +310,7 @@ export class PlatformFundFlow extends Model {
   }
 
   recordProgress(event: MoveProgressEvent) {
+    this.check.heard(event);
     if (this.progress.record(event)) this.changed();
   }
 
@@ -344,7 +345,12 @@ export class PlatformFundFlow extends Model {
 
   /** Whether Cancel may still stop the add that runs: nothing of it is signed yet. */
   get canCancel(): boolean {
-    return this.running && this.step === "running" && this.check.canCancel(this.progress.stage);
+    return this.running && this.step === "running" && this.check.canCancel;
+  }
+
+  /** Cancel was asked for and came too late. */
+  get cancelTooLate(): boolean {
+    return this.running && this.check.tooLate;
   }
 
   cancelCheck() {

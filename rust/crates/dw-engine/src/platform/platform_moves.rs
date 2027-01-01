@@ -146,6 +146,7 @@ use super::platform_addresses::{
 };
 use super::registration_flow::parse_identity;
 use super::requests::{leased, write_permit};
+use super::shielded::move_progress::while_checked;
 use super::shielded_pool;
 use super::signers::{VaultIdentitySigner, VaultPlatformAddressSigner};
 use super::trust::{self, Rule5};
@@ -5534,7 +5535,9 @@ pub(crate) async fn run(
         .into());
     }
     let lock = wallet_lock(wallet_id);
-    let _one = lock.lock().await;
+    // The waits of the check end with it, and the lock with them: a cancelled
+    // move holds up no other.
+    let _one = (while_checked(lock.lock()).await).ok_or(PlatformError::Cancelled)?;
     let network = session.vault.network();
     let store = Store::of(session, wallet_id)?;
     let mut moves = store.moves().await?;
@@ -5543,11 +5546,15 @@ pub(crate) async fn run(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves);
+    let seen = (while_checked(seen).await).unwrap_or(Err(PlatformError::Cancelled))?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
+    let proofs = async {
+        let evidence = exits(session, net, &moves, &seen).await;
+        (evidence, documents(session, net, &moves, &seen).await)
+    };
+    let (evidence, docs) = (while_checked(proofs).await).ok_or(PlatformError::Cancelled)?;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
     if observe(&store, records, held, (&seen, &evidence, &docs)).await? {
         session

@@ -228,6 +228,8 @@ export const transfer = {
   changedWhole: "Your balance or the fee changed. Nothing was sent. Check the new figures, then continue.",
   /** On the review, when the last check before signing got no answer in time. */
   checkLate: "The last check took too long, so nothing was sent. Try again.",
+  /** In Cancel's place while the transfer runs: it was pressed after the wallet had already approved the transfer. */
+  cancelTooLate: "Too late to cancel. The transfer is already under way.",
   /** `what` is a route's name (`routeNames`). */
   running: "Running: {what}.",
   show: "Show",

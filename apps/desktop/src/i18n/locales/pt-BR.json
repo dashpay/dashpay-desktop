@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "Assinar/verificar",
   "transfer.amountIn": "Valor ({unit})",
   "transfer.balanceNotKnown": "saldo desconhecido",
+  "transfer.cancelTooLate": "Tarde demais para cancelar. A transferência já está em andamento.",
   "transfer.changed": "Seu saldo ou a taxa mudou. Nada foi enviado. Confira o valor e continue.",
   "transfer.changedWhole": "Seu saldo ou a taxa mudou. Nada foi enviado. Confira os novos valores e continue.",
   "transfer.checkLate": "A verificação final demorou demais, então nada foi enviado. Tente novamente.",

@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "Signieren/Verifizieren",
   "transfer.amountIn": "Betrag ({unit})",
   "transfer.balanceNotKnown": "Guthaben unbekannt",
+  "transfer.cancelTooLate": "Zum Abbrechen ist es zu spät. Die Übertragung läuft bereits.",
   "transfer.changed": "Dein Guthaben oder die Gebühr hat sich geändert. Es wurde nichts gesendet. Prüfe den Betrag und fahre dann fort.",
   "transfer.changedWhole": "Dein Guthaben oder die Gebühr hat sich geändert. Es wurde nichts gesendet. Prüfe die neuen Beträge und fahre dann fort.",
   "transfer.checkLate": "Die abschließende Prüfung hat zu lange gedauert, deshalb wurde nichts gesendet. Versuche es erneut.",

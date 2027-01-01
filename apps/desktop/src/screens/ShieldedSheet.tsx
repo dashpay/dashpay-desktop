@@ -4,7 +4,7 @@
 import { tipName } from "../dashpay/tips";
 import { createContext, useContext, useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { NetworkInfo, ShieldedStatus, ShieldQuote } from "../api/generated/types";
+import type { NetworkInfo, ReviewedMove, ShieldedStatus, ShieldQuote } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
 import { keys, latestSyncRead, SHIELDED_SCAN_POLL_MS, shieldedDuffs, useBackend, useShieldedBind, useRereadWhenBound, useShieldedEstimate, useShieldedQuote, useShieldedSyncInfo, type ShieldedQuoteView } from "../api/queries";
 import { ui, useUi } from "../app/ui";
@@ -134,6 +134,9 @@ export function ShieldedReview({ quote: q, request, fmt, flow, balance }: {
   );
 }
 
+/** What the review of an own move out of Shielded showed: the engine signs nothing else. */
+const reviewedMove = (q: ShieldedQuoteView): ReviewedMove | undefined => (q.kind === "add" ? undefined : { totalCredits: q.quote.totalCredits, expectedDuffs: q.quote.expectedDuffs });
+
 /** What a review asks to approve. */
 const reviewed = (q: ShieldedQuoteView): string =>
   q.kind === "add"
@@ -206,7 +209,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
         <DashButton variant="tintedGray" size="large" data-testid="shielded-back" disabled={flow.running} onClick={() => flow.back()}>
           {C.confirm.back}
         </DashButton>
-        <DashButton variant="filledBlue" size="large" data-testid="shielded-go" arm why={compact && flow.running ? null : spendBlocked ? spendsOffText(kind) : syncing ? shieldedWaitText(status) : quote.isError ? C.confirm.quoteFailed : flow.running ? C.running.title : C.confirm.quoting} disabled={!q || quote.isError || quote.isFetching || flow.running || syncing || spendBlocked} onClick={() => q && (unrecorded ? setAsking(true) : void flow.run(q.quote.grant, false, q.kind === "add" ? q.quote.max?.coinSet : undefined, optimisticMoveOf(flow.walletId, q, status)))}>
+        <DashButton variant="filledBlue" size="large" data-testid="shielded-go" arm why={compact && flow.running ? null : spendBlocked ? spendsOffText(kind) : syncing ? shieldedWaitText(status) : quote.isError ? C.confirm.quoteFailed : flow.running ? C.running.title : C.confirm.quoting} disabled={!q || quote.isError || quote.isFetching || flow.running || syncing || spendBlocked} onClick={() => q && (unrecorded ? setAsking(true) : void flow.run(q.quote.grant, false, q.kind === "add" ? q.quote.max?.coinSet : undefined, optimisticMoveOf(flow.walletId, q, status), reviewedMove(q)))}>
           {C.confirm.goFor(flow.request)}
         </DashButton>
       </div>
@@ -226,7 +229,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
               arm
               onClick={() => {
                 setAsking(false);
-                void flow.run(q.quote.grant, true, undefined, optimisticMoveOf(flow.walletId, q, status));
+                void flow.run(q.quote.grant, true, undefined, optimisticMoveOf(flow.walletId, q, status), reviewedMove(q));
               }}
             >
               {C.unrecorded.go[kind === "send" ? "send" : "out"]}
@@ -335,7 +338,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
       onDone={running ? undefined : close} />;
   }
   if (running) {
-    return <TransferOutcome {...common} title={C.running.title} onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
+    return <TransferOutcome {...common} title={C.running.title} onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined} cancelTooLate={flow.cancelTooLate}
       currentStep={stage && t(`transfer.shielded.progress.stage.${stage}`)}
       text={flow.kind === "resume" ? C.running.lock : flow.kind === "send" ? C.running.prove : undefined}
       progressTextId={steps.length ? undefined : "shielded-progress"} />;

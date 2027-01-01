@@ -171,10 +171,10 @@ describe("event bridge", () => {
     void flow.confirm();
     await vi.waitFor(() => expect(sent).toHaveBeenCalled());
     const progressId = (sent.mock.calls[0] as unknown[])[3] as number;
-    const at = (stage: "checkTransfer" | "platformSubmission") => emit({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage, status: { kind: "running" } } as never);
-    at("checkTransfer");
+    const check = (canCancel: boolean) => emit({ kind: "moveProgress", network: "testnet", walletId: "w", progressId, stage: "checkTransfer", status: { kind: "running" }, canCancel });
+    check(true);
     expect(flow.canCancel).toBe(true);
-    at("platformSubmission");
+    check(false);
     expect(flow.canCancel).toBe(false);
     resetPlatformShields();
   });

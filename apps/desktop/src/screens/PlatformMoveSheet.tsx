@@ -176,7 +176,7 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
       {(step === "running" || (step === "done" && outcome?.state === "done" && outcome.winnerKnown !== false && outcome.expectedDuffs !== null)) && (
         <TransferOutcome
           kind={network.kind} prefix="platform-move"
-          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
+          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined} cancelTooLate={flow.cancelTooLate}
           success={step === "done"}
           title={step === "done" && outcome?.expectedDuffs != null
             ? tr("transfer.outcome.onItsWay")

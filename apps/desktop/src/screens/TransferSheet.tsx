@@ -164,6 +164,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
             dustText: MOVE_COPY.card.dust(fmt(creditsToDuffs(pools.platformDust))),
             block: hold.block,
             waitingText: hold.waitingText,
+            behind: addressesRead.isError,
             mainnet: addressSendsOff(addresses) ? mainnetOff(addresses?.credits ?? "0", heldExitOps(hold.activity.data).length, fmt, !platformAddressSendsDisabledInSettings(prefs, network)) : undefined,
           },
     coreSyncing: sync !== undefined && isSyncing(sync),
@@ -194,7 +195,7 @@ function beingRead(pool: Pool, pools: Pools): Reading | null {
   if (pool !== "shielded" && pool !== "platform") return null;
   const p = pools[pool];
   if (p === undefined) return "reading";
-  if (!p?.updating) return pool === "shielded" && pools.shielded?.behind ? "updating" : null;
+  if (!p?.updating) return p?.behind ? "updating" : null;
   return p.duffs !== null ? "updating" : p.failed ? "failed" : "reading";
 }
 

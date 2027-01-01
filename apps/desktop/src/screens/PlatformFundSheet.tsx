@@ -132,7 +132,7 @@ function Outcome({ flow, fmt, balanceFmt, pending, network }: { flow: PlatformFu
   const progress = <MoveSteps steps={steps} testId="platform-fund-progress" />;
   if (flow.step === "running") {
     return <TransferOutcome
-      kind={network.kind} prefix="platform-fund" title={C.running.title} onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
+      kind={network.kind} prefix="platform-fund" title={C.running.title} onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined} cancelTooLate={flow.cancelTooLate}
       currentStep={stage && tr(`transfer.shielded.progress.stage.${stage}`)}
       text={flow.preparing.shown && !steps.length ? preparingText() : C.running.text}
       details={progress}

@@ -8159,6 +8159,7 @@
   "tools.tabs.signVerify": "412ba4ca6e",
   "transfer.amountIn": "35a77904f3",
   "transfer.balanceNotKnown": "18b9eb5a30",
+  "transfer.cancelTooLate": "255c7857bf",
   "transfer.changed": "38f6fa4d9e",
   "transfer.changedWhole": "7a45499c5f",
   "transfer.checkLate": "eaddad5453",
