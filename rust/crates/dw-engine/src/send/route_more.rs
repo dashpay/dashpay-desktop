@@ -42,7 +42,7 @@ pub(super) struct Out {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub(super) enum Answer {
+pub(crate) enum Answer {
     /// Marked sent; no answer is stored yet.
     Asked,
     /// It ended without one.
@@ -172,16 +172,33 @@ fn move_out(
     Ok(())
 }
 
-/// The keys (hex) that the second steps of `wallet`'s two-step payments are bound to.
+/// The keys (hex) that the second steps of `wallet`'s two-step payments are bound to,
+/// each with its payment's id.
 pub(crate) fn step_keys(
     db: &AppDb,
     wallet: WalletId,
-) -> dw_appdb::Result<std::collections::HashSet<String>> {
+) -> dw_appdb::Result<std::collections::HashMap<String, String>> {
     let rows = db.settings_with_prefix_lossy(&wallet.to_string(), ROUTE_PREFIX)?;
     Ok((rows.iter())
         .filter_map(|(key, _)| key.get(ROUTE_PREFIX.len()..))
-        .map(|id| hex::encode(route_key(wallet, id)))
+        .map(|id| (hex::encode(route_key(wallet, id)), id.to_owned()))
         .collect())
+}
+
+/// What is kept of the answer to `txid`, the second step of the two-step payment `id`.
+pub(crate) fn step_answer(
+    db: &AppDb,
+    wallet: WalletId,
+    id: &str,
+    txid: dashcore::Txid,
+) -> dw_appdb::Result<Option<Answer>> {
+    let key = more_key(id);
+    let more = read(
+        &key,
+        db.setting_lossy(&wallet.to_string(), &key)?.as_deref(),
+    );
+    let out = more.out.filter(|out| out.txid == txid.to_string());
+    Ok(out.map(|out| out.answer))
 }
 
 /// The write that goes with the sent mark of `txid` under `invoice`, or with

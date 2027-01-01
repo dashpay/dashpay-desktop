@@ -1230,7 +1230,8 @@ impl NetworkSession {
             };
             this.hub.note_announced(txid);
             if outcome.is_ok() {
-                this.note_answered(txid).await;
+                let payers = marked.iter().map(|m| m.wallet).collect();
+                this.note_answered(txid, payers).await;
             }
             if outcome.is_ok()
                 && let Some((wallet, asks)) = went

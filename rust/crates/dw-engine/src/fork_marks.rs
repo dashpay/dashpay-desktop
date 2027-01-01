@@ -121,15 +121,17 @@ pub(crate) fn load(appdb: &AppDb, wallet: WalletId) -> Result<ForkMarks, dw_appd
 }
 
 /// The settings that mark each of `records`, a record and the block the network
-/// replaced, `locked` those with a verified InstantSend lock.
+/// replaced, `locked` those with a verified InstantSend lock. What was noted of the
+/// network's answer goes with the block: nobody can tell again.
 pub(crate) fn writes(
     records: &[(Txid, BlockHash)],
     locked: &HashSet<Txid>,
 ) -> Vec<(String, Option<String>)> {
     (records.iter())
-        .map(|(txid, block)| {
+        .flat_map(|(txid, block)| {
             let value = ForkMark::value(block, locked.contains(txid));
-            (key(txid), Some(value))
+            let answered = crate::platform::abandoned_payment::answered_key(*txid);
+            [(key(txid), Some(value)), (answered, None)]
         })
         .collect()
 }
@@ -340,9 +342,8 @@ impl ForkMarker {
             Some(hub) => hub.history.locked_of(&WalletId(wallet), &txids),
             None => txids.iter().copied().collect(),
         };
-        let writes: Vec<(String, Option<String>)> = (marks.iter())
-            .map(|(t, h)| (key(t), Some(ForkMark::value(h, locked.contains(t)))))
-            .collect();
+        let records: Vec<_> = marks.iter().map(|(t, h)| (*t, *h)).collect();
+        let writes = writes(&records, &locked);
         self.mark(&*self.appdb()?, wallet, &writes, txids.into_iter())
             .map_err(|e| format!("storing the records a fork replaced: {e}"))?;
         tracing::warn!(wallet = %WalletId(wallet), fork, records = marks.len(), "marked the stored records a fork replaced the block of");

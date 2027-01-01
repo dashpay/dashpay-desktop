@@ -38,7 +38,52 @@ impl Fixture {
     }
 
     fn gets_an_answer(&self, txid: Txid) {
-        self.engine.block_on(self.session.note_answered(txid));
+        let noted = self.session.note_answered(txid, vec![self.wallet]);
+        self.engine.block_on(noted);
+    }
+
+    /// The user's own Finish, past no question.
+    fn finishes(&self, record: &RouteRecord) -> Result<RouteView, EngineError> {
+        let terms = (self.session).address_terms(self.wallet, FOREIGN, AMOUNT, None);
+        let purpose = GrantPurpose::Payment {
+            max_duffs: route_finish_cap(record),
+            payment: terms.unwrap().id,
+        };
+        let asked = Credential::Passphrase(b"pass phrase");
+        let grant = (self.session.vault()).authorize(purpose, Some(&self.wallet.0), asked);
+        let (id, grant) = (&record.id, grant.unwrap().id);
+        let finish = (self.session).route_finish(self.wallet, id, grant, Vec::new());
+        self.engine.block_on(finish)
+    }
+
+    /// Nothing sends it, and nothing says that an answer is missing.
+    fn assert_stays(&self, record: &RouteRecord, when: &str) {
+        for _ in 0..2 {
+            assert!(self.auto().is_empty(), "{when}");
+        }
+        assert_eq!(
+            self.reads(record),
+            (RouteState::Ready, RouteAuto::Off),
+            "{when}"
+        );
+        assert_eq!(self.bound(&record.id), None, "{when}");
+    }
+
+    fn assert_goes_once(
+        &self,
+        finished: Result<RouteView, EngineError>,
+        record: &RouteRecord,
+        when: &str,
+    ) {
+        let view = finished.unwrap();
+        assert!(
+            matches!(view.state, RouteState::Sent { .. }),
+            "{when}: {view:?}"
+        );
+        let paid = self.sent_tx(&record.id);
+        assert_eq!(paid_to(&paid, FOREIGN), AMOUNT, "{when}");
+        assert!(self.auto().is_empty(), "{when}");
+        assert_eq!(self.sent_tx(&record.id), paid, "{when}");
     }
 
     /// Passes find nothing to do yet, and nothing of it was sent.
@@ -104,18 +149,163 @@ fn a_payment_waits_for_the_answer_of_another_to_its_recipient() {
     }
 }
 
-/// Without an answer it asks in the end. One that comes after all takes the question
-/// away, and the payment goes on by itself.
+/// Without an answer it asks in the end, and only the user sends it from then on: an
+/// answer that comes after all sends nothing, before a start or after it, nor does an
+/// unlock. It takes the question back, and their Finish goes without it, which asks
+/// again after a start while there is none.
 #[test]
 fn a_payment_asks_when_no_answer_comes_in_time() {
-    for approved in [false, true] {
-        let when = format!("approved {approved}");
+    for (approved, answered_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let when = format!("approved {approved}, answered before the start {answered_first}");
         let f = fixture(true);
         let (record, other) = f.beside_another(SHORT, approved);
         f.goes_online();
         f.assert_waits(&record, &when);
         std::thread::sleep(SHORT);
         f.assert_asks(&record, &when);
+        assert!(f.finishes(&record).is_err(), "{when}: Finish asks, too");
+        if answered_first {
+            f.gets_an_answer(other);
+            f.assert_stays(&record, &when);
+            f.relock_and_unlock();
+            f.assert_stays(&record, &format!("{when}: unlocked"));
+        }
+        let f = f.reopen();
+        f.credit_at(&record.own_address, 40, EXPECTED, true);
+        assert_eq!(f.another(), other);
+        f.relock_and_unlock();
+        f.goes_online();
+        if !answered_first {
+            assert!(f.auto().is_empty(), "{when}: after a start");
+            match f.finishes(&record) {
+                Err(EngineError::Contact(e)) => assert_eq!(e.code(), "shielded.earlier_open"),
+                other => panic!("{when}: not asked: {other:?}"),
+            }
+            f.gets_an_answer(other);
+        }
+        f.assert_stays(&record, &format!("{when}: after a start"));
+        f.assert_goes_once(f.finishes(&record), &record, &when);
+    }
+}
+
+/// So it is in a wallet without a passphrase.
+#[test]
+fn a_payment_that_asked_stays_after_a_start_without_a_passphrase() {
+    let f = fixture(false);
+    *f.session.route_auto.answers.lock().unwrap() = Some(SHORT);
+    let (record, other) = (f.ready(true), f.another());
+    f.goes_online();
+    f.assert_waits(&record, "waits");
+    std::thread::sleep(SHORT);
+    f.assert_asks(&record, "asks");
+    let f = f.reopen();
+    f.credit_at(&record.own_address, 40, EXPECTED, true);
+    f.session.route_note_unlock();
+    f.goes_online();
+    f.gets_an_answer(other);
+    f.assert_stays(&record, "after a start");
+    let grant = f.payment_grant(FOREIGN, AMOUNT, route_finish_cap(&record));
+    let finish = (f.session).route_finish(f.wallet, &record.id, grant, Vec::new());
+    f.assert_goes_once(f.engine.block_on(finish), &record, "Finish");
+}
+
+/// The answer comes as the time is over. Before the question it goes on, and never
+/// reads as stopped; after it, it stops, and nothing goes out.
+#[test]
+fn an_answer_as_the_time_is_over_sends_or_stops_it() {
+    for approved in [false, true] {
+        for stops in [false, true] {
+            let when = format!("approved {approved}, asked first {stops}");
+            let f = fixture(true);
+            let (record, other) = f.beside_another(SHORT, approved);
+            f.goes_online();
+            f.assert_waits(&record, &when);
+            std::thread::sleep(SHORT);
+            let (attempt, go_on) = f.attempt(&record, By::Itself);
+            assert_eq!(f.reads(&record), ON_ITS_WAY, "{when}");
+            if stops {
+                let (reached, at) = std::sync::mpsc::channel();
+                let (release, hold) = tokio::sync::oneshot::channel();
+                *f.session.route_auto.before_stop.lock().unwrap() = Some((reached, hold));
+                go_on();
+                at.recv_timeout(Duration::from_secs(60)).unwrap();
+                f.gets_an_answer(other);
+                assert_eq!(f.reads(&record), ON_ITS_WAY, "{when}");
+                release.send(()).unwrap();
+                assert!(f.engine.block_on(attempt).unwrap().is_err(), "{when}");
+                f.assert_stays(&record, &when);
+            } else {
+                f.gets_an_answer(other);
+                go_on();
+                assert!(f.engine.block_on(attempt).unwrap().is_ok(), "{when}");
+                assert!(f.is_sent(&record), "{when}");
+            }
+        }
+    }
+}
+
+/// Where the card offers Resume before that, which asks the user, it is left to them as
+/// well, before they can be asked.
+#[test]
+fn a_payment_is_left_to_the_user_before_resume_can_ask() {
+    let f = fixture(true);
+    let (record, other) = f.beside_another(HOUR, false);
+    f.goes_online();
+    let vault = |op: fn(&dw_vault::Vault) -> Result<(), dw_vault::VaultError>| {
+        f.engine.block_on(f.session.vault_op(op)).unwrap();
+    };
+    vault(|v| device_auth::enroll(v, b"pass phrase").map(drop));
+    f.session.lock_vault_sync().unwrap();
+    vault(|v| v.unlock_device().map(drop));
+    assert_eq!(f.reads(&record), (RouteState::Ready, RouteAuto::Off));
+    f.gets_an_answer(other);
+    f.relock_and_unlock();
+    f.assert_stays(&record, "answered");
+    f.assert_goes_once(f.finishes(&record), &record, "Finish");
+}
+
+/// While it can't be stored that only the user sends it, it doesn't read as stopped and
+/// goes on waiting. It can still be cancelled. One with the approval of its Start is
+/// sent by nothing else, and stops at once.
+#[test]
+fn a_payment_stops_only_once_that_is_stored() {
+    for (approved, cancelled) in [(false, false), (true, false), (false, true)] {
+        let when = format!("approved {approved}, cancelled {cancelled}");
+        let f = fixture(true);
+        let (record, other) = f.beside_another(SHORT, approved);
+        f.goes_online();
+        f.assert_waits(&record, &when);
+        std::thread::sleep(SHORT);
+        let (reached, at) = std::sync::mpsc::channel();
+        let (release, hold) = tokio::sync::oneshot::channel();
+        *f.session.route_auto.before_stop.lock().unwrap() = Some((reached, hold));
+        let (attempt, go_on) = f.attempt(&record, By::Itself);
+        go_on();
+        at.recv_timeout(Duration::from_secs(60)).unwrap();
+        let path = f.session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        release.send(()).unwrap();
+        assert!(f.engine.block_on(attempt).unwrap().is_err(), "{when}");
+        if approved {
+            assert!(!record.auto, "{when}");
+            db.execute_batch("ROLLBACK").unwrap();
+            f.gets_an_answer(other);
+            f.assert_stays(&record, &when);
+            continue;
+        }
+        assert_eq!(f.reads(&record), ON_ITS_WAY, "{when}");
+        db.execute_batch("ROLLBACK").unwrap();
+        if cancelled {
+            f.cancel_route(&record.id).unwrap();
+            f.gets_an_answer(other);
+            assert!(
+                f.auto().is_empty() && f.bound(&record.id).is_none(),
+                "{when}"
+            );
+            continue;
+        }
+        f.assert_waits(&record, &when);
         f.gets_an_answer(other);
         f.assert_goes(&record, &when);
     }
@@ -143,29 +333,34 @@ fn the_wait_for_an_answer_counts_only_with_a_peer() {
     f.assert_asks(&record, "in the end");
 }
 
-/// Without a peer in between it begins anew with the next one.
+/// Without a peer in between it begins anew with the next one, also where the last one
+/// went just before the time was over.
 #[test]
 fn the_wait_for_an_answer_begins_anew_after_the_peers_were_gone() {
-    let (peer, at_most) = (Peer::new(), Duration::from_secs(6));
-    let (f, record) = about_to_go(&[&peer], &Arc::default(), at_most.as_secs());
-    f.another();
-    let connected = |peers: &[&str]| {
-        f.peers(peers);
-        let now = f.session.sync_snapshot().unwrap().connected_peers;
-        assert_eq!(now as usize, peers.len());
-    };
-    let begun = Instant::now();
-    f.assert_waits(&record, "a peer");
-    std::thread::sleep(Duration::from_secs(1));
-    connected(&[]);
-    std::thread::sleep(Duration::from_secs(2));
-    connected(&[&peer.at.to_string()]);
-    let again = Instant::now();
-    f.assert_waits(&record, "a peer again");
-    std::thread::sleep((at_most + Duration::from_millis(500)).saturating_sub(begun.elapsed()));
-    f.assert_waits(&record, "the first time is over");
-    std::thread::sleep((at_most + Duration::from_millis(500)).saturating_sub(again.elapsed()));
-    f.assert_asks(&record, "in the end");
+    let (at_most, more) = (Duration::from_secs(6), Duration::from_millis(500));
+    for lost_after in [Duration::from_secs(1), at_most - more] {
+        let peer = Peer::new();
+        let (f, record) = about_to_go(&[&peer], &Arc::default(), at_most.as_secs());
+        f.another();
+        let connected = |peers: &[&str]| {
+            f.peers(peers);
+            let now = f.session.sync_snapshot().unwrap().connected_peers;
+            assert_eq!(now as usize, peers.len());
+        };
+        let when = format!("lost after {lost_after:?}");
+        let begun = Instant::now();
+        f.assert_waits(&record, &when);
+        std::thread::sleep(lost_after.saturating_sub(begun.elapsed()));
+        connected(&[]);
+        std::thread::sleep(Duration::from_secs(2));
+        connected(&[&peer.at.to_string()]);
+        let again = Instant::now();
+        f.assert_waits(&record, &format!("{when}: a peer again"));
+        std::thread::sleep((at_most + more).saturating_sub(begun.elapsed()));
+        f.assert_waits(&record, &format!("{when}: the first time is over"));
+        std::thread::sleep((at_most + more).saturating_sub(again.elapsed()));
+        f.assert_asks(&record, &format!("{when}: in the end"));
+    }
 }
 
 /// One that something else refuses once the time is over stays refused: the answer
@@ -287,27 +482,15 @@ fn a_payment_whose_dash_went_while_it_waited_is_left_to_finish() {
         assert_eq!(f.bound(&record.id), None, "{when}");
     };
     is_open("the answer came");
-    let finish = || {
-        let terms = (f.session).address_terms(f.wallet, FOREIGN, AMOUNT, None);
-        let purpose = GrantPurpose::Payment {
-            max_duffs: route_finish_cap(&record),
-            payment: terms.unwrap().id,
-        };
-        let asked = Credential::Passphrase(b"pass phrase");
-        let grant = (f.session.vault()).authorize(purpose, Some(&f.wallet.0), asked);
-        let (id, grant) = (&record.id, grant.unwrap().id);
-        let finish = (f.session).route_finish(f.wallet, id, grant, Vec::new());
-        f.engine.block_on(finish)
-    };
-    assert!(finish().is_err(), "no other Dash");
+    assert!(f.finishes(&record).is_err(), "no other Dash");
     is_open("Finish refused");
     f.credit(43, EXPECTED);
-    let view = finish().unwrap();
+    let view = f.finishes(&record).unwrap();
     assert!(matches!(view.state, RouteState::Sent { .. }), "{view:?}");
     let paid = f.sent_tx(&record.id);
     assert_eq!(paid_to(&paid, FOREIGN), AMOUNT);
     assert_ne!(paid.txid().to_string(), prepared.summary().txid);
     f.credit(44, EXPECTED);
-    assert!(finish().is_err() && f.auto().is_empty(), "once");
+    assert!(f.finishes(&record).is_err() && f.auto().is_empty(), "once");
     assert_eq!(f.sent_tx(&record.id), paid);
 }

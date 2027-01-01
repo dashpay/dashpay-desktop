@@ -333,6 +333,21 @@ impl Fixture {
         (record, txid.unwrap_or_else(Txid::all_zeros))
     }
 
+    /// Whether the next payment to [`FOREIGN`] asks about `txid`.
+    fn is_asked_about(&self, txid: Txid) -> bool {
+        let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+        let to = crate::platform::abandoned_payment::To {
+            addresses: vec![to],
+            ..Default::default()
+        };
+        let (session, wallet) = (Arc::clone(&self.session), self.wallet);
+        let asked = (self.engine).block_on(async move {
+            let none = Default::default();
+            crate::platform::abandoned_payment::standing(&session, wallet, &to, &none).await
+        });
+        asked.unwrap().iter().any(|a| a.txid == txid.to_string())
+    }
+
     fn state_of(&self, id: &str) -> RouteState {
         self.state(id, Step1Evidence::Unknown)
     }
@@ -2311,6 +2326,7 @@ fn an_acceptance_from_before_a_replaced_block_is_no_answer_to_resume() {
     f.resume(&record.id).unwrap();
     f.took(txid);
     f.eventually("the network took it", &record.id, &sent_as(txid));
+    assert!(!f.is_asked_about(txid));
     f.mined_in_chain(6, f.sent_tx(&record.id));
     f.noted_in_a_block(&record.id, txid);
     crate::mempool_sync_tests::deliver(&f.engine, &f.session, f.wallet, |wm| {
@@ -2320,9 +2336,11 @@ fn an_acceptance_from_before_a_replaced_block_is_no_answer_to_resume() {
     });
     f.mined_in_chain(6, funding(FOREIGN, 90, 1_000));
     f.eventually("nobody can tell again", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid), "nobody can tell");
     *f.session.hub.resend_wire.lock().unwrap() = None;
     f.resume(&record.id).unwrap();
     f.eventually("no answer came", &record.id, &unknown(txid));
+    assert!(f.is_asked_about(txid), "no answer came");
 }
 
 /// A block had the payment. The next start can't tell whether that block is in

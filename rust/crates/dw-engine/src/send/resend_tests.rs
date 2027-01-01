@@ -93,21 +93,6 @@ impl Fixture {
         (self.session.rt).spawn(async move { session.resend_transaction(wallet, txid).await })
     }
 
-    /// Whether the next payment to [`FOREIGN`] asks about `txid`.
-    fn is_asked_about(&self, txid: Txid) -> bool {
-        let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
-        let to = crate::platform::abandoned_payment::To {
-            addresses: vec![to],
-            ..Default::default()
-        };
-        let (session, wallet) = (Arc::clone(&self.session), self.wallet);
-        let asked = (self.engine).block_on(async move {
-            let none = Default::default();
-            crate::platform::abandoned_payment::standing(&session, wallet, &to, &none).await
-        });
-        asked.unwrap().iter().any(|a| a.txid == txid.to_string())
-    }
-
     /// The wallet's setting `key` holds the SQL `value` from now on.
     fn stores(&self, key: &str, value: &str) {
         let path = self.session.data_dir().join(dw_appdb::APP_DB_FILE);

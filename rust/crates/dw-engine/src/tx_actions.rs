@@ -6729,6 +6729,24 @@ impl NetworkSession {
             .collect()
     }
 
+    /// Those of `coins` that a block of `wallet`'s chain spent, as far as the store and
+    /// the headers say.
+    pub(crate) async fn spent_by_the_chain(
+        &self,
+        wallet: WalletId,
+        coins: &HashSet<OutPoint>,
+    ) -> HashSet<OutPoint> {
+        let mut spends = self.stored_block_spends(wallet).await;
+        spends.retain(|coin, _| coins.contains(coin));
+        let mut spent = HashSet::new();
+        for (coin, (height, block)) in spends {
+            if (self.hub.header_hash(height).await).is_none_or(|there| there == block) {
+                spent.insert(coin);
+            }
+        }
+        spent
+    }
+
     /// A record of a payment a ChainLock defeat abandoned (#1225). While a
     /// header does not show the winner's block replaced, sweep it again and
     /// do not publish the record's balance. A header that names another

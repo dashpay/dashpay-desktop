@@ -66,7 +66,7 @@ use crate::{EngineError, NetworkSession, WalletId};
 pub use self::approval::{PaymentPayee, PaymentTerms};
 pub use self::contact::ContactRecipient;
 pub(crate) use self::contact::{check_payee, reserve_contact_address};
-pub(crate) use self::route_more::step_keys;
+pub(crate) use self::route_more::{Answer as StepAnswer, step_answer, step_keys};
 
 /// dash-qt `-maxtxfee` default: a fee above 0.1 DASH is absurd (QT-058).
 pub const MAX_TX_FEE: u64 = 10_000_000;
@@ -3019,7 +3019,7 @@ impl TxDraft {
         if next == Phase::Sent
             && let Ok(txid) = prepared.summary.txid.parse()
         {
-            self.session.note_answered(txid).await;
+            self.session.note_answered(txid, vec![self.wallet_id]).await;
         }
         if next == Phase::Sent
             && let Some(asks) = &prepared.asks

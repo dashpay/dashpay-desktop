@@ -159,6 +159,88 @@ fn the_next_payment_asks_until_the_first_is_answered() {
     }
 }
 
+/// So it does while the wallet's history doesn't have the first one, as right after it
+/// was sent, unless that got its answer, or a block spent its coins.
+#[test]
+fn a_payment_the_history_does_not_have_is_asked_about() {
+    let wallet = Wallet::new();
+    let forget = |tx: &Transaction| {
+        let session = wallet.session();
+        (session.hub.history).with_wallet(wallet.id, |h| h.txs.remove(&tx.txid()));
+    };
+    let first = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+    forget(&first);
+    wallet.assert_asks(1, &[&first], "sent");
+    assert!(wallet.asks_of(&[OTHER], 1).is_empty(), "another address");
+    let note = answered_key(first.txid());
+    wallet.set(note.clone(), Some("1"));
+    wallet.assert_asks(1, &[], "answered");
+    wallet.set(note, None);
+    let order = crate::tx_actions::invoice_tx_key(&first.txid().to_string());
+    wallet.set(order.clone(), Some(&"07".repeat(32)));
+    wallet.assert_asks(1, &[], "an order's");
+    wallet.set(order, None);
+    wallet.assert_asks(1, &[&first], "no order's");
+    wallet.in_the_next_block(&first);
+    wallet.scan();
+    wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
+    forget(&first);
+    wallet.assert_asks(1, &[], "in a block");
+}
+
+/// Where the payments that were sent can't be read, Send says so, and asks nothing
+/// it does not know.
+#[test]
+fn a_payment_waits_until_those_sent_can_be_read() {
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    let path = (wallet.session().data_dir()).join(dw_appdb::APP_DB_FILE);
+    for query in ["settings.read_sent:", "settings.read_senttx:"] {
+        dw_appdb::fault::arm(&path, query, dw_appdb::fault::Stage::Before);
+        let draft = wallet.draft(&new(&[FOREIGN], 1));
+        let prepared = wallet.engine.block_on(draft.prepare(wallet.grant()));
+        let error = prepared.unwrap_err();
+        assert_ne!(error.code(), OPEN, "{query}: {error:?}");
+        assert_eq!(wallet.asks(1), [first.txid().to_string()], "{query}: later");
+    }
+}
+
+/// One whose copy doesn't read, and which the history doesn't have, can have been to
+/// anybody: each payment asks about it, and can go past it, until a block spends its
+/// coins.
+#[test]
+fn a_payment_that_does_not_read_is_asked_about_at_every_address() {
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    let copy = format!("{}{}", crate::tx_actions::SENT_TX_PREFIX, first.txid());
+    wallet.set(copy, Some("zz"));
+    assert!(wallet.asks_of(&[OTHER], 1).is_empty(), "the history has it");
+    let forget = || {
+        let session = wallet.session();
+        (session.hub.history).with_wallet(wallet.id, |h| h.txs.remove(&first.txid()));
+    };
+    forget();
+    for to in [FOREIGN, OTHER] {
+        let asked = wallet.earlier(&new(&[to], 1));
+        assert_eq!(asked.len(), 1, "{to}");
+        assert_eq!(asked[0].txid, first.txid().to_string());
+        assert!(asked[0].unsure && asked[0].duffs.is_none() && !asked[0].arrived);
+    }
+    let draft = wallet.draft(&new(&[OTHER], 1));
+    draft
+        .set_payee(None, vec![first.txid().to_string()])
+        .unwrap();
+    wallet
+        .engine
+        .block_on(draft.prepare(wallet.grant()))
+        .unwrap();
+    wallet.in_the_next_block(&first);
+    wallet.scan();
+    wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
+    forget();
+    assert!(wallet.asks_of(&[OTHER], 1).is_empty(), "in a block");
+}
+
 /// So it does after any start, at each block that is read, also with a wallet whose
 /// blocks are all read anew.
 #[test]
@@ -323,24 +405,33 @@ fn only_a_note_that_reads_is_an_answer() {
     wallet.assert_asks(1, &[], "answered again");
 }
 
-/// Out of its block again, one without an answer is asked about once more, and one
-/// with an answer isn't. Its notes go once its block is final.
+/// Out of its block again it is asked about, also one the network took before: that
+/// block had replaced the answer. Its notes go once its block is final.
 #[test]
-fn a_payment_out_of_its_block_asks_as_before() {
+fn a_payment_out_of_its_block_is_asked_about() {
     for answered in [false, true] {
         let when = format!("answered {answered}");
         let wallet = Wallet::new();
         let first = wallet.pending(&new(&[FOREIGN], 0));
+        let note = answered_key(first.txid());
         if !answered {
-            wallet.set(answered_key(first.txid()), None);
+            wallet.set(note.clone(), None);
         }
         let asks: &[&Transaction] = if answered { &[] } else { &[&first] };
         wallet.assert_asks(1, asks, &when);
         wallet.in_the_next_block(&first);
         wallet.scan();
+        wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
         wallet.assert_asks(1, &[], &format!("{when}: in a block"));
         wallet.replaces_the_last_block();
-        wallet.assert_asks(1, asks, &format!("{when}: out of it"));
+        eventually("the answer goes with the block", || {
+            wallet.setting(&note).is_none()
+        });
+        wallet.assert_asks(1, &[&first], &format!("{when}: out of it"));
+        wallet.start();
+        wallet.assert_asks(1, &[&first], &format!("{when}: out of it, after a start"));
+        wallet.answers(&first);
+        wallet.assert_asks(1, &[], &format!("{when}: answered again"));
     }
     let wallet = Wallet::new();
     let first = wallet.pending(&new(&[FOREIGN], 0));
