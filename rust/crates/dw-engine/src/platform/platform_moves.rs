@@ -31,7 +31,10 @@
 //! one durable transaction. A move's own spend is no `outgoing` row: while
 //! it is pending its inputs are not compared, and once it is done the first
 //! fall of each input, up to what the move took from it (and the fee, on
-//! the fee source), is the move's. An "Add from Dash wallet" (0.2,
+//! the fee source), is the move's. A move may also draw from an address the
+//! baseline does not list, held when the move was planned: what came there
+//! before is then `incoming` once the address is compared, the move's fall
+//! added back to what is left ([`Fall`]). An "Add from Dash wallet" (0.2,
 //! `platform_fund.rs`) is no `incoming` row either: while its apply runs
 //! its address is not compared, and once the apply is proved the first rise
 //! of the address, up to what the fund added, is the fund's (its own
@@ -1361,7 +1364,10 @@ pub(crate) async fn fund_address(
 }
 
 /// Records fund `txid` applied, `credited` added to `address` (the
-/// estimate when `estimated`); once.
+/// estimate when `estimated`); once. A move that drew from the address and
+/// is not read yet may be in the measured `credited`: the estimate then, if
+/// the baseline does not list the address ([`Fall`]). Where it does, the
+/// rise to read is short by the same.
 pub(crate) async fn fund_applied(
     session: &NetworkSession,
     wallet: WalletId,
@@ -1379,6 +1385,15 @@ pub(crate) async fn fund_applied(
             armed: true,
             ..FundRecord::pending(lock, address, credited)
         },
+    };
+    let drawn = (store.moves().await?.iter())
+        .filter(|m| m.state == PlatformActivityState::Pending || m.holds() || m.unread())
+        .any(|m| m.inputs.iter().any(|i| i.address == record.address));
+    let listed =
+        (store.baseline().await?).is_some_and(|b| b.balances.contains_key(&record.address));
+    let (credited, estimated) = match drawn && !listed {
+        true => (record.credits, true),
+        false => (credited, estimated),
     };
     record.complete(credited, estimated);
     commit_outcome(&store, vec![fund_write(&record)?]).await
@@ -1600,6 +1615,11 @@ impl MoveRecord {
     /// It may still execute and is not known done.
     pub(crate) fn holds(&self) -> bool {
         self.can_land && self.state != PlatformActivityState::Done
+    }
+
+    /// A fall of its inputs is still to be read as its own.
+    fn unread(&self) -> bool {
+        self.inputs.iter().any(|i| i.unseen > 0)
     }
 
     /// `seen` shows every input at or past its signed nonce.
@@ -2070,6 +2090,79 @@ pub(crate) type Snapshot = BTreeMap<String, u64>;
 pub(crate) struct Baseline {
     pub(crate) height: u64,
     pub(crate) balances: Snapshot,
+}
+
+/// How long after a move an address waits for a pending fund before what
+/// came there ahead of the move is listed: a fund whose lock is lost may
+/// stay pending.
+const FUND_WAIT_SECS: u64 = 24 * 60 * 60;
+
+/// What done moves took of an address the baseline does not list: it was
+/// held when they were planned, so what it held then is on no row yet
+/// (module doc, Activity).
+#[derive(Debug)]
+struct Fall {
+    /// The first move's nonce and the balance it was planned on.
+    first: (u32, u64),
+    /// When the last one was made.
+    at: u64,
+    /// The least they took, which the balances prove, and the most, with
+    /// the fee each unproved one may have taken.
+    least: u64,
+    most: u64,
+}
+
+impl Fall {
+    /// The falls `seen` shows, by address, of those not in `baseline`. A
+    /// group's is left out: its own is not told from what arrived.
+    fn unlisted(
+        moves: &[MoveRecord],
+        seen: &Seen,
+        baseline: Option<&Baseline>,
+    ) -> BTreeMap<String, Self> {
+        let listed = |a: &str| baseline.is_some_and(|b| b.balances.contains_key(a));
+        let mut falls: BTreeMap<String, Self> = BTreeMap::new();
+        for m in moves
+            .iter()
+            .filter(|m| m.group.is_none() && m.reached(seen))
+        {
+            for i in (m.inputs.iter()).filter(|i| i.unseen > 0 && !listed(&i.address)) {
+                let (least, most) = match m.fee_taken {
+                    // It may have failed in its block, its fee alone taken (F10).
+                    None if m.kind == MoveKind::Register => (0, 0),
+                    None if i.fee_source => {
+                        (i.credits, i.credits + m.credits.saturating_sub(m.given()))
+                    }
+                    _ => (i.unseen, i.unseen),
+                };
+                let first = (i.nonce, i.before);
+                (falls.entry(i.address.clone()))
+                    .and_modify(|f| {
+                        f.first = f.first.min(first);
+                        f.at = f.at.max(m.at);
+                        f.least += least;
+                        f.most += most;
+                    })
+                    .or_insert(Self {
+                        first,
+                        at: m.at,
+                        least,
+                        most,
+                    });
+            }
+        }
+        falls
+    }
+
+    /// The fall of an address that holds `is`, `arrived` of it applied
+    /// funds', `off` by what at most: what the balances show if the moves can
+    /// have taken it, else the least, never an estimated fee.
+    fn total(&self, is: u64, arrived: u64, off: u64) -> u64 {
+        let can = self.least.saturating_sub(off)..=self.most.saturating_add(off);
+        (self.first.1.saturating_add(arrived).checked_sub(is))
+            .filter(|shown| can.contains(shown))
+            .unwrap_or(self.least)
+    }
 }
 
 /// The change rows from `before` (`None`: no read yet) to `now`, read at
@@ -3687,7 +3780,7 @@ async fn observe(
         // taken while no evidence names its member yet (C3-9, P8, #762):
         // the member settled later carries the fall.
         let deciding = |m: &MoveRecord| m.holds() && m.reached(seen);
-        let held: BTreeSet<String> = (moves.iter())
+        let mut held: BTreeSet<String> = (moves.iter())
             .filter(|m| m.state == PlatformActivityState::Pending || deciding(m))
             .flat_map(|m| m.inputs.iter().map(|i| i.address.clone()))
             .chain(held_funds)
@@ -3700,11 +3793,30 @@ async fn observe(
             )
             .collect();
         let balances = seen.balances();
+        let mut falls = Fall::unlisted(moves, seen, baseline.as_ref());
+        // A pending fund would take what came before the move for its own.
+        let waits = |f: &&FundRecord| {
+            let recent = |fall: &Fall| unix_now().saturating_sub(fall.at) < FUND_WAIT_SECS;
+            f.expects() > 0 && falls.get(&f.address).is_some_and(recent)
+        };
+        if !seed_silently {
+            held.extend(funds.iter().filter(waits).map(|f| f.address.clone()));
+        }
         // On a restored wallet's first read, defer seeding while any funded
-        // address is held so its pre-existing balance is not omitted from the
-        // baseline and falsely reported as incoming on the next read.
-        let defer_seed = seed_silently && balances.keys().any(|a| held.contains(a));
+        // address is held, or one a move drew from, so its pre-existing balance
+        // is not omitted from the baseline and falsely reported as incoming on
+        // the next read.
+        let drawn = moves.iter().flat_map(|m| &m.inputs).map(|i| &i.address);
+        let defer_seed = seed_silently && balances.keys().chain(drawn).any(|a| held.contains(a));
         if !defer_seed {
+            falls.retain(|a, _| !held.contains(a));
+            for m in (moves.iter_mut()).filter(|m| m.group.is_none() && m.reached(seen)) {
+                for input in &mut m.inputs {
+                    if falls.contains_key(&input.address) {
+                        input.unseen = 0;
+                    }
+                }
+            }
             let mut unseen: BTreeMap<String, u64> = BTreeMap::new();
             for input in moves.iter().flat_map(|m| &m.inputs) {
                 *unseen.entry(input.address.clone()).or_default() += input.unseen;
@@ -3719,15 +3831,39 @@ async fn observe(
                 *expected.entry(record.to.clone()).or_default() += record.expects();
             }
             let mut expecting = expected.clone();
-            let (mut found, next) = changes(
+            // A restored wallet's balances from before its first read are no
+            // rows, moved or not: only what a fund added is read as its own.
+            let mut came = balances.clone();
+            for (address, fall) in &falls {
+                let is = came.entry(address.clone()).or_default();
+                let arrived = arriving.get(address).copied().unwrap_or(0);
+                // An estimate is off by no more than the fee it assumes.
+                let off = (funds.iter())
+                    .filter(|f| f.address == *address && f.unseen > 0 && f.estimated)
+                    .map(|f| (f.duffs.saturating_mul(CREDITS_PER_DUFF)).saturating_sub(f.credits))
+                    .sum();
+                let fall = fall.total(*is, arrived, off);
+                *is += if seed_silently {
+                    fall.min(arrived)
+                } else {
+                    fall
+                };
+            }
+            let (mut found, mut next) = changes(
                 baseline.as_ref().map(|b| &b.balances),
-                &balances,
+                &came,
                 &held,
                 &mut unseen,
                 &mut arriving,
                 &mut expecting,
                 (unix_now(), seen.height),
             );
+            for address in falls.keys() {
+                match balances.get(address) {
+                    Some(&is) => next.insert(address.clone(), is),
+                    None => next.remove(address),
+                };
+            }
             // What the pending funds took of a rise, the oldest's first.
             let mut took: BTreeMap<String, u64> = (expected.into_iter())
                 .map(|(a, e)| {
