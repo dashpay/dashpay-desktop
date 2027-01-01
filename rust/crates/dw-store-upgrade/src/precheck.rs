@@ -216,9 +216,9 @@ pub(crate) fn classify_file(
 }
 
 /// What SQLite finds damaged in a file whose schema reads. Upstream's open
-/// asks the same of a file with a schema history and refuses every answer but
-/// "ok", but only once a log beside the file has been applied to it. What is no
-/// finding is left to that open.
+/// asks this too, of a file with a schema history only, and refuses every answer
+/// but "ok"; by then a log beside the file has been applied to it. What is no
+/// finding, and what else upstream refuses, is left to that open.
 fn damage_inside(conn: &rusqlite::Connection) -> Option<String> {
     if has_table(conn, REFINERY).ok()? {
         finding(integrity_report(conn))
@@ -227,21 +227,25 @@ fn damage_inside(conn: &rusqlite::Connection) -> Option<String> {
     }
 }
 
+/// The damage `report` names. One of its rows can hold many lines.
 pub(crate) fn finding(report: rusqlite::Result<Vec<String>>) -> Option<String> {
     match report {
-        Ok(lines) if lines == ["ok"] || lines.iter().any(|l| unread_page(l)) => None,
-        Ok(lines) => Some(format!("integrity_check: {}", lines.join("; "))),
+        Ok(rows) if rows == ["ok"] || rows.iter().flat_map(|r| r.lines()).any(unread_page) => None,
+        Ok(rows) => Some(format!("integrity_check: {}", rows.join("\n"))),
         Err(e) => damaged(&e).then(|| e.to_string()),
     }
 }
 
 /// Whether `line` of SQLite's report names a page the machine could not read:
-/// "Tree 8 page 9: unable to get the page. error code=266".
+/// "Tree 8 page 9: unable to get the page. error code=266", or, without the
+/// code, "Freelist: failed to get page 7".
 fn unread_page(line: &str) -> bool {
     use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_NOTADB};
-    line.rsplit_once("error code=")
-        .and_then(|(_, code)| code.trim().parse::<i32>().ok())
-        .is_some_and(|code| ![SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)))
+    line.contains("failed to get page ")
+        || line
+            .rsplit_once("error code=")
+            .and_then(|(_, code)| code.trim().parse::<i32>().ok())
+            .is_some_and(|code| ![SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)))
 }
 
 /// What the rehearsal's copy can't show: upstream's real open refuses a

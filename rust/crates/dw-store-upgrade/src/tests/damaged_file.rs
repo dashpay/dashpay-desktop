@@ -282,15 +282,20 @@ fn a_file_without_a_schema_history_is_not_read_through() {
     assert!(matches!(checked(&f).unwrap(), Precheck::NotForked));
 }
 
-/// SQLite reports a page it could not read as a line of its answer.
+/// SQLite reports a page it could not read as a line of its answer, in one row
+/// with the lines that follow from it.
 #[test]
 fn what_the_machine_could_not_read_is_no_damage() {
     use rusqlite::ffi;
-    let line = |code: i32| {
-        vec![
-            "*** in database main ***".to_string(),
-            format!("Tree 8 page 9: unable to get the page. error code={code}"),
-        ]
+    let row = |line: &str| {
+        vec![format!(
+            "*** in database main ***\n{line}\nPage 12: never used"
+        )]
+    };
+    let unread = |code| {
+        row(&format!(
+            "Tree 8 page 9: unable to get the page. error code={code}"
+        ))
     };
     for code in [
         ffi::SQLITE_IOERR,
@@ -302,24 +307,26 @@ fn what_the_machine_could_not_read_is_no_damage() {
         ffi::SQLITE_CANTOPEN,
         ffi::SQLITE_INTERRUPT,
     ] {
-        assert_eq!(finding(Ok(line(code))), None, "{code}");
+        assert_eq!(finding(Ok(unread(code))), None, "{code}");
         let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
         assert_eq!(finding(Err(failed)), None, "{code}");
     }
+    assert_eq!(finding(Ok(row("Freelist: failed to get page 7"))), None);
     for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_NOTADB] {
-        assert!(finding(Ok(line(code))).is_some(), "{code}");
+        assert!(finding(Ok(unread(code))).is_some(), "{code}");
         let failed = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
         assert!(finding(Err(failed)).is_some(), "{code}");
     }
-    assert!(finding(Ok(vec!["row 1 missing from index i".into()])).is_some());
+    assert!(finding(Ok(row("Tree 8 page 9 cell 0: invalid page number 977"))).is_some());
     assert_eq!(finding(Ok(vec!["ok".into()])), None);
 }
 
-/// The check calls a file damaged exactly when upstream's open refuses it, for
-/// damage anywhere behind the header's page.
+/// Damage anywhere behind the header's page: a file that upstream still opens is
+/// never refused, and one that SQLite finds damaged always is.
 #[test]
-fn the_check_and_the_open_agree_on_random_damage() {
-    let whole = fs::read(current().wallet()).unwrap();
+fn a_file_that_opens_is_not_refused_whatever_random_damage_it_has() {
+    let f = current();
+    let whole = fs::read(f.wallet()).unwrap();
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut below = move |n: usize| {
         seed ^= seed << 13;
@@ -329,7 +336,9 @@ fn the_check_and_the_open_agree_on_random_damage() {
     };
     let (mut refused, mut opened) = (0, 0);
     for i in 0..200 {
-        let f = current();
+        for side in ["-wal", "-shm"] {
+            let _ = fs::remove_file(f.net.join(format!("wallet.sqlite{side}")));
+        }
         let mut bytes = whole.clone();
         let at = 4096 + below(bytes.len() - 4096 - 16);
         match i % 4 {
@@ -339,10 +348,13 @@ fn the_check_and_the_open_agree_on_random_damage() {
             _ => bytes.truncate(at / 4096 * 4096),
         }
         fs::write(f.wallet(), &bytes).unwrap();
+        let sound = integrity_ok(&open_immutable(&f.wallet()).unwrap()).unwrap_or(false);
         let damaged = matches!(checked(&f), Ok(Precheck::Refuse { .. }));
         let opens = SqlitePersister::open(config(&f.net)).is_ok();
-        assert_eq!(damaged, !opens, "damage {i} at {at}");
-        *(if opens { &mut opened } else { &mut refused }) += 1;
+        assert!(!(opens && damaged), "damage {i} at {at} opens");
+        assert!(sound || damaged, "damage {i} at {at} is not refused");
+        opened += usize::from(opens);
+        refused += usize::from(damaged);
     }
     assert!(
         refused > 20 && opened > 20,
