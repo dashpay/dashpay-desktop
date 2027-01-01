@@ -21,15 +21,20 @@ export interface Mark {
 const UNANSWERED = ["platform.context_unavailable", "platform.unavailable", "platform.timeout"] as const;
 const marks = new WeakMap<object, Mark>();
 
-/** `ask`, whose failure is marked by how the network was as it began and as it ended. */
-export async function marked<T>(ask: () => Promise<T>, reach: () => Reach): Promise<T> {
+/** `ask`, whose failure is marked by how the network was as it began and as it ended. So is an answer that says itself
+ * that it couldn't be read (`unread`). */
+export async function marked<T>(ask: () => Promise<T>, reach: () => Reach, unread: (answer: T) => boolean = () => false): Promise<T> {
   const began = reach();
-  try {
-    return await ask();
-  } catch (e) {
+  const mark = (of: unknown, refused: boolean) => {
     const seen = [began, reach()];
-    if (typeof e === "object" && e !== null)
-      marks.set(e, { early: seen.includes("none") && UNANSWERED.some((code) => hasCode(e, code)), away: seen.some((r) => r !== "live"), asked: false });
+    if (typeof of === "object" && of !== null) marks.set(of, { early: seen.includes("none") && refused, away: seen.some((r) => r !== "live"), asked: false });
+  };
+  try {
+    const answer = await ask();
+    if (unread(answer)) mark(answer, true);
+    return answer;
+  } catch (e) {
+    mark(e, UNANSWERED.some((code) => hasCode(e, code)));
     throw e;
   }
 }

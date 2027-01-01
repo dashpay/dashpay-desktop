@@ -40,6 +40,16 @@ describe("a username search refused before the app is ready", () => {
     expect(markOf(markedAs({ kind: "unknown" }, new Error("not asked through it")))).toBeNull();
   });
 
+  it("marks an answer that says it couldn't be read, as a failure", async () => {
+    const unread = (a: { kind: string }) => a.kind === "unknown";
+    const early = await marked(async () => ({ kind: "unknown" }), () => "none", unread);
+    expect(markOf(early)).toEqual({ early: true, away: true, asked: false });
+    let reach: Reach = "live";
+    const away = await marked(async () => { reach = "ready"; return { kind: "unknown" }; }, () => reach, unread);
+    expect(markOf(away)).toEqual({ early: false, away: true, asked: false });
+    expect(markOf(await marked(async () => ({ kind: "available" }), () => "none", unread))).toBeNull();
+  });
+
   it("marks nothing on an answer", async () => {
     await expect(marked(async () => "found", () => "none")).resolves.toBe("found");
     expect(markOf(null)).toBeNull();

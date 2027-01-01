@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
-import { notReady, ready, refuses, times } from "./checksWait";
+import { notReady, peers, ready, refuses, times } from "./checksWait";
 import { payFromDashWallet } from "./dashpay";
 import { fixtureUrl, network, sendFromDash } from "./helpers";
 import { BOB, expectStill, moveName, watchPlaces } from "./payeeName";
@@ -187,3 +187,26 @@ test("an instant username that couldn't be checked is asked again when the devic
   await network(page, true);
   await expect(line).toHaveText(AVAILABLE);
 });
+
+for (const gone of ["the app isn't ready", "the connection is gone"] as const)
+  for (const name of ["alice", "alice-77"] as const)
+    test(`a username whose lookup answers that it couldn't be read, while ${gone}, is read once that is over: ${name}`, async ({ page }) => {
+      const go = await open(page, "dashpay-no-identity", "joinDashPay");
+      await go();
+      await page.getByTestId("join-create").click();
+      await payFromDashWallet(page);
+      const away = (gone_: boolean) => (gone === "the app isn't ready" ? syncRuns(page, !gone_) : peers(page, gone_ ? 0 : 8));
+      await away(true);
+      await page.evaluate(() => void (window.__dwFixture!.world.dashpay.searchOffline = true));
+      await page.getByTestId("registration-name-field").fill(name);
+      const line = page.getByTestId("registration-availability");
+      await expect(line).toContainText(name === "alice" ? "couldn't be checked" : UNKNOWN);
+      await page.evaluate(() => void (window.__dwFixture!.world.dashpay.searchOffline = false));
+      await page.waitForTimeout(300);
+      expect(await times(page, "name_availability")).toBe(1);
+      await away(false);
+      await expect(line).not.toContainText(name === "alice" ? "couldn't be checked" : UNKNOWN);
+      await expect(page.getByTestId("registration-next")).toBeEnabled();
+      await page.waitForTimeout(300);
+      expect(await times(page, "name_availability")).toBe(2);
+    });

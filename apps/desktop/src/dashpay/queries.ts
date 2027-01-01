@@ -19,7 +19,7 @@ import { useModel } from "../onboarding/model";
 import { isSyncing, syncPercent } from "../format/sync";
 import { isPlatformRefusal, type PaySource, type PayWithInputs } from "./payWith";
 import { nameAnswers, type nameRefusal } from "./nameAnswers";
-import { AVAILABILITY_DEBOUNCE_MS, closedVoteLine, goneCode, isRunning, type GoneCode } from "./registration";
+import { AVAILABILITY_DEBOUNCE_MS, closedVoteLine, goneCode, isRunning, voteEntry, type GoneCode } from "./registration";
 import { AvailabilityChecker, needsAvailability, suggest } from "./instantName";
 import { canShowName, contestRow, voteLeft, needsTemporaryLookup, registrationOffered, rereadAfterSecond, rereadAtClose, rowSecond, shownName, temporaryOutcome, type AskedTemporary, type InstantInputs, type NamesRead } from "./instantOffer";
 import { namesState, QUOTE_REQUEST, READINESS_FAILED, SHIELDED_NOT_OFFERED, type StatusInputs } from "./status";
@@ -91,15 +91,18 @@ const availabilityRead = (b: Pick<Backend, "nameAvailability">, walletId: string
   },
   staleTime: 0,
   gcTime: 0,
-  // Each lookup that failed is one of its own, though they read alike (`markedAs`).
-  structuralSharing: (last: unknown, next: unknown) => ((next as NameAvailability).kind === "unknown" ? next : replaceEqualDeep(last, next)),
+  // Each lookup that couldn't be read is one of its own, though they read alike (`marked`).
+  structuralSharing: (last: unknown, next: unknown) => (unread(next as NameAvailability) ? next : replaceEqualDeep(last, next)),
 });
 
-/** The lookup of a name, whose failure is marked (`marked`). */
+/** An answer to a name that failed in part: the engine says so in it, and refuses nothing. */
+const unread = (answer: NameAvailability) => voteEntry(answer, true) === "unchecked";
+
+/** The lookup of a name, whose failure is marked (`marked`), a failure in part too. */
 function useMarkedNames(walletId: string): Pick<Backend, "nameAvailability"> {
   const b = useBackend();
   const { now } = usePlatformReach(walletId);
-  return { nameAvailability: (...of) => marked(() => b.nameAvailability(...of), now) };
+  return { nameAvailability: (...of) => marked(() => b.nameAvailability(...of), now, unread) };
 }
 
 /** `availabilityRead` while `enabled`, read once more when the vote it tells of closes, and where it failed once the app is
@@ -164,7 +167,7 @@ export function useInstantChecks(walletId: string, requested: string, candidate:
   const checker = useMemo(() => new AvailabilityChecker((label) => names.current.nameAvailability(walletId, label)), [walletId]);
   useModel(checker);
   useAskedAgain(checker.availability, reach, () => checker.again());
-  useEffect(() => onlineManager.subscribe((online) => void (online && checker.availability?.kind === "unknown" && checker.again())), [checker]);
+  useEffect(() => onlineManager.subscribe((online) => void (online && checker.availability !== undefined && unread(checker.availability) && checker.again())), [checker]);
   useEffect(() => () => checker.dispose(), [checker]);
   const eligible = needsAvailability(requested, check) ? candidate : null;
   useEffect(() => checker.set(eligible), [checker, eligible]);

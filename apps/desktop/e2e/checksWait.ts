@@ -19,3 +19,10 @@ export async function ready(page: Page, asked: Asked) {
   await syncRuns(page, true);
 }
 export const times = (page: Page, asked: Asked) => page.evaluate((asked) => window.__dwFixture!.calls.filter((c) => c === asked).length, asked);
+/** The sync runs on with so many peers. */
+export const peers = (page: Page, connectedPeers: number) =>
+  page.evaluate((connectedPeers) => {
+    const f = window.__dwFixture!;
+    f.world.sync = { ...f.world.sync, connectedPeers };
+    f.emit({ kind: "sync", network: f.world.launch.network.dirName, status: f.world.sync });
+  }, connectedPeers);
