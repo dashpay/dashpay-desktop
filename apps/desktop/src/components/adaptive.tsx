@@ -57,6 +57,33 @@ export function SwitchInput(input: Omit<ComponentProps<"input">, "type" | "role"
   return <input type="checkbox" {...input} {...(compact && { role: "switch", "aria-checked": Boolean(input.checked) })} />;
 }
 
+/** Calls `fit` when one of `boxes` changes size. Where the fit itself changes their sizes, they are watched again only from
+ * the next frame: resized while they are watched, they would be undelivered in this one, which the browser reports as a
+ * loop. Returns the stop. */
+function watchBoxes(boxes: readonly Element[], fit: () => void): () => void {
+  let frame = 0;
+  const sizes = () =>
+    boxes
+      .map((box) => {
+        const { width, height } = box.getBoundingClientRect();
+        return `${width} ${height}`;
+      })
+      .join();
+  const seen = new ResizeObserver(() => {
+    const before = sizes();
+    fit();
+    if (sizes() === before) return;
+    seen.disconnect();
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => boxes.forEach((box) => seen.observe(box)));
+  });
+  boxes.forEach((box) => seen.observe(box));
+  return () => {
+    cancelAnimationFrame(frame);
+    seen.disconnect();
+  };
+}
+
 /** The smallest a balance is drawn in Home's one-line strip, in px. */
 const STRIP_SMALLEST = 11;
 
@@ -86,9 +113,7 @@ export function useStripFit(strip: RefObject<HTMLElement | null>, drawn: boolean
       el.dataset.wraps = "";
     };
     fit();
-    const seen = new ResizeObserver(fit);
-    for (const box of [el, ...el.children]) seen.observe(box);
-    return () => seen.disconnect();
+    return watchBoxes([el, ...el.children], fit);
   });
 }
 
@@ -143,9 +168,7 @@ export function useTitleFit(row: RefObject<HTMLElement | null>, drawn: boolean) 
       } else if (two === null) el.dataset.wraps = "anywhere";
     };
     fit();
-    const seen = new ResizeObserver(fit);
-    for (const box of [el, ...titles]) seen.observe(box);
-    return () => seen.disconnect();
+    return watchBoxes([el, ...titles], fit);
   });
 }
 
