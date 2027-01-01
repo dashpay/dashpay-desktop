@@ -3812,6 +3812,23 @@ static NOT_FOUND: std::sync::Mutex<BTreeMap<WalletAddress, u32>> =
 /// An address looked for in a wallet of a network.
 type WalletAddress = (Network, [u8; 32], PlatformAddress);
 
+/// Moves the addresses `pool` holds from index `from` on out of `missing` into
+/// `found`, with their indices.
+fn take_found(
+    pool: &key_wallet::managed_account::address_pool::AddressPool,
+    from: u32,
+    missing: &mut BTreeSet<PlatformAddress>,
+    found: &mut BTreeMap<PlatformAddress, u32>,
+) {
+    for (index, info) in pool.addresses().range(from..) {
+        if let Ok(address) = PlatformAddress::try_from(info.address.clone())
+            && missing.remove(&address)
+        {
+            found.insert(address, *index);
+        }
+    }
+}
+
 /// The indices of `missing` past what the payment account has derived, on a copy
 /// of its pool and off the wallet's lock: round after round of
 /// [`SEARCH_WINDOW`](crate::restore::SEARCH_WINDOW) while each finds one. The
@@ -3828,6 +3845,9 @@ async fn search(
         ahead.network(),
         ahead.highest_generated().map_or(0, |h| h + 1),
     );
+    // The pool may have derived some since they were missing from it.
+    let mut found = BTreeMap::new();
+    take_found(&ahead, 0, &mut missing, &mut found);
     let searched = {
         let known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
         let far =
@@ -3835,20 +3855,14 @@ async fn search(
         missing.iter().all(|a| far(*a))
     };
     if searched {
-        return Ok(BTreeMap::new());
+        return Ok(found);
     }
     let (found, missing, end) = tokio::task::spawn_blocking(move || {
-        let (mut found, mut end) = (BTreeMap::new(), next);
+        let mut end = next;
         loop {
             ahead.generate_addresses(SEARCH_WINDOW, &source)?;
             let before = found.len();
-            for (index, info) in ahead.addresses().range(end..) {
-                if let Ok(address) = PlatformAddress::try_from(info.address.clone())
-                    && missing.remove(&address)
-                {
-                    found.insert(address, *index);
-                }
-            }
+            take_found(&ahead, end, &mut missing, &mut found);
             end += SEARCH_WINDOW;
             if missing.is_empty() || found.len() == before {
                 return Ok::<_, key_wallet::Error>((found, missing, end));

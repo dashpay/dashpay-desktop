@@ -3598,6 +3598,26 @@ fn a_loaded_address_out_of_reach_is_looked_for_once() {
     NOT_FOUND.lock().unwrap().remove(&key(lost));
 }
 
+/// #588: an address the pool derived after it was found missing, as another read
+/// or a sync does, is found where it is now, and never remembered as not there.
+#[test]
+fn a_loaded_address_derived_meanwhile_is_found() {
+    let w = World::new();
+    let [now, later] = addresses_at(&w, [1, 40]);
+    reload_derived_to(&w, 3);
+    let found = w.call(move |_, _, wallet, _| async move {
+        Ok((
+            search(&wallet, [now].into()).await?,
+            search(&wallet, [now, later].into()).await?,
+        ))
+    });
+    let (one, both) = found.unwrap();
+    assert_eq!(one, [(now, 1)].into());
+    assert_eq!(both, [(now, 1), (later, 40)].into());
+    let known = NOT_FOUND.lock().unwrap();
+    assert!(!known.contains_key(&(w.network(), w.f.wallet.0, now)));
+}
+
 /// #588: with every derived address used, the next one to receive on is past an
 /// address a balance was loaded of, before any quote has derived that one.
 #[test]
