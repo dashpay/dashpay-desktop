@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use tokio::sync::watch;
 
@@ -10,6 +10,7 @@ use crate::{
 };
 
 use super::{ShieldOutcome, ShieldState, ShieldedError, ShieldedSpendState};
+use crate::boot_clock;
 use crate::platform::{CreditsError, PlatformError};
 
 tokio::task_local! {
@@ -26,14 +27,15 @@ struct MoveProgress {
     clock: Mutex<CheckClock>,
 }
 
-/// How long a move's check has taken. Its limit is for answers that do not
-/// come, so the time this device works on a proof is not counted. The time the
-/// app stood still is, in a proof too: what comes after it is not what the user
-/// approved a minute ago.
+/// How long a move's check has taken, on the clock that counts sleep
+/// ([`crate::boot_clock`]). Its limit is for answers that do not come, so the
+/// time this device works on a proof is not counted. The time the app stood
+/// still is, in a proof too: what comes after it is not what the user approved
+/// a minute ago.
 struct CheckClock {
     limit: Option<Duration>,
     taken: Duration,
-    looked: (Instant, SystemTime),
+    looked: Option<Duration>,
     proving: bool,
 }
 
@@ -42,28 +44,30 @@ struct CheckClock {
 const STOOD_STILL: Duration = Duration::from_secs(10);
 
 impl CheckClock {
-    fn new() -> Self {
+    fn new(limit: Option<Duration>, now: Option<Duration>) -> Self {
         Self {
-            limit: None,
+            limit,
             taken: Duration::ZERO,
-            looked: (Instant::now(), SystemTime::now()),
+            looked: now,
             proving: false,
         }
     }
 
-    /// Counts the time since the last look. By the wall clock where that is
-    /// more: the other one may stand while the device sleeps.
-    fn look(&mut self) {
-        let (at, wall) = self.looked;
-        let passed = at.elapsed().max(wall.elapsed().unwrap_or_default());
-        self.looked = (Instant::now(), SystemTime::now());
+    /// Counts the time since the last look. A clock that can't be read leaves
+    /// no time.
+    fn look(&mut self, now: Option<Duration>) {
+        let passed = match (self.looked, now) {
+            (Some(looked), Some(now)) => now.saturating_sub(looked),
+            _ => Duration::MAX,
+        };
+        self.looked = now;
         if !self.proving || passed > STOOD_STILL {
-            self.taken += passed;
+            self.taken = self.taken.saturating_add(passed);
         }
     }
 
-    fn late(&mut self) -> bool {
-        self.look();
+    fn late(&mut self, now: Option<Duration>) -> bool {
+        self.look(now);
         self.limit.is_some_and(|limit| self.taken >= limit)
     }
 }
@@ -131,7 +135,14 @@ impl MoveChecks {
     #[cfg(test)]
     pub(in crate::platform) fn stood_still(&self, wallet: WalletId, id: u32, gap: Duration) {
         let progress = self.lock()[&(wallet, id)].upgrade().unwrap();
-        progress.clock().looked.1 -= gap;
+        let mut clock = progress.clock();
+        clock.looked = clock.looked.map(|looked| looked - gap);
+    }
+
+    #[cfg(test)]
+    pub(in crate::platform) fn proves(&self, wallet: WalletId, id: u32) -> bool {
+        let progress = self.lock().get(&(wallet, id)).and_then(Weak::upgrade);
+        progress.is_some_and(|progress| progress.clock().proving)
     }
 }
 
@@ -157,19 +168,31 @@ impl MoveProgress {
         *self.check.borrow() == how
     }
 
-    /// The check is over and the grant is about to be spent: `false`, and
-    /// nothing may be signed, once it was cancelled or has taken too long.
-    /// Says so to the host, which takes its Cancel away.
+    /// The check is over and the grant is spent next: `false`, and nothing may
+    /// be signed, once it was cancelled or has taken too long. One step decides
+    /// between the three, so a cancel that says it stopped the move did. Tells
+    /// the host, which takes its Cancel away.
     fn pass(&self) -> bool {
-        if self.clock().late() {
-            self.end_check(Check::Cancelled);
-        }
-        let was_open = self.can_cancel();
-        let passed = self.end_check(Check::Passed);
-        if passed && was_open {
+        let decided = self.check.send_if_modified(|check| {
+            let runs = *check == Check::Running;
+            if runs {
+                *check = if self.late() {
+                    Check::Cancelled
+                } else {
+                    Check::Passed
+                };
+            }
+            runs
+        });
+        let passed = *self.check.borrow() == Check::Passed;
+        if decided && passed {
             self.emit(self.stage(), MoveProgressStatus::Running);
         }
         passed
+    }
+
+    fn late(&self) -> bool {
+        self.clock().late(boot_clock::reading())
     }
 
     fn can_cancel(&self) -> bool {
@@ -211,11 +234,12 @@ fn current() -> Option<Arc<MoveProgress>> {
     MOVE_PROGRESS.try_with(Option::clone).ok().flatten()
 }
 
-/// Asked right before a move's grant is spent, after every check: `false` for
-/// one whose check was cancelled or has taken too long. From here on no cancel
-/// stops it.
-pub(in crate::platform) fn passes_check() -> bool {
-    current().is_none_or(|progress| progress.pass())
+/// For the step that spends a move's grant, wherever it runs: asked there, after
+/// every check and right before, it is `false` for a move whose check was
+/// cancelled or has taken too long. From then on no cancel stops the move.
+pub(in crate::platform) fn passes_check() -> impl FnOnce() -> bool + Send + 'static {
+    let progress = current();
+    move || progress.is_none_or(|progress| progress.pass())
 }
 
 /// `wait`, given up (`None`) once the move's check is cancelled: for the long
@@ -243,12 +267,9 @@ pub(in crate::platform) async fn limited<T, E>(
         return call.await;
     };
     let limit = session.platform.move_checks.limit();
-    *progress.clock() = CheckClock {
-        limit: Some(limit),
-        ..CheckClock::new()
-    };
+    *progress.clock() = CheckClock::new(Some(limit), boot_clock::reading());
     let late = async {
-        while !progress.clock().late() {
+        while !progress.late() {
             tokio::time::sleep(limit / 60).await;
         }
         progress.end_check(Check::Cancelled);
@@ -268,7 +289,7 @@ pub(in crate::platform) async fn proving<F: Future>(proof: F) -> F::Output {
     let set = |on: bool| {
         if let Some(progress) = &progress {
             let mut clock = progress.clock();
-            clock.look();
+            clock.look(boot_clock::reading());
             clock.proving = on;
         }
     };
@@ -365,7 +386,7 @@ where
         id,
         stage: Mutex::new(MoveStage::CheckTransfer),
         check: watch::Sender::new(Check::Running),
-        clock: Mutex::new(CheckClock::new()),
+        clock: Mutex::new(CheckClock::new(None, boot_clock::reading())),
     });
     let _listed = session.platform.move_checks.list(&progress)?;
     progress.emit(MoveStage::CheckTransfer, MoveProgressStatus::Running);
@@ -427,32 +448,54 @@ pub(in crate::platform) fn spend_outcome(state: ShieldedSpendState) -> MoveProgr
 mod tests {
     use super::*;
 
-    /// The time a proof takes is not the check's, the time the app stood still
-    /// in it is.
+    fn at(secs: u64) -> Option<Duration> {
+        Some(Duration::from_secs(1_000 + secs))
+    }
+
+    fn clock(proving: bool) -> CheckClock {
+        CheckClock {
+            proving,
+            ..CheckClock::new(Some(CHECK_LIMIT), at(0))
+        }
+    }
+
     #[test]
-    fn only_a_proof_stops_the_clock_of_a_check() {
-        for (proving, gap, late) in [
-            (false, 59, false),
-            (false, 61, true),
-            (true, 9, false),
-            (true, 61, true),
-        ] {
-            let mut clock = CheckClock {
-                limit: Some(CHECK_LIMIT),
-                proving,
-                ..CheckClock::new()
-            };
-            clock.looked.1 -= Duration::from_secs(gap);
-            assert_eq!(clock.late(), late, "proving {proving}, {gap} s");
+    fn a_check_ends_after_its_limit_however_often_it_is_looked_at() {
+        assert!(!clock(false).late(at(59)));
+        assert!(clock(false).late(at(60)));
+        let mut looked_at = clock(false);
+        assert!((1..60).all(|secs| !looked_at.late(at(secs))));
+        assert!(looked_at.late(at(60)));
+    }
+
+    /// The time a proof takes is not the check's.
+    #[test]
+    fn a_proof_takes_none_of_a_checks_time() {
+        let mut clock = clock(true);
+        assert!((1..600).all(|secs| !clock.late(at(secs))));
+        clock.proving = false;
+        assert!(!clock.late(at(600 + 50)));
+        assert!(clock.late(at(600 + 61)));
+    }
+
+    /// The time the app stood still in a proof is.
+    #[test]
+    fn a_pause_in_a_proof_counts_against_its_check() {
+        let mut clock = clock(true);
+        assert!(!clock.late(at(5)));
+        assert!(clock.late(at(5 + 61)));
+    }
+
+    /// A clock that could not be read once leaves no time, whatever it says
+    /// later, and without a limit nothing is ever late.
+    #[test]
+    fn a_clock_that_cant_be_read_ends_the_check() {
+        for proving in [false, true] {
+            let mut clock = clock(proving);
+            assert!(clock.late(None));
+            assert!(clock.late(at(1)));
+            assert!(CheckClock::new(Some(CHECK_LIMIT), None).late(at(0)));
         }
-        let mut long_proof = CheckClock {
-            limit: Some(CHECK_LIMIT),
-            proving: true,
-            ..CheckClock::new()
-        };
-        for _ in 0..20 {
-            long_proof.looked.1 -= Duration::from_secs(9);
-            assert!(!long_proof.late());
-        }
+        assert!(!CheckClock::new(None, None).late(None));
     }
 }

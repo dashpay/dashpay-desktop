@@ -4803,7 +4803,7 @@ fn a_move_whose_app_stood_still_in_its_check_signs_nothing() {
         .block_on(async { s.platform.shielded_spends.read().await });
     let call = moving(&fx, &lib, all, &grant);
     until_it_waits(&fx);
-    let gap = Duration::from_secs(300);
+    let gap = Duration::from_secs(61);
     fx.s.platform.move_checks.stood_still(fx.wallet, 7, gap);
     drop(pass);
     let ended = fx.engine.block_on(call).unwrap();

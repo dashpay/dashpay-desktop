@@ -554,9 +554,7 @@ impl NetworkSession {
         platform_address: bool,
     ) -> Result<Lease, LeaseError> {
         self.check_funds_gate(wallet, flow)?;
-        if !move_progress::passes_check() {
-            return Err(LeaseError::Locked);
-        }
+        let passes = move_progress::passes_check();
         let vault = self.vault.clone();
         let epoch_vault = self.vault.clone();
         let grants = grants.to_vec();
@@ -565,6 +563,9 @@ impl NetworkSession {
                 wallet,
                 flow,
                 move || {
+                    if !passes() {
+                        return Err(LeaseError::Locked);
+                    }
                     let (scope, keys) = ((flow, source), keys.as_deref());
                     issue(&vault, &wallet, scope, &grants, keys, platform_address)
                 },
@@ -615,7 +616,7 @@ impl NetworkSession {
     ) -> Option<Result<Lease, LeaseError>> {
         let id = parse_lease(grant)?;
         // A lease was authorised before: what runs under one is past its check.
-        if !move_progress::passes_check() {
+        if !move_progress::passes_check()() {
             return Some(Err(LeaseError::Locked));
         }
         Some(self.leases.lease(&id, wallet))

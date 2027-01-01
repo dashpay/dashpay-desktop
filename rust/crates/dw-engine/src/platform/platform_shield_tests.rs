@@ -588,3 +588,38 @@ fn a_cancelled_shield_lets_go_of_the_wallet() {
     assert!(w.net.sent().is_empty() && w.moves().is_empty());
     assert!(w.f.unused(&grant));
 }
+
+/// The app stood still while this device worked on a shield's proof. The time
+/// of the proof is not the check's, that pause is: the finished proof is not
+/// signed, and the approval stays unused.
+#[test]
+fn a_shield_whose_app_stood_still_in_its_proof_signs_nothing() {
+    use crate::platform::shielded::move_progress;
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_millis(900));
+    let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
+    let (net, s, asked) = (Arc::clone(&w.net), Arc::clone(&w.f.s), grant.clone());
+    let call = w.f.s.rt.spawn(async move {
+        let dp = s.dashpay(wallet);
+        let call = dp.on_wallet(move |s, _, w| async move {
+            shield(&*net, &s, &w, wallet, (credits(DASH), own()), &asked).await
+        });
+        let call = move_progress::limited(&s, call);
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    });
+    let checks = &w.f.s.platform.move_checks;
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !checks.proves(wallet, 7) {
+        assert!(std::time::Instant::now() < until, "the proof began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    checks.stood_still(wallet, 7, Duration::from_secs(61));
+    let ended = w.f.engine.block_on(call).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+    assert!(w.net.sent().is_empty() && w.moves().is_empty());
+    assert!(w.f.unused(&grant));
+}
