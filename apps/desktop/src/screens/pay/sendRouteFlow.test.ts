@@ -375,6 +375,62 @@ describe("SendRouteFlow", () => {
     expect(flow.watched).toBeNull();
   });
 
+  describe("Resume where another payment stands before it", () => {
+    const earlier = (txid: string) => ({ txid, duffs: 1, to: "y", arrived: false, from: "dash", unsure: false, unread: false });
+    const card = view({ kind: "ready" });
+    const resumed = (read: SendRouteView[] | Error, standing: ReturnType<typeof earlier>[][]) => {
+      const { api, calls } = fakeVault({ encrypted: false });
+      const order: string[] = [];
+      const abandonedPayments = vi.fn(async () => (order.push("earlier"), standing.length > 1 ? standing.shift()! : standing[0]));
+      const sendRoutes = vi.fn(async () => {
+        order.push("read");
+        if (read instanceof Error) throw read;
+        return read;
+      });
+      const sendRouteFinish = vi.fn(async () => (order.push("pay"), view({ kind: "sent", txid: "a" })));
+      const flow = new SendRouteFlow({ ...api, abandonedPayments, sendRoutes, sendRouteFinish } as unknown as SendRouteApi, "w");
+      flow.host();
+      return { flow, calls, order, sendRouteFinish };
+    };
+
+    it("reads it again before it asks, and pays what that read says", async () => {
+      const fresh = { ...card, amountDuffs: 30_000_000, step2FeeDuffs: 200_000, acceptEarlier: ["aa"] };
+      const { flow, calls, order, sendRouteFinish } = resumed([view({ kind: "moving" }), fresh].map((v, n) => ({ ...v, id: n ? "r1" : "r0" })), [[earlier("aa"), earlier("bb")]]);
+      const done = flow.finish(card);
+      expect(await flow.finish(card), "a second press").toBeNull();
+      await vi.waitFor(() => expect(flow.asking).not.toBeNull());
+      expect(order).toEqual(["earlier", "read", "earlier"]);
+      expect([flow.asking!.view.amountDuffs, flow.asking!.warns.map((p) => p.txid), calls.authorize]).toEqual([30_000_000, ["bb"], []]);
+      flow.asking!.answer(true);
+      expect(await done).toMatchObject({ state: { kind: "sent" } });
+      expect(calls.authorize[0].purpose).toMatchObject({ kind: "payment", maxDuffs: finishCap(fresh), to: { amountDuffs: 30_000_000 } });
+      expect(sendRouteFinish).toHaveBeenCalledWith("w", "r1", expect.any(String), ["bb"]);
+    });
+
+    it("asks nothing and takes no approval where it goes by itself, was sent, was cancelled, is gone or can't be read", async () => {
+      const armed = { ...card, auto: { kind: "armed" as const } };
+      for (const read of [[armed], [view({ kind: "sent", txid: "a" })], [view({ kind: "unknown", txid: "a", held: true })], [view({ kind: "cancelled", moved: true })], [], appError("vault.locked") as never as Error]) {
+        const { flow, calls, order } = resumed(Array.isArray(read) ? read : Object.assign(new Error(), read), [[earlier("bb")]]);
+        expect(await flow.finish(card)).toBeNull();
+        expect([flow.asking, calls.authorize, order]).toEqual([null, [], ["earlier", "read"]]);
+        expect(flow.error?.call ?? null).toBe(Array.isArray(read) ? null : "finish");
+      }
+    });
+
+    it("pays without the question once the other one has its answer", async () => {
+      const { flow, order, sendRouteFinish } = resumed([card], [[earlier("bb")], []]);
+      expect(await flow.finish(card)).toMatchObject({ state: { kind: "sent" } });
+      expect(order).toEqual(["earlier", "read", "earlier", "pay"]);
+      expect(sendRouteFinish).toHaveBeenCalledWith("w", "r1", expect.any(String), []);
+    });
+
+    it("leaves one that came after that read to the engine", async () => {
+      const { flow, sendRouteFinish } = resumed([card], [[earlier("bb")], [earlier("cc")]]);
+      await flow.finish(card);
+      expect(sendRouteFinish).toHaveBeenCalledWith("w", "r1", expect.any(String), []);
+    });
+  });
+
   it("resumes a payment without an answer by handing it over again, with no authorization", async () => {
     const unknown = view({ kind: "unknown", txid: "a", held: true });
     const sendRouteResume = vi.fn(async () => view({ kind: "sending", txid: "a" }));
