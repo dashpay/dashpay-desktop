@@ -206,6 +206,7 @@ pub(crate) mod tests {
             tip_time: None,
             chainlock_height: None,
             connected_peers: 3,
+            peer_arrivals: 3,
             caught_up: false,
             seconds_since_progress: Some(1),
             stuck: false,
