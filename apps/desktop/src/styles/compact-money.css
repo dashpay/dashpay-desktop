@@ -947,6 +947,25 @@
   gap: var(--dw-space-xs);
 }
 
+/* A balance takes a press only once its sheet stands still: a finger aimed at one while they slide past could pick
+   another. It lasts as long as the sheet's slide (compact.css, `compact-sheet-in`). */
+[data-layout="compact"] .sheet .pay-from-list {
+  animation: pay-from-slides 240ms;
+}
+
+@keyframes pay-from-slides {
+  from,
+  to {
+    pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-layout="compact"] .sheet .pay-from-list {
+    animation: none;
+  }
+}
+
 [data-layout="compact"] .fold-sheet .pay-from-row {
   min-height: 60px;
   align-content: center;
