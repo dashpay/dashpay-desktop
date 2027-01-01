@@ -294,21 +294,27 @@ export async function lateFrames(page: Page, ms = 500) {
 
 export type TransferRoute = "coreToShielded" | "coreToPlatform" | "coreToMixing" | "shieldedToCore" | "shieldedToPlatform" | "platformToCore" | "platformToShielded";
 
-/** Presses `row` until its list shows `option`, then picks it: a busy page can lose a press while the sheet settles. */
+/** Opens `row`'s list and picks `option`. The row is brought into view a frame before the press: pressed in the frame that
+ * scrolls it, as a script can and a finger can't, its list would close on that scroll. */
 async function pickFrom(page: Page, row: string, option: string) {
   const choice = page.getByTestId(option);
-  await expect(async () => {
-    if (!(await choice.isVisible())) await page.getByTestId(row).click({ timeout: 2_000 });
-    await choice.waitFor({ timeout: 2_000 });
-  }).toPass({ timeout: 15_000 });
+  if (!(await choice.isVisible())) {
+    await page.getByTestId(row).scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.getByTestId(row).click();
+  }
   await choice.click();
 }
 
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */
 export async function openTransfer(page: Page, route: TransferRoute) {
   const body = page.getByTestId("transfer-body");
+  let presses = 0;
   await expect(async () => {
-    if (!(await body.isVisible())) await page.getByTestId("shortcut-transfer").click({ timeout: 2_000 });
+    if (!(await body.isVisible())) {
+      await page.getByTestId("shortcut-transfer").click({ timeout: 2_000 });
+      if (++presses > 1) console.log(`Transfer's shortcut needed press ${presses}`);
+    }
     await body.waitFor({ timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
   if (route === "platformToCore" || route === "platformToShielded" || route === "shieldedToCore" || route === "shieldedToPlatform") {
