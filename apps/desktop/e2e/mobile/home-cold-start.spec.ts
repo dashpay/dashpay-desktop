@@ -90,7 +90,9 @@ test("a balance read for the first time keeps the total not final until it is re
 
 test("balances that read zero give back no room while Home is shown: the band, the action card and History stay put", async ({ page }) => {
   await openPhone(page, "fiat-testnet-dash-only", "light", "&hold=shielded_status&hold=platform_addresses");
-  await page.getByTestId("hero-amount").waitFor();
+  // From here on the Dash balance has its figure and everything under the band is seen.
+  await expect(page.getByTestId("hero-amount")).toHaveText(/\d/);
+  await expect(page.getByTestId("page-home")).not.toHaveAttribute("data-kept-pending");
   await settle(page);
   const before = { band: await box(page, "hero-band"), card: await box(page, "shortcut-card"), history: await historyBox(page) };
   await page.evaluate(() => {

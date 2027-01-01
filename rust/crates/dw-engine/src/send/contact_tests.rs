@@ -1677,18 +1677,18 @@ fn t2_testnet_pays_a_contact() {
 // `prepare`, with the fallback latch set and Platform faked.
 
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use platform_wallet::ManagedIdentity;
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, ContactChangeSet, PendingContactCrypto,
     PendingContactCryptoOp, PlatformWalletChangeSet, PlatformWalletPersistence,
     SentContactRequestKey,
 };
 use platform_wallet::wallet::identity::{ContactProfileEntry, DashPayProfile};
+use platform_wallet::{ManagedIdentity, ProfilePaymentAddressKind};
 
 use crate::platform::money_gate::{Point, Refusal, Subject};
 use crate::platform::money_gate_tests::{
-    FakePlatform, Proof, gate_session, gate_session_unlatched, hide_username, show_username,
-    shown_username, verify_username,
+    FakePlatform, Proof, gate_session, gate_session_unlatched, hide_username, profile_document,
+    show_username, shown_username, verify_username,
 };
 use crate::platform::trust::TrustMode;
 
@@ -3094,6 +3094,26 @@ fn an_unverified_profile_holds_the_payment() {
         "only the profile: the requests were recorded"
     );
     assert!(!f.bob_unverified());
+}
+
+/// A contact publishes a Shielded address as the first thing in their
+/// profile while the app is open, then a display name, then takes the name
+/// back: each time the library has read the document, they can be paid.
+#[test]
+fn a_contact_who_publishes_only_an_address_can_still_be_paid() {
+    let f = fixture(false);
+    let platform = f.gated(TrustMode::Enforcing, Proof::Verified);
+    let shielded = &[ProfilePaymentAddressKind::Shielded][..];
+    for published in [None, Some(None), Some(Some("Bob")), Some(None)] {
+        if let Some(name) = published {
+            let document = profile_document(name, shielded);
+            let cached = platform.answer_profile_document(id(BOB), document);
+            f.cache_profile(BOB, cached.expect("the library holds the address"));
+        }
+        let paid = f.prepare(&f.draft(BOB));
+        paid.unwrap_or_else(|e| panic!("{published:?}: {e:?}"));
+        assert!(!f.bob_unverified(), "{published:?}");
+    }
 }
 
 /// "Accept and pay" under the gate: the request the accept wrote is

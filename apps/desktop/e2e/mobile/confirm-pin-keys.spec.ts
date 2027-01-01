@@ -544,7 +544,11 @@ test("three paid, two digits of the PIN in, the screen shorter: who is paid is a
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(1200);
   await expect(dots).toHaveAttribute("data-count", "2");
-  expect(await at()).toEqual(tall);
+  // WebKit rounds the heights anew after a resize: the end of the scroll can be a pixel further.
+  const { scroll, sh, ...rest } = await at();
+  expect(rest).toEqual({ pinTop: tall.pinTop, ch: tall.ch });
+  expect(Math.abs(scroll - tall.scroll), `scrolled to ${scroll}, before ${tall.scroll}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(sh - tall.sh), `${sh} high, before ${tall.sh}`).toBeLessThanOrEqual(1);
   expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered on the tall screen").toEqual([]);
 });
 

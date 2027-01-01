@@ -1095,6 +1095,7 @@ impl NetworkSession {
         self.platform.recovery.fence_names(&id);
         removal?;
         self.hub.forget_wallet(&id);
+        self.route_auto.forget_wallet(id);
         self.clear_coinjoin_rounds_history(id);
         self.coin_fences.forget(&id);
         let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));

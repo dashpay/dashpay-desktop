@@ -1,6 +1,8 @@
-// A username search asked right after a start: until the sync runs, the engine can check no answer
-// from Platform and refuses every search at once. Such a refusal is not the search's result: it is
-// marked, and whichever screen shows the search asks it again once the app is ready.
+// What is asked of Platform right after a start, such as a username search: until the sync runs, the
+// engine can check no answer and refuses every question at once. Such a refusal is not the answer: it is
+// marked, and whichever screen shows it asks again once the app is ready.
+
+import { useEffect, useRef } from "react";
 
 import { hasCode } from "../api/backend";
 
@@ -19,25 +21,49 @@ export interface Mark {
 const UNANSWERED = ["platform.context_unavailable", "platform.unavailable", "platform.timeout"] as const;
 const marks = new WeakMap<object, Mark>();
 
-/** `search`, whose failure is marked by how the network was as it began and as it ended. */
-export async function marked<T>(search: () => Promise<T>, reach: () => Reach): Promise<T> {
+/** `ask`, whose failure is marked by how the network was as it began and as it ended. So is an answer that says itself
+ * that it couldn't be read (`unread`). */
+export async function marked<T>(ask: () => Promise<T>, reach: () => Reach, unread: (answer: T) => boolean = () => false): Promise<T> {
   const began = reach();
-  try {
-    return await search();
-  } catch (e) {
+  const mark = (of: unknown, refused: boolean) => {
     const seen = [began, reach()];
-    if (typeof e === "object" && e !== null)
-      marks.set(e, { early: seen.includes("none") && UNANSWERED.some((code) => hasCode(e, code)), away: seen.some((r) => r !== "live"), asked: false });
+    if (typeof of === "object" && of !== null) marks.set(of, { early: seen.includes("none") && refused, away: seen.some((r) => r !== "live"), asked: false });
+  };
+  try {
+    const answer = await ask();
+    if (unread(answer)) mark(answer, true);
+    return answer;
+  } catch (e) {
+    mark(e, UNANSWERED.some((code) => hasCode(e, code)));
     throw e;
   }
 }
 
+/** What stands for the failure `error` on a screen carries its mark. */
+export function markedAs<T extends object>(answer: T, error: unknown): T {
+  const mark = markOf(error);
+  if (mark) marks.set(answer, mark);
+  return answer;
+}
+
 export const markOf = (error: unknown): Mark | null => (typeof error === "object" && error !== null ? (marks.get(error) ?? null) : null);
 
-/** Whether the search that failed is asked again now: `true` once for each failure. */
+/** Whether what failed is asked again now: `true` once for each failure. */
 export function due(mark: Mark, reach: Reach): boolean {
   if (reach !== "live") mark.away = true;
   if (mark.asked || !(mark.early ? reach !== "none" : mark.away && reach === "live")) return false;
   mark.asked = true;
   return true;
+}
+
+/** Asks again what Platform gave no answer to (`marked`), by itself: once the app is ready, or the network is back.
+ * `failed`: what says so, an error or an answer that stands for one; `null` while there is none, or it is being asked. */
+export function useAskedAgain(failed: unknown, reach: Reach, ask: () => unknown): Mark | null {
+  const mark = markOf(failed);
+  const again = useRef(ask);
+  again.current = ask;
+  useEffect(() => {
+    if (mark && due(mark, reach)) void again.current();
+  }, [mark, reach]);
+  return mark;
 }
