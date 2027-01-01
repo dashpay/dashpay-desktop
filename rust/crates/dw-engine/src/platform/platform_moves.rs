@@ -406,7 +406,8 @@ pub(crate) struct MoveInput {
     pub(crate) nonce: u32,
     /// What the move withdraws from it.
     pub(crate) credits: u64,
-    /// Its proved balance when the move was planned.
+    /// Its proved balance when the move was planned; 0 when that is not known, as
+    /// no move is planned on nothing.
     #[serde(default)]
     pub(crate) before: u64,
     /// The fee is deducted from it.
@@ -2249,6 +2250,9 @@ impl Fall {
     /// The fall the balances show of an address that holds `is`, `arrived` of
     /// it applied funds', `off` by what at most, if the moves can have taken it.
     fn shown(&self, is: u64, arrived: u64, off: u64) -> Option<u64> {
+        if self.first.1 == 0 {
+            return None;
+        }
         let can = self.least.saturating_sub(off)..=self.most.saturating_add(off);
         (self.first.1.saturating_add(arrived).checked_sub(is)).filter(|shown| can.contains(shown))
     }
@@ -4099,10 +4103,18 @@ async fn observe(
     let mut baseline = store.baseline().await?;
     if over {
         baseline = None;
-        for m in (moves.iter_mut()).filter(|m| m.state == PlatformActivityState::Done) {
-            m.seen_at = Some(OLD_CHAIN);
+        for m in moves.iter_mut() {
+            let done = m.state == PlatformActivityState::Done;
+            if done {
+                m.seen_at = Some(OLD_CHAIN);
+            }
             for input in &mut m.inputs {
-                input.unseen = 0;
+                if done {
+                    input.unseen = 0;
+                } else {
+                    // What it held on the old chain says nothing of this one.
+                    input.before = 0;
+                }
             }
         }
     }

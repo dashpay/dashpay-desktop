@@ -5957,6 +5957,52 @@ fn an_open_move_holds_on_a_network_started_over() {
     assert_ne!(open[0].seen_at, Some(OLD_CHAIN));
 }
 
+/// #643: an open move of a network started over is not measured against what its
+/// address held on the old chain. Whether it lands on the new one or another device
+/// takes its nonce, what arrived there beside it is listed as no more than that, its
+/// fee is not known, and the balance is the one read.
+#[test]
+fn an_open_move_of_a_network_started_over_adds_nothing_to_what_arrived() {
+    for lands in [true, false] {
+        let (w, a) = moved_before();
+        w.net.fund(a, 5 * DASH);
+        w.net.then(Act::Lost);
+        let three = WithdrawAmount::Credits { credits: 3 * DASH };
+        let to = w.to.clone();
+        let open = w.move_to(three, &to, &w.f.grant(4 * DASH)).unwrap();
+        assert_eq!(open.state, PlatformActivityState::Pending);
+        let index = w.net.sent().len() - 1;
+        w.net.height.store(5_000, Ordering::SeqCst);
+        let old: BTreeSet<String> = w.activity().into_iter().map(|r| r.id).collect();
+
+        w.net.height.store(10, Ordering::SeqCst);
+        *w.net.state.lock().unwrap().get_mut(&a).unwrap() = (0, 2 * DASH);
+        w.activity();
+        w.net.fund(a, 5 * DASH);
+        w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+        w.activity();
+        if lands {
+            assert!(w.net.execute_sent(index));
+        } else {
+            *w.net.state.lock().unwrap().get_mut(&a).unwrap() = (2, 6 * DASH);
+        }
+        for _ in 0..2 {
+            w.net.tick();
+            let rows = w.activity();
+            let arrived: u64 = (rows.iter())
+                .filter(|r| !old.contains(&r.id) && r.kind == PlatformActivityKind::Incoming)
+                .map(|r| r.credits)
+                .sum();
+            assert!(arrived <= 7 * DASH, "lands: {lands}, {arrived}: {rows:?}");
+        }
+        let moved = w.moves().into_iter().find(|m| m.id == open.id).unwrap();
+        assert_eq!(moved.fee_taken, None);
+        let (_, baseline) = w.rows_and_baseline();
+        let now = baseline.unwrap().balances[&bech32m(&a, w.network())];
+        assert_eq!(now, w.net.credits(a));
+    }
+}
+
 /// A named retry of a send that landed answers that send's outcome on a read
 /// behind it too: it signs nothing, so the stale-read refusal does not apply.
 #[test]
