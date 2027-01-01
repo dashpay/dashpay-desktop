@@ -592,6 +592,8 @@ pub enum GrantPurposeSpec {
 /// its value ([`GrantPurpose::quick_unlock_value`]), never issued.
 const UNREAD_PAYMENT: [u8; 32] = [0; 32];
 
+/// What the vault is asked for. It holds no payment: `authorize_specs` binds the
+/// one `to` names.
 impl From<GrantPurposeSpec> for GrantPurpose {
     fn from(p: GrantPurposeSpec) -> Self {
         use GrantPurposeSpec as S;
@@ -2053,7 +2055,10 @@ async fn authorize_specs(
     let (purposes, words) = bound_purposes(state, &session, wallet, &mut specs).await?;
     let pays = (specs.iter())
         .map(|spec| match spec {
-            GrantPurposeSpec::PlatformOp { to: Some(to), .. } => to.payment().map(Some),
+            GrantPurposeSpec::PlatformOp { to: Some(to), .. } => {
+                let wallet = wallet.ok_or_else(|| AppError::invalid_argument("a payment needs its wallet"))?;
+                Ok(Some((wallet, to.payment()?)))
+            }
             _ => Ok(None),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2066,7 +2071,7 @@ async fn authorize_specs(
     })
     .await?;
     for (grant, payment) in grants.iter().zip(pays) {
-        if let (Some(wallet), Some(payment)) = (wallet, payment) {
+        if let Some((wallet, payment)) = payment {
             session.bind_platform_grant(wallet, &grant.id, payment);
         }
     }
