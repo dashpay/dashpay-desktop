@@ -210,8 +210,8 @@ const VALUE_BESIDE = 0.55;
  * never flips back): a value that does not fit beside its title, or is wider than the 55% of the row
  * a value beside it may take (compact-list.css), goes under it, whole (`data-value-under`); a name too
  * long for its line is fitted (`fitName`); a row taller than one line keeps its glyph on the title's
- * first line (`data-tall`). */
-export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
+ * first line (`data-tall`). `most`: the share a value may take, where the row's list gives it another. */
+export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean, most = VALUE_BESIDE) {
   useLayoutEffect(() => {
     const el = row.current;
     if (!el || !drawn || typeof ResizeObserver === "undefined") return;
@@ -237,7 +237,7 @@ export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
         const content = el.clientWidth - parseFloat(s.paddingInlineStart) - parseFloat(s.paddingInlineEnd);
         // An address gives way to the name, shortened in its middle, down to a third of the row.
         const wide = value.querySelector(".address-line") ? content / 3 : textWidth(value);
-        under = textWidth(title) + wide > content - others - gap + 0.5 || wide > content * VALUE_BESIDE + 0.5;
+        under = textWidth(title) + wide > content - others - gap + 0.5 || wide > content * most + 0.5;
       }
       if (under !== el.hasAttribute("data-value-under")) el.toggleAttribute("data-value-under", under);
       if (under || !value) fitName(el, title);
@@ -263,7 +263,7 @@ export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
       unwatch();
       edits.disconnect();
     };
-  }, [row, drawn]);
+  }, [row, drawn, most]);
 }
 
 /** An on/off setting: a checkbox in a window, a switch on a phone, named by its row's words. */

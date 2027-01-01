@@ -2784,6 +2784,12 @@
   flex: 1 0 auto;
 }
 
+/* These values take all the room beside the name ("1 coin · 20.00 DASH"): they change while Advanced is open, and
+   no row should grow for one that fits. */
+[data-layout="compact"] .coin-control-rows > .ph-item > .choice-row-value.ph-item-value {
+  max-width: none;
+}
+
 [data-layout="compact"] .coin-control-rows .choice-row-value:has(> .address-line) {
   display: flex;
   flex: 1 1 auto;

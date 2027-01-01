@@ -363,7 +363,7 @@ function CoinChoices(props: Props & { chosen: string | null; onChoose: () => voi
 /** A phone's row of Advanced: the choice's name, its value, a chevron; it opens its sheet. */
 function SheetRow({ title, value, testId, onOpen, disabled = false }: { title: string; value: ReactNode; testId: string; onOpen: () => void; disabled?: boolean }) {
   const row = useRef<HTMLButtonElement>(null);
-  useRowFit(row, true);
+  useRowFit(row, true, 1);
   return (
     <button
       ref={row}
