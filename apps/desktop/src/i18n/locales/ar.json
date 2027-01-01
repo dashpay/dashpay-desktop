@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "متتبّع المشكلات",
   "settings.about.links.issues": "الإبلاغ عن مشكلة",
   "settings.about.links.issuesHint": "التقارير علنية. لا تضع فيها أبدًا عبارة الاسترداد أو عبارة المرور أو المفاتيح الخاصة، ولا ترسلها أبدًا إلى أي شخص يطلبها.",
-  "settings.about.links.issuesHint@mobile": "التقارير علنية: لا تضع فيها أبدًا عبارة الاسترداد أو المفاتيح.",
+  "settings.about.links.issuesHint@mobile": "أنت تختار إلى أين يذهب التقرير. صفحة مشكلات الدعم علنية. لا تضع في التقرير أبدًا عبارة الاسترداد أو عبارة المرور أو المفاتيح الخاصة، ولا ترسلها أبدًا إلى أي شخص يطلبها.",
   "settings.about.links.sourceCode": "الشيفرة المصدرية",
   "settings.about.links.title": "المساعدة والمصدر",
   "settings.about.links.website": "موقع Dash",

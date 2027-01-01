@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "課題一覧",
   "settings.about.links.issues": "問題を報告",
   "settings.about.links.issuesHint": "報告は公開されます。復元フレーズ、パスフレーズ、秘密鍵は絶対に含めないでください。求められても誰にも送らないでください。",
-  "settings.about.links.issuesHint@mobile": "報告は公開されます。復元フレーズやキーは絶対に含めないでください。",
+  "settings.about.links.issuesHint@mobile": "レポートの送り先はご自身で選べます。サポートの課題一覧ページは公開されています。復元フレーズ、パスフレーズ、秘密鍵は絶対に含めないでください。求められても誰にも送らないでください。",
   "settings.about.links.sourceCode": "ソースコード",
   "settings.about.links.title": "ヘルプとソース",
   "settings.about.links.website": "Dashのウェブサイト",

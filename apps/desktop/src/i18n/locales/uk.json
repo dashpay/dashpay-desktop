@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Трекер проблем",
   "settings.about.links.issues": "Повідомити про проблему",
   "settings.about.links.issuesHint": "Звіти публічні. Ніколи не додавайте фразу відновлення, парольну фразу чи приватні ключі й не відправляйте їх нікому, хто їх просить.",
-  "settings.about.links.issuesHint@mobile": "Звіти публічні: ніколи не додавайте фразу відновлення чи ключі.",
+  "settings.about.links.issuesHint@mobile": "Ви самі обираєте, куди надіслати звіт. Сторінка звернень до підтримки публічна. Ніколи не додавайте фразу відновлення, парольну фразу чи приватні ключі й не відправляйте їх нікому, хто їх просить.",
   "settings.about.links.sourceCode": "Початковий код",
   "settings.about.links.title": "Довідка та код",
   "settings.about.links.website": "Сайт Dash",
