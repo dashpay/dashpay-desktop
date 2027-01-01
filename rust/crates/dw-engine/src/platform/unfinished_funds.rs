@@ -169,11 +169,15 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
     }
 
     async fn readiness(&self) -> Readiness {
-        if let Err(e) = fund::gate(self.lib).await {
-            return match e {
-                PlatformError::FeatureOff { .. } => Readiness::NotActive(e.code().into()),
-                e => Readiness::Held(e.code().into()),
-            };
+        let rules = match fund::gate(self.lib).await {
+            Ok(rules) => rules,
+            Err(e @ PlatformError::FeatureOff { .. }) => {
+                return Readiness::NotActive(e.code().into());
+            }
+            Err(e) => return Readiness::Held(e.code().into()),
+        };
+        if let Err(code) = super::own_address_end::for_lock(rules) {
+            return Readiness::Held(code);
         }
         let hold = self.lib.funding_hold();
         match self.session.platform.ask_on_startup_hold(self.wallet, hold) {

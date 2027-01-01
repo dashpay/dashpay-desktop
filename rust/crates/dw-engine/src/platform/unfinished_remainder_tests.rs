@@ -382,6 +382,32 @@ fn a_recover_is_behind_the_shield_flows_network_gate() {
     assert!(kept(&fx, &g), "the grant is not redeemed");
 }
 
+/// Where Platform credits no P2PKH address, what is left of a lock is not
+/// recovered to one: refused with nothing signed and the grant kept.
+#[test]
+fn no_recover_pays_an_address_platform_does_not_credit() {
+    let fx = Fixture::new(0);
+    let mut fake = FakeFund::new(&fx);
+    fake.version = super::platform_moves::tests::no_p2pkh_receivers().protocol_version;
+    let lib = Arc::new(fake);
+    let at = shield_lock(&fx, &lib, 0x58).out_point;
+    mark_remaining(&fx, at, 600_000_000);
+    let credits = 700_000_000;
+    lib.proves(at, SpentRead::Remaining { credits });
+    let g = grant(&fx, 1, credits);
+    let error = || "credits.preflight_refused".to_owned();
+    assert_eq!(
+        quote(&fx, &lib, at),
+        RecoverQuote::NotApplied { error: error() }
+    );
+    assert_eq!(
+        recover(&fx, &lib, at, &g).unwrap(),
+        LockFinish::NotApplied { error: error() }
+    );
+    assert!(lib.recovered.lock().unwrap().is_empty());
+    assert!(kept(&fx, &g), "the grant is not redeemed");
+}
+
 /// Off on mainnet, first: a quote and a recover are refused
 /// `platform.feature_off` before any Platform read, lock, record or grant.
 /// The wallet's recovery and activity rows stay byte-equal, and the grant

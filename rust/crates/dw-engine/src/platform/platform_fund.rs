@@ -256,9 +256,7 @@ async fn pays_gate(lib: &impl FundLib) -> Result<&'static PlatformVersion, Credi
 }
 
 fn pays_at(rules: &'static PlatformVersion) -> Result<&'static PlatformVersion, CreditsError> {
-    if !platform_moves::credits_own_addresses(rules) {
-        return Err(CreditsError::PreflightRefused);
-    }
+    super::own_address_end::for_credits(rules)?;
     Ok(rules)
 }
 

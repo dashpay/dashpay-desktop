@@ -8,7 +8,7 @@ import { platformRow, sourceRowTitle } from "../history/sourceRows";
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { fakeVault } from "../tools/testApi";
 import { cancelFor, cancelResult, cancelResultText, CANCEL_COPY, PlatformCancelFlow, recipientOf, resetPlatformCancels } from "./cancel";
-import { cancelOf, isHeldCancel, isHeldSend, MOVE_COPY, moveErrorText, moveExit, moveExitLine, moveOutcomeCopy } from "./move";
+import { cancelOf, isHeldCancel, isHeldSend, onMoveSettled, MOVE_COPY, moveErrorText, moveExit, moveExitLine, moveOutcomeCopy } from "./move";
 
 const PAYEE = "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h";
 const OWN = "tdash1k9w4v7d2n8x3c5m0q6z8r2t4y6u8p0s2a4d6f8h0";
@@ -322,5 +322,23 @@ describe("the cancel flow", () => {
   it("is one per wallet, kept while the app runs", () => {
     const api = setup().flow;
     expect(cancelFor(api as never, WALLET_A)).toBe(cancelFor(api as never, WALLET_A));
+  });
+});
+
+describe("a cancel the network's rules refuse", () => {
+  it("has the balance read again, which says whether they pay old addresses no more", async () => {
+    const read = vi.fn();
+    const stop = onMoveSettled(read);
+    const quote = vi.fn(() => Promise.reject(appError("credits.preflight_refused")));
+    const flow = new PlatformCancelFlow({ platformCancelQuote: quote } as never, WALLET_A);
+    await flow.begin("pm-1");
+    await Promise.resolve();
+    expect(flow.quoteError).not.toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    quote.mockImplementation(() => Promise.reject(appError("credits.send_out_of_range")));
+    await flow.begin("pm-1");
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+    stop();
   });
 });

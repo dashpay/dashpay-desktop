@@ -1664,6 +1664,20 @@ const SCENARIOS = {
     p.activity = [{ id: "pm-held", kind: "moveToCore", state: "failed", credits: "40000000000", address: null, to: p.activity[0].address, expectedDuffs: 39_998_000, feeCredits: null, at: at - 600, mayLand: true, estimated: false }, ...p.activity];
     return w;
   },
+  /** The network runs protocol version 16: Platform pays no address of the old types, anyone's. */
+  "platform-old-addresses": (t) => {
+    const w = base(t);
+    w.pending.platform!.oldAddressesEnded = true;
+    return w;
+  },
+  /** The same with nothing on Platform. */
+  "platform-empty-old-addresses": (t) => {
+    const w = base(t);
+    w.pending.platform!.addresses = [];
+    w.pending.platform!.activity = [];
+    w.pending.platform!.oldAddressesEnded = true;
+    return w;
+  },
   /** A payment of 0.04 to the contact Bob from the Platform balance that failed by height and may still land: its cancel is offered. */
   "platform-payout-failed-may-land": (t) => {
     const w = base(t);

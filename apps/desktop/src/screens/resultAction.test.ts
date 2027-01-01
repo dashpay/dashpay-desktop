@@ -6,6 +6,7 @@ import { createElement, type ReactElement } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../api/backend";
+import { appError } from "../onboarding/testWorld";
 import type { MixedCoinsSweepPlan, MoveToCoreQuote, NetworkInfo, PendingTopUp, PlatformActivity, PlatformCancelQuote, PlatformFundQuote, ShieldQuote, ShieldedSpendQuote, TopUpFromPlatformQuote, TopUpFromPlatformOutcome, TopUpQuote, WithdrawQuote } from "../api/generated/types";
 import { fundAmount } from "../api/pending";
 import { keys } from "../api/queries";
@@ -344,12 +345,18 @@ describe("Shielded moves", () => {
 
 describe("Activity source detail, cancel", () => {
   const record = { id: "held-1", kind: "moveToCore", state: "failed", credits: "40000000000", address: null, to: TO, expectedDuffs: null, feeCredits: null, at: 0, mayLand: true, estimated: false } as PlatformActivity;
-  const cancel = (state: (flow: PlatformCancelFlow) => void) => {
+  const cancel = (state: (flow: PlatformCancelFlow) => void, ended = false) => {
     const flow = new PlatformCancelFlow(backend as unknown as PlatformCancelApi, WALLET);
     flow.of = record.id;
     state(flow);
-    return render(inSheet(createElement(CancelPanel, { flow, record, kind: "move", activity: [record], network, onMove: () => undefined })));
+    return render(inSheet(createElement(CancelPanel, { flow, record, kind: "move", ended, activity: [record], network, onMove: () => undefined })));
   };
+
+  it("says a cancel is closed only where Platform pays old addresses no more", () => {
+    const refused = (f: PlatformCancelFlow) => void (f.quoteError = appError("credits.preflight_refused"));
+    expect(cancel(refused, true)).toContain("be cancelled any more. You can move the same funds to your Dash wallet instead.");
+    expect(cancel(refused)).not.toContain("be cancelled any more");
+  });
 
   it("does not press Cancel on the confirm step", () => {
     const quote: PlatformCancelQuote = { of: record.id, credits: "40000000000", feeCredits: "10000000", to: TO, grant };

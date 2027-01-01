@@ -4,7 +4,7 @@ import { leaveFinishedFlow } from "../../app/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
 import type { AbandonedPayment, ContactDetailInfo, ContactRecipient, KnownPayee, NetworkInfo, TipKindName } from "../../api/generated/types";
-import { isAnswered, keys, useBackend, useBalance, useDexAssets, useEarlierPayments, useLockStatus, usePaymentPending, usePlatformActivity, usePlainSpendable, usePoolBalances, useShieldedStatus, useWalletDashPayInfoMap, useWallets } from "../../api/queries";
+import { isAnswered, keys, useBackend, useBalance, useDexAssets, useEarlierPayments, useLockStatus, usePaymentPending, usePlatformActivity, usePlatformAddresses, usePlainSpendable, usePoolBalances, useShieldedStatus, useWalletDashPayInfoMap, useWallets } from "../../api/queries";
 import { txNotesKey } from "../../history/taxCategory";
 import { walletDisplayName } from "../../format/walletName";
 import { heldForRescan } from "../../app/rescanHold";
@@ -23,7 +23,7 @@ import type { PoolReading } from "../../format/homeBalance";
 import { fieldAmount, useDisplay } from "../../format/display";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
-import { sendFor } from "../../platform/send";
+import { paysNoMore, sendFor } from "../../platform/send";
 import { refusedForEarlier, SHIELDED_COPY, shieldedCanChange, shieldedClosedReason } from "../../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff } from "../../shielded/spends";
 import { ShieldedSheet } from "../ShieldedSheet";
@@ -628,6 +628,7 @@ export function Pay({
   const availableRead = useAvailableRead(walletId, advanced, sheets.held, address?.route === "shielded");
   const available = availableRead.duffs;
   const pools = usePoolBalances(walletId);
+  const platformAddresses = usePlatformAddresses(walletId);
   const walletBalanceRead = useBalance(walletId);
   const walletBalance = walletBalanceRead.data;
   const paymentPending = usePaymentPending(walletId);
@@ -742,6 +743,7 @@ export function Pay({
   const rows = fromRows({
     coreDuffs: coreRowFigure, coreGap: coreGapWords, coreGapCoinJoin: coinjoinPart, chosen: choice === "auto" ? "core" : choice, compact, mixedDuffs: core ? (typeof mixedDuffs === "number" ? mixedDuffs : 0) : undefined, mixedAvailable,
     mixedFailed: mixedAvailableRead.failed, mixedHeld: coinjoin?.balances.heldFromMixing,
+    platformEnded: address?.route === "platform" && paysNoMore(platformAddresses.data, address.address),
     payUser: tip && payable ? payable : undefined, directAddress: contact === null, recipientPool, dest: contact === null ? address?.route : undefined, shielded: pools.shielded, platform: pools.platform,
     amount: shown.briefWithUnit, discreet, acceptsToo: accepts, shieldedHold: pools.shieldedHold,
     live, shieldedSyncs: shieldedUnread, shieldedSpendsOff: spendsOff, shieldedMost: address?.route === "platform" ? null : shieldedMostShort(shieldedMost.data, true),

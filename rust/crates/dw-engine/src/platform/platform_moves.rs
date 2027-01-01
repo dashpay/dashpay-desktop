@@ -3602,6 +3602,7 @@ pub(crate) async fn balance(
         syncing: sync.is_syncing(),
         sends_active: !off && sends_active(manager.sdk_arc().version()).is_ok(),
         sends_off: off.then(|| PLATFORM_ADDRESS_SENDS.into()),
+        old_recipients_refused: !credits_own_addresses(manager.sdk_arc().version()),
     }
 }
 
@@ -4288,8 +4289,12 @@ pub(super) fn sends_active(version: &PlatformVersion) -> Result<(), PlatformErro
 /// which are all P2PKH: from protocol version 16 it credits none, and those
 /// that hold credits stay spendable.
 pub(super) fn credits_own_addresses(version: &PlatformVersion) -> bool {
-    let own = PlatformAddress::P2pkh([0; 20]);
-    dpp::address_funds::validate_credited_address_types([&own], version).is_valid()
+    takes_credits(&PlatformAddress::P2pkh([0; 20]), version)
+}
+
+/// Whether Platform at `version` credits an address of the type of `to`.
+fn takes_credits(to: &PlatformAddress, version: &PlatformVersion) -> bool {
+    dpp::address_funds::validate_credited_address_types([to], version).is_valid()
 }
 
 /// `DashPay::move_to_core_quote`.
@@ -4473,6 +4478,10 @@ pub(crate) async fn cancel_quote(
                 .address,
         ),
     };
+    // As the cancel will decide, before anything is asked of the user.
+    if parse(&to).is_some_and(|to| !takes_credits(&to, net.version())) {
+        return Err(CreditsError::PreflightRefused);
+    }
     let credits = planned.may_lose();
     Ok(PlatformCancelQuote {
         of: held.id.clone(),
@@ -4644,6 +4653,13 @@ pub(crate) async fn send_quote(
             return Err(CreditsError::MovePending { id: h.id.clone() });
         }
         _ => {
+            // No amount to it would pass, so the address is what to change.
+            // A held send's retry keeps its own refusal: it may have gone.
+            if !takes_credits(&address, net.version()) {
+                return Err(CreditsError::RecipientInvalid {
+                    reason: RecipientProblem::OldAddress,
+                });
+            }
             let planned = target.plan(&balances, amount, &limits)?;
             // As the send will decide: a new send whose inputs could not
             // pay their own "Move to Dash wallet" is refused (#762).
@@ -5789,7 +5805,9 @@ pub(crate) async fn receive_address(
 ) -> Result<PlatformReceiveAddress, PlatformError> {
     // It ships with the send: below address funds, nothing could spend it.
     address_sends_open_for(session, network)?;
-    sends_active(net.sends_version().await)?;
+    let version = net.sends_version().await;
+    sends_active(version)?;
+    super::own_address_end::for_receiving(version)?;
     next_receive_address(session, wallet, network).await
 }
 
@@ -6076,6 +6094,7 @@ pub(super) async fn platform_tip_address(
     }
     let network = session.vault.network();
     address_sends_open_for(session, network)?;
+    super::own_address_end::for_receiving(session.manager()?.sdk_arc().version())?;
     let _issue = session.address_issue.lock().await;
     retire_handed_out(session, wallet).await?;
     let (address, index) = with_payment_pool(wallet, |pool, source| {

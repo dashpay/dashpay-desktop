@@ -173,6 +173,8 @@ export interface PlatformWorld {
   /** Platform's structure pre-check refuses every move, send and top-up from these addresses before
    * anything is signed: `rulesUnsupported` while the network runs a newer protocol version. */
   preCheck?: "refused" | "rulesUnsupported";
+  /** The network runs protocol version 16: Platform pays no P2PKH or P2SH address, the wallet's own included. */
+  oldAddressesEnded?: boolean;
   /** The same refusal of cancels only: a held cancel's exact re-send under rules that refuse its terms. */
   cancelPreCheck?: "refused" | "rulesUnsupported";
 }
@@ -388,6 +390,7 @@ function balance(world: Ctx["world"], p: PlatformWorld): PlatformAddressBalance 
     syncing: false,
     sendsActive: !off && (p.sendsActive ?? true),
     sendsOff: off ? PLATFORM_ADDRESS_SENDS : null,
+    oldRecipientsRefused: p.oldAddressesEnded === true,
   };
 }
 
@@ -580,8 +583,15 @@ function cancelQuote(ctx: Ctx, walletId: string, of: string): PlatformCancelQuot
   const other = p.activity.find((a) => a.id !== of && a !== resend && isHeldOp(a) && (a.state === "pending" || !!a.cancels || (a.kind !== "moveToCore" && a.kind !== "contactPayment")));
   if (other) throw moveHeld(other.id);
   if (total(p) < BigInt(held.credits)) throw fail("credits.quote_changed", "the held inputs no longer carry its amount");
-  if (resend) return { of, credits: resend.credits, feeCredits: resend.feeCredits ?? String(SEND_FEE_CREDITS), to: resend.to ?? p.receive.address, grant: { maxDuffs: 0, maxCredits: resend.credits } };
+  const ended = () => {
+    if (p.oldAddressesEnded) preCheck(p, "refused");
+  };
+  if (resend) {
+    ended();
+    return { of, credits: resend.credits, feeCredits: resend.feeCredits ?? String(SEND_FEE_CREDITS), to: resend.to ?? p.receive.address, grant: { maxDuffs: 0, maxCredits: resend.credits } };
+  }
   if (BigInt(held.credits) < CANCEL_MIN_CREDITS) throw fail("credits.send_out_of_range", "below the minimum", { kind: "creditMinimum", min: String(SEND_MIN_CREDITS) });
+  ended();
   return { of, credits: held.credits, feeCredits: String(SEND_FEE_CREDITS), to: p.receive.address, grant: { maxDuffs: 0, maxCredits: held.credits } };
 }
 
@@ -669,6 +679,7 @@ function sendQuote(ctx: Ctx, walletId: string, to: string, amount: WithdrawAmoun
   };
   // The exact retry is quoted on the held send's stored terms (a settled one is answered when sent).
   if (retry) return keep(p.terms[retry.id].quote, retry.id);
+  if (p.oldAddressesEnded) throw fail("credits.recipient_invalid", "recipient invalid: old_address", { kind: "reason", reason: "old_address" });
   const available = total(p);
   const short = (needed: bigint) => fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(needed), available: String(available) });
   const grant = (credits: bigint) => ({ maxDuffs: 0, maxCredits: String(credits) });
@@ -750,8 +761,9 @@ function fundQuote(ctx: Ctx, walletId: string, duffs: number, call: string): Pla
 
 /** A fund's quote of `amount`: an amount with the fee on top, or a Core Max (`core_max.rs`). */
 function fundQuoteOf(ctx: Ctx, walletId: string, amount: FundAmount, call: string): PlatformFundQuote {
-  if (amount.kind === "duffs") return fundQuote(ctx, walletId, amount.duffs, call);
   const p = platformOf(ctx.world, call);
+  if (p.oldAddressesEnded) preCheck(p, "refused");
+  if (amount.kind === "duffs") return fundQuote(ctx, walletId, amount.duffs, call);
   refuseSendsOff(ctx.world);
   const blocking = p.funds.find((f) => !NOT_BLOCKING.includes(f.state));
   if (blocking) throw fail("credits.fund_pending", "an earlier add is pending", { kind: "txid", txid: blocking.txid });
@@ -974,6 +986,7 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     wallet(world, walletId);
     const p = platformOf(world, "platform_receive_address");
     refuseSendsOff(world);
+    if (p.oldAddressesEnded) throw fail("platform.feature_off", "platform_addresses", { kind: "feature", feature: "platform_addresses" });
     return p.receive;
   },
   platform_send_quote: ({ walletId, to, amount, retryOf }: { walletId: string; to: string; amount: WithdrawAmount; retryOf?: string | null }, ctx: Ctx) => sendQuote(ctx, walletId, to, amount, retryOf ?? null),
@@ -1027,7 +1040,7 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     if (binding && (world.dashpay.tips?.[binding.identity]?.platform !== q.to ||
       (binding.username && !world.dashpay.directory.some(u => u.username === binding.username && u.identity === binding.identity))))
       throw fail("credits.tip_changed", "could not verify the tip recipient");
-    preCheck(p);
+    preCheck(p, p.oldAddressesEnded ? "refused" : p.preCheck);
     useGrant(world, grant);
     if (p.nextSend === "refused") throw fail("platform.unavailable", "the fixture refuses the send");
     const state = p.nextSend;

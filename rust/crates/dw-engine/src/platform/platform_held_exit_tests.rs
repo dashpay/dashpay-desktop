@@ -1357,21 +1357,31 @@ mod cancel_exit;
 
 /// Where Platform credits no P2PKH address, nothing pays one: a send to
 /// someone else's, the whole balance included, and the cancel of a held move,
-/// which pays an own one, are refused before anything is signed, recorded or
-/// redeemed. A move to the Dash wallet and a top-up, which credit none, go
-/// through, and so does a held move's own re-send.
+/// which pays an own one, are refused at their quotes, and when the version
+/// rises after the quote, before anything is signed, recorded or redeemed. A
+/// move to the Dash wallet and a top-up, which credit none, go through, and so
+/// does a held move's own re-send, the way out that is left.
 #[test]
 fn no_move_credits_a_p2pkh_address_once_platform_refuses_them() {
     let w = World::new();
     w.net.fund(w.address(0), 5 * DASH);
     let (them, to) = w.theirs(9);
-    *w.net.version.lock().unwrap() = no_p2pkh_receivers();
+    let before = *w.net.version.lock().unwrap();
+    let runs = |version| *w.net.version.lock().unwrap() = version;
     for amount in [one(), WithdrawAmount::All] {
+        runs(before);
         let quote = w.send_quote(amount, &to).unwrap();
+        runs(no_p2pkh_receivers());
         let grant = w.f.grant(20 * DASH);
         let refused = w.confirm(&quote.operation, &grant).unwrap_err();
         assert_eq!(refused, CreditsError::PreflightRefused, "{amount:?}");
         assert!(w.f.unused(&grant), "{amount:?}");
+        assert_eq!(
+            w.send_quote(amount, &to).unwrap_err(),
+            CreditsError::RecipientInvalid {
+                reason: RecipientProblem::OldAddress
+            }
+        );
     }
     assert_eq!(w.sent_count(), 0, "nothing signed");
     assert!(w.moves().is_empty(), "nothing recorded");
@@ -1384,11 +1394,51 @@ fn no_move_credits_a_p2pkh_address_once_platform_refuses_them() {
 
     let held = w.held_move(one());
     let sent = w.sent_count();
+    runs(before);
     let q = w.cancel_quote_of(&held.id).unwrap();
+    runs(no_p2pkh_receivers());
+    assert_eq!(
+        w.cancel_quote_of(&held.id).unwrap_err(),
+        CreditsError::PreflightRefused
+    );
     let grant = w.f.grant(q.credits);
     let refused = w.cancel_as(&held.id, &q.to, &grant).unwrap_err();
     assert_eq!(refused, CreditsError::PreflightRefused);
     assert!(w.f.unused(&grant));
     assert_eq!(w.sent_count(), sent, "no cancel signed");
     assert!(w.record(&held.id).holds(), "the move still holds");
+
+    let again = w
+        .move_to(one(), &w.to.clone(), &w.f.grant(3 * DASH))
+        .unwrap();
+    assert_eq!(again.state, PlatformActivityState::Done);
+    assert!(!w.record(&held.id).holds(), "the same funds moved once");
+}
+
+/// A held send to an address Platform pays no more: its exact retry is quoted
+/// on its own terms and refused at the send, as the first may have gone, and
+/// "Move to Dash wallet" takes the same funds.
+#[test]
+fn a_held_send_to_an_old_address_is_not_sent_again_and_still_moves_out() {
+    let w = World::new();
+    w.net.fund(w.address(0), 5 * DASH);
+    let (_, to) = w.theirs(9);
+    let held = w.held_send(one(), &to);
+    *w.net.version.lock().unwrap() = no_p2pkh_receivers();
+    let sent = w.sent_count();
+    let retry = w.retry_quote(one(), &to, Some(&held.id)).unwrap();
+    assert_eq!(retry.retry_of.as_deref(), Some(held.id.as_str()));
+    let grant = w.f.grant(20 * DASH);
+    assert_eq!(
+        w.confirm(&retry.operation, &grant).unwrap_err(),
+        CreditsError::PreflightRefused
+    );
+    assert!(w.f.unused(&grant));
+    assert_eq!(w.sent_count(), sent, "nothing signed");
+
+    let q = w.quote(WithdrawAmount::All).unwrap();
+    assert_eq!(q.exit_of.as_deref(), Some(held.id.as_str()));
+    let out = w.exit_as(&q, &w.f.grant(q.credits)).unwrap();
+    assert_eq!(out.state, PlatformActivityState::Done);
+    assert!(!w.record(&held.id).holds());
 }

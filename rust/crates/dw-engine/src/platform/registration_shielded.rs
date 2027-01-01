@@ -56,12 +56,7 @@ pub(crate) async fn require_offered(
     lib: &impl super::registration_flow::RegistrationLib,
 ) -> Result<(), PlatformError> {
     require_enabled_lib(lib)?;
-    if !super::platform_moves::credits_own_addresses(lib.platform_version().await) {
-        return Err(PlatformError::FeatureOff {
-            feature: FEATURE.into(),
-        });
-    }
-    Ok(())
+    super::own_address_end::for_feature(lib.platform_version().await, FEATURE)
 }
 
 /// One funding step of a Shielded-funded row: its draft and claim, the

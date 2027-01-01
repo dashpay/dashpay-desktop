@@ -151,6 +151,8 @@ pub(super) struct FakeFund {
     pub(super) version: u32,
     /// Platform does not answer.
     pub(super) silent: std::sync::atomic::AtomicBool,
+    /// The version the network rose to meanwhile; 0: it did not.
+    pub(super) risen: AtomicU32,
     pub(super) network: Network,
     /// Platform reads made: the version refreshed, a spent read.
     pub(super) platform_reads: AtomicU32,
@@ -218,6 +220,7 @@ impl FakeFund {
             wallet,
             version: running().protocol_version,
             silent: Default::default(),
+            risen: AtomicU32::new(0),
             network: Network::Testnet,
             platform_reads: AtomicU32::new(0),
             tracked: Mutex::default(),
@@ -358,7 +361,7 @@ impl FundLib for FakeFund {
 
     async fn refresh_protocol_version(&self) -> u32 {
         self.platform_reads.fetch_add(1, Ordering::SeqCst);
-        self.version
+        self.protocol_version()
     }
 
     async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
@@ -369,7 +372,7 @@ impl FundLib for FakeFund {
     }
 
     fn protocol_version(&self) -> u32 {
-        self.version
+        self.version.max(self.risen.load(Ordering::SeqCst))
     }
 
     async fn fund_lock_rows(&self) -> Vec<KindLock> {
@@ -4024,4 +4027,46 @@ fn no_fund_locks_a_coin_for_an_address_platform_does_not_credit() {
     }
     assert_eq!(lib.funds.load(Ordering::SeqCst), 0, "no lock built");
     assert!(lib.tracked.lock().unwrap().is_empty());
+}
+
+/// Dash locked for an Add before Platform stopped crediting P2PKH addresses:
+/// "Finish" is refused before the lock's key signs or the grant is redeemed,
+/// and the lock waits as it was: where Platform pays its address, the same
+/// lock is applied.
+#[test]
+fn no_finish_pays_an_address_platform_does_not_credit() {
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    let outpoint = own_open_fund(&fx, &lib);
+    let applied = lib.applied().len();
+    lib.risen
+        .store(no_p2pkh_receivers().protocol_version, Ordering::SeqCst);
+    let (wallet, txid) = (fx.wallet, outpoint.txid.to_string());
+    let grant = grant(&fx, 1, 0);
+    let g = grant.clone();
+    let finished = run(&fx, &lib, move |s, lib| async move {
+        fund::resume(&s, wallet, &*lib, &txid, &g).await
+    });
+    assert_eq!(
+        finished.unwrap().state,
+        PlatformFundState::NotApplied {
+            error: CreditsError::PreflightRefused.code().into()
+        }
+    );
+    assert_eq!(lib.applied().len(), applied, "nothing signed");
+    assert!(fx.unused(&grant));
+    assert_eq!(states_of(&fx, &lib)[0].1, UnfinishedState::Ready);
+    let report = finish_transfers(&fx, &lib);
+    assert_eq!(
+        lib.applied().len(),
+        applied,
+        "nor by Finish all: {report:?}"
+    );
+
+    lib.risen.store(0, Ordering::SeqCst);
+    lib.answer(Answer::Done(Some(estimate())));
+    assert!(matches!(
+        resume_of(&fx, &lib, outpoint).unwrap(),
+        PlatformFundState::Applied { .. }
+    ));
 }

@@ -12,7 +12,7 @@ import { canPay, FROM_PLATFORM_COPY, FROM_SHIELDED_COPY, fromPlatformErrorText, 
 
 const amount = (duffs: number) => `${duffs / 1e8} tDASH`;
 
-const addresses = (movable: string, duffs: number): PlatformAddressBalance => ({ credits: movable, movableCredits: movable, duffs, addresses: [], syncedAt: null, syncing: false, sendsActive: true, sendsOff: null });
+const addresses = (movable: string, duffs: number): PlatformAddressBalance => ({ credits: movable, movableCredits: movable, duffs, addresses: [], syncedAt: null, syncing: false, sendsActive: true, sendsOff: null, oldRecipientsRefused: false });
 
 const inputs = (patch: Partial<SourceInputs> = {}): SourceInputs => ({
   coreDuffs: 150_000_000,

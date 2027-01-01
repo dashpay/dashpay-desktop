@@ -252,6 +252,7 @@ async fn gates(lib: &impl FundLib) -> Result<&'static PlatformVersion, String> {
     pool::active(lib.protocol_version()).map_err(|e| e.code().to_owned())?;
     let rules = fund::gate(lib).await.map_err(|e| e.code().to_owned())?;
     pool::active(rules.protocol_version).map_err(|e| e.code().to_owned())?;
+    super::own_address_end::for_lock(rules)?;
     Ok(rules)
 }
 

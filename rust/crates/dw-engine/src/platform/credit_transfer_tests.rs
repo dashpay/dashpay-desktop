@@ -83,7 +83,7 @@ impl World {
 
 /// An address Platform credits at `version`.
 fn credited(version: &PlatformVersion) -> PlatformAddress {
-    match credits_own_addresses(version) {
+    match super::super::platform_moves::credits_own_addresses(version) {
         true => PlatformAddress::P2pkh([1; 20]),
         false => PlatformAddress::P2pqkh([1; 32]),
     }

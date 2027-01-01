@@ -2368,6 +2368,74 @@ fn reason(r: Result<impl std::fmt::Debug, CreditsError>) -> RecipientProblem {
     }
 }
 
+/// The balance tells the host when the network pays no address of the old
+/// types, and no address for the profile is given out then.
+#[test]
+fn the_balance_says_when_platform_does_not_credit_old_addresses() {
+    use super::super::journal_tests::{ABANDON_12, Recorder, engine};
+    use crate::{ImportOptions, SessionOptions};
+    use zeroize::Zeroizing;
+    let read = |rules: &'static PlatformVersion| {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine(dir.path(), Arc::new(Recorder::default()));
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(rules)
+            .build()
+            .unwrap();
+        let options = SessionOptions {
+            spv_peers: vec!["127.0.0.1:1".into()],
+            sdk: Some(sdk),
+            ..Default::default()
+        };
+        let s = engine
+            .block_on(engine.open_network(crate::DashNetwork::Regtest, options))
+            .unwrap();
+        engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
+        let wallet = engine
+            .block_on(s.import_wallet(
+                Zeroizing::new(ABANDON_12.to_vec()),
+                Zeroizing::new(Vec::new()),
+                ImportOptions::default(),
+            ))
+            .unwrap();
+        let dashpay = s.dashpay(wallet);
+        let read = dashpay.on_wallet(|s, manager, wallet| async move {
+            let said = balance(&s, &manager, &wallet, s.vault.network()).await;
+            let tip = platform_tip_address(&s, &wallet, None).await;
+            Ok::<_, CreditsError>((said.sends_active, said.old_recipients_refused, tip))
+        });
+        engine.block_on(read).unwrap()
+    };
+    let (active, refused, tip) = read(running());
+    assert!(active && !refused);
+    tip.unwrap();
+    let (active, refused, tip) = read(no_p2pkh_receivers());
+    assert!(active && refused);
+    assert_eq!(
+        tip.unwrap_err(),
+        PlatformError::FeatureOff {
+            feature: "platform_addresses".into()
+        }
+    );
+}
+
+/// Where Platform credits no P2PKH address, none is shown to receive at.
+#[test]
+fn no_receive_address_is_shown_that_platform_does_not_credit() {
+    let w = World::new();
+    w.receive_address();
+    w.net.set_version(no_p2pkh_receivers());
+    let refused = w.call(|net, s, wallet, _| async move {
+        Ok(receive_address(&*net, &s, &wallet, s.vault.network()).await?)
+    });
+    assert_eq!(
+        refused.unwrap_err(),
+        CreditsError::Platform(PlatformError::FeatureOff {
+            feature: "platform_addresses".into()
+        })
+    );
+}
+
 /// A bech32m string of `hrp` over `payload` (dw-uri's shielded form when
 /// `payload` is the shielded type byte and 43 bytes).
 fn bech32m_of(hrp: &str, payload: &[u8]) -> String {

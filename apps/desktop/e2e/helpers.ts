@@ -574,3 +574,7 @@ export async function keepToast(page: Page) {
     }) as typeof window.setTimeout;
   }, motion.toastDuration * 1000);
 }
+
+/** The network goes to protocol version 16 while the app is open, which has read the balance before: Platform pays no
+ * address of the old types. */
+export const endOldAddresses = (page: Page) => page.evaluate(() => void (window.__dwFixture!.world.pending.platform!.oldAddressesEnded = true));
