@@ -379,6 +379,7 @@ const NOT_FACADE: &[&str] = &[
     "keys_policy.rs",
     "known_wallets_tests.rs",
     "lease",
+    "lock_fee_regtest_tests.rs",
     "lock_inputs.rs",
     "lock_inputs_tests.rs",
     "mod.rs",

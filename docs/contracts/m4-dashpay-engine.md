@@ -253,8 +253,9 @@ bodies decided where the rows leave room:
 - **Costs.** The lock is 0.03 DASH (3 000 000 duffs) for a plain name, as the iOS wallet locks, and for a contested
   one the contest fund at the network's protocol version plus 0.05 DASH: 0.25 DASH (iOS's figure) before protocol
   version 14, 0.15 DASH from it (§7 item 68); either is raised when the credits below need more. The fee is the funding permit's own bound,
-  `fees::asset_lock_fee_bound`, over every spendable coin of the funding sources (200 + n × 149 bytes at 1 duff/byte
-  plus a dust remainder), a true upper bound on the library's selection (D29 of DP1-09). `grant.max_duffs` is the
+  `fees::asset_lock_coins`, over the n coins the lock takes, the fewest that pay it (81 + n × 149 bytes at
+  100 duffs/byte, plus a rest of up to 18 200 duffs the builder gives to the fee instead of returning it). A build
+  that costs more, because the coins changed since, is refused before it is signed (D29 of DP1-09). `grant.max_duffs` is the
   total plus one duff for a Core-funded lock: the funding call charges the total, and the identity step's proof
   signer needs a Funding budget left (the one duff Finish transfers asks for); it is never charged (D30 of DP1-09).
   `grant.max_credits` is IdentityCreate (bounded at 300 000 000 credits until DP1-06's cost table) plus
@@ -3101,6 +3102,7 @@ pub struct RegistrationQuote {
     pub remaining_credits: u64,
     pub writes_credits: u64,
     pub available_duffs: u64,
+    pub too_many_coins: bool,
     pub grant: GrantRequest,
     pub readiness: Option<ShieldedReadiness>,
     pub platform: Option<PlatformRegistrationQuote>,
@@ -6623,3 +6625,8 @@ section. The choice is kept in `<data root>/network.json` (`dw_engine::network_c
     `set_sync_on_hold(false)` no other payment begins, of the same wallet either
     (`platform.sync_not_ready{onHold}`): one payment holds a stop back, never a chain of them. The user's own moves
     neither wait nor are refused. `stop_spv`, which the user asks for, looks at none of this.
+119. **A registration that would spend too many coins.** `RegistrationQuote` gains `too_many_coins`: for `CoreBalance`
+    funding, the lock would need more than 50 of the wallet's coins. The quote doesn't refuse it, as its `grant` also
+    sizes the one that finishes a lock already sent. `start_registration` refuses it (`invalid_argument`, with the
+    advice to combine the coins first) and so does the funding step (a retryable `invalid_argument` failure); a top-up's
+    quote refuses it itself. Hosts show the advice in place of Confirm, and on Continue of a row that hasn't paid.

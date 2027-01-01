@@ -150,12 +150,12 @@ test.describe("the join price from the Dash wallet", () => {
     await expect(page.getByTestId("registration-confirm")).toContainText("@satoshi42");
     await expect(page.getByTestId("registration-offer")).not.toContainText("Friends find you");
     await expect(page.getByTestId("registration-offer-includes")).toHaveCount(0);
-    await expect(page.getByTestId("registration-fee")).toHaveText("0.0300226 DASH");
+    await expect(page.getByTestId("registration-fee")).toHaveText("0.030412 DASH");
     await expect(page.getByTestId("registration-fee-fiat")).toHaveText(/^\$\d+\.\d\d$/);
     const details = await costDetails(page);
     await expect(details.getByTestId("registration-name-fee")).toHaveText("0.03 DASH");
     await expect(details.getByTestId("registration-name-fee-fiat")).toHaveText(/^\$\d+\.\d\d$/);
-    await expect(details.getByTestId("registration-network-fee")).toContainText("0.0000226 DASH");
+    await expect(details.getByTestId("registration-network-fee")).toContainText("0.000412 DASH");
     await expect(details).toContainText("A username can't be changed once it's registered.");
     await details.locator(".sheet-close").tap();
     await expect(details).toHaveCount(0);
