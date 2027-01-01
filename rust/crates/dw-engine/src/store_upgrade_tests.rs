@@ -714,7 +714,7 @@ fn a_damaged_wallet_file_is_refused_with_the_log_a_killed_app_left() {
     let conn = rusqlite::Connection::open(&wallet).unwrap();
     conn.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE); \
-         UPDATE refinery_schema_history SET applied_on = applied_on WHERE version = 1",
+         UPDATE refinery_schema_history SET applied_on = '2001-02-03T04:05:06Z' WHERE version = 1",
     )
     .unwrap();
     let held = fs::read(&log).unwrap();

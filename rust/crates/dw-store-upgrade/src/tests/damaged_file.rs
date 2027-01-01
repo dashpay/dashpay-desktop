@@ -195,8 +195,10 @@ fn a_file_another_app_holds_locked_is_no_damaged_file() {
         #[cfg(unix)]
         assert_opens(&f, name);
         #[cfg(not(unix))]
-        if let Err(e) = precheck_locked_with(&f.net, build()) {
-            assert!(!e.is_refusal(), "{name}: {e:?}");
+        match precheck_locked_with(&f.net, build()) {
+            Ok(Precheck::NotForked | Precheck::Fork { .. }) => {}
+            Err(e) if !e.is_refusal() => {}
+            other => panic!("{name}: {other:?}"),
         }
         drop(other);
         assert_opens(&f, name);
