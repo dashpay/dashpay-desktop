@@ -673,7 +673,7 @@ function ImportKeysSheet({ onClose }: { onClose: () => void }) {
             }).catch((e: unknown) => model.refuse(downloadFailureText(e)));
           }}
         >
-          <div className="segmented" role="group" aria-label={t("settings.backups.keyKindGroup")}>
+          <div className="segmented segments-wrap" role="group" aria-label={t("settings.backups.keyKindGroup")}>
             {KEY_KINDS.map((k) => (
               <button key={k.kind} type="button" className="segment" data-testid={`settings-keys-${k.kind}`} aria-pressed={kind === k.kind} onClick={() => setKind(k.kind)}>
                 {k.label}
@@ -746,7 +746,7 @@ function ExportSheet({ wallet, onClose }: { wallet: WalletSummary; onClose: () =
       )}
       {(model.step === "confirm" || model.step === "working") && (
         <>
-          <div className="segmented core-export-formats" role="group" aria-label={t("settings.backups.fileFormat")}>
+          <div className="segmented segments-wrap" role="group" aria-label={t("settings.backups.fileFormat")}>
             <button type="button" className="segment" data-testid="settings-export-dumpwallet" aria-pressed={format === "dumpWallet"} disabled={model.busy} onClick={() => model.choose("dumpWallet")}>
               {t("settings.backups.formats.dumpWallet")}
             </button>

@@ -56,7 +56,7 @@ test("the export's formats grow with the text, whole and in the sheet, and a cho
           await settle(page);
           return page.getByTestId("settings-export-sheet").evaluate((sheet) => {
             const body = sheet.querySelector(".sheet-body")!;
-            const group = sheet.querySelector(".core-export-formats")!.getBoundingClientRect();
+            const group = sheet.querySelector(".segments-wrap")!.getBoundingClientRect();
             return {
               wide: body.scrollWidth > body.clientWidth,
               names: [...sheet.querySelectorAll(".segment")].map((el) => {

@@ -139,20 +139,21 @@
   background-position: 4px 50%, 9px 50%;
 }
 
-/* The export's three file formats share the sheet's width, a long name on two lines; at a large text size they go onto
-   more rows. Wider than the sheet, they moved all of it sideways. One weight, so that a choice moves none of them. */
-[data-layout="compact"] .core-export-formats {
+/* A sheet's choice of long names (the formats of an export, the kinds of keys): they share its width, a name on two
+   lines, and at a large text size go onto more rows. Wider than the sheet, they moved all of it sideways. One weight,
+   so that a choice moves none of them. */
+[data-layout="compact"] .segments-wrap {
   flex-wrap: wrap;
 }
 
-[data-layout="compact"] .core-export-formats > .segment {
+[data-layout="compact"] .segments-wrap > .segment {
   flex: 1 1 min-content;
   min-height: var(--ph-target);
   padding-inline: 4px;
   white-space: normal;
 }
 
-[data-layout="compact"] .core-export-formats > .segment[aria-pressed] {
+[data-layout="compact"] .segments-wrap > .segment[aria-pressed] {
   font-weight: var(--ph-weight-medium);
 }
 
