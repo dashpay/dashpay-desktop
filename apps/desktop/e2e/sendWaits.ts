@@ -562,6 +562,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
         const look = await looking(page);
         await record(page, true);
         await send(page, "a Dash address", "0.05");
+        await expect(review(page)).toBeEnabled();
         await set(page);
         await page.getByTestId("pay-address").fill(TO["a username"]);
         await waits(page, SYNCS);
@@ -672,6 +673,7 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       await expect(page.getByTestId("pay-from")).not.toHaveAttribute("data-source", "auto");
       await page.getByTestId("fee-choice").getByRole("radio").first().check();
       await expect(review(page)).toBeDisabled();
+      await page.getByRole("button", { name: "Clear recipient" }).click();
       await page.getByTestId("pay-address").fill(TO["a Dash address"]);
       await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed");
       await page.getByTestId("pay-address").fill(TO["a username"]);
