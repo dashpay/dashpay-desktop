@@ -12,12 +12,12 @@ cd "${1:-$(dirname "${BASH_SOURCE[0]}")/../../apps/desktop}"
 audit() { # audit [--prod]: the advisories as JSON; pnpm also exits 1 when it found some
   local try out
   for try in 1 2 3; do
-    out=$(pnpm audit --json "$@") || true
+    out=$(timeout "${NPM_AUDIT_LIMIT:-60}" pnpm audit --json "$@") || true
     if jq -e '(.advisories | type == "object") and (.metadata.dependencies > 0)' <<<"$out" >/dev/null 2>&1; then
       printf '%s' "$out"
       return
     fi
-    [[ $try == 3 ]] || sleep "${NPM_AUDIT_WAIT:-60}"
+    [[ $try == 3 ]] || sleep "${NPM_AUDIT_WAIT:-30}"
   done
   echo "The npm registry gave no answer: $(jq -r '.error.message // "not an audit"' <<<"$out" 2>/dev/null || echo "not JSON")" >&2
   return 1

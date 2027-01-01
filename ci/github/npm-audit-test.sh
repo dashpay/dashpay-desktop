@@ -8,8 +8,10 @@ mkdir "$work/bin"
 cat > "$work/bin/pnpm" <<'EOF'
 #!/usr/bin/env bash
 # `audit --json [--prod]` answers with $FAKE/prod.json or $FAKE/all.json, after $FAKE/down answers that are none.
+# With FAKE_HANGS it never answers.
 [[ "$1 $2" == "audit --json" ]] || exit 2
 echo x >> "$FAKE/calls"
+[[ -z ${FAKE_HANGS:-} ]] || exec sleep 60
 if (($(wc -l < "$FAKE/calls") <= $(cat "$FAKE/down"))); then echo '{"error":{"message":"registry is down"}}'; exit 1; fi
 file=$FAKE/all.json
 [[ ${3:-} != --prod ]] || file=$FAKE/prod.json
@@ -48,5 +50,7 @@ run "" "" 2
 check "the registry answers on the third try" "$rc $(wc -l < "$work/calls")" "0 4"
 run "" "" 3
 check "no answer in three tries fails" "$rc $(has 'registry is down') $(wc -c < "$work/output")" "1 1 0"
+FAKE_HANGS=1 NPM_AUDIT_LIMIT=0.2 run "" "" 0
+check "a registry that never answers fails too" "$rc $(wc -l < "$work/calls") $(has 'gave no answer')" "1 3 1"
 packages=0 run "" "" 0
 check "an audit of no package is no answer" "$rc" "1"

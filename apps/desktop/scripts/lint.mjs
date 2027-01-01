@@ -27,9 +27,16 @@ const left = new Map();
 for (const line of readFileSync(resolve(root, KNOWN), "utf8").split("\n"))
   if (line.trim() && !line.startsWith("#")) left.set(line.trim(), (left.get(line.trim()) ?? 0) + 1);
 
+/** What a finding says, its first sentence. oxlint names several dependencies in no fixed order: by name here. */
+function said(message) {
+  const first = message.split(". ")[0].replaceAll("\n", " ");
+  const at = first.indexOf("missing dependencies: ");
+  return at < 0 ? first : first.slice(0, at) + "missing dependencies: " + [...first.slice(at).matchAll(/'[^']+'/g)].map(([name]) => name).sort().join(", ");
+}
+
 const fresh = [];
 for (const d of report.diagnostics) {
-  const entry = [d.filename.replaceAll("\\", "/"), d.code ?? "error", d.message.split(". ")[0].replaceAll("\n", " ")].join(" | ");
+  const entry = [d.filename.replaceAll("\\", "/"), d.code ?? "error", said(d.message)].join(" | ");
   const n = left.get(entry) ?? 0;
   if (n > 0) left.set(entry, n - 1);
   else fresh.push({ entry, at: `${d.filename}:${d.labels?.[0]?.span.line ?? 1}`, help: d.help ?? "", url: d.url ?? "" });

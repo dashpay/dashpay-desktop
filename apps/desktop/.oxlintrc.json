@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  // `pnpm lint`, in the nightly: rules that find mistakes, none about style. What is known today is in scripts/lint-known.txt.
+  // `pnpm lint` (ci.yml, the renderer job): rules that find mistakes, none about style. Known findings: scripts/lint-known.txt.
   "plugins": ["react", "typescript", "unicorn", "oxc"],
   "categories": { "correctness": "error" },
   "options": { "reportUnusedDisableDirectives": "off" },

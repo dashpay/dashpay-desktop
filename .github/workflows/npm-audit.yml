@@ -54,5 +54,5 @@ jobs:
           if [[ $OUTCOME == success ]]; then
             ci/github/nightly-issue.sh green "npm packages" "Nothing from \"high\" up in a shipped package any more: $RUN_URL"
           else
-            ci/github/nightly-issue.sh failed "npm packages" "${RED:-The npm registry gave no answer, so today is unchecked.}"$'\n\n'"$RUN_URL"
+            ci/github/nightly-issue.sh failed "npm packages" "${RED:-The audit gave no result, so today is unchecked.}"$'\n\n'"$RUN_URL"
           fi
