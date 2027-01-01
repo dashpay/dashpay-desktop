@@ -2960,6 +2960,7 @@ export function platformShieldQuote(walletId: string, amount: WithdrawAmount): P
 /**
  * Moves `amount` of the Platform addresses' credits into the wallet's
  * own shielded account in one step under `grant` (the quote's).
+ * `progress_id`: what `cancel_move_check` names it by.
  */
 export function platformShield(walletId: string, amount: WithdrawAmount, grant: string, progressId: number | null): Promise<PlatformShieldOutcome> {
   return invoke<PlatformShieldOutcome>("platform_shield", { walletId, amount, grant, progressId });
