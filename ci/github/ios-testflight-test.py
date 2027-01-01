@@ -122,6 +122,8 @@ class Apple:
             return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "A parameter has an invalid value", "detail":
                                      "The parameter 'limit' can only be used together with 'groupBy' or 'filter' parameters"}]}
         if path == "/v1/betaGroups/ext/metrics/betaTesterUsages":
+            if query != {"period": "P90D"}:
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "Another period", "detail": str(query)}]}
             return 200, {"data": [{"dataPoints": [{"values": {"sessionCount": 4, "crashCount": 1}}, {"values": {"sessionCount": 3}}]}]}
         if path == "/v1/betaGroups/ext/betaTesters":
             asked = query["fields[betaTesters]"].split(",")
