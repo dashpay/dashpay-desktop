@@ -191,6 +191,9 @@ const ASSET_LOCK_FEE_PER_KB: u64 = platform_wallet::CORE_FEE_RATE_DUFFS_PER_KB;
 /// (1), a 72-byte DER signature with its hash type and push (74), a
 /// compressed key with its push (34), the sequence (4).
 const MAX_INPUT_BYTES: u64 = 149;
+/// A P2PKH input as the builder counts it, its largest with a low `S`
+/// (BIP 62), which every signature here has: a byte less.
+const BUILT_INPUT_BYTES: u64 = 148;
 /// An asset lock without its inputs and without change, as the builder sizes
 /// it: version and type (4), the input count (1), the output count (1), the
 /// burn output (34, more than its 11), the lock time (4), and the payload with
@@ -216,6 +219,13 @@ pub(crate) fn asset_lock_drain_fee(inputs: usize) -> u64 {
     at_lock_rate(ASSET_LOCK_BASE_BYTES + inputs * MAX_INPUT_BYTES)
 }
 
+/// What `inputs` coins must leave for the builder to make an asset lock of a
+/// fixed amount without change: the fee it asks, not a duff more.
+pub(crate) fn asset_lock_least_fee(inputs: usize) -> u64 {
+    let inputs = inputs.min(MAX_LOCK_INPUTS) as u64;
+    at_lock_rate(ASSET_LOCK_BASE_BYTES + inputs * BUILT_INPUT_BYTES)
+}
+
 /// The most an asset lock of a fixed amount from `inputs` coins costs: with a
 /// change output, or with the rest the builder gives to the fee instead. From
 /// none it names what one would cost, for a refusal.
@@ -231,7 +241,7 @@ fn asset_lock_inputs(values: impl Iterator<Item = u64>, duffs: u64) -> usize {
     for value in values {
         inputs += 1;
         sum = sum.saturating_add(value);
-        if sum >= duffs.saturating_add(asset_lock_drain_fee(inputs)) {
+        if sum >= duffs.saturating_add(asset_lock_least_fee(inputs)) {
             break;
         }
     }
@@ -269,7 +279,7 @@ pub(crate) fn asset_lock_coins(coins: &[(OutPoint, u64)], duffs: u64) -> LockCoi
     coins.sort_unstable_by_key(|(outpoint, value)| (std::cmp::Reverse(*value), *outpoint));
     coins.truncate(asset_lock_inputs(coins.iter().map(|c| c.1), duffs));
     let held = coins.iter().fold(0u64, |sum, c| sum.saturating_add(c.1));
-    let paid = held >= duffs.saturating_add(asset_lock_drain_fee(coins.len()));
+    let paid = held >= duffs.saturating_add(asset_lock_least_fee(coins.len()));
     let bound = asset_lock_fee_bound(coins.len());
     let fee = if paid { bound.min(held - duffs) } else { bound };
     LockCoins { coins, fee, paid }
@@ -607,9 +617,11 @@ mod tests {
         const LOCK: u64 = 3_000_000;
         assert_eq!(quoted(&[3_030_000], LOCK), (1, 30_000));
         assert_eq!(asset_lock_built(&[3_030_000], LOCK), Some((1, 30_000)));
-        // Just enough, and one duff too little.
-        assert_eq!(quoted(&[3_023_000], LOCK), (1, 23_000));
-        assert_eq!(quoted(&[3_022_999], LOCK), (1, 41_200));
+        // Just enough, and one duff too little, for the builder alike.
+        assert_eq!(quoted(&[3_022_900], LOCK), (1, 22_900));
+        assert_eq!(asset_lock_built(&[3_022_900], LOCK), Some((1, 22_900)));
+        assert_eq!(quoted(&[3_022_899], LOCK), (1, 41_200));
+        assert_eq!(asset_lock_built(&[3_022_899], LOCK), None);
         // Up to the bound, and no further.
         assert_eq!(quoted(&[3_041_200], LOCK), (1, 41_200));
         assert_eq!(quoted(&[3_041_201], LOCK), (1, 41_200));
@@ -627,9 +639,10 @@ mod tests {
         assert_eq!(lock.too_many(), None);
         assert_eq!(asset_lock_count(&[100_000; 51], 4_240_000), 50);
         assert_eq!(asset_lock_built(&[100_000; 50], 4_240_000).unwrap().0, 50);
-        // 50 pay up to 4,246,900; one duff more needs the 51st.
-        assert_eq!(asset_lock_coins(&coins, 4_246_900).too_many(), None);
-        assert_eq!(asset_lock_coins(&coins, 4_246_901).too_many(), Some(51));
+        // 50 pay up to 4,251,900; one duff more needs the 51st.
+        assert_eq!(asset_lock_coins(&coins, 4_251_900).too_many(), None);
+        assert_eq!(asset_lock_built(&[100_000; 50], 4_251_900).unwrap().0, 50);
+        assert_eq!(asset_lock_coins(&coins, 4_251_901).too_many(), Some(51));
         // Too little for the amount is no matter of their number.
         assert_eq!(asset_lock_coins(&coins, 5_100_000).too_many(), None);
     }
@@ -656,7 +669,7 @@ mod tests {
             values.truncate(inputs);
             let case = format!("{duffs} of {values:?}");
             let sum: u64 = values.iter().sum();
-            if sum >= duffs + asset_lock_drain_fee(inputs) {
+            if sum >= duffs + asset_lock_least_fee(inputs) {
                 let (n, fee) = asset_lock_built(&values, duffs).expect(&case);
                 assert_eq!(n, inputs, "{case}");
                 assert!(fee <= bound, "{fee} > {bound}: {case}");

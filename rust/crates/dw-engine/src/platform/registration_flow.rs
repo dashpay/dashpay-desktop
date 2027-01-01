@@ -110,7 +110,8 @@ pub(crate) const CREDITS_PER_DUFF: u64 = 1_000;
 /// What a Core-funded registration's grant asks past the lock and its fee:
 /// the funding call charges both, and the identity step's proof signer
 /// ([`Lease::uncounted_funding_signer`]) needs a Funding budget left, as
-/// Finish transfers' one-duff grant does. Never charged (DP1-09 D30).
+/// Finish transfers' one-duff grant does. Never charged (DP1-09 D30): a
+/// lock whose fee rose into it is refused before anything is signed.
 pub(crate) const PROOF_AUTHORITY_DUFFS: u64 = 1;
 /// The IdentityCreate fee bound until DP1-06's cost table: the pin's base
 /// cost (2 000 000 credits, rs-platform-version
@@ -2565,7 +2566,8 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             return Ok(Step::Park(self.authority_wait()));
         };
         // The funding cap (E0-04 §2a.3): the lock plus the worst-case fee
-        // must fit the Funding budget, which the call permit charges.
+        // must fit the Funding budget, which the call permit charges, and
+        // leave the identity step its [`PROOF_AUTHORITY_DUFFS`].
         // Checked first, so a lock past the cap fails retryable with its
         // figures.
         let spendable = match self.lib.spendable().await {
@@ -2581,11 +2583,12 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             Ok(remaining) => remaining,
             Err(e) => return Ok(self.failed(&e.into())),
         };
-        if needed > remaining {
+        let asked = needed.saturating_add(PROOF_AUTHORITY_DUFFS);
+        if asked > remaining {
             return Ok(Step::Fail(
                 PlatformError::GrantExceeded {
                     purpose: BudgetPurpose::Funding,
-                    needed,
+                    needed: asked,
                     remaining,
                 }
                 .code(),

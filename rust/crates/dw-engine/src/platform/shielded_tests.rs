@@ -7306,7 +7306,7 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     };
     assert_eq!(MAX_LOCK_INPUTS, 50);
     // 50 coins cover `most` and the fee of 50; one duff more takes 51.
-    let most = 5_000_000 - crate::fees::asset_lock_drain_fee(50);
+    let most = 5_000_000 - crate::fees::asset_lock_least_fee(50);
     quote(4_240_000).unwrap();
     quote(most).unwrap();
     assert_eq!(

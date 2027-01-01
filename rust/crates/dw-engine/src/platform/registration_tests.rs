@@ -632,6 +632,8 @@ struct World {
     spendable: Spendable,
     /// The coins a lock needs, when those are too many.
     too_many: Option<usize>,
+    /// The quoted fee, when not that of `spendable.inputs`.
+    fee: Option<u64>,
     funds: u32,
     identity_creates: u32,
     fund_script: Option<FundScript>,
@@ -940,7 +942,7 @@ impl RegistrationLib for Fake {
     async fn fee_bound(&self, _duffs: u64) -> Result<LockFee, PlatformError> {
         let w = self.w();
         Ok(LockFee {
-            duffs: crate::fees::asset_lock_fee_bound(w.spendable.inputs),
+            duffs: (w.fee).unwrap_or_else(|| crate::fees::asset_lock_fee_bound(w.spendable.inputs)),
             too_many: w.too_many,
         })
     }
@@ -1916,7 +1918,8 @@ fn a_kill_at_any_transition_resumes_to_one_registration() {
 /// D29/D30: a grant of exactly what the quote asks for funds and finishes,
 /// never `grant_exceeded`: the quote counts the permit's inputs (the fake
 /// counts the wallet's real coins, none) with the permit's own fee bound,
-/// and asks one duff more for the identity step's proof signer.
+/// and asks one duff more for the identity step's proof signer. Without that
+/// duff nothing starts.
 #[test]
 fn a_grant_of_the_quote_runs_to_done() {
     for (headroom, done) in [(flow::PROOF_AUTHORITY_DUFFS, true), (0, false)] {
@@ -1945,16 +1948,19 @@ fn a_grant_of_the_quote_runs_to_done() {
             quote.grant.max_credits,
             Credential::None,
         );
-        let draft = f
-            .engine
-            .block_on(registration::start(
-                &f.session,
-                f.wallet,
-                Arc::clone(&lib),
-                request(PLAIN),
-                grant,
-            ))
-            .unwrap();
+        let started = f.engine.block_on(registration::start(
+            &f.session,
+            f.wallet,
+            Arc::clone(&lib),
+            request(PLAIN),
+            grant,
+        ));
+        if !done {
+            assert_eq!(started.unwrap_err().code(), "platform.grant_exceeded");
+            assert!(f.rows().is_empty());
+            continue;
+        }
+        let draft = started.unwrap();
         let draft: i64 = draft.parse().unwrap();
         f.settle(draft);
         let status = f.status(&lib, draft);
@@ -1971,20 +1977,7 @@ fn a_grant_of_the_quote_runs_to_done() {
             .map(|b| (b.ceiling, b.spent))
             .collect();
         assert_eq!(funding, [(quote.total_duffs + headroom, quote.total_duffs)]);
-        if done {
-            assert_eq!(got, (RegistrationPhase::Done, None, None));
-        } else {
-            // The funding emptied the budget: the proof signer is refused
-            // and the paid row waits for a grant.
-            assert_eq!(
-                got,
-                (
-                    RegistrationPhase::FundingSent,
-                    Some(RegistrationWait::Authorize),
-                    None
-                )
-            );
-        }
+        assert_eq!(got, (RegistrationPhase::Done, None, None));
     }
 }
 
@@ -2295,6 +2288,52 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
         .block_on(registration::quote(&*lib, &req))
         .unwrap_err();
     assert_eq!(err.code(), "platform.feature_off");
+}
+
+/// A coin one duff larger than the reviewed one arrives before the payment: the
+/// lock would leave no change and cost that duff more, which is the one the
+/// identity step needs. Refused with nothing signed or marked, by the step's
+/// own check or, when it read the coins before, by the permit; a new approval
+/// pays.
+#[test]
+fn a_fee_one_duff_past_the_review_pays_nothing() {
+    for seen_by_the_step in [true, false] {
+        let f = fixture(false);
+        let lib = f.fake();
+        a_coin(&f, 1, flow::LOCK_DUFFS + 30_000);
+        lib.w().fee = Some(30_000);
+        let quote = || {
+            f.engine
+                .block_on(registration::quote(&*lib, &request(PLAIN)))
+                .unwrap()
+        };
+        let approve = |grant: &super::flows::GrantRequest| {
+            f.grant(grant.max_duffs, grant.max_credits, Credential::None)
+        };
+        let reviewed = quote();
+        assert_eq!(reviewed.total_duffs, flow::LOCK_DUFFS + 30_000);
+
+        a_coin(&f, 2, flow::LOCK_DUFFS + 30_001);
+        if seen_by_the_step {
+            lib.w().fee = Some(30_001);
+        }
+        let draft = f.insert(core_row(PLAIN));
+        resume(&f, &lib, draft, Some(approve(&reviewed.grant)));
+        f.settle(draft);
+        let row = f.row(draft);
+        assert_eq!(
+            (phase(&row), row.error.as_deref(), row.retryable),
+            (Phase::KeysPrepared, Some("platform.grant_exceeded"), true)
+        );
+        assert_eq!(lib.w().funds, 0);
+        let step = flow::funding_step(draft);
+        assert_eq!(f.session.leases.funding_status(f.wallet, &step), None);
+
+        lib.w().fee = Some(30_001);
+        resume(&f, &lib, draft, Some(approve(&quote().grant)));
+        f.settle(draft);
+        assert_eq!((phase(&f.row(draft)), lib.w().funds), (Phase::Done, 1));
+    }
 }
 
 #[test]
@@ -5560,6 +5599,24 @@ fn a_lock_needing_more_than_fifty_coins_is_refused_before_signing() {
         coins.iter().all(|c| !reads_reserved(&f, *c)),
         "nothing selected"
     );
+}
+
+/// A confirmed coin of `value` in the fixture wallet's main account.
+fn a_coin(f: &Fixture, n: u8, value: u64) {
+    f.engine.block_on(async {
+        let wallet = f.session.wallet(&f.wallet).await.unwrap();
+        let address = (wallet.core().next_receive_address_for_account(0).await).unwrap();
+        let txout = dashcore::TxOut {
+            value,
+            script_pubkey: address.script_pubkey(),
+        };
+        let outpoint = OutPoint::new(Txid::from_byte_array([n; 32]), 0);
+        let mut utxo = key_wallet::Utxo::new(outpoint, txout, address, 1, false);
+        utxo.is_confirmed = true;
+        let mut state = wallet.state_mut().await;
+        let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
+        (accounts.get_mut(&0).unwrap().utxos).insert(outpoint, utxo);
+    });
 }
 
 /// 51 confirmed coins of `value` at txid 0xec…, on the wallet's BIP44 account.

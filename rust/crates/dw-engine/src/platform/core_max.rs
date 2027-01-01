@@ -59,10 +59,13 @@ use crate::{NetworkSession, WalletId};
 /// behind. `arriving` are their coins not final yet, never
 /// planned, only weighed below the floor; `arriving_duffs` is their sum.
 /// `held_duffs` are the locked and held ones that stay, final or not, for
-/// `stays_by`, and `held_reason` one that refuses Max.
+/// `stays_by`, and `held_reason` one that refuses Max. `swept`: the mixed
+/// coins go to the Dash wallet first and then into one lock with the others
+/// (to Platform); else each leg is its own lock (to Shielded).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CoreCoins {
     pub coins: Vec<DrainCoin>,
+    pub swept: bool,
     pub left_duffs: u64,
     pub arriving_duffs: u64,
     pub arriving: Vec<DrainCoin>,
@@ -159,11 +162,24 @@ pub(super) fn outpoint_set(outpoints: impl Iterator<Item = OutPoint>) -> [u8; 32
     sha256::Hash::from_engine(hash).to_byte_array()
 }
 
+/// What the sweep of the mixed coins among `coins` to the Dash wallet pays it,
+/// for each of its transactions whose output is worth spending in a lock.
+fn swept_coins(coins: &[DrainCoin]) -> Vec<u64> {
+    let mixed: Vec<u64> = (coins.iter().filter(|c| c.fully_mixed))
+        .map(|c| c.value)
+        .collect();
+    dw_coinjoin::recovery::plan_sweep(&mixed, crate::coinjoin::SWEEP_FEE_PER_KB)
+        .into_iter()
+        .map(|chunk| chunk.amount)
+        .filter(|amount| *amount > crate::fees::LOCK_INPUT_FEE)
+        .collect()
+}
+
 /// The drain of `read` into a lock of at least `floor` duffs. Below the
 /// floor, `arriving_clears` is this plan of the final and arriving coins
 /// together, as if every arriving coin were final.
 pub(crate) fn plan(
-    read: CoreCoins,
+    mut read: CoreCoins,
     floor: u64,
     expected: Option<[u8; 32]>,
 ) -> Result<MaxPlan, MaxRefusal> {
@@ -181,21 +197,34 @@ pub(crate) fn plan(
     if let Some(reason) = held_reason {
         return Err(MaxRefusal::CoinsHeld(reason));
     }
-    // The mixed leg goes as a move of mixed coins, which batches its own
-    // inputs: the cap is the lock's, on the core leg, and the fee bounds
-    // each leg apart, the mixed one in lock-sized batches.
+    let swept_to = match read.swept {
+        true => swept_coins(&read.coins),
+        false => Vec::new(),
+    };
+    if read.swept && swept_to.is_empty() {
+        let (mixed, core): (Vec<_>, Vec<_>) = read.coins.into_iter().partition(|c| c.fully_mixed);
+        read.left_duffs += mixed.iter().map(|c| c.value).sum::<u64>();
+        read.coins = core;
+    }
+    // The cap is the lock's, on the core leg and what the sweep returns to it.
+    // A mixed leg to Shielded goes as a move of mixed coins, which batches its
+    // own inputs: the fee bounds each leg apart, that one in lock-sized batches.
     let (mixed_coins, core_coins): (Vec<&DrainCoin>, Vec<&DrainCoin>) =
         read.coins.iter().partition(|c| c.fully_mixed);
-    if core_coins.len() > MAX_LOCK_INPUTS {
+    let lock_inputs = core_coins.len() + swept_to.len();
+    if lock_inputs > MAX_LOCK_INPUTS {
         return Err(MaxRefusal::TooManyInputs {
-            inputs: core_coins.len() as u64,
+            inputs: lock_inputs as u64,
             max: MAX_LOCK_INPUTS as u64,
         });
     }
     let inputs = read.coins.len();
     let total_duffs: u64 = read.coins.iter().map(|c| c.value).sum();
     let mixed_duffs: u64 = mixed_coins.iter().map(|c| c.value).sum();
-    let fee_duffs = if mixed_coins.is_empty() {
+    let fee_duffs = if read.swept {
+        let arrives: u64 = swept_to.iter().sum();
+        mixed_duffs - arrives + crate::fees::asset_lock_drain_fee(lock_inputs)
+    } else if mixed_coins.is_empty() {
         crate::fees::asset_lock_drain_fee(inputs)
     } else {
         let batched = |n: usize| -> u64 {
@@ -218,6 +247,7 @@ pub(crate) fn plan(
             match plan(
                 CoreCoins {
                     coins,
+                    swept: read.swept,
                     ..CoreCoins::default()
                 },
                 floor,
@@ -301,7 +331,6 @@ pub(crate) fn coins_of(
                     && !c.reserved
                     && c.excluded.is_none()
                     && value > dw_coinjoin::recovery::SWEEP_MIN_COIN
-                    && !c.costs_a_lock()
             })
         });
         if let Some(path) = taken {

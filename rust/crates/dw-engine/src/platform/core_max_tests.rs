@@ -12,7 +12,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use key_wallet::bip32::DerivationPath;
 
 use super::*;
-use crate::platform::core_max::{self, CoreCoins, MaxHeldReason, MaxRefusal};
+use crate::platform::core_max::{self, CoreCoins, MaxHeldReason, MaxPlan, MaxRefusal};
 use crate::platform::credits::{CoreMaxArrivalBlock, CoreMaxShort};
 use crate::platform::flows::GrantRequest;
 use crate::platform::shielded::{ShieldOutcome, ShieldQuote};
@@ -1025,7 +1025,7 @@ fn mixed_max_plan_names_both_legs() {
 }
 
 /// The lock's input cap is the core leg's: a mixed leg of many
-/// denominations goes as a move of mixed coins, which batches its own
+/// denominations to Shielded goes as a move of mixed coins, which batches its own
 /// inputs, and its fee is bounded in lock-sized batches. A core leg past
 /// the cap still refuses, however few mixed coins ride along.
 #[test]
@@ -1065,12 +1065,119 @@ fn mixed_max_plan_caps_only_the_core_leg() {
     );
 }
 
+/// A Max to Platform of `core` coins and `mixed` ones, swept first.
+fn swept_plan(core: &[u64], mixed: &[u64], floor: u64) -> Result<MaxPlan, MaxRefusal> {
+    let core = (0..).zip(core).map(|(i, value)| bip44(i, *value));
+    let mixed = (0..).zip(mixed).map(|(i, value)| mixed_coin(i, *value));
+    core_max::plan(
+        CoreCoins {
+            coins: core.chain(mixed).collect(),
+            swept: true,
+            ..CoreCoins::default()
+        },
+        floor,
+        None,
+    )
+}
+
+/// What the two steps of such a Max lock in the end: the sweep's outputs beside
+/// the core coins, in the Max the user presses next.
+fn in_two_steps(core: &[u64], mixed: &[u64]) -> u64 {
+    let chunks = dw_coinjoin::recovery::plan_sweep(mixed, crate::coinjoin::SWEEP_FEE_PER_KB);
+    let arrived = chunks.iter().map(|c| c.amount);
+    let coins: Vec<u64> = (core.iter().copied().chain(arrived))
+        .filter(|v| *v > crate::fees::LOCK_INPUT_FEE)
+        .collect();
+    swept_plan(&coins, &[], 1).unwrap().duffs
+}
+
+/// A Max to Platform sends its mixed coins to the Dash wallet, 500 in a
+/// transaction, and locks what arrives beside the other coins: the quote is
+/// those fees, not a lock of every 50 mixed coins.
+#[test]
+fn a_swept_max_pays_the_sweep_and_one_lock() {
+    let lock = crate::fees::asset_lock_drain_fee;
+    let sweep = |n: usize| dw_coinjoin::recovery::sweep_size(n) as u64;
+    for (core, mixed, outputs) in [(1, 50, 1), (1, 120, 1), (2, 501, 2), (0, 60, 1)] {
+        let (core, mixed) = (vec![300_000_000; core], vec![1_000_010; mixed]);
+        let plan = swept_plan(&core, &mixed, 1_000_000).unwrap();
+        let chunks = [mixed.len().min(500), mixed.len().saturating_sub(500)];
+        let swept: u64 = (chunks.iter().filter(|n| **n > 0)).map(|n| sweep(*n)).sum();
+        assert_eq!(plan.fee_duffs, swept + lock(core.len() + outputs));
+        assert_eq!(plan.duffs, in_two_steps(&core, &mixed));
+        assert_eq!(plan.max.inputs as usize, core.len() + mixed.len());
+        assert_eq!(plan.max.mixed_duffs, 1_000_010 * mixed.len() as u64);
+    }
+    // A lock takes 50: 49 core coins leave room for one output, not for two.
+    assert!(swept_plan(&[2_000_000; 49], &[1_000_010; 500], 1).is_ok());
+    assert_eq!(
+        swept_plan(&[2_000_000; 49], &[1_000_010; 501], 1),
+        Err(MaxRefusal::TooManyInputs {
+            inputs: 51,
+            max: 50
+        })
+    );
+}
+
+/// Coins whose sweep and lock leave just the least Platform takes are enough.
+#[test]
+fn a_swept_max_reaches_the_floor() {
+    let (core, mixed) = (vec![40_000], vec![20_000; 50]);
+    let most = in_two_steps(&core, &mixed);
+    assert_eq!(swept_plan(&core, &mixed, most).unwrap().duffs, most);
+    let short = swept_plan(&core, &mixed, most + 1).unwrap_err();
+    assert!(
+        matches!(short, MaxRefusal::BelowMinimum { max, .. } if max.duffs == most),
+        "{short:?}"
+    );
+}
+
+/// Mixed coins whose sweep brings no more than it costs a lock stay where they
+/// are; beside larger ones they go along, as the sweep takes them.
+#[test]
+fn a_swept_max_leaves_mixed_coins_that_bring_nothing() {
+    let alone = swept_plan(&[1_000_000], &[10_000], 1).unwrap();
+    assert_eq!((alone.max.mixed_duffs, alone.max.inputs), (0, 1));
+    assert_eq!(alone.max.left_duffs, 10_000);
+    assert_eq!(alone, {
+        let mut core = swept_plan(&[1_000_000], &[], 1).unwrap();
+        core.max.left_duffs = 10_000;
+        core
+    });
+    let both = swept_plan(&[1_000_000], &[10_000, 200_000], 1).unwrap();
+    assert_eq!(both.max.mixed_duffs, 210_000);
+    assert_eq!(both.duffs, in_two_steps(&[1_000_000], &[10_000, 200_000]));
+}
+
+/// Whatever the coins, the two steps lock what the quote says, or more.
+#[test]
+fn a_swept_max_never_promises_more_than_its_two_steps_lock() {
+    let mut seed = 11u64;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    for _ in 0..300 {
+        let n = (next(40), 1 + next(1_200));
+        let core: Vec<u64> = (0..n.0).map(|_| 14_901 + next(1_000_000)).collect();
+        let most = 10u64.pow(4 + next(4) as u32);
+        let mixed: Vec<u64> = (0..n.1).map(|_| 1_001 + next(most)).collect();
+        let Ok(plan) = swept_plan(&core, &mixed, 1) else {
+            continue;
+        };
+        assert!(
+            plan.duffs <= in_two_steps(&core, &mixed),
+            "{core:?} {mixed:?}"
+        );
+    }
+}
+
 /// The read with mixed coins included takes CoinJoin account 0's coins a
 /// move of mixed coins takes: confirmed, free, above `SWEEP_MIN_COIN`, on
 /// a CoinJoin path. They join the plan marked mixed and are no longer
 /// left; a locked, unconfirmed or dust CoinJoin coin stays behind, never
-/// held, so it refuses nothing, and so does one worth no more than its fee. Without the mixed read every CoinJoin
-/// coin stays left, as before.
+/// held, so it refuses nothing. Without the mixed read every CoinJoin coin stays
+/// left, as before.
 #[test]
 fn mixed_read_takes_the_coins_a_mixed_move_takes() {
     use crate::coins::{CoinSnapshot, WalletCoin};
@@ -1163,8 +1270,16 @@ fn mixed_read_takes_the_coins_a_mixed_move_takes() {
     let taken: Vec<(u64, bool, bool)> = (with.coins.iter())
         .map(|c| (c.value, c.fully_mixed, c.held))
         .collect();
-    assert_eq!(taken, [(1_000_000, false, false), (130_000, true, false)]);
-    assert_eq!(with.left_duffs, without.left_duffs - 130_000);
+    let small = crate::fees::LOCK_INPUT_FEE;
+    assert_eq!(
+        taken,
+        [
+            (1_000_000, false, false),
+            (130_000, true, false),
+            (small, true, false)
+        ]
+    );
+    assert_eq!(with.left_duffs, without.left_duffs - 130_000 - small);
     assert!(core_max::plan(with, 10_000, None).is_ok());
 }
 

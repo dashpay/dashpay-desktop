@@ -372,8 +372,8 @@ fn mixed(i: u32, value: u64) -> DrainCoin {
 }
 
 /// Mixed coins count only when the user includes them: `All` leaves them
-/// behind, `AllWithMixed` quotes them as their own leg, each leg's fee
-/// bounded apart. Nothing mixed is ever funded: the fund reads without
+/// behind, `AllWithMixed` quotes them as swept to the Dash wallet first and
+/// then locked with the others. Nothing mixed is ever funded: the fund reads without
 /// them, so a mixed quote's set and a mixed amount are `coins_changed`,
 /// nothing stored, the grant unused.
 #[test]
@@ -403,7 +403,7 @@ fn core_max_fund_takes_mixed_coins_only_when_included_and_never_funds_them() {
     );
     assert_eq!(both_max.left_duffs, 3_000);
     let bound = crate::fees::asset_lock_drain_fee;
-    assert_eq!(both.fee_duffs, bound(1) + bound(2));
+    assert_eq!(both.fee_duffs, 192 + bound(3));
     assert_ne!(both_max.coin_set, core_max.coin_set);
 
     let (out, g) = fund_quoted(&fx, &lib, both.grant.max_duffs, both_max.coin_set);

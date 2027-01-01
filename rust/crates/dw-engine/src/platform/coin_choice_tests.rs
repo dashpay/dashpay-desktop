@@ -42,7 +42,7 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
     assert_eq!(plan.coins, [coin(0), coin(1)]);
 
     // One duff short of the lock and its fee without change.
-    let least = crate::fees::asset_lock_drain_fee(1);
+    let least = crate::fees::asset_lock_least_fee(1);
     let short = chosen(&[1_000_000 + least - 1]);
     assert_eq!(
         coin_choice::plan(&short, 1_000_000),

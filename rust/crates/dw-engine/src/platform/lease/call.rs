@@ -716,7 +716,9 @@ impl Lease {
 
     /// A funding call's checks (§2a.3), before its charge: the lease signs,
     /// the quote is a Funding quote ([`FundingQuote`]), and the Mode B gate
-    /// passes. The budget check itself is the charge's.
+    /// passes. The budget check itself is the charge's, but for what a
+    /// registration's charge must leave to its identity step
+    /// ([`PROOF_AUTHORITY_DUFFS`](crate::platform::registration_flow::PROOF_AUTHORITY_DUFFS)).
     fn check_funding(
         &self,
         i: &Inner,
@@ -726,13 +728,25 @@ impl Lease {
         if let Some(refused) = self.refusal(i, BudgetPurpose::Funding) {
             return Err(refused);
         }
-        if quote.map(|q| q.purpose) != Some(BudgetPurpose::Funding) {
+        let Some(quote) = quote.filter(|q| q.purpose == BudgetPurpose::Funding) else {
             return Err(LeaseError::NeedsGrant(BudgetPurpose::Funding));
+        };
+        if let Some(block) = funding_gate(i, self.wallet, step) {
+            return Err(LeaseError::FundingBlocked(block));
         }
-        match funding_gate(i, self.wallet, step) {
-            Some(block) => Err(LeaseError::FundingBlocked(block)),
-            None => Ok(()),
+        if step.starts_with("registration/") {
+            let needed = (quote.amount)
+                .saturating_add(crate::platform::registration_flow::PROOF_AUTHORITY_DUFFS);
+            let remaining = (i.leases.get(&self.id)).map_or(0, |e| e.funding.available());
+            if needed > remaining {
+                return Err(LeaseError::Exceeded {
+                    purpose: BudgetPurpose::Funding,
+                    needed,
+                    remaining,
+                });
+            }
         }
+        Ok(())
     }
 
     /// Why the lease would not sign a call now, if it would not.

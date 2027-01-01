@@ -1433,11 +1433,12 @@ pub(crate) async fn start_past<L: RegistrationLib + 'static>(
     if let Funding::CoreBalance { lock_duffs } = plan.funding {
         // The same checks the funding step makes, before a row exists.
         let needed = lock_duffs.saturating_add(plan.fee_duffs);
+        let asked = needed.saturating_add(flow::PROOF_AUTHORITY_DUFFS);
         let remaining = funding_cap(session, wallet, &grant).await?;
-        if needed > remaining {
+        if asked > remaining {
             return Err(PlatformError::GrantExceeded {
                 purpose: BudgetPurpose::Funding,
-                needed,
+                needed: asked,
                 remaining,
             }
             .into());
