@@ -2181,16 +2181,17 @@ impl Fall {
         for m in moves {
             let kept = m.credits.saturating_sub(m.given());
             // More than planned may be what another input lost beside the move.
-            let fee = (m.fee_taken).filter(|fee| m.fee_from_output || *fee <= kept);
+            let alone = m.fee_from_output || m.inputs.len() == 1;
+            let fee = m.fee_taken.filter(|fee| alone || *fee <= kept);
             let open = fee.is_none() && !m.answered;
             for i in (m.inputs.iter())
                 .filter(|i| i.unseen > 0 && Self::counts(m, &i.address, seen, baseline))
             {
                 let (least, most) = match fee {
-                    None if open => (0, i.unseen),
                     None if i.fee_source => (i.credits, i.unseen.max(i.credits + kept)),
                     _ => (i.unseen, i.unseen),
                 };
+                let least = if open { 0 } else { least };
                 let planned = most.min(i.credits + kept);
                 let first = (i.nonce, i.before);
                 (falls.entry(i.address.clone()))
@@ -4146,7 +4147,7 @@ async fn observe(
         }
         // Nor does a proof show all of an address's applied funds that shows it
         // risen by less, with no fall of a move still to be read there.
-        let moved = |a: &str| {
+        let moved = |moves: &[MoveRecord], a: &str| {
             (moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == a && i.unseen > 0)
         };
         for address in funds.iter().filter(|f| f.unseen > 0).map(|f| &f.address) {
@@ -4155,7 +4156,7 @@ async fn observe(
             let applied = applied_to(funds, address);
             let risen = is.saturating_sub(was).saturating_add(off(&applied));
             if risen < applied.iter().map(|f| f.unseen).sum()
-                && !moved(address)
+                && !moved(moves, address)
                 && store.may_be_behind(&applied, seen.height)
             {
                 held.insert(address.clone());
@@ -4203,6 +4204,16 @@ async fn observe(
                 *expected.entry(record.to.clone()).or_default() += record.expects();
             }
             let mut expecting = expected.clone();
+            // Funds applied where no move is read: one completed with its estimate
+            // may have added more, which did not arrive besides.
+            let risen: BTreeSet<String> = (funds.iter())
+                .filter(|f| f.unseen > 0 && seen.at.contains_key(&f.address))
+                .map(|f| f.address.clone())
+                .filter(|a| !held.contains(a) && !falls.contains_key(a))
+                .collect();
+            for address in &risen {
+                *arriving.entry(address.clone()).or_default() += off(&applied_to(funds, address));
+            }
             // A restored wallet's balances from before its first read are no
             // rows, moved or not: only what a fund added is read as its own.
             let mut came = balances.clone();
@@ -4237,6 +4248,12 @@ async fn observe(
                     Some(&is) => next.insert(address.clone(), is),
                     None => next.remove(address),
                 };
+            }
+            // A fund whose rise another spend took is read, too.
+            for address in risen.iter().filter(|a| !moved(&moves[..], a)) {
+                if !store.may_be_behind(&applied_to(funds, address), seen.height) {
+                    arriving.insert(address.clone(), 0);
+                }
             }
             // So is a fall an earlier build left unread: the address no longer
             // listed, it would be added back.

@@ -634,9 +634,9 @@ fn what_is_listed_before_a_move_lands_late_is_not_lost() {
 }
 
 /// Another device took the nonce of a move whose answer never came, for less
-/// than the move: nothing arrived, and nothing is listed as received. What came
-/// beside the move counts as what it may have taken, on its own address alone:
-/// the balance has it, and all that comes later is listed.
+/// than the move: of what came beside the move only what the balance rose by is
+/// listed, on its own address alone: the balance has it all, and all that comes
+/// later is listed.
 #[test]
 fn a_move_whose_nonce_another_device_took_adds_nothing_back() {
     for held in [false, true] {
@@ -663,12 +663,13 @@ fn a_move_whose_nonce_another_device_took_adds_nothing_back() {
         w.net.fund(b, 3 * DASH);
         for _ in 0..2 {
             w.net.tick();
-            assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{held}");
+            assert_eq!(rows_of(&w, a), (10 * DASH + DASH / 2, 0), "{held}");
             assert_eq!(rows_of(&w, b), (3 * DASH, 0), "{held}");
             assert_eq!(w.read_balance(a), 10 * DASH + DASH / 2, "{held}");
         }
         w.net.fund(a, DASH);
-        assert_eq!(rows_of(&w, a), (11 * DASH, 0), "{held}, later");
+        let later = (11 * DASH + DASH / 2, 0);
+        assert_eq!(rows_of(&w, a), later, "{held}, later");
     }
 }
 
@@ -803,6 +804,50 @@ fn a_fund_read_without_a_rise_takes_nothing_of_a_later_payment() {
     }
     w.net.fund(a, 3 * DASH);
     assert_eq!(rows_of(&w, a).0, 13 * DASH, "later");
+}
+
+/// Nor does one whose rise went to another device's spend, with no move here.
+#[test]
+fn a_fund_another_device_spent_takes_nothing_of_a_later_payment() {
+    for spent in [2 * DASH, 2 * DASH + DASH / 2] {
+        let (w, a) = listed_with_ten();
+        let hold = w.fund_of(1, a, 2 * DASH);
+        w.net.fund(a, 2 * DASH);
+        w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+        {
+            let mut state = w.net.state.lock().unwrap();
+            let there = state.get_mut(&a).unwrap();
+            *there = (there.0 + 1, there.1 - spent);
+        }
+        drop(hold);
+        for _ in 0..3 {
+            w.net.tick();
+            assert_eq!(rows_of(&w, a).0, 10 * DASH, "{spent}");
+        }
+        w.net.fund(a, 3 * DASH);
+        assert_eq!(rows_of(&w, a), (13 * DASH, spent - 2 * DASH), "{spent}");
+    }
+}
+
+/// A fund completed with its estimate that added more, with no move there: the
+/// rest is no payment, and what came with it is listed less that.
+#[test]
+fn a_fund_that_added_more_than_its_estimate_is_not_received() {
+    let (estimate, adds) = beside_adds();
+    for came in [0, 3 * DASH] {
+        let (w, a) = listed_with_ten();
+        let hold = w.fund_of_estimate(1, a, 2 * DASH, estimate);
+        w.net.fund(a, adds + came);
+        w.fund_ends(1, a, 2 * DASH, (estimate, true));
+        drop(hold);
+        let listed = 10 * DASH + came.saturating_sub(beside_short());
+        for _ in 0..2 {
+            w.net.tick();
+            assert_eq!(rows_of(&w, a), (listed, 0), "{came}");
+        }
+        w.net.fund(a, DASH);
+        assert_eq!(rows_of(&w, a), (listed + DASH, 0), "{came}, later");
+    }
 }
 
 /// A move an earlier version settled and didn't read stays that address's fall

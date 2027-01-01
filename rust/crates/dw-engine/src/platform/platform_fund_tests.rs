@@ -2567,9 +2567,9 @@ fn a_read_leaves_a_fund_whose_apply_holds_its_address_to_its_settle() {
 }
 
 /// The fund completed with its estimate takes what of the address's rise
-/// it absorbed: a rise below the estimate leaves the rest as an allowance
-/// a later payment fills first (at most the estimate's excess over the
-/// rise); a rise above it, up to the lock's credits, is all the fund's.
+/// it absorbed: a rise below the estimate leaves the rest of the lock's
+/// credits as an allowance a later payment fills first, until a read is sure
+/// to show the fund; a rise above it, up to those credits, is all the fund's.
 #[test]
 fn a_completed_funds_rise_below_or_above_its_estimate() {
     const SHORT: u64 = 1_000;
@@ -2587,7 +2587,8 @@ fn a_completed_funds_rise_below_or_above_its_estimate() {
             "{rows:?}"
         );
         w.net.fund(w.address(0), 7 * 100_000_000_000);
-        let left = estimate().saturating_sub(rise);
+        let all = estimate() + fee();
+        let left = if rise < estimate() { all - rise } else { 0 };
         assert_eq!(
             incoming(&w.activity()),
             [7 * 100_000_000_000 - left],

@@ -2245,7 +2245,7 @@ fn a_fund_proved_elsewhere_beside_a_move_waits_for_a_read_that_shows_it() {
 }
 
 /// A move recorded done that no read shows: its address is compared again a
-/// day after it.
+/// day after it, the fund counted as all of its lock.
 #[test]
 fn a_move_beside_a_fund_no_read_shows_is_waited_for_a_day_at_most() {
     let mut w = World::generated();
@@ -2259,7 +2259,7 @@ fn a_move_beside_a_fund_no_read_shows_is_waited_for_a_day_at_most() {
     w.answered_at(before.0, &before.1);
     assert!(w.received().is_empty());
     w.a_day_later();
-    assert_eq!(w.received(), [3 * DASH - beside_adds().0]);
+    assert_eq!(w.received(), [3 * DASH - 2 * DASH]);
 }
 
 /// Of two funds applied beside a move the node shows one: the address waits

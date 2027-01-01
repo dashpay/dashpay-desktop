@@ -707,11 +707,11 @@ fn an_unproved_create_from_a_listed_address_is_no_outgoing_row() {
     );
 }
 
-/// What arrives before that create is compared is listed less all it took: it
-/// may have failed, its fee alone taken.
+/// What arrives before that create is compared is listed whole: the balances
+/// its own call read show what it took.
 #[test]
-fn what_arrives_beside_an_unproved_create_is_listed_less_all_it_took() {
-    for (arrives, listed) in [(3 * DASH, 2 * DASH), (DASH, 0), (0, 0)] {
+fn what_arrives_beside_an_unproved_create_is_listed() {
+    for arrives in [3 * DASH, DASH, 0] {
         let w = World::generated();
         let a = w.address(0);
         w.net.fund(a, 10 * DASH);
@@ -724,7 +724,7 @@ fn what_arrives_beside_an_unproved_create_is_listed_less_all_it_took() {
         assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
         w.net.fund(a, arrives);
         drop(hold);
-        let listed = (10 * DASH + listed).saturating_sub(if listed > 0 { w.net.fee() } else { 0 });
+        let listed = 10 * DASH + arrives;
         for _ in 0..3 {
             w.net.tick();
             let rows = w.activity();

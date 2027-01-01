@@ -21,6 +21,12 @@ fn sequences() -> (u64, bool) {
     (asked.unwrap_or(600), asked.is_some())
 }
 
+/// Payments by how they were listed and why.
+type Counts = BTreeMap<String, u64>;
+
+/// What is listed of an address, by whether it is gone.
+type Listed = BTreeMap<(String, bool), u64>;
+
 /// SplitMix64: the same sequences everywhere.
 struct Random(u64);
 
@@ -109,6 +115,8 @@ struct Wallet {
     /// Payments: height, address, credits.
     arrived: Vec<(u64, String, u64)>,
     elsewhere: BTreeMap<String, u64>,
+    /// What 1.0.3 listed beyond what arrived, which stays listed.
+    beyond: BTreeMap<String, u64>,
     /// 1.0.3 runs now, and whether it may run at all and has.
     earlier: bool,
     versions: bool,
@@ -117,7 +125,7 @@ struct Wallet {
     /// Payments not compared yet, as `arrived`'s indices, and the count of those
     /// listed whole, and of those short or without a row, by cause.
     open: BTreeSet<usize>,
-    counts: BTreeMap<String, u64>,
+    counts: Counts,
 }
 
 impl Wallet {
@@ -159,9 +167,10 @@ impl Wallet {
             sent: Vec::new(),
             arrived: Vec::new(),
             elsewhere: BTreeMap::new(),
+            beyond: BTreeMap::new(),
             log: Vec::new(),
             open: BTreeSet::new(),
-            counts: BTreeMap::new(),
+            counts: Counts::new(),
         };
         w.block();
         for a in w.addresses.clone() {
@@ -214,7 +223,7 @@ impl Wallet {
         can
     }
 
-    async fn listed(&self) -> BTreeMap<(String, bool), u64> {
+    async fn listed(&self) -> Listed {
         let rows: Vec<(String, PlatformActivity)> = self.store.all(ROW_PREFIX).await.unwrap();
         let mut sums = BTreeMap::new();
         for (_, row) in rows {
@@ -334,7 +343,12 @@ impl Wallet {
         let sum = |a: &String, gone| listed.get(&(a.clone(), gone)).copied().unwrap_or(0);
         for a in &self.addresses {
             let (received, arrived) = (sum(a, false), self.arrived_by(a, self.newest_read));
-            if received > arrived {
+            let beyond = received.saturating_sub(arrived);
+            let allowed = self.beyond.entry(a.clone()).or_default();
+            if self.earlier {
+                *allowed = beyond.max(*allowed);
+            }
+            if beyond > *allowed {
                 return Err(format!("{a}: {received} listed, {arrived} arrived"));
             }
             // A payment no larger than a move's fee can be taken for a part of it.
@@ -352,12 +366,8 @@ impl Wallet {
     async fn count(
         &mut self,
         seen: &Seen,
-        (moves, funds, was): &(
-            Vec<MoveRecord>,
-            Vec<FundRecord>,
-            BTreeMap<(String, bool), u64>,
-        ),
-        listed: &BTreeMap<(String, bool), u64>,
+        (moves, funds, was): &(Vec<MoveRecord>, Vec<FundRecord>, Listed),
+        listed: &Listed,
     ) {
         let baseline = self.store.baseline().await.unwrap().unwrap();
         for a in &self.addresses {
@@ -640,18 +650,38 @@ impl Wallet {
         Ok(())
     }
 
+    /// What is still open ends: a move lands, or another device takes its nonce.
+    fn settles(&mut self) {
+        for sent in self.sent.clone() {
+            self.executes(&sent);
+        }
+        for i in (self.moves.iter().filter(|m| m.holds())).flat_map(|m| &m.inputs) {
+            let there = self.chain.get_mut(&i.address).unwrap();
+            there.0 = there.0.max(i.nonce);
+        }
+        self.block();
+        for _ in 0..self.adding.len() {
+            self.fund_lands();
+        }
+        for f in &self.adding {
+            let fund = self.funds.iter_mut().find(|r| r.txid == f.txid).unwrap();
+            if fund.state == PlatformActivityState::Pending {
+                fund.complete(f.adds, false);
+            }
+        }
+    }
+
     /// Everything is settled and read: the balances are the chain's, and a
-    /// payment now is listed whole. Not where a move or a fund stays undecided.
+    /// payment now is listed whole. Not where a move stays undecided.
     async fn ends(&mut self) -> Result<bool, String> {
         self.earlier = false;
         self.reopen();
+        self.settles();
         for _ in 0..3 {
             self.waits();
             self.read(self.blocks.last().unwrap().clone()).await?;
         }
-        if self.moves.iter().any(MoveRecord::holds)
-            || (self.funds.iter()).any(|f| f.state == PlatformActivityState::Pending)
-        {
+        if self.moves.iter().any(MoveRecord::holds) {
             return Ok(false);
         }
         let baseline = self.store.baseline().await.unwrap().unwrap().balances;
@@ -678,39 +708,73 @@ impl Wallet {
     }
 }
 
-#[tokio::test]
-async fn no_sequence_lists_more_than_arrived() {
-    let (sequences, counted) = sequences();
-    let mut ended = 0;
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for chunk in (1..=sequences).collect::<Vec<_>>().chunks(200) {
-        let db = Arc::new(dw_appdb::AppDb::open_in_memory().unwrap());
-        for &seed in chunk {
-            let mut w = Wallet::new(seed, &db);
-            let mut result = Ok(());
-            for _ in 0..16 {
-                let event = w.random.pick(&EVENTS);
-                result = w.step(event).await;
-                if result.is_err() {
-                    break;
-                }
-            }
-            let result = match result {
-                Ok(()) => w.ends().await,
-                Err(e) => Err(e),
-            };
-            match result {
-                Ok(all) => ended += u64::from(all),
-                Err(e) => panic!("sequence {seed}: {e}\n{}", w.log.join("\n")),
-            }
-            for (cause, n) in w.counts {
-                *counts.entry(cause).or_default() += n;
-            }
-            *counts.entry("not read at the end".into()).or_default() += w.open.len() as u64;
+/// Runs the sequence of `seed`: whether all was settled at its end, and its
+/// counts, or what was wrong.
+async fn run(seed: u64, db: &Arc<dw_appdb::AppDb>) -> Result<(bool, Counts), String> {
+    let mut w = Wallet::new(seed, db);
+    let mut result = Ok(());
+    for _ in 0..16 {
+        let event = w.random.pick(&EVENTS);
+        result = w.step(event).await;
+        if result.is_err() {
+            break;
         }
     }
-    assert!(ended * 3 > sequences, "{ended} of {sequences} were settled");
+    let result = match result {
+        Ok(()) => w.ends().await,
+        Err(e) => Err(e),
+    };
+    let settled = result.map_err(|e| format!("sequence {seed}: {e}\n{}", w.log.join("\n")))?;
+    let unread = w.open.len() as u64;
+    *w.counts.entry("not read at the end".into()).or_default() += unread;
+    Ok((settled, w.counts))
+}
+
+#[test]
+fn no_sequence_lists_more_than_arrived() {
+    const THREADS: u64 = 4;
+    let (sequences, counted) = sequences();
+    let mine = move |thread: u64| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let seeds: Vec<u64> = (1..=sequences).filter(|s| s % THREADS == thread).collect();
+            let mut results = Vec::new();
+            for chunk in seeds.chunks(200) {
+                let db = Arc::new(dw_appdb::AppDb::open_in_memory().unwrap());
+                for &seed in chunk {
+                    results.push(run(seed, &db).await);
+                }
+            }
+            results
+        })
+    };
+    let threads: Vec<_> = (0..THREADS)
+        .map(|thread| std::thread::spawn(move || mine(thread)))
+        .collect();
+    let results = threads.into_iter().flat_map(|t| t.join().unwrap());
+    let (mut settled, mut counts, mut wrong) = (0, Counts::new(), Vec::new());
+    for result in results {
+        match result {
+            Ok((all, found)) => {
+                settled += u64::from(all);
+                for (cause, n) in found {
+                    *counts.entry(cause).or_default() += n;
+                }
+            }
+            Err(e) => wrong.push(e),
+        }
+    }
+    wrong.sort_by_key(String::len);
+    let all: Vec<&str> = wrong.iter().filter_map(|e| e.lines().next()).collect();
+    assert!(wrong.is_empty(), "{all:#?}\n{}", wrong[0]);
+    assert!(
+        settled * 3 > sequences * 2,
+        "{settled} of {sequences} settled"
+    );
     if counted {
-        println!("{sequences} sequences, {ended} settled at the end: {counts:#?}");
+        println!("{sequences} sequences, {settled} settled at the end: {counts:#?}");
     }
 }
