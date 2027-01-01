@@ -265,8 +265,8 @@ the asset lock is the inviter's.
   A file at a name of this minute that is not a complete backup is renamed
   `<name>.incomplete` (or `<name>.incomplete-<n>`) and the backup is written; if it cannot be
   renamed, the backup fails.
-- A written backup is read back before it counts: one that holds something else is renamed the same way,
-  and the backup fails. None is deleted at rotation unless the one just written opens with what opens
+- A written backup is read back before it counts: one that holds something else is deleted,
+  and the backup fails; the next one tries again, at the next start or change at the latest. None is deleted at rotation unless the one just written opens with what opens
   the vault then: a passphrase changed while it was written leaves every older one until the next.
   A written backup, and a failure record deleted, send `EngineEvent::Backups`.
 - Files that are not complete backups, and `.incomplete` files, are never deleted. A temporary

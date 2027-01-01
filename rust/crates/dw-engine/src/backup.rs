@@ -1972,13 +1972,14 @@ fn publish_automatic(
     Err(taken())
 }
 
-/// Checks that the backup at `path` holds `bytes`. One that holds something else
-/// is set aside: nothing may count it as a backup.
+/// Checks that the backup just written at `path` holds `bytes`. One that holds
+/// something else is no backup and goes: a drive that reads everything back
+/// wrong keeps none of them.
 fn read_back(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if read_file(path)?.as_deref() == Some(bytes) {
         return Ok(());
     }
-    set_aside(path)?;
+    std::fs::remove_file(path)?;
     Err(std::io::Error::other(
         "the backup does not read back as it was written",
     ))

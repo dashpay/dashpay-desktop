@@ -4177,18 +4177,44 @@ fn a_backup_sealed_before_a_change_costs_no_older_one() {
     assert!(matches!(&found[..], [(_, true)]), "{found:?}");
 }
 
-/// A backup that does not read back as it was written is no backup: it is set
-/// aside, and kept.
+/// A backup that does not read back as it was written is no backup, and leaves
+/// no file however often that happens.
 #[test]
-fn a_backup_that_does_not_read_back_is_set_aside() {
+fn a_backup_that_does_not_read_back_leaves_nothing() {
     let dir = dw_testutil::private_tempdir();
     let path = dir.path().join("a.dwbackup");
-    std::fs::write(&path, b"written").unwrap();
-    read_back(&path, b"written").unwrap();
-    assert!(read_back(&path, b"another").is_err());
-    assert!(!path.exists());
-    let aside = dir.path().join("a.dwbackup.incomplete");
-    assert_eq!(std::fs::read(aside).unwrap(), b"written");
+    for _ in 0..3 {
+        std::fs::write(&path, b"written").unwrap();
+        read_back(&path, b"written").unwrap();
+        assert!(read_back(&path, b"another").is_err());
+        assert!(file_names(dir.path()).is_empty());
+    }
+}
+
+/// Backups with something new to keep that are asked for at once are written one
+/// after the other, and with one to keep the last one stays.
+#[test]
+fn of_backups_asked_for_at_once_the_last_one_stays() {
+    not_at_a_minute_end();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, id, _) = emptied(dir.path(), Arc::new(Notices::default()));
+    engine.block_on(session.set_backup_policy(1)).unwrap();
+    let runs: Vec<_> = (0..4)
+        .map(|_| {
+            let s = Arc::clone(&session);
+            session
+                .rt
+                .spawn(async move { s.automatic_backup(id, true).await })
+        })
+        .collect();
+    for run in runs {
+        engine.block_on(run).unwrap();
+    }
+    let listed = list_automatic(&session.backup_directory(), "regtest", None).unwrap();
+    // Each takes the name its predecessor does not have: the fourth the second one.
+    let name = automatic_names(&id, unix_now()).nth(1).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].path.ends_with(name), "{listed:?}");
 }
 
 /// Backups of one second are listed by the order they were written in, and a
