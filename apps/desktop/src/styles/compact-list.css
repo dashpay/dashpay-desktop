@@ -180,6 +180,15 @@
   line-height: var(--dw-type-body-line);
 }
 
+/* A switch or a stepper never gives way: beside one, a word longer than the room left (Russian at a large text size)
+   breaks, where the row would push the control past the edge and the page would move sideways. */
+[data-layout="compact"] .checkbox-row.ph-item.ph-row > .ph-item-title,
+[data-layout="compact"] .stepper-row .stepper-row-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
 [data-layout="compact"] :is(.ph-group, .more-group) .ph-item-note,
 [data-layout="compact"] .page-settings .settings-card .ph-item-note {
   color: var(--dw-role-text-secondary);
