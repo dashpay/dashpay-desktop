@@ -139,8 +139,8 @@ function RowIcon({ row }: { row: Pick<Row, "icon" | "tone"> }) {
 }
 
 function MoreRow({ row }: { row: Row }) {
-  // Only a plain title and value: a hint's or a held value's text would count as the row's own.
-  const plain = !row.hint && !row.valueRoom;
+  // Not beside a value with a hint, nor a held value: their text would count as the row's own.
+  const plain = !row.valueRoom && !(row.hint && row.value);
   const button = useRef<HTMLButtonElement>(null);
   useRowFit(button, plain);
   return (

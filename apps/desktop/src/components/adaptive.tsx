@@ -235,12 +235,14 @@ export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
       if (value) {
         const others = [...el.children].filter((c) => c !== title && c !== value).reduce((w, c) => w + c.getBoundingClientRect().width + gap, 0);
         const content = el.clientWidth - parseFloat(s.paddingInlineStart) - parseFloat(s.paddingInlineEnd);
-        const wide = textWidth(value);
+        // An address gives way to the name, shortened in its middle, down to a third of the row.
+        const wide = value.querySelector(".address-line") ? content / 3 : textWidth(value);
         under = textWidth(title) + wide > content - others - gap + 0.5 || wide > content * VALUE_BESIDE + 0.5;
       }
       if (under !== el.hasAttribute("data-value-under")) el.toggleAttribute("data-value-under", under);
       if (under || !value) fitName(el, title);
-      const tall = under || title.getBoundingClientRect().height > parseFloat(getComputedStyle(title).lineHeight) * 1.5;
+      const words = title.classList.contains("ph-stack") ? (title.firstElementChild ?? title) : title;
+      const tall = under || words.getBoundingClientRect().height > parseFloat(getComputedStyle(words).lineHeight) * 1.5;
       if (tall !== el.hasAttribute("data-tall")) el.toggleAttribute("data-tall", tall);
     };
     let live = true;

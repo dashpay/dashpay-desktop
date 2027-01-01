@@ -5,7 +5,7 @@
 // change's fields are always in place, off until their choice is made. A phone shows each of the
 // three as a row with its value, opening its own sheet.
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
 import type { CoinSelectionSummary, FeePolicy, NetworkInfo, SummaryRecipient } from "../../api/generated/types";
@@ -15,7 +15,7 @@ import { device } from "../../app/device";
 import { useUi } from "../../app/ui";
 import { useCompact } from "../../app/layout";
 import { AddressLine } from "../../components/AddressLine";
-import { Chevron, ChoiceOnPhone, SwitchInput } from "../../components/adaptive";
+import { Chevron, ChoiceOnPhone, SwitchInput, useRowFit } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { useDebounced } from "../../app/useDebounced";
@@ -362,8 +362,11 @@ function CoinChoices(props: Props & { chosen: string | null; onChoose: () => voi
 
 /** A phone's row of Advanced: the choice's name, its value, a chevron; it opens its sheet. */
 function SheetRow({ title, value, testId, onOpen, disabled = false }: { title: string; value: ReactNode; testId: string; onOpen: () => void; disabled?: boolean }) {
+  const row = useRef<HTMLButtonElement>(null);
+  useRowFit(row, true);
   return (
     <button
+      ref={row}
       type="button"
       className="settings-row choice-row ph-item ph-row"
       data-testid={testId}
