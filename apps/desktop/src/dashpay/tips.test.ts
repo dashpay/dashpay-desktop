@@ -156,6 +156,30 @@ describe("a username's address the wallet chose, as the payment to it is authori
     ]) await expect(verifyTip(api(over), "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
   });
 
+  it("asks nothing of Shielded's status where a scan went through it on this device and nothing was ever used, and all else as before", async () => {
+    const info = (used: boolean | null, over: object = {}) => ({ shieldedSyncInfo: (async () => ({ active: true, lookedBefore: true, used, ...over })) as never });
+    const never = () => new Promise<never>(() => undefined);
+    const earlier = async () => [{ txid: "c0", duffs: 1, state: "warn" }];
+    const open = (kind: string) => async () => [{ recipient: "yDash", state: { kind } }];
+    await expect(verifyTip({ ...api({ status: never }), ...info(false) }, "w", tip, "yDash")).resolves.toBeUndefined();
+    for (const over of [{ earlier }, { earlier: () => Promise.reject(new Error("offline")) }, { routes: open("moving") }, { routes: open("ready") }, { routes: () => Promise.reject(new Error("offline")) }])
+      await expect(verifyTip({ ...api({ status: never, ...over }), ...info(false) }, "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+    const held = async () => ({ ...status, held: "1" });
+    for (const used of [info(true), info(null), info(false, { lookedBefore: false }), info(false, { lookedBefore: undefined }), info(false, { active: false }), { shieldedSyncInfo: (() => Promise.reject(new Error("offline"))) as never }])
+      await expect(verifyTip({ ...api({ status: held }), ...used }, "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+    // Before that scan, where the user set under Advanced what pays them, and only where nothing was recorded here.
+    const early = (used: boolean) => ({ ...api({ status: held }), ...info(used, { lookedBefore: false }) });
+    await expect(verifyTip(early(false), "w", { ...tip, byAdvanced: true }, "yDash")).resolves.toBeUndefined();
+    await expect(verifyTip(early(true), "w", { ...tip, byAdvanced: true }, "yDash")).rejects.toBeInstanceOf(TipPending);
+    await expect(verifyTip({ ...early(false), earlierPayments: earlier as never }, "w", { ...tip, byAdvanced: true }, "yDash")).rejects.toBeInstanceOf(TipPending);
+    // Read as the payment is authorized, not before: used since then, its status is asked.
+    let now = false;
+    const since = { ...api({ status: held }), shieldedSyncInfo: (async () => ({ active: true, lookedBefore: true, used: now })) as never };
+    await expect(verifyTip(since, "w", tip, "yDash")).resolves.toBeUndefined();
+    now = true;
+    await expect(verifyTip(since, "w", tip, "yDash")).rejects.toBeInstanceOf(TipPending);
+  });
+
   it("is not paid while a two-step payment to it is under way, or that can't be read, whatever else they publish", async () => {
     const route = (kind: string, recipient = "yDash") => async () => [{ recipient, state: { kind } }];
     for (const published of [undefined, null]) {
