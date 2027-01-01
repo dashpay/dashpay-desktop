@@ -1678,6 +1678,23 @@ impl MoveRecord {
         }
     }
 
+    /// The done move's debit as its plan estimates it, as the balances read
+    /// after it did not verify.
+    fn debit_unknown(&mut self) {
+        self.fee_taken = None;
+        if let Some(group) = &mut self.group {
+            group.debit = None;
+        }
+        for input in &mut self.inputs {
+            let fee = if input.fee_source && !self.fee_from_output {
+                self.fee_credits
+            } else {
+                0
+            };
+            input.unseen = input.credits + fee;
+        }
+    }
+
     /// Done for its group (module doc, Moves): the inputs' proved debit
     /// since this move's plan, no payout or fee attributed, and each
     /// input's fall the group's.
@@ -1864,7 +1881,9 @@ pub(crate) fn settle_with(moves: &mut [MoveRecord], seen: &Seen, exits: &Exits) 
         changed.extend(group);
     }
     for (i, m) in moves.iter_mut().enumerate() {
-        if !m.holds() {
+        // A payout's group has a way out only once a verified read shows its
+        // nonces unused.
+        if !m.holds() || (!seen.strict && paying.contains(&m.key())) {
             continue;
         }
         match m.seen_at {
@@ -2092,6 +2111,9 @@ pub(crate) fn settle_payouts(
             }
             if unknown_winner.is_some() && present.contains(&i) {
                 moves[i].unattributed = true;
+            }
+            if !seen.strict && moves[i].state == PlatformActivityState::Done {
+                moves[i].debit_unknown();
             }
         }
         changed.extend(group);
@@ -3440,8 +3462,8 @@ async fn read(
         let used = provenance.fallback_used();
         let gated = session.trust.rule_5() == Rule5::Enforce && used;
         if !gated || tally.verified() {
-            let gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
-            break (read, !gated || tally.verified());
+            let payouts_gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
+            break (read, !payouts_gated || tally.verified());
         }
         if !wait || tokio::time::Instant::now() + waits.retry >= deadline {
             return Err(Refusal::Unverified.platform());
