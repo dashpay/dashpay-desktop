@@ -4272,6 +4272,109 @@ fn a_coin_lock_waits_for_the_funding_it_did_not_precede() {
     assert_eq!(refused, Ok(()));
 }
 
+/// How a funding's fence ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FenceEnd {
+    /// The lock is signed and tracked, its call still running.
+    Signed,
+    BuildFails,
+    /// The call is dropped before it built anything.
+    Dropped,
+    /// The app locks during the build.
+    AppLocked,
+}
+
+/// A lock keeps the coins it doesn't take locked while it is built. The shown
+/// balance stays whole meanwhile; what arrived counts as soon as the fence
+/// ends, however it does, with no further event.
+#[test]
+fn a_payment_heard_during_a_build_counts_once_the_fence_ends() {
+    use FenceEnd::{AppLocked, BuildFails, Dropped, Signed};
+    for end in [Signed, BuildFails, Dropped, AppLocked] {
+        heard_during_a_build(end);
+    }
+}
+
+fn heard_during_a_build(end: FenceEnd) {
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    use platform_wallet::key_wallet_manager::WalletInterface;
+    const ARRIVES: u64 = 10_000_000;
+    const KIND: platform_wallet::AssetLockFundingType =
+        platform_wallet::AssetLockFundingType::IdentityRegistration;
+    let f = fixture(true);
+    let (wallet, _) = f.coin();
+    f.coin_at(1);
+    f.coin_at(2);
+    let lib = f.pw_lib(&wallet);
+    let lease = f.lease();
+    let draft = prepared(&f, 1);
+    let shown = || {
+        let b = f.session.hub.wallet_state(&f.wallet).unwrap().balances();
+        (b.confirmed, b.unconfirmed, b.locked)
+    };
+    f.engine.block_on(async {
+        let wm = f.session.manager().unwrap().wallet_manager_arc();
+        (wm.write().await.get_wallet_info_mut(&f.wallet.0).unwrap())
+            .core_wallet
+            .update_balance();
+        f.session.reread_balances(f.wallet).await;
+        assert_eq!(shown(), (3 * COIN, 0, 0));
+        let to = (wallet.core().next_receive_address_for_account(0).await).unwrap();
+        let arrival = dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![dashcore::TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([0xed; 32]), 0),
+                ..Default::default()
+            }],
+            output: vec![dashcore::TxOut {
+                value: ARRIVES,
+                script_pubkey: to.script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        let mut events = wm.read().await.subscribe_events();
+
+        let call = permit(&lib, &lease, draft, 1).await.unwrap();
+        (wm.write().await)
+            .process_mempool_transaction(&arrival, None)
+            .await;
+        {
+            let wm = wm.read().await;
+            let core = &wm.get_wallet_info(&f.wallet.0).unwrap().core_wallet;
+            assert_eq!(core.balance().locked(), 2 * COIN, "{end:?}");
+        }
+        (f.session.hub).apply_wallet_event(&events.try_recv().unwrap());
+        f.session.reread_balances(f.wallet).await;
+        assert_eq!(shown(), (3 * COIN, 0, 0), "{end:?}: held");
+
+        let mut running = None;
+        match end {
+            FenceEnd::Signed => {
+                build_and_track(&f, &wallet, 1, &call).await;
+                running = Some(call);
+            }
+            FenceEnd::BuildFails => {
+                let refused = lib.fund_lock(KIND, 2 * COIN, 1, &call).await;
+                let insufficient = matches!(refused, Err(FundError::Insufficient { .. }));
+                assert!(insufficient, "{refused:?}");
+                call.finish(false);
+            }
+            FenceEnd::Dropped => drop(call),
+            FenceEnd::AppLocked => {
+                f.session.vault().lock();
+                let refused = lib.fund_lock(KIND, flow::LOCK_DUFFS, 1, &call).await;
+                assert!(refused.is_err());
+                assert_eq!(call.signatures().released(), 0);
+                call.finish(false);
+            }
+        }
+        until(|| shown().1 == ARRIVES).await;
+        assert_eq!(shown(), (3 * COIN, ARRIVES, 0), "{end:?}");
+        drop(running);
+    });
+}
+
 /// DEC-173 (3) on E0-04 §2a.6's coin view: a built lock's inputs read
 /// reserved while the library tracks the lock, so no engine build spends
 /// them. The funding fence leaves these inputs out of selection.

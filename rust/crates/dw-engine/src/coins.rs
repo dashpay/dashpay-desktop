@@ -596,7 +596,7 @@ struct TempUtxoLocks {
 }
 
 /// Takes `outpoints` out of wallet `wallet_id`'s lock set, held or spent
-/// since; returns the wallet, its balances recomputed, when one was in it.
+/// since; returns the wallet, its balances recomputed.
 fn unlock_temp_utxos<'a>(
     wm: &'a mut platform_wallet::key_wallet_manager::WalletManager<
         platform_wallet::PlatformWalletInfo,
@@ -605,28 +605,28 @@ fn unlock_temp_utxos<'a>(
     outpoints: &[OutPoint],
 ) -> Option<&'a ManagedWalletInfo> {
     let info = wm.get_wallet_info_mut(wallet_id)?;
-    let mut changed = false;
     for op in outpoints {
-        changed |= info.core_wallet.unlock_outpoint(op);
+        info.core_wallet.unlock_outpoint(op);
     }
-    changed.then(|| {
-        info.core_wallet.update_balance();
-        &info.core_wallet
-    })
+    info.core_wallet.update_balance();
+    Some(&info.core_wallet)
 }
 
 impl TempUtxoLocks {
     /// Unlocks the coins and, under the same manager guard, hands the
-    /// recomputed balances to the hub, which would otherwise keep the last
-    /// event's until the next one.
+    /// recomputed balances to the hub, which took none while they were locked
+    /// ([`crate::events::SessionHub::hold_balance`]).
     fn release(
         &self,
         wm: &mut platform_wallet::key_wallet_manager::WalletManager<
             platform_wallet::PlatformWalletInfo,
         >,
     ) {
-        if let Some(core) = unlock_temp_utxos(wm, &self.wallet_id, &self.outpoints) {
-            (self.hub).apply_balance_read(WalletId(self.wallet_id), core);
+        let core = unlock_temp_utxos(wm, &self.wallet_id, &self.outpoints);
+        let id = WalletId(self.wallet_id);
+        self.hub.let_go_of_balance(&id);
+        if let Some(core) = core {
+            self.hub.apply_balance_read(id, core);
         }
     }
 }
@@ -1565,9 +1565,13 @@ impl NetworkSession {
             let info = guard
                 .get_wallet_info_mut(&fence.wallet.0)
                 .ok_or_else(|| EngineError::WalletNotFound(fence.wallet.to_string()))?;
-            held.into_iter()
+            let locked: Vec<OutPoint> = (held.into_iter())
                 .filter(|op| info.core_wallet.lock_outpoint(*op))
-                .collect()
+                .collect();
+            if !locked.is_empty() {
+                self.hub.hold_balance(fence.wallet);
+            }
+            locked
         };
         if !locked.is_empty() {
             fence.add_temp_locks(TempUtxoLocks {
@@ -2374,38 +2378,89 @@ mod tests {
         fence
     }
 
-    /// A wallet event inside a funding's fence hands the app a balance
-    /// without the locked denominations; once the fence drops, the app has
-    /// them back with no further event.
+    /// An asset lock keeps every coin it doesn't take, and the denominations,
+    /// locked while it is built. None of that reaches the app's balance: not
+    /// with the library's event, nor a read or a refresh of the wallet. What
+    /// arrives meanwhile counts once the fence drops, with no further event.
     #[test]
-    fn the_balance_counts_the_denominations_again_when_the_funding_fence_drops() {
+    fn a_funding_fence_never_shows_its_locks_in_the_balance() {
+        const COIN: u64 = 100_000_000;
+        const ARRIVES: u64 = 10_000_000;
         let f = crate::platform::lease::session_tests::fixture(false);
-        f.credit(1, 100_000_000);
-        f.credit(2, DENOMINATION);
+        f.credit(1, COIN);
+        f.credit(2, 2 * COIN);
+        f.credit(3, DENOMINATION);
         let (s, w) = (Arc::clone(&f.session), f.wallet);
         let inner = Arc::clone(&s);
-        let (before, during, after) = f
-            .engine
+        f.engine
             .block_on(s.on_runtime(async move {
                 wallet_event(&inner, w).await;
-                let before = confirmed(&inner, w);
+                let shown = || inner.hub.wallet_state(&w).unwrap().balances();
+                let before = shown();
+                assert_eq!(before.confirmed, 3 * COIN + DENOMINATION);
+                let manager = inner.manager()?;
+                let wm = manager.wallet_manager_arc();
+                let mut queue = wm.read().await.subscribe_events();
                 let fence = funding_fence(&inner, w).await;
+                let snapshot = inner.fenced_coins(&fence).await?;
+                let (taken, _) = snapshot.lock_coins(COIN);
+                assert_eq!(taken.len(), 1);
+                (inner.exclude_unchosen_under_fence(&fence, &snapshot, &taken)).await?;
+                arrival(&inner, w, ARRIVES).await;
+                let event = queue.try_recv().expect("the library emitted an event");
+                {
+                    let wm = wm.read().await;
+                    let core = &wm.get_wallet_info(&w.0).unwrap().core_wallet;
+                    assert!(core.balance().locked() >= COIN + DENOMINATION);
+                }
+                inner.hub.apply_wallet_event(&event);
+                assert_eq!(shown(), before, "the event");
+                inner.reread_balances(w).await;
+                assert_eq!(shown(), before, "a read");
                 wallet_event(&inner, w).await;
-                let during = confirmed(&inner, w);
+                assert_eq!(shown(), before, "a refresh");
                 drop(fence);
-                Ok((before, during, confirmed(&inner, w)))
+                let after = shown();
+                assert_eq!(after.locked, 0);
+                assert_eq!(after.confirmed, before.confirmed);
+                assert_eq!(after.unconfirmed, before.unconfirmed + ARRIVES);
+                Ok(())
             }))
             .unwrap();
-        assert_eq!(during, before - DENOMINATION);
-        assert_eq!(after, before);
+    }
+
+    /// The library hears of a payment of `duffs` to the wallet.
+    async fn arrival(s: &NetworkSession, w: WalletId, duffs: u64) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let wallet = s.wallet(&w).await.unwrap();
+        let to = (wallet.core().next_receive_address_for_account(0).await).unwrap();
+        let tx = dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![dashcore::TxIn {
+                previous_output: OutPoint::new(
+                    dashcore::hashes::Hash::from_byte_array([0xee; 32]),
+                    (duffs / 1_000_000) as u32,
+                ),
+                ..Default::default()
+            }],
+            output: vec![dashcore::TxOut {
+                value: duffs,
+                script_pubkey: to.script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        let wm = s.manager().unwrap().wallet_manager_arc();
+        (wm.write().await)
+            .process_mempool_transaction(&tx, None)
+            .await;
     }
 
     /// A wallet event the library emitted while a funding held its locks,
     /// delivered from its queue only after the fence dropped, carries the
-    /// balance without the denominations; the app ends with them counted.
+    /// balance without the denominations; the app never shows it.
     #[test]
     fn a_wallet_event_queued_across_the_fence_release_leaves_the_balance_whole() {
-        use platform_wallet::key_wallet_manager::WalletInterface;
         let f = crate::platform::lease::session_tests::fixture(false);
         f.credit(1, 100_000_000);
         f.credit(2, DENOMINATION);
@@ -2420,31 +2475,11 @@ mod tests {
                 let wm = manager.wallet_manager_arc();
                 let mut queue = wm.read().await.subscribe_events();
                 let fence = funding_fence(&inner, w).await;
-                let wallet = inner.wallet(&w).await?;
-                let to = wallet.core().next_receive_address_for_account(0).await?;
-                let tx = dashcore::Transaction {
-                    version: 2,
-                    lock_time: 0,
-                    input: vec![dashcore::TxIn {
-                        previous_output: OutPoint::new(
-                            dashcore::hashes::Hash::from_byte_array([0xee; 32]),
-                            0,
-                        ),
-                        ..Default::default()
-                    }],
-                    output: vec![dashcore::TxOut {
-                        value: 10_000_000,
-                        script_pubkey: to.script_pubkey(),
-                    }],
-                    special_transaction_payload: None,
-                };
-                wm.write()
-                    .await
-                    .process_mempool_transaction(&tx, None)
-                    .await;
+                arrival(&inner, w, 10_000_000).await;
                 let queued = queue.try_recv().expect("the library emitted an event");
                 drop(fence);
                 inner.hub.apply_wallet_event(&queued);
+                assert_eq!(confirmed(&inner, w), before);
                 Ok(before)
             }))
             .unwrap();
@@ -2457,6 +2492,79 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// Two fundings in a row, the first's release put off while the manager is
+    /// read: it ends only its own hold. The second's locks show neither, and
+    /// its release hands over the balance.
+    #[test]
+    fn a_funding_right_after_another_holds_the_balance_for_itself() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        f.credit(1, 100_000_000);
+        f.credit(2, DENOMINATION);
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let inner = Arc::clone(&s);
+        f.engine
+            .block_on(s.on_runtime(async move {
+                wallet_event(&inner, w).await;
+                let shown = || inner.hub.wallet_state(&w).unwrap().balances();
+                let before = shown();
+                let wm = inner.manager()?.wallet_manager_arc();
+                let first = funding_fence(&inner, w).await;
+                let reading = wm.read().await;
+                drop(first);
+                let next = {
+                    let inner = Arc::clone(&inner);
+                    tokio::spawn(async move { funding_fence(&inner, w).await })
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                assert!(!next.is_finished(), "the first fence is still held");
+                drop(reading);
+                let second = next.await.unwrap();
+                arrival(&inner, w, 10_000_000).await;
+                wallet_event(&inner, w).await;
+                inner.reread_balances(w).await;
+                assert_eq!(shown(), before);
+                drop(second);
+                assert_eq!(shown().confirmed, before.confirmed);
+                assert_eq!(shown().unconfirmed, before.unconfirmed + 10_000_000);
+                Ok(())
+            }))
+            .unwrap();
+    }
+
+    /// A wallet with a coin the person locked: every event's balance has a
+    /// locked share and goes through a read, which shows it.
+    #[test]
+    fn an_event_shows_its_payment_in_a_wallet_with_a_coin_locked_by_hand() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        f.credit(1, 100_000_000);
+        f.credit(2, 200_000_000);
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let inner = Arc::clone(&s);
+        f.engine
+            .block_on(s.on_runtime(async move {
+                let coins = inner.utxos(w, CoinFilter::default()).await?;
+                let coin = coins.iter().find(|c| c.amount == 200_000_000).unwrap();
+                inner.lock_outpoints(w, vec![coin.outpoint]).await?;
+                let wm = inner.manager()?.wallet_manager_arc();
+                let mut queue = wm.read().await.subscribe_events();
+                let shown = || inner.hub.wallet_state(&w).unwrap().balances();
+                for arrived in [10_000_000, 30_000_000] {
+                    let before = shown();
+                    arrival(&inner, w, arrived).await;
+                    inner.hub.apply_wallet_event(&queue.try_recv().unwrap());
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    while shown().unconfirmed != before.unconfirmed + arrived {
+                        assert!(std::time::Instant::now() < deadline, "{:?}", shown());
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    assert_eq!(shown().locked, 200_000_000);
+                    assert_eq!(shown().confirmed, 100_000_000);
+                }
+                Ok(())
+            }))
+            .unwrap();
     }
 
     /// A fence released after its wallet was unloaded hands the hub nothing:
