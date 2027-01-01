@@ -14,7 +14,7 @@ import { mainUsername } from "./dashpay";
 import { EXP, experimentalOverride } from "../settings/experimental";
 import { abandonFee } from "./shared";
 import { abandonedOf, admitPayee, newShieldedAddress } from "./shielded";
-import { BASE58, FIXTURE_NOW, makeIds, prng, secs, TIP, txDetails, type HistoryVariant } from "./wallet";
+import { BASE58, FIXTURE_NOW, LOCK_INPUT_FEE, makeIds, prng, secs, TIP, txDetails, type HistoryVariant } from "./wallet";
 
 /** Where the fixture keeps a wallet's Home figures (the app's database stands in): per network and wallet. */
 export const fixtureHomePoolsKey = (world: World, walletId: string) => `dw-fixture.home-pools:${world.launch.network.dirName}:${walletId}`;
@@ -448,6 +448,9 @@ export function isAssetLockSpendable(coin: Utxo): boolean {
   const trackedCollateral = Boolean(held.lockInput && collateral && !held.userLocked && !held.dustLocked);
   return isSendAccount(coin) && coin.spendable && (trackedCollateral || (!coin.userLocked && !held.dustLocked && !coin.reserved && !coin.pendingUnproven && coin.excluded === null && !held.masternodeHeld)) && (coin.confirmations > 0 || coin.instantLocked);
 }
+
+/** One an asset lock takes: free, and worth more than it costs there (dw-engine `costs_a_lock`). */
+export const paysALock = (coin: Utxo) => isAssetLockSpendable(coin) && coin.amount > LOCK_INPUT_FEE;
 
 /** The fixture's funding-policy summary, matching dw-engine's held amount and main reason. */
 export function fundingHeld(world: World, wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
@@ -957,7 +960,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
         .map((coin) => ({
           ...coin,
           spendable: coin.spendable || isFreeUnconfirmed(coin),
-          assetLockSpendable: isAssetLockSpendable(coin),
+          assetLockSpendable: paysALock(coin),
           coinjoinAccount: onCoinJoinAccount(world, coin),
           receivedUnconfirmed: isReceivedUnconfirmed(wallet(world, walletId), coin),
         })),
