@@ -3806,8 +3806,11 @@ async fn loaded_account(wallet: &PlatformWallet) -> Result<LoadedAccount, Platfo
 /// How far each address [`search`] did not find was looked for. An account's
 /// addresses never change, so nothing is derived for it again until the pool has
 /// grown past that.
-static NOT_FOUND: std::sync::Mutex<BTreeMap<(Network, [u8; 32], PlatformAddress), u32>> =
+static NOT_FOUND: std::sync::Mutex<BTreeMap<WalletAddress, u32>> =
     std::sync::Mutex::new(BTreeMap::new());
+
+/// An address looked for in a wallet of a network.
+type WalletAddress = (Network, [u8; 32], PlatformAddress);
 
 /// The indices of `missing` past what the payment account has derived, on a copy
 /// of its pool and off the wallet's lock: round after round of
