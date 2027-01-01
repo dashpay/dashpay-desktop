@@ -213,6 +213,7 @@ test("Report a problem names the issues page when the browser doesn't open", asy
   await expect(page.getByTestId("contact-support-link-failed")).toContainText("github.com/dashpay/dashpay-desktop/issues");
   await page.evaluate(() => (window.__dwFixture!.world.linkOpenFails = false));
   await page.getByTestId("contact-support-issues").tap();
+  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.linksOpened)).toEqual(["issues", "issues"]);
   await expect(page.getByTestId("contact-support-link-failed")).toHaveCount(0);
 });
 
