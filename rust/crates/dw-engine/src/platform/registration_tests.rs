@@ -2227,12 +2227,8 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
     assert_eq!(cheaper.fee_duffs, contested.fee_duffs);
     lib.w().protocol_version = None;
 
-    // One duff short of the cap.
-    let g = f.grant(
-        quote.total_duffs - 1,
-        quote.grant.max_credits,
-        Credential::None,
-    );
+    // One duff short of the cap: the total leaves the identity step none.
+    let g = f.grant(quote.total_duffs, quote.grant.max_credits, Credential::None);
     let err = f
         .engine
         .block_on(registration::start(
@@ -2245,7 +2241,11 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
         .unwrap_err();
     assert_eq!(err.code(), "platform.grant_exceeded");
     lib.w().spendable.duffs = quote.total_duffs - 1;
-    let g = f.grant(quote.total_duffs, quote.grant.max_credits, Credential::None);
+    let super::flows::GrantRequest {
+        max_duffs,
+        max_credits,
+    } = quote.grant;
+    let g = f.grant(max_duffs, max_credits, Credential::None);
     let err = f
         .engine
         .block_on(registration::start(
