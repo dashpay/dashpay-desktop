@@ -262,8 +262,7 @@ pub(crate) struct MoveRecord {
     /// can. Such a move holds its inputs' nonces until they are taken.
     #[serde(default)]
     pub(crate) can_land: bool,
-    /// The proof height of the first read after its call returned, or
-    /// [`OLD_CHAIN`].
+    /// The proof height of the first read after its call returned.
     #[serde(default)]
     pub(crate) seen_at: Option<u64>,
     /// Settled in a group whose proof does not say which member executed:

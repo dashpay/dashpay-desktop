@@ -5574,14 +5574,53 @@ fn a_read_behind_is_no_network_started_over() {
             "{network:?} at {height}"
         );
     }
-    let (w, a) = read_again_at(Regtest, 10, 0);
+}
+
+/// #643: the first of the two reads stores nothing: a second one that is as
+/// before leaves the moves, the rows and the last read as they were, also after
+/// the app starts again. Two that agree then count.
+#[test]
+fn one_answer_of_a_network_started_over_leaves_no_trace() {
+    let (mut w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let before = (w.moves(), w.rows_and_baseline());
     (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
-        net.height.store(5_001, Ordering::SeqCst);
+        net.height.store(4_999, Ordering::SeqCst);
         net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
     }));
     w.activity();
-    assert_ne!(w.moves()[0].seen_at, Some(OLD_CHAIN), "one answer of two");
-    assert!(w.moves()[0].inputs[0].nonce > 0);
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+    w.reopen();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    assert_eq!(w.moves()[0].seen_at, Some(OLD_CHAIN));
+    w.reopen();
+    assert_eq!(w.moves()[0].seen_at, Some(OLD_CHAIN), "stored");
+    w.quote(WithdrawAmount::All).unwrap();
+}
+
+/// The mark of an old chain in a done move is read as a height nowhere: it
+/// settles nothing, shows nothing and is stored and read back as it is.
+#[test]
+fn an_old_chains_mark_changes_nothing_else_of_a_move() {
+    let mut done = record("m", 1, &[("a", 4)]);
+    done.done(&seen(20, &[("a", Some(4))]));
+    done.seen_at = Some(20);
+    done.can_land = false;
+    let mut marked = done.clone();
+    marked.seen_at = Some(OLD_CHAIN);
+    assert_eq!(marked.activity(), done.activity());
+    let mut moves = vec![marked.clone()];
+    for read in [seen(5, &[("a", Some(0))]), seen(30, &[("a", Some(9))])] {
+        assert!(settle(&mut moves, &read).is_empty());
+        assert_eq!(moves, [marked.clone()]);
+        assert_eq!(behind(&moves, &read), Ok(()));
+    }
+    let text = json(&marked).unwrap();
+    assert_eq!(serde_json::from_str::<MoveRecord>(&text).unwrap(), marked);
+    assert!(!ended_unsigned(&text));
 }
 
 /// #643: a move that may still execute keeps holding on a network started over,
