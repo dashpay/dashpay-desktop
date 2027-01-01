@@ -850,6 +850,8 @@ fn an_older_versions_open_payment_still_pays_and_names_who_it_was_for() {
     *lib.applies.lock().unwrap() = Some(Ok(Applied::Done));
     let wallet = fx.wallet;
     run(&fx, &lib, move |s, lib| async move {
+        let lock = lib.funded.lock().unwrap()[0].outpoint;
+        lib.change_row(lock, RowAfter::InstantSend).await;
         let status = pool::status(&*lib).await.unwrap();
         let status = pool::marked_status(&s, wallet, &*lib, status)
             .await
