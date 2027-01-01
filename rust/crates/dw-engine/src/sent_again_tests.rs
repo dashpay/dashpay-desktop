@@ -1,5 +1,8 @@
 //! A payment that is abandoned and then sent again waits as any other.
 
+#[path = "unanswered_payment_tests.rs"]
+mod unanswered_payment_tests;
+
 #[path = "abandoned_payment_tests.rs"]
 mod abandoned_payment_tests;
 #[path = "contact_lock_tests.rs"]

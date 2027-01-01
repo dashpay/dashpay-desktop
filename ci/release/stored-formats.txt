@@ -121,6 +121,9 @@ rust/crates/dw-engine/src/masternodes/shared/store.rs type:Recorded
 rust/crates/dw-engine/src/masternodes/shared/store.rs type:Approved
 rust/crates/dw-engine/src/masternodes/shared/recovery.rs type:LogEntry
 rust/crates/dw-engine/src/platform/abandoned_payment.rs type:Recipient
+# The mark of a payment that the network answered, beside its sent mark in the wallet's settings. An older app doesn't read it
+# and leaves it. A newer one asks about a payment without it until it is answered, locked or in a block
+rust/crates/dw-engine/src/platform/abandoned_payment.rs ANSWERED_FORMAT
 rust/crates/dw-engine/src/platform/app_connect.rs type:ConnectRecord
 rust/crates/dw-engine/src/platform/shielded.rs type:ShieldPayee
 rust/crates/dw-engine/src/governance/kept_votes.rs type:Kept

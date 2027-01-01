@@ -1,0 +1,359 @@
+//! The next payment to an address asks about an earlier one that has no answer from
+//! the network (`platform/abandoned_payment.rs`).
+
+use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+
+use super::abandoned_payment_tests::{New, OPEN, new};
+use super::*;
+use crate::platform::abandoned_payment::answered_key;
+
+const OTHER: &str = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
+
+impl Wallet {
+    /// The earlier payments that one from the coin `n` to `to` asks about: what
+    /// each paid there, and where.
+    fn asks_of(&self, to: &[&str], n: usize) -> Vec<(String, Option<u64>, Option<String>)> {
+        self.session().hub.settle_rereads();
+        let asks = self.earlier(&new(to, n)).into_iter();
+        asks.map(|a| {
+            assert!(!a.arrived && !a.unsure, "{a:?}");
+            (a.txid, a.duffs, a.to)
+        })
+        .collect()
+    }
+
+    fn asks(&self, n: usize) -> Vec<String> {
+        let asks = self.asks_of(&[FOREIGN], n).into_iter();
+        asks.map(|a| a.0).collect()
+    }
+
+    fn assert_asks(&self, n: usize, of: &[&Transaction], when: &str) {
+        let of: Vec<String> = of.iter().map(|tx| tx.txid().to_string()).collect();
+        let mut asks = self.asks(n);
+        asks.sort();
+        let mut want = of.clone();
+        want.sort();
+        assert_eq!(asks, want, "{when}");
+        if of.is_empty() {
+            return self.goes(&new(&[FOREIGN], n));
+        }
+        let draft = self.draft(&new(&[FOREIGN], n));
+        match self.engine.block_on(draft.prepare(self.grant())) {
+            Err(EngineError::Contact(e)) => assert_eq!(e.code(), OPEN, "{when}"),
+            other => panic!("{when}: {other:?}"),
+        }
+    }
+
+    /// A peer that `tx` was not sent to announces it.
+    fn answers(&self, tx: &Transaction) {
+        let answer = dash_spv::SyncEvent::TransactionBroadcastResult {
+            txid: tx.txid(),
+            result: dash_spv::BroadcastResult::Accepted { relayed_by: 1 },
+        };
+        dash_spv::EventHandler::on_sync_event(&*self.session().hub, &answer);
+        eventually("the answer is kept", || {
+            self.setting(&answered_key(tx.txid())).is_some()
+        });
+    }
+
+    /// The app ends and starts, and reads no block.
+    fn start(&self) {
+        let session = self.session.take().unwrap();
+        *self.session.borrow_mut() = Some(reopen(&self.engine, session));
+    }
+
+    fn setting(&self, key: &str) -> Option<String> {
+        let (scope, key) = (self.id.to_string(), key.to_owned());
+        let session = self.session();
+        let read = session.appdb_op(move |db| db.setting(&scope, &key));
+        self.engine.block_on(read).unwrap()
+    }
+
+    /// Sends `new` and gets no answer. The library records it as it hands it over.
+    fn sends(&self, new: &New<'_>) -> Transaction {
+        let tx = self.pay(new, Handed::Maybe);
+        self.records(&tx);
+        tx
+    }
+
+    fn records(&self, tx: &Transaction) {
+        let session = self.session();
+        mempool(&self.engine, &session, self.id, tx);
+        wait_stored(&session, self.id, &[tx.txid()]);
+    }
+
+    /// Sends one from the coin `coin` to [`FOREIGN`], past the question about `accepted`.
+    fn pays_past(&self, coin: OutPoint, accepted: &[&Transaction], ends: Handed) -> Transaction {
+        let draft = self.draft(&new(&[FOREIGN], 0));
+        draft.set_source(CoinSource::Outpoints(vec![coin])).unwrap();
+        let accepted = accepted.iter().map(|tx| tx.txid().to_string()).collect();
+        draft.set_payee(None, accepted).unwrap();
+        let net = self.net(ends);
+        *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+        let prepared = self.engine.block_on(draft.prepare(self.grant())).unwrap();
+        let sent = self.engine.block_on(draft.broadcast(prepared));
+        assert_eq!(sent.is_ok(), ends == Handed::Over, "{sent:?}");
+        let tx = net.seen.lock().unwrap()[0].0.clone();
+        self.records(&tx);
+        tx
+    }
+}
+
+/// What ends the question about a payment without an answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    Answer,
+    Lock,
+    Block,
+    SpentElsewhere,
+}
+
+/// It asks at once, and after each start, until something ends it. Then it doesn't
+/// ask again, whatever follows.
+#[test]
+fn the_next_payment_asks_until_the_first_is_answered() {
+    for end in [End::Answer, End::Lock, End::Block, End::SpentElsewhere] {
+        for started in [false, true] {
+            let when = format!("{end:?}, started {started}");
+            let wallet = Wallet::new();
+            let first = wallet.sends(&new(&[FOREIGN], 0));
+            wallet.assert_asks(1, &[&first], &when);
+            let other = wallet.asks_of(&[OTHER], 1);
+            assert!(other.is_empty(), "{when}: another address");
+            if started {
+                wallet.restart();
+                wallet.assert_asks(1, &[&first], &format!("{when}: after a start"));
+            }
+            match end {
+                End::Answer => wallet.answers(&first),
+                End::Lock => instant_lock(&wallet.engine, &wallet.session(), wallet.id, &first),
+                End::Block => {
+                    wallet.in_the_next_block(&first);
+                    wallet.scan();
+                }
+                End::SpentElsewhere => {
+                    let coin = wallet.coins[0];
+                    let mut rival = super::super::spend_of(
+                        coin,
+                        vec![(super::super::elsewhere(), COIN - 1_000)],
+                    );
+                    let owner = &wallet.funded.output[0].script_pubkey;
+                    let owner = dashcore::Address::from_script(owner, dashcore::Network::Regtest);
+                    rival = super::super::signed_by_wallet_each(
+                        &wallet.engine,
+                        &wallet.session(),
+                        wallet.id,
+                        &[owner.unwrap()],
+                        rival,
+                    );
+                    wallet.in_the_next_block(&rival);
+                    wallet.scan();
+                    wallet.chain_locked();
+                }
+            }
+            wallet.assert_asks(1, &[], &format!("{when}: ended"));
+            wallet.restart();
+            wallet.assert_asks(1, &[], &format!("{when}: ended, after a start"));
+        }
+    }
+}
+
+/// So it does after any start, at each block that is read, also with a wallet whose
+/// blocks are all read anew.
+#[test]
+fn the_next_payment_asks_after_any_start() {
+    for with_phrase in [false, true] {
+        let wallet = Wallet::new();
+        let first = wallet.sends(&new(&[FOREIGN], 0));
+        reads_anew(&wallet, with_phrase);
+        wallet.records(&first);
+        wallet.start();
+        wallet.start();
+        for height in FUNDED_AT..=wallet.tip.get() {
+            let block = wallet.block(height);
+            mined(&wallet.engine, &wallet.session(), wallet.id, height, block);
+            wallet.assert_asks(1, &[&first], &format!("phrase {with_phrase}: {height}"));
+            wallet.start();
+            wallet.assert_asks(
+                1,
+                &[&first],
+                &format!("phrase {with_phrase}: {height}, started"),
+            );
+        }
+    }
+}
+
+/// The wallet is there again with no block read.
+fn reads_anew(wallet: &Wallet, with_phrase: bool) {
+    let (engine, id) = (&wallet.engine, wallet.id);
+    if with_phrase {
+        let session = wallet.session.take().unwrap();
+        let persister = Arc::clone(&session.live().unwrap().persister);
+        persister.delete_wallet(id.0).unwrap();
+        drop(persister);
+        let session = reopen(engine, session);
+        let options = crate::ImportOptions {
+            birth_height: Some(super::super::BIRTH),
+            ..Default::default()
+        };
+        let phrase = zeroize::Zeroizing::new(super::super::PHRASE.to_vec());
+        let imported = session.import_wallet(phrase, Default::default(), options);
+        engine.block_on(imported).unwrap();
+        *wallet.session.borrow_mut() = Some(session);
+        return;
+    }
+    let passphrase = || Some(zeroize::Zeroizing::new(b"bk".to_vec()));
+    let (session, file) = (wallet.session(), wallet._dir.path().join("w.dwbackup"));
+    let saved = session.backup_wallet(id, file.clone(), passphrase());
+    engine.block_on(saved).unwrap();
+    let wipe = (session.vault())
+        .authorize(GrantPurpose::Wipe, Some(&id.0), Credential::None)
+        .unwrap();
+    engine.block_on(session.remove_wallet(id, wipe.id)).unwrap();
+    let restored = session.restore_backup(file, passphrase());
+    engine.block_on(restored).unwrap();
+}
+
+/// One that the network took while Send waited for it is not asked about, however
+/// many go to the same address, and neither is one that never left.
+#[test]
+fn answered_payments_in_a_row_ask_nothing() {
+    let wallet = Wallet::new();
+    let to = [(); 10].map(|()| fresh_address(&wallet.engine, &wallet.session(), wallet.id));
+    let more = funding(9, &to, COIN);
+    wallet.in_the_next_block(&more);
+    wallet.scan();
+    let coins = (0..10).map(|n| OutPoint::new(more.txid(), n));
+    for (n, coin) in coins.enumerate() {
+        wallet.assert_asks(0, &[], &format!("before payment {n}"));
+        wallet.pays_past(coin, &[], Handed::Over);
+    }
+    wallet.assert_asks(0, &[], "after ten");
+    wallet.restart();
+    wallet.assert_asks(0, &[], "after a start");
+    wallet.pay(&new(&[FOREIGN], 0), Handed::Not);
+    wallet.assert_asks(1, &[], "one that never left");
+}
+
+/// The user goes past the question about those that were shown. Another one without
+/// an answer asks, and one that is abandoned then asks once more.
+#[test]
+fn a_payment_goes_past_those_that_were_shown() {
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    wallet.pays_past(wallet.coins[1], &[&first], Handed::Over);
+    wallet.assert_asks(2, &[], "gone past");
+    wallet.restart();
+    wallet.assert_asks(2, &[], "gone past, after a start");
+
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    let second = wallet.pays_past(wallet.coins[1], &[&first], Handed::Maybe);
+    wallet.assert_asks(2, &[&first, &second], "neither has an answer");
+    wallet.answers(&first);
+    wallet.assert_asks(2, &[&second], "one has");
+
+    let wallet = Wallet::new();
+    let first = wallet.pending(&new(&[FOREIGN], 0));
+    wallet.set(answered_key(first.txid()), None);
+    wallet.pays_past(wallet.coins[1], &[&first], Handed::Over);
+    wallet.assert_asks(2, &[], "gone past");
+    wallet.abandon(&first);
+    wallet.assert_asks(2, &[&first], "abandoned since");
+}
+
+/// With several recipients each address asks, about what went there.
+#[test]
+fn each_address_of_a_payment_asks_about_its_part() {
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN, OTHER], 0));
+    let part = COIN / 4;
+    for to in [FOREIGN, OTHER] {
+        let asks = wallet.asks_of(&[to], 1);
+        let want = (first.txid().to_string(), Some(part), Some(to.to_owned()));
+        assert_eq!(asks, [want], "{to}");
+    }
+    assert_eq!(wallet.asks_of(&[OTHER, FOREIGN], 1).len(), 2);
+}
+
+/// Not about one to the wallet itself, of an order, or a move to Platform. One that
+/// a contact waits for is asked about where its address is paid as such.
+#[test]
+fn only_payments_to_somebody_else_are_asked_about() {
+    let wallet = Wallet::new();
+    let own = fresh_address(&wallet.engine, &wallet.session(), wallet.id).to_string();
+    wallet.sends(&new(&[&own], 0));
+    assert!(wallet.asks_of(&[&own], 1).is_empty(), "its own address");
+
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    let order = crate::tx_actions::invoice_tx_key(&first.txid().to_string());
+    wallet.set(order.clone(), Some(&"07".repeat(32)));
+    wallet.assert_asks(1, &[], "an order's");
+    wallet.set(order, None);
+    wallet.assert_asks(1, &[&first], "no order's");
+    wallet.lock_contact(&first);
+    wallet.assert_asks(1, &[&first], "a contact waits for it");
+
+    let wallet = Wallet::new();
+    let first = wallet.sends(&new(&[FOREIGN], 0));
+    wallet.session().hub.history.with_wallet(wallet.id, |h| {
+        let tx = &mut h.txs.get_mut(&first.txid()).unwrap().tx;
+        tx.special_transaction_payload =
+            Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
+                version: 1,
+                credit_outputs: Vec::new(),
+            }));
+    });
+    wallet.assert_asks(1, &[], "a move to Platform");
+}
+
+/// A note that doesn't read says nothing: it is asked about.
+#[test]
+fn only_a_note_that_reads_is_an_answer() {
+    let wallet = Wallet::new();
+    let first = wallet.pending(&new(&[FOREIGN], 0));
+    wallet.assert_asks(1, &[], "answered");
+    for note in [Some("x"), Some(""), None] {
+        wallet.set(answered_key(first.txid()), note);
+        wallet.assert_asks(1, &[&first], &format!("{note:?}"));
+    }
+    wallet.answers(&first);
+    wallet.assert_asks(1, &[], "answered again");
+}
+
+/// Out of its block again, one without an answer is asked about once more, and one
+/// with an answer isn't. Its notes go once its block is final.
+#[test]
+fn a_payment_out_of_its_block_asks_as_before() {
+    for answered in [false, true] {
+        let when = format!("answered {answered}");
+        let wallet = Wallet::new();
+        let first = wallet.pending(&new(&[FOREIGN], 0));
+        if !answered {
+            wallet.set(answered_key(first.txid()), None);
+        }
+        let asks: &[&Transaction] = if answered { &[] } else { &[&first] };
+        wallet.assert_asks(1, asks, &when);
+        wallet.in_the_next_block(&first);
+        wallet.scan();
+        wallet.assert_asks(1, &[], &format!("{when}: in a block"));
+        wallet.replaces_the_last_block();
+        wallet.assert_asks(1, asks, &format!("{when}: out of it"));
+    }
+    let wallet = Wallet::new();
+    let first = wallet.pending(&new(&[FOREIGN], 0));
+    let (note, ask) = (
+        answered_key(first.txid()),
+        crate::platform::abandoned_payment::ask_key(first.txid()),
+    );
+    wallet.set(ask.clone(), Some("0"));
+    assert!(wallet.setting(&note).is_some());
+    wallet.in_the_next_block(&first);
+    wallet.scan();
+    wallet.chain_locked();
+    eventually("its notes go", || {
+        wallet.setting(&note).is_none() && wallet.setting(&ask).is_none()
+    });
+}

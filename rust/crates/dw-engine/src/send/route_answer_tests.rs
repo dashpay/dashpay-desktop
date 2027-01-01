@@ -632,7 +632,7 @@ fn cancel_abandons_a_payment_without_an_answer_and_its_block_brings_it_back() {
 #[test]
 fn the_next_payment_leaves_the_coins_of_one_without_an_answer() {
     let f = fixture(true);
-    let (record, _) = f.answered(unanswered());
+    let (record, first) = f.answered(unanswered());
     let coins: Vec<OutPoint> = (f.sent_tx(&record.id).input.iter())
         .map(|input| input.previous_output)
         .collect();
@@ -670,7 +670,7 @@ fn the_next_payment_leaves_the_coins_of_one_without_an_answer() {
         // Another two-step payment: from what its own first step brings, and,
         // where that falls short, from any of the wallet's coins with it.
         for (seed, brings) in [(80, EXPECTED), (81, EXPECTED * 19 / 20)] {
-            let (another, running) = f.begin(&f.own_address()).unwrap();
+            let (another, running) = f.begin_past(&f.own_address(), &[first]);
             f.note(&another.id, RouteStep1::Sent { reference: None });
             drop(running);
             let seed = seed + if when == "after a restart" { 2 } else { 0 };
@@ -1051,7 +1051,7 @@ fn cancel_leaves_a_payment_that_waits_for_its_answer_that() {
     let (f, first, unanswered) = unanswered_by(&[&one, &two], &heard);
     f.relock_and_unlock();
     *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(600));
-    let second = route_with_approval(&f, Credential::Passphrase(PASS));
+    let second = route_past(&f, Credential::Passphrase(PASS), &[unanswered]);
     tip_at(&f, 6, vec![funding(&second.own_address, 78, EXPECTED)]);
     until("the second is handed over", || {
         f.auto();
@@ -1111,7 +1111,8 @@ fn a_cancel_that_gives_up_leaves_another_waiting() {
     assert!(!view.cancel_waits && !waits());
 }
 
-/// A new payment to the same recipient goes out meanwhile.
+/// A new payment to the same recipient goes out meanwhile, once the user was warned
+/// of this one.
 #[test]
 fn another_payment_goes_out_while_one_waits_for_its_answer() {
     let (one, two) = (Peer::new(), Peer::new());
@@ -1122,6 +1123,11 @@ fn another_payment_goes_out_while_one_waits_for_its_answer() {
     let draft = f.draft(vec![pay(FOREIGN, AMOUNT)]);
     draft.set_payee(None, Vec::new()).unwrap();
     let grant = f.spend_grant(AMOUNT + FEE_ROOM);
+    match f.engine.block_on(draft.prepare(grant.clone())) {
+        Err(EngineError::Contact(e)) => assert_eq!(e.code(), "shielded.earlier_open"),
+        other => panic!("not asked: {other:?}"),
+    }
+    draft.set_payee(None, vec![txid.to_string()]).unwrap();
     let prepared = f.engine.block_on(draft.prepare(grant)).unwrap();
     let another: Txid = prepared.summary().txid.parse().unwrap();
     let begun = Instant::now();
@@ -1578,7 +1584,7 @@ fn two_resumes_share_one_restart_and_keep_their_answers() {
     let peer = Peer::new();
     let (f, first, one) = unanswered_by(&[&peer], &Arc::default());
     f.relock_and_unlock();
-    let second = route_with_approval(&f, Credential::Passphrase(PASS));
+    let second = route_past(&f, Credential::Passphrase(PASS), &[one]);
     tip_at(&f, 6, vec![funding(&second.own_address, 78, EXPECTED)]);
     until("the second is handed over", || {
         f.auto();

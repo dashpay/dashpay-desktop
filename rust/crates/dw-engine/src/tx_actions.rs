@@ -33,6 +33,7 @@ use crate::history::{
     WalletHistory, Winner, amounts, beaten_unrecorded, chain_locked, chainlock_beaten, depth_of,
     filtered, gone_parents, instant_locked, orphaned_unmined, records_of, rival_heights, status_of,
 };
+use crate::platform::abandoned_payment::{ANSWERED_PREFIX, answered_key, ask_key, says_only_past};
 use crate::rescan_hold::{RescanHold, hold_marks};
 use crate::seller_posts::{Payment, Press};
 use crate::session::Manager;
@@ -1225,17 +1226,25 @@ pub(crate) fn forget_swept(
             .find(|(k, ..)| k == t)
             .map_or(&none, |(.., i)| i)
     };
-    let keys: Vec<String> = (gone.iter())
+    let scope = wallet.to_string();
+    let mut keys: Vec<String> = (gone.iter())
         .flat_map(|t| {
             [
                 SENT_PREFIX,
                 SENT_TX_PREFIX,
                 SENT_IN_PREFIX,
+                ANSWERED_PREFIX,
                 crate::restore_gate::RESTORE_HOLD_PREFIX,
             ]
             .map(|p| format!("{p}{t}"))
         })
         .collect();
+    for t in gone {
+        let key = ask_key(*t);
+        if (appdb.setting_lossy(&scope, &key)?).is_some_and(|kept| says_only_past(&kept)) {
+            keys.push(key);
+        }
+    }
     let dropped: Vec<(String, String)> = (dead.iter())
         .map(|(t, cause)| {
             (
@@ -1257,7 +1266,6 @@ pub(crate) fn forget_swept(
         )
         .chain(swept_by.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))))
         .collect();
-    let scope = wallet.to_string();
     let write = || {
         #[cfg(all(test, debug_assertions))]
         appdb.fault_point(FORGET_SENT_FAULT, dw_appdb::fault::Stage::Before)?;
@@ -1562,7 +1570,8 @@ pub(crate) fn sent_writes(
 
 /// What goes with the sent mark of `txid`, which was not sent.
 pub(crate) fn unsent_writes(txid: &str) -> Vec<(String, Option<String>)> {
-    let marks = [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX].map(|p| format!("{p}{txid}"));
+    let marks = [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX, ANSWERED_PREFIX]
+        .map(|p| format!("{p}{txid}"));
     let recipient = crate::platform::abandoned_payment::recipient_key(txid);
     (marks.into_iter().chain([recipient]))
         .map(|key| (key, None))
@@ -4269,10 +4278,12 @@ impl NetworkSession {
                 txs.iter()
                     .map(|(t, tx)| release_mark(*t, tx, &planned_release)),
             );
+            // Sent again, it waits for an answer as a new one does.
+            marks.extend(planned.iter().map(|t| (answered_key(*t), None)));
             let sent = self.sent_by(wallet, &planned, info).await?;
             // The user's own, not the app's of what can't confirm.
             if dead_drop.is_none() && own.is_empty() && taken.is_none() {
-                use crate::platform::abandoned_payment::{RECEIVED, TELL, ask_key};
+                use crate::platform::abandoned_payment::{RECEIVED, TELL};
                 // Change of the wallet's makes it the user's, made on another
                 // device, before the coins it spent are known.
                 let owned = crate::history_ops::owned_scripts(info);

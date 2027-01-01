@@ -172,6 +172,18 @@ fn move_out(
     Ok(())
 }
 
+/// The keys (hex) that the second steps of `wallet`'s two-step payments are bound to.
+pub(crate) fn step_keys(
+    db: &AppDb,
+    wallet: WalletId,
+) -> dw_appdb::Result<std::collections::HashSet<String>> {
+    let rows = db.settings_with_prefix_lossy(&wallet.to_string(), ROUTE_PREFIX)?;
+    Ok((rows.iter())
+        .filter_map(|(key, _)| key.get(ROUTE_PREFIX.len()..))
+        .map(|id| hex::encode(route_key(wallet, id)))
+        .collect())
+}
+
 /// The write that goes with the sent mark of `txid` under `invoice`, or with
 /// its removal: none unless `invoice` is the key of one of the wallet's
 /// two-step payments.

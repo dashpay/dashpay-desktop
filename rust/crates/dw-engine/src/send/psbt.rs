@@ -1229,6 +1229,9 @@ impl NetworkSession {
                 }
             };
             this.hub.note_announced(txid);
+            if outcome.is_ok() {
+                this.note_answered(txid).await;
+            }
             if outcome.is_ok()
                 && let Some((wallet, asks)) = went
             {

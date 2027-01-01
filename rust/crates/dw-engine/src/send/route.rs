@@ -87,7 +87,9 @@ use super::{Asks, FeeMode, Recipient, SendFailure, TxDraft, validate_recipients}
 use crate::coins::{CoinFilter, CoinInfo};
 use crate::hand_over::Again;
 use crate::platform::abandoned_payment::{self, To};
-use crate::platform::{BudgetPurpose, ContactError, FlowKind, Waiting, lease::Lease};
+use crate::platform::{
+    BudgetPurpose, ContactError, FlowKind, ShieldedError, Waiting, lease::Lease,
+};
 use crate::session::NetworkSession;
 use crate::{EngineError, PlatformChange, WalletId};
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
@@ -320,6 +322,9 @@ pub(crate) struct RouteAutoRuntime {
     again: AtomicBool,
     /// The routes whose automatic attempt ended for want of a peer.
     rests: Mutex<HashMap<AutoKey, Rest>>,
+    /// Since when a route's automatic step 2 waits for the answer of another
+    /// payment to its recipient ([`NetworkSession::route_awaits_answer`]).
+    awaits: Mutex<HashMap<AutoKey, Instant>>,
     /// A pass runs: [`Passing`] holds it.
     passing: AtomicBool,
     /// The attempts at a step 2 that run now.
@@ -389,7 +394,7 @@ pub(crate) struct RouteAutoRuntime {
 }
 
 impl RouteAutoRuntime {
-    fn payment(&self, wallet: WalletId, record: &RouteRecord) -> Option<Lease> {
+    pub(super) fn payment(&self, wallet: WalletId, record: &RouteRecord) -> Option<Lease> {
         let mut payments = self.payments.lock().unwrap();
         let key = (wallet, record.id.clone());
         let (recipient, amount, lease, _) = payments.get(&key)?;
@@ -439,6 +444,7 @@ impl RouteAutoRuntime {
         self.armed.lock().unwrap().remove(key);
         self.refused.lock().unwrap().remove(key);
         self.rests.lock().unwrap().remove(key);
+        self.awaits.lock().unwrap().remove(key);
     }
 
     /// Whether the route's last attempt ended for want of a peer just now and
@@ -617,6 +623,18 @@ fn waits(e: &EngineError) -> bool {
             )
     )
 }
+
+/// Another payment to the recipient stands before it, which the user is asked about.
+fn asks_about_another(e: &EngineError) -> bool {
+    matches!(
+        e,
+        EngineError::Contact(ContactError::Shielded(ShieldedError::EarlierOpen { .. }))
+    )
+}
+
+/// How often a route that waits for another payment's answer looks whether there is
+/// still a peer.
+const AWAITS_LOOK: Duration = Duration::from_secs(1);
 
 /// How long the library goes on with a transaction that was handed over: a minute,
 /// and its own 5 s for the word to get around. Tests say how long
@@ -2156,6 +2174,7 @@ impl NetworkSession {
             let weak = weak.clone();
             rt.spawn(async move {
                 if let Some(session) = weak.upgrade() {
+                    session.note_answered(txid).await;
                     session.route_accepted(txid).await;
                 }
             });
@@ -2371,6 +2390,7 @@ impl NetworkSession {
         }
         auto.rearming.store(false, Ordering::SeqCst);
         rearm?;
+        self.route_auto_answered().await;
         let armed: Vec<AutoKey> = auto.armed.lock().unwrap().iter().cloned().collect();
         if armed.is_empty() {
             return Ok(Vec::new());
@@ -2427,6 +2447,7 @@ impl NetworkSession {
             .spawn_blocking(move || this.wallet_infos())
             .await
             .map_err(|e| EngineError::Internal(e.to_string()))??;
+        self.route_auto.awaits.lock().unwrap().clear();
         for wallet in infos.into_iter().map(|i| i.wallet_id) {
             for record in self.route_records(wallet).await? {
                 let given_up = matches!(record.step1, RouteStep1::Refused { .. });
@@ -2436,6 +2457,108 @@ impl NetworkSession {
             }
         }
         Ok(())
+    }
+
+    /// Whether the ready step 2 of `view` waits: another payment to its recipient
+    /// has no answer from the network yet, which most get within seconds. For as
+    /// long as one takes at most, with a peer all the while: then it goes on, and
+    /// the user is asked. The answer, a lock or a block starts a pass, and so does
+    /// the end of that time. Nothing is signed or stored meanwhile.
+    async fn route_awaits_answer(self: &Arc<Self>, key: &AutoKey, view: &RouteView) -> bool {
+        let wallet = key.0;
+        let (to, accepted) = (&view.record.recipient, &view.accept_earlier);
+        let awaited = self.route_unanswered(wallet, to, accepted).await;
+        let mut awaits = self.route_auto.awaits.lock().unwrap();
+        // One that can't be read: the attempt says so.
+        if !awaited.unwrap_or(false) {
+            awaits.remove(key);
+            return false;
+        }
+        let left = self.route_auto.answers();
+        if let Some(since) = awaits.get(key) {
+            return since.elapsed() < left;
+        }
+        let since = Instant::now();
+        awaits.insert(key.clone(), since);
+        drop(awaits);
+        if left.is_zero() {
+            return false;
+        }
+        let (session, key) = (Arc::downgrade(self), key.clone());
+        self.rt.spawn(async move {
+            loop {
+                let rest = left.saturating_sub(since.elapsed());
+                tokio::time::sleep(rest.min(AWAITS_LOOK)).await;
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                if since.elapsed() >= left {
+                    session.hub.pump.mark_history(wallet, None);
+                    return;
+                }
+                let mut awaits = session.route_auto.awaits.lock().unwrap();
+                if awaits.get(&key) != Some(&since) {
+                    return;
+                }
+                // It waits anew with the next peer.
+                if session.route_auto_offline() {
+                    awaits.remove(&key);
+                    return;
+                }
+            }
+        });
+        true
+    }
+
+    /// Whether all that stands before a payment to `to` is that others have no
+    /// answer, of which the user was not warned (`accepted`).
+    async fn route_unanswered(
+        &self,
+        wallet: WalletId,
+        to: &str,
+        accepted: &[String],
+    ) -> Result<bool, EngineError> {
+        let accepted = abandoned_payment::accepted(accepted).map_err(ContactError::from)?;
+        let Ok(to) = super::l1_address(to, self.network.core_network()) else {
+            return Ok(false);
+        };
+        abandoned_payment::awaits_answer(self, wallet, to, &accepted).await
+    }
+
+    /// Whether an attempt that ended with `outcome` goes on with the answer of another
+    /// payment: it waited for it, and nothing else refused it. Any other end is the
+    /// attempt's own, and no answer starts another one.
+    fn route_still_awaits(&self, key: &AutoKey, outcome: &Result<RouteView, EngineError>) -> bool {
+        let mut awaits = self.route_auto.awaits.lock().unwrap();
+        if outcome.as_ref().is_err_and(asks_about_another) {
+            return awaits.contains_key(key);
+        }
+        awaits.remove(key);
+        false
+    }
+
+    /// Arms the routes again that were refused because another payment had no
+    /// answer in time, where it has one now: nobody need be asked any more.
+    async fn route_auto_answered(&self) {
+        let asked: Vec<AutoKey> = {
+            let armed = self.route_auto.armed.lock().unwrap();
+            let awaits = self.route_auto.awaits.lock().unwrap();
+            (awaits.keys().filter(|key| !armed.contains(*key)))
+                .cloned()
+                .collect()
+        };
+        for key in asked {
+            let (wallet, id) = (key.0, key.1.as_str());
+            let awaited = async {
+                let to = self.route_record(wallet, id).await?.recipient;
+                let accepted = self.route_more(wallet, id).await?.accept_earlier;
+                self.route_unanswered(wallet, &to, &accepted).await
+            };
+            if let Ok(false) = awaited.await {
+                self.route_auto.awaits.lock().unwrap().remove(&key);
+                self.route_auto.arm(key);
+            }
+        }
     }
 
     /// What a route that rests waits for, as it is now.
@@ -2502,6 +2625,9 @@ impl NetworkSession {
                 return None;
             }
         }
+        if self.route_awaits_answer(key, &view).await {
+            return None;
+        }
         let seen = match self.route_seen(wallet).await {
             Ok(seen) => seen,
             Err(e) => {
@@ -2526,7 +2652,10 @@ impl NetworkSession {
                 self.payment_waits_no_more(Waiting::route(wallet, id));
             }
             self.route_auto.armed.lock().unwrap().remove(key);
-            self.route_auto.payments.lock().unwrap().remove(key);
+            // The approval stays for an answer that comes after all.
+            if !self.route_still_awaits(key, &outcome) {
+                self.route_auto.payments.lock().unwrap().remove(key);
+            }
             if let Err(error) = &outcome {
                 self.route_auto
                     .refused
@@ -2604,13 +2733,16 @@ impl NetworkSession {
             if waits(e) {
                 tracing::debug!(error = %e, "the automatic step 2 waits for a later pass");
                 self.route_auto.armed.lock().unwrap().insert(key.clone());
-            } else if !route_answer {
+                return Some(outcome);
+            }
+            if !route_answer {
                 self.payment_waits_no_more(Waiting::route(wallet, id));
                 tracing::info!(error = %e, "the automatic step 2 was refused; Finish is offered");
                 (self.route_auto.refused.lock().unwrap())
                     .insert(key.clone(), RouteAutoRefusal::of(e));
             }
         }
+        self.route_still_awaits(key, &outcome);
         Some(outcome)
     }
 }

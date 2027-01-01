@@ -992,6 +992,9 @@ pub(crate) struct SessionHub {
     /// Tests: holds the next abandon between its plan and its sweep.
     #[cfg(test)]
     pub(crate) pause_sweep: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next answer of the network before it is noted.
+    #[cfg(test)]
+    pub(crate) pause_answer: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: the next abandon of this root fails once its sweep is stored.
     #[cfg(test)]
     pub(crate) fail_after_sweep_of: Mutex<Option<dashcore::Txid>>,
@@ -1453,6 +1456,8 @@ impl SessionHub {
             fail_after_sweep_of: Mutex::new(None),
             #[cfg(test)]
             pause_sweep: Mutex::new(None),
+            #[cfg(test)]
+            pause_answer: Mutex::new(None),
             #[cfg(test)]
             pause_abandon_skip: Default::default(),
             #[cfg(test)]
