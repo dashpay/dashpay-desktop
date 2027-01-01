@@ -90,7 +90,7 @@ impl Fixture {
 
     /// Makes `grant` the one issued for a payment of `credits` to `to`, as the
     /// app does when it issues it.
-    pub(super) fn approve(&self, grant: &str, to: u8, credits: u64) {
+    pub(super) fn name_payment(&self, grant: &str, to: u8, credits: u64) {
         self.approve_from(grant, to, credits, PaymentSource::Platform);
     }
 
@@ -107,7 +107,7 @@ impl Fixture {
         credits: u64,
         grant: &str,
     ) -> Option<Result<ContactPayOutcome, ContactError>> {
-        self.approve(grant, to, credits);
+        self.name_payment(grant, to, credits);
         self.pay_under(net, to, credits, grant)
     }
 
@@ -658,7 +658,7 @@ fn a_contact_pay_from_balance_lease_pays_once() {
     let f = fixture(false);
     let (net, _) = f.funded(DASH);
     let grant = f.op_grant(4 * debit());
-    f.approve(&grant, BOB, PAY);
+    f.name_payment(&grant, BOB, PAY);
     let lease = f
         .engine
         .block_on(f.session.begin_flow(
@@ -686,8 +686,8 @@ fn a_payout_takes_only_the_grant_issued_for_it() {
     let (net, _) = f.funded(8 * DASH);
     let grant = || f.op_grant(4 * debit());
     let (unnamed, other_contact, other_amount, other_source) = (grant(), grant(), grant(), grant());
-    f.approve(&other_contact, CAROL, PAY);
-    f.approve(&other_amount, BOB, PAY - 1);
+    f.name_payment(&other_contact, CAROL, PAY);
+    f.name_payment(&other_amount, BOB, PAY - 1);
     f.approve_from(&other_source, BOB, PAY, PaymentSource::Shielded);
     let (send, to_send) = (grant(), f.quoted_send(&net, PAY));
     (f.engine)
@@ -722,7 +722,7 @@ fn a_payout_takes_only_the_grant_issued_for_it() {
     assert!(f.payout_states().is_empty() && f.move_records().is_empty());
 
     let own = grant();
-    f.approve(&own, BOB, PAY);
+    f.name_payment(&own, BOB, PAY);
     let moved = f.move_home(&net, &own).unwrap_err();
     assert_eq!(moved.code(), "platform.grant_invalid");
     assert!(f.unused_grant(&own));
@@ -1134,7 +1134,7 @@ fn lock_order_contact_pay() {
         payee: None,
         accept_earlier: Vec::new(),
     };
-    f.approve(&call.grant, BOB, PAY);
+    f.name_payment(&call.grant, BOB, PAY);
     let (n, s) = (Arc::clone(&net), Arc::clone(&f.session));
     let paying = f.session.rt.spawn(async move {
         let w = s.wallet(&id).await.unwrap();
@@ -1194,7 +1194,7 @@ fn two_payouts_at_once_sign_once() {
     net.then(Act::Lost);
     let grants = [f.op_grant(debit()), f.op_grant(debit())];
     for grant in &grants {
-        f.approve(grant, BOB, PAY);
+        f.name_payment(grant, BOB, PAY);
     }
     let spawn = |grant: &String| {
         let call = PayCall {
