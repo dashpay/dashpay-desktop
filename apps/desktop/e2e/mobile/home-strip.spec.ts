@@ -99,6 +99,7 @@ for (const width of [320, 360])
             f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: summary.walletId, balances: summary.balances });
           }, unconfirmed);
           await expect(pending).not.toHaveText(said);
+          await expect(pending).not.toHaveText("");
           await settle(page);
           const { wrong, smallest } = await read(page);
           found.push(...wrong.map((what) => `${unconfirmed} on its way in ${unit}: ${what}`));
