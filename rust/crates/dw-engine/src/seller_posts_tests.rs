@@ -378,24 +378,20 @@ fn only_that_payments_abandon_waits() {
         let [posted, other, third] = [0, 1, 2].map(|n| wallet.waiting(n));
         let post = wallet.post(&posted).unwrap();
         let session = wallet.session();
+        // An abandon that waited would return only once the post had ended or was given up.
+        let still_posted =
+            || wallet.row(&posted) == Some(Unconfirmed) && wallet.post(&posted).is_none();
         let abandon = session.abandon_transaction(wallet.id, other.txid());
-        let limit = Duration::from_millis(900);
-        let done = wallet
-            .engine
-            .block_on(async { tokio::time::timeout(limit, abandon).await });
-        done.expect("another payment's abandon does not wait")
-            .unwrap();
-        let (removed, dropped_first) = wallet.engine.block_on(async {
-            let ends = async {
-                tokio::time::sleep(Duration::from_millis(1_000)).await;
-                let gone = (session.hub.history.get(&wallet.id, &third.txid()))
-                    .is_some_and(|e| e.is_abandoned());
-                post.end(answer == Answer::Confirms).await;
-                gone
-            };
-            tokio::join!(session.drop_unconfirmed(Some(wallet.id)), ends)
+        wallet.engine.block_on(abandon).unwrap();
+        assert!(still_posted(), "{answer:?}: another's abandon doesn't wait");
+        let (s, id) = (Arc::clone(&session), wallet.id);
+        let removing = (session.rt).spawn(async move { s.drop_unconfirmed(Some(id)).await });
+        eventually("the third is removed", || {
+            wallet.row(&third) == Some(Abandoned)
         });
-        assert!(dropped_first, "{answer:?}: the others don't wait");
+        assert!(still_posted(), "{answer:?}: the others don't wait");
+        wallet.engine.block_on(post.end(answer == Answer::Confirms));
+        let removed = wallet.engine.block_on(removing).unwrap();
         let (count, stays) = match answer {
             Answer::Confirms => (1, Unconfirmed),
             _ => (2, Abandoned),
