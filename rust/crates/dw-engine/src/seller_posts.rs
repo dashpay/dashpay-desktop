@@ -196,9 +196,10 @@ impl NetworkSession {
     pub(crate) fn network_settled(&self, wallet: WalletId, txid: &Txid) -> bool {
         self.network_has(wallet, txid)
             && (self.hub.history).read_wallet(&wallet, |h| {
-                h.txs
-                    .get(txid)
-                    .is_some_and(crate::history::TxEntry::network_settled)
+                let doubted = h.fork_unverified.contains(txid) || h.defeats.contains_key(txid);
+                (h.txs.get(txid)).is_some_and(|e| {
+                    e.context.is_chain_locked() || (e.network_settled() && !doubted)
+                })
             })
     }
 

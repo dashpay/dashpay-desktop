@@ -829,6 +829,56 @@ fn a_transfer_keeps_its_record_out_while_it_is_being_stopped() {
     fx.assert_reads_sent();
 }
 
+impl Fx {
+    /// A stopped lock, in a block or not, whose only InstantSend lock is one of an
+    /// unverified row. It is not read.
+    fn stopped_with_a_doubt(in_a_block: bool) -> Self {
+        let fx = Self::new(Kind::Shield);
+        fx.stop();
+        rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+        if in_a_block {
+            fx.headers(true);
+            fx.mine_lock();
+        }
+        let doubt = |h: &mut crate::history::WalletHistory| {
+            h.txs.get_mut(&fx.txid()).unwrap().instant_locked = true;
+            h.fork_unverified.insert(fx.txid());
+        };
+        fx.session.hub.history.with_wallet(fx.id, doubt);
+        fx.session.leases.request_resume(Some(fx.id));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(!fx.may_be_read());
+        assert_eq!(fx.peer.got(), []);
+        fx
+    }
+}
+
+/// An InstantSend lock that only an unverified row names doesn't settle a stopped lock,
+/// in a block either: its ChainLock does.
+#[test]
+fn a_stopped_transfer_with_an_unverified_lock_waits_for_its_chain_lock() {
+    let fx = Fx::stopped_with_a_doubt(true);
+    fx.chain_lock_it();
+    fx.assert_reads_sent();
+}
+
+/// So does the network's InstantSend lock, heard once.
+#[test]
+fn a_stopped_transfer_with_an_unverified_lock_is_read_once_it_is_heard() {
+    let fx = Fx::stopped_with_a_doubt(false);
+    fx.instant_locked();
+    fx.assert_reads_sent();
+}
+
+/// In a block, too, an attempt follows, though nothing else tells the wallet.
+#[test]
+fn a_heard_lock_starts_an_attempt_at_a_stopped_transfer() {
+    let fx = Fx::stopped_with_a_doubt(true);
+    lock_heard(&fx.session, &fx.lock);
+    eventually("an attempt goes through", || fx.peer.got() == [fx.txid()]);
+    assert!(fx.may_be_read());
+}
+
 #[test]
 fn a_stopped_transfer_to_shielded_is_read_after_a_start() {
     read_after_a_start(Kind::Shield, false);

@@ -1528,6 +1528,30 @@ impl SessionHub {
         })
     }
 
+    /// The network's InstantSend lock of `txid` was heard: a wallet whose asset lock it
+    /// is may have known one it couldn't trust, and no wallet event tells it.
+    fn resume_heard_lock(&self, txid: Txid) {
+        use dashcore::transaction::TransactionPayload::AssetLockPayloadType;
+        let Some(leases) = self.lease_table() else {
+            return;
+        };
+        let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
+            .keys()
+            .copied()
+            .collect();
+        for wallet in wallets {
+            let locks = self.history.read_wallet(&wallet, |h| {
+                (h.txs.get(&txid)).is_some_and(|e| {
+                    let payload = &e.tx.special_transaction_payload;
+                    matches!(payload, Some(AssetLockPayloadType(_)))
+                })
+            });
+            if locks {
+                leases.request_resume(Some(wallet));
+            }
+        }
+    }
+
     fn lease_table(&self) -> Option<Arc<crate::platform::lease::LeaseTable>> {
         self.leases.get().and_then(std::sync::Weak::upgrade)
     }
@@ -4348,8 +4372,11 @@ impl EventHandler for SessionHub {
         } = event
         {
             self.held_lock_heard(instant_lock);
-            let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
-            self.fan_out_lock(instant_lock, &unloaded, true);
+            {
+                let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
+                self.fan_out_lock(instant_lock, &unloaded, true);
+            }
+            self.resume_heard_lock(instant_lock.txid);
         }
         if let SyncEvent::TransactionBroadcastResult {
             txid,
