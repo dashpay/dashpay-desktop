@@ -5,7 +5,7 @@ import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID } from "../src/fixture/scenarios"
 import { checkUsername } from "../src/fixture/registration";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { foundElsewhere, payFrom, payFromDashWallet, platformRunFails, setDash, setShielded, shieldedRunFails } from "./dashpay";
+import { foundElsewhere, payFrom, payFromDashWallet, platformRunFails, setDash, setShielded, shieldedRunFails, splitDash } from "./dashpay";
 import { armed, artifactPath, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, network, trackPageErrors, type Theme } from "./helpers";
 
 // DP1-09: the username registration wizard on the fixture backend, by parity ID: IOS-066 (choose
@@ -852,6 +852,18 @@ test("D5: a shortfall against what the wallet can spend holds Confirm & pay", as
   // The Dash is spent elsewhere meanwhile.
   await setDash(page, 0);
   await expect(page.getByTestId("registration-shortfall")).toHaveText("You need at least 0.030412 tDASH to create this username.");
+  await armed(page.getByTestId("registration-pay"));
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+});
+
+test("a balance in more small coins than one payment takes holds Confirm & pay, and says to combine them", async ({ page }) => {
+  await open(page, "dashpay-no-identity");
+  await toJoin(page);
+  await page.getByTestId("join-create").click();
+  await payFromDashWallet(page);
+  await chooseName(page, LABEL);
+  await splitDash(page, 120);
+  await expect(page.getByTestId("registration-shortfall")).toHaveText("This payment would use too many coins at once. Send Dash to your own wallet first to combine them, then try again.");
   await armed(page.getByTestId("registration-pay"));
   await expect(page.getByTestId("registration-pay")).toBeDisabled();
 });

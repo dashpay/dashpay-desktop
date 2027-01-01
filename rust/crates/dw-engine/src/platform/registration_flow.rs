@@ -67,7 +67,7 @@ use super::flows::{BudgetPurpose, LeaseStateView};
 use super::identity_writes::identity_locks;
 use super::invitation_check::Voucher;
 use super::invitations::{InvitationInvalidReason, InvitationStatus};
-use super::lease::mode_b::TrackedRow;
+use super::lease::mode_b::{LockFee, TrackedRow};
 use super::lease::{CallPermit, CallStep, CallStepStatus, DraftKey, FundingKey, Lease, LeaseTable};
 use super::names::{self, Lookup, NameOutcome, UsernameCheck};
 use super::platform_moves::{PlanFund, PlanWrite, PlanWriter, RegisterAsk, RegisterOutcome};
@@ -139,14 +139,6 @@ const NETWORK_RETRY_MIN: Duration = Duration::from_secs(2);
 const LOCK_WRITE_TRIES: u32 = 3;
 const LOCK_WRITE_RETRY: Duration = Duration::from_millis(100);
 const NETWORK_RETRY_MAX: Duration = Duration::from_secs(60);
-
-/// Mode B's worst-case funding fee (E0-04 §2a.3) of a lock from `inputs`
-/// coins. The funding permit charges the bound of the coins it reads
-/// (`fee_bound_worst` in `lease/mode_b.rs`), so a quote's grant covers it
-/// while the lock takes no more of them (DP1-09 D29).
-pub(crate) fn fee_bound_worst(inputs: usize) -> u64 {
-    crate::fees::asset_lock_fee_bound(inputs)
-}
 
 /// The funding step id (E0-04 §7.6), which `dispatch_status` and
 /// `DispatchResolved` name.
@@ -308,10 +300,9 @@ pub(crate) trait RegistrationLib: Send + Sync {
     /// The wallet's identities: (index, base58 id).
     fn identities(&self) -> impl Future<Output = Result<Vec<(u32, String)>, PlatformError>> + Send;
     fn spendable(&self) -> impl Future<Output = Result<Spendable, PlatformError>> + Send;
-    /// The fee quote of a lock of `duffs` ([`fee_bound_worst`]).
-    fn fee_bound(&self, _duffs: u64) -> impl Future<Output = Result<u64, PlatformError>> + Send {
-        async { Ok(fee_bound_worst(self.spendable().await?.inputs)) }
-    }
+    /// The fee quote of a lock of `duffs`. One of too many coins is no error:
+    /// the quote also sizes the grant that finishes a lock already sent.
+    fn fee_bound(&self, duffs: u64) -> impl Future<Output = Result<LockFee, PlatformError>> + Send;
     /// A replay read live (0.1.x-bal §1), whose re-credits read held (no
     /// `CoinsLocked`): `ContextUnavailable` while one runs (a sync wait),
     /// `RescanInterrupted` while a rescan the user stopped must run again.
@@ -2585,7 +2576,7 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
             Ok(fee) => fee,
             Err(e) => return Ok(self.failed(&e)),
         };
-        let needed = lock_duffs.saturating_add(fee);
+        let needed = lock_duffs.saturating_add(fee.duffs);
         let remaining = match lease.available(BudgetPurpose::Funding) {
             Ok(remaining) => remaining,
             Err(e) => return Ok(self.failed(&e.into())),
@@ -2621,6 +2612,9 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
                 .code(),
                 true,
             ));
+        }
+        if let Some(n) = fee.too_many {
+            return Ok(self.failed(&super::lock_inputs::too_many(Some(n))));
         }
         if self.lib.no_peers() {
             return Ok(Step::Wait(RegistrationWait::Sync));
@@ -4454,8 +4448,8 @@ impl RegistrationLib for PwLib {
         Ok(spendable_of(&snapshot))
     }
 
-    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet_id, duffs).await
+    async fn fee_bound(&self, duffs: u64) -> Result<LockFee, PlatformError> {
+        self.session.lock_fee(self.wallet_id, duffs).await
     }
 
     async fn replay_refusal(&self) -> Option<PlatformError> {

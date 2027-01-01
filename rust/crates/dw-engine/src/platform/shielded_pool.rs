@@ -294,13 +294,7 @@ pub(super) const CORE_FEE_PER_BYTE: u32 =
     dpp::state_transition::identity_credit_withdrawal_transition::MIN_CORE_FEE_PER_BYTE;
 /// How long `resume_shield` waits for a lock's proof.
 const RESUME_PROOF_WAIT: Duration = Duration::from_secs(30);
-/// The most coins a shield's asset lock may spend. Its InstantSend proof
-/// carries the whole transaction, which stops fitting a transition from
-/// about 65 inputs, and a fresh lock's first apply carries its InstantSend
-/// proof (a ChainLock one only once the lock is chain-locked locally, its
-/// InstantSend wait timed out, or Platform refused the InstantSend
-/// signature), so a bigger lock would stall (0.2 design review X1b-2).
-pub(crate) const MAX_LOCK_INPUTS: usize = 50;
+pub(crate) use super::lock_inputs::MAX_INPUTS as MAX_LOCK_INPUTS;
 /// How long an apply waits for a ChainLock proof when Platform refuses the
 /// lock's InstantSend one (the library's `cl_wait`, `None` being for ever):
 /// past it the library answers a timeout, nothing is dropped mid-call, and
@@ -3384,22 +3378,6 @@ async fn pending_shields(lib: &impl ShieldedLib) -> Result<Vec<PendingShield>, S
     Ok(out)
 }
 
-/// The fewest of `coins` that cover `duffs`, largest first: the fewest
-/// inputs a lock of `duffs` can have (the library's selection may take
-/// more).
-fn fewest_inputs(coins: &[u64], duffs: u64) -> usize {
-    let mut coins = coins.to_vec();
-    coins.sort_unstable_by(|a, b| b.cmp(a));
-    let mut sum = 0u64;
-    for (n, value) in coins.iter().enumerate() {
-        if sum >= duffs {
-            return n;
-        }
-        sum = sum.saturating_add(*value);
-    }
-    coins.len()
-}
-
 /// What a shield of `duffs` needs, checked by the quote and by the shield
 /// under the wallet's shielded lock.
 async fn shield_plan(
@@ -3422,7 +3400,7 @@ async fn shield_plan(
     if spendable.protected > 0 {
         return Err(ShieldedError::CoinsLocked);
     }
-    let inputs = fewest_inputs(&lib.coin_values().await?, total_duffs);
+    let inputs = crate::fees::asset_lock_count(&lib.coin_values().await?, duffs);
     if inputs > MAX_LOCK_INPUTS {
         return Err(ShieldedError::TooManyInputs {
             inputs: inputs as u64,

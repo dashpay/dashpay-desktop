@@ -7288,11 +7288,10 @@ fn the_rest_clock_survives_a_reopen_never_moves_and_a_bad_row_fails_it() {
 fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     let fx = Fixture::new(0);
     let lib = Arc::new(FakeShielded {
-        // 100 coins of 30,000 duffs.
-        coins: vec![30_000; 100],
+        coins: vec![100_000; 51],
         spendable: Spendable {
-            duffs: 3_000_000,
-            inputs: 100,
+            duffs: 5_100_000,
+            inputs: 51,
             protected: 0,
             held_duffs: 0,
             held_reason: None,
@@ -7305,9 +7304,10 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
             pool::shield_quote(&s, wallet, &*lib, duffs).await
         })
     };
-    // 50 coins cover `most` and its fee exactly; one duff more takes 51.
-    let most = 50 * 30_000 - LOCK_FEE;
     assert_eq!(MAX_LOCK_INPUTS, 50);
+    // 50 coins cover `most` and the fee of 50; one duff more takes 51.
+    let most = 5_000_000 - crate::fees::asset_lock_drain_fee(50);
+    quote(4_240_000).unwrap();
     quote(most).unwrap();
     assert_eq!(
         quote(most + 1).unwrap_err(),
@@ -7318,7 +7318,7 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     );
     // Larger coins first: one big coin covers it.
     let lib = Arc::new(FakeShielded {
-        coins: [vec![30_000; 99], vec![2_000_000]].concat(),
+        coins: [vec![100_000; 50], vec![5_000_000]].concat(),
         ..FakeShielded::default()
     });
     let wallet = fx.wallet;

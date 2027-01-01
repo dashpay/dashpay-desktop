@@ -21,6 +21,18 @@ export const LOCK_INPUT_FEE = drainFee(1) - drainFee(0);
 /** The most a lock of a fixed amount from one coin costs (`asset_lock_fee_bound`). */
 export const LOCK_FEE_DUFFS = drainFee(1) + 18_200;
 
+/** What a lock of `duffs` takes of coins worth `amounts`, and the most it costs (`asset_lock_coins`): the fewest that pay
+ * it, the largest first, and no more than they leave. */
+export function lockCoins(amounts: readonly number[], duffs: number): { inputs: number; feeDuffs: number; paid: boolean } {
+  const sorted = [...amounts].sort((a, b) => b - a);
+  let inputs = 0;
+  let sum = 0;
+  while (inputs < sorted.length && (inputs === 0 || sum < duffs + drainFee(inputs))) sum += sorted[inputs++];
+  const paid = sum >= duffs + drainFee(inputs);
+  const bound = drainFee(Math.max(1, inputs)) + 18_200;
+  return { inputs, feeDuffs: paid ? Math.min(bound, sum - duffs) : bound, paid };
+}
+
 /** Fixed "now": Tuesday 6 October 2026, 12:00 local time. */
 export const FIXTURE_NOW = new Date(2026, 9, 6, 12, 0, 0);
 

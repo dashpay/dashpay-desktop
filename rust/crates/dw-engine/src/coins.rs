@@ -519,9 +519,9 @@ impl CoinSnapshot {
     /// costs.
     pub(crate) fn lock_coins(&self, duffs: u64) -> (HashSet<OutPoint>, u64) {
         let policy = self.funding_policy();
-        let (taken, fee) = crate::fees::asset_lock_coins(&policy.free, duffs);
-        let coins = taken.into_iter().map(|c| c.0).chain(policy.tracked);
-        (coins.collect(), fee)
+        let lock = crate::fees::asset_lock_coins(&policy.free, duffs);
+        let coins = lock.coins.into_iter().map(|c| c.0).chain(policy.tracked);
+        (coins.collect(), lock.fee)
     }
 
     /// The coins no lock, reservation or hold keeps back: all a library
@@ -595,6 +595,25 @@ struct TempUtxoLocks {
     rt: tokio::runtime::Handle,
 }
 
+/// Runs `change`, which locks or unlocks coins of `core`, with the coins set
+/// aside. The library recounts every balance for each coin it holds whose lock
+/// changes, seconds for thousands of them; the one recount here gives each coin
+/// its flag from the lock set.
+fn with_one_recount<R>(
+    core: &mut ManagedWalletInfo,
+    change: impl FnOnce(&mut ManagedWalletInfo) -> R,
+) -> R {
+    let coins: Vec<_> = (core.accounts.all_funding_accounts_mut().into_iter())
+        .map(|a| std::mem::take(&mut a.utxos))
+        .collect();
+    let changed = change(core);
+    for (account, coins) in (core.accounts.all_funding_accounts_mut().into_iter()).zip(coins) {
+        account.utxos = coins;
+    }
+    core.update_balance();
+    changed
+}
+
 /// Takes `outpoints` out of wallet `wallet_id`'s lock set, held or spent
 /// since; returns the wallet, its balances recomputed.
 fn unlock_temp_utxos<'a>(
@@ -605,10 +624,11 @@ fn unlock_temp_utxos<'a>(
     outpoints: &[OutPoint],
 ) -> Option<&'a ManagedWalletInfo> {
     let info = wm.get_wallet_info_mut(wallet_id)?;
-    for op in outpoints {
-        info.core_wallet.unlock_outpoint(op);
-    }
-    info.core_wallet.update_balance();
+    with_one_recount(&mut info.core_wallet, |core| {
+        for op in outpoints {
+            core.unlock_outpoint(op);
+        }
+    });
     Some(&info.core_wallet)
 }
 
@@ -1071,7 +1091,8 @@ fn collect(
 }
 
 /// The inputs of the tracked asset locks that may be sent (`Built`,
-/// `Broadcast`): reserved for them (module doc).
+/// `Broadcast`): reserved for them (module doc). A lock that Repair took back
+/// for good is left out by the caller.
 pub(crate) fn pending_lock_inputs<'a>(
     locks: impl IntoIterator<Item = &'a platform_wallet::TrackedAssetLock>,
 ) -> HashSet<OutPoint> {
@@ -1565,9 +1586,11 @@ impl NetworkSession {
             let info = guard
                 .get_wallet_info_mut(&fence.wallet.0)
                 .ok_or_else(|| EngineError::WalletNotFound(fence.wallet.to_string()))?;
-            let locked: Vec<OutPoint> = (held.into_iter())
-                .filter(|op| info.core_wallet.lock_outpoint(*op))
-                .collect();
+            let locked: Vec<OutPoint> = with_one_recount(&mut info.core_wallet, |core| {
+                (held.into_iter())
+                    .filter(|op| core.lock_outpoint(*op))
+                    .collect()
+            });
             if !locked.is_empty() {
                 self.hub.hold_balance(fence.wallet);
             }
@@ -1637,6 +1660,7 @@ impl NetworkSession {
         if !self.gate.is_paused() {
             self.spends.releases_settled(&wallet_id).await;
         }
+        let taken_back = self.leases.locks_taken_back(wallet_id);
         let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates, own)) = {
             let state = crate::wallet_read::info_of(wallet).await?;
             let again = again.map(|tx| crate::withhold::SentAgain { tx, origins: false });
@@ -1657,7 +1681,10 @@ impl NetworkSession {
             let unseen = unseen_collateral_sized(&self.hub.history, wallet_id, &snapshot.coins);
             (
                 snapshot,
-                pending_lock_inputs(state.tracked_asset_locks.values()),
+                pending_lock_inputs(
+                    (state.tracked_asset_locks.values())
+                        .filter(|l| !taken_back.contains(&l.out_point.txid)),
+                ),
                 unseen,
                 state
                     .core_wallet
@@ -2664,6 +2691,43 @@ mod tests {
         assert_eq!(relocked, Some(true));
         assert_eq!(after, Some(false));
         assert_eq!(balance.1, balance.0);
+    }
+
+    /// Locks and unlocks with one recount leave the wallet as the library's own
+    /// do, which recount for each coin.
+    #[test]
+    fn one_recount_leaves_what_one_for_each_coin_does() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        let coins = [
+            f.credit(1, 100_000_000),
+            f.credit(2, DENOMINATION),
+            f.credit(3, 70_000),
+            OutPoint::new(Txid::from_byte_array([9; 32]), 0),
+        ];
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let inner = Arc::clone(&s);
+        let core = (f.engine)
+            .block_on(s.on_runtime(async move {
+                let wallet = inner.wallet(&w).await.unwrap();
+                Ok(wallet.state().await.core_wallet.clone())
+            }))
+            .unwrap();
+        let seen = |core: &ManagedWalletInfo| {
+            let utxos: Vec<_> = (core.accounts.all_funding_accounts().into_iter())
+                .flat_map(|a| a.utxos.values().map(|u| (u.outpoint, u.is_locked)))
+                .collect();
+            let (locked, balance) = (core.locked_outpoints().clone(), core.balance());
+            (utxos, locked, format!("{balance:?}"))
+        };
+        let (mut one, mut each) = (core.clone(), core);
+        let took = with_one_recount(&mut one, |c| coins.map(|o| c.lock_outpoint(o)));
+        assert_eq!(took, coins.map(|o| each.lock_outpoint(o)));
+        assert_eq!(took, [true; 4]);
+        assert_eq!(seen(&one), seen(&each));
+        assert_eq!(seen(&one).0.iter().filter(|u| u.1).count(), 3);
+        with_one_recount(&mut one, |c| c.unlock_outpoint(&coins[1]));
+        each.unlock_outpoint(&coins[1]);
+        assert_eq!(seen(&one), seen(&each));
     }
 
     /// A denomination the wallet's lock set already held before a funding

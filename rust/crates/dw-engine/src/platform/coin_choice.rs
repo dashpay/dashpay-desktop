@@ -73,7 +73,8 @@ pub(crate) fn plan(read: &ChosenCoins, duffs: u64) -> Result<ChoicePlan, Shielde
     if read.unusable > 0 {
         return Err(ShieldedError::CoinsLocked);
     }
-    let (taken, fee_duffs) = crate::fees::asset_lock_coins(&read.coins, duffs);
+    let lock = crate::fees::asset_lock_coins(&read.coins, duffs);
+    let (taken, fee_duffs) = (lock.coins, lock.fee);
     let total_duffs = duffs.saturating_add(fee_duffs);
     let available = (read.coins.iter()).fold(0u64, |sum, c| sum.saturating_add(c.1));
     if available < total_duffs {

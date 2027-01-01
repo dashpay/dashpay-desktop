@@ -458,7 +458,9 @@ recovery payload, `PreFence` seeding, restore and pending-spend re-fencing at lo
 - **Status.** `dispatch_status`, `funds_committed`, `WillBeSent` and `DispatchResolved` are derived as §2a.5 says.
 - **Funding cap.** The engine refuses a call whose `amount + fee_bound_worst` exceeds the funding budget, where
   `fee_bound_worst` is the most a lock of `amount` costs from the fewest of the wallet's free coins that pay it; the
-  others are locked for the build. A dearer build is refused unsigned (`coins_changed`). The
+  others are locked for the build. Where those coins leave less than that beyond `amount`, it is what they leave, as
+  long as it pays the fee without change. An identity's lock that needs more than 50 coins is refused here
+  (`lock_inputs::too_many`). A dearer build is refused unsigned (`coins_changed`). The
   exact debit is checked only in Mode A (at `register`).
 - **No funding build over a possibly-sent row** (review Opus r2 4c). No library funding call starts while the wallet
   has a tracked `Built` or `Broadcast` row without a proof that the catch-up has not yet resumed. Otherwise the
@@ -714,7 +716,8 @@ call permit when its task lands.
 - Repair's self-spend spends one coin of each lock of the step, and more of the funding accounts' coins only while
   those don't pay its fee (100 duffs/byte), the tracked locks' inputs exempt from their reservation on this path
   only, to a fresh receive address. A later self-spend of the step takes the same coin of a lock again, so only one
-  of the two can confirm. It is refused while any spend of the funding
+  of the two can confirm. Once it is ChainLocked the lock's other coins are free (`LeaseTable::locks_taken_back`),
+  though a registration's row stays tracked. It is refused while any spend of the funding
   accounts' coins is not ChainLocked, and unless it takes an input of every lock the step's calls signed (row or
   not) and of every tracked `Built`/`Broadcast` row of the step.
 - BL-76 (H12): the session hub feeds `note_seen` an InstantSend lock (also a transaction first seen through its

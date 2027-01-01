@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::errors::{NameError, PlatformError, RegistrationError};
 use super::flows::{BudgetPurpose, FlowKind};
-use super::lease::mode_b::{TrackedRow, TrackedStatus, index_trusted};
+use super::lease::mode_b::{LockFee, TrackedRow, TrackedStatus, index_trusted};
 use super::lease::{CallPermit, FundingKey, Lease, StoredLock};
 use super::names::{self, Lookup, NameAvailability, NameOutcome, UsernameCheck};
 use super::recovery::{BoxedFuture, MockPlatform};
@@ -630,6 +630,8 @@ struct World {
     lock_input: Option<OutPoint>,
     profile_updates: u32,
     spendable: Spendable,
+    /// The coins a lock needs, when those are too many.
+    too_many: Option<usize>,
     funds: u32,
     identity_creates: u32,
     fund_script: Option<FundScript>,
@@ -932,6 +934,15 @@ impl RegistrationLib for Fake {
             }
         }
         Ok(self.w().spendable)
+    }
+
+    /// Of a lock that takes every coin.
+    async fn fee_bound(&self, _duffs: u64) -> Result<LockFee, PlatformError> {
+        let w = self.w();
+        Ok(LockFee {
+            duffs: crate::fees::asset_lock_fee_bound(w.spendable.inputs),
+            too_many: w.too_many,
+        })
     }
 
     async fn replay_refusal(&self) -> Option<PlatformError> {
@@ -2196,7 +2207,7 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
         .unwrap();
     assert!(!quote.contested);
     assert_eq!(quote.lock_duffs, flow::LOCK_DUFFS);
-    assert_eq!(quote.fee_duffs, flow::fee_bound_worst(2));
+    assert_eq!(quote.fee_duffs, crate::fees::asset_lock_fee_bound(2));
     assert_eq!(quote.total_duffs, quote.lock_duffs + quote.fee_duffs);
     assert_eq!(
         quote.grant.max_duffs,
@@ -2368,7 +2379,7 @@ fn a_late_shortfall_reports_the_held_coin_on_the_registration() {
     assert_eq!(failure.code, "registration.funding_insufficient");
     assert_eq!(
         failure.needed,
-        Some(flow::LOCK_DUFFS + flow::fee_bound_worst(1))
+        Some(flow::LOCK_DUFFS + crate::fees::asset_lock_fee_bound(1))
     );
     assert_eq!(failure.available, Some(0));
     assert_eq!(failure.held, Some(COIN));
@@ -5582,6 +5593,76 @@ fn small_coins(f: &Fixture, wallet: &platform_wallet::PlatformWallet, value: u64
             })
             .collect()
     })
+}
+
+/// A registration that needs more coins than a lock may spend says so at its
+/// quote. The quote still has its grant, which finishes one already paid.
+#[test]
+fn a_quote_says_that_a_registration_needs_51_coins() {
+    let f = fixture(false);
+    let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
+    let quote = || {
+        let lib = f.pw_lib(&wallet);
+        (f.engine
+            .block_on(registration::quote(&lib, &request(PLAIN))))
+        .unwrap()
+    };
+    small_coins(&f, &wallet, 74_000);
+    let many = quote();
+    assert!(many.too_many_coins);
+    assert!(many.grant.max_credits > 0);
+    assert!(many.available_duffs >= many.total_duffs);
+    f.coin();
+    assert!(!quote().too_many_coins, "one coin pays it");
+}
+
+/// Its start is refused with the way to combine them, and pays nothing.
+#[test]
+fn a_start_of_too_many_coins_is_refused() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().too_many = Some(51);
+    let grant = f.grant(COIN, 10 * COIN * 1000, f.credential());
+    let refused = f.engine.block_on(registration::start(
+        &f.session,
+        f.wallet,
+        Arc::clone(&lib),
+        request(PLAIN),
+        grant.clone(),
+    ));
+    match refused {
+        Err(RegistrationError::Platform(PlatformError::InvalidArgument { detail })) => {
+            assert!(
+                detail.contains("51 coins") && detail.contains("combine them"),
+                "{detail}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(lib.w().funds, 0);
+}
+
+/// A registration that waits unpaid while the wallet's coins change is
+/// refused at its funding step too, and its Continue pays once they are
+/// combined.
+#[test]
+fn a_funding_step_of_too_many_coins_pays_nothing() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().too_many = Some(51);
+    let draft = f.insert(core_row(PLAIN));
+    f.drive(&lib, draft, Some(f.lease()), false);
+    let status = f.status(&lib, draft);
+    assert!(!status.funds_committed);
+    let failure = status.failure.unwrap();
+    assert_eq!(
+        (failure.code.as_str(), failure.retryable),
+        ("invalid_argument", true)
+    );
+    assert_eq!(lib.w().funds, 0);
+    lib.w().too_many = None;
+    f.drive(&lib, draft, Some(f.lease()), false);
+    assert_eq!((phase(&f.row(draft)), lib.w().funds), (Phase::Done, 1));
 }
 
 /// 0.1.x row 62: 51 coins of 74,000 duffs. 41 reach the 3,000,000-duff lock,

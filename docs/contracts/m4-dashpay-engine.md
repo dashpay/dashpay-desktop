@@ -3102,6 +3102,7 @@ pub struct RegistrationQuote {
     pub remaining_credits: u64,
     pub writes_credits: u64,
     pub available_duffs: u64,
+    pub too_many_coins: bool,
     pub grant: GrantRequest,
     pub readiness: Option<ShieldedReadiness>,
     pub platform: Option<PlatformRegistrationQuote>,
@@ -6622,3 +6623,8 @@ section. The choice is kept in `<data root>/network.json` (`dw_engine::network_c
     `set_sync_on_hold(false)` no other payment begins, of the same wallet either
     (`platform.sync_not_ready{onHold}`): one payment holds a stop back, never a chain of them. The user's own moves
     neither wait nor are refused. `stop_spv`, which the user asks for, looks at none of this.
+119. **A registration that would spend too many coins.** `RegistrationQuote` gains `too_many_coins`: for `CoreBalance`
+    funding, the lock would need more than 50 of the wallet's coins. The quote doesn't refuse it, as its `grant` also
+    sizes the one that finishes a lock already sent. `start_registration` refuses it (`invalid_argument`, with the
+    advice to combine the coins first) and so does the funding step (a retryable `invalid_argument` failure); a top-up's
+    quote refuses it itself. Hosts show the advice in place of Confirm, and on Continue of a row that hasn't paid.

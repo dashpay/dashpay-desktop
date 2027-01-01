@@ -2992,6 +2992,13 @@ fn a_top_up_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     let s = Arc::clone(session);
     let (funded, released, outcome, budget, stuck, next) = engine.block_on(async move {
         let (_, lib) = PwLib::open(&s, wallet).await.unwrap();
+        // The quote refuses it already.
+        match TopUpLib::fee_bound(&lib, DUFFS).await {
+            Err(PlatformError::InvalidArgument { detail }) => {
+                assert!(detail.contains("51 coins"), "{detail}")
+            }
+            other => panic!("{other:?}"),
+        }
         let lease = (s.begin_lease(wallet, FlowKind::TopUp, &[grant]).await).unwrap();
         let before = lease.available(BudgetPurpose::Funding).unwrap();
         assert!(s.leases.refresh_funding(wallet).await);

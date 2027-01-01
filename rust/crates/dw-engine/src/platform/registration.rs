@@ -199,6 +199,9 @@ pub struct RegistrationQuote {
     /// (`registration.funding_insufficient`). 0 for funding that is not the
     /// Core balance.
     pub available_duffs: u64,
+    /// The lock would spend more coins than it may: `start_registration`
+    /// refuses it. The grant stands for finishing a lock already sent.
+    pub too_many_coins: bool,
     /// The grant to ask for: `max_duffs` covers `total_duffs` (one duff
     /// more for a lock, which the identity step's proof signer needs left
     /// once the funding charged the total), and `max_credits` the identity
@@ -548,6 +551,8 @@ struct Plan {
     profile: Option<ProfileRecord>,
     lock_duffs: u64,
     fee_duffs: u64,
+    /// The coins the lock needs, when those are more than it may spend.
+    too_many: Option<usize>,
     /// IdentityCreate (when funded here), the names and the profile.
     credits: u64,
     /// The credits the identity will hold before those writes.
@@ -631,6 +636,7 @@ async fn plan<L: RegistrationLib>(
         profile,
         lock_duffs: 0,
         fee_duffs: 0,
+        too_many: None,
         credits,
         credits_held: 0,
         available_duffs: 0,
@@ -651,10 +657,12 @@ async fn plan<L: RegistrationLib>(
             // A lock always covers what it is meant to pay for.
             let lock_duffs = floor.max(credits.div_ceil(flow::CREDITS_PER_DUFF));
             let spendable = lib.spendable().await?;
+            let fee = lib.fee_bound(lock_duffs).await?;
             Ok(Plan {
                 funding: Funding::CoreBalance { lock_duffs },
                 lock_duffs,
-                fee_duffs: lib.fee_bound(lock_duffs).await?,
+                fee_duffs: fee.duffs,
+                too_many: fee.too_many,
                 credits,
                 credits_held: lock_duffs.saturating_mul(flow::CREDITS_PER_DUFF),
                 available_duffs: spendable.duffs,
@@ -1023,6 +1031,7 @@ pub(crate) async fn quote<L: RegistrationLib>(
         remaining_credits: plan.credits_held.saturating_sub(plan.credits),
         writes_credits: plan.credits,
         available_duffs: plan.available_duffs,
+        too_many_coins: plan.too_many.is_some(),
         grant: GrantRequest {
             max_duffs: total_duffs.saturating_add(proof_authority),
             max_credits,
@@ -1444,6 +1453,9 @@ pub(crate) async fn start_past<L: RegistrationLib + 'static>(
                 held_reason: plan.held_reason,
             });
         }
+        if let Some(n) = plan.too_many {
+            return Err(super::lock_inputs::too_many(Some(n)).into());
+        }
     }
     // D8: a claim's grant carries no duffs, so its lease has no funding
     // signer; nor does a Platform- or Shielded-funded row's (C-funding F5).
@@ -1628,7 +1640,7 @@ pub(crate) async fn statuses<L: RegistrationLib>(
                     };
                     if let Some(s) = s {
                         needed = (lib.fee_bound(lock_duffs).await.ok())
-                            .map(|fee| lock_duffs.saturating_add(fee));
+                            .map(|fee| lock_duffs.saturating_add(fee.duffs));
                         available = Some(s.duffs);
                         held = Some(s.held_duffs);
                         held_reason = s.held_reason;

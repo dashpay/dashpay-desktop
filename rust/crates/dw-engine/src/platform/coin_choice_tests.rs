@@ -41,18 +41,20 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
     assert_eq!(plan.total_duffs, 1_000_000 + fee(2));
     assert_eq!(plan.coins, [coin(0), coin(1)]);
 
-    // One duff short of the lock and its fee bound.
-    let short = chosen(&[1_000_000 + fee(1) - 1]);
+    // One duff short of the lock and its fee without change.
+    let least = crate::fees::asset_lock_drain_fee(1);
+    let short = chosen(&[1_000_000 + least - 1]);
     assert_eq!(
         coin_choice::plan(&short, 1_000_000),
         Err(ShieldedError::FundingInsufficient {
             needed: 1_000_000 + fee(1),
-            available: 1_000_000 + fee(1) - 1,
+            available: 1_000_000 + least - 1,
             held: None,
             held_reason: None,
         })
     );
-    assert!(coin_choice::plan(&chosen(&[1_000_000 + fee(1)]), 1_000_000).is_ok());
+    let exact = coin_choice::plan(&chosen(&[1_000_000 + least]), 1_000_000).unwrap();
+    assert_eq!(exact.fee_duffs, least);
     assert_eq!(
         coin_choice::plan(&chosen(&[]), 1_000_000),
         Err(ShieldedError::FundingInsufficient {

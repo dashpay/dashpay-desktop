@@ -646,7 +646,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("coin-summary")).toHaveCount(0);
     await page.getByTestId("coins-done").click();
     // The whole coin: the lock's fee and the pool's come on top.
-    await expect(page.getByTestId("pay-problem")).toHaveText("Your selected coins hold 0.19698287 tDASH. This payment takes 0.19731287 tDASH with the fee.");
+    await expect(page.getByTestId("pay-problem")).toHaveText("Your selected coins hold 0.19698287 tDASH. This payment takes 0.19749487 tDASH with the fee.");
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     // The wallet's coins are all spent while the list is open: it says so and lets the choice go.
     await chooser.getByTestId("coin-choose").click();

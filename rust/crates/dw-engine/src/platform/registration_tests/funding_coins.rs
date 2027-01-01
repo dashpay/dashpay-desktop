@@ -383,7 +383,7 @@ fn shortfall_after_planning(reason: MaxHeldReason) {
                 funded,
                 Err(FundError::Insufficient {
                     available: 0,
-                    needed: flow::LOCK_DUFFS + flow::fee_bound_worst(before.inputs),
+                    needed: flow::LOCK_DUFFS + crate::fees::asset_lock_fee_bound(before.inputs),
                 }),
                 "{action:?}"
             );
@@ -439,7 +439,7 @@ fn an_arriving_coin_reports_the_late_shortfall_before_signing() {
                 funded,
                 Err(FundError::Insufficient {
                     available: 20_000,
-                    needed: flow::LOCK_DUFFS + flow::fee_bound_worst(1),
+                    needed: flow::LOCK_DUFFS + crate::fees::asset_lock_fee_bound(1),
                 }),
                 "{action:?}"
             );
@@ -621,7 +621,7 @@ fn a_permit_alone_keeps_a_held_coin_out() {
                 funded,
                 Err(FundError::Insufficient {
                     available: 0,
-                    needed: flow::LOCK_DUFFS + flow::fee_bound_worst(0),
+                    needed: flow::LOCK_DUFFS + crate::fees::asset_lock_fee_bound(0),
                 }),
                 "{action:?}"
             );

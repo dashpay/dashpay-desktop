@@ -741,7 +741,7 @@ function fundQuote(ctx: Ctx, walletId: string, duffs: number, call: string): Pla
     throw fail("credits.funding_insufficient", "insufficient funds", { kind: "duffs", needed: totalDuffs, available, ...held });
   }
   if (w.coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
-  const inputs = lockInputs(w, totalDuffs);
+  const inputs = lockInputs(w, duffs);
   if (inputs > SHIELD_LOCK_INPUTS) throw fail("credits.too_many_inputs", "too many inputs", { kind: "number", value: inputs });
   return { duffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs, feeCredits: String(FUND_FEE_CREDITS), credits: String(fundCredits(duffs)), to: p.receive.address, grant: { maxDuffs: totalDuffs, maxCredits: "0" }, max: null };
 }

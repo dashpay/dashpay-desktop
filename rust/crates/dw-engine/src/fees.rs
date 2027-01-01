@@ -200,7 +200,7 @@ const ASSET_LOCK_BASE_BYTES: u64 = 81;
 /// a change output costs to make (34 bytes) and to spend later (148).
 const MAX_REST_BYTES: u64 = 34 + 148;
 /// Every lock's signer refuses a build of more inputs.
-const MAX_LOCK_INPUTS: usize = crate::platform::shielded_pool::MAX_LOCK_INPUTS;
+use crate::platform::lock_inputs::MAX_INPUTS as MAX_LOCK_INPUTS;
 
 const fn at_lock_rate(bytes: u64) -> u64 {
     bytes.saturating_mul(ASSET_LOCK_FEE_PER_KB).div_ceil(1000)
@@ -238,19 +238,49 @@ fn asset_lock_inputs(values: impl Iterator<Item = u64>, duffs: u64) -> usize {
     inputs
 }
 
-/// The coins an asset lock of `duffs` takes of `coins`, and the most it then
-/// costs. Left to itself, the library's builder prefers coins that match the
-/// amount without change, and would take many small ones where one large coin
-/// pays; no fewer coins than these do, so it takes all of them.
-pub(crate) fn asset_lock_coins(
-    coins: &[(OutPoint, u64)],
-    duffs: u64,
-) -> (Vec<(OutPoint, u64)>, u64) {
+/// What an asset lock of an amount takes ([`asset_lock_coins`]).
+#[derive(Debug)]
+pub(crate) struct LockCoins {
+    /// The fewest coins that pay it, the largest first; all when they don't.
+    pub(crate) coins: Vec<(OutPoint, u64)>,
+    /// The most it costs.
+    pub(crate) fee: u64,
+    /// Whether `coins` cover the amount and its fee.
+    pub(crate) paid: bool,
+}
+
+impl LockCoins {
+    /// How many coins it needs, when that is more than a lock may spend.
+    pub(crate) fn too_many(&self) -> Option<usize> {
+        let n = self.coins.len();
+        (self.paid && n > MAX_LOCK_INPUTS).then_some(n)
+    }
+}
+
+/// The coins an asset lock of `duffs` takes of `coins`. Left to itself, the
+/// library's builder prefers coins that match the amount without change, and
+/// would take many small ones where one large coin pays; no fewer coins than
+/// these do, so it takes all of them.
+///
+/// It costs what they hold beyond `duffs` when that pays its fee and is less
+/// than the bound: no lock costs more than its coins.
+pub(crate) fn asset_lock_coins(coins: &[(OutPoint, u64)], duffs: u64) -> LockCoins {
     let mut coins = coins.to_vec();
     coins.sort_unstable_by_key(|(outpoint, value)| (std::cmp::Reverse(*value), *outpoint));
     coins.truncate(asset_lock_inputs(coins.iter().map(|c| c.1), duffs));
-    let fee = asset_lock_fee_bound(coins.len());
-    (coins, fee)
+    let held = coins.iter().fold(0u64, |sum, c| sum.saturating_add(c.1));
+    let paid = held >= duffs.saturating_add(asset_lock_drain_fee(coins.len()));
+    let bound = asset_lock_fee_bound(coins.len());
+    let fee = if paid { bound.min(held - duffs) } else { bound };
+    LockCoins { coins, fee, paid }
+}
+
+/// How many of coins worth `values` a lock of `duffs` takes
+/// ([`asset_lock_coins`]).
+pub(crate) fn asset_lock_count(values: &[u64], duffs: u64) -> usize {
+    let mut values = values.to_vec();
+    values.sort_unstable_by(|a, b| b.cmp(a));
+    asset_lock_inputs(values.into_iter(), duffs)
 }
 
 impl NetworkSession {
@@ -517,8 +547,8 @@ mod tests {
         let coins: Vec<_> = (coins(values).iter())
             .map(|c| (c.outpoint, c.value()))
             .collect();
-        let (taken, fee) = asset_lock_coins(&coins, duffs);
-        (taken.len(), fee)
+        let lock = asset_lock_coins(&coins, duffs);
+        (lock.coins.len(), lock.fee)
     }
 
     /// A lock pays what Dash Core v24.1 asks of any coin, the recommended rate.
@@ -568,6 +598,40 @@ mod tests {
             assert!(fee <= quoted(&values, duffs).1);
         }
         assert_eq!(quoted(&values, 50_000_000), (50, 771_300));
+    }
+
+    /// Coins that pay the amount and the fee without change are enough, and the
+    /// quote is what they leave, never below that fee.
+    #[test]
+    fn a_lock_without_change_costs_what_its_coins_leave() {
+        const LOCK: u64 = 3_000_000;
+        assert_eq!(quoted(&[3_030_000], LOCK), (1, 30_000));
+        assert_eq!(asset_lock_built(&[3_030_000], LOCK), Some((1, 30_000)));
+        // Just enough, and one duff too little.
+        assert_eq!(quoted(&[3_023_000], LOCK), (1, 23_000));
+        assert_eq!(quoted(&[3_022_999], LOCK), (1, 41_200));
+        // Up to the bound, and no further.
+        assert_eq!(quoted(&[3_041_200], LOCK), (1, 41_200));
+        assert_eq!(quoted(&[3_041_201], LOCK), (1, 41_200));
+    }
+
+    /// 50 of 51 coins pay, as the library finds: the limit counts what the lock
+    /// takes, not what its bound would.
+    #[test]
+    fn a_lock_of_fifty_of_its_coins_is_within_the_limit() {
+        let coins: Vec<_> = (coins(&[100_000; 51]).iter())
+            .map(|c| (c.outpoint, c.value()))
+            .collect();
+        let lock = asset_lock_coins(&coins, 4_240_000);
+        assert_eq!((lock.coins.len(), lock.fee), (50, 760_000));
+        assert_eq!(lock.too_many(), None);
+        assert_eq!(asset_lock_count(&[100_000; 51], 4_240_000), 50);
+        assert_eq!(asset_lock_built(&[100_000; 50], 4_240_000).unwrap().0, 50);
+        // 50 pay up to 4,246,900; one duff more needs the 51st.
+        assert_eq!(asset_lock_coins(&coins, 4_246_900).too_many(), None);
+        assert_eq!(asset_lock_coins(&coins, 4_246_901).too_many(), Some(51));
+        // Too little for the amount is no matter of their number.
+        assert_eq!(asset_lock_coins(&coins, 5_100_000).too_many(), None);
     }
 
     /// Whatever the coins, the library takes all of those the quote counts and

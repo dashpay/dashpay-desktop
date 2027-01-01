@@ -269,22 +269,6 @@ pub(crate) fn minimum_duffs(rules: &PlatformVersion) -> u64 {
     fee_credits(rules) / CREDITS_PER_DUFF + 1
 }
 
-/// The fewest of `coins` that cover `duffs`, largest first: the fewest
-/// inputs a lock of `duffs` can have (the library's selection may take
-/// more).
-fn fewest_inputs(coins: &[u64], duffs: u64) -> usize {
-    let mut coins = coins.to_vec();
-    coins.sort_unstable_by(|a, b| b.cmp(a));
-    let mut sum = 0u64;
-    for (n, value) in coins.iter().enumerate() {
-        if sum >= duffs {
-            return n;
-        }
-        sum = sum.saturating_add(*value);
-    }
-    coins.len()
-}
-
 // MARK: the locks
 
 /// This install's fund locks not applied yet, as the recovery lists them
@@ -348,7 +332,7 @@ async fn plan(
     if spendable.protected > 0 {
         return Err(CreditsError::CoinsLocked);
     }
-    let inputs = fewest_inputs(&lib.coin_values().await?, total_duffs);
+    let inputs = crate::fees::asset_lock_count(&lib.coin_values().await?, duffs);
     if inputs > MAX_LOCK_INPUTS {
         return Err(CreditsError::TooManyInputs {
             inputs: inputs as u64,

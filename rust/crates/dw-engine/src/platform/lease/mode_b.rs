@@ -1109,6 +1109,22 @@ pub(super) fn conflict_locks(
     locks
 }
 
+/// What a lock of an amount costs at most ([`NetworkSession::lock_fee`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LockFee {
+    pub(crate) duffs: u64,
+    /// How many coins it needs, when that is more than a lock may spend.
+    pub(crate) too_many: Option<usize>,
+}
+
+/// [`LeaseTable::locks_taken_back`] (J).
+fn locks_taken_back(i: &Inner, wallet: WalletId) -> HashSet<Txid> {
+    (i.fence.funding_steps_of(&wallet).into_iter())
+        .filter(|step| repaired(i, wallet, step))
+        .flat_map(|step| i.fence.signed_locks(&wallet, &step).iter().map(|l| l.txid))
+        .collect()
+}
+
 /// Inputs held by pending tracked locks or unresolved funding steps of
 /// `wallet` other than `step`'s own locks (`own`).
 fn other_pending_lock_inputs(
@@ -1119,8 +1135,9 @@ fn other_pending_lock_inputs(
 ) -> HashSet<OutPoint> {
     let mut out = HashSet::new();
     if let Some(snap) = i.mode_b.snapshots.get(&wallet) {
+        let taken_back = locks_taken_back(i, wallet);
         for r in &snap.rows {
-            if r.status.pending() && !own.contains(&r.txid) {
+            if r.status.pending() && !own.contains(&r.txid) && !taken_back.contains(&r.txid) {
                 out.extend(r.inputs.iter().copied());
             }
         }
@@ -2121,6 +2138,13 @@ impl LeaseTable {
         })
     }
 
+    /// The locks of `wallet` that can't confirm any more: a payment of Repair
+    /// in a ChainLocked block spent a coin of each ([`repaired`]), which a
+    /// restart still knows. Nothing holds their other coins.
+    pub(crate) fn locks_taken_back(&self, wallet: WalletId) -> HashSet<Txid> {
+        self.with_j(|i, _| locks_taken_back(i, wallet))
+    }
+
     /// Whether the dispatch journal is read: until it is,
     /// [`Self::unresolved_lock_inputs`] knows no hold (review Opus closure
     /// C-1), so the unattended spenders spend nothing.
@@ -2601,6 +2625,22 @@ impl NetworkSession {
     ) -> Result<u64, PlatformError> {
         let fence = self.coin_fence(wallet_id).await?;
         Ok(self.fenced_coins(&fence).await?.lock_coins(duffs).1)
+    }
+
+    /// [`Self::fee_bound_worst`] with whether the lock needs more coins than
+    /// it may spend.
+    pub(crate) async fn lock_fee(
+        &self,
+        wallet_id: WalletId,
+        duffs: u64,
+    ) -> Result<LockFee, PlatformError> {
+        let fence = self.coin_fence(wallet_id).await?;
+        let policy = self.fenced_coins(&fence).await?.funding_policy();
+        let lock = crate::fees::asset_lock_coins(&policy.free, duffs);
+        Ok(LockFee {
+            duffs: lock.fee,
+            too_many: lock.too_many(),
+        })
     }
 
     /// Takes a Mode B funding call's permit (§2a.3): the quote is `amount`

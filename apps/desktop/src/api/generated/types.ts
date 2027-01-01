@@ -4857,6 +4857,10 @@ writesCredits: string,
  */
 availableDuffs: number,
 /**
+ * The payment would spend more coins than it may: the start refuses it.
+ */
+tooManyCoins: boolean,
+/**
  * The grant to ask for: from the Platform or Shielded balance, the
  * funding alone (`platform.debitCredits`, the denomination), which
  * pays the names and the profile too.

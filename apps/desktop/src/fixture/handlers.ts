@@ -16,6 +16,7 @@
 // (`World.cut`), not derived from the leases.
 
 import { shieldedSeam } from "./shieldedSeam";
+import { lockInputs } from "./shielded";
 import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
 import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
 import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
@@ -30,7 +31,7 @@ import { userLinkText } from "../contacts/add";
 import { CANDIDATE_GONE, MAX_FILE_BYTES } from "../dashpay/editProfile";
 import { activityPage, contactList, coreActivity, eventOf, fixtureLoops, namesOf, pickName, relationOf, type DashPayWorld, type FixtureScan } from "./dashpay";
 import { scanHandlers } from "./scan";
-import { coinjoinHandlers, haltAll, mixerBusy } from "./coinjoin";
+import { coinjoinHandlers, haltAll, mixerBusy, SHIELD_LOCK_INPUTS } from "./coinjoin";
 import { governanceHandlers } from "./governance";
 import { dexHandlers } from "./dex";
 import { paymentRequestHandlers } from "./paymentRequests";
@@ -1618,6 +1619,7 @@ export const HANDLERS: Handlers = {
         remainingCredits: String(BigInt(held * 1000) - plan.credits),
         writesCredits: String(plan.credits),
         availableDuffs: 0,
+        tooManyCoins: false,
         grant: { maxDuffs: 0, maxCredits: String(plan.credits) },
         readiness: null,
         platform: null,
@@ -1645,6 +1647,7 @@ export const HANDLERS: Handlers = {
       remainingCredits: String(BigInt(lockDuffs * 1000) - credits),
       writesCredits: String(credits),
       availableDuffs: funding.kind === "coreBalance" ? fundable(wallet(world, walletId)) : 0,
+      tooManyCoins: funding.kind === "coreBalance" && lockInputs(wallet(world, walletId), lockDuffs) > SHIELD_LOCK_INPUTS,
       // D30: one duff past the total for a lock, the identity step's proof authority (registration.rs).
       grant: { maxDuffs: funding.kind === "coreBalance" ? totalDuffs + 1 : totalDuffs, maxCredits: String(credits) },
       readiness: null,

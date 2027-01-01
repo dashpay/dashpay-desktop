@@ -1010,7 +1010,12 @@ impl TopUpLib for PwLib {
     }
 
     async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet_id, duffs).await
+        // Refused here, before anything is approved.
+        let fee = self.session.lock_fee(self.wallet_id, duffs).await?;
+        match fee.too_many {
+            Some(n) => Err(super::lock_inputs::too_many(Some(n))),
+            None => Ok(fee.duffs),
+        }
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
