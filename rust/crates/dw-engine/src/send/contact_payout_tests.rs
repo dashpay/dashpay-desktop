@@ -946,7 +946,11 @@ fn a_sent_payouts_fee_is_an_estimate_unless_its_balances_verified() {
             .unwrap();
         assert_eq!(paid.state, PlatformActivityState::Done);
         assert_eq!(paid.estimated, !verified);
-        assert_eq!(rows.len(), 1, "the fee above the estimate is its own: {rows:?}");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the fee above the estimate is its own: {rows:?}"
+        );
     }
 }
 
