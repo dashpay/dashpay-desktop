@@ -301,10 +301,15 @@ export function Pay({
     amountField.current = input;
   }, []);
   const retryButton = useRef<HTMLButtonElement>(null);
-  const readAgain = useRef<HTMLButtonElement>(null);
   // Read again as the user asked: the app's own reads, which go on meanwhile, switch nothing off.
   const [triesAgain, setTriesAgain] = useState(false);
   const triedAgain = useRef(false);
+  const readAgain = useRef<HTMLButtonElement | null>(null);
+  /** Gone with the focus on it, as the app's own read was answered, it leaves the focus to what is next too. */
+  const bindReadAgain = useCallback((button: HTMLButtonElement | null) => {
+    if (button === null && readAgain.current !== null && document.activeElement === readAgain.current) triedAgain.current = true;
+    readAgain.current = button;
+  }, []);
   const psbtButton = useRef<HTMLButtonElement>(null);
   const psbtSummary = useRef<HTMLElement>(null);
   const optionsRow = useRef<HTMLElement>(null);
@@ -1660,7 +1665,7 @@ export function Pay({
   const earlierHeldBy = (earlier.holds && !earlier.quiet) || lookingAgain ? EARLIER_TEXT : undefined;
   // One thing at a time: what an earlier payment asks comes first.
   const balanceNotice = asksBalance && earlierHeldBy === undefined && (
-    <ShieldedMissing name={{ identity: found.identity, username: found.username }} way={!!published?.core && rows.find((r) => r.source === "core")?.duffs !== 0} again={shieldedClosed ? null : { button: readAgain, run: () => { setTriesAgain(true); triedAgain.current = true; void shieldedStatusRead.refetch({ cancelRefetch: false }).finally(() => setTriesAgain(false)); }, busy: triesAgain }} />
+    <ShieldedMissing name={{ identity: found.identity, username: found.username }} way={!!published?.core && rows.find((r) => r.source === "core")?.duffs !== 0} again={shieldedClosed ? null : { button: bindReadAgain, run: () => { setTriesAgain(true); triedAgain.current = true; void shieldedStatusRead.refetch({ cancelRefetch: false }).finally(() => setTriesAgain(false)); }, busy: triesAgain }} />
   );
   // Its button is off while it tries again and gone once it could: the focus stays with it, or goes on to what is next.
   useEffect(() => {

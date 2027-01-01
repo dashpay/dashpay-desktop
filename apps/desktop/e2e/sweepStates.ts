@@ -67,7 +67,7 @@ export const STATES: Record<string, State> = {
       });
       await navigate("pay")(page);
       await page.getByTestId("pay-max").click();
-      await page.getByTestId("pay-amount").and(page.locator('[aria-invalid="true"]')).waitFor();
+      await page.getByText("choose Mixed under From").first().waitFor();
     },
   },
   receive: { scenario: "funded", go: async (page) => (await navigate("receive")(page), page.getByTestId("receive-qr").waitFor()) },

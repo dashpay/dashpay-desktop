@@ -237,9 +237,9 @@ test("the balance read again by itself leaves the focus on the button, which can
   await page.waitForTimeout(700);
   await expect(page.getByTestId("earlier-text")).toHaveCount(0);
   await expect(again).toBeEnabled();
-  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_status", undefined, true));
   const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shielded_status").length);
   const before = await reads();
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_status", undefined, true));
   await again.focus();
   await expect.poll(reads, { timeout: 20_000 }).toBeGreaterThan(before);
   await expect(again).toBeEnabled();
@@ -256,11 +256,17 @@ test("the balance read again by itself leaves the focus on the button, which can
   await expect(page.getByTestId("pay-amount")).toBeFocused();
 });
 
-test("a balance read by itself after all takes the button away, and the focus goes on to the amount", async ({ page }) => {
-  await open(page, "fails");
-  await enter(page, user("mallory"));
+test("a balance read by itself after all takes the button away, and the focus goes on to the amount, also in a form opened for them", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light", "&fail=shielded_status:feature"));
+  await page.getByTestId("shortcut-send").waitFor();
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "contacts" }));
+  await page.getByTestId("contact-row").filter({ hasText: "Bob Builder" }).first().click();
+  await page.getByTestId("send-tip").click();
   await page.getByTestId("pay-amount").fill("0.0125");
-  await page.getByTestId("shielded-missing-again").focus();
+  const again = page.getByTestId("shielded-missing-again");
+  await expect(again).toBeEnabled();
+  await page.waitForTimeout(300);
+  await again.focus();
   await page.evaluate(() => window.__dwFixture!.fail("shielded_status", null));
   await expect(missing(page)).toHaveCount(0, { timeout: 20_000 });
   await expect(page.getByTestId("pay-amount")).toBeFocused();
