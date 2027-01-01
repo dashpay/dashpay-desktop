@@ -172,6 +172,59 @@ export function useTitleFit(row: RefObject<HTMLElement | null>, drawn: boolean) 
   });
 }
 
+/** How much smaller a row's name is drawn, at most, to keep its longest word whole. */
+const NAME_SMALLEST = 0.85;
+
+/** The name of a phone's row with a switch or a stepper, which never gives way: where its longest word is wider than the
+ * room beside the control, the name is drawn that much smaller (`--name-fit`); where that would be too small, its words
+ * may break, at a syllable where the system knows the language's (`data-breaks`). */
+export function useNameFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
+  useLayoutEffect(() => {
+    const el = row.current;
+    const name = el?.querySelector<HTMLElement>(":scope > .ph-item-title");
+    if (!el || !name || !drawn || typeof ResizeObserver === "undefined") return;
+    const width = () => name.getBoundingClientRect().width;
+    /** As wide as what no line can break: a word, or in a script without spaces a character. */
+    const longest = () => {
+      Object.assign(name.style, { flex: "none", width: "min-content", overflowWrap: "normal" });
+      const widest = width();
+      name.removeAttribute("style");
+      return widest;
+    };
+    const fit = () => {
+      el.style.removeProperty("--name-fit");
+      el.removeAttribute("data-breaks");
+      const room = width();
+      const word = longest();
+      if (room <= 0 || word <= room) return;
+      const ratio = Math.floor(((room - 0.5) / word) * 1000) / 1000;
+      if (ratio >= NAME_SMALLEST) {
+        el.style.setProperty("--name-fit", String(ratio));
+        if (longest() <= room) return;
+        el.style.removeProperty("--name-fit");
+      }
+      el.setAttribute("data-breaks", "");
+    };
+    let live = true;
+    // A script's letters load only once it is drawn, and its words are wider or narrower then.
+    const fitText = () => {
+      fit();
+      const { fontWeight, fontSize, fontFamily } = getComputedStyle(name);
+      const letters = document.fonts?.load(`${fontWeight} ${fontSize} ${fontFamily}`, name.textContent ?? "");
+      letters?.then(() => live && fit()).catch(() => undefined);
+    };
+    fitText();
+    const unwatch = watchBoxes([el], fit);
+    const edits = new MutationObserver(fitText);
+    edits.observe(name, { childList: true, characterData: true, subtree: true });
+    return () => {
+      live = false;
+      unwatch();
+      edits.disconnect();
+    };
+  }, [row, drawn]);
+}
+
 /** A phone row's text at large sizes (C2-32), from its title's and value's own text (so the choice
  * never flips back): a value that does not fit beside its title, or is wider than the 55% of the row
  * a value beside it may take (compact-list.css), goes under it, whole (`data-value-under`); a row
@@ -235,7 +288,10 @@ export function SwitchRow({
 }) {
   const name = useId();
   const row = useRef<HTMLLabelElement>(null);
-  useRowFit(row, useCompact());
+  const compact = useCompact();
+  // First the name: a row measured before it would change height afterwards, and be reported again in the same frame.
+  useNameFit(row, compact);
+  useRowFit(row, compact);
   return (
     <label ref={row} className="checkbox-row ph-item ph-row" data-testid={rowTestId}>
       <SwitchInput aria-labelledby={input["aria-label"] ? undefined : name} {...input} />
@@ -475,13 +531,15 @@ interface StepperProps {
 /** `StepperOnPhone`'s row, in a window too. */
 export function Stepper({ title, note, value, min, max, onChange, testId, disabled = false }: StepperProps) {
   const t = useT();
+  const row = useRef<HTMLDivElement>(null);
+  useNameFit(row, useCompact());
   const shown = Number.isFinite(value) ? value : min;
   const move = (by: number) => {
     device.haptic("selection");
     onChange(Math.min(max, Math.max(min, shown + by)));
   };
   return (
-    <div className="settings-row stepper-row ph-item ph-row" data-testid={testId} role="group" aria-label={title}>
+    <div ref={row} className="settings-row stepper-row ph-item ph-row" data-testid={testId} role="group" aria-label={title}>
       <span className="stepper-row-text ph-item-title ph-stack">
         <span className="stepper-row-title">{title}</span>
         {note && <span className="stepper-row-note ph-item-note">{note}</span>}
