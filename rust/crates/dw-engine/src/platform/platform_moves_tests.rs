@@ -2789,6 +2789,7 @@ fn reload_derived_to(w: &World, last: u32) {
 /// the stored ones, and it is never handed out to receive on.
 #[test]
 fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
+    use key_wallet::managed_account::address_pool::AddressState;
     let w = World::new();
     let far = (w.pool.iter().copied())
         .find(|a| index_of(&w, bech32m(a, w.network())) == Some(5))
@@ -2821,7 +2822,18 @@ fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
     assert_eq!(sent[0].keys().collect::<Vec<_>>(), vec![&far]);
     assert_eq!(sent[0][&far].0, 1, "the proof's nonce, and one");
     assert_eq!(w.net.credits(them), DASH);
-    assert_eq!(w.receive_address().index, 0);
+    let free = w.call(|_, _, wallet, _| async move {
+        let free = with_payment_pool(&wallet, |pool, _| {
+            let unused = |i: &u32| pool.addresses()[i].state == AddressState::Available;
+            Ok((0..=5).filter(unused).collect::<Vec<_>>())
+        });
+        Ok(free.await?)
+    });
+    assert_eq!(
+        free.unwrap(),
+        [0, 1, 2, 3, 4],
+        "never given out to receive on"
+    );
 }
 
 /// C-funding F13: a fallback and the addresses handed out below the
