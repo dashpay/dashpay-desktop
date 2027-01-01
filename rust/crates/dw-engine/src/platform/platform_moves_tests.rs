@@ -1647,6 +1647,42 @@ impl World {
             .collect()
     }
 
+    /// The balances leave open whether the proof shows the fund (it may have
+    /// landed before the move or not yet): nothing is listed until the next
+    /// block's.
+    fn waits_a_block(&self, open: bool) {
+        if open {
+            for _ in 0..2 {
+                assert!(self.received().is_empty());
+            }
+            self.net.tick();
+        }
+    }
+
+    /// The first move made a day earlier than it was.
+    fn a_day_later(&self) {
+        let (s, id) = (Arc::clone(&self.f.s), self.f.wallet);
+        (self.f.engine)
+            .block_on(async move {
+                let store = Store::of(&s, id)?;
+                let mut moved = store.moves().await?.remove(0);
+                moved.at -= FUND_WAIT_SECS;
+                store.commit(vec![move_write(&moved)?]).await
+            })
+            .unwrap();
+    }
+
+    /// Platform as it is now, for a node that stays there.
+    fn platform(&self) -> (u64, BTreeMap<PlatformAddress, (u32, u64)>) {
+        (self.height(), self.net.state.lock().unwrap().clone())
+    }
+
+    /// Reads are answered by a node at `height` with `state`.
+    fn answered_at(&self, height: u64, state: &BTreeMap<PlatformAddress, (u32, u64)>) {
+        self.net.height.store(height, Ordering::SeqCst);
+        *self.net.state.lock().unwrap() = state.clone();
+    }
+
     /// Every read from now on lists `received`, after a restart too, and
     /// what comes later is listed as it came; no `outgoing` row at all.
     fn stays_received(&mut self, a: PlatformAddress, received: &[u64], case: &str) {
@@ -1699,6 +1735,7 @@ fn a_move_beside_a_fund_keeps_what_came_before_it() {
             }
             w.fund_proved(a);
             drop(hold);
+            w.waits_a_block(lands_first);
             let short = if lands_first { beside_short() } else { 0 };
             let received: Vec<u64> = received.iter().map(|c| c + short).collect();
             w.stays_received(a, &received, &case);
@@ -1739,6 +1776,7 @@ fn a_move_to_the_last_credit_beside_a_fund_is_added_back_once() {
             if !lands_first {
                 send_all(&w);
             }
+            w.waits_a_block(lands_first);
             let short = if lands_first { beside_short() } else { 0 };
             let received: Vec<u64> = received.iter().map(|c| c + short).collect();
             w.stays_received(a, &received, case);
@@ -1814,6 +1852,7 @@ fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
     w.fund_lands(a);
     w.fund_proved(a);
     drop(hold);
+    w.waits_a_block(true);
     w.stays_received(
         a,
         &[4 * DASH - w.net.fee() + beside_short()],
@@ -1924,15 +1963,7 @@ fn a_move_beside_a_fund_waits_a_day_at_most() {
     drop(hold);
     w.reopen();
     assert!(w.received().is_empty());
-    let (s, id) = (Arc::clone(&w.f.s), w.f.wallet);
-    (w.f.engine)
-        .block_on(async move {
-            let store = Store::of(&s, id)?;
-            let mut moved = store.moves().await?.remove(0);
-            moved.at -= FUND_WAIT_SECS;
-            store.commit(vec![move_write(&moved)?]).await
-        })
-        .unwrap();
+    w.a_day_later();
     w.net.tick();
     assert_eq!(w.received(), [DASH]);
     w.net.fund(a, 5 * DASH);
@@ -2001,21 +2032,182 @@ fn a_node_behind_a_move_beside_a_fund_adds_nothing_back() {
     ] {
         let mut w = World::made(generated);
         let BesideAFund { a, hold } = w.beside_a_fund();
-        let behind = (w.height(), w.net.state.lock().unwrap().clone());
+        let behind = w.platform();
         w.net.tick();
         w.move_all(&w.f.grant(3 * DASH)).unwrap();
         drop(hold);
-        let now = (w.height(), w.net.state.lock().unwrap().clone());
-        let set = |(height, state): &(u64, BTreeMap<PlatformAddress, (u32, u64)>)| {
-            w.net.height.store(*height, Ordering::SeqCst);
-            *w.net.state.lock().unwrap() = state.clone();
-        };
-        set(&behind);
+        let now = w.platform();
+        w.answered_at(behind.0, &behind.1);
         assert!(w.received().is_empty(), "{case}, behind");
-        set(&now);
+        w.answered_at(now.0, &now.1);
         w.fund_lands(a);
         w.fund_proved(a);
         w.stays_received(a, received, case);
+    }
+}
+
+/// A node shows the move but not yet the fund, which is proved: the address
+/// waits for a read that shows both, also after a restart and when the node
+/// is still behind in its next block.
+#[test]
+fn a_node_behind_a_fund_beside_a_move_lists_nothing_yet() {
+    for (case, generated, received) in [
+        ("generated", true, &[3 * DASH][..]),
+        ("restored", false, &[]),
+    ] {
+        for restart in [false, true] {
+            let case = format!("{case}, restart: {restart}");
+            let mut w = World::made(generated);
+            let BesideAFund { a, hold } = w.beside_a_fund();
+            w.move_all(&w.f.grant(3 * DASH)).unwrap();
+            let behind = w.platform();
+            for _ in 0..3 {
+                w.net.tick();
+            }
+            w.fund_lands(a);
+            w.fund_proved(a);
+            drop(hold);
+            let now = w.platform();
+            for later in 0..2 {
+                if restart {
+                    w.reopen();
+                }
+                w.answered_at(behind.0 + if restart { later } else { 0 }, &behind.1);
+                for _ in 0..2 {
+                    assert!(w.received().is_empty(), "{case}, behind");
+                }
+            }
+            if restart {
+                w.net.tick();
+                assert!(w.received().is_empty(), "{case}, a block later");
+            }
+            w.answered_at(now.0, &now.1);
+            w.stays_received(a, received, &case);
+        }
+    }
+}
+
+/// A fund known to be applied without a proof of its apply in this session:
+/// a later block doesn't say that a read shows it.
+#[test]
+fn a_fund_proved_elsewhere_beside_a_move_waits_for_a_read_that_shows_it() {
+    let mut w = World::generated();
+    let BesideAFund { a, hold } = w.beside_a_fund();
+    w.move_all(&w.f.grant(3 * DASH)).unwrap();
+    let (s, id) = (Arc::clone(&w.f.s), w.f.wallet);
+    let (to, estimate) = (bech32m(&a, Network::Regtest), (beside_adds().0, true));
+    (w.f.engine)
+        .block_on(async move { fund_applied(&s, id, beside_lock(), to, estimate).await })
+        .unwrap();
+    drop(hold);
+    for _ in 0..3 {
+        assert!(w.received().is_empty());
+        w.net.tick();
+    }
+    w.fund_lands(a);
+    w.stays_received(a, &[3 * DASH], "read");
+}
+
+/// Of two funds applied beside a move the node shows one: the address waits
+/// for the other.
+#[test]
+fn a_node_behind_one_of_two_funds_beside_a_move_lists_nothing_yet() {
+    let mut w = World::generated();
+    let BesideAFund { a, hold } = w.beside_a_fund();
+    w.move_all(&w.f.grant(3 * DASH)).unwrap();
+    w.fund_lands(a);
+    w.fund_proved(a);
+    w.net.tick();
+    let behind = w.platform();
+    w.net.tick();
+    w.net.fund(a, DASH);
+    let (s, id) = (Arc::clone(&w.f.s), w.f.wallet);
+    let to = bech32m(&a, Network::Regtest);
+    let second = (
+        OutPoint::new("cd".repeat(32).parse().unwrap(), 0),
+        100_000_000,
+    );
+    (w.f.engine)
+        .block_on(async move {
+            record_fund(&s, id, second, to.clone(), DASH, true).await?;
+            fund_applied(&s, id, second, to, (DASH, false)).await
+        })
+        .unwrap();
+    drop(hold);
+    let now = w.platform();
+    w.answered_at(behind.0, &behind.1);
+    for _ in 0..2 {
+        assert!(w.received().is_empty());
+    }
+    w.answered_at(now.0, &now.1);
+    w.stays_received(a, &[3 * DASH], "both");
+}
+
+/// What leaves open whether a proof shows the applied funds: balances that
+/// don't fit with all of them, or fit without one of them too.
+#[test]
+fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
+    let fall = Fall {
+        first: (1, 1_000),
+        at: 0,
+        least: 900,
+        most: 950,
+    };
+    let fund = |unseen: u64, estimated: bool| FundRecord {
+        unseen,
+        estimated,
+        ..FundRecord::pending(beside_lock(), String::new(), 200_000_000_000 - 30)
+    };
+    // What is left of the 1,000 is 50 to 100.
+    for (is, funds, doubts) in [
+        (60, &[][..], false),
+        (560, &[fund(500, false)][..], false),
+        (60, &[fund(500, false)], true),
+        (580, &[fund(500, false), fund(20, false)], true),
+        (760, &[fund(500, false), fund(200, false)], false),
+        (560, &[fund(500, false), fund(200, false)], true),
+        (260, &[fund(500, false), fund(200, false)], true),
+        (90, &[fund(40, false)], true),
+        (620, &[fund(500, false)], true),
+        (620, &[fund(500, true)], false),
+        (70, &[fund(60, true)], true),
+    ] {
+        let funds: Vec<&FundRecord> = funds.iter().collect();
+        assert_eq!(fall.doubts(is, &funds), doubts, "{is}: {funds:?}");
+    }
+}
+
+/// The app is closed after a fund that landed before the move was proved and
+/// before a read: nothing tells that from a node behind the fund. What came,
+/// then or while the address waits, is listed a day after the move, once, and
+/// what comes later in full.
+#[test]
+fn a_move_beside_a_fund_that_stays_in_doubt_is_listed_a_day_later() {
+    for deposit in [0, DASH] {
+        let mut w = World::generated();
+        let BesideAFund { a, hold } = w.beside_a_fund();
+        w.fund_lands(a);
+        w.move_all(&w.f.grant(5 * DASH)).unwrap();
+        w.fund_proved(a);
+        drop(hold);
+        w.reopen();
+        assert!(w.received().is_empty());
+        w.net.tick();
+        if deposit > 0 {
+            w.net.fund(a, deposit);
+            assert!(w.received().is_empty());
+            // Only the list waits: all of it can be moved.
+            let quote = w.quote(WithdrawAmount::All).unwrap();
+            assert_eq!(quote.credits, w.net.credits(a), "{quote:?}");
+        }
+        assert!(w.received().is_empty(), "{deposit}");
+        w.a_day_later();
+        w.net.tick();
+        w.stays_received(
+            a,
+            &[3 * DASH + deposit + beside_short()],
+            &format!("a day later, {deposit}"),
+        );
     }
 }
 
