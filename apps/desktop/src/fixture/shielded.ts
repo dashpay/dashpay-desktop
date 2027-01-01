@@ -1553,9 +1553,11 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
       ctx.moveStage?.("platformSubmission");
       raise(SHIELDED_CODES.poolTooSmall, "pool below the spend floor", { kind: "poolNotes", notes: 120, required: 250 });
     }
-    // Pay's send names the Dash address; Transfer's move goes to the wallet's next receive address, and a two-step
-    // payment's first step to one it picks.
-    spendGrant(ctx, walletId, grant, BigInt(q.totalCredits), payTo !== null && purpose !== "payment" ? { kind: "core", to: payTo, credits } : undefined);
+    // Only a payment to somebody else names its address.
+    const own = payTo === HANDLERS.current_receive_address!({ walletId }, ctx).address;
+    const asked = ctx.world.grants.find((g) => g.grant.id === grant)?.grant.purpose;
+    const named = asked?.kind === "platformOp" && asked.to !== undefined;
+    spendGrant(ctx, walletId, grant, BigInt(q.totalCredits), payTo === null || (own && !named) ? undefined : { kind: "core", to: payTo, credits });
     const to = payTo ?? HANDLERS.current_receive_address!({ walletId }, ctx).address;
     ctx.moveStage?.("shieldedProof");
     ctx.moveStage?.("platformSubmission");

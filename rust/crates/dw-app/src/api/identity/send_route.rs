@@ -466,7 +466,6 @@ async fn view_of(
 /// Step 1 of the payment: what the source's own record of it is, or `None` where it
 /// moved nothing.
 async fn step1(
-    session: &NetworkSession,
     dashpay: &DashPay,
     source: SendRouteSource,
     (q, own): (Step1Quote, String),
@@ -489,23 +488,18 @@ async fn step1(
                 (!failed).then_some(o.id)
             })
             .map_err(AppError::from),
-        SendRouteSource::Shielded => {
-            // To the wallet's own address, which the route picks here.
-            let payment = engine::PlatformPayment::core(&own, q.input);
-            session.bind_platform_grant(dashpay.wallet_id(), &grant, payment);
-            dashpay
-                .unshield_to_core(
-                    q.input,
-                    Some(own),
-                    grant,
-                    confirm_unrecorded,
-                    engine::MovePurpose::Payment,
-                    None,
-                )
-                .await
-                .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
-                .map_err(AppError::from)
-        }
+        SendRouteSource::Shielded => dashpay
+            .unshield_to_core(
+                q.input,
+                Some(own),
+                grant,
+                confirm_unrecorded,
+                engine::MovePurpose::Payment,
+                None,
+            )
+            .await
+            .map(|o| Some(o.unresolved.map(|u| u.activity_id).unwrap_or_default()))
+            .map_err(AppError::from),
     }
 }
 
@@ -562,7 +556,7 @@ pub(crate) async fn start(
     // From here on nothing but the user stops the sync before step 2 is sent.
     let waits = engine::Waiting::route(wallet, &id);
     let moved = match session.payment_waits(wallet, waits).await {
-        Ok(()) => step1(session, dashpay, source, (q, own), grant, confirm_unrecorded).await,
+        Ok(()) => step1(dashpay, source, (q, own), grant, confirm_unrecorded).await,
         Err(e) => Err(e.into()),
     };
     let may_come = match &moved {

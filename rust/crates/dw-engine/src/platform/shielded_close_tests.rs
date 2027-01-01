@@ -1264,10 +1264,15 @@ fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
         .block_on(dp.shielded_receive_address())
         .unwrap()
         .address;
-    let core = engine
+    let own_core = engine
         .block_on(session.next_receive_address(wallet, None))
         .unwrap()
         .address;
+    let core = dashcore::Address::p2pkh(
+        &dashcore::PublicKey::from_slice(&[2; 33]).unwrap(),
+        dashcore::Network::Regtest,
+    )
+    .to_string();
     let me = "4".repeat(44);
     let all = WithdrawAmount::All;
     let some = WithdrawAmount::Credits { credits: PAY };
@@ -1350,8 +1355,20 @@ fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
         let call = dp.unshield_to_platform(PAY, None, g.into(), false, None, None);
         engine.block_on(call).unwrap_err().code()
     };
-    let own: [&dyn Fn(&str) -> &'static str; 4] =
-        [&|g| unshield(None, g), &finish, &whole, &platform];
+    let own: [&dyn Fn(&str) -> &'static str; 5] = [
+        &|g| unshield(None, g),
+        &|g| unshield(Some(&own_core), g),
+        &finish,
+        &whole,
+        &platform,
+    ];
+    let named = grant();
+    session.bind_platform_grant(wallet, &named, PlatformPayment::core(&own_core, PAY));
+    assert_ne!(
+        unshield(Some(&own_core), &named),
+        "platform.grant_invalid",
+        "its own address, by name"
+    );
     for (n, spend) in own.iter().enumerate() {
         assert_ne!(spend(&grant()), "platform.grant_invalid", "{n}");
         let named = grant();

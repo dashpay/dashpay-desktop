@@ -2159,6 +2159,14 @@ async fn unshield_plan_source(
     Ok((account, spend_quote(credits, fee, Some(duffs))))
 }
 
+/// Whether an unshield to the Core address `to` stays in the wallet.
+pub(crate) async fn pays_itself(lib: &impl ShieldedLib, to: &str) -> Result<bool, ShieldedError> {
+    let Ok(address) = core_address(lib.network(), to) else {
+        return Ok(false);
+    };
+    Ok(lib.owns_core_address(&address).await?)
+}
+
 pub(crate) async fn unshield_quote(
     lib: &impl ShieldedLib,
     credits: u64,

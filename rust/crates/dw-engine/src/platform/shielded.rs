@@ -1400,8 +1400,9 @@ impl DashPay {
 
     /// Shielded → Core: withdraws `credits` from the wallet's notes to the
     /// Core address `to`, or to the wallet's next receive address when
-    /// `None`, under a `ShieldedSpend` lease begun from `grant`, for a `to` the
-    /// one issued for this payment ([`PlatformPayment::core`]);
+    /// `None`, under a `ShieldedSpend` lease begun from `grant`, for a `to` not
+    /// the wallet's own only the one issued for this payment
+    /// ([`PlatformPayment::core`]);
     /// `confirm_unrecorded` as for [`Self::shielded_send`].
     pub async fn unshield_to_core(
         &self,
@@ -1416,7 +1417,13 @@ impl DashPay {
         let call = on_pool_signing_keyset(&self.session, wallet, move |session, lib| async move {
             let (to, confirmed) = (to.as_deref(), confirm_unrecorded);
             let payment = to.map(|to| PlatformPayment::core(to, credits));
-            session.grant_pays(wallet, &grant, payment.as_ref())?;
+            let stays = match to {
+                Some(to) => pool::pays_itself(&lib, to).await?,
+                None => true,
+            };
+            if !stays || session.grant_pays(wallet, &grant, None).is_err() {
+                session.grant_pays(wallet, &grant, payment.as_ref())?;
+            }
             pool::unshield(
                 &session,
                 wallet,
