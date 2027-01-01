@@ -5977,7 +5977,8 @@ section. The choice is kept in `<data root>/network.json` (`dw_engine::network_c
     id) synced; the move record; only then the signature. A call error after a signature settles nothing: a
     consensus refusal may be a node's answer, so the payout holds and its address is consumed. **Settlement (P7,
     P8):** a `ToContact` group with any signed nonce taken settles on each withdrawal's document, read by id (from
-    the first input's nonce and address and that withdrawal's script) under rule 5: the payout's document present,
+    the first input's nonce and address and that withdrawal's script) verified as a contact
+    payment's payee is (an absence needs the nonce read verified too): the payout's document present,
     it is `done` and its row `sent`; absent at a height at or above the nonce proof, the member whose document is
     present is `done`, or with none present every member `failed`, and the row `not_sent`, its address consumed. A
     present document is final (the withdrawals contract owns it); an absence below the nonce proof settles

@@ -423,6 +423,8 @@ pub(crate) struct MoveInput {
 pub(crate) struct Seen {
     pub(crate) height: u64,
     pub(crate) at: BTreeMap<String, Option<(u32, u64)>>,
+    /// Verified as a payment to a contact needs it ([`payouts_gated`]).
+    pub(crate) strict: bool,
 }
 
 impl Seen {
@@ -1931,9 +1933,16 @@ pub(crate) fn payout_document(record: &MoveRecord, network: Network) -> Option<S
     withdrawal_id(record, network).map(|id| hex::encode(id.to_buffer()))
 }
 
-/// A restored payout's document `id` (hex) read under rule 5: `Some(true)`
-/// once Platform proves it, else `None` (absence proves nothing without
-/// the nonce it was signed at).
+/// Whether what settles a payment to a contact must be verified as its payee
+/// is: also when the session can't say.
+fn payouts_gated(session: &NetworkSession) -> bool {
+    session.trust.strict_rule_5() == Rule5::Enforce
+        && (session.live()).map_or(true, |l| l.provenance.fallback_used())
+}
+
+/// A restored payout's document `id` (hex), verified ([`payouts_gated`]):
+/// `Some(true)` once Platform proves it, else `None` (absence proves nothing
+/// without the nonce it was signed at).
 pub(crate) async fn restored_payout(
     session: &NetworkSession,
     net: &impl MoveNet,
@@ -1941,10 +1950,8 @@ pub(crate) async fn restored_payout(
 ) -> Option<bool> {
     let bytes: [u8; 32] = hex::decode(id).ok()?.try_into().ok()?;
     let id = dpp::prelude::Identifier::from(bytes);
-    let provenance = session.live().ok().map(|l| l.provenance);
     let (read, tally) = trust::scoped(net.withdrawal(id)).await;
-    let gated = session.trust.rule_5() == Rule5::Enforce
-        && provenance.as_ref().is_some_and(|p| p.fallback_used());
+    let gated = payouts_gated(session);
     match read {
         Ok((true, _)) if !gated || tally.verified() => Some(true),
         Ok(_) => None,
@@ -1957,9 +1964,10 @@ pub(crate) async fn restored_payout(
 
 /// The documents [`settle_payouts`] needs at `seen`: those of every member
 /// of a holding payout's group with a nonce `seen` shows taken. A read that
-/// fails or does not verify under rule 5 adds nothing, nor does an absence
-/// older than `seen`; a document present is final (the withdrawals
-/// contract owns it, so no user removes it).
+/// fails or does not verify ([`payouts_gated`]) adds nothing, nor does an
+/// absence older than `seen` or beside a `seen` that did not verify. A
+/// document present is final (the withdrawals contract owns it, so no user
+/// removes it).
 async fn documents(
     session: &NetworkSession,
     net: &impl MoveNet,
@@ -1967,7 +1975,6 @@ async fn documents(
     seen: &Seen,
 ) -> Documents {
     let network = session.vault.network();
-    let provenance = session.live().ok().map(|l| l.provenance);
     let mut docs = Documents::new();
     for key in paying_keys(moves) {
         let group = (moves.iter()).filter(|m| m.holds() && m.key() == key);
@@ -1982,11 +1989,10 @@ async fn documents(
         }
         for (id, members) in by_document {
             let (read, tally) = trust::scoped(net.withdrawal(id)).await;
-            let gated = session.trust.rule_5() == Rule5::Enforce
-                && provenance.as_ref().is_some_and(|p| p.fallback_used());
+            let gated = payouts_gated(session);
             match read {
                 Ok(_) if gated && !tally.verified() => {}
-                Ok((present, height)) if present || height >= seen.height => {
+                Ok((present, height)) if present || (seen.strict && height >= seen.height) => {
                     docs.extend(members.into_iter().map(|id| (id.clone(), present)));
                 }
                 Ok(_) => {}
@@ -3422,13 +3428,15 @@ async fn read(
     let provenance = session.live()?.provenance;
     let waits = session.platform.money_gate.waits();
     let batches = read_batches(addresses, &published_fallbacks(session, wallet).await?);
-    let (height, infos) = loop {
+    let ((height, infos), strict) = loop {
         let (read, tally) = trust::scoped(read_at_one_height(net, &batches)).await;
         let read = read?;
         // Sampled after the read: the read itself may set the latch.
-        let gated = session.trust.rule_5() == Rule5::Enforce && provenance.fallback_used();
+        let used = provenance.fallback_used();
+        let gated = session.trust.rule_5() == Rule5::Enforce && used;
         if !gated || tally.verified() {
-            break read;
+            let gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
+            break (read, !gated || tally.verified());
         }
         if deadline.is_none_or(|end| tokio::time::Instant::now() + waits.retry >= end) {
             return Err(Refusal::Unverified.platform());
@@ -3440,6 +3448,7 @@ async fn read(
         at: (infos.into_iter())
             .map(|(a, i)| (bech32m(&a, network), i))
             .collect(),
+        strict,
     })
 }
 

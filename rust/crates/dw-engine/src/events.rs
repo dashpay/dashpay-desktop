@@ -721,6 +721,8 @@ pub(crate) struct SessionHub {
     /// The wallets whose balances a funding's temporary locks lower
     /// ([`Self::hold_balance`]).
     balance_held: Mutex<HashSet<WalletId>>,
+    /// The wallets whose abandoned asset locks miss evidence (`crate::settled`).
+    pub(crate) awaits_evidence: crate::settled::AwaitsEvidence,
     /// Reads a wallet's balances again from the manager, after the event
     /// being applied (`update_balance`).
     balance_reread: OnceLock<Box<dyn Fn(WalletId) + Send + Sync>>,
@@ -1323,6 +1325,7 @@ impl SessionHub {
             accepted: OnceLock::new(),
             look_again: Mutex::default(),
             balance_held: Mutex::default(),
+            awaits_evidence: Default::default(),
             balance_reread: OnceLock::new(),
             replaced_claims: OnceLock::new(),
             payout_blocks: OnceLock::new(),
@@ -1519,7 +1522,46 @@ impl SessionHub {
         let _ = self.leases.set(Arc::downgrade(leases));
     }
 
-    fn lease_table(&self) -> Option<Arc<crate::platform::lease::LeaseTable>> {
+    /// Whether one of `txids`, which an event of `wallet` carries, locks Dash for
+    /// Platform and has its InstantSend lock or ChainLock.
+    fn settles_asset_lock(&self, wallet: &WalletId, txids: &[Txid]) -> bool {
+        use dashcore::transaction::TransactionPayload::AssetLockPayloadType;
+        if txids.is_empty() {
+            return false;
+        }
+        (self.history).read_wallet(wallet, |h| {
+            (txids.iter().filter_map(|t| h.txs.get(t))).any(|e| {
+                let payload = &e.tx.special_transaction_payload;
+                matches!(payload, Some(AssetLockPayloadType(_))) && e.network_settled()
+            })
+        })
+    }
+
+    /// The network's InstantSend lock of `txid` was heard: a wallet whose asset lock it
+    /// is may have known one it couldn't trust, and no wallet event tells it.
+    fn resume_heard_lock(&self, txid: Txid) {
+        use dashcore::transaction::TransactionPayload::AssetLockPayloadType;
+        let Some(leases) = self.lease_table() else {
+            return;
+        };
+        let wallets: Vec<WalletId> = (self.wallets.read().unwrap_or_else(|p| p.into_inner()))
+            .keys()
+            .copied()
+            .collect();
+        for wallet in wallets {
+            let locks = self.history.read_wallet(&wallet, |h| {
+                (h.txs.get(&txid)).is_some_and(|e| {
+                    let payload = &e.tx.special_transaction_payload;
+                    matches!(payload, Some(AssetLockPayloadType(_)))
+                })
+            });
+            if locks {
+                leases.request_resume(Some(wallet));
+            }
+        }
+    }
+
+    pub(crate) fn lease_table(&self) -> Option<Arc<crate::platform::lease::LeaseTable>> {
         self.leases.get().and_then(std::sync::Weak::upgrade)
     }
 
@@ -3631,11 +3673,12 @@ impl SessionHub {
         }
     }
 
-    pub(crate) fn apply_wallet_event(&self, event: &WalletEvent) {
+    /// Returns the transactions the event carries.
+    pub(crate) fn apply_wallet_event(&self, event: &WalletEvent) -> Vec<Txid> {
         let id = WalletId(event.wallet_id());
         let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
         if unloaded.contains(&id) {
-            return;
+            return Vec::new();
         }
         #[cfg(test)]
         if let Some((reached, release)) = self.pause_event.lock().unwrap().take() {
@@ -3653,7 +3696,7 @@ impl SessionHub {
         let carried = carried_txids(event);
         if !carried.is_empty() {
             self.history
-                .with_wallet(id, |h| h.session_held.extend(carried));
+                .with_wallet(id, |h| h.session_held.extend(&carried));
         }
         match event {
             WalletEvent::TransactionDetected {
@@ -4205,6 +4248,7 @@ impl SessionHub {
             }
             WalletEvent::DismissalsChanged { .. } => {}
         }
+        carried
     }
 }
 
@@ -4374,8 +4418,11 @@ impl EventHandler for SessionHub {
         } = event
         {
             self.held_lock_heard(instant_lock);
-            let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
-            self.fan_out_lock(instant_lock, &unloaded, true);
+            {
+                let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
+                self.fan_out_lock(instant_lock, &unloaded, true);
+            }
+            self.resume_heard_lock(instant_lock.txid);
         }
         if let SyncEvent::TransactionBroadcastResult {
             txid,
@@ -4422,6 +4469,7 @@ impl EventHandler for SessionHub {
         // A payment can wait for the header of its block.
         if headers_synced {
             self.reread_loaded_balances();
+            self.evidence_may_come(None);
         }
         self.look_again();
         if tip.is_some_and(|tip| self.header_tip_dropped(tip)) {
@@ -4454,11 +4502,20 @@ impl EventHandler for SessionHub {
     }
 
     fn on_wallet_event(&self, event: &WalletEvent) {
-        self.apply_wallet_event(event);
+        let carried = self.apply_wallet_event(event);
         if let WalletEvent::BlockProcessed { height, .. } = event
             && self.tracker().on_block_read(*height)
         {
             self.pump.mark_sync();
+        }
+        let wallet = WalletId(event.wallet_id());
+        if let Some(leases) = self.lease_table()
+            && self.settles_asset_lock(&wallet, &carried)
+        {
+            leases.request_resume(Some(wallet));
+        }
+        if matches!(event, WalletEvent::ChainLockProcessed { .. }) {
+            self.evidence_may_come(Some(wallet));
         }
         self.look_again();
     }
