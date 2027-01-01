@@ -8,7 +8,7 @@ import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierSta
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
-import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
+import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, sweptCoins } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
@@ -395,9 +395,13 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
   // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
-  // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move,
-  // so the input cap is the core leg's (to Platform with the outputs the sweep returns) and each leg bounds its own fee.
-  const sweep = () => w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked && u.amount > LOCK_INPUT_FEE);
+  // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move:
+  // to Shielded each leg bounds its own fee and the input cap is the core leg's; to Platform one lock follows the sweep,
+  // of its outputs and the core coins, unless it brings nothing worth a lock.
+  const sweep = () => {
+    const coins = w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
+    return sweptCoins(coins).length > 0 ? coins : [];
+  };
   const drain = () => {
     const coins = coinJoinMovable(w, world);
     if (coins.some((u) => u.userLocked && !u.reserved)) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: "userLocked" });
@@ -411,11 +415,15 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const final = [...coreFinal, ...mixedFinal];
   const coinSet = final.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`).sort().join(",");
   const mixedDuffs = mixedFinal.reduce((n, u) => n + u.amount, 0);
-  const capped = coreFinal.length + (domain === "credits" ? Math.ceil(mixedFinal.length / SWEEP_MAX_INPUTS) : 0);
+  const swept = domain === "credits" ? sweptCoins(mixedFinal) : [];
+  const capped = coreFinal.length + swept.length;
   if (capped > SHIELD_LOCK_INPUTS) raise(`${domain}.too_many_inputs`, "too many inputs", { kind: "number", value: capped });
   const totalDuffs = final.reduce((n, u) => n + u.amount, 0);
   const batched = (n: number) => Array.from({ length: Math.ceil(n / SHIELD_LOCK_INPUTS) }, (_, i) => drainFee(Math.min(SHIELD_LOCK_INPUTS, n - i * SHIELD_LOCK_INPUTS))).reduce((a, b) => a + b, 0);
-  const feeOf = (core: number) => (mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core));
+  const feeOf = (core: number) => {
+    if (domain === "credits") return mixedDuffs - swept.reduce((a, b) => a + b, 0) + drainFee(core + swept.length);
+    return mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core);
+  };
   const feeDuffs = feeOf(coreFinal.length);
   const duffs = Math.max(0, totalDuffs - feeDuffs);
   const leftDuffs = w.coins.filter((u) => !funding.includes(u) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);

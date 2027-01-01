@@ -34,6 +34,13 @@ async function grant(kind: "platformOp" | "spend", maxDuffs: number) {
 const code = (p: Promise<unknown>) => p.then(() => null, (e: { code: string }) => e.code);
 
 describe("credits top-up (DP1-06's calls, DP1-10)", () => {
+  it("refuses a top-up that needs more than 50 coins, with the advice to combine them", async () => {
+    const f = install("dashpay-registered");
+    const w = f.world.wallets[0];
+    w.coins = Array.from({ length: 120 }, (_, vout) => ({ ...w.coins[0], outpoint: { ...w.coins[0].outpoint, vout }, amount: 60_000 }));
+    await expect(cmd.creditsTopUpQuote(W, A, 3_000_000)).rejects.toMatchObject({ code: "invalid_argument", message: expect.stringContaining("combine them") });
+  });
+
   it("quotes, applies under the quote's grant, and adds the credits", async () => {
     install("dashpay-registered");
     const quote = await cmd.creditsTopUpQuote(W, A, 5_000_000);

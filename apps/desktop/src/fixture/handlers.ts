@@ -16,7 +16,6 @@
 // (`World.cut`), not derived from the leases.
 
 import { shieldedSeam } from "./shieldedSeam";
-import { lockInputs } from "./shielded";
 import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
 import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
 import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
@@ -31,7 +30,7 @@ import { userLinkText } from "../contacts/add";
 import { CANDIDATE_GONE, MAX_FILE_BYTES } from "../dashpay/editProfile";
 import { activityPage, contactList, coreActivity, eventOf, fixtureLoops, namesOf, pickName, relationOf, type DashPayWorld, type FixtureScan } from "./dashpay";
 import { scanHandlers } from "./scan";
-import { coinjoinHandlers, haltAll, mixerBusy, SHIELD_LOCK_INPUTS } from "./coinjoin";
+import { coinjoinHandlers, haltAll, mixerBusy } from "./coinjoin";
 import { governanceHandlers } from "./governance";
 import { dexHandlers } from "./dex";
 import { paymentRequestHandlers } from "./paymentRequests";
@@ -43,7 +42,7 @@ import { tokenHandlers } from "./tokens";
 import { walletConnectHandlers } from "./walletconnect";
 import { addedVoters, masternodesHandlers, staleAddedVoter } from "./masternodes";
 import { sharedHandlers } from "./shared";
-import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
+import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, lockPaidBy, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
 import { connectHandlers, connectRoute, takeConnect } from "./connect";
 import { signHandlers, signRoute, takeSign } from "./sign";
 import { intake, routeLink, stashRoute } from "./links";
@@ -1637,7 +1636,8 @@ export const HANDLERS: Handlers = {
     if (funding.kind === "existingIdentity") return existingNameQuote(dashpay(world, walletId), request);
     if (funding.kind === "platformAddresses") return platformQuote(label, world.pending.platform, !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration), dashpay(world, walletId), request.temporaryLabel);
     if (funding.kind === "coreBalance" && wallet(world, walletId).coins.some(refusesFunding)) throw fail("registration.coins_locked", "coins locked");
-    const { contested, lockDuffs, feeDuffs, totalDuffs } = costs(label, request.temporaryLabel);
+    const { contested, lockDuffs } = costs(label, request.temporaryLabel);
+    const { feeDuffs, totalDuffs, refusal } = lockPaidBy(wallet(world, walletId), lockDuffs);
     const credits = request.identityOnly ? CREATE_CREDITS : newNamesCost(label, request.temporaryLabel).credits;
     return {
       contested,
@@ -1647,7 +1647,7 @@ export const HANDLERS: Handlers = {
       remainingCredits: String(BigInt(lockDuffs * 1000) - credits),
       writesCredits: String(credits),
       availableDuffs: funding.kind === "coreBalance" ? fundable(wallet(world, walletId)) : 0,
-      tooManyCoins: funding.kind === "coreBalance" && lockInputs(wallet(world, walletId), lockDuffs) > SHIELD_LOCK_INPUTS,
+      tooManyCoins: funding.kind === "coreBalance" && refusal !== null,
       // D30: one duff past the total for a lock, the identity step's proof authority (registration.rs).
       grant: { maxDuffs: funding.kind === "coreBalance" ? totalDuffs + 1 : totalDuffs, maxCredits: String(credits) },
       readiness: null,

@@ -21,16 +21,22 @@ export const LOCK_INPUT_FEE = drainFee(1) - drainFee(0);
 /** The most a lock of a fixed amount from one coin costs (`asset_lock_fee_bound`). */
 export const LOCK_FEE_DUFFS = drainFee(1) + 18_200;
 
+/** What `inputs` coins must leave for the library to make a lock of a fixed amount without change (`asset_lock_least_fee`). */
+const leastFee = (inputs: number) => 100 * (81 + 148 * Math.min(inputs, MAX_LOCK_INPUTS));
+
 /** What a lock of `duffs` takes of coins worth `amounts`, and the most it costs (`asset_lock_coins`): the fewest that pay
- * it, the largest first, and no more than they leave. */
-export function lockCoins(amounts: readonly number[], duffs: number): { inputs: number; feeDuffs: number; paid: boolean } {
+ * it, the largest first, and no more than they leave. `refusal`: they pay it, but are too many (`lock_inputs::too_many`). */
+export function lockCoins(amounts: readonly number[], duffs: number): { inputs: number; feeDuffs: number; paid: boolean; refusal: string | null } {
   const sorted = [...amounts].sort((a, b) => b - a);
   let inputs = 0;
   let sum = 0;
-  while (inputs < sorted.length && (inputs === 0 || sum < duffs + drainFee(inputs))) sum += sorted[inputs++];
-  const paid = sum >= duffs + drainFee(inputs);
+  while (inputs < sorted.length && (inputs === 0 || sum < duffs + leastFee(inputs))) sum += sorted[inputs++];
+  const paid = sum >= duffs + leastFee(inputs);
   const bound = drainFee(Math.max(1, inputs)) + 18_200;
-  return { inputs, feeDuffs: paid ? Math.min(bound, sum - duffs) : bound, paid };
+  const refusal = paid && inputs > MAX_LOCK_INPUTS
+    ? `this payment would use ${inputs} coins and at most ${MAX_LOCK_INPUTS} can be used: send Dash to your own wallet first to combine them, then try again`
+    : null;
+  return { inputs, feeDuffs: paid ? Math.min(bound, sum - duffs) : bound, paid, refusal };
 }
 
 /** Fixed "now": Tuesday 6 October 2026, 12:00 local time. */

@@ -10,7 +10,7 @@ import { OpenFailureActions } from "../screens/StoreRefusal";
 import { installFixture, type FixtureHandle } from "./index";
 import { landSend, PLATFORM_PAYEE } from "./pending";
 import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W } from "./scenarios";
-import { drainFee } from "./wallet";
+import { drainFee, LOCK_INPUT_FEE } from "./wallet";
 
 let fixture: FixtureHandle;
 let backend: IpcBackend;
@@ -695,8 +695,9 @@ describe("fixture Add from Dash wallet", () => {
     expect(both.max!.mixedDuffs).toBe(40_000_000);
     expect(both.max!.inputs).toBe(core.max!.inputs + 1);
     expect(both.totalDuffs).toBe(core.totalDuffs + 40_000_000);
+    // The payment that brings the mixed coin to the Dash wallet, and one more coin in the lock.
+    expect(both.feeDuffs).toBe(core.feeDuffs + 192 + LOCK_INPUT_FEE);
     expect(both.max!.leftDuffs).toBe(core.max!.leftDuffs - 40_000_000);
-    expect(both.feeDuffs).toBeGreaterThan(core.feeDuffs);
     const grant = await duffsGrant(both.totalDuffs);
     await expect(backend.platformFund(W, { kind: "allWithMixed" }, grant.id)).rejects.toMatchObject({ code: "credits.coins_changed" });
   });

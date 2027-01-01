@@ -9,11 +9,11 @@
 
 import type { AppError } from "../api/generated/commands";
 import type { ContestStatus, CostTable, PendingTopUp, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
-import { FIXTURE_NOW, LOCK_FEE_DUFFS } from "./wallet";
+import { FIXTURE_NOW } from "./wallet";
 import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
-import { fundable } from "./registration";
+import { fundable, lockPaidBy } from "./registration";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { PlatformAddressRow, TopUpFromPlatformOutcome } from "../api/generated/types";
 import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
@@ -233,14 +233,15 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
     if (duffs < d.costs.topUpMinDuffs) throw fail("credits.below_minimum", "below the minimum", { kind: "limit", duffs: d.costs.topUpMinDuffs });
     const pending = c.pending.find((p) => p.identityIndex === me.index);
     if (pending) throw fail("credits.top_up_pending", "a top-up is pending", { kind: "txid", txid: pending.txid });
-    const totalDuffs = duffs + LOCK_FEE_DUFFS;
+    const { feeDuffs, totalDuffs, refusal } = lockPaidBy(d.wallet(world, walletId), duffs);
+    if (refusal) throw fail("invalid_argument", refusal);
     const available = fundable(d.wallet(world, walletId));
     if (available < totalDuffs) {
       const held = fundingHeld(world, d.wallet(world, walletId));
       throw fail("credits.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available, ...held });
     }
     if (d.wallet(world, walletId).coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
-    return { dp, me, c, totalDuffs };
+    return { dp, me, c, feeDuffs, totalDuffs };
   }
 
   /** A top-up from Platform's refusals before the grant, in the engine's order. */
@@ -267,8 +268,8 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       return set && set.label === label ? set : derivedContest(dp, identity, label);
     },
     credits_top_up_quote: ({ walletId, identity, duffs }, { world }) => {
-      const { totalDuffs } = check(world, walletId, identity, duffs);
-      return { feeDuffs: LOCK_FEE_DUFFS, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
+      const { feeDuffs, totalDuffs } = check(world, walletId, identity, duffs);
+      return { feeDuffs, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
     },
     credits_top_up: ({ walletId, identity, duffs, grant }, ctx) => {
       const { world } = ctx;

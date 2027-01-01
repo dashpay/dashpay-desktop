@@ -177,7 +177,7 @@ const RANGES: [keyof CoinJoinSettings, string, number, (s: CoinJoinSettings) => 
 // CoinJoin-account coins are its coins with mixing rounds; a chunk takes at most 500 of them above
 // 1000 duffs, largest first, and pays 1 duff a byte (MIN_FEE_PER_KB).
 const SWEEP_MIN_COIN = 1_000;
-export const SWEEP_MAX_INPUTS = 500;
+const SWEEP_MAX_INPUTS = 500;
 const sweepSize = (inputs: number) => 8 + (inputs < 253 ? 1 : 3) + inputs * 148 + 1 + 34;
 
 /** A plan's chunks' coins, in order, as one key. */
@@ -215,6 +215,10 @@ export const SHIELD_LOCK_INPUTS = 50;
 /** Where a sweep's chunks go: a fresh wallet address ("Move mixed coins"), the CoinJoin account itself
  * (the consolidation round before a move to Shielded), or Return to Core for held coins. */
 type SweepTarget = "wallet" | "coinjoin" | "return";
+
+/** What a sweep of `coins` to the Dash wallet pays it, for each of its transactions whose output is worth spending in a
+ * lock (core_max.rs `swept_coins`). */
+export const sweptCoins = (coins: Utxo[]) => sweepChunks(coins, "wallet").map((c) => c.chunk.amount).filter((amount) => amount > LOCK_INPUT_FEE);
 
 function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk: MixedCoinsChunk }[] {
   const order = [...coins].sort((a, b) => b.amount - a.amount);

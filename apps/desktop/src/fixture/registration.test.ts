@@ -278,9 +278,24 @@ describe("a run, step by step", () => {
     expect((await cmd.leases()).filter((l) => l.flow === "registration" && l.state.kind === "active")).toEqual([]);
   });
 
+  it("needs the identity step's duff past the total, and says too many coins only of those that pay", async () => {
+    const f = install();
+    expect(await cmd.startRegistration(W, coreRequest(LABEL), await grant(3_041_200)).catch((e: { code: string }) => e.code)).toBe("platform.grant_exceeded");
+    const w = f.world.wallets[0];
+    const of = (count: number) => (w.coins = Array.from({ length: count }, (_, vout) => ({ ...w.coins[0], outpoint: { ...w.coins[0].outpoint, vout }, amount: 60_000 })));
+    of(51);
+    const short = await cmd.registrationQuote(W, coreRequest(LABEL));
+    expect(short).toMatchObject({ tooManyCoins: false, availableDuffs: 3_060_000 });
+    expect(short.totalDuffs).toBeGreaterThan(short.availableDuffs);
+    of(120);
+    const many = await cmd.registrationQuote(W, coreRequest(LABEL));
+    expect(many).toMatchObject({ tooManyCoins: true, grant: { maxDuffs: many.totalDuffs + 1 } });
+    await expect(cmd.startRegistration(W, coreRequest(LABEL), await grant(many.grant.maxDuffs))).rejects.toMatchObject({ code: "invalid_argument" });
+  });
+
   it("contested: the vote starts and the row ends done; the status is contestPending", async () => {
     const f = install();
-    const draft = await cmd.startRegistration(W, coreRequest("alice"), await grant(25_041_200));
+    const draft = await cmd.startRegistration(W, coreRequest("alice"), await grant(25_041_201));
     while (f.advanceRegistration(draft));
     expect(await rowOf(draft)).toMatchObject({ phase: "done", contestEndsAt: expect.any(Number) });
     expect(await cmd.dashpayStatus(W)).toMatchObject({ kind: "contestPending", label: "alice" });
