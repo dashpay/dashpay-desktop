@@ -344,7 +344,12 @@ pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The waits before each further sync of a folder whose sync failed.
-pub(crate) const SYNC_AGAIN_AFTER: [Duration; 5] = [1, 5, 30, 120, 600].map(Duration::from_secs);
+pub(crate) const SYNC_AGAIN_AFTER: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+    Duration::from_secs(600),
+];
 
 /// Syncs again after each of `waits` until that holds, and says in the log
 /// whether it did.
