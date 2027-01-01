@@ -38,6 +38,9 @@ pub(crate) struct HandOver {
     /// and somebody waits for the answer. Send counts its own
     /// ([`NetworkSession::payment_broadcasts`]).
     again: Arc<AtomicUsize>,
+    /// How many two-step payments were handed over and wait for their answer: the
+    /// sync goes on for them ([`NetworkSession::payment_is_waiting`]).
+    answers: Arc<AtomicUsize>,
     /// Tests: what the next hand-off comes back with at once, sending nothing.
     #[cfg(test)]
     pub(crate) library_says: Mutex<Option<Result<(), PlatformWalletError>>>,
@@ -52,7 +55,8 @@ pub(crate) struct Began {
     had: Option<(u64, u64)>,
 }
 
-/// Counts as a transaction that is being sent until dropped.
+/// Counts as a transaction that is being sent, or as a payment that waits for its
+/// answer, until dropped.
 pub(crate) struct Again(Arc<AtomicUsize>);
 
 impl Drop for Again {
@@ -106,13 +110,25 @@ impl HandOver {
     }
 
     pub(crate) fn again(&self) -> Again {
-        self.again.fetch_add(1, Ordering::SeqCst);
-        Again(Arc::clone(&self.again))
+        counted(&self.again)
+    }
+
+    pub(crate) fn answer(&self) -> Again {
+        counted(&self.answers)
+    }
+
+    pub(crate) fn answer_is_awaited(&self) -> bool {
+        self.answers.load(Ordering::SeqCst) > 0
     }
 
     pub(crate) fn runs_again(&self) -> bool {
         self.again.load(Ordering::SeqCst) > 0
     }
+}
+
+fn counted(of: &Arc<AtomicUsize>) -> Again {
+    of.fetch_add(1, Ordering::SeqCst);
+    Again(Arc::clone(of))
 }
 
 impl NetworkSession {

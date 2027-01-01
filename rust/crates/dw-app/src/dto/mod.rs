@@ -718,6 +718,10 @@ pub struct SyncStatus {
     pub tip_time: Option<u64>,
     pub chainlock_height: Option<u32>,
     pub connected_peers: u32,
+    /// For the automatic sends alone ([`SyncSnapshot::peer_arrivals`]).
+    #[serde(skip)]
+    #[ts(skip)]
+    pub peer_arrivals: u64,
     pub caught_up: bool,
     pub seconds_since_progress: Option<u64>,
     /// Connected, but it has not moved for minutes.
@@ -736,6 +740,7 @@ impl From<SyncSnapshot> for SyncStatus {
             tip_time,
             chainlock_height,
             connected_peers,
+            peer_arrivals,
             caught_up,
             seconds_since_progress,
             stuck,
@@ -754,6 +759,7 @@ impl From<SyncSnapshot> for SyncStatus {
             tip_time,
             chainlock_height,
             connected_peers,
+            peer_arrivals,
             caught_up,
             seconds_since_progress,
             stuck,
