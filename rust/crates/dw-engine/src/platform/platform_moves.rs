@@ -3745,6 +3745,8 @@ pub(crate) async fn pool(
     if found.is_empty() && used.is_empty() {
         return Ok(account.derived);
     }
+    // The pool may have grown since: it is taken as it is now, and an index names
+    // the same address in it.
     with_payment_pool(wallet, |pool, source| {
         if let Some(deepest) = found.values().max() {
             let next = pool.highest_generated().map_or(0, |h| h + 1);
@@ -3804,7 +3806,7 @@ async fn loaded_account(wallet: &PlatformWallet) -> Result<LoadedAccount, Platfo
 /// How far each address [`search`] did not find was looked for. An account's
 /// addresses never change, so nothing is derived for it again until the pool has
 /// grown past that.
-static NOT_FOUND: std::sync::Mutex<BTreeMap<([u8; 32], PlatformAddress), u32>> =
+static NOT_FOUND: std::sync::Mutex<BTreeMap<(Network, [u8; 32], PlatformAddress), u32>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 /// The indices of `missing` past what the payment account has derived, on a copy
@@ -3819,10 +3821,14 @@ async fn search(
     let id = wallet.wallet_id();
     let (mut ahead, source) =
         with_payment_pool(wallet, |pool, source| Ok((pool.clone(), source.clone()))).await?;
-    let next = ahead.highest_generated().map_or(0, |h| h + 1);
+    let (network, next) = (
+        ahead.network(),
+        ahead.highest_generated().map_or(0, |h| h + 1),
+    );
     let searched = {
         let known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
-        let far = |a| (known.get(&(id, a))).is_some_and(|end| *end >= next + SEARCH_WINDOW);
+        let far =
+            |a| (known.get(&(network, id, a))).is_some_and(|end| *end >= next + SEARCH_WINDOW);
         missing.iter().all(|a| far(*a))
     };
     if searched {
@@ -3860,7 +3866,7 @@ async fn search(
             "addresses with a stored balance are not this account's as far as it was searched"
         );
         let mut known = NOT_FOUND.lock().unwrap_or_else(|e| e.into_inner());
-        known.extend(missing.into_iter().map(|a| ((id, a), end)));
+        known.extend(missing.into_iter().map(|a| ((network, id, a), end)));
     }
     Ok(found)
 }

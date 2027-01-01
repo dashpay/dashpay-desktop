@@ -3582,20 +3582,20 @@ fn a_loaded_address_out_of_reach_is_looked_for_once() {
     w.net.fund(own, 2 * DASH);
     w.net.fund(lost, 2 * DASH);
     load_balance(&w, lost);
-    let id = w.f.wallet.0;
-    let looked_to = |a| NOT_FOUND.lock().unwrap().get(&(id, a)).copied();
+    let key = |a| (w.network(), w.f.wallet.0, a);
+    let looked_to = |a| NOT_FOUND.lock().unwrap().get(&key(a)).copied();
     for _ in 0..2 {
         assert_eq!(w.quote(WithdrawAmount::All).unwrap().credits, 2 * DASH);
         assert_eq!(looked_to(lost), Some(1_001));
     }
-    (NOT_FOUND.lock().unwrap()).insert((id, step), 1_001);
+    (NOT_FOUND.lock().unwrap()).insert(key(step), 1_001);
     load_balance(&w, step);
     w.net.fund(step, 2 * DASH);
     let quoted = || w.quote(WithdrawAmount::All).unwrap().credits;
     assert_eq!(quoted(), 2 * DASH, "both are known not to be there");
-    NOT_FOUND.lock().unwrap().remove(&(id, step));
+    NOT_FOUND.lock().unwrap().remove(&key(step));
     assert_eq!(quoted(), 6 * DASH, "one found leads to the other");
-    NOT_FOUND.lock().unwrap().remove(&(id, lost));
+    NOT_FOUND.lock().unwrap().remove(&key(lost));
 }
 
 /// #588: with every derived address used, the next one to receive on is past an
