@@ -136,13 +136,11 @@ fn locking_coins_of_a_wallet_gone_from_the_manager_does_not_panic() {
 }
 
 #[test]
-fn the_funding_coin_count_of_a_wallet_gone_from_the_manager_does_not_panic() {
+fn the_lock_fee_of_a_wallet_gone_from_the_manager_does_not_panic() {
     let d = detached();
     let r = d
         .engine
-        .block_on(crate::coins::funding_coin_count(&d.wallet));
-    assert_gone(r.map_err(|e| e.code()));
-    let r = d.engine.block_on(d.session.fee_bound_worst(d.id));
+        .block_on(d.session.fee_bound_worst(d.id, 1_000_000));
     assert_gone(r.map_err(|e| e.code()));
 }
 

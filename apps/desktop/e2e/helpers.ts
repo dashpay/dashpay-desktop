@@ -306,6 +306,18 @@ async function pickFrom(page: Page, row: string, option: string) {
   await choice.click();
 }
 
+/** The main wallet's CoinJoin account holds one coin of `duffs` and nothing else, as the collateral mixing leaves. */
+export async function oneCoinJoinCoin(page: Page, duffs: number) {
+  await page.evaluate((duffs) => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    const mixed = w.coins.filter((c) => c.coinjoinRounds !== null);
+    w.coins = [...w.coins.filter((c) => c.coinjoinRounds === null), { ...mixed[0], amount: duffs, coinjoinDenominated: false, coinjoinRounds: 0 }];
+    f.emit({ kind: "balances", walletId: w.summary.walletId, network: f.world.launch.network.dirName, balances: w.summary.balances! });
+    f.emit({ kind: "coinJoin", walletId: w.summary.walletId, network: f.world.launch.network.dirName });
+  }, duffs);
+}
+
 /** Home's Transfer shortcut, choosing the requested source and destination pools. */
 export async function openTransfer(page: Page, route: TransferRoute) {
   const body = page.getByTestId("transfer-body");

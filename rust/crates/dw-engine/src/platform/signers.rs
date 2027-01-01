@@ -37,6 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use dash_sdk::platform::dashpay::PrivateContactRequest;
@@ -395,6 +396,24 @@ pub struct CountingFundingSigner {
     /// Only coins its funding's policy check read free
     /// ([`Self::with_checked_inputs`]).
     checked: Option<Arc<CheckedInputs>>,
+    /// The most the build may take from the wallet
+    /// ([`Self::with_debit_cap`]).
+    debit: Option<Arc<DebitCap>>,
+}
+
+/// What a call was quoted, and whether a build that takes more was refused.
+#[derive(Debug)]
+struct DebitCap {
+    max: u64,
+    refused: AtomicBool,
+}
+
+/// What an asset lock takes from the wallet: its inputs less its change.
+fn debit(tx: &Transaction, inputs: &[Utxo]) -> u64 {
+    let taken = (inputs.iter()).fold(0u64, |sum, u| sum.saturating_add(u.value()));
+    let change = (tx.output.iter().filter(|o| !o.script_pubkey.is_op_return()))
+        .fold(0u64, |sum, o| sum.saturating_add(o.value));
+    taken.saturating_sub(change)
 }
 
 /// The coins one funding's fenced read found free, and whether the build
@@ -596,6 +615,7 @@ impl CountingFundingSigner {
             cap: None,
             drain: None,
             checked: None,
+            debit: None,
         }
     }
 
@@ -619,10 +639,28 @@ impl CountingFundingSigner {
         self
     }
 
-    /// Whether the build was refused for an input its funding's coin check
-    /// did not read free ([`Self::with_checked_inputs`]).
+    /// Signs only a build that takes at most `max` duffs from the wallet, fee
+    /// included: what the call was quoted. Coins that came or went since make
+    /// the library's builder choose others, and the lock could cost more.
+    /// Refused as [`Self::with_checked_inputs`] refuses.
+    pub(crate) fn with_debit_cap(mut self, max: u64) -> Self {
+        self.debit = Some(Arc::new(DebitCap {
+            max,
+            refused: AtomicBool::new(false),
+        }));
+        self
+    }
+
+    /// Whether the build was refused because the wallet's coins are not those
+    /// its funding read: for an input that was not free
+    /// ([`Self::with_checked_inputs`]), or for what it takes
+    /// ([`Self::with_debit_cap`]).
     pub(crate) fn coins_changed(&self) -> bool {
-        self.refused_input().is_some()
+        self.refused_input().is_some() || self.over_quote()
+    }
+
+    pub(crate) fn over_quote(&self) -> bool {
+        (self.debit.as_ref()).is_some_and(|d| d.refused.load(Ordering::SeqCst))
     }
 
     pub(crate) fn refused_input(&self) -> Option<&OutPoint> {
@@ -809,6 +847,17 @@ impl key_wallet::Signer for CountingFundingSigner {
                 "input {} is not a coin the funding's check read free",
                 outside.outpoint
             )));
+        }
+        if let Some(cap) = &self.debit {
+            let debit = debit(tx, inputs);
+            if debit > cap.max {
+                cap.refused.store(true, Ordering::SeqCst);
+                self.count.abandon();
+                return Err(SignerError::PathNotAllowed(format!(
+                    "the lock takes {debit} duffs, more than the {} quoted",
+                    cap.max
+                )));
+            }
         }
         Ok(())
     }

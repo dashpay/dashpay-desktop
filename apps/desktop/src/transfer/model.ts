@@ -815,13 +815,20 @@ export class TransferModel extends Model {
 
   private readonly wholeQuote: Record<WholeRouteId, () => Promise<ShieldQuote | PlatformFundQuote | PlatformShieldQuote>>;
   /** What each Max filled, in duffs, the source balance it read and what else bounds that figure (`bound`: from the
-   * Dash wallet the coins it takes, from Shielded the most one move takes; `null` while it is not read). */
-  private readonly maxAt: Partial<Record<AmountRouteId, { duffs: number; basis: number; bound: string | null }>> = {};
+   * Dash wallet the coins it takes, from Shielded the most one move takes; `null` while it is not read).
+   * `mixedDuffs`: the CoinJoin coins in it. */
+  private readonly maxAt: Partial<Record<AmountRouteId, { duffs: number; basis: number; bound: string | null; mixedDuffs: number }>> = {};
 
   /** The field of `route` still holds the amount its Max filled: Continue sends a whole-source Max. */
   isMax(route: WholeRouteId): boolean {
     const filled = this.maxText[route];
     return filled !== undefined && filled === this.flowOf(route).text;
+  }
+
+  /** The CoinJoin coins in the Max that `route` holds, as its quote said: they move first, in a step of their own.
+   * None where the account holds only coins too small for the move. */
+  mixedInMax(route: CoreRouteId): number {
+    return this.isMax(route) ? (this.maxAt[route]?.mixedDuffs ?? 0) : 0;
   }
 
   /** Max holds on `route`: the field holds `text`, what Max filled, for the same source balance (`basis`) and `bound`.
@@ -1199,15 +1206,21 @@ export class TransferModel extends Model {
    * amount in duffs) only from the last quote that took it; `text` is how the field shows that amount. */
   async max(route: AmountRouteId, probe: number, fill: (duffs: number) => void, text?: (duffs: number) => string, bound: string | null = null): Promise<void> {
     const line = this.lineOf(route);
+    let mixedDuffs = 0;
     const got = isWholeRoute(route)
-      ? await line.maxWhole(probe, this.wholeQuote[route], (q) => (route === "platformToShielded" ? Number(BigInt((q as PlatformShieldQuote).credits) / CREDITS_PER_DUFF) : (q as ShieldQuote | PlatformFundQuote).duffs))
+      ? await line.maxWhole(probe, this.wholeQuote[route], (q) => {
+          if (route === "platformToShielded") return Number(BigInt((q as PlatformShieldQuote).credits) / CREDITS_PER_DUFF);
+          const core = q as ShieldQuote | PlatformFundQuote;
+          mixedDuffs = core.max?.mixedDuffs ?? 0;
+          return core.duffs;
+        })
       : await line.max(probe, MAX_DERIVE[route] as (answer: Settled<unknown>, amount: number) => number | null, SHIELDED_MAX_QUOTES);
     if (got === null) return;
     if (text) {
       this.maxText[route] = this.maskText[route] = text(got);
       this.changed();
     }
-    this.maxAt[route] = { duffs: got, basis: probe, bound };
+    this.maxAt[route] = { duffs: got, basis: probe, bound, mixedDuffs };
     fill(got);
   }
 }

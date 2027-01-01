@@ -799,8 +799,8 @@ fn a_payout_read_behind(w: &World, a: PlatformAddress) {
     let b = w.address(1);
     w.net.fund(b, 2 * DASH);
     w.net.then(Act::Lost);
-    let most = WithdrawAmount::Credits { credits: 6 * DASH };
-    w.move_to(most, &w.to.clone(), &w.f.grant(8 * DASH))
+    let most = WithdrawAmount::Credits { credits: 10 * DASH };
+    w.move_to(most, &w.to.clone(), &w.f.grant(12 * DASH))
         .unwrap();
     let mut payout = w.moves().into_iter().find(MoveRecord::holds).unwrap();
     assert_eq!(payout.inputs.len(), 2);
