@@ -642,6 +642,8 @@ fn run_desktop() {
             #[cfg(desktop)]
             shell::quit::end_if_stuck(shell::quit::ENGINE_LIMIT);
             shell::quit::hide_for_exit(handle);
+            #[cfg(target_os = "linux")]
+            shell::webview_health::begin_exit();
             // First: neither the clipboard nor the claim, which may wait for others, holds it up.
             let limit = state.begin_quit();
             #[cfg(desktop)]
@@ -653,6 +655,8 @@ fn run_desktop() {
             // for the instance lock, or says why it can't open.
             shell::native::release_single_instance(handle);
             shell::quit::close_engine(handle, limit);
+            #[cfg(target_os = "linux")]
+            shell::quit::stop_webviews_for_exit();
         }
         // An AppImage restarts off its old mount; elsewhere Tauri restarts.
         #[cfg(target_os = "linux")]
