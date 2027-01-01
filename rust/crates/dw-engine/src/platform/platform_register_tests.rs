@@ -664,6 +664,32 @@ fn a_create_beside_a_fund_adds_its_funding_back() {
     }
 }
 
+/// What a create took whose identity wasn't proved is not known: of an address
+/// listed before, its fall stays the create's, and no `outgoing` row.
+#[test]
+fn an_unproved_create_from_a_listed_address_is_no_outgoing_row() {
+    let w = World::generated();
+    let a = w.address(0);
+    w.net.fund(a, 10 * DASH);
+    assert_eq!(w.received(), [10 * DASH]);
+    w.net.tick();
+    let hold = w.held_for_a_fund(a);
+    w.net.fund(a, 3 * DASH);
+    let mut row = w.row(1);
+    row.funding = 8 * DASH;
+    w.net.then(Act::ExecutesUnanswered);
+    assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+    // With this no balance shows what the create took.
+    w.net.fund(a, DASH);
+    drop(hold);
+    w.net.tick();
+    let rows = w.activity();
+    assert!(
+        (rows.iter()).all(|r| r.kind != PlatformActivityKind::Outgoing),
+        "{rows:?}"
+    );
+}
+
 /// F22: beside a held create and another funded address, "Move to Dash
 /// wallet" quotes only the create's inputs, and a typed amount moves from
 /// them at the create's nonces, as the move plans it.
