@@ -208,7 +208,7 @@ export function FundBody({ flow, walletId, network, fromMax = false }: { fromMax
   const steps = flow.moveSteps;
   const failed = steps.some((stage) => stage.state === "failed");
   const max = fromMax || (flow.request?.kind === "add" && flow.request.all);
-  const masks = { balance: masked.mask, needed: max ? masked.mask : undefined };
+  const masks = { chain: fmt.shown.chain, balance: masked.mask, needed: max ? masked.mask : undefined };
   const refusal = step === "refused" ? fundErrorText(flow.error, fmt.credits, fmt.duffs, ctx, masks) : "";
   return (
     <div className="move-body" data-testid="platform-fund-body" data-step={step}>

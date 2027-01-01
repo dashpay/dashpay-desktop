@@ -6,6 +6,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 
 | Facade method | Source | Command(s) or exclusion |
 |---|---|---|
+| `DashPay::abandoned_payments` | dw-engine/src/platform/shielded.rs | `abandoned_payments` |
 | `DashPay::accept_request` | dw-engine/src/platform/contacts.rs | `dashpay_accept_request` |
 | `DashPay::add_token` | dw-engine/src/platform/tokens.rs | `token_add` |
 | `DashPay::answer_earlier_payment` | dw-engine/src/platform/shielded.rs | `answer_earlier_payment` |
@@ -22,6 +23,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::avatar` | dw-engine/src/platform/profile.rs | `dashpay_avatar` |
 | `DashPay::avatar_upload_available` | dw-engine/src/platform/profile.rs | `dashpay_avatar_upload_available` |
 | `DashPay::cancel_add_token` | dw-engine/src/platform/tokens.rs | `token_add_cancel` |
+| `DashPay::check_payee` | dw-engine/src/platform/shielded.rs | `check_payee` |
 | `DashPay::contact` | dw-engine/src/platform/contacts.rs | `dashpay_contact` |
 | `DashPay::contact_activity` | dw-engine/src/platform/payments.rs | `contact_activity` |
 | `DashPay::contact_pay` | dw-engine/src/platform/payments.rs | `contact_pay` |
@@ -416,6 +418,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::revoking_vault_op` | dw-engine/src/platform/lease/session.rs | `destroy_vault` |
 | `NetworkSession::rotate_peers` | dw-engine/src/sync.rs | `rotate_peers` |
 | `NetworkSession::route_auto_finish` | dw-engine/src/send/route.rs | excluded (identity): event-driven: the engine-event observer (state.rs) runs a two-step payment's automatic step 2; no command |
+| `NetworkSession::route_auto_runs` | dw-engine/src/send/route.rs | `send_routes` |
 | `NetworkSession::route_begin` | dw-engine/src/send/route.rs | `send_route_start` |
 | `NetworkSession::route_cancel` | dw-engine/src/send/route.rs | `send_route_cancel` |
 | `NetworkSession::route_check_recipient` | dw-engine/src/send/route.rs | `send_route_quote` |
@@ -425,6 +428,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::route_note_step1` | dw-engine/src/send/route.rs | `send_route_start` |
 | `NetworkSession::route_records` | dw-engine/src/send/route.rs | `send_route_start` |
 | `NetworkSession::route_refuse_off` | dw-engine/src/send/route.rs | `send_route_quote`, `send_route_start` |
+| `NetworkSession::route_resume` | dw-engine/src/send/route.rs | `send_route_resume` |
 | `NetworkSession::route_send` | dw-engine/src/send/route.rs | `send_route_finish` |
 | `NetworkSession::route_views` | dw-engine/src/send/route.rs | `send_route_start`, `send_routes` |
 | `NetworkSession::run_on_engine` | dw-engine/src/session.rs | `console_execute` |
@@ -520,6 +524,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `TxDraft::set_change` | dw-engine/src/send/mod.rs | `draft_set_change` |
 | `TxDraft::set_contact_recipient` | dw-engine/src/send/contact.rs | `draft_set_contact_recipient` |
 | `TxDraft::set_fee` | dw-engine/src/send/mod.rs | `dex_sell_max`, `draft_set_fee` |
+| `TxDraft::set_payee` | dw-engine/src/send/mod.rs | `draft_set_contact_recipient`, `draft_set_recipients` |
 | `TxDraft::set_recipients` | dw-engine/src/send/mod.rs | `dex_prepare_sell_draft`, `dex_sell_max`, `draft_set_recipients`, `gift_card_create_order`, `gift_card_details` |
 | `TxDraft::set_source` | dw-engine/src/send/mod.rs | `draft_set_source` |
 | `TxDraft::set_swap_memo` | dw-engine/src/send/mod.rs | `dex_prepare_sell_draft`, `dex_sell_max` |

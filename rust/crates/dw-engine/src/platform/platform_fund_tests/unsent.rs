@@ -11,7 +11,7 @@ use super::*;
 use crate::history::TxEntry;
 
 const STEP: &str = "paddr/0/funding";
-const DAY: u64 = 24 * 60 * 60;
+pub(in crate::platform) const DAY: u64 = 24 * 60 * 60;
 
 fn status(fx: &Fixture) -> Option<DispatchState> {
     fx.s.leases.funding_status(fx.wallet, STEP)
@@ -63,7 +63,7 @@ fn credit(fx: &Fixture, coin: OutPoint) {
 }
 
 /// SPV and the wallet's scan synced to a block of `time`.
-fn synced_to(fx: &Fixture, time: u64) {
+pub(in crate::platform) fn synced_to(fx: &Fixture, time: u64) {
     scanned_to(fx, 1000);
     let mut tracker = fx.s.hub.tracker();
     tracker.set_tip_height(1000);
@@ -85,7 +85,7 @@ fn scanned_to(fx: &Fixture, height: u32) {
     });
 }
 
-fn settle(fx: &Fixture) {
+pub(in crate::platform) fn settle(fx: &Fixture) {
     (fx.engine).block_on(fx.s.settle_unsent_fundings(fx.wallet));
 }
 

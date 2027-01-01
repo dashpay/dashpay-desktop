@@ -40,8 +40,10 @@ fn an_unawaited_task_panic_poisons_the_engine() {
     engine.block_on(async {
         drop(tokio::spawn(async { panic!("unawaited engine task") }));
     });
+    // The engine's hook marks it, and then calls the host's.
+    let both = || engine_poisoned() && HOST_HOOK.load(Ordering::SeqCst);
     let start = Instant::now();
-    while !engine_poisoned() && start.elapsed() < Duration::from_secs(10) {
+    while !both() && start.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(engine_poisoned());

@@ -485,7 +485,7 @@ fn kill9_a_shield_killed_at_its_apply_finishes_with_the_same_lock() {
             use crate::platform::shielded::EarlierState;
             let (s, wallet, run) = (Arc::clone(&at.s), at.wallet, Arc::clone(&lib));
             let open = at.engine.block_on(async move {
-                super::super::earlier_payment::standing(&s, wallet, &*run, &to, None).await
+                super::super::earlier_payment::standing(&s, wallet, &*run, Some(&to), None).await
             });
             let open: Vec<_> = open.unwrap().into_iter().map(|p| p.state).collect();
             let warn = EarlierState::Warn;
@@ -653,7 +653,7 @@ fn kill9_an_answer_stands_and_sends_nothing_by_itself() {
                 .unwrap();
             let said = status.pending_shields[0].said;
             let to = stranger().to_bech32m_string(Network::Regtest);
-            let open = standing(&s, wallet, &*run, &to, None).await.unwrap();
+            let open = standing(&s, wallet, &*run, Some(&to), None).await.unwrap();
             let free = admit(&s, wallet, &*run, &to, None, &[], true).await;
             (said, open, free)
         });

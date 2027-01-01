@@ -477,6 +477,7 @@ export function useStatusInputs(walletId: string, network: NetworkInfo): { input
       syncPercent: syncing ? syncPercent(sync) : null,
       networkStopped: !sync?.running,
       date: (secs) => new Date(secs * 1000).toLocaleDateString(b.locale, { year: "numeric", month: "short", day: "numeric" }),
+      display,
       amount: (duffs) => `${display.exact(duffs)} ${display.name}`,
       discreet,
       closedVote: nameless ? closedVoteLine(rows.data, main) : null,

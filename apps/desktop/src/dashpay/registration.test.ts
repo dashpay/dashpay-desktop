@@ -444,6 +444,14 @@ describe("R11 with an instant username beside the vote (D4 reversed)", () => {
 });
 
 describe("refusals of a start", () => {
+  it("shows the network unit and masks the held amount when a start fails", () => {
+    const display = { chain: "test" as const, masked: () => "••••" };
+    const text = (e: unknown) => startErrorText(e, amount, true, false, false, display);
+    expect(text(appError("registration.coins_locked"))).toContain("1,000 or 4,000 tDASH");
+    const short = appError("registration.funding_insufficient", { kind: "duffs", needed: 3_002_260, available: 1_000_000, held: 50_000, heldReason: "unavailable" });
+    expect(text(short)).toBe("Not enough Dash to pay for the username: 0.0300226 tDASH needed. Another •••• isn't available yet. Try again later.");
+  });
+
   it("say the amounts unless discreet, and the m4 copy for a recent unknown funding", () => {
     const short = appError("registration.funding_insufficient", { kind: "duffs", needed: 3_002_260, available: 1_000_000 });
     expect(startErrorText(short, amount)).toBe("Not enough Dash to pay for the username: 0.0300226 tDASH needed, 0.01 tDASH available.");

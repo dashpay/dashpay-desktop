@@ -329,8 +329,13 @@ send() {
   "$ax" press "$pid" '^Send to an address' 10 >/dev/null 2>&1 || true
   "$ax" set "$pid" 'field:Dash address|^Send to' "$to" || return 1
   "$ax" set "$pid" 'field:^Amount' 0.01 || return 1
+  # Send pays from Shielded first where there is some (#3120); this step tests the Dash wallet's payment.
+  "$ax" press "$pid" '^Dash wallet' 20 AXRadioButton || { echo "no Dash wallet to choose under From"; return 1; }
+  # Shielded's confirmation has the same title, so the choice is read back first: a radio button's value is 1 when chosen.
+  "$ax" chosen "$pid" '^Dash wallet' 20 || { echo "the Dash wallet isn't the balance chosen under From; nothing sent"; return 1; }
   "$ax" press "$pid" '^Review$' 120 AXButton || { echo "Review never enabled"; return 1; }
   "$ax" wait "$pid" '^Confirm payment$' 60 || return 1
+  local begin; begin=$(date +%s)
   "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
   if "$ax" wait "$pid" '^Enter your passphrase to send this payment\.$' 5 >/dev/null 2>&1; then
     "$ax" set "$pid" secure:0 "$pass" || return 1
@@ -339,17 +344,101 @@ send() {
   local r
   r=$("$ax" wait "$pid" '^(Payment sent|Payment not sent|Payment status unknown)$' 180) || return 1
   [[ "$r" == "Payment sent"* ]] || { echo "result: $r"; return 1; }
+  echo "$begin" >"$out/.sent-at"
   "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
   "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
   echo "0.01 tDASH sent to own address $to: Payment sent"
 }
+# As a user who leaves From alone: Send picks Shielded, which moves to the Dash wallet and pays from there.
+send_shielded() {
+  local to from r held; to=$(cat "$out/.receive-address")
+  home || return 1
+  "$ax" press "$pid" '^Send$' 30 || return 1
+  "$ax" press "$pid" '^Send to an address' 10 >/dev/null 2>&1 || true
+  "$ax" set "$pid" 'field:Dash address|^Send to' "$to" || return 1
+  "$ax" set "$pid" 'field:^Amount' 0.001 || return 1
+  # What Shielded holds, read off its choice under From: "0.19 of 0.49 tDASH" while a part of it waits, or "0.49 tDASH".
+  # It grows while Shielded is still read, so too little is said only after a while.
+  local enough=0
+  for _ in $(seq 60); do
+    held=$("$ax" texts "$pid" '.' | awk 'last == "Shielded balance" && /^[0-9.]+ .*tDASH$/ { print; exit } { last = $0 }')
+    if [[ -n "$held" ]] && awk -v h="${held%% *}" 'BEGIN { exit !(h >= 0.005) }'; then enough=1; break; fi
+    alive || return 1
+    sleep 5
+  done
+  ((enough)) || { echo "too little Shielded balance in the test wallet after 5 minutes: ${held:-none shown}; nothing sent"; return 1; }
+  "$ax" press "$pid" '^Review$' 120 AXButton || { echo "Review never enabled"; return 1; }
+  "$ax" wait "$pid" '^Confirm payment$' 60 || return 1
+  # The text after "From" in the confirmation, not the one on the page under it.
+  from=$("$ax" texts "$pid" '.' | awk '$0 == "Confirm payment" { seen = 1; label = 0; got = ""; next } !seen || got != "" { next } $0 == "From" { label = 1; next } label { got = $0 } END { print got }')
+  [[ "$from" == "Shielded balance" ]] || { echo "the confirmation says From '$from', not Shielded balance, which holds $held; nothing sent"; return 1; }
+  # Send, the passphrase if asked, and the result: whichever shows, for 15 minutes. A payment refused before it starts leaves the
+  # confirmation there, its Send button ready again (until the payment starts, the button is off).
+  local t0=$SECONDS all window asked=0 send_asked=0 back=0 sends
+  sends=$("$ax" buttons "$pid" '^Send$' | wc -l)
+  "$ax" press "$pid" '^Send$' 60 AXButton@last || return 1
+  while :; do
+    sleep 2
+    all=$("$ax" texts "$pid" '.')
+    if grep -qxF 'Payment sent' <<<"$all"; then break; fi
+    # The payment's window alone, from its title on.
+    window=$(awk '/^(Confirm payment|Sending payment|Payment (pending|not sent|status unknown))$/ { seen = 1; got = "" } seen { got = got $0 "\n" } END { printf "%s", got }' <<<"$all")
+    r=$(tr '\n' ' ' <<<"$window" | tail -c 500)
+    # The sentence comes after its reason: "The network rejected the transaction. The payment was not sent."
+    if grep -qE '^(Payment not sent|Payment status unknown|.* The payment was not sent\.)$' <<<"$window"; then echo "result: $r"; return 1; fi
+    if grep -qxF 'Enter your passphrase to authorize this payment.' <<<"$all"; then
+      back=0
+      if ((!asked)); then
+        asked=1
+        "$ax" set "$pid" secure:0 "$pass" || return 1
+        "$ax" press "$pid" '^Authorize$' 30 AXButton || return 1
+      fi
+    elif ((!send_asked)) && grep -qxF 'Enter your passphrase to send this payment.' <<<"$window"; then
+      # Shielded can refuse to pay the address directly, for example with too many notes; this is the window it then pays through.
+      back=0
+      send_asked=1
+      "$ax" set "$pid" secure:0 "$pass" || return 1
+      "$ax" press "$pid" '^Send$' 30 AXButton@last || return 1
+    elif grep -qxF 'Confirm payment' <<<"$all" && (($("$ax" buttons "$pid" '^Send$' enabled | wc -l) >= sends)); then
+      back=$((back + 1))
+    else
+      back=0
+    fi
+    ((back < 5)) || { echo "refused; the app shows: $r"; return 1; }
+    alive || return 1
+    ((SECONDS - t0 < 900)) || { echo "no result after 900 s; the app shows: $r"; return 1; }
+  done
+  "$ax" press "$pid" '^Done$' 30 AXButton@last >/dev/null || return 1
+  "$ax" gone "$pid" '^Payment sent$' 30 >/dev/null || return 1
+  echo "0.001 tDASH from Shielded balance to own address $to: Payment sent after $((SECONDS - t0)) s; Shielded held $held"
+}
 activity() {
+  local begin now today t at day wanted row=""
+  read -r begin <"$out/.sent-at" || { echo "no time kept of this run's payment"; return 1; }
   "$ax" press "$pid" '^Activity$' 30 || return 1
-  sleep 3
-  "$ax" texts "$pid" '.' | grep -i -E 'tDASH|sent|received|internal|yourself|today' | head -n 12
+  # The test wallet has payments to itself of other runs, so the newest one must be from the day and the minutes since this
+  # run sent its own. Runs take turns. The row says when the wallet saw the payment, or its block's time if that is earlier.
+  for _ in $(seq 30); do
+    now=$(date +%s); today=$(date -r "$now" +%F); wanted=""
+    for ((t = begin - 60; t < now + 60; t += 60)); do
+      at=$((t < now ? t : now)); day=Yesterday
+      [[ $(date -r "$at" +%F) != "$today" ]] || day=Today
+      wanted+="|$day: Sent to yourself $(LC_ALL=C date -r "$at" '+%l:%M.%p' | tr -d ' ')"
+    done
+    # A row says the time alone; its day is the heading above it.
+    "$ax" dump "$pid" "$out/.activity" >/dev/null
+    row=$(awk '/ AXHeading .* \| 3$/ { day = $0; sub(/^ *AXHeading /, "", day); sub(/ \| 3$/, "", day) }
+      / AXButton Sent to yourself / { sub(/^ *AXButton /, ""); print day ": " $0; exit }' "$out/.activity")
+    rm -f "$out/.activity"
+    if grep -qE "^(${wanted#|})" <<<"$row"; then
+      echo "Activity lists this run's payment: $row"
+      return 0
+    fi
+    sleep 2
+  done
   "$ax" buttons "$pid" 'tDASH' | head -n 6
-  "$ax" wait "$pid" '^Today$' 30 >/dev/null || { echo "no payment today in Activity"; return 1; }
-  echo "Activity lists today's payment"
+  echo "this run's payment isn't in Activity after 60 s; the newest one to itself: ${row:-none}; looked for ${wanted#|}"
+  return 1
 }
 shielded_receive() {
   "$ax" press "$pid" '^Receive$' 30 || return 1
@@ -543,6 +632,10 @@ step activity send activity
 step shielded-receive restore-wallet shielded_receive
 step shield synced-balance shield
 step after-shield shield after_shield
+# Send picks Shielded by itself from 1.0.3-rc.2 on (#3120). Intel Macs run the same page and engine, only slower.
+if [[ $(uname -m) == arm64 && ! "${TAG:-}" =~ ^v1\.0\.([0-2](-rc\..*)?|3-rc\.1)$ ]]; then
+  step send-shielded synced-balance,receive send_shielded
+fi
 step still-running first-launch alive
 
 kill "$pid" 2>/dev/null || true

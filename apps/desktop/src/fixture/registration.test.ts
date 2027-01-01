@@ -62,6 +62,15 @@ describe("start_registration", () => {
     expect((await cmd.leases()).filter((l) => l.flow === "registration")).toHaveLength(1);
   });
 
+  it("funds a username from free coins while a different coin is locked", async () => {
+    const f = install();
+    const locked = f.world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const draft = await cmd.startRegistration(W, coreRequest(LABEL), await grant());
+    expect(draft).toBeTruthy();
+    expect(locked.userLocked).toBe(true);
+  });
+
   it("refuses before any row: a bad label, a small grant, too few coins, another registration", async () => {
     const f = install();
     await expect(cmd.startRegistration(W, coreRequest("a"), await grant())).rejects.toMatchObject({ code: "name.invalid", data: { rules: ["minLength"] } });

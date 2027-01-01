@@ -104,7 +104,7 @@ export function ErrorLine({ wiz, inputs, error = wiz.error, claim = false, fromP
   if (error === null) return null;
   return (
     <p className="registration-error" role="alert" data-testid="registration-error">
-      {claim || wiz.mode.kind === "invitation" ? claimErrorText(error, inputs.amount) : startErrorText(error, inputs.amount, inputs.discreet, fromPlatform, wiz.identityOnly)}
+      {claim || wiz.mode.kind === "invitation" ? claimErrorText(error, inputs.amount) : startErrorText(error, inputs.amount, inputs.discreet, fromPlatform, wiz.identityOnly, inputs.display)}
     </p>
   );
 }

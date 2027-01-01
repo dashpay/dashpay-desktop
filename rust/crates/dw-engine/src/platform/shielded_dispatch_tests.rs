@@ -28,6 +28,9 @@ use super::super::topup_tests::{self, PASS, options};
 use super::{NOTE, bound_address, core_address, note, signed_spend};
 use crate::{DashNetwork, EngineError, ImportOptions, NetworkSession};
 
+#[path = "shielded_tests/open_sends.rs"]
+mod open_sends;
+
 /// A nullifier no note of the account has: a padding action's.
 const PADDING: [u8; 32] = [0xee; 32];
 

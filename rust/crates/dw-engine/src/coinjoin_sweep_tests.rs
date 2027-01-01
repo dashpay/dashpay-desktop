@@ -1221,6 +1221,174 @@ fn an_abandoned_chunk_is_not_sent_again_after_reconnect_or_restart() {
     assert!(!sweep_out_keys(&f).contains(&txid));
 }
 
+/// An abandoned chunk that the client that runs now got before, and what was
+/// handed over since.
+fn abandoned_in_this_run() -> (Fixture, Transaction, Arc<Wire>) {
+    let f = fixture(false);
+    f.credit_coinjoin(1, COIN);
+    let first = hook(&f, 1, &[]);
+    move_to_wallet(&f).unwrap();
+    let chunk = first.txs()[0].clone();
+    let (session, wallet, txid) = (Arc::clone(&f.session), f.wallet, chunk.txid());
+    f.engine
+        .block_on(f.session.on_runtime(async move {
+            let manager = session.manager()?;
+            session.abandon_inner(&manager, wallet, txid).await
+        }))
+        .unwrap();
+    start_sweep_spv(&f);
+    a_peer(&f);
+    f.session.hand_over.note(txid, Some(spv_run(&f)));
+    let wire = hook(&f, 1, &[]);
+    (f, chunk, wire)
+}
+
+fn spv_run(f: &Fixture) -> u64 {
+    f.session.manager().unwrap().spv().run_session()
+}
+
+fn a_peer(f: &Fixture) {
+    let peer = "127.0.0.1:9".parse().unwrap();
+    (f.session.hub.tracker())
+        .on_network_event(&dash_spv::network::NetworkEvent::PeerConnected(peer));
+}
+
+fn presses_resend(f: &Fixture, txid: Txid) -> tokio::task::JoinHandle<Result<(), EngineError>> {
+    let (session, wallet) = (Arc::clone(&f.session), f.wallet);
+    (f.session.rt).spawn(async move { session.resend_transaction(wallet, txid).await })
+}
+
+fn still_abandoned(f: &Fixture, chunk: &Transaction) {
+    let (wallet, txid) = (f.wallet, chunk.txid());
+    let marked = f.engine.block_on(f.session.read_abandon_mark(wallet, txid));
+    assert!(marked.unwrap(), "the mark stays");
+    assert!(sweep_out_keys(f).contains(&txid), "and its row");
+    assert_held(f, chunk);
+    let detail = within(f, f.session.tx_detail_extras(wallet, txid)).unwrap();
+    assert!(detail.abandoned && detail.can_resend);
+}
+
+/// Resend of an abandoned chunk has the client run anew before the chunk is
+/// handed over.
+#[test]
+fn resend_of_an_abandoned_chunk_has_the_client_run_anew() {
+    let (f, chunk, wire) = abandoned_in_this_run();
+    let (run, txid) = (spv_run(&f), chunk.txid());
+    let pressed = presses_resend(&f, txid);
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while spv_run(&f) == run && !pressed.is_finished() && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(spv_run(&f), run + 1, "one restart");
+    assert!(wire.txs().is_empty(), "nothing before it");
+    a_peer(&f);
+    f.engine.block_on(pressed).unwrap().unwrap();
+    assert_eq!(wire.txs(), std::slice::from_ref(&chunk));
+    let marked = f
+        .engine
+        .block_on(f.session.read_abandon_mark(f.wallet, txid));
+    assert!(!marked.unwrap(), "it is sent, not abandoned");
+}
+
+/// Whatever ends the wait before that, or the app itself, leaves the chunk
+/// abandoned as it was.
+#[test]
+fn an_abandoned_chunk_stays_so_until_it_is_handed_over() {
+    let (f, chunk, wire) = abandoned_in_this_run();
+    let (run, txid) = (spv_run(&f), chunk.txid());
+    *f.session.hand_over.waits.lock().unwrap() = Some(std::time::Duration::from_secs(3));
+    let sending = f.session.hand_over.again();
+    let pressed = presses_resend(&f, txid);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!pressed.is_finished(), "it waits");
+    let killed = f.killed_now();
+    killed.credit_coinjoin(1, COIN);
+    still_abandoned(&killed, &chunk);
+    let said = f.engine.block_on(pressed).unwrap();
+    assert!(
+        matches!(
+            said,
+            Err(EngineError::Send(
+                crate::send::SendFailure::RouteRefused { .. }
+            ))
+        ),
+        "{said:?}"
+    );
+    drop(sending);
+    still_abandoned(&f, &chunk);
+    assert_eq!(spv_run(&f), run);
+    // The client runs anew, and no peer comes back.
+    let said = f.engine.block_on(presses_resend(&f, txid)).unwrap();
+    assert!(matches!(said, Err(EngineError::NoPeers)), "{said:?}");
+    assert_eq!(spv_run(&f), run + 1);
+    still_abandoned(&f, &chunk);
+    assert!(wire.txs().is_empty());
+}
+
+/// The app closes while Resend of an abandoned chunk waits.
+#[test]
+fn an_abandoned_chunk_stays_so_when_the_app_closes_first() {
+    let (mut f, chunk, wire) = abandoned_in_this_run();
+    let sending = f.session.hand_over.again();
+    let pressed = presses_resend(&f, chunk.txid());
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!pressed.is_finished(), "it waits");
+    f.reopen();
+    assert!(f.engine.block_on(pressed).unwrap().is_err());
+    drop(sending);
+    assert!(wire.txs().is_empty());
+    f.credit_coinjoin(1, COIN);
+    still_abandoned(&f, &chunk);
+}
+
+/// What the network said of a hand-off, and whether the client that runs counts
+/// as having the payment.
+fn hand_offs() -> [(Result<(), Pw>, bool); 3] {
+    [
+        (Err(Pw::TransactionBroadcast("no peer".into())), false),
+        (
+            Err(Pw::TransactionBroadcastUnconfirmed("no answer".into())),
+            true,
+        ),
+        (Ok(()), true),
+    ]
+}
+
+/// A chunk of a move of mixed coins, and the collaterals mixing makes.
+#[test]
+fn mixed_coins_note_a_hand_off_unless_it_was_refused() {
+    for (says, noted) in hand_offs() {
+        let f = fixture(false);
+        f.credit_coinjoin(1, COIN);
+        let what = format!("{says:?}");
+        *f.session.hand_over.library_says.lock().unwrap() = Some(says);
+        let _ = move_to_wallet(&f);
+        assert!(f.session.hand_over.library_says.lock().unwrap().is_none());
+        assert_eq!(
+            !f.session.hand_over.noted().is_empty(),
+            noted,
+            "a move: {what}"
+        );
+    }
+    for (says, noted) in hand_offs() {
+        let f = fixture(false);
+        f.credit(1, COIN);
+        let what = format!("{says:?}");
+        *f.session.hand_over.library_says.lock().unwrap() = Some(says);
+        let (session, wallet) = (Arc::clone(&f.session), f.wallet);
+        let made = f.engine.block_on(
+            (f.session).on_runtime(async move { session.makes_collaterals(wallet).await }),
+        );
+        assert_eq!(made.is_ok(), noted, "{what}: {made:?}");
+        assert!(f.session.hand_over.library_says.lock().unwrap().is_none());
+        assert_eq!(
+            !f.session.hand_over.noted().is_empty(),
+            noted,
+            "mixing: {what}"
+        );
+    }
+}
+
 fn start_sweep_spv(f: &Fixture) {
     within(f, async {
         f.session.start_spv_unreachable().await?;

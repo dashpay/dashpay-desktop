@@ -210,7 +210,7 @@ pub(crate) struct PlatformRuntime {
     pub(super) tasks: Mutex<HashMap<WalletId, AbortHandle>>,
     /// The loops were started and not stopped since; read by passes that
     /// were scheduled earlier.
-    pub(super) loops_on: Arc<AtomicBool>,
+    pub(crate) loops_on: Arc<AtomicBool>,
     /// Held to read by each shielded pass from its admission to its end; to
     /// write by the drain of a lock, a revocation or the close
     /// (`shielded_pool::guarded_pass`, 0.1 E1), and by every change to the
@@ -236,6 +236,18 @@ pub(crate) struct PlatformRuntime {
     /// Unix seconds a periodic pass last proved the shielded pool unchanged
     /// and skipped its scan; `0` before one did.
     pub(crate) shielded_checked_at: AtomicU64,
+    /// The newest block time a proof of the shielded pool's size had, in Unix
+    /// seconds: the clock of Platform's chain, which this computer's own says
+    /// nothing of. `0` before one.
+    pub(crate) shielded_proved_at: AtomicU64,
+    /// [`Self::shielded_proved_at`] as the last scan of every bound wallet
+    /// began, or as the pool was last proved unchanged.
+    pub(crate) shielded_scan_began: AtomicU64,
+    /// When an operation that went through was first seen without its notes, by
+    /// wallet and activity, on the same clock.
+    pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
+    /// A pass has scanned a wallet.
+    pub(crate) shielded_scanned: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the
     /// sync reads say syncing from an ask on, before its pass starts.
     pub(crate) shielded_refreshes: ShieldedRefreshes,
@@ -295,6 +307,10 @@ pub(crate) struct PlatformRuntime {
     /// How many shielded passes reached the library's pass.
     #[cfg(test)]
     pub(crate) passes_run: std::sync::atomic::AtomicUsize,
+    /// The times the wallets' own notes were looked for
+    /// ([`super::shielded_pool::look_for_own_notes`]).
+    #[cfg(test)]
+    pub(crate) own_note_looks: std::sync::atomic::AtomicUsize,
     /// The phases of the last pass that reached the library's pass.
     #[cfg(test)]
     pub(crate) last_pass_phases: Mutex<Option<super::shielded_pool::PassPhases>>,
@@ -367,6 +383,17 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_calls: std::sync::Mutex<
         std::collections::HashMap<WalletId, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
+    /// Whom each wallet's payments to a Shielded address that are being made are
+    /// to (`earlier_payment::Makes`).
+    pub(crate) shielding: std::sync::Mutex<
+        std::collections::HashMap<WalletId, Vec<(u64, super::earlier_payment::Shielding)>>,
+    >,
+    /// The payments from a wallet's Shielded balance that are being sent, and
+    /// to whom (`open_sends::Sends`).
+    pub(crate) sends: std::sync::Mutex<Vec<(WalletId, u64, super::abandoned_payment::To)>>,
+    /// Open payments, by activity id, that the last completed pass could not
+    /// settle and no later one can (`open_sends::note_stuck`).
+    pub(crate) stuck_sends: std::sync::Mutex<std::collections::HashSet<(WalletId, [u8; 32])>>,
     /// Each wallet's running moves out of Shielded, which hand transitions
     /// off (`shielded_move::Moving`).
     pub(crate) shielded_moving: std::sync::Mutex<std::collections::HashMap<WalletId, u32>>,
@@ -768,6 +795,10 @@ impl PlatformRuntime {
             shielded_drain: std::sync::OnceLock::new(),
             drained_held: Mutex::default(),
             shielded_checked_at: AtomicU64::new(0),
+            shielded_proved_at: AtomicU64::new(0),
+            shielded_scan_began: AtomicU64::new(0),
+            shielded_missed: Mutex::default(),
+            shielded_scanned: AtomicBool::new(false),
             shielded_refreshes: ShieldedRefreshes::default(),
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
@@ -801,6 +832,8 @@ impl PlatformRuntime {
             #[cfg(test)]
             passes_run: Default::default(),
             #[cfg(test)]
+            own_note_looks: Default::default(),
+            #[cfg(test)]
             last_pass_phases: Default::default(),
             #[cfg(test)]
             release_net: Mutex::new(None),
@@ -825,6 +858,9 @@ impl PlatformRuntime {
             #[cfg(test)]
             hold_settle_retain: std::sync::Mutex::default(),
             shielded_calls: std::sync::Mutex::default(),
+            shielding: std::sync::Mutex::default(),
+            sends: std::sync::Mutex::default(),
+            stuck_sends: std::sync::Mutex::default(),
             shielded_moving: std::sync::Mutex::default(),
             fund_holds: Arc::default(),
             shielded_payees: std::sync::Mutex::default(),

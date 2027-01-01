@@ -118,11 +118,14 @@ export const transfer = {
   /** Max from the Dash wallet (one lock of every coin it can spend, payments from contacts included, the fee out
    * of it): what it leaves there, before Confirm. */
   maxArriving: "{arriving} still arriving stays in your Dash wallet. Move it once it confirms.",
+  /** Beside Max's amount in the Dash wallet: what Max leaves there, whatever holds it (coins the person locked, or an
+   * unfinished payment). `amount` has its unit; it reads as dots while balances are hidden. */
+  maxHeld: "{amount} stays in your Dash wallet because it's locked or held.",
+  /** After `maxHeld`, only where the person locked coins themselves. */
+  maxHeldUnlock: "You can unlock coins in Coin selection.",
   /** Why Max from the Dash wallet can't run. */
   maxLocked: "Max can't run: some coins in your Dash wallet are locked. Unlock them in Coin selection, then try Max again.",
   maxReserved: "Max can't run: some Dash is held by something unfinished. Finish it or wait, then try Max again.",
-  maxMasternode: "Max can't run: this wallet also holds Dash for a masternode, which Max can't move.",
-  maxDust: "Max can't run: some small coins are kept locked for protection. Unlock them in Coin selection, then try Max again.",
   maxDenomination: "Max can't run: your Dash wallet holds mixed coins, which Max keeps apart. Enter an amount instead.",
   maxUnavailable: "Max can't run: some Dash in your wallet is unavailable to this transfer. Enter an amount instead.",
   maxArrivingHeld: "Max can't run yet: some arriving Dash is held. Try Max again once it confirms.",
@@ -388,7 +391,6 @@ export const transfer = {
       tooSmall: "Too small to add.",
       insufficient: "Not enough Dash in your wallet: {needed} needed with the fee, {available} available.",
       insufficientShort: "Not enough Dash in your wallet.",
-      coinsLocked: "Your Dash is in use. Pause mixing or wait for pending payments, then try again.",
       tooManyInputs: "That uses too many coins at once. Try a smaller amount.",
       pending: "An earlier move to Platform is still pending.",
       featureOff: "Platform addresses are not active on this network yet.",
@@ -576,7 +578,6 @@ export const transfer = {
       largerAmount: "Enter a larger amount.",
       belowMinimumAdd: "Too small to add: the smallest amount is {amount}.",
       belowMinimum: "Too small: the smallest amount is {amount}.",
-      coinsLocked: "Your Dash is reserved right now (for example by CoinJoin). Try again shortly.",
       tooManyInputs: "That uses too many coins at once. Try a smaller amount.",
       tooManyNotes: "That's too many Shielded amounts for one move. Move up to {amount} first, then the rest.",
       tooManyNotesShort: "That takes too many separate Shielded amounts for one move. Try a smaller amount.",

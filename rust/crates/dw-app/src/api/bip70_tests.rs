@@ -525,7 +525,7 @@ fn a_draft_prepares_exactly_the_requests_outputs() {
     // request's back before it signs (and this empty wallet cannot pay).
     demo.ok(
         "draft_set_recipients",
-        json!({ "draft": draft, "recipients": [{ "address": REGTEST_B, "amount": 1_000_000, "subtractFeeFromAmount": true, "label": null, "message": null }] }),
+        json!({ "draft": draft, "recipients": [{ "address": REGTEST_B, "amount": 1_000_000, "subtractFeeFromAmount": true, "label": null, "message": null }], "payee": null, "acceptEarlier": [] }),
     );
     let e = demo.call("draft_prepare", json!({ "draft": draft, "grantId": "unused" })).unwrap_err();
     assert_eq!(e["code"], "send.amount_exceeds_balance", "{e}");
@@ -942,6 +942,11 @@ fn a_second_transaction_for_a_paid_order_is_refused_through_the_engine() {
     assert_eq!(p.entered(0), 1);
     assert_eq!(p.bound().as_deref(), Some(p.drafts[0].2.as_str()));
     assert_eq!(p.posted.lock().unwrap().len(), 1);
+    // Nothing of it is a two-step payment.
+    let session = tauri::async_runtime::block_on(p.demo.state().session()).unwrap();
+    let wallet = session.wallet_infos().unwrap()[0].wallet_id;
+    assert_eq!(dw_engine::test_support::route_settings(&session, wallet), 0);
+    assert_eq!(p.demo.ok("send_routes", json!({ "walletId": wallet.to_string() })), json!([]));
 
     let again = p.broadcast(1).unwrap_err();
     assert_eq!(again["code"], "uri.payment_request_paid", "{again}");

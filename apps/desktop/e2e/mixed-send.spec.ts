@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, openConfirmDetails, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
+import { artifactPath, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 import { exact } from "../src/format/amount";
 
@@ -200,6 +200,6 @@ test("U-06b any funds: a normal payment says nothing about mixed coins", async (
   await page.getByTestId("pay-amount").fill("0.2");
   await review(page);
   await expect(page.locator('[data-testid^="pay-confirm-mixed"]')).toHaveCount(0);
-  await expect((await openConfirmDetails(page)).getByTestId("pay-confirm-using")).toContainText("Any available funds");
+  await expect(page.getByTestId("pay-confirm-using")).toContainText("Dash wallet");
   expect(errors).toEqual([]);
 });

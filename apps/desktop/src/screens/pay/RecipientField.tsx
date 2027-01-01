@@ -670,7 +670,7 @@ export function RecipientField({
                     <DashButton size="small" variant="tintedBlue" onClick={() => void (local.isError ? local.refetch() : remote.refetch())}>{t("pay.contact.retry")}</DashButton>
                   </p>
                 )}
-                {!listing || (!browsing && !remoteReady) ? (!showMore && <p role="status">{t("pay.recipient.checking")}</p>) : (
+                {!listing || (!browsing && !remoteReady) ? (!showMore && <p role="status">{t(remote.waits ? "dashpay.wait.network" : "pay.recipient.checking")}</p>) : (
                   <>
                     {browsingContacts && listing.updating && (
                       <p role="status" data-testid="pay-picker-updating">
@@ -729,7 +729,7 @@ export function RecipientField({
                     if (!phone) inputRef.current?.focus();
                   }}>{t("pay.contact.retry")}</DashButton>
                 </>
-              ) : checking || unpicked ? <span className="pay-scan-hint">{waitsFor ?? t(unpicked === "starting" ? "pay.contact.starting" : "pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
+              ) : checking || unpicked ? <span className="pay-scan-hint">{waitsFor ?? t(unpicked === "starting" ? "pay.contact.starting" : unpicked && remote.waits ? "dashpay.wait.network" : "pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
           )
         )}
       </div>

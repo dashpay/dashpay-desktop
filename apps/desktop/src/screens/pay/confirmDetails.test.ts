@@ -34,10 +34,11 @@ type Setup = {
 
 function review({ coins: chosen, estimate: e, recipient = to(A, 50_000_000), more = [], watchOnly = false, unsigned, trezor, draft, contact }: Setup = {}) {
   const coins: Advanced = { ...DEFAULT_ADVANCED, ...chosen };
-  const estimate: TxEstimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000_000, totalSent: recipient.amount, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false, ...e };
+  const estimate: TxEstimate = { fee: 226, sizeBytes: 226, inputCount: 1, change: 1_000_000, totalSent: recipient.amount, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false, ...e };
   const paid = contact ? { contact: contact.payee.contact, amount: recipient.amount, subtractFeeFromAmount: false, note: null } : recipient;
   const spec: DraftSpec = {
     recipient: paid as DraftSpec["recipient"],
+    payee: null,
     more,
     source: { kind: "any" },
     fee: feeMode(coins)!,

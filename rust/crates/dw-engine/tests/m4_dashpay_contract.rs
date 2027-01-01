@@ -192,6 +192,8 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shield_payment_quote",
     "DashPay.shield_payment",
     "DashPay.earlier_payments",
+    "DashPay.abandoned_payments",
+    "DashPay.check_payee",
     "DashPay.earlier_warned",
     "DashPay.answer_earlier_payment",
     "DashPay.shield_from_core",
@@ -344,6 +346,7 @@ const NOT_FACADE: &[&str] = &[
     "close_unload_gate_tests.rs",
     "coin_choice.rs",
     "coin_choice_tests.rs",
+    "contact_addresses.rs",
     "contact_names.rs",
     "contact_payout.rs",
     "contacts_model.rs",
@@ -359,6 +362,7 @@ const NOT_FACADE: &[&str] = &[
     "credit_costs.rs",
     "credit_transfer.rs",
     "credit_transfer_tests.rs",
+    "abandoned_payment.rs",
     "earlier_payment.rs",
     "fee_bound_tests.rs",
     "fuzzing.rs",
@@ -385,8 +389,10 @@ const NOT_FACADE: &[&str] = &[
     "notifications_tests.rs",
     "old_identity_tests.rs",
     "own_unlock_tests.rs",
+    "open_sends.rs",
     "payment_locks.rs",
     "payments_tests.rs",
+    "payout_blocks.rs",
     "private_details.rs",
     "private_details_tests.rs",
     "profile_tests.rs",
@@ -1183,8 +1189,11 @@ fn error_codes_match_the_contract() {
             RegistrationError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             RegistrationError::CoinsLocked,
+            RegistrationError::CoinsChanged,
             RegistrationError::IslockTimeout,
             RegistrationError::Recoverable { draft: s() },
             RegistrationError::AlreadyHasUsername,
@@ -1296,6 +1305,8 @@ fn error_codes_match_the_contract() {
             CreditsError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             CreditsError::BelowMinimum { min: 0, max: None },
             CreditsError::CoinsLocked,
@@ -1347,6 +1358,8 @@ fn error_codes_match_the_contract() {
             ShieldedError::FundingInsufficient {
                 needed: 0,
                 available: 0,
+                held: None,
+                held_reason: None,
             },
             ShieldedError::BelowMinimum { min: 0, max: None },
             ShieldedError::CoinsLocked,
@@ -1879,10 +1892,20 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             "wallet_not_found"
         );
         assert_eq!(
-            (dp.contact_pay(s(), s(), 1, PaymentSource::Platform, None, s(), false))
-                .await
-                .unwrap_err()
-                .code(),
+            (dp.contact_pay(
+                s(),
+                s(),
+                1,
+                PaymentSource::Platform,
+                None,
+                s(),
+                false,
+                None,
+                Vec::new()
+            ))
+            .await
+            .unwrap_err()
+            .code(),
             "wallet_not_found"
         );
 
@@ -1982,8 +2005,8 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.shield_payment(s(), 1, s(), None, None, Vec::new())
                 .await
                 .map(drop),
-            dp.earlier_payments(s(), None).await.map(drop),
-            dp.earlier_warned(s(), None, vec![s()]).await,
+            dp.earlier_payments(Some(s()), None).await.map(drop),
+            dp.earlier_warned(Some(s()), None, vec![s()]).await,
             dp.answer_earlier_payment(s(), true).await.map(drop),
             dp.shield_from_core(FundAmount::Duffs { duffs: 1 }, s(), None)
                 .await

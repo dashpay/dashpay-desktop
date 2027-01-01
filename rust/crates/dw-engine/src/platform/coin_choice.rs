@@ -81,6 +81,8 @@ pub(crate) fn plan(read: &ChosenCoins, duffs: u64) -> Result<ChoicePlan, Shielde
         return Err(ShieldedError::FundingInsufficient {
             needed: total_duffs,
             available,
+            held: None,
+            held_reason: None,
         });
     }
     let inputs = super::lock_inputs::least(&values, total_duffs).unwrap_or(values.len());

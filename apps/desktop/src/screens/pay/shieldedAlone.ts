@@ -149,8 +149,9 @@ async function leftFor(api: LeftApi, walletId: string, amount: number, spec: Dra
 
 /** `spec` as Shielded pays it alone, as the review shows it; `null` where it can't. Throws where Dash an earlier
  * move left can't be read: a review that moved it again would be wrong; and where Dash would have to move and the
- * wallet's first scan is not done. `keepsChange`: what is left comes back (`KeepsChange`). */
-export async function estimateAlone(api: AloneApi, walletId: string, spec: DraftSpec, keepsChange = false): Promise<FundedEstimate | null> {
+ * wallet's first scan is not done. `keepsChange`: what is left comes back (`KeepsChange`). `refused`: whether a read
+ * that failed says that Shielded can't. */
+export async function estimateAlone(api: AloneApi, walletId: string, spec: DraftSpec, keepsChange = false, refused: (e: unknown) => null = () => null): Promise<FundedEstimate | null> {
   const amount = fundableAmount(spec);
   if (amount === null) return null;
   const { duffs, pays, waits } = await leftFor(api, walletId, amount, spec);
@@ -160,10 +161,10 @@ export async function estimateAlone(api: AloneApi, walletId: string, spec: Draft
   const alone = (e: FundedEstimate): FundedEstimate => ({ ...e, fundedBy: { ...e.fundedBy!, alone: true, ...(!pays && own > 0 && { left: own }), ...(waits && { waits }) } });
   const change = (landing: number) => (keepsChange ? { inputs: duffs.length + landing, outputs: 1 + spec.more.length } : undefined);
   if (pays) return alone(fundedEstimate(amount, short(0), null, false, own, {}, change(0)));
-  const status = await api.shieldedStatus(walletId).catch(() => null);
+  const status = await api.shieldedStatus(walletId).catch(refused);
   // More than it holds takes no quote, which is read from the network.
   if (!spendsFrom(status) || BigInt(status.balance) < (short(1).needed - BigInt(own)) * 1000n) return null;
-  const move = await sizeLanding(api, walletId, (landing) => short(landing).needed + BigInt(FEE_ROOM - own));
+  const move = await sizeLanding(api, walletId, (landing) => short(landing).needed + BigInt(FEE_ROOM - own), refused);
   if (!move) return null;
   await refuseUnscanned(api, walletId);
   return alone(fundedEstimate(amount, short(move.quote.transitions), move, false, own, {}, change(move.quote.transitions)));

@@ -304,7 +304,7 @@ function useDexSellDraft(walletId: string, locked: boolean, reviewed: ReviewedSe
 
 /** The deposit of the reviewed quote, with the memo it carries. */
 export function sellSpec({ depositAddress, amountDuffs, memo }: Pick<ReviewedSell, "depositAddress" | "amountDuffs" | "memo">): DraftSpec | null {
-  const spec = draftSpec({ address: depositAddress, amount: amountDuffs, subtractFeeFromAmount: false, label: "Dash DEX", message: null }, DEFAULT_ADVANCED);
+  const spec = draftSpec({ address: depositAddress, amount: amountDuffs, subtractFeeFromAmount: false, label: "Dash DEX", message: null }, null, DEFAULT_ADVANCED);
   return spec && (memo ? { ...spec, memo } : spec);
 }
 
@@ -1313,7 +1313,7 @@ export function SellFlow({
     DEFAULT_ADVANCED,
     locked || sheets.held || !pinned || sent !== null,
     shown,
-    `dex:${reviewIdentity}:${funds.choice}:${pinned ? sellKey(pinned) : ""}`,
+    `dex:${reviewIdentity}:${funds.choice}:${funds.comes}:${pinned ? sellKey(pinned) : ""}`,
   );
 
   const reviewShortfall = exactOutput ? balanceProblem(pinned?.amountDuffs ?? null) : shortfall;

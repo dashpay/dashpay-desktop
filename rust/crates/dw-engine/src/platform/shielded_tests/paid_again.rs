@@ -609,6 +609,7 @@ fn a_send_with_missing_details_may_have_gone_to_them() {
         identity: dpp::prelude::Identifier::new([0x42; 32])
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58),
         username: Some("bob".into()),
+        dash: None,
     });
     assert_eq!(listed(&fx, &lib, at).paid_since, None, "someone else's");
     keep(alice);

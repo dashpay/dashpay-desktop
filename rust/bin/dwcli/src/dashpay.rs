@@ -979,6 +979,7 @@ fn registration_params(e: &RegistrationError) -> Value {
         | R::FundingCancelled
         | R::NotSynced
         | R::CoinsLocked
+        | R::CoinsChanged
         | R::QuoteChanged
         | R::Refunded
         | R::PaymentConsumed
@@ -990,8 +991,13 @@ fn registration_params(e: &RegistrationError) -> Value {
             json!({"draft": draft, "wait_secs": wait_secs})
         }
         R::InProgress { draft } => json!({"draft": draft}),
-        R::FundingInsufficient { needed, available } => {
-            json!({"needed": needed, "available": available})
+        R::FundingInsufficient {
+            needed,
+            available,
+            held,
+            held_reason,
+        } => {
+            json!({"needed": needed, "available": available, "held": held, "held_reason": held_reason.map(|r| r.as_str())})
         }
         R::Recoverable { draft } => json!({"draft": draft}),
         R::Name(n) => name_params(n),
@@ -1033,8 +1039,13 @@ fn avatar_params(e: &AvatarError) -> Value {
 
 fn credits_params(e: &CreditsError) -> Value {
     match e {
-        CreditsError::FundingInsufficient { needed, available } => {
-            json!({"needed": needed, "available": available})
+        CreditsError::FundingInsufficient {
+            needed,
+            available,
+            held,
+            held_reason,
+        } => {
+            json!({"needed": needed, "available": available, "held": held, "held_reason": held_reason.map(|r| r.as_str())})
         }
         CreditsError::BelowMinimum { min, .. } => json!({"min": min}),
         CreditsError::CoinsLocked => json!({}),
@@ -1080,9 +1091,16 @@ fn shielded_params(e: &ShieldedError) -> Value {
         | ShieldedError::CoinsChanged => json!({}),
         ShieldedError::CoinsUnconfirmed { coins } => json!({"coins": coins}),
         ShieldedError::InvalidAddress { detail } => json!({"detail": detail}),
-        ShieldedError::InsufficientFunds { needed, available }
-        | ShieldedError::FundingInsufficient { needed, available } => {
+        ShieldedError::InsufficientFunds { needed, available } => {
             json!({"needed": needed, "available": available})
+        }
+        ShieldedError::FundingInsufficient {
+            needed,
+            available,
+            held,
+            held_reason,
+        } => {
+            json!({"needed": needed, "available": available, "held": held, "held_reason": held_reason.map(|r| r.as_str())})
         }
         ShieldedError::BelowMinimum { min, .. } => json!({"min": min}),
         ShieldedError::ShieldPending { txid }
@@ -3119,7 +3137,7 @@ mod tests {
         // With no hold, the status omits last_pass_failure_reason.
         (
             "shielded status",
-            r#"{"ok":true,"result":{"active":true,"protocol_version":14,"activation_version":12,"ready":false,"balance":0,"pending":0,"pending_shields":[],"unresolved_spends":[],"held_spends":[],"held":0,"unrecorded_spends":[],"synced_index":null,"last_sync_at":null,"syncing":false,"prover_ready":false,"spends_available":false,"account":"bound","scan":null,"last_pass_failed":false}}"#,
+            r#"{"ok":true,"result":{"active":true,"protocol_version":14,"activation_version":12,"ready":false,"balance":0,"unseen":0,"pending":0,"pending_shields":[],"unresolved_spends":[],"held_spends":[],"held":0,"unrecorded_spends":[],"synced_index":null,"last_sync_at":null,"syncing":false,"prover_ready":false,"spends_available":false,"account":"bound","scan":null,"last_pass_failed":false}}"#,
         ),
         ("shielded sync", NO_PLATFORM),
         // This build cannot spend from Shielded: no receive address is
@@ -3441,7 +3459,7 @@ mod tests {
         let status = |failed: bool, reason: Option<&str>| -> ShieldedStatus {
             serde_json::from_value(json!({
                 "active": true, "protocol_version": 14, "activation_version": 12, "ready": false,
-                "balance": 0, "pending": 0, "pending_shields": [], "unresolved_spends": [],
+                "balance": 0, "unseen": 0, "pending": 0, "pending_shields": [], "unresolved_spends": [],
                 "held_spends": [], "held": 0, "unrecorded_spends": [], "synced_index": null,
                 "last_sync_at": null, "syncing": false, "prover_ready": false,
                 "spends_available": false, "account": "bound", "scan": null,

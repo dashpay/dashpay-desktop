@@ -3590,6 +3590,12 @@ impl Store {
     }
 }
 
+/// Whether the stored move `record` ended with nothing signed for it.
+pub(super) fn ended_unsigned(record: &str) -> bool {
+    serde_json::from_str::<MoveRecord>(record)
+        .is_ok_and(|m| m.state == PlatformActivityState::Failed && !m.signed && m.seen_at.is_none())
+}
+
 fn json(value: &impl Serialize) -> Result<String, PlatformError> {
     serde_json::to_string(value).map_err(|e| PlatformError::Internal {
         detail: e.to_string(),
@@ -4348,7 +4354,7 @@ impl SendOps {
 
     /// Whether the quoted send `id` of `wallet` is a held send's retry;
     /// `false` for none.
-    fn retries(&self, id: &str, wallet: WalletId) -> bool {
+    pub(super) fn retries(&self, id: &str, wallet: WalletId) -> bool {
         self.with(id, wallet, |ops, at| Ok(ops[at].1.retry_of.is_some()))
             .unwrap_or(false)
     }

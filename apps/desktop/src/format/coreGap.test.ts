@@ -12,6 +12,31 @@ const gap = (g: Partial<CoreGap>): CoreGap => ({ confirming: 0, coinjoin: 0, den
 const fmt = (d: number) => (d / COIN).toFixed(d < COIN / 100 ? 4 : 2);
 
 describe("coreGap", () => {
+  it("says nothing of a coin that dust protection keeps out, and names the person's own beside it", () => {
+    const small = lockedCoin(1_000_000, 6, { dustLocked: true });
+    expect(coreGap(5 * COIN, 5 * COIN - 1_000_000, { balance: balance(), coins: [small], coinjoin: null })).toBeNull();
+    expect(coreGap(5 * COIN, 5 * COIN - 6_000_000, { balance: balance(), coins: [small, lockedCoin(5_000_000)], coinjoin: null })).toEqual(gap({ locked: 5_000_000 }));
+    // One on the CoinJoin account is outside a window's figure: it takes nothing from the person's own.
+    const mixing = lockedCoin(900_000, 6, { dustLocked: true, coinjoinAccount: true });
+    expect(coreGap(5 * COIN, 5 * COIN - 1_000_000, { balance: balance(), coins: [mixing, lockedCoin(1_000_000)], coinjoin: cj(900_000, false) })).toEqual(gap({ locked: 1_000_000 }));
+  });
+
+  it("counts a coin that dust protection keeps out once, also in CoinJoin and as a mixed coin", () => {
+    const dust = (more: Partial<Utxo> = {}) => lockedCoin(1_000_000, 6, { dustLocked: true, ...more });
+    const left = (coins: Utxo[], more = {}) => coreGap(5 * COIN, 2 * COIN, { balance: balance(), coins, coinjoin: null, ...more });
+    // In no other part: 3.00 is left out, 0.01 of it is ignored, and the rest is said.
+    expect(left([dust()])).toEqual(gap({ unavailable: 299_000_000 }));
+    // On the CoinJoin account, or of a mixed coin's size: in Home's Dash where CoinJoin is, and in no figure of CoinJoin's.
+    for (const more of [{ coinjoinAccount: true }, { coinjoinDenominated: true }]) {
+      expect(left([dust(more)], { coinjoinInHome: true, coinjoin: cj(COIN) })).toEqual(gap({ coinjoin: COIN, unavailable: 199_000_000 }));
+      expect(left([dust(more)], { coinjoinInHome: true })).toEqual(gap({ unavailable: 299_000_000 }));
+      expect(left([dust(more)], { coinjoin: cj(COIN, false) })).toEqual(gap({ unavailable: 3 * COIN }));
+    }
+    // The other mixed coins are said beside it.
+    const mixed = [dust({ coinjoinDenominated: true }), coin(COIN, false, true)];
+    expect(left(mixed, { coinjoinInHome: true, excludesDenominationsInHome: true })).toEqual(gap({ denominated: COIN, unavailable: 199_000_000 }));
+  });
+
   it("names where Home's Dash money the offer leaves out is: confirming, then in CoinJoin", () => {
     // The judge's wallet: Home 7.91 = Send 5.68 + 0.01 confirming + 2.22 in CoinJoin. Nothing is left over.
     expect(coreGap(791_000_000, 568_000_000, { balance: balance(1_000_000), coins: [], coinjoin: cj(222_000_000) })).toEqual(gap({ confirming: 1_000_000, coinjoin: 222_000_000 }));

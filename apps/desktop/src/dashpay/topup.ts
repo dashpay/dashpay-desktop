@@ -3,9 +3,10 @@
 // "Credits arrived" (D15). One per wallet, kept while the app runs, so the sheet can close while
 // the call runs and reopen to its result (D14). Every grant goes through U-05's GrantModel.
 
-import { errorMessage } from "../api/errorText";
+import { type FundingDisplay, fundingMask, fundingSetAside, errorMessage, heldFundingText } from "../api/errorText";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
+import { stoppedText } from "../api/stoppedText";
 import { RESCAN_TEXT } from "../app/rescan";
 import type { AuthGrant, CostTable, GrantRequest, PendingTopUp, PlatformActivity, PlatformAddressBalance, ShieldedSpendQuote, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, UnshieldToPlatformOutcome, WithdrawAmount } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs, SHIELDED_CODES } from "../api/pending";
@@ -171,7 +172,7 @@ export function outcomeText(o: TopUpOutcome, balance: (credits: string) => strin
 }
 
 /** D17: a top-up's refusal, by code. */
-export function topUpErrorText(e: unknown, amount: (duffs: number) => string, discreet = false): string {
+export function topUpErrorText(e: unknown, amount: (duffs: number) => string, discreet = false, display?: FundingDisplay): string {
   const held = platformHoldText(e);
   if (held) return held;
   if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
@@ -180,14 +181,16 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
     case "credits.funding_insufficient": {
       if (e.data?.kind !== "duffs" || e.data.needed === null) return t("dashpay.topUp.error.short");
       const needed = amount(e.data.needed);
-      return discreet ? t("dashpay.topUp.error.needed", { needed }) : t("dashpay.topUp.error.neededAvailable", { needed, available: amount(e.data.available) });
+      const base = discreet ? t("dashpay.topUp.error.needed", { needed }) : t("dashpay.topUp.error.neededAvailable", { needed, available: amount(e.data.available) });
+      const held = heldFundingText(e, amount, fundingMask(discreet, display));
+      return held === null ? base : `${base} ${held}`;
     }
     case "credits.below_minimum":
       return e.data?.kind === "limit" ? t("dashpay.topUp.error.belowMin", { min: amount(e.data.duffs) }) : t("dashpay.topUp.error.below");
     case "credits.top_up_pending":
       return t("dashpay.credits.pendingFirst");
     case "credits.coins_locked":
-      return t("dashpay.topUp.error.coinsLocked");
+      return fundingSetAside(display?.chain);
     case "platform.broadcast_unknown":
       return t("dashpay.topUp.error.maybeSent");
     case "platform.will_be_sent":
@@ -210,7 +213,7 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
       return errorMessage(e, t("dashpay.topUp.error.stoppedWith", { code: e.code }));
     }
     default:
-      return t("dashpay.topUp.error.stoppedWith", { code: e.code });
+      return stoppedText("dashpay.topUp.error.stoppedWith", e.code);
   }
 }
 

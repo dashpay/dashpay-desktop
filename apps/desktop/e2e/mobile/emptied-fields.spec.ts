@@ -78,6 +78,7 @@ for (const [name, row, field] of [["a PSBT", "tools-psbt", "psbt-paste"], ["the 
   });
 
   test(`${name} on another tab is emptied when the app locks, and is empty there after the unlock`, async ({ page, browserName }) => {
+    test.slow(); // snapshots of the whole page's memory
     await openPhone(page, "funded", "light", "&unlock=pin-nobio");
     await fromMore(page, row);
     const at = page.getByTestId(field);
@@ -88,7 +89,7 @@ for (const [name, row, field] of [["a PSBT", "tools-psbt", "psbt-paste"], ["the 
     await page.getByTestId("tx-list").waitFor();
     await lock(page);
     await page.getByTestId("lock-screen").waitFor();
-    expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
+    await expect.poll(() => gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
     if (browserName === "chromium") expect(await pageHas(page, PHRASE), "the text in the page").toBe(false);
     await enterPin(page, "lock-pin", PIN);
     await page.getByTestId("lock-screen").waitFor({ state: "detached" });

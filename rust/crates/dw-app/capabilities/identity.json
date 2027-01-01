@@ -102,6 +102,8 @@
     "allow-stuck-shield-fundings",
     "allow-resume-shield",
     "allow-earlier-payments",
+    "allow-abandoned-payments",
+    "allow-check-payee",
     "allow-earlier-warned",
     "allow-answer-earlier-payment",
     "allow-shielded-send-quote",
@@ -140,6 +142,7 @@
     "allow-send-route-start",
     "allow-send-routes",
     "allow-send-route-finish",
+    "allow-send-route-resume",
     "allow-send-route-cancel",
     "allow-send-route-dismiss"
   ]

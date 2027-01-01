@@ -18,11 +18,14 @@ import { elementOnScreen, padOnScreen, PinPadView, usePinEntry } from "../../com
 import { PinGone, useBiometricKey } from "../../components/passphrase";
 import { useCompact } from "../../app/layout";
 import { TipChanged, TipPending, tipName, verifyTip, type TipRecipient } from "../../dashpay/tips";
+import { refusedForEarlier } from "../../shielded/flow";
+import { SHIELDED_CODES } from "../../api/pending";
+import { arrivedAfterAll } from "./ArrivalSeen";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasCode, isAppError } from "../../api/backend";
 import { refusedWhileLocked } from "../../api/lockGate";
-import type { AuthGrant, CredentialSpec, NetworkInfo, PaymentTarget } from "../../api/generated/types";
+import type { AppError, AuthGrant, CredentialSpec, NetworkInfo, PaymentTarget } from "../../api/generated/types";
 import { keys, useBackend, useDeviceApproval, useLockStatus, usePaymentAuthentication, useQuickUnlockPolicy, useUtxos, useWallets } from "../../api/queries";
 import { shownSync } from "../../api/syncDisplay";
 import { CaptureGuard, navigate, useUi } from "../../app/ui";
@@ -412,7 +415,8 @@ export function ConfirmSheet({
   // it and the pad scrolling under it. Where the card (who is paid, the fee, Total) and the whole pad fit, the
   // pad is scrolled whole into view at once, the headline amount (which Total states) scrolled away, and the
   // edge things scroll under stops between two blocks or rows, never across one, the room that takes added
-  // under the pad. Where they do not (three people paid or more on a short phone), the review opens at its top
+  // under the pad. Where they miss it by a little, the card's rows stand closer. Where they still do not (three
+  // people paid or more on a short phone), the review opens at its top
   // as it would without the pad: every payee is read on the way down, and the fee and Total stay pinned while
   // they scroll away, down to the whole pad. Which of the two is decided before the pad's first frame, and again
   // only when the screen changes size. Fitted before the pad's first frame, again when what lies above the pad
@@ -449,13 +453,23 @@ export function ConfirmSheet({
         // (not where the sheet's slide has it yet) to the screen's foot.
         let laidOut = 0;
         for (let el: HTMLElement | null = body; el; el = el.offsetParent as HTMLElement | null) laidOut += el.offsetTop;
-        const together = facts.offsetHeight + gap + block.offsetHeight + parseFloat(style.paddingBottom);
-        whole ??= together <= window.innerHeight - laidOut;
+        const together = () => facts.offsetHeight + gap + block.offsetHeight + parseFloat(style.paddingBottom);
+        if (whole === null) {
+          const fits = () => together() <= window.innerHeight - laidOut;
+          form.removeAttribute("data-facts-close");
+          whole = fits();
+          if (!whole) {
+            form.toggleAttribute("data-facts-close", true);
+            whole = fits();
+            if (!whole) form.removeAttribute("data-facts-close");
+          }
+        }
         // Pinned whole only while the body has room for it and the pad now (the form's keypad may still be going).
-        form.toggleAttribute("data-facts-pinned", !whole || together <= body.clientHeight);
+        form.toggleAttribute("data-facts-pinned", !whole || together() <= body.clientHeight);
         const fee = facts.querySelector<HTMLElement>('[data-testid="pay-confirm-fee"]');
         form.style.setProperty("--facts-pinned-top", whole || !fee ? "0px" : `${-fee.offsetTop}px`);
         if (!whole) {
+          if (left > 0 && !userScrolls) body.scrollTop = 0;
           left = -1;
           fitted = sized();
           return;
@@ -578,6 +592,7 @@ export function ConfirmSheet({
       body.removeEventListener("scroll", scrolled);
       block.style.paddingBottom = "";
       form.removeAttribute("data-facts-pinned");
+      form.removeAttribute("data-facts-close");
       form.style.removeProperty("--facts-pinned-top");
     };
   }, [padShown]);
@@ -690,6 +705,18 @@ export function ConfirmSheet({
     setSending({ steps, at: steps[0] });
     return { ...watchSendSteps(at), at };
   };
+  /** Reads anew what stands in this payment's way. */
+  const lookAgain = () => {
+    void client.invalidateQueries({ queryKey: keys.shieldedAll });
+    void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
+    void client.invalidateQueries({ queryKey: keys.abandonedPaymentsOf(walletId) });
+    void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
+  };
+  /** An earlier payment to them is in its way: said, and Review asks of it. */
+  const earlierOutcome = (e: unknown): Extract<Outcome, { kind: "failed" }> => {
+    lookAgain();
+    return { kind: "failed", text: failureText(e, chain, amountUnit), review: true, earlier: { arrived: arrivedAfterAll(e) } };
+  };
   /** What a refusal says of this payment: a gift card order's can come after it was paid. */
   const paymentRefused = (e: unknown): Extract<Outcome, { kind: "failed" }> => (receivesChanged(e, confirmed) ? { kind: "failed", text: t("pay.result.changed"), review: true } : giftOrder ? orderNotSentOutcome(e, chain, amountUnit) : notSentOutcome(e, () => failureText(e, chain, amountUnit)));
   const sendOnce = async (attempt: PayAttempt, withDevice: boolean, signal?: AbortSignal) => {
@@ -764,6 +791,8 @@ export function ConfirmSheet({
      * transaction the device then signs. Only a payment another balance sends whole has none: its approval
      * is capped by its quote. */
     let pays: PaymentTarget | null = null;
+    /** What the check before the payment doesn't ask about. */
+    let notAsked = [...(spec.acceptEarlier ?? []), ...(spec.spared ?? [])];
     let unsigned: UnsignedPayment | null = null;
     // The name line may change while the review is open, the payee may not.
     if (!reviewNames(spec.recipient, contact)) {
@@ -775,8 +804,18 @@ export function ConfirmSheet({
         unsigned = await draft.createUnsigned(spec);
         pays = { kind: "psbt", psbt: unsigned.psbt };
       } else if (!direct) pays = { kind: "draft", draft: await draft.open(spec), receivedDuffs: estimate.totalSent };
+      if (contact?.acceptsToo && spec.payee) {
+        // Accepting their request can't be undone: only once nothing earlier is in the way of the coins it takes now.
+        if (spec.spared?.length) {
+          const now: FundedEstimate = await draft.estimate(spec);
+          const beside = now.fundedBy ? spec.spared : now.earlier.map((p) => p.txid);
+          notAsked = notAsked.filter((txid) => spec.acceptEarlier?.includes(txid) || !beside.includes(txid));
+        }
+        await b.checkPayee(walletId, spec.payee, notAsked);
+      }
     } catch (e) {
       // Nothing was asked for or accepted yet.
+      if (refusedForEarlier(e)) return attempt.outcome(earlierOutcome(e));
       if (signal) {
         attempt.release();
         setBusy(false);
@@ -884,24 +923,39 @@ export function ConfirmSheet({
       ...(afterMove && { moved: true }),
     });
     const endLease = () => lease !== null && void b.endFlow(lease).catch(() => null);
-    const lookAgain = () => {
-      void client.invalidateQueries({ queryKey: keys.shieldedAll });
-      void client.invalidateQueries({ queryKey: keys.earlierPaymentsOf(walletId) });
-      void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
-    };
     const paymentChanged = () => {
       const changed = `${t("pay.result.changed")}${movedNote(null, moved)}`;
       attempt.outcome({ kind: "failed", text: accepted ? `${accepted} ${changed}` : changed, review: true, ...(moved && { moved: true }) });
     };
 
-    if (tip) {
+    const earlierInTheWay = (e: unknown) => {
+      const o = earlierOutcome(e);
+      attempt.outcome({ ...o, text: `${accepted ? `${accepted} ` : ""}${o.text}${movedNote(e, moved, o.text)}`, ...(moved && { moved: true }) });
+    };
+
+    /** The same check of a payment to addresses alone, which another balance helps to pay. */
+    const noneAbandoned = async (accepted: string[]) => {
+      const to = [spec.recipient, ...spec.more].flatMap((r) => (isContact(r) ? [] : [r.address]));
+      const one = (await b.abandonedPayments(walletId, to, null)).find((p) => p.arrived || !accepted.includes(p.txid));
+      if (one) throw { code: one.arrived ? SHIELDED_CODES.earlierArrived : one.unread ? SHIELDED_CODES.earlierUnchecked : SHIELDED_CODES.earlierOpen, message: "an abandoned payment stands in the way", data: { kind: "txid", txid: one.txid } } satisfies AppError;
+    };
+
+    if (spec.payee || (funding && spec.acceptEarlier)) {
       try {
-        await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
+        if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address);
+        // Before anything moves for it: the payment itself is refused for the same, but later.
+        if (spec.payee) await b.checkPayee(walletId, spec.payee, notAsked);
+        else await noneAbandoned(spec.acceptEarlier ?? []);
       } catch (e) {
         if (grant) void b.revokeGrant(grant.id).catch(() => null);
         if (moveGrant) void b.revokeGrant(moveGrant.id).catch(() => null);
         endLease();
-        if (!(e instanceof TipPending)) return notSent(t("dashpay.tips.changed"));
+        if (refusedForEarlier(e)) return earlierInTheWay(e);
+        if (!(e instanceof TipPending)) {
+          if (e instanceof TipChanged) return notSent(t("dashpay.tips.changed"));
+          const o = notSentOutcome(e, () => failureText(e, chain, amountUnit));
+          return notSent(o.text, o.error);
+        }
         // The form reads what is open anew, and asks of it.
         lookAgain();
         return paymentChanged();
@@ -918,6 +972,7 @@ export function ConfirmSheet({
           setStage(null);
           attempt.broadcasting(sent);
         },
+        stopped: (e) => (refusedForEarlier(e) ? earlierOutcome(e) : null),
       });
       if (typeof result === "string") {
         attempt.release();
@@ -1006,6 +1061,7 @@ export function ConfirmSheet({
       if (grant) void b.revokeGrant(grant.id).catch(() => null);
       endLease();
       if (receivesChanged(e, confirmed)) return paymentChanged();
+      if (refusedForEarlier(e)) return earlierInTheWay(e);
       // Refused until the contacts are re-checked (H-09): a notice on the form, not a result.
       const syncing = shownSync(b)?.caughtUp !== true;
       const notice = contactsUpdatingNotice(e, toContact, accepted, syncing);
@@ -1037,6 +1093,8 @@ export function ConfirmSheet({
       const note = draft.sentNote?.(prepared.handle);
       attempt.outcome({ kind: "sent", txid, ...sent, ...note });
     } catch (e) {
+      // It looked once more at the last moment, and let the payment go.
+      if (refusedForEarlier(e)) return earlierInTheWay(e);
       // "Not sent" only when the engine released it, held it back before its hand-off, or the
       // window locked before it was asked (then it is abandoned here); nothing else is abandoned
       // after a broadcast.
@@ -1072,11 +1130,16 @@ export function ConfirmSheet({
     setError(null);
     let psbt: string;
     try {
-      if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch(() => Promise.reject(new TipChanged()));
+      if (tip) await verifyTip(b, walletId, tip, isContact(spec.recipient) ? "" : spec.recipient.address).catch((e: unknown) => Promise.reject(e instanceof TipPending ? e : new TipChanged()));
       if (!mounted.current) return;
       psbt = (await draft.createUnsigned(spec)).psbt;
     } catch (e) {
       if (!mounted.current) return;
+      if (refusedForEarlier(e)) return onOutcome(earlierOutcome(e));
+      if (e instanceof TipPending) {
+        lookAgain();
+        return onOutcome({ kind: "failed", text: t("pay.result.changed"), review: true });
+      }
       unsignedFailed.current = true;
       setBusy(false);
       setError(e instanceof TipChanged ? t("dashpay.tips.changed") : { read: () => failureText(e, chain) });

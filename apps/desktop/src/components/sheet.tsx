@@ -197,6 +197,9 @@ export function lineForGrant(line: StepLine, purposes: readonly GrantPurposeSpec
   return line.text !== "" && cap !== null && lineDuffs(line.figure) === cap ? line : NO_STEP_LINE;
 }
 
+/** Each sheet's last growth. */
+const growths = new WeakMap<HTMLElement, Animation>();
+
 /** Keeps a sheet's bottom edge, its PIN step's pad and Cancel still while a step makes it taller:
  * from `from` (its height before the step was drawn) it grows, top edge only, once per change of
  * height, with the sheet's own easing in 200 ms, at once under reduced motion. Returns a stop. */
@@ -206,10 +209,14 @@ export function growWithStep(panel: HTMLElement, from: number | null): () => voi
   const animating = () => panel.getAnimations().some((a) => a.playState === "running" && (a.effect as KeyframeEffect | null)?.getKeyframes().some((k) => "height" in k));
   const grow = () => {
     if (animating()) return;
+    // Over by the clock, a growth can still be drawn part way (WebKit, on a page too busy to draw its last frames):
+    // off the sheet, what is read is the sheet's own height.
+    const over = growths.get(panel);
+    if (over?.playState === "finished") over.cancel();
     const to = panel.getBoundingClientRect().height;
     if (to > last + 0.5 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const easing = getComputedStyle(panel).getPropertyValue("--compact-ease").trim() || "ease-out";
-      panel.animate([{ height: `${last}px` }, { height: `${to}px` }], { duration: 200, easing });
+      growths.set(panel, panel.animate([{ height: `${last}px` }, { height: `${to}px` }], { duration: 200, easing }));
     }
     last = to;
   };
@@ -836,6 +843,7 @@ export function QuestionSheet({
   title,
   text,
   confirm,
+  back,
   testId,
   confirmTestId,
   onConfirm,
@@ -846,6 +854,8 @@ export function QuestionSheet({
   title: string;
   text: string;
   confirm: string;
+  /** The button that goes back, where Cancel could be taken for `confirm`. */
+  back?: string;
   testId: string;
   confirmTestId: string;
   onConfirm: () => void;
@@ -863,7 +873,7 @@ export function QuestionSheet({
       <p className="sheet-text">{text}</p>
       <div className="sheet-actions">
         <DashButton variant="tintedGray" data-autofocus={!(compact && cancelIsClose) || undefined} data-dismiss={cancelIsClose || undefined} data-testid={`${testId}-cancel`} onClick={onClose}>
-          {t("common.cancel")}
+          {back ?? t("common.cancel")}
         </DashButton>
         <DashButton
           variant="filledBlue"

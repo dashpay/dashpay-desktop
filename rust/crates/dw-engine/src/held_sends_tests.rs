@@ -7,7 +7,7 @@ use dashcore::{OutPoint, Transaction, Txid};
 use platform_wallet::changeset::BlockSpend;
 
 use super::dismissed_spend_disk_tests::{remove, restore};
-use super::own_spend_balance_tests::foreign_winner;
+use super::own_spend_balance_tests::{foreign_winner, reconciles_done};
 use super::own_spend_disk_tests::{
     COIN, FUNDED_AT, TIP, abandon, coins, eventually, header_chain, spendable, start_offline_spv,
     wait_stored,
@@ -16,20 +16,22 @@ use super::psbt_sent_mark_tests::{install_broadcaster, signed_psbt_with_fee};
 use super::sent_again_tests::{Handed, Wallet, payments};
 use super::withheld_coin_tests::assert_nothing_takes;
 use super::{PHRASE, balances, mined};
+use crate::WalletId;
 use crate::events::HeldSend;
 use crate::history::TxStatusKind::{Abandoned, Confirmed, Confirming, Unconfirmed};
 use crate::history_ops::{FAULT_GATE, FORCE_UNREADABLE};
 use crate::send::CoinSource;
+use crate::session::NetworkSession;
 
 /// The starts from now on do not list a payment that is on its way, until this goes.
-struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
+pub(super) struct Unlisted(#[expect(dead_code)] MutexGuard<'static, ()>);
 
 impl Unlisted {
     fn from_now_on(wallet: &Wallet) -> Self {
         Self::without(wallet, wallet.funded.txid())
     }
 
-    fn without(wallet: &Wallet, txid: Txid) -> Self {
+    pub(super) fn without(wallet: &Wallet, txid: Txid) -> Self {
         let gate = FAULT_GATE.lock().unwrap_or_else(|p| p.into_inner());
         let store = (wallet.session().data_dir()).join(crate::session::WALLET_DB_FILE);
         *FORCE_UNREADABLE.lock().unwrap() = Some((store, txid));
@@ -446,6 +448,154 @@ fn dash_is_held_again_once_a_payment_can_go_through_again() {
     }
 }
 
+/// What has the balances read.
+#[derive(Debug, Clone, Copy)]
+enum Reader {
+    AfterASend,
+    AfterABlock,
+}
+
+impl Reader {
+    async fn read(self, session: &Arc<NetworkSession>, id: WalletId) {
+        match self {
+            Self::AfterASend => {
+                let manager = session.manager().unwrap();
+                session.refresh_wallet_state(&manager, id).await;
+            }
+            Self::AfterABlock => session.reconcile_duplicate_coins(id).await,
+        }
+    }
+}
+
+/// A coin of a payment that is on its way: held, but while a block has another one of it.
+struct HeldCoin {
+    wallet: Wallet,
+    coin: OutPoint,
+}
+
+impl HeldCoin {
+    fn new() -> Self {
+        let wallet = Wallet::new();
+        let coin = wallet.coins[0];
+        let held = HeldSend {
+            coins: [coin].into(),
+            ..Default::default()
+        };
+        let session = wallet.session();
+        session.hub.hold_sent(wallet.id, txid(1), held);
+        (wallet.engine).block_on(session.reread_balances(wallet.id));
+        let its = Self { wallet, coin };
+        its.assert_total(true, "at first");
+        its
+    }
+
+    /// As the store tells once it has the block, or has dropped it.
+    fn is_held(&self, held: bool) {
+        let hub = &self.wallet.session().hub;
+        let spend = BlockSpend {
+            outpoint: self.coin,
+            height: 9,
+            block_hash: dashcore::BlockHash::from_byte_array([9; 32]),
+            spender_txid: txid(2),
+        };
+        match held {
+            true => hub.note_block_spends(self.wallet.id, Some(8), &[]),
+            false => hub.note_block_spends(self.wallet.id, None, &[spend]),
+        }
+    }
+
+    fn assert_total(&self, held: bool, when: &str) {
+        let session = self.wallet.session();
+        session.hub.settle_rereads();
+        let total = balances(&session, self.wallet.id).total;
+        assert_eq!(total, if held { 2 } else { 3 } * COIN, "{when}");
+        assert_eq!(
+            spendable(&self.wallet.engine, &session, self.wallet.id, self.coin),
+            !held,
+            "{when}"
+        );
+    }
+}
+
+fn txid(n: u8) -> Txid {
+    Txid::from_byte_array([n; 32])
+}
+
+/// The total leaves held Dash out, and counts it again once it is free, at once.
+#[test]
+fn the_total_leaves_out_held_dash() {
+    for reader in [Reader::AfterASend, Reader::AfterABlock] {
+        for held in [true, false] {
+            let case = format!("{reader:?}, held {held}");
+            let its = HeldCoin::new();
+            let (session, id) = (its.wallet.session(), its.wallet.id);
+            if held {
+                its.is_held(false);
+                its.assert_total(false, &case);
+            }
+            reconciles_done(&its.wallet.engine, &session);
+            let stop = [(); 2].map(|()| Arc::new(std::sync::Barrier::new(2)));
+            let [reached, release] = stop.clone();
+            *session.hub.pause_balance_write.lock().unwrap() = Some((reached, release));
+            let reads = session.rt.spawn({
+                let session = Arc::clone(&session);
+                async move { reader.read(&session, id).await }
+            });
+            stop[0].wait();
+            its.is_held(held);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let on_its_way = || session.hub.rereads_running() > 0 && !session.hub.reread_waits();
+            while on_its_way() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let late = on_its_way();
+            stop[1].wait();
+            its.wallet.engine.block_on(reads).unwrap();
+            assert!(!late, "{case}: the reread neither waits nor ends");
+            its.assert_total(held, &case);
+        }
+    }
+}
+
+/// The total is right, and in time, after a coin was held and free again many times.
+#[test]
+fn the_total_is_right_after_many_changes() {
+    let (done, ends) = std::sync::mpsc::channel();
+    let changes = std::thread::spawn(move || {
+        held_and_free_many_times();
+        done.send(()).unwrap();
+    });
+    let ended = ends.recv_timeout(std::time::Duration::from_secs(120));
+    assert_ne!(ended, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+    changes.join().unwrap();
+}
+
+fn held_and_free_many_times() {
+    let its = HeldCoin::new();
+    let (session, id) = (its.wallet.session(), its.wallet.id);
+    let readers = [Reader::AfterASend, Reader::AfterABlock].map(|reader| {
+        session.rt.spawn({
+            let session = Arc::clone(&session);
+            async move {
+                for _ in 0..200 {
+                    reader.read(&session, id).await;
+                }
+            }
+        })
+    });
+    for turn in 0..200 {
+        its.is_held(turn % 2 == 0);
+        if turn % 20 == 0 {
+            its.wallet.its_coins_block_again();
+        }
+    }
+    its.is_held(true);
+    for reads in readers {
+        its.wallet.engine.block_on(reads).unwrap();
+    }
+    its.assert_total(true, "at the end");
+}
+
 /// A payment of two coins that is on its way beside another one of the first, and the app is
 /// started again if `started_again`.
 fn two_on_their_way(started_again: bool) -> (Wallet, Transaction, Transaction) {
@@ -524,6 +674,21 @@ fn an_amount_of_the_free_dash_moves_to_shielded_and_platform() {
             let case = format!("{route:?}, started again {started_again}");
             assert!(!spent.contains(&wallet.coins[1]), "{case}: {spent:?}");
             assert_eq!(spent, [wallet.coins[2]], "{case}");
+        }
+    }
+}
+
+/// Max goes there with the Dash that is free too, and spends no coin that a payment on its way
+/// uses.
+#[test]
+fn max_of_the_free_dash_moves_to_shielded_and_platform() {
+    use crate::platform::shielded_tests::core_max_lib_tests::{Route, max_spends};
+    for route in [Route::Shield, Route::Fund] {
+        for started_again in [false, true] {
+            let (wallet, ..) = two_on_their_way(started_again);
+            let spent = max_spends(&wallet.engine, &wallet.session(), wallet.id, route);
+            let case = format!("{route:?}, started again {started_again}");
+            assert_eq!(spent, Ok(vec![wallet.coins[2]]), "{case}");
         }
     }
 }

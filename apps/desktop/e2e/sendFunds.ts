@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { seededRoute } from "../src/fixture/sendRoute";
 import { fixtureUrl } from "./helpers";
 
@@ -16,7 +16,7 @@ export async function dashWalletHolds(page: Page, duffs: number) {
 }
 
 /** The balance the user picks under From; `auto` is the wallet's own choice. */
-export const pick = (page: Page, source: "auto" | "shielded" | "core" | "platform") => page.getByTestId(`pay-from-${source}`).click();
+export const pick = (page: Page, source: "auto" | "shielded" | "core" | "platform" | "mixed") => page.getByTestId(`pay-from-${source}`).click();
 
 /** A two-step payment from Platform to `address` is under way; `news`: the open form hears of it. */
 export async function twoStepTo(page: Page, address: string, news = false) {
@@ -30,6 +30,22 @@ export async function twoStepTo(page: Page, address: string, news = false) {
     },
     { route: { ...route, recipient: address }, news },
   );
+}
+
+/** Clicks a balance once the balances stand still: a row that comes above them moves the others away under the click. */
+export async function pickSettled(page: Page, source: "core" | "shielded" | "platform") {
+  const row = page.getByTestId(`pay-from-${source}`);
+  let last = -1;
+  await expect(async () => {
+    const y = (await row.boundingBox())!.y;
+    const moved = y !== last;
+    last = y;
+    expect(moved).toBe(false);
+  }).toPass({ intervals: [150] });
+  await expect(async () => {
+    await row.click();
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", source, { timeout: 500 });
+  }).toPass();
 }
 
 export const made = (page: Page, of: string[]) => page.evaluate((of) => window.__dwFixture!.calls.filter((c) => of.includes(c)), of);

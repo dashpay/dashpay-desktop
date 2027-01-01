@@ -50,6 +50,16 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
     expect(await code(cmd.creditsTopUpQuote(W, A, 1e15))).toBe("credits.funding_insufficient");
   });
 
+  it("uses free coins when another funding coin is locked", async () => {
+    const { world } = install("dashpay-registered");
+    const locked = world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const quote = await cmd.creditsTopUpQuote(W, A, 5_000_000);
+    expect(quote.totalDuffs).toBe(5_002_260);
+    await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", quote.totalDuffs));
+    expect(locked.userLocked).toBe(true);
+  });
+
   it("a pending lock refuses the next top-up; Finish applies it and Credits arrived needs a proof", async () => {
     install("dashpay-top-up-pending");
     const [row] = await cmd.creditsPendingTopUps(W);
@@ -82,7 +92,7 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
   it("D16: a stuck funding refuses the identity's top-ups, before the grant, until Repair resolves its step", async () => {
     install("dashpay-top-up-stuck");
     const step = topUpStep(0, 1);
-    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step, identityIndex: 0, identity: A, state: "maybeSent" }]);
+    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step, identityIndex: 0, identity: A, state: "maybeSent", workedOn: null }]);
     // The quote does not look at the funding steps (m4 §2.8); `top_up` refuses and keeps the grant.
     expect((await cmd.creditsTopUpQuote(W, A, 5_000_000)).totalDuffs).toBe(5_002_260);
     const g = await grant("platformOp", 5_002_260);
@@ -96,7 +106,7 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
     install("dashpay-top-up-lost");
     const e = await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", 5_002_260)).catch((x: { code: string; data: unknown }) => x);
     expect(e).toMatchObject({ code: "platform.broadcast_unknown", data: { kind: "artifact", artifact: topUpStep(0, 1) } });
-    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step: topUpStep(0, 1), identityIndex: 0, identity: A, state: "maybeSent" }]);
+    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step: topUpStep(0, 1), identityIndex: 0, identity: A, state: "maybeSent", workedOn: null }]);
   });
 });
 

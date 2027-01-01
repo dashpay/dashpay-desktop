@@ -158,6 +158,29 @@ test("while another two-step payment is open, both do not pay together: its Dash
   await expect(review(page)).toBeEnabled();
 });
 
+for (const [who, to] of [["a username", IDENTITY.mallory + "&username=mallory"], ["a contact", IDENTITY.bob + "&username=bob"]] as const)
+  test(`while another two-step payment is open, ${who} is paid from Shielded`, async ({ page }) => {
+    await page.goto(fixtureUrl("two-step-moving", "light"));
+    await page.getByTestId("hero").waitFor();
+    const open = await page.evaluate(() => Object.values(window.__dwFixture!.world.sendRoutes!)[0]);
+    await page.goto(fixtureUrl("dashpay-registered", "light"));
+    await page.getByTestId("hero").waitFor();
+    await dashWalletHolds(page, 500_000_000);
+    await page.evaluate((open) => {
+      const { world, calls, emit } = window.__dwFixture!;
+      const walletId = world.wallets[0].summary.walletId;
+      world.sendRoutes = { [walletId]: open };
+      calls.length = 0;
+      emit({ kind: "historyChanged", network: world.launch.network.dirName, walletId, txids: [] });
+    }, open);
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("send_routes"))).toBe(true);
+    await page.getByTestId("shortcut-send").click();
+    await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${to}`);
+    await page.getByTestId("pay-amount").fill("0.5");
+    await expect(pays(page)).toHaveText(BY.shielded);
+    await expect(review(page)).toBeEnabled();
+  });
+
 // While a payment from Shielded may still go through, the same one from the Dash wallet could pay them twice: the
 // wallet doesn't change over by itself. The user may still pick it.
 for (const [who, to] of [["a Shielded address", SHIELDED], ["a username that also publishes a Dash address", `dashpay://user?id=${IDENTITY.mallory}&username=mallory`]] as const)

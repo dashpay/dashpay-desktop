@@ -11,6 +11,7 @@ import { IDENTITY } from "./dashpay";
 import { installFixture, type FixtureHandle } from "./index";
 import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W } from "./scenarios";
 import { contactAddress } from "./send";
+import { knownContact } from "../dashpay/tips";
 
 const ME = IDENTITY.alice;
 const PASS = { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE } as const;
@@ -35,7 +36,7 @@ afterEach(() => {
 
 async function draftFor(r: ContactRecipient) {
   const d = await cmd.newTxDraft(W);
-  await cmd.draftSetContactRecipient(d, r);
+  await cmd.draftSetContactRecipient(d, r, knownContact(r.contact), []);
   return d;
 }
 
@@ -119,7 +120,7 @@ describe("fixture contact payment", () => {
   });
 
   it("refuses as DP3-01 does", async () => {
-    const draft = async (r: ContactRecipient) => refusal(cmd.newTxDraft(W).then((d) => cmd.draftSetContactRecipient(d, r)));
+    const draft = async (r: ContactRecipient) => refusal(cmd.newTxDraft(W).then((d) => cmd.draftSetContactRecipient(d, r, knownContact(r.contact), [])));
     expect(await draft({ ...to("bob"), contact: ME })).toMatchObject({ code: "contact.self" });
     expect(await draft({ ...to("bob"), contact: "nope" })).toMatchObject({ code: "invalid_argument" });
     expect(await draft(to("frank"))).toMatchObject({ code: "invalid_argument" });
@@ -144,7 +145,7 @@ describe("fixture contact payment", () => {
     clearMocks();
     fixture = installFixture({ scenario: "dashpay-private-request" });
     const privateRequest = { code: "contact.ineligible", data: { kind: "ineligible", reason: "privateRequest" } };
-    expect(await refusal(cmd.newTxDraft(W).then((d) => cmd.draftSetContactRecipient(d, to("grace"))))).toEqual(privateRequest);
+    expect(await refusal(cmd.newTxDraft(W).then((d) => cmd.draftSetContactRecipient(d, to("grace"), knownContact(to("grace").contact), [])))).toEqual(privateRequest);
     const grant = (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: "150000000" }, W, PASS)).id;
     expect(await refusal(cmd.dashpayAcceptRequest(W, ME, IDENTITY.grace, grant))).toEqual(privateRequest);
     // The grant was not spent: it still accepts heidi's public request.

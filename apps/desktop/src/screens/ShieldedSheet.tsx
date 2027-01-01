@@ -145,7 +145,7 @@ export function slowText(steps: number): string {
 
 function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hideNeeded: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
-  const quote = useShieldedQuote(walletId, flow.request);
+  const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const masked = useFormats(network);
@@ -164,7 +164,7 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="shielded-quote-error">
-          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { balance: masked.mask, needed: hideNeeded || coreMax ? masked.mask : undefined })}
+          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { chain: masked.shown.chain, balance: masked.mask, needed: hideNeeded || coreMax ? masked.mask : undefined })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -383,7 +383,7 @@ export function ShieldedBody({ flow, walletId, network, status, hideNeeded = fal
   const reviewAgain = useContext(ShieldedReviewAgain);
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const refusal = step === "refused"
-    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { balance: fmt.mask, needed: hideNeeded || coreMax ? fmt.mask : undefined })
+    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { chain: fmt.shown.chain, balance: fmt.mask, needed: hideNeeded || coreMax ? fmt.mask : undefined })
     : undefined;
   const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (
@@ -584,7 +584,7 @@ export function useShieldedReceiveContent(walletId: string, network: NetworkInfo
 
 /** Why Pay can't send from Shielded now: syncing, a call running, another kind's result not yet seen
  * (a Transfer move), or nothing to send; `null` when it can. `estimating`: a confirmed move's change
- * or new note is not the engine's yet (`useShieldedEstimate`). */
-export function shieldedPayWhy(flow: ShieldedFlow, status: ShieldedStatus, estimating: boolean): string | null {
-  return shieldedWaitText(status) ?? (flow.running ? C.card.why.busy : flow.unseen && flow.kind !== "send" ? C.unseenSend : !shieldedDuffs(status) ? (estimating ? C.card.why.refreshing : C.card.why.empty) : null);
+ * or new note is not the engine's yet (`useShieldedEstimate`). `empty`: what an empty balance says. */
+export function shieldedPayWhy(flow: ShieldedFlow, status: ShieldedStatus, estimating: boolean, empty: string | null = C.card.why.empty): string | null {
+  return shieldedWaitText(status) ?? (flow.running ? C.card.why.busy : flow.unseen && flow.kind !== "send" ? C.unseenSend : !shieldedDuffs(status) ? (estimating ? C.card.why.refreshing : empty) : null);
 }

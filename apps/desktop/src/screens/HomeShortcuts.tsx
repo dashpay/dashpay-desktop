@@ -158,6 +158,21 @@ function useRun(actions: ShortcutActions) {
   };
 }
 
+/** Swallows the click that the finger just lifted may still make, for `ms` at most. It often makes none: a new
+ * press ends the wait, so that its own click goes through. */
+function swallowReleaseClick(ms: number) {
+  const over = new AbortController();
+  const options = { capture: true, signal: over.signal };
+  const stop = (e: Event) => {
+    e.stopPropagation();
+    e.preventDefault();
+    over.abort();
+  };
+  document.addEventListener("click", stop, options);
+  document.addEventListener("pointerdown", () => over.abort(), options);
+  setTimeout(() => over.abort(), ms);
+}
+
 /** A press held this long opens the editor (a phone's long press). */
 const LONG_PRESS_MS = 500;
 
@@ -171,14 +186,6 @@ function useLongPress(onLong: (slot: number) => void) {
   const cancel = () => {
     clearTimeout(timer.current);
     start.current = null;
-  };
-  const swallowNextClick = () => {
-    const stop = (e: Event) => {
-      e.stopPropagation();
-      e.preventDefault();
-    };
-    document.addEventListener("click", stop, { capture: true, once: true });
-    setTimeout(() => document.removeEventListener("click", stop, { capture: true }), 600);
   };
   useEffect(() => () => clearTimeout(timer.current), []);
   return (slot: number) => ({
@@ -198,7 +205,7 @@ function useLongPress(onLong: (slot: number) => void) {
     },
     onPointerUp: () => {
       cancel();
-      if (fired.current) swallowNextClick();
+      if (fired.current) swallowReleaseClick(600);
       fired.current = false;
     },
     onPointerCancel: cancel,
@@ -362,12 +369,7 @@ function useSlotDrag(count: number, onDrop: (from: number, to: number) => void) 
       end();
       if (s.over === null) return;
       // The click that ends a drag would select the slot it began on: it is swallowed.
-      const stop = (ev: Event) => {
-        ev.stopPropagation();
-        ev.preventDefault();
-      };
-      document.addEventListener("click", stop, { capture: true, once: true });
-      setTimeout(() => document.removeEventListener("click", stop, { capture: true }), 400);
+      swallowReleaseClick(400);
       if (s.over !== s.from) onDrop(s.from, s.over);
     },
     onPointerCancel: end,

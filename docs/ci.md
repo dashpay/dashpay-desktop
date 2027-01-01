@@ -5,9 +5,9 @@ DEC-13 and roadmap task T-03. `main` is pushed to
 public, so the hosted Linux, macOS and Windows runners cost nothing, but the whole organization shares 20 hosted jobs
 at a time (5 on macOS); the small jobs run on our own runners instead (see "Runners"). No workflow needs a secret, and every
 job's `GITHUB_TOKEN` is read-only (`contents: read`) except release publishing and the jobs that open the
-failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml`, `phone-candidate.yml` and
-`ios-testflight-again.yml`). Three jobs may repeat a run whose job GitHub dropped (`actions: write`: `again` in `ios-testflight.yml`,
-in `release.yml` and in `ios-testflight-again.yml`).
+failure issues (`issues: write`: the nightly's and `ios-testflight.yml`'s `report`, `main-result.yml`, `phone-candidate.yml`,
+`macos-start.yml` and `ios-testflight-again.yml`). Four jobs may repeat a run whose job GitHub dropped (`actions: write`: `again` in
+`ios-testflight.yml`, in `release.yml`, in `macos-start.yml` and in `ios-testflight-again.yml`).
 
 | Workflow | Triggers | What it runs |
 |---|---|---|
@@ -16,12 +16,13 @@ in `release.yml` and in `ios-testflight-again.yml`).
 | [`base-change.yml`](../.github/workflows/base-change.yml) | a pull request's base branch changes | blocks the merge until a push tests the new base (see "Changing the base branch") |
 | [`nightly.yml`](../.github/workflows/nightly.yml) | 05:17 UTC daily (default branch only), manual | T1 regtest suites; MG-04b/mix-shield/invite-create release checks; the Platform fee bounds (#2687); fuzzing (H-02); kill -9 matrix (H-03) and the shielded prover warm-up; Playwright WebKit + visual baselines + fixture guard negative control; the real app against dashd (onboarding, Settings, Tools); 3-OS deep links; macOS and Windows engine suites |
 | [`linux-smoke.yml`](../.github/workflows/linux-smoke.yml), [`macos-qa.yml`](../.github/workflows/macos-qa.yml), [`rc-smoke.yml`](../.github/workflows/rc-smoke.yml) | manual, or `ci/release/ship.sh` | the app of a published release, or of a tag's build before it is signed, installed and driven on testnet on Linux, macOS and Windows (macOS on Apple silicon, or by hand with `mac=intel` on an Intel Mac, a run that no release gate counts); also the update from an older version, before the new one is Latest with a stand-in for github.com. A version becomes Latest only when all of these passed; one of the two update tests may still wait for a machine then ([`STABLE-SIGNING.md`](release/STABLE-SIGNING.md)) |
+| [`macos-start.yml`](../.github/workflows/macos-start.yml) | a release candidate's `release.yml` run finishing, manual; always runs from `main` | opens the published app on an Intel and an Apple silicon Mac, up to Welcome, with `macos-qa.yml` (`only=welcome`), and opens, updates or closes the issue "Nightly failure: a candidate's start on macOS". No candidate is held by it |
 | [`main-result.yml`](../.github/workflows/main-result.yml) | a `ci.yml` or `release.yml` run on `main` finishing | opens, updates or closes the red-main issue (see "A red main is a stop") |
 | [`release.yml`](../.github/workflows/release.yml) | release tags `v*`, 02:47 UTC daily, manual; path-gated `script-tests` on pull requests | unsigned/signed desktop and mobile release bundles, SBOMs, SHA256SUMS, and release script tests |
 | [`notes.yml`](../.github/workflows/notes.yml) | pull requests that change `docs/release/*-notes.md` or `signing-identities.json` | the size, stable wording and page layout of the release notes (`ci/github/release-notes-test.sh`), and what TestFlight's testers read of them, in seconds on the light pool. `release.yml` runs the same script with the release scripts' tests |
 | [`phone-ui.yml`](../.github/workflows/phone-ui.yml) | called by `ci.yml` (`main` and dispatches) and `nightly.yml`; manual | the phone layout's Playwright suite, in shards (see "The phone app") |
 | [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | `release.yml` starting on a release tag `vX.Y.Z` or `vX.Y.Z-rc.N`, manual (a dry run by default); always runs from `main` | builds, signs and uploads the iOS app and hands it to the TestFlight testers ([`MOBILE-CANDIDATES.md`](release/MOBILE-CANDIDATES.md#testflight)) |
-| [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml` and by a release tag's run of `release.yml` | repeats a job of that run that GitHub dropped because it had no free machine, up to five attempts. A job that ran is never repeated, nor an attempt that published |
+| [`ios-testflight-again.yml`](../.github/workflows/ios-testflight-again.yml) | started by `ios-testflight.yml`, by `macos-start.yml` and by a release tag's run of `release.yml` | repeats a job of that run that GitHub dropped because it had no free machine, up to five attempts. A job that ran is never repeated, nor an attempt that published |
 | [`ios-testflight-testers.yml`](../.github/workflows/ios-testflight-testers.yml) | manual | hands a build that App Store Connect already has to the TestFlight testers |
 | [`phone-candidate.yml`](../.github/workflows/phone-candidate.yml) | a release candidate's `release.yml` run finishing | opens, updates or closes the issue for a candidate that lost a phone app |
 
@@ -639,15 +640,18 @@ So, trimming only (no new runners):
 GitHub runs `schedule` triggers only from the repository's default branch, which is `main`. To start a run by
 hand: `gh workflow run nightly.yml --ref main`. A first job, `decide` (`ci/github/nightly-decide.sh`), skips the eleven
 jobs below when this very commit already passed all of them and no newer run of it failed, was cancelled or is unfinished;
-if it cannot read the earlier runs, they run. A re-run, or a dispatch with `-f force=true`, always runs them. The stable
+if it cannot read the earlier runs, they run. It skips them in a scheduled run too when another nightly on `main`, scheduled or
+started by hand, began that UTC day, was not cancelled and, as its jobs show, runs them or ran them: GitHub sometimes starts the schedule
+hours late, and a run started by hand in the meantime takes its place. While the other one has not decided, both run. A run started by hand is never skipped for that. A re-run, or a dispatch with `-f force=true`, always runs them. The stable
 gate passes over a run that skipped them and judges the one behind it. The nightly's overall status is all eleven jobs' (regtest,
 release-check, fee bounds, fuzz, kill -9, WebKit/visual Playwright, phone UI, Tauri E2E against dashd, deep-links, macOS and Windows).
 
-A scheduled run ends with the job "Report the nightly's result" (not in the table: it tests nothing). If one of
+A run on `main`, scheduled or started by hand, ends with the job "Report the nightly's result" (not in the table: it tests nothing). If one of
 those eleven jobs failed or ran out of time, it opens the issue "Nightly failure: GitHub Actions", labelled
 `nightly-failure`, or adds a comment to the open one; if all eleven passed, or were skipped because the commit
-had passed, it closes it (`ci/github/nightly-result.sh`). A night cancelled by hand before anything failed reports nothing. A run started by hand reports nothing, and neither does a night
-that is no longer the latest scheduled run. If a night cannot read which scheduled run is the latest, it
+had passed, it closes it (`ci/github/nightly-result.sh`). A night cancelled by hand before anything failed reports nothing. A run on another branch or a tag reports nothing, and neither does a night
+that ends after a newer one whose suites are done, or a scheduled run skipped because `main` had its nightly that day. A newer night that was cancelled by
+hand before anything failed does not count there. If a night cannot read the newer ones, it
 fails and leaves the issue as it is. The job can fail on its own (the checkout, or the issue API), which also
 turns the run red: then the eleven jobs' results say whether the night passed.
 
@@ -723,8 +727,8 @@ The macOS job above does not publish by itself. It skips pull requests (`github.
 
 The `macos` job and a candidate's `macos-sign` run on an Intel Mac: that line is much shorter than the one for `macos-15`, and
 opening the app there shows that its Intel half starts (#3146). The Apple silicon half starts in its own `macos-build` job, before it is
-packed. The Release run doesn't open a candidate's signed app on Apple silicon; that takes a `macos-qa.yml` run on the published
-candidate, which somebody has to start. A stable tag's `macos-sign` stays on `macos-15`, because `release-publish-signed.yml` packs the same archive again there and
+packed. The Release run doesn't open a candidate's signed app on Apple silicon; once it is published, `macos-start.yml` opens it on
+both kinds of Mac. A stable tag's `macos-sign` stays on `macos-15`, because `release-publish-signed.yml` packs the same archive again there and
 compares the bytes. `script-tests-macos` runs on `macos-26`: `publish` waits for it, and Homebrew has no OpenSSL 4 for an Intel Mac.
 
 Before the launch, the Linux, macOS and Windows jobs run the built binary (macOS: out of the staged dmg; Windows:

@@ -213,6 +213,11 @@ fn a_swap_whose_deposit_may_have_gone_out_waits_and_a_retry_adds_no_order() {
     dw_engine::test_support::fail_broadcasts(&swap.network(&demo), true);
     assert_eq!(swap.broadcast(&demo).unwrap_err()["code"], "send.broadcast_unknown");
     swap.assert_listed(&demo, "awaitingDeposit");
+    // Nothing of it is a two-step payment.
+    let session = tauri::async_runtime::block_on(demo.state().session()).unwrap();
+    assert_eq!(dw_engine::test_support::route_settings(&session, swap.wallet.parse().unwrap()), 0);
+    assert_eq!(demo.ok("send_routes", json!({ "walletId": swap.wallet })), json!([]));
+    drop(session);
     let store = swap.store(&demo);
     let mut first = tauri::async_runtime::block_on(store.list()).unwrap().remove(0);
     first.created_at -= 60;

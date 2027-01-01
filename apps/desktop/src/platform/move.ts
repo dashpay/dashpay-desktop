@@ -6,6 +6,7 @@
 // result (as withdraw does).
 
 import { detailText } from "../api/errorText";
+import { stoppedText } from "../api/stoppedText";
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import type { AuthGrant, MoveToCoreOutcome, MoveToCoreQuote, PlatformActivity, WithdrawAmount } from "../api/generated/types";
@@ -349,7 +350,7 @@ export function moveErrorText(e: unknown, credits: (c: string) => string, activi
     case "invalid_argument":
       return invalidArgumentText(e);
     default:
-      return t("transfer.move.error.stopped", { code: e.code });
+      return stoppedText("transfer.move.error.stopped", e.code);
   }
 }
 

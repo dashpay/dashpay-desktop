@@ -27,6 +27,7 @@ const quoteOf = (credits: string, lost = 0): ShieldedSpendQuote => ({
 const INVOICE = 12_345_678;
 const spec = (over: Partial<DraftSpec["recipient"] & { subtractFeeFromAmount: boolean }> = {}): DraftSpec => ({
   recipient: { address: "yInvoice", amount: INVOICE, subtractFeeFromAmount: false, label: null, message: null, ...over },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "recommended", targetBlocks: 6 },
@@ -36,7 +37,7 @@ const ORDER: PurchaseIntent = { provider: "piggy", order: "42", duffs: INVOICE }
 const noCoins = appError("send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 0 });
 const feeShort = (available: number) => appError("send.amount_with_fee_exceeds_balance", { kind: "fee", fee: 226, available });
 const status = (over: Partial<ShieldedStatus> = {}) => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000", ...over }) as ShieldedStatus;
-const paid: TxEstimate = { fee: 374, sizeBytes: 374, inputCount: 2, change: 1_600, totalSent: INVOICE, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+const paid: TxEstimate = { fee: 374, sizeBytes: 374, inputCount: 2, change: 1_600, totalSent: INVOICE, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
 const mixing = (fullyMixed: number) => ({ state: "idle", balances: { fullyMixed } }) as unknown as CoinJoinStatus;
 /** `n` coins the Dash wallet can spend, `all` duffs together. */
 const coins = (n: number, all = 0) => Array.from({ length: n }, () => ({ spendable: true, amount: all / n })) as unknown as Utxo[];
@@ -343,9 +344,9 @@ describe("a Dash wallet of many coins", () => {
     // Coins the engine would not pick are none of them: someone else's, or with the setting off its own, not final yet.
     const [one, ...rest] = coins(500, 10_000_000);
     const final = { ...one, confirmations: 1 };
-    const received = rest.map((c) => ({ ...c, receivedUnconfirmed: true }));
+    const received = rest.map((c) => ({ ...c, dustLocked: false, receivedUnconfirmed: true }));
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...received]) }), WALLET_A, spec(), held)).not.toBeNull();
-    const change = rest.map((c) => ({ ...c, confirmations: 0, instantLocked: false, chainLocked: false, receivedUnconfirmed: false }));
+    const change = rest.map((c) => ({ ...c, confirmations: 0, instantLocked: false, chainLocked: false, dustLocked: false, receivedUnconfirmed: false }));
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...change]), spendUnconfirmedChange: vi.fn(async () => false) }), WALLET_A, spec(), held)).not.toBeNull();
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...change]) }), WALLET_A, spec(), held)).toBeNull();
   });
