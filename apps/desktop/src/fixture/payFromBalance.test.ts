@@ -30,7 +30,7 @@ afterEach(() => {
 const refusal = (p: Promise<unknown>) => p.then(() => null, (e: cmd.AppError) => e.code);
 
 /** The payment a grant is asked for. */
-const to = (contact = BOB, credits = CREDITS, source: "platform" | "shielded" = "platform") => ({ kind: "contact" as const, identity: ME, contact, credits, source });
+const to = (contact: string = BOB, credits = CREDITS, source: "platform" | "shielded" = "platform") => ({ kind: "contact" as const, identity: ME, contact, credits, source });
 
 async function pay(credits = CREDITS) {
   const q = await cmd.contactPayQuote(W, ME, BOB, credits, "platform");
