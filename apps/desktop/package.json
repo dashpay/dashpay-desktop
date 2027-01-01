@@ -15,6 +15,7 @@
     "licenses": "node scripts/licenses.mjs",
     "licenses:check": "node scripts/licenses.mjs --check",
     "typecheck": "tsc --noEmit",
+    "lint": "node scripts/lint.mjs",
     "test": "vitest run",
     "e2e:load-order": "node scripts/e2e-load-order.mjs",
     "e2e": "pnpm build:fixture && playwright test",
@@ -44,6 +45,7 @@
     "@vitejs/plugin-react": "6.3.1",
     "acorn": "8.15.0",
     "jsqr": "1.4.0",
+    "oxlint": "1.99.0",
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2"
