@@ -122,9 +122,11 @@ impl Recorder {
     }
 }
 
-/// Unreachable SPV peer, DAPI and quorum service: no network.
+/// Unreachable SPV peer, DAPI and quorum service: no network. Platform's version is
+/// known, as the library reads it before it locks the coins of a Max.
 fn offline() -> crate::SessionOptions {
     crate::SessionOptions {
+        sdk: Some(crate::platform::lease::session_tests::sdk_knowing_the_version()),
         dapi_addresses: vec!["http://127.0.0.1:1".into()],
         quorum_url: Some("http://127.0.0.1:1".into()),
         spv_peers: vec!["127.0.0.1:1".into()],
