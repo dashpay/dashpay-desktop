@@ -1178,3 +1178,73 @@ fn a_top_up_whose_lock_a_pass_takes_up_waits_and_is_sent_once() {
     assert!(sent.iter().all(|got| got.len() <= 1), "{sent:?}");
     assert!(sent.concat().iter().all(|sent| *sent == txid), "{sent:?}");
 }
+
+impl Fixture {
+    /// The locks the app still works on, of the top-ups whose outcome is open.
+    fn worked_on(&self) -> Vec<Option<String>> {
+        self.engine.block_on(async {
+            let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
+            let listed = topup::stuck(&self.session, self.wallet, &lib).await;
+            listed.unwrap().into_iter().map(|t| t.worked_on).collect()
+        })
+    }
+}
+
+/// A top-up is worked on while its call runs, and no longer once it ended:
+/// neither when its lock was refused, nor when a pass handed it over since, nor
+/// after a new start of the app.
+#[test]
+fn a_top_up_is_worked_on_only_while_it_runs() {
+    use crate::send::flow_tests::route_tests::answer::Peer;
+    use std::sync::{Mutex, mpsc};
+    let peers = [(); 2].map(|()| Peer::shut());
+    let mut f = ready_to_top_up(crate::SessionOptions {
+        spv_peers: peers.iter().map(|p| p.at.to_string()).collect(),
+        ..options()
+    });
+    let stops = Arc::clone(&f.session.leases.stops);
+    let ((there, reached), (go, goes)) = (mpsc::channel(), mpsc::channel::<()>());
+    let goes = Mutex::new(goes);
+    stops.stop_at_record(move |durable| {
+        there.send(durable).unwrap();
+        goes.lock().unwrap().recv().unwrap();
+    });
+    let ended = std::thread::scope(|t| {
+        let go = go;
+        let top_up = t.spawn(|| f.tops_up());
+        for durable in [false, true] {
+            assert_eq!(reached.recv_timeout(Duration::from_secs(120)), Ok(durable));
+            // A pass holds the lock, so it is kept without a peer.
+            if durable {
+                f.session.leases.request_resume(Some(f.wallet));
+                let held = || !stops.held.lock().unwrap().is_empty();
+                assert!(eventually("a pass holds the lock", held));
+            }
+            let running: Vec<_> = f.waiting().into_iter().map(Some).collect();
+            assert_eq!((running.len(), f.worked_on()), (1, running), "{durable}");
+            go.send(()).unwrap();
+        }
+        top_up.join().unwrap().unwrap()
+    });
+    assert_eq!(f.waiting(), [ended.txid.as_str()]);
+    assert_eq!(f.worked_on(), [None], "its hand-over was refused");
+
+    peers.iter().for_each(Peer::opens);
+    f.engine.block_on(f.session.rotate_peers()).unwrap();
+    let txid: Txid = ended.txid.parse().unwrap();
+    assert!(eventually("it is handed over", || {
+        for (peer, other) in [(0, 1), (1, 0)] {
+            if !peers[peer].got.lock().unwrap().is_empty() {
+                peers[other].says(txid);
+            }
+        }
+        (f.tracked().iter()).all(|l| l.status == AssetLockStatus::Broadcast)
+    }));
+    assert_eq!(f.waiting(), [ended.txid.as_str()]);
+    assert_eq!(f.worked_on(), [None], "a pass handed it over");
+
+    f.engine.block_on(f.session.stop_spv()).unwrap();
+    f.reopen(None);
+    assert_eq!(f.waiting(), [ended.txid]);
+    assert_eq!(f.worked_on(), [None], "a new start");
+}

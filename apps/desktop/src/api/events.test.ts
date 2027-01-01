@@ -89,6 +89,9 @@ describe("event bridge", () => {
     // DP1-09 D14: a registration lease's change re-reads the rows, whose `waiting` moved.
     const registration = { flow: "registration" } as never;
     expect(invalidationsFor({ kind: "leaseChanged", network: "testnet", lease: registration })).toEqual([keys.lockReconcile, dashpayKeys.registrationsAll]);
+    // A top-up's call that ended leaves its step to Repair, whoever waited for it.
+    const topUp = { flow: "topUp" } as never;
+    expect(invalidationsFor({ kind: "leaseChanged", network: "testnet", lease: topUp })).toEqual([keys.lockReconcile, profileKeys.stuckTopUpsAll]);
     // A settled funding step re-reads the stuck top-up list (DP1-10 D3).
     expect(invalidationsFor({ kind: "dispatchResolved", network: "testnet", settled: {} as never })).toEqual([keys.lockReconcile, profileKeys.stuckTopUpsAll]);
     expect(invalidationsFor({ kind: "sessionOpened", network: "testnet" })).toBe("all");

@@ -2864,6 +2864,8 @@ impl TxDraft {
         // After an Abandon since it was prepared it is asked again: nothing is
         // sent, and it is released. Held until its sent mark is stored.
         let asks = (prepared.asks.as_ref()).filter(|_| *prepared.phase() == Phase::Pending);
+        #[cfg(test)]
+        crate::coins::pause_at(&self.session.hub.pause_hand_over).await;
         // One from the Shielded balance that is being sent is on no record yet:
         // it is waited for while nothing is held.
         if let Some(asks) = asks

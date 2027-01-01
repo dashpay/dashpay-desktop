@@ -867,6 +867,14 @@ pub(crate) struct SessionHub {
     /// entered.
     #[cfg(test)]
     pub(crate) pause_hand_off: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next hand-over before it looks for payments that are being
+    /// sent from the Shielded balance.
+    #[cfg(test)]
+    pub(crate) pause_hand_over: Mutex<Option<Arc<crate::coins::TestPause>>>,
+    /// Tests: holds the next payment that waits for such a one
+    /// (`open_sends::after_sends`).
+    #[cfg(test)]
+    pub(crate) pause_after_sends: Mutex<Option<Arc<crate::coins::TestPause>>>,
     /// Tests: holds the next wallet close just before the hub lets it go.
     #[cfg(test)]
     pub(crate) pause_unload: Mutex<Option<Arc<crate::coins::TestPause>>>,
@@ -1370,6 +1378,10 @@ impl SessionHub {
             pause_comparison: Mutex::new(None),
             #[cfg(test)]
             pause_hand_off: Mutex::new(None),
+            #[cfg(test)]
+            pause_hand_over: Mutex::new(None),
+            #[cfg(test)]
+            pause_after_sends: Mutex::new(None),
             #[cfg(test)]
             pause_unload: Mutex::new(None),
             #[cfg(test)]
