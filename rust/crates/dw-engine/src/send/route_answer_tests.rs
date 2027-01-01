@@ -829,10 +829,9 @@ fn unanswered_by(peers: &[&Peer], heard: &Arc<Heard>) -> (Fixture, RouteRecord, 
     (f, record, txid)
 }
 
-/// A session beside `peers`, whose two-step payment one of them has: the time it
-/// had to be handed over is up, no answer came so far, and it waits `wait` s for
-/// one in all.
-fn handed_to(peers: &[&Peer], heard: &Arc<Heard>, wait: u64) -> (Fixture, RouteRecord, Txid) {
+/// A session beside `peers` with a two-step payment that the next pass hands over,
+/// started and noted as the app does; it waits `wait` s for its answer in all.
+fn about_to_go(peers: &[&Peer], heard: &Arc<Heard>, wait: u64) -> (Fixture, RouteRecord) {
     let dir = dw_testutil::private_tempdir();
     let at = peers.iter().map(|peer| peer.at.to_string()).collect();
     let (engine, session) = open_at(dir.path(), at, Arc::clone(heard));
@@ -855,6 +854,14 @@ fn handed_to(peers: &[&Peer], heard: &Arc<Heard>, wait: u64) -> (Fixture, RouteR
     tip_at(&f, 5, vec![funding(&record.own_address, 77, EXPECTED)]);
     f.with_peers(u32::try_from(peers.len()).unwrap());
     *f.session.route_auto.answers.lock().unwrap() = Some(Duration::from_secs(wait));
+    (f, record)
+}
+
+/// A session beside `peers`, whose two-step payment one of them has: the time it
+/// had to be handed over is up, no answer came so far, and it waits `wait` s for
+/// one in all.
+fn handed_to(peers: &[&Peer], heard: &Arc<Heard>, wait: u64) -> (Fixture, RouteRecord, Txid) {
+    let (f, record) = about_to_go(peers, heard, wait);
     let passed = f.auto();
     let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
     let still = RouteState::Sending {
@@ -1111,6 +1118,49 @@ fn a_removed_wallets_payment_is_waited_for_no_more() {
     assert!(f.route_records().is_empty() && f.shown().is_empty());
     assert!(f.auto().is_empty());
     assert_eq!(of_it(kept()), []);
+}
+
+/// The library's word comes as the hand-over ends, before the wait for it begins:
+/// it is sent, and nobody waits any more.
+#[test]
+fn an_acceptance_before_the_wait_begins_ends_it_at_once() {
+    let peer = Peer::new();
+    let (f, record) = about_to_go(&[&peer], &Arc::default(), 600);
+    let session = Arc::clone(&f.session);
+    let pass = (f.session.rt).spawn(async move { session.route_auto_finish().await.len() });
+    until("the peer has it", || !peer.got.lock().unwrap().is_empty());
+    let txid = peer.got.lock().unwrap()[0];
+    f.took(txid);
+    let handed = RouteState::Sending {
+        txid: txid.to_string(),
+    };
+    assert_eq!(f.state_of(&record.id), handed, "the hand-over goes on");
+    assert_eq!(f.engine.block_on(pass).unwrap(), 1);
+    let begun = Instant::now();
+    f.eventually("the network has it", &record.id, &sent_as(txid));
+    until("nobody waits for it", || !f.session.hand_over.runs_again());
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    let f = f.reopen();
+    assert_eq!(f.state_of(&record.id), sent_as(txid));
+}
+
+/// A wallet removed while its payment is still being handed over: no wait begins
+/// for it afterwards.
+#[test]
+fn a_wallet_removed_during_the_hand_over_begins_no_wait() {
+    let peer = Peer::new();
+    let (f, record) = about_to_go(&[&peer], &Arc::default(), 600);
+    let session = Arc::clone(&f.session);
+    let pass = (f.session.rt).spawn(async move { session.route_auto_finish().await.len() });
+    until("the peer has it", || !peer.got.lock().unwrap().is_empty());
+    // What the removal does to the payments that are being sent.
+    f.session.route_auto.forget_wallet(f.wallet);
+    assert_eq!(f.engine.block_on(pass).unwrap(), 1);
+    let begun = Instant::now();
+    until("nobody waits for it", || !f.session.hand_over.runs_again());
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    let txid: Txid = f.bound(&record.id).unwrap().parse().unwrap();
+    f.eventually("no answer came", &record.id, &unknown(txid));
 }
 
 /// A removal that fails leaves the wallet for the next start: what Resume waited
