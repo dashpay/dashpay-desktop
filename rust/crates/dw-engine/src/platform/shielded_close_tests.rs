@@ -1431,7 +1431,7 @@ fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
     for wallet in [watched, device] {
         let dp = session.dashpay(wallet);
         let status = engine.block_on(dp.shielded_status()).unwrap();
-        assert_eq!(status.account, ShieldedAccount::WatchOnly);
+        assert_eq!(status.account, Some(ShieldedAccount::WatchOnly));
         let me = "4".repeat(44);
         let rows = || {
             let w = wallet.to_string();
