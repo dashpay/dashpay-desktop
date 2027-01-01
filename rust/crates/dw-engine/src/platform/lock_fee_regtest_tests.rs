@@ -20,7 +20,7 @@ use super::registration_flow::PwLib;
 use super::{DispatchState, FlowKind};
 use crate::{
     DashNetwork, Engine, EngineConfig, EngineError, ImportOptions, NetworkSession, SessionOptions,
-    SpvState, WalletId,
+    SpvState, WalletId, send::SendFailure,
 };
 
 const PHRASE: &str =
@@ -349,8 +349,9 @@ impl App {
     }
 
     /// Tools ▸ Repair for `step`: stops the lock first, then pays one of its
-    /// coins back once they are checked.
-    fn take_back(&self, step: &str) -> Txid {
+    /// coins back once they are checked. The one node here can't pass it on, so
+    /// the library can't tell that it was taken.
+    fn take_back(&self, step: &str, lock: &Transaction) -> Txid {
         let mut sent = None;
         eventually("Repair pays the coin back", || {
             let grant = self.grant(crate::send::MAX_TX_FEE);
@@ -360,15 +361,29 @@ impl App {
                 grant,
             ));
             match repaired {
-                Ok(outcome) => sent = Some(outcome.txid),
+                Ok(outcome) => sent = Some(outcome.txid.parse().unwrap()),
+                Err(EngineError::Send(SendFailure::BroadcastUnknown { .. })) => {
+                    sent = self.way_back(lock);
+                }
                 Err(EngineError::StuckFunding(r)) if r.retry_later() => {}
                 // Its one peer may be away for a moment.
-                Err(EngineError::Send(crate::send::SendFailure::NoPeers)) => {}
+                Err(EngineError::Send(SendFailure::NoPeers)) => {}
                 Err(e) => panic!("{e:?}"),
             }
             sent.is_some()
         });
-        sent.unwrap().parse().unwrap()
+        sent.unwrap()
+    }
+
+    /// The payment that spends a coin of `lock`.
+    fn way_back(&self, lock: &Transaction) -> Option<Txid> {
+        let coins = outpoints(lock);
+        self.session.hub.history.read(&self.wallet, |txs| {
+            let spends = |tx: &Transaction| outpoints(tx).iter().any(|o| coins.contains(o));
+            (txs.iter())
+                .find(|(t, e)| **t != lock.txid() && !e.is_abandoned() && spends(&e.tx))
+                .map(|(t, _)| *t)
+        })
     }
 }
 
@@ -423,7 +438,7 @@ fn a_lock_and_its_way_back_reach_a_node_that_asks_100_duffs_a_byte() {
     let node = node.restarted(V24_1);
     let app = App::open(dir.path(), &node);
     assert_eq!(app.status(STEP), Some(DispatchState::WillBeSent));
-    let back = app.take_back(STEP);
+    let back = app.take_back(STEP, &refused);
     eventually("the node takes the way back", || node.in_mempool(&back));
     let raw = node.cli(&["getrawtransaction", &back.to_string()]);
     let paid: Transaction = parsed(&raw);

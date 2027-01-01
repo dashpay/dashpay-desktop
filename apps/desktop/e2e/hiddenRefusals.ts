@@ -218,7 +218,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         const shield = route === "coreToShielded";
         if (shield) await expect(page.getByTestId("transfer-fee")).toContainText(/0\.0/);
         await fail(page, shield ? "shield_quote" : "platform_fund_quote", shield ? "shielded.funding_insufficient" : "credits.funding_insufficient", {
-          kind: "duffs", needed: 10_001_000, available: 5_000_000, held: 12_345_678, heldReason: "userLocked",
+          kind: "duffs", needed: 10_041_200, available: 5_000_000, held: 12_345_678, heldReason: "userLocked",
         });
         await page.getByTestId("transfer-continue").click();
         const words = (has: string) => `Not enough Dash in your wallet: 0.100412 tDASH needed with the fee, ${has} available.`;
