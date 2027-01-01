@@ -2710,8 +2710,7 @@ fn confirmed_keys_of_a_wallet_gone_from_the_manager_do_not_panic() {
     use crate::wallet_read::gone_tests::assert_gone;
     let f = Fixture::with_keys(keys(false), 0);
     let w = f.detach();
-    let kept = keep_keys(&w, &f.pair(ME), 0, 1, Vec::new());
-    let r = f.engine.block_on(kept);
+    let r = (f.engine).block_on(keep_keys(&w, &f.pair(ME), 0, 1, Vec::new()));
     assert_gone(r.map_err(|e| e.code()));
 }
 
