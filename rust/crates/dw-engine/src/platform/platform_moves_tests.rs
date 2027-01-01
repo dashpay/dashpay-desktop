@@ -2306,6 +2306,8 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
         at: 0,
         least: 900,
         most: 950,
+        planned: 950,
+        open: false,
     };
     let fund = |unseen: u64, estimated: bool| FundRecord {
         unseen,
@@ -2328,6 +2330,9 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
     ] {
         let funds: Vec<&FundRecord> = funds.iter().collect();
         assert_eq!(fall.doubts(is, &funds), doubts, "{is}: {funds:?}");
+        // An open one fits with too much to tell.
+        let open = Fall { open: true, ..fall };
+        assert_eq!(open.doubts(is, &funds), !funds.is_empty(), "open, {is}");
     }
 }
 

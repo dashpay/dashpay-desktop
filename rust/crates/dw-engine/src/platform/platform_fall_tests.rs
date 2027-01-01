@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "platform_fall_sequence_tests.rs"]
+mod sequence;
+
 /// One kind of move of 1 DASH, or of all, from the one funded address.
 struct Kind {
     name: &'static str,
@@ -325,6 +328,14 @@ impl World {
         stored
     }
 
+    /// What the last read found at `a`.
+    fn read_balance(&self, a: PlatformAddress) -> u64 {
+        let baseline = self.with_baseline(|_| {});
+        baseline["balances"][bech32m(&a, Network::Regtest)]
+            .as_u64()
+            .unwrap()
+    }
+
     fn unmark(&self) {
         self.with_baseline(|b| {
             b.as_object_mut().unwrap().remove("falls_read").unwrap();
@@ -399,6 +410,32 @@ fn a_move_settled_here_and_read_by_an_earlier_version_is_not_added_back() {
         w.net.tick();
         assert_eq!(rows_of(&w, a), (listed + 6 * DASH, 0), "the next move");
     }
+}
+
+/// A move the earlier version settled and read keeps its fall, too much having
+/// arrived. Then the address is emptied: that fall is not received, now or with
+/// what arrives next.
+#[test]
+fn a_fall_an_earlier_version_left_is_gone_once_the_address_is_emptied() {
+    let (mut w, a) = listed_with_ten();
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.with_record(|m| m.rule = HOLD_RULE);
+    w.net.fund(a, 5 * DASH);
+    w.net.tick();
+    let listed = 14 * DASH - w.net.fee();
+    assert_eq!(rows_of(&w, a), (listed, 0));
+    assert!(w.moves()[0].unread(), "as it left it");
+    w.unmark();
+    let all = WithdrawAmount::All;
+    w.send(all, &w.theirs(9).1, &w.f.grant(20 * DASH)).unwrap();
+    assert_eq!(w.net.credits(a), 0);
+    for _ in 0..2 {
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (listed, 0), "emptied");
+        w.reopen();
+    }
+    w.net.fund(a, 3 * DASH);
+    assert_eq!(rows_of(&w, a), (listed + 3 * DASH, 0), "later");
 }
 
 /// Of two wallets the earlier version read one: the other's move is read as
@@ -597,11 +634,14 @@ fn what_is_listed_before_a_move_lands_late_is_not_lost() {
 }
 
 /// Another device took the nonce of a move whose answer never came, for less
-/// than the move: nothing arrived, and nothing is listed as received.
+/// than the move: nothing arrived, and nothing is listed as received. What came
+/// beside the move counts as what it may have taken, on its own address alone:
+/// the balance has it, and all that comes later is listed.
 #[test]
 fn a_move_whose_nonce_another_device_took_adds_nothing_back() {
     for held in [false, true] {
         let (mut w, a) = listed_with_ten();
+        let b = w.address(1);
         if held {
             w.held_send(
                 WithdrawAmount::Credits { credits: 5 * DASH },
@@ -619,9 +659,13 @@ fn a_move_whose_nonce_another_device_took_adds_nothing_back() {
             let there = state.get_mut(&a).unwrap();
             *there = (there.0 + 1, there.1 - DASH / 2);
         }
+        w.net.fund(a, DASH);
+        w.net.fund(b, 3 * DASH);
         for _ in 0..2 {
             w.net.tick();
             assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{held}");
+            assert_eq!(rows_of(&w, b), (3 * DASH, 0), "{held}");
+            assert_eq!(w.read_balance(a), 10 * DASH + DASH / 2, "{held}");
         }
         w.net.fund(a, DASH);
         assert_eq!(rows_of(&w, a), (11 * DASH, 0), "{held}, later");
@@ -692,12 +736,17 @@ fn a_fund_a_failed_create_was_planned_on_is_not_listed() {
 /// settled: that is gone there, and nothing was received on the other.
 #[test]
 fn what_another_device_spends_beside_a_move_is_not_received_elsewhere() {
-    for answered in [true, false] {
+    for (answered, added) in [(true, 0), (false, 0), (true, 2 * DASH), (false, 2 * DASH)] {
         let (mut w, a) = listed_with_ten();
         let b = w.address(1);
         w.net.fund(b, 10 * DASH);
         assert_eq!(rows_of(&w, b), (10 * DASH, 0));
         w.net.tick();
+        // What was added is in the balance the move is planned on.
+        for (n, to) in [(1, a), (2, b)].into_iter().filter(|_| added > 0) {
+            drop(w.fund_of(n, to, added));
+            w.net.fund(to, added);
+        }
         w.net.then(Act::StopsAfterSigning);
         let amount = WithdrawAmount::Credits { credits: 15 * DASH };
         let out = w.move_to(amount, &w.to, &w.f.grant(20 * DASH));
@@ -717,16 +766,19 @@ fn what_another_device_spends_beside_a_move_is_not_received_elsewhere() {
             let input = moved.inputs.iter().find(|i| i.address == name).unwrap();
             let took = if input.fee_source { fee } else { 2 * DASH };
             let mut state = w.net.state.lock().unwrap();
-            state.insert(address, (input.nonce, 5 * DASH - took));
+            state.insert(address, (input.nonce, added + 5 * DASH - took));
         }
-        for _ in 0..2 {
+        for (n, to) in [(1, a), (2, b)].into_iter().filter(|_| added > 0) {
+            w.fund_adds(n, to, added, added);
+        }
+        for _ in 0..3 {
             w.net.tick();
             let mut rows = [rows_of(&w, a), rows_of(&w, b)];
             rows.sort_unstable();
-            assert!(rows[1].1 > 0, "{answered}: {rows:?}");
-            assert!(rows[1].1 <= 2 * DASH, "{answered}: {rows:?}");
-            assert_eq!(rows[0], (10 * DASH, 0), "{answered}");
-            assert_eq!(rows[1].0, 10 * DASH, "{answered}");
+            assert!(rows[1].1 > 0, "{answered}, {added}: {rows:?}");
+            assert!(rows[1].1 <= 2 * DASH, "{answered}, {added}: {rows:?}");
+            assert_eq!(rows[0], (10 * DASH, 0), "{answered}, {added}");
+            assert_eq!(rows[1].0, 10 * DASH, "{answered}, {added}");
         }
     }
 }
