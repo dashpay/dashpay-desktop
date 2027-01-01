@@ -795,8 +795,9 @@ for (const { label, extra, size } of SIZES)
       const release = await holdCall(page, "balance");
       await authorize(page, page.getByTestId(GO.balance));
       await page.evaluate((at) => {
-        const W = window as unknown as { __opened: boolean | null };
+        const W = window as unknown as { __opened: boolean | null; __travelled: boolean };
         W.__opened = null;
+        W.__travelled = false;
         new MutationObserver((_, seen) => {
           const toggle = document.querySelector('[data-testid="pay-balance-details-toggle"]');
           if (!toggle) return;
@@ -804,7 +805,9 @@ for (const { label, extra, size } of SIZES)
             if (W.__opened) return;
             W.__opened = true;
             seen.disconnect();
-            document.querySelector<HTMLElement>('[data-testid="pay-balance-details-toggle"]')!.click();
+            const now = document.querySelector<HTMLElement>('[data-testid="pay-balance-details-toggle"]')!;
+            W.__travelled = now.closest("[data-step-travel]") !== null;
+            now.click();
           };
           if (at === 0 && toggle.closest("[data-step-travel]")) open();
           if (W.__opened === null) setTimeout(open, at === 0 ? 1_000 : at);
@@ -813,6 +816,7 @@ for (const { label, extra, size } of SIZES)
       }, at);
       await release(answer);
       await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: unknown }).__opened), { timeout: 15_000 }).toBe(true);
+      if (at === 0 && !(await page.evaluate(() => (window as unknown as { __travelled: boolean }).__travelled))) console.log("Details opened with no travel seen");
       await expect(page.getByTestId("pay-balance-details-toggle")).toHaveAttribute("aria-expanded", "true");
       await boxesAtRest(page, SHEET.balance);
       const open = await page.evaluate((sheetId) => {
