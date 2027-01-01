@@ -2075,7 +2075,7 @@ export function Pay({
                 entered={!routed && !shieldedActive && !balancePays && spec ? asked : null}
                 shown={shown}
                 ready={steady.ready && !held && earlierHeldBy === undefined}
-                waitsFor={asksBalance ? "" : awaited !== null ? shieldedWaitWords(awaited === "back" && longWait ? "backLong" : awaited) : shared && moveHolds && shielded.why !== null ? shielded.why : checksLong && choice === "auto" ? shieldedWaitWords("start") : waitsForShielded || checksLong ? t("shell.status.syncingShielded") : undefined}
+                waitsFor={asksBalance ? "" : awaited !== null ? shieldedWaitWords(awaited === "back" && longWait ? "backLong" : awaited) : shared && moveHolds && shielded.why !== null ? shielded.why : checksLong && choice === "auto" ? shieldedWaitWords("start") : waitsForShielded || checksLong ? t("shell.status.syncingShielded") : steady.checks ? t("pay.checking") : undefined}
                 show={showMove}
                 incomplete={footer.incomplete && !(reading && entered !== null)}
                 reviewRef={reviewButton}

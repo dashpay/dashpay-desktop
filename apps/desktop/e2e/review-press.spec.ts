@@ -59,7 +59,7 @@ for (const to of ["a contact", "a username"] as const) {
     await open(page, to);
     await over(page);
     await pressedInTheGap(page, { down: () => page.mouse.down(), up: () => page.mouse.up() });
-    await expect(footer(page)).toContainText(CHECKS);
+    await expect(footer(page).getByText(CHECKS)).toBeInViewport({ ratio: 1 });
     await expect(review(page)).toBeDisabled();
     await page.waitForTimeout(1_500);
     await answer(page);
@@ -73,7 +73,7 @@ test("a press doesn't wait for ever: after 15 seconds it ends, and the form says
   await over(page);
   await pressedInTheGap(page, { down: () => page.mouse.down(), up: () => page.mouse.up() });
   await page.waitForTimeout(15_600);
-  await expect(footer(page)).toContainText(CHECKS);
+  await expect(footer(page).getByText(CHECKS)).toBeInViewport({ ratio: 1 });
   await expect(review(page)).toBeDisabled();
   await answer(page);
   await expect(review(page)).toBeEnabled();

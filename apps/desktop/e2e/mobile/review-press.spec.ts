@@ -35,7 +35,7 @@ for (const to of ["a contact", "a username"] as const) {
   test(`news that takes long: the form says that it checks, and the tap still opens the review: to ${to}`, async ({ page }, info) => {
     await open(page, info.project.name, to);
     await tapInTheGap(page);
-    await expect(page.getByTestId("pay-footer")).toContainText("Checking the payment…");
+    await expect(page.getByTestId("pay-footer").getByText("Checking the payment…")).toBeInViewport({ ratio: 1 });
     await expect(review(page)).toBeDisabled();
     // Tapped once more: it still waits.
     const box = (await review(page).boundingBox())!;
