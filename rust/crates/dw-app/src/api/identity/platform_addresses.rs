@@ -53,6 +53,10 @@ pub struct PlatformAddressBalance {
     /// (`platform.feature_off` with that feature), and `sendsActive` is
     /// `false`. `null` where they are on: every network in this build.
     pub sends_off: Option<String>,
+    /// Platform pays no address of the old types (P2PKH, P2SH) any more, from
+    /// protocol version 16: a send to one is `credits.recipient_invalid` with
+    /// reason `old_address`, whatever the amount.
+    pub old_recipients_refused: bool,
 }
 
 impl From<engine::PlatformAddressBalance> for PlatformAddressBalance {
@@ -66,6 +70,7 @@ impl From<engine::PlatformAddressBalance> for PlatformAddressBalance {
             syncing,
             sends_active,
             sends_off,
+            old_recipients_refused,
         } = b;
         PlatformAddressBalance {
             credits,
@@ -76,6 +81,7 @@ impl From<engine::PlatformAddressBalance> for PlatformAddressBalance {
             syncing,
             sends_active,
             sends_off,
+            old_recipients_refused,
         }
     }
 }

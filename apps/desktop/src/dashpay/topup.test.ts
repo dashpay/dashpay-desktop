@@ -54,7 +54,7 @@ function setup(lock = { encrypted: false }) {
     }),
     platformActivity: vi.fn(async (): Promise<PlatformActivity[] | null> => []),
     incomingTransfers: vi.fn(async (): Promise<IncomingTransfer[]> => []),
-    platformAddressesSync: vi.fn(async (): Promise<PlatformAddressBalance> => ({ credits: "9004000000", movableCredits: "9004000000", duffs: 9_004_000, addresses: [{ address: "tdash1recv", credits: "9004000000" }], syncedAt: null, syncing: false, sendsActive: true, sendsOff: null })),
+    platformAddressesSync: vi.fn(async (): Promise<PlatformAddressBalance> => ({ credits: "9004000000", movableCredits: "9004000000", duffs: 9_004_000, addresses: [{ address: "tdash1recv", credits: "9004000000" }], syncedAt: null, syncing: false, sendsActive: true, sendsOff: null, oldRecipientsRefused: false })),
   };
   const flow = new TopUpFlow(api, WALLET_A);
   return { flow, api, vault, calls, finishTopUp: (o: TopUpOutcome) => resolveTopUp!(o) };
@@ -493,7 +493,7 @@ describe("a top-up from Shielded goes on with the move it already made (#2701)",
   const topUpRow = (more: Partial<PlatformActivity> = {}): PlatformActivity => ({ ...row({ id: "ti-1", kind: "toIdentity", to: "A", address: null, at: AT + 60, ...more }), topUp: undefined });
   const MOVE = { credits: "5060424880", grant: { maxDuffs: 0, maxCredits: "9004500000" } };
   const TOP = { credits: "5000000000", grant: { maxDuffs: 0, maxCredits: "5060424880" }, inputs: [INPUT_0] };
-  const HELD: PlatformAddressBalance = { credits: "5060424880", movableCredits: "0", duffs: 5_060_424, addresses: [], syncedAt: null, syncing: false, sendsActive: true, sendsOff: null };
+  const HELD: PlatformAddressBalance = { credits: "5060424880", movableCredits: "0", duffs: 5_060_424, addresses: [], syncedAt: null, syncing: false, sendsActive: true, sendsOff: null, oldRecipientsRefused: false };
   const unshields = (calls: string[]) => calls.filter((c) => c.startsWith("unshield")).length;
 
   it("finds the identity's own move that no later top-up from Platform followed, a pending one first", () => {

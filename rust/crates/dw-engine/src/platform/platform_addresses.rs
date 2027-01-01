@@ -58,6 +58,11 @@ pub struct PlatformAddressBalance {
     /// before still runs.
     #[serde(default)]
     pub sends_off: Option<String>,
+    /// From protocol version 16 Platform pays no address of the old types,
+    /// P2PKH and P2SH, anyone's: a send to one is refused
+    /// (`credits.recipient_invalid{old_address}`).
+    #[serde(default)]
+    pub old_recipients_refused: bool,
 }
 
 /// One funded Platform address.
@@ -271,6 +276,9 @@ pub enum RecipientProblem {
     Network,
     /// One of the wallet's own Platform addresses.
     Own,
+    /// Of a type Platform pays no more at the network's protocol version:
+    /// P2PKH and P2SH from 16 on.
+    OldAddress,
     /// Not an address.
     Malformed,
 }
@@ -282,6 +290,7 @@ impl RecipientProblem {
             Self::Shielded => "shielded",
             Self::Network => "network",
             Self::Own => "own",
+            Self::OldAddress => "old_address",
             Self::Malformed => "malformed",
         }
     }

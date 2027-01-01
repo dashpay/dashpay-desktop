@@ -68,6 +68,22 @@ describe("the From step for a payment to a username", () => {
   });
 });
 
+describe("a Platform address Platform pays no more", () => {
+  const old = "This Platform address is too old to receive. Ask for a new one.";
+  const said = (over: Partial<FromInputs>) => fromRows({ ...base, dest: "platform", platformEnded: true, ...over }).map((r) => [r.source, r.reason, r.next ?? null]);
+
+  it("is refused from every other balance with no move offered first", () => {
+    const rows = said({ directAddress: true });
+    expect(rows).toHaveLength(4);
+    for (const [source, reason, next] of rows) expect([reason, next], String(source)).toEqual([source === "platform" ? null : old, null]);
+  });
+
+  it("is refused the same for a username that publishes only it", () => {
+    const rows = said({ directAddress: false, payUser: { core: null, platform: "tdash1platform", shielded: null } });
+    for (const [source, reason, next] of rows) expect([reason, next], String(source)).toEqual([source === "platform" ? null : old, null]);
+  });
+});
+
 describe("the From step (C-funding P16)", () => {
   it("shows the hand-picked coins in the Dash wallet row under coin control, the plain pool otherwise", () => {
     expect(fromRows({ ...base, coreDuffs: coreRowDuffs(true, 1e8, 5e8) })[0]).toMatchObject({ source: "core", balance: "1 tDASH" });

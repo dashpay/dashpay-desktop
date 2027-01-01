@@ -7,7 +7,7 @@ import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seedExplainerDismissed } from "./coinjoin";
 import { EARLIER_STATES, saidNotArrived } from "./earlierPayment";
 import { FINISH_STATES } from "./finishReview";
-import { authorize, dashArrived, fixtureUrl, sendFromDash } from "./helpers";
+import { authorize, dashArrived, endOldAddresses, fixtureUrl, savePlatformRequest, sendFromDash } from "./helpers";
 import { JOIN_STATES } from "./joinStates";
 import { expectLanguagesFit } from "./languageFit";
 import { OLD_IDENTITY_STEPS } from "./oldIdentity";
@@ -86,6 +86,31 @@ const STATES: Record<string, State> = {
   "sheet-stop-payment": stuckAdd("recorded", async (page) => (await page.getByTestId("repair-resolve-paddr/0/funding").click(), await page.getByTestId("repair-confirm").waitFor())),
   "repair-payment-stopped": stuckAdd("stopped"),
   "repair-coins-uncounted": stuckAdd("uncounted"),
+  // Dash Platform pays no address of the old types any more.
+  "pay-old-platform-address": {
+    scenario: "platform-old-addresses",
+    go: async (page) => (await page.getByTestId("sidebar-pay").click(), await page.getByTestId("pay-address").fill("tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h"), await page.getByTestId("pay-problem").waitFor()),
+  },
+  "sheet-cancel-closed": {
+    scenario: "platform-payout-failed-may-land",
+    go: async (page) => {
+      await page.getByTestId("sidebar-activity").click();
+      await page.locator('button[data-txid="platform:contactPayment:cp-held:mayland"]').click();
+      await endOldAddresses(page);
+      await page.getByTestId("source-detail-cancel").click();
+      await page.getByText("This can't be cancelled any more.").waitFor();
+    },
+  },
+  "sheet-request-ended": {
+    scenario: "funded",
+    go: async (page) => {
+      await savePlatformRequest(page);
+      await endOldAddresses(page, true);
+      await page.getByTestId("sidebar-receive").click();
+      await page.locator('[data-testid^="request-show-"]').first().click();
+      await page.getByText("This request can't be paid any more.").waitFor();
+    },
+  },
   "sheet-pay-sync-checking": paySync("checking"),
   "sheet-pay-sync-stopped": paySync("stopped"),
   "sheet-pay-sync-rescan-interrupted": paySync("rescanInterrupted"),

@@ -130,9 +130,9 @@ use super::resume::{Resumed, Resumer};
 use super::table::{Effects, Entry, Inner, LeaseTable};
 use super::{ArtifactId, FlowOutcome, Lease, LeaseError};
 use crate::platform::credit_costs;
-use crate::platform::errors::PlatformError;
+use crate::platform::errors::{CreditsError, PlatformError};
 use crate::platform::flows::{DispatchResolution, DispatchState, is_funding_step};
-use crate::platform::registration_look;
+use crate::platform::{own_address_end, registration_look};
 use crate::{CoinFence, NetworkSession, WalletId};
 
 /// A tracked row's status (platform-wallet `AssetLockStatus`).
@@ -2513,14 +2513,27 @@ impl Resumer for SessionTracked {
         let Some(out_point) = out_point else {
             return Resumed::Ran;
         };
+        // Before the gate: key-wallet tells the ChainLock of a record it has.
+        let recalled = session.recall(&w, txid).await;
         let gate = match session.asset_lock_resume_gate(wallet, txid).await {
             Ok(Some(gate)) => gate,
             Ok(None) => return Resumed::Suppressed,
             Err(_) => return Resumed::NotRun,
         };
-        if let Err(e) = session.recall(&w, txid).await {
+        if let Err(e) = recalled {
             tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
             return Resumed::NotRun;
+        }
+        match own_address_end::for_sending(&session, &w, txid).await {
+            Ok(()) => {}
+            Err(CreditsError::PreflightRefused) => {
+                tracing::debug!(wallet_id = %wallet, %txid, "an Add's lock is not sent: Platform credits what it pays no more");
+                return Resumed::Suppressed;
+            }
+            Err(CreditsError::Platform(PlatformError::Unavailable)) => {
+                return Resumed::PlatformSilent;
+            }
+            Err(_) => return Resumed::NotRun,
         }
         #[cfg(not(test))]
         let wait = None;
@@ -2554,18 +2567,24 @@ impl Resumer for SessionTracked {
 }
 
 impl NetworkSession {
-    /// A saved abandon leaves the row tracked for Repair and SPV events.
+    /// A saved abandon leaves the row tracked for Repair and SPV events. It
+    /// stands no longer once the network has settled the lock all the same.
     pub(crate) async fn asset_lock_resume_gate(
         &self,
         wallet: WalletId,
         txid: Txid,
     ) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>, crate::EngineError> {
         let gate = self.asset_lock_gate(wallet, txid).read_owned().await;
-        Ok((!self.read_abandon_mark(wallet, txid).await?).then_some(gate))
+        let open =
+            !self.read_abandon_mark(wallet, txid).await? || self.network_settled(wallet, &txid);
+        Ok(open.then_some(gate))
     }
 
+    /// One resume of the lock at `outpoint`; `None` when it is not to be
+    /// sent: abandoned, or an Add's that Platform doesn't credit or answer
+    /// for ([`own_address_end::for_sending`]).
     pub(crate) async fn resume_asset_lock_once(
-        &self,
+        self: &Arc<Self>,
         wallet: Arc<platform_wallet::PlatformWallet>,
         outpoint: dashcore::OutPoint,
         timeout: std::time::Duration,
@@ -2577,6 +2596,10 @@ impl NetworkSession {
             return Ok(None);
         };
         self.recall(&wallet, outpoint.txid).await?;
+        if let Err(held) = own_address_end::for_sending(self, &wallet, outpoint.txid).await {
+            tracing::info!(%outpoint, error = %held, "an Add's lock is not sent");
+            return Ok(None);
+        }
         await_asset_lock_resume(gate, async move {
             wallet
                 .asset_locks()

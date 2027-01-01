@@ -3629,6 +3629,9 @@ async fn fund_once(
     s: &Arc<NetworkSession>,
     id: WalletId,
 ) -> Result<super::PlatformFundOutcome, super::CreditsError> {
+    // Platform answers which version it runs.
+    let version = super::platform_moves::tests::running().protocol_version;
+    *s.platform.protocol.test_fetch.lock().unwrap() = Some(Arc::new(move || Ok(version)));
     let lib = super::platform_fund::PwFund::open(s, id).await.unwrap();
     let amount = super::FundAmount::Duffs { duffs: 100_000 };
     // Boxed: a test's thread has a quarter of the stack the engine's threads have.

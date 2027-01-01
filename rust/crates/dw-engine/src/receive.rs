@@ -1016,7 +1016,11 @@ mod tests {
     fn pool_requests_survive_restart_without_issuing_core_addresses() {
         let dir = dw_testutil::private_tempdir();
         let engine = test_engine(dir.path());
-        let open = || {
+        let running =
+            crate::platform::protocol::public_network_version(&crate::DashNetwork::Testnet)
+                .unwrap()
+                .protocol_version;
+        let open = |version: u32| {
             engine
                 .block_on(engine.open_network(
                     crate::DashNetwork::Testnet,
@@ -1024,15 +1028,13 @@ mod tests {
                         dapi_addresses: vec!["http://127.0.0.1:1".into()],
                         quorum_url: Some("http://127.0.0.1:1".into()),
                         spv_peers: vec!["127.0.0.1:1".into()],
-                        initial_protocol_version: Some(
-                            dpp::version::PlatformVersion::latest().protocol_version,
-                        ),
+                        initial_protocol_version: Some(version),
                         ..Default::default()
                     },
                 ))
                 .unwrap()
         };
-        let session = open();
+        let session = open(running);
         engine
             .block_on(session.vault_op(|vault| vault.create(None)))
             .unwrap();
@@ -1075,8 +1077,22 @@ mod tests {
         engine
             .block_on(engine.close_network(crate::DashNetwork::Testnet))
             .unwrap();
-        let session = open();
+        // The next version pays no address of the old types: the saved ones stay, no new one is made.
+        let session = open(running + 1);
         saved.reverse();
+        assert_eq!(
+            engine.block_on(session.receive_requests(wallet)).unwrap(),
+            saved
+        );
+        let refused = engine.block_on(session.create_receive_request_in_pool(
+            wallet,
+            ReceivePool::Platform,
+            None,
+            None,
+            None,
+            None,
+        ));
+        assert!(refused.is_err(), "{refused:?}");
         assert_eq!(
             engine.block_on(session.receive_requests(wallet)).unwrap(),
             saved

@@ -11,6 +11,9 @@ export const platform = {
     rulesUnsupported:
       "Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.",
     refused: "Dash Platform would refuse this, so nothing was sent. If this keeps happening, update DashPay Desktop.",
+    /** An Add that waits to be sent, or its payment in Activity, is pressed to go out, and Dash Platform takes it
+     * no more. */
+    addEnded: "Dash Platform no longer accepts this transfer, so the app won't send it. To get this Dash back, open Tools ▸ Repair.",
     /** The same refusals of the exact retry of a send that still holds: the earlier payment may land. */
     refusedRetry:
       "Dash Platform would refuse this, so nothing was sent. Your earlier payment may still go through: check Activity before you pay again.",
@@ -52,6 +55,9 @@ export const platform = {
         "This payment of {amount} to {recipient} is too small to cancel. You can move the same funds to your Dash wallet instead. Only one of the two can go through: if the move does, {recipient} isn't paid, and the amount, less fees, goes to your Dash wallet.",
     },
     dismiss: "Keep waiting",
+    /** The cancel would pay an address Dash Platform no longer pays (`credits.preflight_refused`). The button
+     * below it is "Move to Dash wallet"; the earlier move or payment may still go through instead. */
+    closed: "This can't be cancelled any more. You can move the same funds to your Dash wallet instead.",
     pending: "Cancelling. Waiting to see which one went through.",
   },
 } as const satisfies Tree;

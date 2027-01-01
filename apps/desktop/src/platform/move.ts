@@ -200,8 +200,8 @@ export const MOVE_COPY = {
 export const recipientOf = (a: PlatformActivity): string => contactLine(a.contact) ?? (a.to ? shortAddress(a.to) : "");
 
 /** What a move is the exit of (`MoveToCoreQuote.exitOf`), from Activity's rows: a held send, a held cancel
- * beside the move or contact payment it cancels (`held`), or a held move or contact payment too small to
- * cancel. `null` for a top-up's exit or a row Activity does not show. */
+ * beside the move or contact payment it cancels (`held`), or a held move or contact payment that can't be
+ * cancelled. `null` for a top-up's exit or a row Activity does not show. */
 export type MoveExit = { kind: "send" | "move" | "payment"; row: PlatformActivity } | { kind: "cancel"; of: "move" | "payment"; row: PlatformActivity; held: PlatformActivity | null };
 
 export function moveExit(activity: readonly PlatformActivity[] | null | undefined, id: string | null | undefined): MoveExit | null {

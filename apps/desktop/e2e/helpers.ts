@@ -597,3 +597,20 @@ export async function keepToast(page: Page) {
     }) as typeof window.setTimeout;
   }, motion.toastDuration * 1000);
 }
+
+/** The first wallet keeps a payment request on a Platform address of the old types. */
+export const savePlatformRequest = (page: Page, label: string | null = "Rent") =>
+  page.evaluate((name) => {
+    const { world } = window.__dwFixture!;
+    const { receive } = world.wallets[0]!;
+    receive.requests.unshift({ pool: "platform", includeUsername: false, id: receive.nextRequest++, createdAt: 1_790_000_000, address: world.pending.platform!.receive.address, amount: 25_000_000, label: name, message: "May", username: null, uri: `dash:${world.pending.platform!.receive.address}?amount=0.25${name ? `&label=${name}` : ""}&message=May` });
+  }, label);
+
+/** The network goes to protocol version 16 while the app is open, which has read the balance before: Platform pays no
+ * address of the old types. `told`: the engine has proved it, and says so as it does (`ProtocolRuntime::record`). */
+export const endOldAddresses = (page: Page, told = false) =>
+  page.evaluate((says) => {
+    const { world, emit } = window.__dwFixture!;
+    world.pending.platform!.oldAddressesEnded = true;
+    if (says) emit({ kind: "platform", network: world.launch.network.dirName, walletId: world.wallets[0]!.summary.walletId, change: { domain: "startup" } });
+  }, told);

@@ -21,7 +21,7 @@ import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { addressSendsOff, MAINNET_OFF_COPY, platformAddressSendsDisabledInSettings } from "../../platform/mainnetOff";
 import { hasUnansweredOp } from "../../platform/move";
-import { canRetry, heldSend, retryAsks, sendAmount, sendCanRetry, sendErrorText, sendFor, sendOutcomeCopy, sendRefusalText, sendWent, settledBy, staleConfirm, SEND_COPY as C, type PlatformSendFlow, type Settled } from "../../platform/send";
+import { canRetry, heldSend, paysNoMore, recipientText, retryAsks, sendAmount, sendCanRetry, sendErrorText, sendFor, sendOutcomeCopy, sendRefusalText, sendWent, settledBy, staleConfirm, SEND_COPY as C, type PlatformSendFlow, type Settled } from "../../platform/send";
 import { GrantSheet } from "../tools/common";
 import type { usePayAmount } from "./form";
 import type { AmountLine } from "./model";
@@ -304,14 +304,15 @@ export function PayFromPlatform({ fromMax, tip, payee, earlierNotice, heldBy, on
   // Where the build keeps sends off (the balance's `sendsOff`), only a held payment's retry is offered.
   const off = addressSendsOff(balance.data);
   const quote = usePlatformSendQuote(walletId, to, off || waiting || showing ? null : asked, recipientRevision);
+  const tooOld = !showing && paysNoMore(balance.data, to);
   const empty = balance.data === null || (balance.data !== undefined && BigInt(balance.data.credits) === 0n);
   const sheetOpen = flow.running ? !flow.dismissed : confirmed !== null || flow.step !== "confirm";
 
   const q = quote.data;
   const keysFirst = useKeysFirst(walletId);
-  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data, null, { balance: balanceMask, needed: max || fromMax ? balanceMask : undefined }))) : max ? null : (amount.error ?? null));
+  const problem = keysFirst ?? (waiting ? C.waiting : quote.isError ? (hasCode(quote.error, "platform.timeout") ? t("common.tookTooLong") : (platformHoldText(quote.error, false) ?? sendErrorText(quote.error, credits, activity.data, null, { balance: balanceMask, needed: max || fromMax ? balanceMask : undefined }))) : tooOld ? recipientText("old_address") : max ? null : (amount.error ?? null));
   // An operation is single use: after an attempt, Confirm waits for a quote taken since.
-  const ready = keysFirst === null && !flow.running && !recipientBusy && !waiting && !!q && !quote.isFetching && !quote.isError && asked !== null && !flow.isSpent(q.operation);
+  const ready = keysFirst === null && !flow.running && !recipientBusy && !waiting && !tooOld && !!q && !quote.isFetching && !quote.isError && asked !== null && !flow.isSpent(q.operation);
   const requote = quote.refetch;
   const handledAttempts = useRef(flow.attempts);
   useEffect(() => {
@@ -444,6 +445,11 @@ export function PayFromPlatform({ fromMax, tip, payee, earlierNotice, heldBy, on
         <p className="form-problem" role="alert" data-testid="platform-send-empty">
           {C.empty}
         </p>
+        {tooOld && (
+          <p className="form-problem" role="alert" data-testid="platform-send-too-old">
+            {recipientText("old_address")}
+          </p>
+        )}
         {sheet}
       </>
     );

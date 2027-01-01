@@ -542,7 +542,8 @@ fn a_move_beside_a_cancellable_held_item_is_unchanged() {
 fn a_move_whose_held_item_gained_or_lost_its_cancel_is_refused() {
     let latest = running();
     let raised = raised_transfer_minimum();
-    for (quoted_at, confirmed_at) in [(raised, latest), (latest, raised)] {
+    let ended = no_p2pkh_receivers();
+    for (quoted_at, confirmed_at) in [(raised, latest), (latest, raised), (latest, ended)] {
         for payout in [false, true] {
             let w = World::new();
             w.net.fund(w.address(0), 5 * DASH);
@@ -566,6 +567,12 @@ fn a_move_whose_held_item_gained_or_lost_its_cancel_is_refused() {
             assert!(w.record(&held.id).holds());
             let q = w.quote(WithdrawAmount::All).unwrap();
             assert_eq!(q.exit_of.is_some(), !named);
+            if std::ptr::eq(confirmed_at, ended) {
+                assert!(matches!(
+                    w.cancel_quote_of(&held.id),
+                    Err(CreditsError::PreflightRefused)
+                ));
+            }
             let out = w.exit_as(&q, &w.f.grant(q.credits)).unwrap();
             assert_eq!(
                 out.state,
@@ -770,5 +777,41 @@ fn a_cancel_resend_returns_the_equivalent_attempt_that_settled() {
         assert_eq!(outcome.id, cancel.id);
         assert_eq!(w.sent_count(), 3);
         assert!(w.moves().iter().all(|m| !m.holds()));
+    }
+}
+
+/// Where Platform credits none of the wallet's own addresses, a held
+/// withdrawal or contact payout has no cancel, so the move beside it is its
+/// named exit. When the held one executes between that quote and Confirm,
+/// Confirm moves nothing more.
+#[test]
+fn a_held_item_that_lands_before_confirm_ends_the_move_quoted_beside_it() {
+    for payout in [false, true] {
+        let w = World::new();
+        w.net.fund(w.address(0), 5 * DASH);
+        let held = w.held_move(one());
+        if payout {
+            as_payout(&w, &held.id);
+        }
+        *w.net.version.lock().unwrap() = no_p2pkh_receivers();
+        let q = w.quote(WithdrawAmount::All).unwrap();
+        assert_eq!(
+            q.exit_of.as_deref(),
+            Some(held.id.as_str()),
+            "payout {payout}"
+        );
+        assert!(w.net.execute_sent(0));
+        let left = w.platform_total();
+        let grant = w.f.grant(q.credits);
+        assert_eq!(
+            w.exit_as(&q, &grant).unwrap_err(),
+            CreditsError::QuoteChanged,
+            "payout {payout}"
+        );
+        assert!(w.f.unused(&grant));
+        assert_eq!(w.sent_count(), 1, "nothing signed");
+        assert_eq!(w.platform_total(), left);
+        assert_eq!(w.documents(), 1);
+        assert!(!w.record(&held.id).holds(), "payout {payout}");
     }
 }

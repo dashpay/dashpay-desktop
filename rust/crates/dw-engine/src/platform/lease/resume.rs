@@ -30,8 +30,10 @@
 //! and after the dispatch journal recovers from a write failure (the first
 //! write that succeeds after one failed, `Effects::resume`), and for one
 //! wallet when it is opened again ([`LeaseTable::wallet_opened`]), and for
-//! one half a minute after Platform did not answer what the library asks it
-//! before it sends a transfer to Shielded ([`Resumed::PlatformSilent`]).
+//! one half a minute after Platform did not answer what it is asked before
+//! a transfer to Shielded or to Platform is sent ([`Resumed::PlatformSilent`]),
+//! and for one whose asset lock the network settles: the lock may be one
+//! nothing sends ([`Resumed::Suppressed`]).
 //!
 //! **No send before a durable record** (§2a.7, review OD-01). The library
 //! tracks a funding call's lock `Built` before its store reaches the
@@ -72,11 +74,12 @@ pub(crate) enum Resumed {
     /// The library made its attempt (whatever it returned), or the row is
     /// no longer tracked: it stops blocking the wallet's funding calls.
     Ran,
-    /// As [`Self::Ran`], but Platform did not answer what the library asks
-    /// it before it sends the lock: the pass runs again
+    /// As [`Self::Ran`], but Platform did not answer what it is asked before
+    /// the lock is sent: the pass runs again
     /// ([`PLATFORM_RETRY`]).
     PlatformSilent,
-    /// The row has a durable Abandon and must not block unrelated funding.
+    /// The row has a durable Abandon, or is an Add's that Platform credits
+    /// no more, and must not block unrelated funding.
     Suppressed,
     /// The attempt could not start: the row keeps blocking until a later
     /// pass runs it.

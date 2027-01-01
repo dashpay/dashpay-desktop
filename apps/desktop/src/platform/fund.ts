@@ -257,6 +257,9 @@ export function fundErrorText(e: unknown, credits: (c: string) => string, duffs:
       return t("transfer.fund.error.signerUnavailable");
     case "platform.context_unavailable":
       return t("transfer.fund.error.contextUnavailable");
+    case "credits.preflight_refused":
+      // Finish throws it only for an add that waits to be sent.
+      return ctx.request?.kind === "resume" ? t("platform.preflight.addEnded") : moveErrorText(e, credits, undefined, undefined, masks);
     default:
       return moveErrorText(e, credits, undefined, undefined, masks);
   }

@@ -303,6 +303,9 @@ pub(crate) enum Readiness {
     /// Held back for now (not synced, not bound, Platform unavailable):
     /// the refusal's code.
     Held(String),
+    /// Platform takes no apply of the kind any more: the refusal's code. A
+    /// lock that one took before is still settled ([`LockKind::used`]).
+    Ended(String),
 }
 
 /// A tracked lock of a kind, with what the runner reads of its row and its
@@ -673,6 +676,13 @@ pub(crate) trait LockKind: Send + Sync {
     /// at `outpoint`, which a restore read back with none; whether it came.
     /// No wait by default.
     fn wait_proof(&self, _outpoint: OutPoint) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+    /// Whether Platform proves the lock at `outpoint` used, read with no lease
+    /// and no signature while the kind reads [`Readiness::Ended`], its records
+    /// then kept as after an apply answered "already consumed". Never by
+    /// default.
+    fn used(&self, _outpoint: OutPoint) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
     /// The script of the credit output at `outpoint` (the lock's payload
@@ -1115,8 +1125,14 @@ where
     {
         return Ok(Some(result));
     }
-    if let Readiness::NotActive(code) | Readiness::Held(code) = readiness {
-        return Ok(Some(LockFinish::NotApplied { error: code }));
+    match readiness {
+        Readiness::Ready => {}
+        Readiness::Ended(_) if kind.used(outpoint).await => {
+            return Ok(Some(LockFinish::ReportedUsed));
+        }
+        Readiness::NotActive(code) | Readiness::Held(code) | Readiness::Ended(code) => {
+            return Ok(Some(LockFinish::NotApplied { error: code }));
+        }
     }
     if !lock.proved() && !(wait_proof && kind.wait_proof(outpoint).await) {
         return Ok(Some(LockFinish::ProofWaiting));

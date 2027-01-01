@@ -879,6 +879,8 @@ export const pay = {
       shielded: "This is a shielded address. You can't send to it from Platform yet.",
       network: "This Platform address is for another network.",
       own: "This is one of your own Platform addresses.",
+      /** Someone else's address of a type Dash Platform no longer pays. */
+      oldAddress: "This Platform address is too old to receive. Ask for a new one.",
       invalid: "This is not a valid Platform address. Please recheck.",
     },
     outOfRangeMin:

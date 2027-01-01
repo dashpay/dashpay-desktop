@@ -1273,6 +1273,8 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       } else {
         const refusal = resendRefusal(row);
         if (refusal) throw refused(refusal);
+        // A lock of an Add that Platform takes no more, offered before the version rose.
+        if (world.pending.platform?.oldAddressesEnded && world.send.platformFundingHidden.includes(txid)) throw refused("platformFunding");
       }
       world.send.announced[txid] = secs(FIXTURE_NOW);
       return null;
@@ -1349,7 +1351,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
       const shieldedOverride = experimentalOverride(world.settings.ui, world.launch.network.dirName, EXP.shieldedSpends);
       const shieldedSpendsOn = shieldedOverride !== undefined ? shieldedOverride : shielded?.spendsAvailable !== false;
       const available = {
-        platform: () => !platformOff && platform?.receive.address,
+        platform: () => !platformOff && !platform?.oldAddressesEnded && platform?.receive.address,
         shielded: () => shielded?.active && shieldedSpendsOn && (shielded.account ?? "bound") === "bound" && newShieldedAddress(shielded),
       };
       const address = pool === "dash" ? issueAddress(w, label).address : available[pool]();

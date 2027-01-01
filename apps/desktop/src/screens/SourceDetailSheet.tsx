@@ -49,7 +49,7 @@ const movesInstead = (e: unknown) => hasCode(e, "credits.send_out_of_range") || 
 /** The cancel of a held move or contact payment, in place of the details' actions: its confirmation,
  * progress and outcome. The outcome follows Activity's row of the cancel. `onMove`: Move to Dash wallet,
  * offered where the cancel is refused. */
-export function CancelPanel({ flow, record, kind, activity, network, onMove }: { flow: PlatformCancelFlow; record: PlatformActivity; kind: CancelKind; activity: readonly PlatformActivity[] | null | undefined; network: NetworkInfo; onMove: () => void }) {
+export function CancelPanel({ flow, record, kind, ended, activity, network, onMove }: { flow: PlatformCancelFlow; /** Platform pays the address a cancel goes to no more. */ ended: boolean; record: PlatformActivity; kind: CancelKind; activity: readonly PlatformActivity[] | null | undefined; network: NetworkInfo; onMove: () => void }) {
   useModel(flow);
   const t = useT();
   const outcomeId = useId();
@@ -63,6 +63,7 @@ export function CancelPanel({ flow, record, kind, activity, network, onMove }: {
   const refusal = (e: unknown) => {
     if (hasCode(e, "platform.restored")) return CANCEL_COPY.restoreRefusal(kind);
     if (hasCode(e, "credits.send_out_of_range")) return CANCEL_COPY.tooSmall(kind, credits(record.credits), recipient);
+    if (ended && hasCode(e, "credits.preflight_refused")) return CANCEL_COPY.closed;
     return moveErrorText(e, credits, activity, null, { balance: discreet ? display.masked() : undefined });
   };
   const move = () => {
@@ -140,7 +141,8 @@ export function CancelPanel({ flow, record, kind, activity, network, onMove }: {
 function HeldActions({ record, walletId, network }: { record: PlatformActivity; walletId: string; network: NetworkInfo }) {
   const backend = useBackend();
   const activity = usePlatformActivity(walletId).data;
-  const sendsOff = addressSendsOff(usePlatformAddresses(walletId).data);
+  const addresses = usePlatformAddresses(walletId).data;
+  const sendsOff = addressSendsOff(addresses);
   const flow = cancelFor(backend, walletId);
   useModel(flow);
   const kind = cancelOf(record, activity, sendsOff);
@@ -149,7 +151,7 @@ function HeldActions({ record, walletId, network }: { record: PlatformActivity; 
     moveToDashWallet(backend, walletId);
   };
   if (flow.of === record.id && (kind || flow.step !== "confirm"))
-    return <CancelPanel flow={flow} record={record} kind={kind ?? (record.kind === "contactPayment" ? "payment" : "move")} activity={activity} network={network} onMove={onMove} />;
+    return <CancelPanel ended={addresses?.oldRecipientsRefused === true} flow={flow} record={record} kind={kind ?? (record.kind === "contactPayment" ? "payment" : "move")} activity={activity} network={network} onMove={onMove} />;
   if (isHeldSend(record) || isHeldCancel(record))
     return (
       <div className="sheet-actions">

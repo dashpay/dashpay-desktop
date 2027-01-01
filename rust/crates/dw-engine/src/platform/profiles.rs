@@ -410,6 +410,11 @@ pub(super) async fn update(
     if matches!(edit, Change::Profile(_)) {
         check_contract(net.profile_schema().await?.as_ref())?;
     }
+    if let Change::Tips(changes) = &edit {
+        for change in changes {
+            change.open(session)?;
+        }
+    }
     let (lease, permit, signer) = prepare_signer(
         net,
         session,

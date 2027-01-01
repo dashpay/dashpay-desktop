@@ -10,7 +10,7 @@ use dashcore::network::address::Address as NetAddress;
 use dashcore::network::constants::ServiceFlags;
 use dashcore::network::message::{NetworkMessage, RawNetworkMessage, RawNetworkMessageCodec};
 use dashcore::network::message_network::VersionMessage;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use platform_wallet::{AssetLockFundingType, AssetLockStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,14 +18,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::codec::Framed;
 
 use super::super::own_spend_disk_tests::{coins, eventually_within, start_offline_spv};
-use super::super::{balances, rows};
+use super::super::sent_again_tests::lock_heard;
+use super::super::{balances, instant_lock, rows};
 use super::*;
 use crate::DashNetwork;
 use crate::history::TxStatusKind;
-use crate::platform::LockOrigin;
+use crate::platform::errors::{CreditsError, PlatformError};
 use crate::platform::lease::session_tests::{
     learn_the_version, sdk_knowing_the_version, sdk_not_knowing_the_version,
 };
+use crate::platform::{LockOrigin, UnfinishedState};
 use crate::tx_actions::{ActivityRefusal, TxActionRefusal};
 
 /// A peer that takes whatever is sent to it, on every connection.
@@ -147,6 +149,19 @@ impl Kind {
     }
 }
 
+/// An SDK whose Platform has proved that it credits no P2PKH address.
+fn sdk_refusing_old_addresses() -> dash_sdk::Sdk {
+    let version = crate::platform::platform_moves::tests::no_p2pkh_receivers();
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
+        .with_version(version)
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(version.protocol_version)
+        .unwrap();
+    sdk
+}
+
 /// What the credit of the locks below holds, and their coin's change.
 const LOCKED: u64 = COIN / 2;
 
@@ -219,6 +234,12 @@ impl Fx {
         self.session = self.engine.block_on(open).unwrap();
         *self.session.platform.resume_wait.lock().unwrap() =
             Some(std::time::Duration::from_secs(10));
+        let sdk = self.sdk.clone();
+        *self.session.platform.protocol.test_fetch.lock().unwrap() = Some(Arc::new(move || {
+            (sdk.network_protocol_version_now().now_or_never())
+                .and_then(Result::ok)
+                .ok_or(PlatformError::Unavailable)
+        }));
         refresh(&self.engine, &self.session, self.id);
     }
 
@@ -236,6 +257,28 @@ impl Fx {
         self.engine.block_on(gone).unwrap();
     }
 
+    /// The lock is in a block.
+    fn mine_lock(&self) {
+        let txs = vec![self.lock.clone()];
+        mined(&self.engine, &self.session, self.id, TIP + 1, txs);
+    }
+
+    /// That block has its ChainLock.
+    fn chain_lock_it(&self) {
+        let hash = block_with(vec![self.lock.clone()]).block_hash();
+        chain_lock(&self.engine, &self.session, self.id, TIP + 1, hash);
+    }
+
+    /// What holds the lock back now.
+    fn held(&self) -> Result<(), CreditsError> {
+        let (s, id, txid) = (Arc::clone(&self.session), self.id, self.txid());
+        let asked = self.session.on_runtime(async move {
+            let wallet = s.wallet(&id).await?;
+            Ok(crate::platform::own_address_end::for_sending(&s, &wallet, txid).await)
+        });
+        self.engine.block_on(asked).unwrap()
+    }
+
     fn connect(&self) {
         start_offline_spv(&self.engine, &self.session);
         self.wait_connected();
@@ -249,6 +292,20 @@ impl Fx {
 
     fn txid(&self) -> Txid {
         self.lock.txid()
+    }
+
+    /// The network locks the lock, as dash-spv and key-wallet hear it, and the
+    /// app has stored that.
+    fn instant_locked(&self) {
+        lock_heard(&self.session, &self.lock);
+        instant_lock(&self.engine, &self.session, self.id, &self.lock);
+        let reruns = self.session.hub.take_lock_reruns();
+        self.engine.block_on(async {
+            for run in reruns {
+                run.await.unwrap();
+            }
+        });
+        self.session.hub.settle_rereads();
     }
 
     /// Activity's rows of the lock: their state and amount.
@@ -299,6 +356,41 @@ impl Fx {
             }
             Kind::Registration => vec![],
         }
+    }
+
+    fn assert_reads_sent(&self) {
+        // A resume can wait a minute for the peer, which says nothing.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(100);
+        loop {
+            refresh(&self.engine, &self.session, self.id);
+            let now = status(&self.session, self.id, &self.step);
+            if now == Some(DispatchState::Sent) {
+                return;
+            }
+            if std::time::Instant::now() > deadline {
+                let (s, id) = (Arc::clone(&self.session), self.id);
+                let rows = self.session.on_runtime(async move {
+                    let wallet = s.wallet(&id).await?;
+                    let state = wallet.state().await;
+                    Ok(format!("{:?}", state.tracked_asset_locks))
+                });
+                let marked = self.session.abandon_marked(self.id, self.txid());
+                panic!(
+                    "not sent: {now:?}, stuck {:?}, listed {:?}, marked {}, rows {:?}",
+                    self.stuck(),
+                    self.listed(),
+                    self.engine.block_on(marked),
+                    self.engine.block_on(rows)
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// What a press of Resend is refused with.
+    fn resend(&self) -> EngineError {
+        let pressed = self.session.resend_transaction(self.id, self.txid());
+        self.engine.block_on(pressed).unwrap_err()
     }
 
     /// One pending row, one unfinished entry, the coin spent and the total
@@ -441,22 +533,81 @@ fn a_registration_never_sent_is_sent_at_the_next_connection() {
     listed_once_and_sent_at_the_next_connection(Kind::Registration);
 }
 
-/// The library sends a transfer to Shielded only once Platform has said which
-/// version it runs: until then it stays listed once, unsent, and then it goes
-/// with no new connection.
+/// A transfer to Shielded or to Platform is sent only once Platform has said
+/// which version it runs: until then it stays listed once, unsent, and then it
+/// goes with no new connection.
 #[test]
 fn a_transfer_to_shielded_never_sent_waits_for_platform() {
-    let fx = Fx::with(Kind::Shield, sdk_not_knowing_the_version());
+    sent_once_platform_answers(Kind::Shield);
+}
+
+#[test]
+fn a_transfer_to_platform_never_sent_waits_for_platform() {
+    sent_once_platform_answers(Kind::PlatformAddress);
+}
+
+fn sent_once_platform_answers(kind: Kind) {
+    let fx = Fx::with(kind, sdk_not_knowing_the_version());
     fx.assert_pending_once("offline");
     fx.connect();
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert_eq!(fx.peer.got(), []);
     fx.assert_pending_once("connected");
+    if kind == Kind::PlatformAddress {
+        let refused = fx.resend();
+        assert!(matches!(refused, EngineError::NoPeers), "{refused:?}");
+        assert_eq!(fx.peer.got(), []);
+    }
     let connections = fx.peer.connections();
     learn_the_version(&fx.sdk);
     eventually("the lock is sent", || !fx.peer.got().is_empty());
     assert_eq!(fx.peer.got(), [fx.txid()]);
     assert_eq!(fx.peer.connections(), connections);
+}
+
+/// The network has an Add's lock when Platform goes to a version that credits
+/// none of the wallet's addresses: it is still read, so the step reads sent,
+/// whether that was known before the next start or came after that start held
+/// it back.
+fn read_where_platform_credits_none(known_first: bool) {
+    let mut fx = Fx::new(Kind::PlatformAddress);
+    fx.connect();
+    eventually("the lock is sent", || !fx.peer.got().is_empty());
+    if known_first {
+        fx.instant_locked();
+    }
+    fx.sdk = sdk_refusing_old_addresses();
+    fx.restart();
+    fx.connect();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let held = fx.held();
+    if known_first {
+        assert_eq!(held, Ok(()));
+        fx.mine_lock();
+        fx.chain_lock_it();
+    } else {
+        assert_eq!(held, Err(CreditsError::PreflightRefused));
+        assert_eq!(fx.stuck(), [fx.step.as_str()]);
+        fx.instant_locked();
+    }
+    fx.assert_reads_sent();
+    if !known_first {
+        assert_eq!(fx.peer.got(), [fx.txid()]);
+    }
+    let dp = fx.session.dashpay(fx.id);
+    let pending = fx.engine.block_on(dp.unfinished_transfers()).unwrap();
+    assert_eq!(pending.locks.len(), 1, "{pending:?}");
+    assert_ne!(pending.locks[0].state, UnfinishedState::Confirming);
+}
+
+#[test]
+fn a_transfer_to_platform_the_network_has_is_read_where_platform_credits_none() {
+    read_where_platform_credits_none(true);
+}
+
+#[test]
+fn a_transfer_to_platform_held_back_at_the_start_is_read_once_the_network_has_it() {
+    read_where_platform_credits_none(false);
 }
 
 /// A backup from before the send, restored: nothing of it is sent, over two
@@ -494,19 +645,85 @@ fn a_restored_registration_is_sent_only_after_the_restore_clears() {
 /// the app sends the lock no more, not after two restarts either. Offline, Repair
 /// lists it and changes nothing.
 fn given_up_under_repair_and_sent_no_more(kind: Kind) {
-    let mut fx = Fx::new(kind);
+    given_up_under_repair(Fx::new(kind), true);
+}
+
+/// Platform goes to a version that credits none of the wallet's addresses
+/// while an Add's lock waits to be sent. Nothing sends it then: no start, no
+/// connection, no Finish and no Resend. Repair brings its coin back.
+#[test]
+fn a_transfer_to_platform_never_sent_stays_unsent_where_platform_credits_none() {
+    let mut fx = Fx::new(Kind::PlatformAddress);
+    fx.sdk = sdk_refusing_old_addresses();
+    fx.restart();
+    given_up_under_repair(fx, false);
+}
+
+/// Every press that would send the lock of `fx` is refused, the approval
+/// unused.
+fn assert_nothing_sends(fx: &Fx) {
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(fx.peer.got(), [], "sent by the connection");
+    let held = TxActionRefusal::PlatformFunding;
+    let exits = fx.session.activity_exits(fx.id, fx.txid(), true, 1);
+    let exits = fx.engine.block_on(exits).unwrap().unwrap();
+    assert_eq!(exits.resend, Some(ActivityRefusal::Tx(held)));
+    let refused = fx.resend();
+    assert!(
+        matches!(refused, EngineError::TxActionRefused(r) if r == held),
+        "{refused:?}"
+    );
+    let (s, id, at) = (Arc::clone(&fx.session), fx.id, OutPoint::new(fx.txid(), 0));
+    let waited = fx.session.on_runtime(async move {
+        let wallet = s.wallet(&id).await?;
+        let limit = std::time::Duration::from_secs(2);
+        s.resume_asset_lock_once(wallet, at, limit).await
+    });
+    assert!(fx.engine.block_on(waited).unwrap().is_none());
+    let grant = (fx.session.vault)
+        .authorize(
+            dw_vault::GrantPurpose::PlatformOp {
+                max_duffs: 1,
+                max_credits: 0,
+            },
+            Some(&fx.id.0),
+            dw_vault::Credential::None,
+        )
+        .unwrap()
+        .id;
+    let dp = fx.session.dashpay(fx.id);
+    let finish = dp.resume_platform_fund(fx.txid().to_string(), grant.clone(), None);
+    assert_eq!(
+        fx.engine.block_on(finish).unwrap_err(),
+        CreditsError::PreflightRefused
+    );
+    let kind = dw_vault::GrantKind::PlatformOp;
+    let unused = (fx.session.vault).grant_purpose(&grant, kind, Some(&fx.id.0));
+    assert!(unused.is_ok(), "the approval is unused");
+    assert_eq!(fx.peer.got(), [], "sent by a press");
+}
+
+/// Repair's way from the stop to the payment that sends the lock's coins
+/// back, which is out when this returns.
+fn paid_back_under_repair(fx: &Fx, sent: bool) -> Transaction {
+    let kind = fx.kind;
     if kind != Kind::Registration {
-        assert_eq!(fx.stuck(), [fx.step.clone()], "Repair doesn't list it");
+        assert_eq!(fx.stuck(), [fx.step.as_str()], "Repair doesn't list it");
     }
     let refused = resolve(&fx.engine, &fx.session, fx.id, &fx.step);
     assert!(
         matches!(refused, Err(EngineError::SpvNotRunning)),
         "{refused:?}"
     );
-    fx.assert_pending_once("after Repair offline");
+    if sent {
+        fx.assert_pending_once("after Repair offline");
+    }
 
     fx.connect();
-    eventually("the lock is sent", || !fx.peer.got().is_empty());
+    match sent {
+        true => eventually("the lock is sent", || !fx.peer.got().is_empty()),
+        false => assert_nothing_sends(fx),
+    }
     let run = fx.session.manager().unwrap().spv().run_session();
     phase_one(&fx.engine, &fx.session, fx.id, &fx.step, fx.txid());
     eventually("a new client runs", || {
@@ -520,6 +737,109 @@ fn given_up_under_repair_and_sent_no_more(kind: Kind) {
         back.input.iter().any(|i| i.previous_output == fx.coin),
         "{back:?}"
     );
+    back
+}
+
+/// How the network takes the lock in [`lands_beside_its_way_back`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lands {
+    InstantLocked,
+    Mined,
+    /// The app is closed between the block and its ChainLock.
+    MinedBeforeAStart,
+}
+
+/// The network takes the lock after all, once its coins are on their way
+/// back: both spend the same coin, so the lock counts and the payment back does
+/// not, in the total and in Activity, and Repair offers it no more. So it stays
+/// after a restart.
+fn lands_beside_its_way_back(kind: Kind, lands: Lands) {
+    let mut fx = Fx::new(kind);
+    let sent = kind != Kind::PlatformAddress;
+    if !sent {
+        fx.sdk = sdk_refusing_old_addresses();
+        fx.restart();
+    }
+    let back = paid_back_under_repair(&fx, sent);
+    // What the payment back started has ended.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    match lands {
+        Lands::InstantLocked => fx.instant_locked(),
+        Lands::Mined => {
+            fx.mine_lock();
+            fx.chain_lock_it();
+        }
+        Lands::MinedBeforeAStart => {
+            fx.mine_lock();
+            fx.restart();
+            fx.connect();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            assert_ne!(
+                status(&fx.session, fx.id, &fx.step),
+                Some(DispatchState::Sent)
+            );
+            fx.chain_lock_it();
+        }
+    }
+    fx.assert_reads_sent();
+    for start in 0..=1 {
+        if start == 1 {
+            fx.restart();
+            fx.assert_reads_sent();
+        }
+        let spent = COIN - change(&fx.engine, &fx.session, fx.id, &fx.lock);
+        let whole = COIN * u64::try_from(fx.paid.output.len()).unwrap();
+        assert_eq!(balances(&fx.session, fx.id).total, whole - spent);
+        let all = rows(&fx.engine, &fx.session, fx.id);
+        let listed: Vec<_> = (all.iter())
+            .filter(|r| r.0 == fx.txid().to_string())
+            .collect();
+        assert_eq!(listed.len(), 1, "start {start}: {listed:?}");
+        match lands {
+            Lands::InstantLocked => assert_eq!(
+                (listed[0].1, listed[0].2),
+                (TxStatusKind::Unconfirmed, true),
+                "start {start}"
+            ),
+            _ => assert!(matches!(
+                listed[0].1,
+                TxStatusKind::Confirming | TxStatusKind::Confirmed
+            )),
+        }
+        let other = all.iter().find(|r| r.0 == back.txid().to_string());
+        assert!(
+            other
+                .is_none_or(|r| !matches!(r.1, TxStatusKind::Confirming | TxStatusKind::Confirmed)),
+            "{other:?}"
+        );
+        assert_eq!(fx.stuck(), [""; 0]);
+        let again = resolve(&fx.engine, &fx.session, fx.id, &fx.step);
+        assert!(again.is_err(), "sent back again: {again:?}");
+    }
+}
+
+#[test]
+fn a_transfer_to_platform_locked_beside_its_way_back_counts_once() {
+    lands_beside_its_way_back(Kind::PlatformAddress, Lands::InstantLocked);
+}
+
+#[test]
+fn a_transfer_to_platform_mined_beside_its_way_back_counts_once() {
+    lands_beside_its_way_back(Kind::PlatformAddress, Lands::Mined);
+}
+
+#[test]
+fn a_transfer_to_platform_mined_beside_its_way_back_before_a_start_counts_once() {
+    lands_beside_its_way_back(Kind::PlatformAddress, Lands::MinedBeforeAStart);
+}
+
+#[test]
+fn a_transfer_to_shielded_locked_beside_its_way_back_counts_once() {
+    lands_beside_its_way_back(Kind::Shield, Lands::InstantLocked);
+}
+
+fn given_up_under_repair(mut fx: Fx, sent: bool) {
+    let back = paid_back_under_repair(&fx, sent);
     let block = block_with(vec![back.clone()]);
     mined(&fx.engine, &fx.session, fx.id, TIP + 1, vec![back.clone()]);
     chain_lock(&fx.engine, &fx.session, fx.id, TIP + 1, block.block_hash());

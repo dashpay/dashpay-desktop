@@ -18,6 +18,7 @@ import { t } from "../../i18n";
 import { failureText, Model } from "../../onboarding/model";
 import { ofBalance } from "../../transfer/ofBalance";
 import { isHeldOp, moveErrorText, onMoveSettledNotify } from "../../platform/move";
+import { recipientText } from "../../platform/send";
 import { outsideShieldedSpend, shieldedErrorText } from "../../shielded/flow";
 import { SHIELDED_SPENDS_COPY } from "../../shielded/spends";
 import { GrantModel, namedElsewhere, PAYMENT_PROMPT } from "../../tools/grant";
@@ -62,6 +63,8 @@ export interface FromInputs {
   /** CoinJoin coins held after a mixing session (`heldFromMixing`): counted in Mixed, never sent from it. */
   mixedHeld?: number;
   recipientPool?: "platform" | "shielded";
+  /** Platform pays the recipient's Platform address no more: no balance reaches it, and no move comes first. */
+  platformEnded?: boolean;
   directAddress?: boolean;
   /** The recipient is a username, paid at an address they publish: each balance pays its own kind of
    * address, so a row whose kind they do not publish names the balance that pays them. */
@@ -166,12 +169,14 @@ export function fromRows(i: FromInputs): FromRow[] {
     if (i.payUser) {
       const to = publishedKinds(i.payUser)[0];
       if (to === undefined || kindFrom(source, i.payUser) !== null) return { reason: null };
+      if (to === "platform" && i.platformEnded) return { reason: recipientText("old_address") };
       if (source === "mixed") return { reason: to === "platform" ? t("pay.route.moveFirst.mixedToPlatform") : t("dashpay.tips.payFrom", { balance: LABEL[to] }), next: "mixedToShielded" };
       const move = routeOf(source, to);
       return { reason: t("dashpay.tips.payFrom", { balance: LABEL[to] }), next: move === "unsupported" ? null : move };
     }
     if (!i.directAddress || i.dest === undefined) return { reason: null };
     const route = pairRoute(source, i.dest);
+    if (i.dest === "platform" && i.platformEnded && source !== "platform") return { reason: recipientText("old_address") };
     const reason = pairNote(route, LABEL[source]);
     return reason === null ? { reason } : { reason, next: nextMove(route) };
   };

@@ -494,7 +494,7 @@ fn limits(to: ShieldedMoveTo, version: &PlatformVersion) -> Result<Limits, Shiel
             }
         }
         ShieldedMoveTo::Platform => {
-            pool::pays_platform(version)?;
+            super::own_address_end::for_shielded(version)?;
             Limits {
                 min: 1,
                 max: i64::MAX as u64,

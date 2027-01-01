@@ -184,12 +184,22 @@ impl NetworkSession {
     /// One the history does not list stays abandoned, and so does one whose lock only an
     /// unverified row has or a ChainLocked payment beat. This may be stricter than what Activity
     /// shows, never looser.
-    fn network_has(&self, wallet: WalletId, txid: &Txid) -> bool {
+    pub(crate) fn network_has(&self, wallet: WalletId, txid: &Txid) -> bool {
         (self.hub.history).read_wallet(&wallet, |h| {
             let doubted = h.fork_unverified.contains(txid) || h.defeats.contains_key(txid);
             (h.txs.get(txid))
                 .is_some_and(|e| e.context.block_info().is_some() || (e.network_has() && !doubted))
         })
+    }
+
+    /// Whether [`Self::network_has`] `txid` for good.
+    pub(crate) fn network_settled(&self, wallet: WalletId, txid: &Txid) -> bool {
+        self.network_has(wallet, txid)
+            && (self.hub.history).read_wallet(&wallet, |h| {
+                h.txs
+                    .get(txid)
+                    .is_some_and(crate::history::TxEntry::network_settled)
+            })
     }
 
     /// The ids of the payments of `wallet` that were abandoned, each with whether the network
