@@ -1495,6 +1495,8 @@ fn outlives_its_block(asked: Asked) {
     if asked == Asked::OnceItIsLocked {
         fx.assert_refuses_to_pay_back("once it is locked");
     }
+    // An attempt that looks only once the block is there waits for its ChainLock.
+    fx.assert_reads_sent();
     fx.headers(true);
     fx.mine_lock();
     fx.replace_its_block();
@@ -1526,6 +1528,27 @@ fn outlives_its_block(asked: Asked) {
     assert_eq!(total, whole - COIN + change);
     assert_eq!(fx.stuck(), [""; 0]);
     fx.assert_refuses_to_pay_back("in its next block");
+}
+
+/// The lock is heard and its block comes before an attempt looks: its ChainLock finishes
+/// it. Nothing else is sent, and other moves can begin meanwhile.
+#[test]
+fn a_locked_transfer_whose_block_comes_at_once_is_finished_at_its_chain_lock() {
+    let fx = Fx::new(Kind::Shield);
+    fx.stop();
+    rescan_back(&fx.engine, &fx.session, fx.id, &fx.paid);
+    fx.attempted();
+    let go = fx.session.leases.stops.hold_passes();
+    fx.instant_locked();
+    fx.headers(true);
+    fx.mine_lock();
+    go.send(true).unwrap();
+    eventually("an attempt goes through", || fx.peer.got() == [fx.txid()]);
+    assert!(fx.takes_another(Kind::Shield));
+    assert!(fx.takes_another(Kind::PlatformAddress));
+    fx.chain_lock_it();
+    fx.assert_reads_sent();
+    fx.assert_counts_once("at its ChainLock");
 }
 
 #[test]
