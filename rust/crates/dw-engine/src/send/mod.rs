@@ -24,7 +24,7 @@ mod contact;
 #[cfg(test)]
 mod contact_tests;
 #[cfg(test)]
-mod flow_tests;
+pub(crate) mod flow_tests;
 pub(crate) mod payout;
 pub(crate) mod plan;
 pub(crate) mod psbt;

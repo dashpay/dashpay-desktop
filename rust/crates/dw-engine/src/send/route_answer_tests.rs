@@ -6,6 +6,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use dashcore::Network;
 use dashcore::network::address::Address as NetAddress;
@@ -106,15 +107,23 @@ impl Heard {
 }
 
 /// A peer that takes transactions and says nothing of them.
-struct Peer {
-    at: std::net::SocketAddr,
-    got: Arc<Mutex<Vec<Txid>>>,
+pub(crate) struct Peer {
+    pub(crate) at: std::net::SocketAddr,
+    pub(crate) got: Arc<Mutex<Vec<Txid>>>,
     says: tokio::sync::broadcast::Sender<Txid>,
+    open: Arc<AtomicBool>,
     _rt: tokio::runtime::Runtime,
 }
 
 impl Peer {
     fn new() -> Self {
+        let peer = Self::shut();
+        peer.opens();
+        peer
+    }
+
+    /// It has its port and hangs up on everybody until it [`Self::opens`].
+    pub(crate) fn shut() -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -128,8 +137,13 @@ impl Peer {
         let taken = Arc::clone(&got);
         let says = tokio::sync::broadcast::channel(8).0;
         let heard = says.clone();
+        let open = Arc::new(AtomicBool::new(false));
+        let is_open = Arc::clone(&open);
         rt.spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                if !is_open.load(Ordering::SeqCst) {
+                    continue;
+                }
                 tokio::spawn(Self::serve(
                     stream,
                     at,
@@ -142,8 +156,18 @@ impl Peer {
             at,
             got,
             says,
+            open,
             _rt: rt,
         }
+    }
+
+    pub(crate) fn opens(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+
+    /// It has `txid` from somebody else.
+    pub(crate) fn says(&self, txid: Txid) {
+        let _ = self.says.send(txid);
     }
 
     async fn serve(

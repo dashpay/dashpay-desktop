@@ -4318,6 +4318,8 @@ impl LeaseTable {
         let Some(backend) = backend.filter(|_| ready) else {
             fail_closed(wallet, "the journal is not ready to record a signed lock");
         };
+        #[cfg(test)]
+        self.stops.at_record(false);
         let mut delay = SIGNED_WRITE_BACKOFF;
         for attempt in 1..=SIGNED_WRITE_ATTEMPTS {
             let mut failed = false;
@@ -4377,6 +4379,8 @@ impl LeaseTable {
         if resume && let Some(me) = self.me.upgrade() {
             me.request_resume(Some(wallet));
         }
+        #[cfg(test)]
+        self.stops.at_record(true);
     }
 
     fn discard(&self, attempt: u64) {

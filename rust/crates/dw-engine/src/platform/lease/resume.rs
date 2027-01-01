@@ -359,9 +359,91 @@ impl LeaseTable {
         self.with_j(|i, _| i.mode_b.passes.next > 0 && i.mode_b.passes.running.is_empty())
     }
 
+    /// How many passes have begun (tests).
+    #[cfg(test)]
+    pub(crate) fn passes_begun(&self) -> u64 {
+        self.with_j(|i, _| i.mode_b.passes.next)
+    }
+
     /// Whether a pass of `wallet` runs now (tests).
     #[cfg(test)]
     pub(crate) fn pass_running(&self, wallet: WalletId) -> bool {
         self.with_j(|i, _| i.mode_b.passes.running.contains_key(&wallet))
+    }
+}
+
+#[cfg(test)]
+type AtRecord = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// Tests: where a call and a pass meet at one lock.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Stops {
+    record: std::sync::Mutex<Option<AtRecord>>,
+    pass: std::sync::Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// The locks a pass asked the library to send.
+    pub(crate) taken: std::sync::Mutex<Vec<Txid>>,
+    /// Those of them the library holds for the pass, which waits for a peer.
+    pub(crate) held: std::sync::Mutex<Vec<Txid>>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Stops {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stops").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+impl Stops {
+    /// A call that signed a lock runs `stop` before its record is written
+    /// (`false`), and once it is durable and a pass was asked for (`true`).
+    pub(crate) fn stop_at_record(&self, stop: impl Fn(bool) + Send + Sync + 'static) {
+        *self.record.lock().unwrap() = Some(Arc::new(stop));
+    }
+
+    pub(super) fn at_record(&self, durable: bool) {
+        let stop = self.record.lock().unwrap().clone();
+        if let Some(stop) = stop {
+            stop(durable);
+        }
+    }
+
+    /// Until `true` is sent, a pass does nothing with a lock it takes up.
+    pub(crate) fn hold_passes(&self) -> tokio::sync::watch::Sender<bool> {
+        let (go, goes) = tokio::sync::watch::channel(false);
+        *self.pass.lock().unwrap() = Some(goes);
+        go
+    }
+
+    pub(super) async fn at_pass(&self) {
+        let goes = self.pass.lock().unwrap().clone();
+        if let Some(mut goes) = goes {
+            let _ = goes.wait_for(|go| *go).await;
+        }
+    }
+
+    /// `resume` of the library, noted once it waits for something else than
+    /// the wallet `state`: it holds the lock from then on.
+    pub(super) async fn watched<T, M>(
+        self: Arc<Self>,
+        txid: Txid,
+        state: Arc<tokio::sync::RwLock<M>>,
+        resume: impl Future<Output = T>,
+    ) -> T {
+        self.taken.lock().unwrap().push(txid);
+        let mut resume = std::pin::pin!(resume);
+        let mut free = false;
+        let short = std::time::Duration::from_millis(5);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut resume => return done,
+                () = std::future::ready(()), if free => break,
+                () = tokio::time::sleep(short) => free = state.try_write().is_ok(),
+            }
+        }
+        self.held.lock().unwrap().push(txid);
+        resume.await
     }
 }
