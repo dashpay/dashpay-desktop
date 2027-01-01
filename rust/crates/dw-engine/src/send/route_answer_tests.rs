@@ -1056,7 +1056,7 @@ impl Fixture {
     /// A payment whose answer is awaited is seen in a block meanwhile, and the
     /// wait ends: with what the network says, or without an answer.
     fn seen_in_a_block_while_it_waits(peer: &Peer, accepted: bool) -> (Self, RouteRecord, Txid) {
-        let wait = if accepted { 600 } else { 25 };
+        let wait = if accepted { 600 } else { 60 };
         let (f, record, txid) = handed_to(&[peer], &Arc::default(), wait);
         f.mined_in_chain(6, f.sent_tx(&record.id));
         f.noted_in_a_block(&record.id, txid);
