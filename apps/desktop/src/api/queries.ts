@@ -486,7 +486,7 @@ export function usePlatformReceiveAddress(walletId: string, enabled: boolean) {
 export function usePlatformSendQuote(walletId: string, to: string, amount: WithdrawAmount | null, recipientRevision: string) {
   const b = useBackend();
   return useQuery({
-    queryKey: [...keys.platformSendQuote(walletId, to, amount === null ? "" : amount.kind === "all" ? "all" : amount.credits), recipientRevision],
+    queryKey: [...keys.platformSendQuote(walletId, to, amount === null ? "" : amount.kind === "credits" ? amount.credits : "all"), recipientRevision],
     queryFn: () => b.platformSendQuote(walletId, to, amount!, null),
     enabled: amount !== null && to !== "",
     retry: false,

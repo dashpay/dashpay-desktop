@@ -19,6 +19,7 @@ import { toastPendingTransfer } from "../transfer/dispatch";
 import { ui } from "../app/ui";
 import { isAddressSendsOff, MAINNET_OFF_COPY } from "./mainnetOff";
 import { platformHoldText } from "../api/platformHold";
+import { quotedAmount } from "./quotedAmount";
 import { syncRefusalText } from "../screens/pay/paymentSync";
 import { MoveCheck, MoveProgress, PLATFORM_TO_CORE_STAGES, type CheckEnd, type MoveProgressEvent } from "../transfer/progress";
 import { reviewFigures } from "../transfer/review";
@@ -543,13 +544,13 @@ export class PlatformMoveFlow extends Model {
   }
 
   /** Confirm & move: the quote's grant, then `platformMoveToCore` to the quote's `to`, one of the
-   * wallet's own receiving addresses (one call at a time). Exactly the quote's withdrawal, so the
-   * engine moves what Confirm showed or refuses. */
+   * wallet's own receiving addresses (one call at a time). Everything as the quote showed it, or as the
+   * exit of the quote's `exitOf` exactly its planned withdrawal, so the engine moves what Confirm showed or
+   * refuses. */
   async move({ grant, to, exitOf, withdrawalCredits }: Pick<MoveToCoreQuote, "grant" | "to" | "exitOf" | "withdrawalCredits">): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
-    // The figure that was reviewed, never "all": that would be planned anew, and could be less by the signature.
-    const amount: WithdrawAmount = { kind: "credits", credits: withdrawalCredits };
+    const amount: WithdrawAmount = exitOf === null ? quotedAmount({ kind: "all" }, withdrawalCredits, grant) : { kind: "credits", credits: withdrawalCredits };
     if (this.running) return;
     let ran = false;
     this.running = true;

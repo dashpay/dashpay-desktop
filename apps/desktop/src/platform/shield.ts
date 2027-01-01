@@ -14,6 +14,7 @@ import { Model } from "../onboarding/model";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { CORE_TO_PLATFORM_STAGES, MoveCheck, MoveProgress, type CheckEnd, type MoveProgressEvent } from "../transfer/progress";
 import { moveCanRetry, moveErrorText, onMoveSettledNotify } from "./move";
+import { quotedAmount } from "./quotedAmount";
 
 export type PlatformShieldApi = Pick<Backend, "platformShieldQuote" | "platformShield" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "cancelMoveCheck">>;
 
@@ -237,8 +238,7 @@ export class PlatformShieldFlow extends Model {
     const named = this.grants.pressed();
     const q = this.quote;
     if (this.running || this.rereading || !q || !this.amount) return;
-    // The figure that was reviewed, never "all": that would be planned anew, and could be less by the signature.
-    const amount: WithdrawAmount = { kind: "credits", credits: q.credits };
+    const amount = quotedAmount(this.amount, q.credits, q.grant);
     let ran = false;
     this.running = true;
     this.error = null;

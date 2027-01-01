@@ -7462,7 +7462,7 @@ export type WeightRange = { min: number, max: number, estimate: number, };
 
 export type WifiAnswer = "wait" | "downloadNow";
 
-export type WithdrawAmount = { "kind": "all" } | { "kind": "credits", credits: string, };
+export type WithdrawAmount = { "kind": "all" } | { "kind": "credits", credits: string, } | { "kind": "quotedAll", credits: string, maxCredits: string, };
 
 export type WithdrawOutcome = { credits: string, expectedDuffs: number | null,
 /**
