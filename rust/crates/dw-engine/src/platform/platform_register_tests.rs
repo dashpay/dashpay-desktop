@@ -619,10 +619,20 @@ fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
     assert_eq!(w.net.sent.lock().unwrap().len(), sent);
 }
 
+/// A world on `network` where an identity can be paid for from Platform addresses,
+/// which mainnet asks for first.
+fn registering_on(network: crate::DashNetwork) -> World {
+    let w = World::on(network);
+    let mut on = crate::ExperimentalOverrides::default();
+    on.set(crate::ExperimentalFeature::PlatformRegistration, true);
+    w.f.s.set_experimental_overrides(on);
+    w
+}
+
 /// A plan stored at nonce 2 after a done move, and the network then at height 10
 /// with the address's nonce at 0.
 fn stored_plan_started_over(network: crate::DashNetwork) -> (World, Row) {
-    let (w, a) = moved_before_in(World::on(network));
+    let (w, a) = moved_before_in(registering_on(network));
     w.net.height.store(5_000, Ordering::SeqCst);
     w.activity();
     let row = stored_plan(&w);
@@ -711,7 +721,7 @@ fn a_stored_plan_is_kept_while_the_records_cannot_be_read() {
 /// it is, under the same approval, at the next current read.
 #[test]
 fn a_stored_plan_waits_for_a_current_read_on_mainnet() {
-    let w = World::on(crate::DashNetwork::Mainnet);
+    let w = registering_on(crate::DashNetwork::Mainnet);
     let a = w.address(0);
     w.net.fund(a, 5 * DASH);
     w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 3;
