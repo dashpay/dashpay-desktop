@@ -22,9 +22,11 @@ audit() { # audit [--prod]: the advisories as JSON; pnpm also exits 1 when it fo
   echo "The npm registry gave no answer: $(jq -r '.error.message // "not an audit"' <<<"$out" 2>/dev/null || echo "not JSON")" >&2
   return 1
 }
-list() { # list FILTER: one line for each advisory on stdin. Names and titles are quoted: they end up in an issue.
-  jq -r "[.advisories[] | select($1)] | sort_by(.module_name, .url)[]
-    | \"- \`\(.module_name)\` \([.findings[].version] | unique | join(\", \")), \(.severity): \`\(.title | gsub(\"[\`\n\r]\"; \" \"))\` (\(.url)), fixed in \(.patched_versions // \"no version\")\""
+list() { # list FILTER: one line for each advisory on stdin. They end up in an issue, so no field brings a line of its own,
+  # and names and titles are quoted.
+  jq -r "def line: tostring | gsub(\"[\`[:cntrl:]]\"; \" \");
+    [.advisories[] | select($1)] | sort_by(.module_name, .url)[]
+    | \"- \`\(.module_name | line)\` \([.findings[].version] | unique | join(\", \") | line), \(.severity | line): \`\(.title | line)\` (\(.url | line)), fixed in \(.patched_versions // \"no version\" | line)\""
 }
 
 shipped=$(audit --prod)
