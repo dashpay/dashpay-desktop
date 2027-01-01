@@ -286,11 +286,13 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 pub(crate) fn integrity_ok(conn: &Connection) -> rusqlite::Result<bool> {
-    let report: Vec<String> = conn
-        .prepare("PRAGMA integrity_check")?
+    Ok(integrity_report(conn)? == ["ok"])
+}
+
+pub(crate) fn integrity_report(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("PRAGMA integrity_check")?
         .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(report == ["ok"])
+        .collect()
 }
 
 pub(crate) fn map_sqlite(context: &'static str) -> impl Fn(rusqlite::Error) -> StoreUpgradeError {

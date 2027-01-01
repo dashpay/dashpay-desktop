@@ -66,6 +66,9 @@ export interface ShieldedWorld {
   /** Whether this device found Dash in the balance or recorded an operation of it; `null`: that can't be read. Unset: it
    * didn't, as just after a restore from the recovery phrase. */
   used?: boolean | null;
+  /** A pass looked through all of it on this device, at this start or an earlier one; `null`: that can't be read. Unset:
+   * none did, as just after a restore from the recovery phrase. */
+  lookedBefore?: boolean | null;
   /** Where the viewing key stands; unset: bound. Not bound, nothing scans and no address reads. */
   account?: ShieldedAccount;
   /** The running first scan's progress through the pool's tree. */
@@ -1340,7 +1343,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const s = shieldedOf(ctx, walletId, "shielded_sync_info", false);
     if (s.syncInfoFails) raise("storage", "the fixture's sync read failed");
     const st = status(ctx.world, s);
-    return { active: st.active, account: st.account, established: st.ready, used: s.used === undefined ? false : s.used, syncing: st.syncing, scan: st.scan, lastPassFailed: st.lastPassFailed, spendsAvailable: st.spendsAvailable };
+    return { active: st.active, account: st.account, established: st.ready, used: s.used === undefined ? false : s.used, ...(s.lookedBefore !== null && { lookedBefore: s.lookedBefore ?? false }), syncing: st.syncing, scan: st.scan, lastPassFailed: st.lastPassFailed, spendsAvailable: st.spendsAvailable };
   },
   shielded_receive_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
     // No address while this build cannot spend from Shielded: the engine refuses it first.

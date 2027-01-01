@@ -342,3 +342,30 @@ it("left to the wallet, Dash both balances' move left on its way still pays whil
   Object.assign(w.b, { purchaseMoves: async () => [] });
   await expect(draft.estimate(SPEC)).rejects.toMatchObject({ text: "The wallet is still syncing. Try again once it has finished." });
 });
+
+it("pays a username from the Dash wallet only once Shielded was looked at, unless the user picked it", async () => {
+  const w = world();
+  const looked = { done: false };
+  Object.assign(w.b, {
+    shieldedStatus: async () => ({ active: true, ready: looked.done, spendsAvailable: true, balance: "0", unseen: "0" }),
+    shieldedSyncInfo: async () => ({ active: true, spendsAvailable: true, account: "bound", used: false, established: looked.done }),
+  });
+  const base = { estimate: async () => own, prepare: async () => { throw new Error("not here"); }, broadcast: async () => ({ txid: "cd".repeat(32) }), spendOnly: async () => undefined } as unknown as DraftApi;
+  const drafts: Record<string, DraftApi> = {};
+  function Page() {
+    drafts.auto = useChosenFunds(WALLET_A, base, network, 0, "", "auto", true, true, true);
+    drafts.core = useChosenFunds(WALLET_A, base, network, 0, "", "core", true, true, true);
+    drafts.picked = useChosenFunds(WALLET_A, base, network, 0, "", "core", true, true);
+    return null;
+  }
+  const noop = () => {};
+  const doc = { addEventListener: noop, removeEventListener: noop };
+  root = createRoot({ nodeType: 1, tagName: "DIV", textContent: "", ownerDocument: doc, addEventListener: noop, removeEventListener: noop } as unknown as Element);
+  await act(async () => root!.render(createElement(QueryClientProvider, { client }, createElement(BackendContext, { value: w.b }, createElement(Page)))));
+  const waits = { wait: "start" };
+  await expect(drafts.auto.estimate(SPEC)).rejects.toMatchObject(waits);
+  await expect(drafts.core.estimate(SPEC)).rejects.toMatchObject(waits);
+  await expect(drafts.picked.estimate(SPEC)).resolves.toEqual(own);
+  looked.done = true;
+  for (const draft of Object.values(drafts)) await expect(draft.estimate(SPEC)).resolves.toMatchObject({ totalSent: AMOUNT });
+});

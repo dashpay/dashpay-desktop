@@ -76,8 +76,8 @@ pub struct ImportOptions {
     /// Derive the seed with Dash Core's BIP39 quirks (weak checksum, no
     /// NFKD, salt cut at 256 bytes; QT-104).
     pub core_compat: bool,
-    /// Address lookahead (gap limit) of the BIP44 chains, 1..=1000; `null`:
-    /// 30, or 1000 with `coreCompat` (QT-105).
+    /// Address lookahead (gap limit) of the receive and change chains,
+    /// 1..=1000; `null`: 1000 (QT-105).
     pub lookahead: Option<u32>,
 }
 
@@ -106,7 +106,7 @@ pub struct WatchOnlyOptions {
     pub name: Option<String>,
     /// First block to scan; `null`: genesis (an xpub has no birth date).
     pub birth_height: Option<u32>,
-    /// Gap limit of the watched chains, 1..=1000; `null`: 30.
+    /// Gap limit of the watched chains, 1..=1000; `null`: 1000.
     pub lookahead: Option<u32>,
 }
 
