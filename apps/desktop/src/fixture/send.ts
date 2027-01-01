@@ -450,8 +450,8 @@ export function isAssetLockSpendable(coin: Utxo): boolean {
 }
 
 /** The fixture's funding-policy summary, matching dw-engine's held amount and main reason. */
-export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
-  const held = wallet.coins.filter((coin) => isSendAccount(coin) && coin.excluded === null && !coin.dustLocked && !isAssetLockSpendable(coin));
+export function fundingHeld(world: World, wallet: FixtureWallet): { held: number; heldReason: "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" | undefined } {
+  const held = wallet.coins.filter((coin) => (isSendAccount(coin) || isRestoredDenom(world, coin)) && coin.excluded === null && !coin.dustLocked && !isAssetLockSpendable(coin));
   const reasonOf = (coin: Utxo): "userLocked" | "masternode" | "reserved" | "denomination" | "unavailable" => {
     if (coin.masternodeHeld) return "masternode";
     if (coin.reserved || coin.pendingUnproven) return "reserved";
@@ -466,12 +466,21 @@ export function fundingHeld(wallet: FixtureWallet): { held: number; heldReason: 
 }
 
 /** As the engine: dust protection locks the small received coins (`smallReceived`) at or below the limit set now, and no
- * other. */
+ * other. A coin the user locked too (`lockedByHand`) stays locked without it. */
 export function limitDust(world: World): void {
   const limit = world.settings.dust;
-  for (const coin of world.wallets.flatMap((w) => w.coins) as (Utxo & { smallReceived?: boolean })[])
-    if (coin.smallReceived) coin.dustLocked = coin.userLocked = limit !== null && coin.amount <= limit;
+  for (const coin of world.wallets.flatMap((w) => w.coins) as (Utxo & { smallReceived?: boolean; lockedByHand?: boolean })[]) {
+    if (!coin.smallReceived) continue;
+    coin.lockedByHand ??= coin.userLocked && !coin.dustLocked;
+    coin.dustLocked = limit !== null && coin.amount <= limit;
+    coin.userLocked = coin.dustLocked || coin.lockedByHand;
+  }
 }
+
+/** As the engine's funding policy: a coin of a masternode's size that something unfinished holds, and the user did not
+ * lock, refuses the funding. */
+export const refusesFunding = (coin: Utxo) =>
+  isSendAccount(coin) && coin.excluded === null && (coin.amount === 100_000_000_000 || coin.amount === 400_000_000_000) && !coin.userLocked && !coin.dustLocked && !isAssetLockSpendable(coin) && Boolean(coin.reserved || coin.pendingUnproven);
 
 /** The engine's `mixing_idle`: no session mixing, and none still winding down. */
 const mixerIdle = (world: World, wallet: FixtureWallet) => {

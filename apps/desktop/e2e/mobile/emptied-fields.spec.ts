@@ -88,7 +88,7 @@ for (const [name, row, field] of [["a PSBT", "tools-psbt", "psbt-paste"], ["the 
     await page.getByTestId("tx-list").waitFor();
     await lock(page);
     await page.getByTestId("lock-screen").waitFor();
-    expect(await gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
+    await expect.poll(() => gone.evaluate((el) => (el as HTMLInputElement).value)).toBe("");
     if (browserName === "chromium") expect(await pageHas(page, PHRASE), "the text in the page").toBe(false);
     await enterPin(page, "lock-pin", PIN);
     await page.getByTestId("lock-screen").waitFor({ state: "detached" });

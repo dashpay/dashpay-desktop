@@ -48,6 +48,7 @@ const FIELDS: { name: string; scenario?: string; text: string; field: string; op
 
 for (const { name, scenario = "funded", text, field, open } of FIELDS)
   test(`${name}: the field is emptied when the app locks`, async ({ page, browserName }) => {
+    test.slow(); // a snapshot of the whole page's memory, twice
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl(scenario, "light"));
     await page.getByTestId("sidebar-home").waitFor();

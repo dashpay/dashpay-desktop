@@ -887,6 +887,42 @@ it("adds a typed amount to Shielded from free coins when another coin is locked"
   expect(locked.userLocked).toBe(true);
 });
 
+it("refuses a typed amount to Shielded beside an unfinished masternode coin, but says first that there is not enough", async () => {
+  const w = fixture.world.wallets[0];
+  const coin = w.coins.find((c) => c.spendable && c.coinjoinRounds === null)!;
+  const quote = (duffs: number) => backend.shieldQuote(W, { kind: "duffs", duffs });
+  const collateral = { ...coin, amount: 100_000_000_000, outpoint: { ...coin.outpoint, vout: 88 }, reserved: true, spendable: false };
+  w.coins = [coin, collateral];
+  await expect(quote(1_000_000)).rejects.toMatchObject({ code: "shielded.coins_locked" });
+  await expect(quote(99_000_000_000)).rejects.toMatchObject({ code: "shielded.funding_insufficient", data: { held: 100_000_000_000, heldReason: "reserved" } });
+  collateral.userLocked = true;
+  await expect(quote(1_000_000)).resolves.toBeTruthy();
+  collateral.userLocked = false;
+  await expect(backend.platformFundQuote(W, { kind: "duffs", duffs: 1_000_000 })).rejects.toMatchObject({ code: "credits.coins_locked" });
+});
+
+it("counts a mixing coin restored to the ordinary account as held", async () => {
+  const w = fixture.world.wallets[0];
+  const coin = w.coins.find((c) => c.spendable && c.coinjoinRounds === null)!;
+  w.coins = [{ ...coin, amount: 5_000_000 }, { ...coin, amount: 10_000_100, outpoint: { ...coin.outpoint, vout: 87 }, coinjoinDenominated: true, coinjoinRounds: 0 }];
+  const refused = () => backend.shieldQuote(W, { kind: "duffs", duffs: 9_000_000 }).catch((e) => e.data);
+  expect((await refused()).held).toBe(0);
+  fixture.world.coinjoin.restoredOutpoints = [`${coin.outpoint.txid}:87`];
+  expect(await refused()).toMatchObject({ available: 5_000_000, held: 10_000_100, heldReason: "denomination" });
+});
+
+it("keeps a small coin the user locked too when dust attack protection is turned off", async () => {
+  const w = fixture.world.wallets[0];
+  const coin = w.coins.find((c) => c.spendable && !c.userLocked)!;
+  const small = (vout: number, userLocked: boolean) => ({ ...coin, amount: 900, outpoint: { ...coin.outpoint, vout }, userLocked, smallReceived: true });
+  w.coins = [small(1, true), small(2, false)];
+  const locks = () => w.coins.map((c) => [c.userLocked, Boolean(c.dustLocked)]);
+  await backend.setDustProtection(1_000);
+  expect(locks()).toEqual([[true, true], [true, true]]);
+  await backend.setDustProtection(null);
+  expect(locks()).toEqual([[true, false], [false, false]]);
+});
+
 describe("fixture Core Max beside a locked or held coin", () => {
   const quotes = (scenario: NonNullable<Parameters<typeof installFixture>[0]>["scenario"]) => {
     clearMocks();

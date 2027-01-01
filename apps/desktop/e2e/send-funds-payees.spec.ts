@@ -167,15 +167,18 @@ for (const [who, to] of [["a username", IDENTITY.mallory + "&username=mallory"],
     await page.getByTestId("hero").waitFor();
     await dashWalletHolds(page, 500_000_000);
     await page.evaluate((open) => {
-      const { world } = window.__dwFixture!;
-      world.sendRoutes = { [world.wallets[0].summary.walletId]: open };
+      const { world, calls, emit } = window.__dwFixture!;
+      const walletId = world.wallets[0].summary.walletId;
+      world.sendRoutes = { [walletId]: open };
+      calls.length = 0;
+      emit({ kind: "historyChanged", network: world.launch.network.dirName, walletId, txids: [] });
     }, open);
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.includes("send_routes"))).toBe(true);
     await page.getByTestId("shortcut-send").click();
     await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${to}`);
     await page.getByTestId("pay-amount").fill("0.5");
     await expect(pays(page)).toHaveText(BY.shielded);
     await expect(review(page)).toBeEnabled();
-    expect(await page.evaluate(() => window.__dwFixture!.calls.includes("send_routes"))).toBe(true);
   });
 
 // While a payment from Shielded may still go through, the same one from the Dash wallet could pay them twice: the
