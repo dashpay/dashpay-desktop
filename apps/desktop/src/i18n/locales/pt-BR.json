@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Rastreador de problemas",
   "settings.about.links.issues": "Relatar um problema",
   "settings.about.links.issuesHint": "Os relatórios são públicos. Nunca inclua sua frase de recuperação, senha ou chaves privadas, e nunca as envie a quem pedir.",
-  "settings.about.links.issuesHint@mobile": "Os relatórios são públicos: nunca inclua sua frase de recuperação ou chaves.",
+  "settings.about.links.issuesHint@mobile": "Você escolhe para onde vai o relatório. A página de problemas é pública. Nunca inclua sua frase de recuperação, senha ou chaves privadas, e nunca as envie a quem pedir.",
   "settings.about.links.sourceCode": "Código-fonte",
   "settings.about.links.title": "Ajuda e código-fonte",
   "settings.about.links.website": "Site do Dash",

@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Lista zgłoszeń",
   "settings.about.links.issues": "Zgłoś problem",
   "settings.about.links.issuesHint": "Zgłoszenia są publiczne. Nigdy nie podawaj frazy odzyskiwania, hasła portfela ani kluczy prywatnych i nie wysyłaj ich nikomu, kto o nie prosi.",
-  "settings.about.links.issuesHint@mobile": "Zgłoszenia są publiczne: nigdy nie podawaj frazy odzyskiwania ani kluczy.",
+  "settings.about.links.issuesHint@mobile": "Ty wybierasz, dokąd trafi zgłoszenie. Strona z listą zgłoszeń jest publiczna. Nigdy nie podawaj frazy odzyskiwania, hasła portfela ani kluczy prywatnych i nie wysyłaj ich nikomu, kto o nie prosi.",
   "settings.about.links.sourceCode": "Kod źródłowy",
   "settings.about.links.title": "Pomoc i kod źródłowy",
   "settings.about.links.website": "Strona Dash",
