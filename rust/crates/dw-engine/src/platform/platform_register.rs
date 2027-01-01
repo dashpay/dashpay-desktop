@@ -174,6 +174,13 @@ pub(crate) async fn register_fund<'w>(
         }
         return Ok(RegisterOutcome::Replan(None));
     }
+    // A plan of a test network that was started over, with no record here: its
+    // nonces are past the next ones, so it is made again.
+    let ahead = (plan.inputs.iter().zip(&nonces))
+        .any(|((_, signed, _), now)| now.is_some_and(|n| n.saturating_add(1) < *signed));
+    if mine.is_none() && ahead && seen_started_over(&moves) {
+        return Ok(RegisterOutcome::Replan(None));
+    }
     // Every nonce unused: the plan may still execute.
     let beside = (moves.iter().enumerate()).find(|(i, m)| {
         Some(*i) != mine && (m.holds() || m.state == PlatformActivityState::Pending)

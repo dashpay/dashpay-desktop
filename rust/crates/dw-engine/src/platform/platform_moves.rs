@@ -2144,6 +2144,11 @@ fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> 
         && behind(moves, seen).is_err()
 }
 
+/// Whether a read before found the test network [`started_over`].
+fn seen_started_over(moves: &[MoveRecord]) -> bool {
+    moves.iter().any(|m| m.seen_at == Some(OLD_CHAIN))
+}
+
 /// Whether the network was [`restarted`] since the baseline: `seen` says so, and
 /// so does a second read, of another node.
 async fn started_over(

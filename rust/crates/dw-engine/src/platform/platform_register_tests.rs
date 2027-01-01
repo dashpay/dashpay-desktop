@@ -581,12 +581,8 @@ fn a_tampered_plan_signs_nothing() {
     assert!(w.net.sent.lock().unwrap().is_empty());
 }
 
-/// #643: a stored plan whose nonce a done move took is not signed on reads that
-/// show it free again: refused after one more, with nothing recorded. A current
-/// read gives the plan up, as the nonce is taken and its identity absent.
-#[test]
-fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
-    let (w, a) = moved_before();
+/// A row whose plan is stored, with nothing signed yet.
+fn stored_plan(w: &World) -> Row {
     let planned = w.register_quote(FUNDING).unwrap();
     let identity = dpp::state_transition::identity_id_from_input_addresses(&planned.inputs);
     let mut row = w.row(1);
@@ -596,6 +592,16 @@ fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
             .collect(),
         identity: identity.unwrap().to_string(Encoding::Base58),
     });
+    row
+}
+
+/// #643: a stored plan whose nonce a done move took is not signed on reads that
+/// show it free again: refused after one more, with nothing recorded. A current
+/// read gives the plan up, as the nonce is taken and its identity absent.
+#[test]
+fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    let mut row = stored_plan(&w);
     let part = WithdrawAmount::Credits { credits: DASH };
     let moved = w.move_to(part, &w.to.clone(), &w.f.grant(2 * DASH));
     assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
@@ -611,6 +617,38 @@ fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
     let current = w.pass(&mut row, true).unwrap();
     assert_eq!(current, RegisterOutcome::PaidFailure);
     assert_eq!(w.net.sent.lock().unwrap().len(), sent);
+}
+
+/// #643: a stored plan of a test network that was started over doesn't hold its
+/// registration for good: refused while the old chain's moves still count, it is
+/// dropped once they don't, unsigned, and the next pass registers on a new one.
+#[test]
+fn a_stored_plan_of_a_network_started_over_is_made_again() {
+    let (w, a) = moved_before();
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    let mut row = stored_plan(&w);
+    let old = row.plan.clone().unwrap();
+    assert_eq!(old.inputs[0].1, 2);
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    let sent = w.net.sent.lock().unwrap().len();
+
+    let refused = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    w.activity();
+    assert_eq!(
+        w.pass(&mut row, true).unwrap(),
+        RegisterOutcome::Replan(None)
+    );
+    assert!(w.registers().is_empty());
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent, "nothing signed");
+
+    let out = w.pass(&mut row, true).unwrap();
+    let new = row.plan.clone().unwrap();
+    assert_eq!(new.inputs[0].1, 1, "its first nonce");
+    assert_ne!(new.identity, old.identity);
+    assert_eq!(out, RegisterOutcome::Registered(new.identity));
 }
 
 /// F10, F22: beside a held create, "Move to Dash wallet" signs exactly its
