@@ -6607,8 +6607,7 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
     });
     let hub = &session.hub;
     info.established = bound && hub.shielded_established(pw.wallet_id);
-    info.used = used(session, pw.wallet_id).await;
-    info.looked_before = looked_before(session, pw.wallet_id).await;
+    (info.looked_before, info.used) = looked_and_used(session, pw.wallet_id, async {}).await;
     let pass_runs = session
         .manager()
         .is_ok_and(|m| m.shielded_sync().is_syncing());
@@ -6620,6 +6619,19 @@ pub(crate) async fn sync_info(pw: &PwLib) -> ShieldedSyncInfo {
         .shielded_pass_failure_reason(pw.wallet_id)
         .map(str::to_owned);
     info
+}
+
+/// `looked_before` and `used` of [`ShieldedSyncInfo`], in that order: a pass
+/// marks that it scanned all together with what it found, so one that ends
+/// `between` the two reads never looks like one that found nothing.
+pub(super) async fn looked_and_used(
+    session: &NetworkSession,
+    wallet: WalletId,
+    between: impl Future<Output = ()>,
+) -> (Option<bool>, Option<bool>) {
+    let looked = looked_before(session, wallet).await;
+    between.await;
+    (looked, used(session, wallet).await)
 }
 
 /// [`ShieldedSyncInfo::looked_before`]: the mark [`observe_rest`] leaves as a

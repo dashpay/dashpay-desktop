@@ -262,8 +262,8 @@ export function Pay({
   const subtractFeeByDefault = () => ui.get().prefs.subtractFeeByDefault;
   const [subtractFee, setSubtractFeeFirst] = useState(subtractFeeByDefault);
   const [advanced, setAdvanced] = useState<Advanced>(coins?.length ? { ...DEFAULT_ADVANCED, coins: "selected", selected: coins } : DEFAULT_ADVANCED);
-  /** Whom the user chose what is under Advanced for (the entry's revision). */
-  const [advancedFor, setAdvancedFor] = useState<number | null>(null);
+  /** Whom the user chose what is under Advanced for; `next`: whoever is entered first. `null`: the form chose it. */
+  const [advancedFor, setAdvancedFor] = useState<{ who: string } | null>(null);
   const [more, setMore] = useState<MoreRow[]>([]);
   const multi = contact === null && found === null && targetWalletId === null && multiRecipientPay(network);
   const nextRow = useRef(1);
@@ -670,14 +670,18 @@ export function Pay({
   const direct = address?.route === "shielded" || (found !== null && !!published?.shielded);
   /** Someone who is paid privately, or may be: their addresses are still being read. */
   const privately = byUsername && (published === undefined ? !publishedRead.isError : published.shielded !== null);
+  const whom = contact !== null ? `contact:${contact}` : targetWalletId !== null ? `wallet:${targetWalletId}` : found !== null ? `user:${found.identity}` : address !== null ? `address:${address.address}` : null;
+  if (advancedFor !== null && plainCoins) setAdvancedFor(null);
+  else if (advancedFor?.who === "next" && whom !== null) setAdvancedFor({ who: whom });
   /** Under Advanced, but not chosen for them: Mixed that the form started on, or what an earlier payment had. Coins picked
    * one by one are the user's for whomever they pay. */
-  const leftOver = !plainCoins && advanced.coins !== "selected" && advancedFor !== entry.revision;
+  const leftOver = !plainCoins && advanced.coins !== "selected" && advancedFor?.who !== "next" && (advancedFor === null || advancedFor.who !== whom);
   /** For them the first look at Shielded is waited for, unless the user picked a balance. */
   const first = privately && usesShielded && external === null && explicit === null && (plainCoins || leftOver);
   const coming = useShieldedComing(walletId, usesShielded && external === null, { duffs: entered, direct: direct || explicit === "shielded", first });
-  // What is left over gives way as the form waits: nothing of it is drawn for them.
-  if (first && leftOver && !sheets.held && (coming === undefined || coming.start)) {
+  // What is left over gives way as the form waits: nothing of it is drawn for them. What the user chose, only once it is
+  // known that they have a Shielded address.
+  if (first && leftOver && !sheets.held && (coming === undefined || coming.start) && (advancedFor === null || published !== undefined)) {
     setAdvanced(DEFAULT_ADVANCED);
     setStartedOn(null);
   }
@@ -804,7 +808,8 @@ export function Pay({
   // which the form can start on by itself.
   const coinsPick = shieldedMissing && !plainCoins && advanced.coins !== "mixed" ? "core" : null;
   const byCoins = !addressPicked && coinsPick !== null && tip?.kind === "core";
-  const pickedTip = useMemo(() => tip && { ...tip, chosen: !addressPicked && !byCoins, before: (addressPicked && !pickedForThem) || byCoins }, [tip, addressPicked, pickedForThem, byCoins]);
+  const byAdvanced = !plainCoins && advancedFor !== null && advancedFor.who === whom;
+  const pickedTip = useMemo(() => tip && { ...tip, chosen: !addressPicked && !byCoins, before: (addressPicked && !pickedForThem) || byCoins, byAdvanced }, [tip, addressPicked, pickedForThem, byCoins, byAdvanced]);
   useEffect(() => {
     if (!found || !payable || picks.current !== picksDrawn) return;
     // Before this wallet's Shielded is read, only another balance picked for them says where they are paid.
@@ -1286,7 +1291,7 @@ export function Pay({
   };
   // Max of the Dash wallet or Mixed alone, taken before a username was found, goes as the form waits for Shielded.
   useLayoutEffect(() => {
-    if (!first || !coming?.start || choice !== "auto" || sheets.held || amountOrigin.current !== "coreMax" || maxChoice.current === "auto") return;
+    if (!first || published === undefined || !coming?.start || choice !== "auto" || sheets.held || amountOrigin.current !== "coreMax" || maxChoice.current === "auto") return;
     setAmountFrom("none", "");
     setSubtractFee(subtractFeeByDefault());
   });
@@ -1350,11 +1355,12 @@ export function Pay({
     error: maxProblem,
   };
   // Coins, a fee rate or a change address chosen under Advanced are the Dash wallet's: it pays then.
-  const changeAdvanced = (next: Advanced) => {
+  const changeAdvanced = (next: Advanced, settled = false) => {
     changes();
     if (shared && choice === "shielded" && !isPlain(next)) setExplicitSource({ key: pickKey, source: "core", for: null });
     setAdvanced(next);
-    setAdvancedFor(entry.revision);
+    // A rate typed for one person is read a moment later, when another may be entered already: it stays the first one's.
+    if (!settled) setAdvancedFor({ who: whom ?? "next" });
   };
   /** An unsigned transaction is made of the Dash wallet's coins, whichever balance would pay. */
   const createUnsigned = () => {

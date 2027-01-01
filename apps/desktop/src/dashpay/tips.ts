@@ -15,6 +15,8 @@ export interface TipRecipient {
   chosen?: boolean;
   /** The user chose it by what pays: a balance picked before they entered whom to pay, coins, a fee rate. */
   before?: boolean;
+  /** The user set under Advanced, for them, what the Dash wallet pays with. */
+  byAdvanced?: boolean;
 }
 
 /** A contact as whom a payment pays. Which addresses they publish is not read for it: an earlier payment to them is
@@ -35,7 +37,7 @@ export const tipName = (tip: Pick<TipRecipient, "identity" | "username">): strin
  * payment to them is open, a two-step one to that address or one to the Shielded address they publish, or while that
  * can't be read (`TipPending`). Where the user chose it before they entered whom to pay (`before`), also while a two-step
  * payment to it is open. */
-export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, address: string) {
+export async function verifyTip(api: Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "shieldedSyncInfo" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, address: string) {
   if (!api.dashpayTipAddresses || tip.walletId !== walletId || address !== tip.address) throw new TipChanged();
   const fresh = await api.dashpayTipAddresses(walletId, tip.identity, tip.username).catch(() => null);
   if (fresh?.[tip.kind] !== address) throw new TipChanged();
@@ -49,14 +51,19 @@ const twoStepOpen = async (api: Partial<Pick<Backend, "sendRoutes">>, walletId: 
   return routes === null || !!routes?.some((r) => routeOpen(r) && r.recipient === address);
 };
 
-/** No payment to them, from either balance, is open, by a read of its own. */
-async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, shielded: string | null): Promise<boolean> {
+/** No payment to them, from either balance, is open, by a read of its own. Where nothing of Shielded was ever used on this
+ * device, by a scan that went through all of it here, no payment from it is: its status, which waits for a scan that
+ * runs, isn't asked. Nor before that scan, where the user set what pays them (`byAdvanced`). */
+async function noneOpen(api: Partial<Pick<Backend, "shieldedStatus" | "shieldedSyncInfo" | "earlierPayments" | "sendRoutes">>, walletId: string, tip: TipRecipient, shielded: string | null): Promise<boolean> {
   try {
     if (await twoStepOpen(api, walletId, tip.address)) return false;
     if (!shielded) return true;
-    const status = await api.shieldedStatus?.(walletId);
-    if (!status) return true;
-    if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
+    const info = await Promise.resolve(api.shieldedSyncInfo?.(walletId)).catch(() => null);
+    if (!(info?.active && info.used === false && (info.lookedBefore === true || tip.byAdvanced))) {
+      const status = await api.shieldedStatus?.(walletId);
+      if (!status) return true;
+      if (spendsUnread(status) || earlierPayment(status) || mayStandInTheWay(status, shielded, tip)) return false;
+    }
     return (await earlierPaymentsInTime({ earlierPayments: api.earlierPayments! }, walletId, shielded, shieldPayee(tip))).length === 0;
   } catch {
     return false;
