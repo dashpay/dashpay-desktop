@@ -12,6 +12,8 @@ const WHO = { "an address": PAYEE, "a contact": user("bob"), "a username": user(
 type Who = keyof typeof WHO;
 const AMOUNT = "0.0125";
 const SYNCING = "Syncing Shielded…";
+/** What a username is told after three seconds. */
+const WAY_OUT = "Your Shielded balance is still syncing. To pay without it, choose Dash wallet under From.";
 const amount = (page: Page) => page.getByTestId("pay-amount");
 const review = (page: Page) => page.getByTestId("pay-continue");
 const from = (page: Page) => page.getByTestId("pay-from");
@@ -37,8 +39,8 @@ async function enter(page: Page, who: Who, extra = "", world?: (mallory: string)
   await amount(page).fill(AMOUNT);
 }
 const pass = (page: Page, ms: number) => page.clock.runFor(ms);
-async function waits(page: Page, source: "auto" | "core" | "shielded" = "auto") {
-  await expect(footer(page)).toContainText(SYNCING);
+async function waits(page: Page, source: "auto" | "core" | "shielded" = "auto", says = SYNCING) {
+  await expect(footer(page)).toContainText(says);
   await expect(page.getByTestId("pay-from-shielded")).toContainText("Syncing…");
   await expect(from(page)).toHaveAttribute("data-source", source);
   await expect(review(page)).toBeDisabled();
@@ -52,6 +54,7 @@ async function pays(page: Page, source: "auto" | "core" | "shielded") {
 
 for (const who of Object.keys(WHO) as Who[]) {
   const steps = who === "an address" || who === "a contact";
+  const later = who === "a username" ? WAY_OUT : SYNCING;
 
   test(`${who}, an answer after one second: Shielded pays first, as always`, async ({ page }) => {
     await enter(page, who);
@@ -71,7 +74,7 @@ for (const who of Object.keys(WHO) as Who[]) {
     await page.clock.resume();
     if (!steps) {
       await pass(page, 30_000);
-      return waits(page);
+      return waits(page, "auto", later);
     }
     await pays(page, "core");
     await expect(page.getByTestId("pay-from-shielded")).toContainText("Syncing…");
@@ -81,7 +84,7 @@ for (const who of Object.keys(WHO) as Who[]) {
     await enter(page, who);
     await pass(page, 5_000);
     await page.clock.resume();
-    await (steps ? pays(page, "core") : waits(page));
+    await (steps ? pays(page, "core") : waits(page, "auto", later));
     await answer(page);
     await expect(page.getByTestId("pay-from-shielded")).not.toContainText("Syncing…");
     await pays(page, "auto");

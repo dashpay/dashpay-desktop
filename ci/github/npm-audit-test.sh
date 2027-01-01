@@ -22,7 +22,7 @@ chmod +x "$work/bin/pnpm"
 export PATH="$work/bin:$PATH" FAKE=$work NPM_AUDIT_WAIT=0 GITHUB_OUTPUT=$work/output
 
 advisory() { # advisory NAME SEVERITY
-  jq -nc --arg n "$1" --arg s "$2" '{module_name: $n, severity: $s, title: "a `fault`\nof @\($n)", url: "https://example.org/\($n)", patched_versions: ">=2",
+  jq -nc --arg n "$1" --arg s "$2" '{module_name: $n, severity: $s, title: "a `fault`\nof @\($n)", url: "https://example.org/\($n)\($ENV.TAIL // "")", patched_versions: ">=2\($ENV.TAIL // "")",
     findings: [{version: "1.0.0"}, {version: "1.0.0"}]}'
 }
 audit() { jq -sc --argjson n "${packages:-5}" '{advisories: (to_entries | map({key: "\(.key)", value}) | from_entries), metadata: {dependencies: $n, totalDependencies: $n}}'; }
@@ -46,6 +46,8 @@ for severity in high critical; do
   run $'a moderate\nb '"$severity" "c high" 0
   check "a shipped package's $severity one fails" "$rc $(grep -c '^- ' "$work/output") $(grep -c "^- \`b\` 1.0.0, $severity: \`a  fault  of @b\` (https://example.org/b), fixed in >=2$" "$work/output")" "1 1 1"
 done
+TAIL=$'\r\nEND-OF-LIST\n`x' run "b high" "" 0
+check "an address or a version with line breaks stays on its line" "$rc $(grep -c '^- ' "$work/output") $(grep -c '^END-OF-LIST' "$work/output") $(wc -l < "$work/output")" "1 1 1 3"
 run "" "" 2
 check "the registry answers on the third try" "$rc $(wc -l < "$work/calls")" "0 4"
 run "" "" 3

@@ -825,6 +825,20 @@ impl Fixture {
             .unwrap();
     }
 
+    fn peers(&self, addresses: &[&str]) {
+        let event = dash_spv::network::NetworkEvent::PeersUpdated {
+            addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+            best_height: 10,
+        };
+        dash_spv::EventHandler::on_network_event(&*self.session.hub, &event);
+    }
+
+    /// Also the one that was there, gone and back before anyone looked.
+    fn a_peer_comes(&self) {
+        self.peers(&[]);
+        self.peers(&["127.0.0.1:19899"]);
+    }
+
     /// The vault locked, then fully unlocked (the signing window opens).
     fn relock_and_unlock(&self) {
         self.session.lock_vault_sync().unwrap();
@@ -1614,6 +1628,7 @@ fn an_automatic_step2_with_no_peers_stays_armed_and_pays_once_they_connect() {
         RouteAuto::Armed
     );
     f.accept_auto();
+    f.a_peer_comes();
     assert!(sent(&f.auto(), &record.id));
     assert!(f.auto().is_empty());
     assert_eq!(refusal(f.finish(&record.id)), "sent");
@@ -2832,7 +2847,7 @@ fn a_two_step_payment_waits_until_its_second_step_is_sent_or_needs_the_user() {
     assert!(f.auto().is_empty());
     assert!(f.hold(), "less Dash than it pays: Finish asks first");
 
-    // The last peer went as it was sent: a later pass tries again.
+    // The last peer went as it was sent: a pass tries again once one comes.
     let f = fixture(false);
     f.broadcast_refusing("no peers connected");
     let record = f.moving_route();
@@ -2841,6 +2856,7 @@ fn a_two_step_payment_waits_until_its_second_step_is_sent_or_needs_the_user() {
     assert!(!sent(&f.auto(), &record.id));
     assert!(!f.hold(), "it goes on by itself");
     f.accept_auto();
+    f.a_peer_comes();
     assert!(sent(&f.auto(), &record.id));
     assert!(f.hold(), "sent");
 

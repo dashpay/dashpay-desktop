@@ -1,7 +1,7 @@
 import { expect, type Page, type test as Test } from "@playwright/test";
 
 import { IDENTITY } from "../src/fixture/dashpay";
-import { authorize, fixtureUrl, openTransfer } from "./helpers";
+import { authorize, fixtureUrl, openPaySection, openTransfer } from "./helpers";
 import { openPhone } from "./mobile/phone";
 
 const TO = {
@@ -18,6 +18,9 @@ const STILL = "Your Shielded balance is still updating after your last payment. 
 const UNREAD = "Your Shielded balance couldn't be checked. To pay without it, choose Dash wallet under From.";
 const SYNCS = "Your Shielded balance is still syncing. To pay without it, choose Dash wallet under From.";
 
+const SHORT = "Syncing Shielded…";
+/** What a payment that only Shielded can make says then. */
+const OWN = "Shielded is still syncing. Try again when it finishes.";
 const CHECKS = "Checking the payment…";
 const RUNS = "Another Shielded move is running.";
 const UNSEEN = "Your last Shielded move has an update. Open it before you send from Shielded again.";
@@ -25,7 +28,7 @@ const UNSEEN = "Your last Shielded move has an update. Open it before you send f
 // A move of one transition is an ordinary unshield in the fixture.
 const QUOTES = ["send_route_quote", "unshield_quote", "contact_pay_quote", "shielded_send_quote"] as const;
 
-type Shielded = { balance: string; ready: boolean; used?: boolean | null; refreshUntil?: number; unseenCredits?: string; unseenUnread?: boolean; lastPassFailed?: boolean };
+type Shielded = { balance: string; ready: boolean; used?: boolean | null; refreshUntil?: number; unseenCredits?: string; unseenUnread?: boolean; lastPassFailed?: boolean; lookedBefore?: boolean | null };
 /** Changes the fixture's Shielded balance and says so, as the engine does. */
 const shielded = (page: Page, over: Partial<Record<keyof Shielded, string | number | boolean | null>>) =>
   page.evaluate((over) => {
@@ -68,6 +71,15 @@ export function sendWaits(test: typeof Test, phone: boolean) {
     await expect(review(page)).toBeEnabled();
     await review(page).click();
     await expect(page.locator(".sheet").last()).toContainText(balance);
+  };
+
+  /** The open review of a payment from the Dash wallet is authorized, and the payment goes out. */
+  const sends = async (page: Page) => {
+    // A phone's own prompt answers by itself here.
+    if (!phone) await page.getByTestId("pay-confirm-passphrase").fill("demo");
+    await page.getByTestId("pay-confirm-send").click();
+    await expect(page.getByTestId("pay-result-sent")).toBeVisible();
+    expect(await page.evaluate(() => window.__dwFixture!.calls.includes("draft_broadcast"))).toBe(true);
   };
 
   for (const to of Object.keys(TO) as To[])
@@ -340,6 +352,406 @@ export function sendWaits(test: typeof Test, phone: boolean) {
       await expect(page.getByTestId("pay-amount")).toHaveValue("0.5");
       expect(await recipient()).toBe(address);
       await reviews(page, "Shielded");
+    });
+
+  // A wallet whose first look at Shielded isn't done: nothing was ever found here. As the engine answers then: once, early,
+  // with nothing in it, and no more until the look ends.
+  const looking = async (page: Page) => {
+    await shielded(page, { ready: false, used: false, balance: "0" });
+    await page.waitForTimeout(300);
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_status", undefined, true));
+    return async (over: Parameters<typeof shielded>[1]) => {
+      await shielded(page, over);
+      await release.evaluate((go) => go());
+      await shielded(page, {});
+    };
+  };
+  /** From here on: which balance the form showed once the username was found, or once it was `read` where they are paid, and
+   * what it said under it. */
+  const record = (page: Page, read = false) =>
+    page.evaluate(([words, read]) => {
+      const seen = { dash: false, said: false };
+      (window as unknown as { __seen: typeof seen }).__seen = seen;
+      const by = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      const look = () => {
+        if (by("pay-payee-name") && !(read && by("pay-scan")?.innerText === "Checking recipient…")) seen.dash ||= ["core", "mixed"].includes(by("pay-from")?.dataset.source ?? "") || /public Dash address/.test(by("page-pay")?.innerText ?? "");
+        seen.said ||= !!by("pay-footer")?.innerText.includes(words);
+      };
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    }, [SYNCS, read] as const);
+  const seen = (page: Page) => page.evaluate(() => (window as unknown as { __seen: { dash: boolean; said: boolean } }).__seen);
+
+  for (const [ends, over] of [["with Dash", { ready: true, balance: "125000000000" }], ["with nothing", { ready: true }]] as const)
+    test(`a username with a Shielded address waits for the first look, which ends ${ends}`, async ({ page }) => {
+      await open(page, "a username");
+      const look = await looking(page);
+      await record(page);
+      await send(page, "a username", "0.5");
+      await waits(page, SHORT);
+      await waits(page, SYNCS);
+      await expect(page.getByTestId("pay-scan")).toHaveText(SHORT);
+      await page.waitForTimeout(4_000);
+      await waits(page, SYNCS);
+      expect(await seen(page)).toEqual({ dash: false, said: true });
+      await look(over);
+      if (ends === "with Dash") {
+        await reviews(page, "Shielded");
+        expect((await seen(page)).dash).toBe(false);
+      } else {
+        await expect(page.getByText("receives this at a public Dash address")).toBeVisible();
+        await reviews(page, "0.50");
+        await expect(page.locator(".sheet").last()).not.toContainText("Shielded");
+      }
+    });
+
+  test("a first look that failed has found nothing out: a username waits on", async ({ page }) => {
+    await open(page, "a username");
+    const look = await looking(page);
+    await record(page);
+    await send(page, "a username", "0.5");
+    await waits(page, SYNCS);
+    await look({ lastPassFailed: true });
+    await page.waitForTimeout(1_000);
+    await waits(page, SYNCS);
+    expect((await seen(page)).dash).toBe(false);
+    await shielded(page, { ready: true, lastPassFailed: false, balance: "125000000000" });
+    await reviews(page, "Shielded");
+  });
+
+  test("a wallet looked through at an earlier start, with nothing found, pays a username at once, also once it is authorized", async ({ page }) => {
+    await open(page, "a username");
+    await shielded(page, { lookedBefore: true });
+    await looking(page);
+    await send(page, "a username", "0.5");
+    await expect(page.getByText("receives this at a public Dash address")).toBeVisible();
+    await reviews(page, "Dash wallet");
+    await sends(page);
+  });
+
+  test("where it can't be read whether the wallet was looked through, a username waits", async ({ page }) => {
+    await open(page, "a username");
+    await shielded(page, { lookedBefore: null });
+    await looking(page);
+    await record(page);
+    await send(page, "a username", "0.5");
+    await waits(page, SYNCS);
+    expect((await seen(page)).dash).toBe(false);
+  });
+
+  test("a first look soon done: the form doesn't say how to pay a username without it", async ({ page }) => {
+    await open(page, "a username");
+    const look = await looking(page);
+    await record(page);
+    await send(page, "a username", "0.5");
+    await waits(page, SHORT);
+    await page.waitForTimeout(1_000);
+    await look({ ready: true, balance: "125000000000" });
+    await reviews(page, "Shielded");
+    expect(await seen(page)).toEqual({ dash: false, said: false });
+  });
+
+  test("the Dash wallet picked under From pays a username before the first look, its review names it and stays as the look ends, and it stays picked", async ({ page }) => {
+    await open(page, "a username");
+    const look = await looking(page);
+    await send(page, "a username", "0.5");
+    await waits(page, SHORT);
+    if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
+    await page.getByTestId("pay-from-core").click();
+    await reviews(page, "Dash wallet");
+    const sheet = page.locator(".sheet").last();
+    const reviewed = await sheet.innerText();
+    await look({ ready: true, balance: "125000000000" });
+    await page.waitForTimeout(1_000);
+    expect(await sheet.innerText()).toBe(reviewed);
+    await sheet.locator(".sheet-close").click();
+    await expect(page.locator(".sheet")).toHaveCount(0);
+    await reviews(page, "Dash wallet");
+  });
+
+  /** All of the Dash wallet's Dash is in Mixed (or every `nth` coin of it), and nothing is on Platform. */
+  const allMixed = (page: Page, nth = 1) =>
+    page.evaluate((nth) => {
+      const f = window.__dwFixture!;
+      const w = f.world.wallets[0];
+      const network = f.world.launch.network.dirName;
+      const { walletId } = w.summary;
+      w.coins = w.coins.map((c, i) => (i % nth ? c : { ...c, coinjoinDenominated: true, coinjoinRounds: 4, spendable: true, confirmations: 10 }));
+      f.world.coinjoin.mixers[walletId] = {
+        state: "mixing", stopReason: null, status: { kind: "idle" },
+        progress: { overallPercent: 100, denominatedPercent: 100, partiallyMixedPercent: 100, mixedPercent: 100, averageRounds: 4 },
+        sessions: [], queueSize: 0,
+      } as never;
+      f.emit({ kind: "coinJoin", network, walletId });
+      f.emit({ kind: "balances", network, walletId, balances: null });
+    }, nth);
+  for (const before of [false, true])
+    test(`with all Dash in Mixed a username waits for the first look too${before ? ", entered after an address the form pays from Mixed" : ""}`, async ({ page }) => {
+      await open(page, "a username");
+      await allMixed(page);
+      const look = await looking(page);
+      await record(page);
+      if (before) {
+        await send(page, "a Dash address", "0.05");
+        // A phone's form doesn't start on Mixed.
+        await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", phone ? "core" : "mixed");
+        await page.getByTestId("pay-address").fill(TO["a username"]);
+      } else await send(page, "a username", "0.05");
+      await waits(page, SYNCS);
+      expect((await seen(page)).dash).toBe(false);
+      await look({ ready: true, balance: "125000000000" });
+      if ((await page.getByTestId("pay-amount").inputValue()) === "") await page.getByTestId("pay-amount").fill("0.05");
+      await reviews(page, "Shielded");
+    });
+
+  test("Max of the Dash wallet, taken before anybody was entered, doesn't carry over to a username that waits", async ({ page }) => {
+    await open(page, "a username");
+    const look = await looking(page);
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue(/^30/);
+    await page.getByTestId("pay-address").fill(TO["a username"]);
+    await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("pay-amount")).not.toHaveValue(/^30/);
+    await expect(review(page)).toBeDisabled();
+    await expect(says(page)).not.toContainText(/fee|Total/i);
+    await look({ ready: true, balance: "125000000000" });
+    await page.getByTestId("pay-amount").fill("0.5");
+    await reviews(page, "Shielded");
+  });
+
+  test("Max of the Dash wallet stays for a username whose addresses are read late and who has no Shielded one", async ({ page }) => {
+    await open(page, "a username");
+    await looking(page);
+    await page.evaluate((id) => {
+      const { world } = window.__dwFixture!;
+      world.dashpay.tips![id] = { ...world.dashpay.tips![id], shielded: null };
+    }, IDENTITY.mallory);
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue(/^30/);
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true));
+    await page.getByTestId("pay-address").fill(TO["a username"]);
+    await expect(page.getByTestId("pay-payee-name")).toContainText("Mallory");
+    await page.waitForTimeout(1_000);
+    await release.evaluate((go) => go());
+    await expect(page.getByTestId("pay-recipient-note")).toContainText("public Dash address");
+    await expect(page.getByTestId("pay-amount")).toHaveValue(/^30/);
+    await expect(review(page)).toBeEnabled();
+  });
+
+  // Advanced is laid out otherwise on a phone; the form behind it is one.
+  if (!phone) {
+    const fee = async (page: Page) => {
+      await openPaySection(page, "pay-more-options");
+      await page.getByTestId("fee-custom").check();
+      await page.getByTestId("fee-rate").fill("0.0001");
+    };
+    for (const [what, set] of [
+      ["a fee rate", fee],
+      ["Mixed, under Advanced", async (page: Page) => {
+        await openPaySection(page, "pay-more-options");
+        await page.getByTestId("coin-choice-mixed").check();
+      }],
+    ] as const)
+      test(`${what}, chosen for an address, doesn't pay a username entered after it before the first look`, async ({ page }) => {
+        await open(page, "a username");
+        const look = await looking(page);
+        await record(page, true);
+        await send(page, "a Dash address", "0.05");
+        await expect(review(page)).toBeEnabled();
+        await set(page);
+        await page.getByTestId("pay-address").fill(TO["a username"]);
+        await waits(page, SYNCS);
+        expect((await seen(page)).dash).toBe(false);
+        await look({ ready: true, balance: "125000000000" });
+        await reviews(page, "Shielded");
+      });
+
+    const PEOPLE = { Mallory: "mallory", Marta: "marta" } as const;
+    type Name = keyof typeof PEOPLE;
+    const publishes = (page: Page, name: Name, shielded: boolean) =>
+      page.evaluate(([id, shielded]) => {
+        window.__dwFixture!.world.dashpay.tips![id] = { revision: "1", core: "y" + "b".repeat(33), platform: null, shielded: shielded ? "tdash1z" + "p".repeat(76) : null };
+      }, [IDENTITY[PEOPLE[name]], shielded] as const);
+    const enters = async (page: Page, name: Name) => {
+      await page.getByTestId("pay-address").fill(`dashpay://user?id=${IDENTITY[PEOPLE[name]]}&username=${PEOPLE[name]}`);
+      await expect(page.getByTestId("pay-payee-name")).toContainText(PEOPLE[name], { ignoreCase: true });
+    };
+    const advanced = (page: Page) => openPaySection(page, "pay-more-options");
+    const CHOICES = {
+      "Mixed alone": {
+        pick: async (page: Page) => { await advanced(page); await page.getByTestId("coin-choice-mixed").check(); },
+        kept: async (page: Page) => { await expect(page.getByTestId("coin-choice-mixed")).toBeChecked(); await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed"); },
+        gone: (page: Page) => expect(page.getByTestId("coin-choice-any")).toBeChecked(),
+      },
+      "a fee rate": {
+        pick: fee,
+        kept: async (page: Page) => { await expect(page.getByTestId("fee-custom")).toBeChecked(); await expect(page.getByTestId("fee-rate")).toHaveValue("0.0001"); },
+        gone: (page: Page) => expect(page.getByTestId("fee-custom")).not.toBeChecked(),
+      },
+      Max: {
+        pick: async (page: Page) => { await page.getByTestId("pay-max").click(); await expect(page.getByTestId("pay-amount")).toHaveValue(/^\d/); },
+        kept: (page: Page) => expect(page.getByTestId("pay-amount")).toHaveValue(/^\d/),
+        gone: (page: Page) => expect(page.getByTestId("pay-amount")).toHaveValue(""),
+      },
+    };
+    /** Half of the Dash wallet's Dash is in Mixed, so the form starts on neither by itself; the first look isn't done. */
+    const empty = async (page: Page) => {
+      await open(page, "a username");
+      await allMixed(page, 2);
+      const look = await looking(page);
+      await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+      return look;
+    };
+    for (const [what, { pick, kept, gone }] of Object.entries(CHOICES)) {
+      for (const late of [false, true])
+        test(`${what}, chosen before anybody is entered, stays for a username without a Shielded address${late ? " whose addresses are read late" : ""}, and for the next one`, async ({ page }) => {
+          await empty(page);
+          for (const name of ["Mallory", "Marta"] as const) await publishes(page, name, false);
+          await pick(page);
+          const release = late ? await page.evaluateHandle(() => window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true)) : null;
+          await enters(page, "Mallory");
+          await page.waitForTimeout(1_000);
+          await kept(page);
+          await release?.evaluate((go) => go());
+          await expect(page.getByTestId("pay-recipient-note")).toContainText("@mallory receives this at a public Dash address");
+          await page.waitForTimeout(500);
+          await kept(page);
+          await page.getByRole("button", { name: "Clear recipient" }).click();
+          await enters(page, "Marta");
+          await expect(page.getByTestId("pay-recipient-note")).toContainText("@marta receives this at a public Dash address");
+          await page.waitForTimeout(500);
+          await kept(page);
+        });
+
+      test(`${what}, chosen before anybody is entered, ${what === "Max" ? "goes for" : "pays"} a username with a Shielded address${what === "Max" ? "" : " before the first look, and goes for the next one"}`, async ({ page }) => {
+        const look = await empty(page);
+        for (const name of ["Mallory", "Marta"] as const) await publishes(page, name, true);
+        await pick(page);
+        await enters(page, "Mallory");
+        if (what === "Max") await gone(page);
+        else {
+          await expect(page.getByTestId("pay-recipient-note")).toContainText("@mallory receives this at a public Dash address");
+          await page.waitForTimeout(500);
+          await kept(page);
+          await expect(says(page)).not.toContainText("Shielded");
+        }
+        await page.getByRole("button", { name: "Clear recipient" }).click();
+        await enters(page, "Marta");
+        await page.getByTestId("pay-amount").fill("0.05");
+        await waits(page, SYNCS);
+        if (what !== "Max") await gone(page);
+        await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+        await look({ ready: true, balance: "125000000000" });
+        await reviews(page, "Shielded");
+      });
+    }
+
+    test("a fee rate chosen for a username pays them from the Dash wallet before the first look, also once it is authorized", async ({ page }) => {
+      await open(page, "a username");
+      await looking(page);
+      await send(page, "a username", "0.05");
+      await waits(page, SHORT);
+      await fee(page);
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+      await reviews(page, "Dash wallet");
+      await sends(page);
+    });
+
+    test("a fee rate chosen for a username and given up again counts for nothing: Mixed that the form starts on later gives way to them", async ({ page }) => {
+      await open(page, "a username");
+      await allMixed(page);
+      const look = await looking(page);
+      await send(page, "a username", "0.05");
+      await waits(page, SHORT);
+      await fee(page);
+      await expect(page.getByTestId("pay-from")).not.toHaveAttribute("data-source", "auto");
+      await page.getByTestId("fee-choice").getByRole("radio").first().check();
+      await waits(page, SYNCS);
+      await page.getByRole("button", { name: "Clear recipient" }).click();
+      await page.getByTestId("pay-address").fill(TO["a Dash address"]);
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed");
+      await page.getByTestId("pay-address").fill(TO["a username"]);
+      await waits(page, SYNCS);
+      await look({ ready: true, balance: "125000000000" });
+      await reviews(page, "Shielded");
+    });
+
+    test("a fee rate typed for a username while another one's is still there is for them", async ({ page }) => {
+      await empty(page);
+      for (const name of ["Mallory", "Marta"] as const) await publishes(page, name, true);
+      await enters(page, "Mallory");
+      await page.getByTestId("pay-amount").fill("0.05");
+      await fee(page);
+      await expect(page.getByTestId("pay-recipient-note")).toContainText("@mallory receives this at a public Dash address");
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("dashpay_tip_addresses", undefined, true));
+      await page.getByRole("button", { name: "Clear recipient" }).click();
+      await enters(page, "Marta");
+      await page.getByTestId("fee-rate").fill("0.0002");
+      await page.waitForTimeout(500);
+      await release.evaluate((go) => go());
+      await expect(page.getByTestId("pay-recipient-note")).toContainText("@marta receives this at a public Dash address");
+      await page.waitForTimeout(500);
+      await expect(page.getByTestId("fee-rate")).toHaveValue("0.0002");
+      await expect(page.getByTestId("fee-custom")).toBeChecked();
+    });
+
+    test("coins chosen for a username and given up again leave them to the first look", async ({ page }) => {
+      await open(page, "a username");
+      const look = await looking(page);
+      await send(page, "a username", "0.05");
+      await waits(page, SHORT);
+      await openPaySection(page, "pay-more-options");
+      await page.getByTestId("coin-choice-selected").check();
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+      const coins = page.locator(".sheet");
+      if (await coins.count()) await coins.last().locator(".sheet-close").click();
+      await page.getByTestId("coin-choice-any").check();
+      await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+      await waits(page, SYNCS);
+      await look({ ready: true, balance: "125000000000" });
+      await reviews(page, "Shielded");
+    });
+  }
+
+  test("Mixed picked under From pays a username before the first look", async ({ page }) => {
+    await open(page, "a username");
+    await allMixed(page);
+    await looking(page);
+    await send(page, "a username", "0.05");
+    await waits(page, SHORT);
+    if (phone) await page.getByTestId("pay-from").locator(".fold-row").click();
+    await page.getByTestId("pay-from-mixed").click();
+    await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "mixed");
+    // What Mixed itself says of that amount: nothing waits for Shielded any more.
+    await expect(says(page)).toContainText("Mixed coins are spent whole");
+    await expect(says(page)).not.toContainText("Shielded");
+  });
+
+  test("a payment to a Shielded address waits for the first look, and isn't told to choose the Dash wallet", async ({ page }) => {
+    await open(page, "a Shielded address");
+    const look = await looking(page);
+    await record(page);
+    await send(page, "a Shielded address", "0.5");
+    await waits(page, OWN);
+    await page.waitForTimeout(4_000);
+    await waits(page, OWN);
+    expect(await seen(page)).toEqual({ dash: false, said: false });
+    await look({ ready: true, balance: "125000000000" });
+    await reviews(page, "Shielded");
+  });
+
+  for (const to of ["a Dash address", "a contact"] as const)
+    test(`a payment to ${to} doesn't wait for the first look, and its review names the Dash wallet`, async ({ page }) => {
+      await open(page, to);
+      await looking(page);
+      await send(page, to, "0.5");
+      await reviews(page, "Dash wallet");
     });
 
   test("the first look done, but its answer not here yet: the form waits for it", async ({ page }) => {

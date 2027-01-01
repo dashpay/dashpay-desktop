@@ -664,7 +664,7 @@ attempt doesn't resurrect them.
 - **Q8: approved.** The row holding a contended lock keeps the value. The signer that doesn't hold it closes as `Cancelled(funded_elsewhere)` (§5.2c).
 - **Q9, Q10: routed to P2b as required.** Tombstones survive `erase_wallet`. The funding permit refuses any step with tombstones (`StepCancelled`), and E0-04's H12 gets the matching exception.
 - **Q11: a release gate.** P2b and DP1-02 ship in the same release at dispatch schema ≥ 6 (≥ 7 since P2b r6, DEC-191). No release ships one without the other. This is recorded in the program's decision log.
-- **Q12: accepted as a residual.** An identity outside discovery's gap leaves the row waiting with `RegistrationWait::Network`. The UI explains it, and widening discovery is a BACKLOG item.
+- **Q12: accepted as a residual.** An identity outside discovery's gap leaves the row waiting with `RegistrationWait::Network`. The UI explains it, and widening discovery is for later.
 - **Q13: P2b derives C4's reading.** One source of truth. P2b's status for a flagged step with tombstones and no signed lock is resolved, and DP1-02 reads it rather than overriding P2b. P2b's gate and events agree with it by construction.
 - **Q14: close the row** (`Cancelled(funding_cancelled)`), as rev2 has it. P2b doesn't replace stale markers.
 - **Before implementation:** update the model check (`docs/design/checks/dp1_02_ownership_model.py`) to rev2 and run it with the §11.1 mutations, bounded so it finishes. Then a narrow Sol design r2.

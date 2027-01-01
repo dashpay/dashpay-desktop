@@ -905,8 +905,10 @@ call permit when its task lands.
   the input is not credited again while its spend is observed (key-wallet `take_in_output`). The chunk's other
   coins stay held and its bytes are sent again. There is no in-app way out short of removing the wallet: its
   removal deletes the wallet's app rows, the sweep records with them (dw-appdb `delete_wallet_rows`), and an
-  import from the seed starts without them (`a_winner_mined_again_after_a_fork_leaves_its_chunk_pending`). The
-  dead-tx unit's explicit "forget this chunk" is the light way out (BACKLOG). Fail closed.
+  import from the seed starts without them (`a_winner_mined_again_after_a_fork_leaves_its_chunk_pending`). Fail
+  closed. To the user: a part of "Move mixed coins" whose outcome the wallet cannot learn stays pending, its coins stay
+  held, and the app keeps sending it again. The way out is to remove the wallet and import it again from its recovery
+  phrase. An action in the app that gives up such a part is not built.
 - A top-up step has no funding key of its own after a lost journal: the draft's own key is a registration's, and
   every top-up of an identity shares one key. Until the credit task gives top-ups their own key,
   `funding_call_permit` refuses `topup/...` steps (review M-3); `dispatch_status` still answers them.
