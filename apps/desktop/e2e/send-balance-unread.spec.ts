@@ -228,6 +228,50 @@ test("another read leaves the focus where it goes on", async ({ page }) => {
   await expect(page.getByTestId("pay-amount")).toBeFocused();
 });
 
+test("the balance read again by itself leaves the focus on the button, which can be pressed meanwhile", async ({ page }) => {
+  await open(page, "fails");
+  await enter(page, user("mallory"));
+  await page.getByTestId("pay-amount").fill("0.0125");
+  const again = page.getByTestId("shielded-missing-again");
+  // The form moves the focus to the amount a frame after they are found, which a slow machine draws late.
+  await page.waitForTimeout(700);
+  await expect(page.getByTestId("earlier-text")).toHaveCount(0);
+  await expect(again).toBeEnabled();
+  const reads = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shielded_status").length);
+  const before = await reads();
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_status", undefined, true));
+  await again.focus();
+  await expect.poll(reads, { timeout: 20_000 }).toBeGreaterThan(before);
+  await expect(again).toBeEnabled();
+  await expect(again).toBeFocused();
+  // Pressed now, it waits for the read that runs, which fails too.
+  await page.keyboard.press("Enter");
+  await expect(again).toBeDisabled();
+  await release.evaluate((go) => go());
+  await expect(again).toBeEnabled();
+  await expect(again).toBeFocused();
+  await page.evaluate(() => window.__dwFixture!.fail("shielded_status", null));
+  await page.keyboard.press("Enter");
+  await expect(missing(page)).toHaveCount(0);
+  await expect(page.getByTestId("pay-amount")).toBeFocused();
+});
+
+test("a balance read by itself after all takes the button away, and the focus goes on to the amount, also in a form opened for them", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-registered", "light", "&fail=shielded_status:feature"));
+  await page.getByTestId("shortcut-send").waitFor();
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "contacts" }));
+  await page.getByTestId("contact-row").filter({ hasText: "Bob Builder" }).first().click();
+  await page.getByTestId("send-tip").click();
+  await page.getByTestId("pay-amount").fill("0.0125");
+  const again = page.getByTestId("shielded-missing-again");
+  await expect(again).toBeEnabled();
+  await page.waitForTimeout(300);
+  await again.focus();
+  await page.evaluate(() => window.__dwFixture!.fail("shielded_status", null));
+  await expect(missing(page)).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.getByTestId("pay-amount")).toBeFocused();
+});
+
 test("Shielded picked for them is waited for, and with an empty Dash wallet no other way is named", async ({ page }) => {
   await open(page, "fails", 0);
   await enter(page, user("mallory"));
