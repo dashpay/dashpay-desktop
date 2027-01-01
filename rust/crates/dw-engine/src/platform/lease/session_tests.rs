@@ -1919,7 +1919,8 @@ fn mode_b_a_funding_permit_counts_its_signer_and_the_facade_reads_its_status() {
     let too_much = f.engine.block_on(s.funding_call_permit(
         &l,
         "create_funded_asset_lock_proof",
-        1_000_000 - fee + 1,
+        // All of it, with nothing left for the identity step.
+        1_000_000 - fee,
         STEP.into(),
         key,
         f.fence(),
