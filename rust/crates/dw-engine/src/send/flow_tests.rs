@@ -10565,6 +10565,42 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     assert_eq!(unstored(true, false), 1);
     assert_eq!(unstored(false, true), 1);
 
+    // What its coins are can't be read, before it is stored as sent.
+    let unread = |reads: &str, sent_before: bool| {
+        let (draft, payment) = signed(&[first, second, third]).unwrap();
+        if sent_before {
+            mark(&payment, Some("1"));
+        }
+        if reads == "coins" {
+            let (scope, key) = (dw_appdb::GLOBAL_SCOPE, crate::coins::DUST_PROTECTION_KEY);
+            db.execute(
+                "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, 'damaged')",
+                [scope, key],
+            )
+            .unwrap();
+        } else {
+            dw_appdb::fault::arm(
+                &path,
+                "settings.read_senttx:",
+                dw_appdb::fault::Stage::Before,
+            );
+        }
+        let sent = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
+        assert!(
+            matches!(sent, Err(EngineError::Storage(_))),
+            "{reads}: {sent:?}"
+        );
+        let damaged = "DELETE FROM settings_kv WHERE value = 'damaged' OR key LIKE 'sent%'";
+        db.execute_batch(damaged).unwrap();
+        let kept = held(&payment);
+        f.session.spends.forget_wallet(&device);
+        kept
+    };
+    for reads in ["coins", "payments"] {
+        assert_eq!(unread(reads, false), 0, "{reads}");
+        assert_eq!(unread(reads, true), 1, "{reads}");
+    }
+
     let (draft, payment) = signed(&[first, second, third]).unwrap();
     f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
 }
