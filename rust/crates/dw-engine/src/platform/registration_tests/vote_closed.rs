@@ -467,10 +467,15 @@ fn a_row_held_for_the_network_asks_about_the_vote_after_the_wait() {
             let phase = f.row(draft).phase;
             format!("{what}: {calls} bring-ups, SPV {spv:?}, startup {startup:?}, row {phase}")
         };
-        // A rerun asked for before is asked for again only 5 s later.
+        // A rerun asked for before SPV runs is asked for again only 5 s later,
+        // and one asked for before the supervisor listens waits for that.
         eventually_or(
             || format!("SPV; {}", so_far()),
             || f.session.spv_state().unwrap() == SpvState::Running,
+        );
+        eventually_or(
+            || format!("the supervisor; {}", so_far()),
+            || f.session.platform.look_awaits_sync.load(Ordering::SeqCst) > 0,
         );
         eventually("the wait for the network", || {
             f.session.dashpay_startup(&f.wallet).unwrap().startup
@@ -511,13 +516,13 @@ fn a_row_held_for_the_network_asks_about_the_vote_after_the_wait() {
         f.engine.block_on(f.engine.shutdown()).unwrap();
     };
     for closes in [true, false] {
-        std::thread::scope(|s| {
-            for way in PAYING {
-                for prepared in [false, true] {
+        for prepared in [false, true] {
+            std::thread::scope(|s| {
+                for way in PAYING {
                     s.spawn(move || held(way, prepared, closes));
                 }
-            }
-        });
+            });
+        }
     }
 }
 
