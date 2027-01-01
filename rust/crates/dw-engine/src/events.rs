@@ -718,6 +718,9 @@ pub(crate) struct SessionHub {
     peers_up: OnceLock<Box<dyn Fn() + Send + Sync>>,
     accepted: OnceLock<Box<dyn Fn(Txid) + Send + Sync>>,
     look_again: Mutex<HashSet<(WalletId, u32)>>,
+    /// The wallets whose balances a funding's temporary locks lower
+    /// ([`Self::hold_balance`]).
+    balance_held: Mutex<HashSet<WalletId>>,
     /// The wallets whose abandoned asset locks miss evidence (`crate::settled`).
     pub(crate) awaits_evidence: crate::settled::AwaitsEvidence,
     /// Reads a wallet's balances again from the manager, after the event
@@ -1321,6 +1324,7 @@ impl SessionHub {
             peers_up: OnceLock::new(),
             accepted: OnceLock::new(),
             look_again: Mutex::default(),
+            balance_held: Mutex::default(),
             awaits_evidence: Default::default(),
             balance_reread: OnceLock::new(),
             replaced_claims: OnceLock::new(),
@@ -2497,6 +2501,9 @@ impl SessionHub {
     /// the excluded coins' share, and announces them when they differ.
     pub(crate) fn publish_core_balance(&self, id: WalletId, core: &ManagedWalletInfo) {
         let _reading = lock(&self.unloaded);
+        if self.balance_held(&id) {
+            return;
+        }
         let excluded = self.excluded_share(id, core);
         let held = self.restore_held_in(id, core, &excluded);
         let (balance, accounts) = (core.balance(), core.account_balances());
@@ -3004,12 +3011,28 @@ impl SessionHub {
         }
     }
 
+    /// A funding locks coins of `id` for its build alone: until
+    /// [`Self::let_go_of_balance`], no balance is taken, neither an event's nor
+    /// a read's. Both are called under the manager's write lock, with the
+    /// locks; the release then hands over the balances.
+    pub(crate) fn hold_balance(&self, id: WalletId) {
+        lock(&self.balance_held).insert(id);
+    }
+
+    pub(crate) fn let_go_of_balance(&self, id: &WalletId) {
+        lock(&self.balance_held).remove(id);
+    }
+
+    fn balance_held(&self, id: &WalletId) -> bool {
+        lock(&self.balance_held).contains(id)
+    }
+
     /// Applies a wallet event's balance snapshot. Returns whether the
     /// visible balances changed.
     ///
     /// A snapshot with locked coins may have been taken while a funding
-    /// held its temporary locks, and applied after they were released: the
-    /// balances are read again once it is.
+    /// held its temporary locks ([`Self::hold_balance`]), and come after they
+    /// were released: it is not applied, and the balances are read again.
     ///
     /// The snapshot comes without the excluded coins' share
     /// (`crate::withhold`): while the wallet may hold some, it is not
@@ -3021,9 +3044,12 @@ impl SessionHub {
         balance: &WalletCoreBalance,
         accounts: &BTreeMap<AccountType, WalletCoreBalance>,
     ) -> bool {
-        let reread = self.balance_reread.get();
-        if let Some(reread) = reread
-            && self.may_withhold(&id)
+        if self.balance_held(&id) {
+            return false;
+        }
+        let locked = balance.locked() > 0 || accounts.values().any(|b| b.locked() > 0);
+        if let Some(reread) = self.balance_reread.get()
+            && (locked || self.may_withhold(&id))
         {
             reread(id);
             return false;
@@ -3077,7 +3103,7 @@ impl SessionHub {
         let unloaded = self.unloaded.lock().unwrap_or_else(|p| p.into_inner());
         #[cfg(test)]
         (self.rereads_at_guard).fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        if unloaded.contains(&id) {
+        if unloaded.contains(&id) || self.balance_held(&id) {
             return;
         }
         let excluded = self.excluded_share(id, core);
@@ -3105,6 +3131,19 @@ impl SessionHub {
         };
         #[cfg(test)]
         self.balance_write_pause();
+        if self.balance_held(&id) {
+            self.update_wallet_state(id, |s| {
+                let (balance, accounts) = (s.balance, std::mem::take(&mut s.accounts));
+                let excluded = std::mem::take(&mut s.excluded);
+                s.take_core(WalletState {
+                    balance,
+                    accounts,
+                    excluded,
+                    ..read
+                });
+            });
+            return;
+        }
         self.update_wallet_state(id, |s| s.take_core(read));
         self.release_settled(id, waiting);
     }
@@ -5959,6 +5998,32 @@ mod tests {
         hub.apply_wallet_event(&block(504, 3 * COIN));
         assert_eq!(shown().confirmed, 3 * COIN);
         assert_eq!(rereads.load(SeqCst), 2);
+    }
+
+    /// A wallet's held balance takes no event, and no other wallet waits for it.
+    #[test]
+    fn a_held_balance_holds_no_other_wallets() {
+        const COIN: u64 = 100_000_000;
+        const OTHER: WalletId = WalletId([0x77; 32]);
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let heard = |id: WalletId| {
+            hub.apply_wallet_event(&WalletEvent::TransactionDetected {
+                locked_outpoints: Vec::new(),
+                wallet_id: id.0,
+                record: Box::new(seen(&tx(1), TransactionContext::Mempool)),
+                balance: WalletCoreBalance::new(0, COIN, 0, 0),
+                account_balances: BTreeMap::new(),
+                addresses_derived: Vec::new(),
+            });
+            hub.wallet_state(&id).map(|s| s.balances().unconfirmed)
+        };
+        hub.update_wallet_state(W, |_| {});
+        hub.update_wallet_state(OTHER, |_| {});
+        hub.hold_balance(W);
+        assert_eq!(heard(W), Some(0));
+        assert_eq!(heard(OTHER), Some(COIN));
+        hub.let_go_of_balance(&W);
+        assert_eq!(heard(W), Some(COIN));
     }
 
     /// Coins a transaction in a block spends leave the displayed balance and

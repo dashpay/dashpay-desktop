@@ -833,6 +833,23 @@ describe("mixed coins in a transfer from the Dash wallet", () => {
     expect(t.isMax("coreToShielded")).toBe(false);
   });
 
+  it("Max says how much of it is mixed, from its quote and only while it holds", async () => {
+    const { t, quotes, shielded } = model();
+    const quote = (mixedDuffs: number) => ({ ...(coreMaxQuote(199_998_956) as ShieldQuote), max: { ...(coreMaxQuote(199_998_956) as ShieldQuote).max!, mixedDuffs } });
+    t.start("coreToShielded");
+    t.setIncludeMixed(true);
+    for (const mixed of [30_000_300, 0]) {
+      quotes.shieldQuote.mockResolvedValue(quote(mixed));
+      await t.max("coreToShielded", 3_400_000_000, (d) => shielded.setText(String(d)), String);
+      expect(t.isMax("coreToShielded")).toBe(true);
+      expect(t.mixedInMax("coreToShielded")).toBe(mixed);
+    }
+    quotes.shieldQuote.mockResolvedValue(quote(30_000_300));
+    await t.max("coreToShielded", 3_400_000_000, (d) => shielded.setText(String(d)), String);
+    shielded.setText("1");
+    expect(t.mixedInMax("coreToShielded")).toBe(0);
+  });
+
   it("a Max still being read when the switch flips fills nothing: it was read under the other setting", async () => {
     const { t, quotes, shielded } = model();
     let answer!: (q: ShieldQuote) => void;

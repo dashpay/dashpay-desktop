@@ -1080,6 +1080,8 @@ impl StuckFundingRefusal {
 /// Result of [`LeaseTable::check_stuck_funding_for_repair`].
 pub(crate) struct StuckFundingCheck {
     pub(crate) locks: Vec<(Txid, Vec<OutPoint>)>,
+    /// The coins earlier self-spends of the step took of its locks.
+    pub(crate) paid_back: HashSet<OutPoint>,
     pub(crate) other_lock_inputs: HashSet<OutPoint>,
 }
 
@@ -1107,6 +1109,22 @@ pub(super) fn conflict_locks(
     locks
 }
 
+/// What a lock of an amount costs at most ([`NetworkSession::lock_fee`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LockFee {
+    pub(crate) duffs: u64,
+    /// How many coins it needs, when that is more than a lock may spend.
+    pub(crate) too_many: Option<usize>,
+}
+
+/// [`LeaseTable::locks_taken_back`] (J).
+fn locks_taken_back(i: &Inner, wallet: WalletId) -> HashSet<Txid> {
+    (i.fence.funding_steps_of(&wallet).into_iter())
+        .filter(|step| repaired(i, wallet, step))
+        .flat_map(|step| i.fence.signed_locks(&wallet, &step).iter().map(|l| l.txid))
+        .collect()
+}
+
 /// Inputs held by pending tracked locks or unresolved funding steps of
 /// `wallet` other than `step`'s own locks (`own`).
 fn other_pending_lock_inputs(
@@ -1117,8 +1135,9 @@ fn other_pending_lock_inputs(
 ) -> HashSet<OutPoint> {
     let mut out = HashSet::new();
     if let Some(snap) = i.mode_b.snapshots.get(&wallet) {
+        let taken_back = locks_taken_back(i, wallet);
         for r in &snap.rows {
-            if r.status.pending() && !own.contains(&r.txid) {
+            if r.status.pending() && !own.contains(&r.txid) && !taken_back.contains(&r.txid) {
                 out.extend(r.inputs.iter().copied());
             }
         }
@@ -1426,8 +1445,15 @@ impl LeaseTable {
             let locks = conflict_locks(i, wallet, step);
             let own: HashSet<Txid> = locks.iter().map(|(t, _)| *t).collect();
             let other_lock_inputs = other_pending_lock_inputs(i, wallet, step, &own);
+            let spends = i.fence.call_step_info(&wallet, step).self_spends;
+            let paid_back = (spends.into_iter())
+                .filter_map(|s| s.conflicts)
+                .flatten()
+                .map(|(_, coin)| coin)
+                .collect();
             Ok(StuckFundingCheck {
                 locks,
+                paid_back,
                 other_lock_inputs,
             })
         })
@@ -2112,6 +2138,13 @@ impl LeaseTable {
         })
     }
 
+    /// The locks of `wallet` that can't confirm any more: a payment of Repair
+    /// in a ChainLocked block spent a coin of each ([`repaired`]), which a
+    /// restart still knows. Nothing holds their other coins.
+    pub(crate) fn locks_taken_back(&self, wallet: WalletId) -> HashSet<Txid> {
+        self.with_j(|i, _| locks_taken_back(i, wallet))
+    }
+
     /// Whether the dispatch journal is read: until it is,
     /// [`Self::unresolved_lock_inputs`] knows no hold (review Opus closure
     /// C-1), so the unattended spenders spend nothing.
@@ -2591,19 +2624,40 @@ impl NetworkSession {
         .map(Some)
     }
 
-    /// E0-04 §2a.3's `fee_bound_worst` for `wallet_id`: the fee of an asset
-    /// lock spending every coin of its funding accounts
-    /// ([`crate::fees::asset_lock_fee_bound`]). Computed outside J; the
+    /// E0-04 §2a.3's `fee_bound_worst` for a lock of `duffs`: the most it
+    /// costs from the coins it takes ([`CoinSnapshot::lock_coins`]).
+    /// The permit refuses a build that costs more
+    /// ([`super::CallPermit::funding_signer`]). Computed outside J; the
     /// funding gate only compares.
-    pub(crate) async fn fee_bound_worst(&self, wallet_id: WalletId) -> Result<u64, PlatformError> {
-        let wallet = self.wallet(&wallet_id).await?;
-        Ok(crate::fees::asset_lock_fee_bound(
-            crate::coins::funding_coin_count(&wallet).await?,
-        ))
+    ///
+    /// [`CoinSnapshot::lock_coins`]: crate::coins::CoinSnapshot::lock_coins
+    pub(crate) async fn fee_bound_worst(
+        &self,
+        wallet_id: WalletId,
+        duffs: u64,
+    ) -> Result<u64, PlatformError> {
+        let fence = self.coin_fence(wallet_id).await?;
+        Ok(self.fenced_coins(&fence).await?.lock_coins(duffs).1)
+    }
+
+    /// [`Self::fee_bound_worst`] with whether the lock needs more coins than
+    /// it may spend.
+    pub(crate) async fn lock_fee(
+        &self,
+        wallet_id: WalletId,
+        duffs: u64,
+    ) -> Result<LockFee, PlatformError> {
+        let fence = self.coin_fence(wallet_id).await?;
+        let policy = self.fenced_coins(&fence).await?.funding_policy();
+        let lock = crate::fees::asset_lock_coins(&policy.free, duffs);
+        Ok(LockFee {
+            duffs: lock.fee,
+            too_many: lock.too_many(),
+        })
     }
 
     /// Takes a Mode B funding call's permit (§2a.3): the quote is `amount`
-    /// plus the wallet's `fee_bound_worst`, the wallet's tracked rows are
+    /// plus its `fee_bound_worst`, the wallet's tracked rows are
     /// read first, so the gate decides on fresh rows, and the step's marker
     /// is durable when it returns. DP1-02's registration and top-up
     /// funding take their permits here.
@@ -2671,21 +2725,30 @@ impl NetworkSession {
 
     /// [`Self::funding_call_permit`] for a lock of coins the user chose
     /// (`coin_choice.rs`): the quote is `amount` plus `fee_bound`, the fee
-    /// bound of a lock spending every chosen coin, not the wallet's.
+    /// bound of `coins`, those of them it takes. The others stay locked until
+    /// `fence` drops (`None`, for tests: they don't).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn chosen_call_permit(
         &self,
         lease: &Lease,
         label: impl Into<String>,
         (amount, fee_bound): (u64, u64),
+        coins: Option<&[OutPoint]>,
         step: String,
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        if let Some(coins) = coins {
+            let snapshot = self.fenced_coins(&fence).await?;
+            self.exclude_unchosen_under_fence(&fence, &snapshot, &coins.iter().copied().collect())
+                .await?;
+        }
         self.quoted_funding_call_permit(lease, label, amount, Some(fee_bound), step, key, fence)
             .await
     }
 
-    /// The permit of all three: `fee_bound_worst` the wallet's when `None`.
+    /// The permit of all three. `fee_bound_worst` the amount's when `None`:
+    /// the wallet's other coins then stay locked until `fence` drops.
     #[allow(clippy::too_many_arguments)]
     async fn quoted_funding_call_permit(
         &self,
@@ -2702,7 +2765,13 @@ impl NetworkSession {
         let wallet = lease.wallet();
         let fee_bound_worst = match fee_bound_worst {
             Some(bound) => bound,
-            None => self.fee_bound_worst(wallet).await?,
+            None => {
+                let snapshot = self.fenced_coins(&fence).await?;
+                let (coins, fee) = snapshot.lock_coins(amount);
+                self.exclude_unchosen_under_fence(&fence, &snapshot, &coins)
+                    .await?;
+                fee
+            }
         };
         if !self.leases.refresh_funding(wallet).await {
             return Err(LeaseError::FundingBlocked(FundingBlock::RowsUnknown).into());

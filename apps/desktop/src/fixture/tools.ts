@@ -15,8 +15,8 @@ import { SHIELD_STEP } from "./shielded";
 import { FIXTURE_DATA_DIR } from "./settings";
 import { FIXTURE_NOW, makeIds, prng, secs, TIP } from "./wallet";
 
-/** Every spendable coin of the wallet's main balance: what Repair's self-spend for a shield takes. */
-const mainBalanceCoins = (w: FixtureWallet) => w.coins.filter((u) => u.spendable && !u.coinjoinDenominated && u.coinjoinRounds === null);
+/** What Repair spends of the main balance: one coin of the lock, its largest, pays the fee (`repair.rs`). */
+const lockCoin = (w: FixtureWallet) => w.coins.filter((u) => u.spendable && !u.coinjoinDenominated && u.coinjoinRounds === null).sort((a, b) => b.amount - a.amount).slice(0, 1);
 
 /** What the OS dialogs answer, and what was saved. */
 export interface FilesWorld {
@@ -557,13 +557,13 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       });
       return [
         ...(world.coinjoin.drainUnknown === "stuck" ? [priced(DRAIN_STEP, true, coinJoinAccount(w))] : []),
-        ...(world.pending.shielded?.shieldUnknown === true ? [priced(SHIELD_STEP, false, mainBalanceCoins(w))] : []),
+        ...(world.pending.shielded?.shieldUnknown === true ? [priced(SHIELD_STEP, false, lockCoin(w))] : []),
         ...(world.pending.shielded?.shieldUnknown === "blocked"
           ? [{ step: SHIELD_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "noKnownLock" as const, retryLater: false } }]
           : []),
-        ...(world.pending.shielded?.shieldWillBeSent === "step" ? [priced(SHIELD_STEP, false, mainBalanceCoins(w), "willBeSent")] : []),
+        ...(world.pending.shielded?.shieldWillBeSent === "step" ? [priced(SHIELD_STEP, false, lockCoin(w), "willBeSent")] : []),
         ...(world.pending.shielded?.shieldWillBeSent === "drainStep" ? [priced(DRAIN_STEP, true, coinJoinAccount(w), "willBeSent")] : []),
-        ...(world.pending.platform?.fundUnknown === true ? [priced(FUND_STEP, false, mainBalanceCoins(w))] : []),
+        ...(world.pending.platform?.fundUnknown === true ? [priced(FUND_STEP, false, lockCoin(w))] : []),
         // The wallet recorded its payment, which is in no block: only a stop is offered, then its coins are checked.
         ...(world.pending.platform?.fundUnknown === "recorded" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "ownLockUnconfirmed" as const, retryLater: true } }] : []),
         ...(world.pending.platform?.fundUnknown === "stopped" ? [{ step: FUND_STEP, state: "maybeSent" as const, repair: null, blocked: { reason: "coinsChecked" as const, retryLater: true } }] : []),
@@ -591,7 +591,7 @@ export function toolsHandlers(deps: ToolsDeps): Handlers {
       const g = grant(world, grantId, walletId, ["spend"]);
       if (!g) throw fail("vault.grant_invalid", "grant invalid");
       const w = wallet(world, walletId);
-      const fee = selfSpendFee((drain || drainWillBeSent ? coinJoinAccount(w) : mainBalanceCoins(w)).length);
+      const fee = selfSpendFee((drain || drainWillBeSent ? coinJoinAccount(w) : lockCoin(w)).length);
       if (shield && g.grant.purpose.kind === "spend" && g.grant.purpose.maxDuffs < fee) throw fail("send.grant_exceeded", "grant exceeded", { kind: "spendCap", maxDuffs: g.grant.purpose.maxDuffs, outflow: fee });
       useGrant(world, grantId);
       if (fund) world.pending.platform!.fundUnknown = undefined;

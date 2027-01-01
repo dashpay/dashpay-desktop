@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, oneCoinJoinCoin, openTransfer, trackPageErrors, type Theme } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 
 // "Move mixed coins" (IOS-057) on the fixture backend: the card on the CoinJoin
@@ -141,11 +141,11 @@ test("MIX-SHIELD Tools ▸ Repair lists the possibly sent move, sends its coins 
   await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "tools", tab: "repair" }));
   const row = page.getByTestId("repair-stuck-shield/0/funding");
   await expect(row).toContainText("A move of mixed coins into Shielded may have been sent.");
-  await expect(row).toContainText(/Repair sends the move's 3 mixed coins \(0\.30 t?DASH\) back to your wallet's main balance, at a network fee of [\u2066\u2068]*<0\.0001\u2069 t?DASH[\u2069]?\./);
+  await expect(row).toContainText(/Repair sends the move's 3 mixed coins \(0\.30 t?DASH\) back to your wallet's main balance, at a network fee of 0\.000488 t?DASH\./);
   await page.getByTestId("repair-resolve-shield/0/funding").click();
   const sheet = page.getByTestId("repair-confirm");
-  await expect(sheet).toContainText(/You pay a network fee of 0\.00000488 t?DASH\./);
-  await expect(page.getByTestId("repair-confirm-ok")).toHaveText(/^Send back and pay 0\.00000488 t?DASH$/);
+  await expect(sheet).toContainText(/You pay a network fee of 0\.000488 t?DASH\./);
+  await expect(page.getByTestId("repair-confirm-ok")).toHaveText(/^Send back and pay 0\.000488 t?DASH$/);
   expect(await seriousAxeViolations(page)).toEqual([]);
   await page.getByTestId("repair-confirm-cancel").click();
   await expect(row).toBeVisible();
@@ -333,3 +333,25 @@ test("Return to Core with unknown outcome offers Try again (resend)", async ({ p
   await expect(page.getByTestId("return-to-core-resent")).toHaveAttribute("data-state", "unknown");
   expect(errors).toEqual([]);
 });
+
+// A CoinJoin coin too small for the move stays out of Max's quote: Continue goes on with the Dash wallet's own coins,
+// and starts no move of mixed coins, which would find nothing.
+for (const [route, go] of [["coreToShielded", "shielded-go"], ["coreToPlatform", "platform-fund-go"]] as const)
+  for (const [name, duffs, mixed] of [["too small to move", 10_000, false], ["large enough to move", 30_000_000, true]] as const)
+    test(`Max of ${route} with a CoinJoin coin ${name}`, async ({ page }) => {
+      await page.goto(fixtureUrl("coinjoin-move", "light"));
+      await page.getByTestId("toolbar").waitFor();
+      await oneCoinJoinCoin(page, duffs);
+      await openTransfer(page, route);
+      await page.getByTestId("transfer-include-mixed").check();
+      await page.getByTestId("transfer-max").click();
+      await expect(page.getByTestId("transfer-amount")).not.toHaveValue("");
+      await expect(page.getByTestId("transfer-continue")).toBeEnabled();
+      await page.getByTestId("transfer-continue").click();
+      if (mixed) {
+        await expect(body(page)).toHaveAttribute("data-step", "confirm");
+        return;
+      }
+      await expect(page.getByTestId(go)).toBeEnabled();
+      await expect(page.getByTestId("move-mixed-sheet")).toHaveCount(0);
+    });
