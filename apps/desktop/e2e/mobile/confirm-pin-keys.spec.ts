@@ -384,6 +384,22 @@ for (const [width, height, insets] of SIZES)
       expect(frames.filter((f) => f.someKey && !f.money).length, "frames with a key showing and Total or the fee not whole").toBe(0);
     });
 
+// The same with a note on the fees, which takes room too.
+for (const [width, height, insets] of SIZES)
+  for (const scale of ["1", "1.3"])
+    test(`a username paid at a public address with a note on the fees on a ${width} × ${height} phone at text size ${scale}: the line and Total in view at opening, the amount a scroll away`, async ({ page }, info) => {
+      await longReview(page, width, height, insets, os(info.project.name), { username: "mallory", amount: "0.0007", scale });
+      await expect(page.getByTestId("pay-confirm-fee-warning")).toContainText("Fees are");
+      const shown = await seen(page, ["review-public-recipient", "pay-confirm-total", "pay-confirm-fee"]);
+      expect(shown).toEqual({ "review-public-recipient": true, "pay-confirm-total": true, "pay-confirm-fee": true });
+      expect(await ALL_KEYS(page, safeArea(insets)), "keys not whole or covered").toEqual([]);
+      const body = page.getByTestId("pay-confirm-credential").locator("xpath=ancestor::div[contains(@class,'sheet-body')]");
+      await body.evaluate((b) => b.scrollTo({ top: 0 }));
+      await page.waitForTimeout(400);
+      expect(await seen(page, ["pay-confirm-amount"])).toEqual({ "pay-confirm-amount": true });
+      await expect(page.getByTestId("pay-confirm-pin-key-1")).toBeVisible();
+    });
+
 // What lies above the pad growing after the sheet settled (a note whose figures arrive late): the pad is fitted
 // again, every key whole, Total whole.
 test("a block above the pad that grows after the review settled: the pad is fitted again", async ({ page }, info) => {

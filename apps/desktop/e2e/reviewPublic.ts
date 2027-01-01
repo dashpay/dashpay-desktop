@@ -1,6 +1,6 @@
 import { expect, type Page, type test as Test } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
-import { fixtureUrl } from "./helpers";
+import { authorize, fixtureUrl } from "./helpers";
 import { openPhone } from "./mobile/phone";
 import { pick } from "./sendFunds";
 import { PAYEE } from "./wallet";
@@ -8,6 +8,7 @@ import { PAYEE } from "./wallet";
 const USERNAME = `dashpay://user?id=${IDENTITY.mallory}&username=mallory`;
 const CONTACT = `dashpay://user?id=${IDENTITY.bob}&username=bob`;
 const CORE = "@mallory receives this at a public Dash address. Payments to it can be linked.";
+const SHIELDED = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
 const PLATFORM = "@mallory receives this at a public Platform address. Payments to it can be linked.";
 
 type Published = Partial<Record<"core" | "platform" | "shielded", string | null>>;
@@ -54,6 +55,7 @@ export function reviewPublic(test: typeof Test, phone: boolean) {
       await review(page);
       await expect(note(page)).toHaveText(says);
       await expect(note(page)).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("pay-route-confirm")).toHaveCount(0);
     });
 
   for (const [name, to] of [["a username paid in Shielded", USERNAME], ["a contact", CONTACT], ["a Dash address", PAYEE]] as const)
@@ -64,6 +66,17 @@ export function reviewPublic(test: typeof Test, phone: boolean) {
       await expect(note(page)).toHaveCount(0);
       await expect(sheet(page)).not.toContainText("public");
     });
+
+  // The review of a payment to a Shielded address pays a username in Shielded alone, so it has no line to show.
+  test("a username paid in Shielded from the Dash wallet: the review pays their Shielded address", async ({ page }) => {
+    await form(page, USERNAME, { core: null, platform: null, shielded: SHIELDED });
+    await from(page, "core");
+    await review(page);
+    await expect(page.getByTestId("pay-route-confirm-to")).toHaveText("@mallory");
+    await expect(note(page)).toHaveCount(0);
+    await authorize(page, page.getByTestId("pay-route-go"));
+    await expect.poll(() => page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.activity.find((a) => a.kind === "sent" || a.counterparty) ?? null)?.counterparty)).toBe(SHIELDED);
+  });
 
   test("the review keeps its line as the form behind it changes: they publish a Shielded address alone now", async ({ page }) => {
     await form(page, USERNAME, { platform: null, shielded: null });
