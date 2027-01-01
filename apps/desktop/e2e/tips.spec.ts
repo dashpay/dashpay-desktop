@@ -640,7 +640,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("pay-recipient-note")).toContainText("@bob receives this");
   });
 
-  test(`a Shielded balance still being scanned does not hold the form back · ${theme}`, async ({ page }) => {
+  test(`a Shielded balance still being scanned holds the form back until the Dash wallet is picked · ${theme}`, async ({ page }) => {
     await page.goto(fixtureUrl("dashpay-registered", theme));
     await page.getByTestId("toolbar").waitFor();
     await page.evaluate(() => {
@@ -650,7 +650,28 @@ for (const theme of FUNCTIONAL_THEMES) {
     });
     await page.getByTestId("sidebar-pay").click();
     await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
+    await page.getByTestId("pay-amount").fill("0.01");
+    await expect(page.getByTestId("pay-footer")).toContainText("To pay without it, choose Dash wallet under From.");
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await expect(page.getByTestId("pay-recipient-note")).toHaveCount(0);
     // They publish a Dash address too, which the Dash wallet pays now.
+    await page.getByTestId("pay-from-core").getByRole("radio").check();
+    await expect(page.getByTestId("pay-recipient-note")).toContainText(RECEIVES.core);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
+  test(`a Shielded balance still being scanned does not hold back the form to a username without a Shielded address · ${theme}`, async ({ page }) => {
+    await page.goto(fixtureUrl("dashpay-registered", theme));
+    await page.getByTestId("toolbar").waitFor();
+    await page.evaluate((id) => {
+      const f = window.__dwFixture!;
+      const tips = f.world.dashpay.tips!;
+      tips[id] = { ...tips[id], shielded: null };
+      f.world.pending.shielded!.ready = false;
+      f.emit({ kind: "platform", network: "testnet", walletId: f.world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+    }, IDENTITY.mallory);
+    await page.getByTestId("sidebar-pay").click();
+    await page.getByRole("combobox", { name: "Send to" }).fill(`dashpay://user?id=${IDENTITY.mallory}&username=mallory`);
     await expect(page.getByTestId("pay-recipient-note")).toContainText(RECEIVES.core);
     await expect(page.getByTestId("pay-from-core").getByRole("radio")).toBeChecked();
     await page.getByTestId("pay-amount").fill("0.01");
