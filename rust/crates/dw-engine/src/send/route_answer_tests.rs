@@ -90,12 +90,15 @@ impl Heard {
     /// Whether the host was told since the last call to read the history
     /// again, and with it the routes.
     fn reads_again(&self) -> bool {
+        self.hears(|e| matches!(e, crate::EngineEvent::HistoryChanged { .. }))
+    }
+
+    /// Whether the host was told `what` since the last call.
+    fn hears(&self, what: fn(&crate::EngineEvent) -> bool) -> bool {
         let limit = Instant::now() + Duration::from_secs(20);
         while Instant::now() < limit {
             let mut events = self.0.lock().unwrap();
-            let told =
-                (events.iter()).any(|e| matches!(e, crate::EngineEvent::HistoryChanged { .. }));
-            if told {
+            if events.iter().any(what) {
                 events.clear();
                 return true;
             }
@@ -1712,3 +1715,6 @@ fn a_resume_the_app_ended_beside_can_be_pressed_again() {
 
 #[path = "resend_tests.rs"]
 mod again;
+
+#[path = "route_attempt_tests.rs"]
+mod attempt;
