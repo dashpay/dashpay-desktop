@@ -91,6 +91,7 @@ import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 import { RescanHoldAction } from "./RescanHoldAction";
 import { useLongWait } from "../components/useLongWait";
+import { useQuoteAgain } from "../transfer/reviewHolds";
 
 /** A balance read again takes a moment: one that takes longer makes its figure the last known one. */
 const SLOW_READ_MS = 1_500;
@@ -1024,7 +1025,14 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
   const activity = usePlatformActivity(walletId);
   const blocked = why !== null || move.running;
   const quote = usePlatformMoveQuote(walletId, !blocked);
-  const q = quote.data;
+  const q = quote.isError ? undefined : quote.data;
+  // Everything follows the balance: its figures are worked out again once that changed, and once a review was sent back.
+  const sentBack = move.notice === "changed";
+  const quoteAgain = quote.refetch;
+  useQuoteAgain(usePlatformAddresses(walletId).data?.movableCredits, blocked, quoteAgain);
+  useEffect(() => {
+    if (sentBack && !blocked) void quoteAgain();
+  }, [sentBack, blocked, quoteAgain]);
   const credits = (c: string) => fmt(creditsToDuffs(c));
   const fiat = useFiat();
   // A fee reserve above the estimate counts in full, as the confirmation does, so the fee and what arrives add
@@ -1099,8 +1107,10 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
       <p className="field-hint" id={`${id}-whole`} data-testid="transfer-whole">
         {T.wholeBalance}
       </p>
-      <p className={refusal || move.notice === "changed" ? "form-problem" : "field-hint"} id={`${id}-fee`} role="status" data-testid="transfer-fee">
-        {move.notice === "changed" ? <span data-testid="transfer-changed">{tr("transfer.changedWhole")}</span> : blocked ? "" : (refusal ?? (q ? moveFeeLine(q) : T.quoting))}
+      <p className={refusal || sentBack ? "form-problem" : "field-hint"} id={`${id}-fee`} role="status" data-testid="transfer-fee">
+        {sentBack && <span data-testid="transfer-changed">{tr("transfer.changedWhole")}</span>}
+        {sentBack && refusal && " "}
+        {blocked ? "" : (refusal ?? (sentBack ? "" : q ? moveFeeLine(q) : T.quoting))}
       </p>
       <div className="sheet-actions">
         <DashButton variant="tintedGray" size="large" type="button" data-testid="transfer-cancel" onClick={() => t.close()}>
@@ -1125,7 +1135,7 @@ function useTransferReceive(t: TransferModel, route: RouteId | "unsupported" | n
   const parsed = useParsed(route && route === t.begunRoute ? text : "", network);
   // Mixing: what its own form's check accepts, and nothing else.
   if (route === "coreToMixing") return parsed != null && t.flows.mix.accepted === text.trim() ? parsed : null;
-  if (route === "platformToCore") return move.data?.expectedDuffs ?? null;
+  if (route === "platformToCore") return move.isError ? null : (move.data?.expectedDuffs ?? null);
   if (amountRoute === null || parsed === null) return null;
   const from = ROUTES[amountRoute].from;
   // A balance with no figure yet may hold less: nothing is promised of it.

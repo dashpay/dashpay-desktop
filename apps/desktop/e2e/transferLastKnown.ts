@@ -230,6 +230,27 @@ export function lastKnownTests(test: Test, open: Open) {
     expect(await callsOf(page, MOVE)).toBe(0);
   });
 
+  for (const left of ["less", "too little"] as const)
+    test(`everything on Platform: with ${left} there after the approval, the form shows what there is now`, async ({ page }) => {
+      await open(page);
+      await openTransfer(page, "platformToCore");
+      await expect(page.getByTestId("transfer-to")).toContainText("0.39");
+      await go(page).click();
+      await expect(page.getByTestId("platform-move-go")).toBeEnabled();
+      await page.evaluate((by) => {
+        for (const a of window.__dwFixture!.world.pending.platform!.addresses) a.credits = String(BigInt(a.credits) / BigInt(by));
+      }, left === "less" ? 2 : 1_000_000);
+      await authorize(page, page.getByTestId("platform-move-go"));
+      await expect(changed(page)).toBeVisible();
+      await expect(page.getByTestId("transfer-to")).not.toContainText("0.39");
+      await expect(amount(page)).not.toHaveValue(/0\.4/);
+      if (left === "too little") return expect(go(page)).toBeDisabled();
+      await expect(page.getByTestId("transfer-to")).toContainText("+0.19");
+      await go(page).click();
+      await expect(page.getByTestId("platform-move-go")).toBeEnabled();
+      await expect(page.getByTestId("platform-move-quote-duffs")).toContainText("0.19");
+    });
+
   test("a coin list that can't be read is asked for again, and holds nothing back", async ({ page }) => {
     await open(page, "&fail=utxos:none");
     await openTransfer(page, "coreToShielded");

@@ -24,13 +24,14 @@ export function useReviewHolds<Q>(
   }, [changed, flow]);
 }
 
-/** Quotes a review `again` once `held`, the balance it is of, has changed. While the move runs it is the engine's to
+/** Quotes a move `again` once `held`, the balance it is of (`undefined`: not read yet), has changed. While the move runs it is the engine's to
  * check; an approval given up since leaves the review to be read again. */
 export function useQuoteAgain(held: string | undefined, running: boolean, again: () => unknown) {
   const quotedAt = useRef(held);
   useEffect(() => {
-    if (running || quotedAt.current === held) return;
+    if (running || held === undefined || quotedAt.current === held) return;
+    const first = quotedAt.current === undefined;
     quotedAt.current = held;
-    void again();
+    if (!first) void again();
   }, [held, running, again]);
 }
