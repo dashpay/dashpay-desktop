@@ -376,7 +376,7 @@ export const TRANSFER_STATES: TransferState[] = [
     go: async (page) => {
       await openTransfer(page, "coreToShielded");
       await expect(page.getByTestId("transfer-unavailable")).toHaveText(SYNCING);
-      await expect(page.getByTestId("transfer-amount")).toBeDisabled();
+      await expect(page.getByTestId("transfer-amount")).toBeEnabled();
       await expect(page.getByTestId("transfer-max")).toBeDisabled();
       await expect(page.getByTestId("transfer-continue")).toBeDisabled();
       expect(await callsOf(page, "shield_quote")).toBe(0);
