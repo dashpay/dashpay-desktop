@@ -346,6 +346,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::hold_wallet_adds_for_test` | dw-engine/src/keys.rs | excluded (wallets): test-only (`test-support`): stops a wallet being added before its seed is stored |
 | `NetworkSession::home_pools` | dw-engine/src/home_pools.rs | `home_pools` |
 | `NetworkSession::import_dump_wallet` | dw-engine/src/compat.rs | `import_dump_wallet` |
+| `NetworkSession::import_generated_wallet` | dw-engine/src/keys.rs | `import_wallet` |
 | `NetworkSession::import_key_material` | dw-engine/src/compat.rs | `import_key_material` |
 | `NetworkSession::import_trezor_account` | dw-engine/src/multiwallet.rs | `import_trezor_account` |
 | `NetworkSession::import_tx_notes` | dw-engine/src/labels.rs | `import_tx_notes` |

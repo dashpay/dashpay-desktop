@@ -421,8 +421,14 @@ export async function expectWatchOnlyPayment(page: Page) {
   await expect(sheet).toHaveCount(0);
 }
 
-/** Pay: opens one of the form's folded sections, "Add note" (`pay-add-note`) or "Advanced"
- * (`pay-more-options`), by its button in the options row, unless it is already open. */
+/** The sheet is drawn where it stays. WebKit, when busy, can end its slide by the clock and draw it part way a moment
+ * longer: it looks still, and a press begun there ends on another row as it jumps to its place, so nothing is clicked. */
+const inPlace = (sheet: Locator) =>
+  expect.poll(() => sheet.evaluate((el) => {
+    const at = getComputedStyle(el).transform;
+    return at === "none" || Math.abs(new DOMMatrixReadOnly(at).m42) < 0.5;
+  })).toBe(true);
+
 /** On Send, for a test about the Dash wallet's payment: picks the Dash wallet where the form is left to the wallet's own
  * choice, which is Shielded first. A balance the test picked itself, or a form with none to pick, stays as it is. */
 export async function sendFromDash(page: Page) {
@@ -436,11 +442,14 @@ export async function sendFromDash(page: Page) {
     if ((await page.getByTestId("pay-from-fold-sheet").count()) === 0) await fold.click();
     await expect(page.getByTestId("pay-from-core")).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
+  if (folded) await inPlace(page.getByTestId("pay-from-fold-sheet"));
   await page.getByTestId("pay-from-core").click();
   await expect(from).toHaveAttribute("data-source", "core");
   if (folded) await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
 }
 
+/** Pay: opens one of the form's folded sections, "Add note" (`pay-add-note`) or "Advanced"
+ * (`pay-more-options`), by its button in the options row, unless it is already open. */
 export async function openPaySection(page: Page, section: "pay-add-note" | "pay-more-options") {
   const toggle = page.getByTestId(`${section}-toggle`);
   await toggle.waitFor();

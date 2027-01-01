@@ -176,6 +176,8 @@ qrcode = { version = "0.15", default-features = false }
 dw-vault = { workspace = true, features = ["insecure-test-kdf", "fault-inject"] }
 # NetworkSession::quote_send_for_test: a quoted send with no network, for authorize_platform_send's tests.
 dw-engine = { workspace = true, features = ["test-support"] }
+# What a closed session stored in app.sqlite (ipc_tests.rs).
+dw-appdb = { workspace = true }
 # private_tempdir(): engine data roots that pass the storage permission check under any umask.
 dw-testutil = { workspace = true }
 # A real between-state store for openNetwork's upgrade notice.

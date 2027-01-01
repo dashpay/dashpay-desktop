@@ -1321,6 +1321,41 @@ fn wait_until(what: impl Fn() -> bool, why: &str) {
     panic!("{why}");
 }
 
+/// Whoever asks whether a shielded call runs is no such call, neither to a close
+/// nor to another who asks. Nor is a close.
+#[test]
+fn asking_for_a_shielded_call_does_not_look_like_one() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, _) = first_launch(&engine);
+    let closing = session.platform.close_preflight.try_write().unwrap();
+    assert!(!session.shielded_call_runs());
+    drop(closing);
+    let calls = [(); 2].map(|()| engine.block_on(session.platform.close_preflight.read()));
+    for call in calls {
+        assert!(session.shielded_call_runs());
+        drop(call);
+    }
+    assert!(!session.shielded_call_runs());
+
+    let (closed, asked) = (AtomicBool::new(false), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !closed.load(Ordering::SeqCst) {
+                    assert!(!session.shielded_call_runs());
+                    asked.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+        wait_until(|| asked.load(Ordering::SeqCst) > 1_000, "nobody asked");
+        let done = engine.block_on(engine.close_network(DashNetwork::Regtest));
+        closed.store(true, Ordering::SeqCst);
+        assert!(done.unwrap());
+    });
+}
+
 /// Row 74 r2 (test gap): a signing shielded call running refuses the
 /// switch's close before it pauses the gate, without a drain.
 #[test]

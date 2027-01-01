@@ -726,6 +726,10 @@ size by itself. It is read at start.
   slot.
 - Nothing waits for `RunEvent::Exit`, which Android rarely sends. The engine
   persists as it goes (SQLite).
+- Quit and Restart end the app; a phone app can't start itself again, so the
+  phone's texts say to open it again. iOS's event loop ignores an exit request
+  and never sends `RunEvent::Exit`: `shell::end` closes the engine and ends the
+  process there. Only a tapped button may call it.
 - SPV reconnects its peers by itself after a resume.
 - iOS suspends the process soon after `away`, so the background timer
   does not run there: the lock happens on return.
