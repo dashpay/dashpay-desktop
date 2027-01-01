@@ -129,22 +129,25 @@ test("the first sync of a wallet has the card that says to wait", async ({ page 
 });
 
 test("the offer put away, and the sync finds an identity: nothing while the wallet is behind, then the identity's card", async ({ page }) => {
-  await visitAtTip(page, true);
-  await openPhone(page, "dashpay-no-username", "light", "&hold=dashpay_status");
+  await openPhone(page, "dashpay-no-username");
   await page.getByTestId("hero-amount").waitFor();
-  const found = await page.evaluate(() => window.__dwFixture!.world.dashpay.status);
-  expect(found.kind).toBe("ready");
-  await setSyncing(page, true);
-  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  const found = await page.evaluate(() => {
+    const { status, identities } = window.__dwFixture!.world.dashpay;
+    return { status, identities };
+  });
+  expect(found.status.kind).toBe("ready");
+  await visitAtTip(page, true);
+  await openPhone(page, "dashpay-waiting-for-sync");
+  await page.getByTestId("hero-amount").waitFor();
   await settle(page);
   await page.waitForTimeout(500);
   await expect(page.getByTestId("dashpay-card")).toBeHidden();
   await expect(page.getByTestId("home-join-row")).toHaveCount(0);
   await setSyncing(page, false);
-  await page.evaluate((status) => {
+  await page.evaluate((found) => {
     const f = window.__dwFixture!;
-    f.world.dashpay.status = status;
-    f.emit({ kind: "sync", network: f.world.launch.network.dirName, status: f.world.sync });
+    Object.assign(f.world.dashpay, found);
+    f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "identities" } });
   }, found);
   const card = page.getByTestId("dashpay-card");
   await expect(card).toBeVisible();
