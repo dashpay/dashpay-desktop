@@ -2968,7 +2968,10 @@ fn a_grant_is_issued_for_the_payment_it_names() {
     let demo = launched_on_mainnet();
     demo.ok("switch_network", json!({ "network": "testnet" }));
     let (wallet, _) = mainnet_wallet_and_draft(&demo);
-    let (me, them) = ("11111111111111111111111111111112", "11111111111111111111111111111113");
+    let (me, them) = (
+        "11111111111111111111111111111112",
+        "11111111111111111111111111111113",
+    );
     let authorize = |to: Value| {
         let mut purpose = json!({ "kind": "platformOp", "maxDuffs": 0, "maxCredits": "1000" });
         if !to.is_null() {
