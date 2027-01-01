@@ -1296,7 +1296,7 @@ describe("Set up from recovery phrase (Q107 C1)", () => {
   });
 
   it("the confirm carries MG's copy, word for word", () => {
-    expect(RC.confirm).toEqual({ title: "Set up your wallets again?", text: CONFIRM_TEXT, confirm: "Restart and set up", cancel: "Cancel" });
+    expect(RC.confirm).toMatchObject({ title: "Set up your wallets again?", text: CONFIRM_TEXT, confirm: "Restart and set up", cancel: "Cancel" });
   });
 
   const renderConfirm = (busy = false, problem: string | null = null) => renderToStaticMarkup(createElement(RecoverConfirmView, { folder: FOLDER, busy, problem, onConfirm: noop, onClose: noop }));

@@ -54,11 +54,21 @@ test("a file only the earlier version opens offers the report with the app's log
   await expect.poll(() => page.evaluate(() => (window as unknown as { __shared: { supportLog?: boolean }[] }).__shared.map((s) => s.supportLog))).toEqual([true]);
 });
 
-test("Restore earlier data says the data is upgraded again", async ({ page }, info) => {
+test("Restore earlier data says the app closes and the data is upgraded again", async ({ page }, info) => {
   await open(page, info.project.name, "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused");
   await page.getByTestId("store-refused-button-storeUpgrade.refused.restore").tap();
   const text = page.getByTestId("restore-confirm-text");
-  await expect(text.first()).toContainText("and upgrades it again");
+  await expect(text.first()).toContainText("DashPay closes. Open it again: it puts back the wallet data it saved before the upgrade and upgrades it again");
   await expect(text.first()).toContainText("Don't remove the app: that deletes it");
   for (const paragraph of await text.all()) await expect(paragraph).not.toContainText(BACK);
+});
+
+test("a phone app can't start itself again: its buttons say Close, and a stopped restore has one of them", async ({ page }, info) => {
+  await open(page, info.project.name, "&openRestore=notStarted:fileVanished", "store-restore");
+  await expect(page.getByTestId("store-restore").locator("button")).toHaveText(["Close DashPay", "Cancel restore", "Report a problem"]);
+  await expect(page.getByTestId("store-restore")).not.toContainText(/restart/i);
+  await open(page, info.project.name, "&openRefused=refusedRestore&restoreAvailable=yes", "store-refused");
+  await page.getByTestId("store-refused-button-storeUpgrade.refused.restore").tap();
+  await expect(page.getByTestId("restore-confirm-confirm")).toHaveText("Close and restore");
+  await expect(page.getByTestId("restore-confirm")).not.toContainText(/restart/i);
 });
