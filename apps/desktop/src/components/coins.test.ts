@@ -92,17 +92,18 @@ describe("coin status (#1684)", () => {
     const change = { ...coin(3, null), confirmations: 0, isChange: true, assetLockSpendable: false };
     const received = { ...coin(4, null), confirmations: 0, dustLocked: false, receivedUnconfirmed: true, assetLockSpendable: false };
     const locked = { ...coin(5, null), userLocked: true, spendable: false, assetLockSpendable: false };
-    const coins = [plain, restored, unknownRounds, change, received, locked];
+    const small = { ...coin(6, null), amount: 14_900, assetLockSpendable: false };
+    const coins = [plain, restored, unknownRounds, change, received, locked, small];
     const listed = rowsOf(coins, notShieldable);
-    const says = ["CoinJoin coin", "Not locked yet", "Locked"];
-    expect(listed.map((row) => says.find((s) => row.includes(s)))).toEqual([undefined, "CoinJoin coin", "CoinJoin coin", "Not locked yet", "Not locked yet", "Locked"]);
-    expect(listed.map((row) => row.includes("disabled"))).toEqual([false, true, true, true, true, true]);
+    const says = ["CoinJoin coin", "Not locked yet", "Locked", "Too small to cover the fee"];
+    expect(listed.map((row) => says.find((s) => row.includes(s)))).toEqual([undefined, "CoinJoin coin", "CoinJoin coin", "Not locked yet", "Not locked yet", "Locked", "Too small to cover the fee"]);
+    expect(listed.map((row) => row.includes("disabled"))).toEqual([false, true, true, true, true, true, true]);
     // The tooltip of a normal payment says that this coin pays, only later: not true here.
     expect(listed[4]).not.toContain("waits for the payment");
     // One ticked before the address was entered can still be unticked.
     expect(rowsOf(coins, notShieldable, coins.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`)).some((row) => row.includes("disabled"))).toBe(false);
     // A normal payment takes all but the locked one.
-    expect(rowsOf(coins, notPayable).map((row) => row.includes("disabled"))).toEqual([false, false, false, false, false, true]);
+    expect(rowsOf(coins, notPayable).map((row) => row.includes("disabled"))).toEqual([false, false, false, false, false, true, false]);
   });
 });
 

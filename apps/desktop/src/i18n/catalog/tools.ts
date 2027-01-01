@@ -308,8 +308,8 @@ export const tools = {
       other: "Repair sends the move's {count} mixed coins ({total}) back to your wallet's main balance, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
     },
     shieldRepairMain: {
-      one: "Repair sends the one spendable coin of your main balance ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
-      other: "Repair sends all {count} spendable coins of your main balance ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
+      one: "Repair sends one coin ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
+      other: "Repair sends {count} coins ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
     },
     /** `shieldRepairMixed`/`shieldRepairMain` where this version cannot send from Shielded, so moves into it stay off. */
     shieldRepairMixedSpendsOff: {
@@ -317,16 +317,16 @@ export const tools = {
       other: "Repair sends the move's {count} mixed coins ({total}) back to your wallet's main balance, at a network fee of {fee}.",
     },
     shieldRepairMainSpendsOff: {
-      one: "Repair sends the one spendable coin of your main balance ({total}) back to your wallet, at a network fee of {fee}.",
-      other: "Repair sends all {count} spendable coins of your main balance ({total}) back to your wallet, at a network fee of {fee}.",
+      one: "Repair sends one coin ({total}) back to your wallet, at a network fee of {fee}.",
+      other: "Repair sends {count} coins ({total}) back to your wallet, at a network fee of {fee}.",
     },
     resolveStuckShieldMixed: {
       one: "Send the move's mixed coin ({total}) back to your wallet's main balance? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
       other: "Send the move's {count} mixed coins ({total}) back to your wallet's main balance? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
     },
     resolveStuckShieldMain: {
-      one: "Send the one spendable coin of your main balance ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
-      other: "Send all {count} spendable coins of your main balance ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
+      one: "Send one coin ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
+      other: "Send {count} coins ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
     },
     resolvedShield: "The coins were sent back to your wallet (transaction {txid}). You can move Dash into Shielded again once it confirms.",
     /** `resolvedShield` where this version cannot send from Shielded, so moves into it stay off. */

@@ -43,6 +43,7 @@ const quote = (q: Partial<RegistrationQuote> = {}): RegistrationQuote => ({
   remainingCredits: "1000000000",
   writesCredits: "1000000000",
   availableDuffs: 10e8,
+  tooManyCoins: false,
   grant: { maxDuffs: 3_002_261, maxCredits: "2000000000" },
   readiness: null,
   platform: null,
@@ -159,6 +160,11 @@ describe("IOS-067 step 2: the cost (D2, D5)", () => {
   it("D5: a shortfall when what the funding can spend now is below the total, none at exactly the total", () => {
     expect(confirmModel(quote({ availableDuffs: 3_002_259 }), amount).shortfall).toBe("You need at least 0.0300226 tDASH to create this username.");
     expect(confirmModel(quote({ availableDuffs: 3_002_260 }), amount).shortfall).toBeNull();
+  });
+
+  it("a payment that needs too many coins says to combine them, and the shortfall goes first", () => {
+    expect(confirmModel(quote({ tooManyCoins: true }), amount).shortfall).toBe(t("errors.detail.combineFirst"));
+    expect(confirmModel(quote({ tooManyCoins: true, availableDuffs: 3_002_259 }), amount).shortfall).toContain("You need at least");
   });
 
   it("C-funding F9: from the Platform balance, the most that leaves it (the grant's cap, up to), the identity's funding and the fee bound", () => {

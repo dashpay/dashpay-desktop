@@ -65,7 +65,7 @@ fn fund_child() {
     let wallet = lib.wallet;
     let (waiting, release) = (Arc::new(tokio::sync::Notify::new()), Arc::default());
     *lib.apply_gate.lock().unwrap() = Some((Arc::clone(&waiting), release));
-    let bound = (engine.block_on(s.fee_bound_worst(wallet))).unwrap();
+    let bound = (engine.block_on(s.fee_bound_worst(wallet, DUFFS))).unwrap();
     let g = grant(&s, wallet, DUFFS + bound);
     let (session, run) = (Arc::clone(&s), Arc::clone(&lib));
     let _task = s.rt.spawn(async move {
