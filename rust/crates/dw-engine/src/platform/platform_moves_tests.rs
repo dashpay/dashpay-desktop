@@ -1203,7 +1203,11 @@ impl World {
     /// [`Self::new`] with a wallet of a phrase the host generated and then
     /// imported, the way the app makes its wallets.
     fn generated() -> Self {
-        let mut f = Fixture::new(0);
+        Self::beside(Fixture::new(0))
+    }
+
+    /// [`Self::generated`] beside the wallet of `f`.
+    fn beside(mut f: Fixture) -> Self {
         let phrase =
             dw_vault::mnemonic::generate(12, dw_vault::mnemonic::Language::English).unwrap();
         let s = Arc::clone(&f.s);
@@ -1237,20 +1241,23 @@ impl World {
             pool: Vec::new(),
             to: String::new(),
         };
-        let (pool, to) = w
-            .call(|_, s, wallet, id| async move {
-                let to = s
-                    .current_receiving_address(id, &Default::default())
-                    .await
-                    .unwrap();
-                Ok((pool(&wallet).await?.into_keys().collect(), to.to_string()))
-            })
-            .unwrap();
-        (w.pool, w.to) = (pool, to);
+        (w.pool, w.to) = w.own_addresses();
         let live = w.f.s.live().unwrap();
         *w.net.store.lock().unwrap() =
             Some((live.appdb, dw_appdb::local_scope(&w.f.wallet.to_string())));
         w
+    }
+
+    /// The wallet's Platform addresses and its receiving address.
+    fn own_addresses(&self) -> (Vec<PlatformAddress>, String) {
+        self.call(|_, s, wallet, id| async move {
+            let to = s
+                .current_receiving_address(id, &Default::default())
+                .await
+                .unwrap();
+            Ok((pool(&wallet).await?.into_keys().collect(), to.to_string()))
+        })
+        .unwrap()
     }
 
     pub(crate) fn call<T: Send + 'static, Fut>(
@@ -1597,8 +1604,8 @@ fn beside_adds() -> (u64, u64) {
     (2 * DASH - fee, 2 * DASH - fee / 2)
 }
 
-/// By how much that estimate is short: where no balance shows what the fund
-/// added, this much of it is listed with what was received.
+/// By how much a row is short where no balance shows what the fund added: it
+/// counts as all of the lock, and adds this much less.
 fn beside_short() -> u64 {
     let (estimate, adds) = beside_adds();
     adds - estimate
@@ -1793,7 +1800,7 @@ fn a_move_beside_a_fund_keeps_what_came_before_it() {
             drop(hold);
             w.waits_a_block(lands_first);
             let short = if lands_first { beside_short() } else { 0 };
-            let received: Vec<u64> = received.iter().map(|c| c + short).collect();
+            let received: Vec<u64> = received.iter().map(|c| c - short).collect();
             w.stays_received(a, &received, &case);
         }
     }
@@ -1834,7 +1841,7 @@ fn a_move_to_the_last_credit_beside_a_fund_is_added_back_once() {
             }
             w.waits_a_block(lands_first);
             let short = if lands_first { beside_short() } else { 0 };
-            let received: Vec<u64> = received.iter().map(|c| c + short).collect();
+            let received: Vec<u64> = received.iter().map(|c| c - short).collect();
             w.stays_received(a, &received, case);
         }
     }
@@ -1911,7 +1918,7 @@ fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
     w.waits_a_block(true);
     w.stays_received(
         a,
-        &[4 * DASH - w.net.fee() + beside_short()],
+        &[4 * DASH - w.net.fee() - beside_short()],
         "a deposit too",
     );
 }
@@ -2069,14 +2076,20 @@ fn a_move_from_two_addresses_beside_a_fund_lists_what_came_to_each() {
         }
         w.move_all(&w.f.grant(8 * DASH)).unwrap();
         assert_eq!(w.net.credits(a), 0);
-        assert_eq!(w.received(), [5 * DASH]);
+        // The other, listed, is compared at once: what came meanwhile is there
+        // less the fee, which no balance shows.
+        let meanwhile = during.saturating_sub(w.net.fee());
+        let mut listed = vec![meanwhile, 5 * DASH];
+        listed.retain(|credits| *credits > 0);
+        assert_eq!(w.received(), listed);
         w.fund_lands(a);
         w.fund_proved(a);
         drop(hold);
+        listed.insert(listed.len() - 1, 3 * DASH);
         for _ in 0..2 {
             let mut received = w.received();
             received.sort_unstable();
-            assert_eq!(received, [3 * DASH, 5 * DASH], "{during}");
+            assert_eq!(received, listed, "{during}");
             w.net.tick();
         }
     }
@@ -2304,7 +2317,7 @@ fn a_move_beside_a_fund_that_stays_in_doubt_is_listed_once() {
         w.net.tick();
         w.stays_received(
             a,
-            &[3 * DASH + deposit + beside_short()],
+            &[3 * DASH + deposit - beside_short()],
             &format!("{deposit}, a day: {day}"),
         );
     }
@@ -2494,7 +2507,7 @@ fn listed_then_moved(came: u64, lands_first: bool, less_the_move: bool) {
     } else {
         0
     };
-    let listed = (10 + came) * DASH + short;
+    let listed = (10 + came) * DASH - short;
     for _ in 0..2 {
         assert_eq!(sum(&w), listed, "{case}");
         w.reopen();
@@ -2523,6 +2536,41 @@ fn a_move_beside_a_refused_fund_keeps_what_came_to_a_listed_address() {
     drop(hold);
     w.net.tick();
     w.stays_received(a, &[3 * DASH, 10 * DASH], "refused");
+}
+
+/// What comes after a move and before the next read is listed whole, also when
+/// the move's answer was lost (its call reads the balances itself), and nothing
+/// of the move is left to be read with a later fund.
+#[test]
+fn what_comes_between_a_move_and_the_next_read_is_listed() {
+    for act in [Act::Executes, Act::ExecutesUnanswered] {
+        for amount in [
+            WithdrawAmount::All,
+            WithdrawAmount::Credits { credits: DASH },
+        ] {
+            let case = format!("{act:?}, {amount:?}");
+            let mut w = World::generated();
+            let a = w.address(0);
+            w.net.fund(a, 10 * DASH);
+            assert_eq!(w.received(), [10 * DASH]);
+            w.net.tick();
+            w.net.then(act);
+            w.move_to(amount, &w.to, &w.f.grant(10 * DASH)).unwrap();
+            w.net.fund(a, 3 * DASH);
+            w.net.tick();
+            w.stays_received(a, &[3 * DASH, 10 * DASH], &case);
+            let sum = |w: &World| w.received().iter().sum::<u64>();
+            let before = sum(&w);
+            let hold = w.fund_of(1, a, 2 * DASH);
+            w.net.fund(a, 2 * DASH);
+            w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+            drop(hold);
+            assert_eq!(sum(&w), before, "{case}, a later fund");
+            w.net.tick();
+            w.net.fund(a, DASH);
+            assert_eq!(sum(&w), before + DASH, "{case}, after the fund");
+        }
+    }
 }
 
 /// A fund recorded with its estimate that added a little less is shown in
@@ -2783,10 +2831,10 @@ fn a_move_record_keeps_its_outcome_rule() {
     assert_eq!(w.moves()[0].rule, HOLD_RULE, "written and read back");
 }
 
-/// #471: the rule is set when a record is made, never later. A record
-/// stored before the field existed keeps rule 0 through the move that
-/// rewrites every record and through a restart; the new move's record
-/// carries [`HOLD_RULE`].
+/// #471: the rule is set when a record is made, and once more when it is
+/// settled done. A record stored before the field existed keeps rule 0 through
+/// the move that rewrites every record and through a restart; the new move's
+/// record, settled, carries [`FALL_RULE`].
 #[test]
 fn a_record_stored_before_the_rule_keeps_rule_0() {
     let mut w = World::new();
@@ -2811,7 +2859,7 @@ fn a_record_stored_before_the_rule_keeps_rule_0() {
     let moves = w.moves();
     let rule = |id: &str| moves.iter().find(|m| m.id == id).unwrap().rule;
     assert_eq!(rule(&first.id), 0, "stored before the rule");
-    assert_eq!(rule(&second.id), HOLD_RULE, "made now");
+    assert_eq!(rule(&second.id), FALL_RULE, "settled now");
 }
 
 /// #471: once proof shows the refused move's nonces taken (it executed

@@ -97,12 +97,12 @@ fn the_register_quote_waits_for_the_move_lock() {
 
 /// One registration row as the funding step sees it: its stored plan and
 /// its lease.
-struct Row {
+pub(super) struct Row {
     plan: Option<PlatformPlan>,
     lease: Option<Lease>,
     draft: i64,
     /// The identity's funding the row asks for.
-    funding: u64,
+    pub(super) funding: u64,
     /// The quote's reserve the row asks for.
     reserve: u64,
 }
@@ -121,7 +121,7 @@ impl World {
             .unwrap()
     }
 
-    fn row(&self, draft: i64) -> Row {
+    pub(super) fn row(&self, draft: i64) -> Row {
         Row {
             plan: None,
             lease: Some(self.register_lease(20 * DASH, true)),
@@ -133,7 +133,11 @@ impl World {
 
     /// One funding pass of `row`; a plan it writes is the row's, and one
     /// cleared (`Replan`) is gone.
-    fn pass(&self, row: &mut Row, resign: bool) -> Result<RegisterOutcome, CreditsError> {
+    pub(super) fn pass(
+        &self,
+        row: &mut Row,
+        resign: bool,
+    ) -> Result<RegisterOutcome, CreditsError> {
         let written = Arc::new(Mutex::new(None));
         let ask = RegisterAsk {
             draft: row.draft,
@@ -413,13 +417,13 @@ fn a_held_creates_resign_keeps_its_rule_through_a_restart() {
     let done = w.registers();
     assert_eq!((done.len(), done[0].id.as_str()), (1, id.as_str()));
     assert_eq!(done[0].state, PlatformActivityState::Done);
-    assert_eq!(done[0].rule, 0);
+    assert_eq!(done[0].rule, FALL_RULE, "settled now");
 
     let w = World::new();
     w.net.fund(w.address(0), 5 * DASH);
     let mut row = w.row(1);
     w.pass(&mut row, true).unwrap();
-    assert_eq!(w.registers()[0].rule, HOLD_RULE, "a new create");
+    assert_eq!(w.registers()[0].rule, FALL_RULE, "a new create");
 }
 
 /// Funds packet: a double submit. A second pass of a registered row, a
@@ -629,7 +633,7 @@ fn a_paid_failure_beside_a_fund_does_not_add_its_funding_back() {
     drop(hold);
     // What a create took whose identity wasn't proved doesn't fit either.
     w.waits_a_block(true);
-    w.stays_received(a, &[left + beside_short()], "a failed create");
+    w.stays_received(a, &[left - beside_short()], "a failed create");
 }
 
 /// A create that succeeded took its funding and its fee: both are added back
@@ -688,6 +692,77 @@ fn an_unproved_create_from_a_listed_address_is_no_outgoing_row() {
         (rows.iter()).all(|r| r.kind != PlatformActivityKind::Outgoing),
         "{rows:?}"
     );
+}
+
+/// What arrives before that create is compared is listed less all it took: it
+/// may have failed, its fee alone taken.
+#[test]
+fn what_arrives_beside_an_unproved_create_is_listed_less_all_it_took() {
+    for (arrives, listed) in [(3 * DASH, 2 * DASH), (DASH, 0), (0, 0)] {
+        let w = World::generated();
+        let a = w.address(0);
+        w.net.fund(a, 10 * DASH);
+        assert_eq!(w.received(), [10 * DASH]);
+        w.net.tick();
+        let hold = w.held_for_a_fund(a);
+        let mut row = w.row(1);
+        row.funding = DASH;
+        w.net.then(Act::ExecutesUnanswered);
+        assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+        w.net.fund(a, arrives);
+        drop(hold);
+        let listed = (10 * DASH + listed).saturating_sub(if listed > 0 { w.net.fee() } else { 0 });
+        for _ in 0..3 {
+            w.net.tick();
+            let rows = w.activity();
+            assert!(
+                (rows.iter()).all(|r| r.kind != PlatformActivityKind::Outgoing),
+                "{arrives}: {rows:?}"
+            );
+            assert_eq!(w.received().iter().sum::<u64>(), listed, "{arrives}");
+        }
+        w.net.fund(a, DASH);
+        let later = w.received().iter().sum::<u64>();
+        assert_eq!(later, listed + DASH, "{arrives}, later");
+    }
+}
+
+/// Beside a fund applied to that address, and a move of what the create left:
+/// no row for any of them, and what comes later is listed as it came.
+#[test]
+fn an_unproved_create_beside_a_fund_to_a_listed_address_lists_nothing() {
+    for then_moved in [false, true] {
+        let w = World::generated();
+        let (a, (estimate, adds)) = (w.address(0), beside_adds());
+        w.net.fund(a, 10 * DASH);
+        assert_eq!(w.received(), [10 * DASH]);
+        w.net.tick();
+        let hold = w.fund_of_estimate(1, a, 2 * DASH, estimate);
+        let mut row = w.row(1);
+        row.funding = 5 * DASH;
+        w.net.then(Act::ExecutesUnanswered);
+        assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+        w.net.fund(a, adds);
+        if then_moved {
+            w.net.tick();
+            let amount = WithdrawAmount::Credits { credits: 3 * DASH };
+            w.move_to(amount, &w.to, &w.f.grant(4 * DASH)).unwrap();
+        }
+        let gained = w.net.credits(a).saturating_sub(10 * DASH);
+        w.fund_adds(1, a, 2 * DASH, gained);
+        drop(hold);
+        for _ in 0..3 {
+            w.net.tick();
+            let rows = w.activity();
+            assert!(
+                (rows.iter()).all(|r| r.kind != PlatformActivityKind::Outgoing),
+                "{then_moved}: {rows:?}"
+            );
+            assert_eq!(w.received(), [10 * DASH], "{then_moved}");
+        }
+        w.net.fund(a, DASH);
+        assert_eq!(w.received(), [DASH, 10 * DASH], "{then_moved}, later");
+    }
 }
 
 /// F22: beside a held create and another funded address, "Move to Dash

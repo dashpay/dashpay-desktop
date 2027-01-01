@@ -26,7 +26,7 @@ fn contact_address(w: &World) -> String {
 /// The held move `id` (the first transition sent) made a contact payout:
 /// it pays a contact's address, and its document is the one Drive writes
 /// for that address.
-fn as_payout(w: &World, id: &str) {
+pub(super) fn as_payout(w: &World, id: &str) {
     let mut p = w.record(id);
     p.kind = MoveKind::ToContact;
     p.to = contact_address(w);
