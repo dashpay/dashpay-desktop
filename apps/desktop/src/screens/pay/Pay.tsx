@@ -302,6 +302,8 @@ export function Pay({
   }, []);
   const retryButton = useRef<HTMLButtonElement>(null);
   const readAgain = useRef<HTMLButtonElement>(null);
+  // Read again as the user asked: the app's own reads, which go on meanwhile, switch nothing off.
+  const [triesAgain, setTriesAgain] = useState(false);
   const triedAgain = useRef(false);
   const psbtButton = useRef<HTMLButtonElement>(null);
   const psbtSummary = useRef<HTMLElement>(null);
@@ -1658,11 +1660,11 @@ export function Pay({
   const earlierHeldBy = (earlier.holds && !earlier.quiet) || lookingAgain ? EARLIER_TEXT : undefined;
   // One thing at a time: what an earlier payment asks comes first.
   const balanceNotice = asksBalance && earlierHeldBy === undefined && (
-    <ShieldedMissing name={{ identity: found.identity, username: found.username }} way={!!published?.core && rows.find((r) => r.source === "core")?.duffs !== 0} again={shieldedClosed ? null : { button: readAgain, run: () => { triedAgain.current = true; void shieldedStatusRead.refetch(); }, busy: shieldedStatusRead.isFetching }} />
+    <ShieldedMissing name={{ identity: found.identity, username: found.username }} way={!!published?.core && rows.find((r) => r.source === "core")?.duffs !== 0} again={shieldedClosed ? null : { button: readAgain, run: () => { setTriesAgain(true); triedAgain.current = true; void shieldedStatusRead.refetch({ cancelRefetch: false }).finally(() => setTriesAgain(false)); }, busy: triesAgain }} />
   );
-  // Its button is off while it reads and gone once it could: the focus stays with it, or goes on to what is next.
+  // Its button is off while it tries again and gone once it could: the focus stays with it, or goes on to what is next.
   useEffect(() => {
-    if (!triedAgain.current || shieldedStatusRead.isFetching) return;
+    if (!triedAgain.current || triesAgain) return;
     triedAgain.current = false;
     if (focusIsLost()) (readAgain.current ?? amountField.current)?.focus();
   });

@@ -43,6 +43,33 @@ export const STATES: Record<string, State> = {
   "home-dashpay": { scenario: "dashpay-registered", go: (page) => page.getByTestId("home-frequent").waitFor() },
   "home-empty": { scenario: "empty", go: (page) => page.getByTestId("hero").waitFor() },
   pay: { scenario: "funded", go: navigate("pay") },
+  // Max where all that can be sent is in Mixed: the form says so under the amount (#3244).
+  "pay-max-in-mixed": {
+    scenario: "coins-all-mixed",
+    go: async (page) => {
+      await page.evaluate(() => {
+        const f = window.__dwFixture!;
+        const w = f.world.wallets[0];
+        const network = f.world.launch.network.dirName;
+        const { walletId } = w.summary;
+        f.world.coinjoin.mixers[walletId] = {
+          state: "mixing", stopReason: null, status: { kind: "idle" },
+          progress: { overallPercent: 100, denominatedPercent: 100, partiallyMixedPercent: 100, mixedPercent: 100, averageRounds: 4 },
+          sessions: [], queueSize: 0,
+        } as never;
+        Object.assign(w.summary.balances!, { unconfirmed: 0 });
+        w.rows = w.rows.filter((r) => r.status.kind !== "unconfirmed");
+        w.coins = w.coins.filter((c) => c.confirmations > 0);
+        Object.assign(f.world.pending.shielded!, { account: "binding", ready: false });
+        f.emit({ kind: "coinJoin", network, walletId });
+        f.emit({ kind: "balances", network, walletId, balances: null });
+        f.emit({ kind: "platform", network, walletId, change: { domain: "shielded" } });
+      });
+      await navigate("pay")(page);
+      await page.getByTestId("pay-max").click();
+      await page.getByTestId("pay-amount").and(page.locator('[aria-invalid="true"]')).waitFor();
+    },
+  },
   receive: { scenario: "funded", go: async (page) => (await navigate("receive")(page), page.getByTestId("receive-qr").waitFor()) },
   contacts: { scenario: "dashpay-registered", go: navigate("contacts") },
   activity: { scenario: "funded", go: async (page) => (await navigate("activity")(page), page.getByTestId("tx-list").waitFor()) },
