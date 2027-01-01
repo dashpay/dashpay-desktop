@@ -421,7 +421,7 @@ export async function expectWatchOnlyPayment(page: Page) {
   await expect(sheet).toHaveCount(0);
 }
 
-type PickNote = { ms: number; what: string; on: string; samePlace: boolean; sameRow: boolean; rowTop: number | null; choice: string | null };
+type PickNote = { ms: number; what: string; on: string; samePlace: boolean | null; sameRow: boolean; rowTop: number | null; choice: string | null };
 
 /** In the page: writes down what reaches the "From" choice from here on: every press, release and click with what it
  * hit, whether that is what was pressed and whether the row is still the one there was, and every change of the choice
@@ -442,7 +442,7 @@ function recordPick() {
       ms: Math.round(performance.now() - since),
       what,
       on: hit?.closest<HTMLElement>("[data-testid]")?.dataset.testid ?? hit?.tagName ?? "",
-      samePlace: target === pressed && (hit?.isConnected ?? true),
+      samePlace: hit && hit === pressed && hit.isConnected,
       sameRow: now === row,
       rowTop: now && Math.round(now.getBoundingClientRect().top),
       choice: choice(),
