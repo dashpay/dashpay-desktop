@@ -181,6 +181,8 @@ pub struct RegistrationQuote {
     /// What the funding can spend now (the set the start checks the total
     /// against); 0 for funding that is not the Core balance.
     pub available_duffs: u64,
+    /// The payment would spend more coins than it may: the start refuses it.
+    pub too_many_coins: bool,
     /// The grant to ask for: from the Platform or Shielded balance, the
     /// funding alone (`platform.debitCredits`, the denomination), which
     /// pays the names and the profile too.
@@ -298,6 +300,7 @@ impl From<engine::RegistrationQuote> for RegistrationQuote {
             remaining_credits,
             writes_credits,
             available_duffs,
+            too_many_coins,
             grant,
             readiness,
             platform,
@@ -310,6 +313,7 @@ impl From<engine::RegistrationQuote> for RegistrationQuote {
             remaining_credits,
             writes_credits,
             available_duffs,
+            too_many_coins,
             grant: grant.into(),
             readiness: readiness.map(Into::into),
             platform: platform.map(Into::into),

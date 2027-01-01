@@ -620,8 +620,8 @@ export const QUOTE_REQUEST: RegistrationRequest = {
   initialProfile: null,
 };
 
-/** What one more coin adds to a lock's fee bound (dw-engine fees.rs `MAX_INPUT_BYTES`). */
-export const COIN_FEE_DUFFS = 149;
+/** What one more coin adds to a lock's fee bound (dw-engine fees.rs `LOCK_INPUT_FEE`). */
+export const COIN_FEE_DUFFS = 14_900;
 
 /** The quote's figure: its total, with the fee of the coin that brings it, rounded up to 0.001 Dash, so
  * "about" never undersells it. */

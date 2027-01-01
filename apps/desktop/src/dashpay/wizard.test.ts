@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasCode } from "../api/backend";
+import { t } from "../i18n";
 import type { RegistrationQuote, RegistrationRequest, RegistrationStatus, ShieldedSpendOutcome } from "../api/generated/types";
 import { appError, WALLET_A } from "../onboarding/testWorld";
 import { fakeVault } from "../tools/testApi";
@@ -11,6 +12,7 @@ import { noteShieldedRegistrations, resetShielded, shieldedEstimate, shieldedFor
 import { nextMillisecond } from "../shielded/testClock";
 import { CLAIM_COPY, CLAIM_KEPT, claimErrorText } from "./claim";
 import type { PaySource } from "./payWith";
+import { startErrorText } from "./registration";
 import { QUOTE_LABEL } from "./status";
 import { coreRequest, invitationRequest, platformRequest, RegistrationWizard, resetWizards, shieldedRequest, wizardFor } from "./wizard";
 
@@ -25,6 +27,7 @@ const quote = (label: string): RegistrationQuote => ({
   remainingCredits: "1000000000",
   writesCredits: "1000000000",
   availableDuffs: 10e8,
+  tooManyCoins: false,
   grant: { maxDuffs: 3_002_261, maxCredits: "2000000000" },
   readiness: null,
   platform: null,
@@ -37,6 +40,7 @@ const shieldedQuote: RegistrationQuote = {
   feeDuffs: 0,
   totalDuffs: 0,
   availableDuffs: 0,
+  tooManyCoins: false,
   grant: { maxDuffs: 0, maxCredits: "5000000000" },
   readiness: { denomination: "3000000000", checks: [], readyAt: null, poolNotes: null, poolRequired: 250, change: "0" },
 };
@@ -47,6 +51,7 @@ const platformQuote: RegistrationQuote = {
   feeDuffs: 0,
   totalDuffs: 0,
   availableDuffs: 0,
+  tooManyCoins: false,
   grant: { maxDuffs: 0, maxCredits: "4126000000" },
   platform: { fundingCredits: "2000000000", feeCredits: "42000000", feeReserveCredits: "126000000", debitCredits: "2126000000" },
 };
@@ -355,6 +360,18 @@ describe("IOS-068 the row's actions", () => {
     expect(wiz.draft).toBe("reg-1");
   });
 
+  it("Continue of an unpaid row that needs too many coins says to combine them and asks for nothing; a paid one goes on", async () => {
+    const { wiz, api, vault } = setup();
+    api.registrationQuote.mockImplementation(async (_, req) => ({ ...quote(req.label), tooManyCoins: true }));
+    await wiz.resume(row({ fundsCommitted: false }));
+    expect(startErrorText(wiz.error, String)).toBe(t("errors.detail.combineFirst"));
+    expect(vault.calls.authorize).toEqual([]);
+    expect(api.resumeRegistration).not.toHaveBeenCalled();
+    await wiz.resume(row({ fundsCommitted: true }));
+    expect(wiz.error).toBeNull();
+    expect(api.resumeRegistration).toHaveBeenCalledTimes(1);
+  });
+
   it("D7: Choose another username discards an unfunded row and opens the source step; a funded row is never discarded", async () => {
     const { wiz, calls } = setup();
     await wiz.another(row({ fundsCommitted: true }));
@@ -635,6 +652,18 @@ describe("the source step (C-funding F18, F19, mobile parity)", () => {
     const at = wiz.requoteAt;
     await wiz.confirm(platformQuote);
     expect(wiz.requoteAt).toBe(at);
+  });
+
+  it("a start from the Dash wallet refused for a higher fee pays only a quote read since", async () => {
+    const { wiz, api } = setup();
+    viaSource(wiz, "core");
+    const read = Date.now() - 1;
+    api.startRegistration.mockRejectedValueOnce(appError("platform.grant_exceeded"));
+    await wiz.confirm(quote("alice-77"));
+    expect(wiz.error).toMatchObject({ code: "platform.grant_exceeded" });
+    expect(wiz.step).toBe("confirm");
+    expect(wiz.quoteStands(read)).toBe(false);
+    expect(wiz.quoteStands(wiz.requoteAt!)).toBe(true);
   });
 
   it("F5: from the Shielded balance, the start carries the quote's denomination under its grant with no duffs", async () => {

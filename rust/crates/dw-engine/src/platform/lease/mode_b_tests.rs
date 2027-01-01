@@ -562,13 +562,14 @@ async fn a_row_matching_the_drafts_key_sets_funds_committed_with_no_marker() {
 // --- The funding gate (§2a.3) ---------------------------------------------
 
 /// The cap: `amount + fee_bound_worst` against the Funding budget, charged
-/// as the sum; a funding call needs a Funding quote.
+/// as the sum, and for a registration the duff its identity step needs, never
+/// charged; a funding call needs a Funding quote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_funding_cap_refuses_amount_plus_the_worst_fee_and_charges_the_sum() {
     let (t, _, _, _) = setup().await;
     let l = begin(&t, W, 1_000, 1_000, 0).await.unwrap();
     assert_eq!(
-        l.call_permit_step("funding", quote(900, 101), funding(REG, 7))
+        l.call_permit_step("funding", quote(900, 100), funding(REG, 7))
             .await
             .unwrap_err(),
         LeaseError::Exceeded {
@@ -600,12 +601,12 @@ async fn the_funding_cap_refuses_amount_plus_the_worst_fee_and_charges_the_sum()
         LeaseError::NeedsGrant(BudgetPurpose::Funding)
     );
     let p = l
-        .call_permit_step("funding", quote(900, 100), funding(REG, 7))
+        .call_permit_step("funding", quote(900, 99), funding(REG, 7))
         .await
         .unwrap();
-    assert_eq!(funding_spent(&l), 1_000, "the sum");
+    assert_eq!(funding_spent(&l), 999, "the sum");
     assert_eq!(p.finish(true), FlowOutcome::Sent);
-    assert_eq!(funding_spent(&l), 1_000);
+    assert_eq!(funding_spent(&l), 999);
 }
 
 /// No funding build over a possibly-sent row: any `Built` or `Broadcast`

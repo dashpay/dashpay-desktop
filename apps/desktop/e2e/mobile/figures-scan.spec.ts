@@ -191,10 +191,10 @@ test("Repair's question about a possibly sent move states its coins and fee exac
   await fromMore(page, "tools-repair");
   await page.getByTestId("repair-resolve-shield/0/funding").tap();
   const sheet = page.getByTestId("repair-confirm");
-  // 0.300003 of mixed coins and a 0.00000488 fee: a short form would read 0.30 and <0.0001.
+  // 0.300003 of mixed coins and a 0.000488 fee: a short form would read 0.30 and 0.0005.
   await expect(sheet).toContainText("0.300003");
-  await expect(sheet).toContainText("0.00000488");
-  await expect(page.getByTestId("repair-confirm-ok")).toContainText("0.00000488");
+  await expect(sheet).toContainText("0.000488");
+  await expect(page.getByTestId("repair-confirm-ok")).toContainText("0.000488");
 });
 
 // Every review a phone confirms money on states its figures exactly: no row may read as a bound ("<0.0001"),
