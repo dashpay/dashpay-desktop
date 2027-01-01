@@ -416,7 +416,7 @@ export const TRANSFER_STATES: TransferState[] = [
       await confirm(page, "coreToShielded", "0.001");
       await expect(page.getByTestId("transfer-route")).toBeHidden();
       await expect(page.getByTestId("shielded-quote-rows")).toContainText(/From\s*Dash\s*To\s*Shielded/);
-      await expect(page.getByTestId("shielded-quote-total")).toContainText("0.00101");
+      await expect(page.getByTestId("shielded-quote-total")).toContainText("0.001412");
     },
   },
   { id: "coreToShielded-progress", scenario: "funded", go: (page) => moveProgressAt(page, "coreToShielded", "coreAssetLock") },

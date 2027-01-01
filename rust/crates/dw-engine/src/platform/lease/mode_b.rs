@@ -2674,6 +2674,7 @@ impl NetworkSession {
     /// (`coin_choice.rs`): the quote is `amount` plus `fee_bound`, the fee
     /// bound of `coins`, those of them it takes. The others stay locked until
     /// `fence` drops (`None`, for tests: they don't).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn chosen_call_permit(
         &self,
         lease: &Lease,
