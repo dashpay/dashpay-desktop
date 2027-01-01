@@ -3612,8 +3612,10 @@ impl Store {
     }
 
     /// Whether this wallet's phrase was made on this device
-    /// (`Origin::CreatedHere`, `Origin::Generated`).
-    async fn created_here(&self) -> Result<bool, PlatformError> {
+    /// (`Origin::CreatedHere`, `Origin::Generated`). Only the first read of the
+    /// Platform addresses asks this: the search for an identity goes by
+    /// `CREATED_HERE_KEY` alone.
+    async fn phrase_made_here(&self) -> Result<bool, PlatformError> {
         self.blocking(|db, scope| {
             Ok(db
                 .setting(scope, super::bringup::CREATED_HERE_KEY)?
@@ -3626,7 +3628,7 @@ impl Store {
     /// Whether the next read is a restored wallet's first: what the
     /// addresses hold then is its baseline, and no incoming payment.
     async fn seeds_silently(&self, baseline: Option<&Baseline>) -> Result<bool, PlatformError> {
-        Ok(baseline.is_none() && !self.created_here().await?)
+        Ok(baseline.is_none() && !self.phrase_made_here().await?)
     }
 
     async fn funds(&self) -> Result<Vec<FundRecord>, PlatformError> {

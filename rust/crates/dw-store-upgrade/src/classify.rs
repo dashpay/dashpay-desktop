@@ -33,7 +33,7 @@ impl ForkState {
     }
 }
 
-const REFINERY: &str = "refinery_schema_history";
+pub(crate) const REFINERY: &str = "refinery_schema_history";
 
 struct HistoryRow {
     version: i64,

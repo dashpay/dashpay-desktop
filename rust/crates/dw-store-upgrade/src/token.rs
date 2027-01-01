@@ -1,7 +1,7 @@
 //! The persister open through this crate, and the process gate restore
 //! checks (Q82-G1 F4-a/F4-b).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -29,6 +29,19 @@ pub struct PersisterOpened {
 fn held_dirs() -> &'static Mutex<HashMap<PathBuf, Weak<SqlitePersister>>> {
     static HELD: OnceLock<Mutex<HashMap<PathBuf, Weak<SqlitePersister>>>> = OnceLock::new();
     HELD.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Whether this process looks at `network_dir`'s `wallet.sqlite` for the first
+/// time. Each check of that file ([`crate::precheck`]), which everything that
+/// changes it follows, and each open of its persister asks here before it touches
+/// the file, and no entry ever goes. So at a first look no connection of this
+/// process is open on it; later, one left over from a closed store could be.
+pub(crate) fn first_look(network_dir: &Path) -> bool {
+    static SEEN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    SEEN.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key(network_dir))
 }
 
 #[cfg(not(test))]
@@ -171,6 +184,7 @@ impl PersisterOpened {
         refuse_unreconciled_config(&network_dir, &config)?;
         refuse_unless_probed()?;
         crate::restore::refuse_if_restore_pending(&network_dir)?;
+        first_look(&network_dir);
         let persister =
             Arc::new(SqlitePersister::open(config).map_err(|e| map_open_error(e, &network_dir))?);
         held_dirs()
