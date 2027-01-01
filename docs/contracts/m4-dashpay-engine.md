@@ -1687,6 +1687,7 @@ pub struct StuckTopUpFunding {
     pub identity_index: u32,
     pub identity: Option<String>,
     pub state: DispatchState,
+    pub worked_on: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -4394,7 +4395,8 @@ The shapes are in §3. What they mean, where the name does not say:
   `pending_top_ups` lists; `proved` means `resume_top_up` applies it at once; `consumption_unknown` means a lock a
   top-up of this wallet funded is final and Platform's consumption of it unknown (`resolve_top_up`).
   **`StuckTopUpFunding`**: a step `stuck_top_up_fundings` lists; `identity_index` is `u32::MAX` for a step name it
-  cannot parse and `identity` is `None` when the wallet holds no identity at that index. **`WithdrawQuote`**:
+  cannot parse and `identity` is `None` when the wallet holds no identity at that index; `worked_on` is its lock's
+  txid while the top-up that signed it runs. **`WithdrawQuote`**:
   the credits taken, the fee reserve in credits and the duffs expected (§2.8). **`WithdrawOutcome`**: `withdrawal` is
   the withdrawal document's id, as `withdrawals` lists it. **`Withdrawal`**: one withdrawal document; `to` is `None`
   when its script is no address of the network, `expected_duffs` when Platform's conversion refuses it.

@@ -206,6 +206,9 @@ pub struct StuckTopUpFunding {
     pub identity: Option<String>,
     /// `MaybeSent` or `WillBeSent`.
     pub state: DispatchState,
+    /// Its lock (hex, display order), while the top-up that signed it runs: a
+    /// [`PendingTopUp`] with nothing to repair.
+    pub worked_on: Option<String>,
 }
 
 /// How much a withdrawal takes (DP6-02).

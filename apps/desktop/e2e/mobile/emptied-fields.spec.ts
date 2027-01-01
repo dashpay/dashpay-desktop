@@ -78,6 +78,7 @@ for (const [name, row, field] of [["a PSBT", "tools-psbt", "psbt-paste"], ["the 
   });
 
   test(`${name} on another tab is emptied when the app locks, and is empty there after the unlock`, async ({ page, browserName }) => {
+    test.slow(); // snapshots of the whole page's memory
     await openPhone(page, "funded", "light", "&unlock=pin-nobio");
     await fromMore(page, row);
     const at = page.getByTestId(field);
