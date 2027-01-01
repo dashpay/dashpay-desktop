@@ -5623,8 +5623,7 @@ fn an_old_chains_mark_changes_nothing_else_of_a_move() {
     assert!(!ended_unsigned(&text));
 }
 
-/// #643: a move that may still execute keeps holding on a network started over,
-/// and nothing signs beside it.
+/// #643: a move that may still execute keeps holding on a network started over.
 #[test]
 fn an_open_move_holds_on_a_network_started_over() {
     let (w, a) = moved_before();

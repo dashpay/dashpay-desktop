@@ -2111,7 +2111,8 @@ const OLD_CHAIN: u64 = u64::MAX;
 
 /// Whether `seen`, after a read at the height `last`, can only be of a test
 /// network that was started over: far below it, with a nonce a done move used
-/// free again. Mainnet never is.
+/// free again. Mainnet never is. A chain that has grown to near the old height
+/// is not told from the old one.
 fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> bool {
     network != Network::Mainnet
         && seen.height.saturating_add(RESTART_BLOCKS) < last
