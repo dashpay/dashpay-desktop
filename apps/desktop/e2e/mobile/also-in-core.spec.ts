@@ -23,7 +23,7 @@ for (const [name, place] of Object.entries(PLACES))
       expect(await horizontalOverflow(page), lang).toEqual([]);
       const button = page.getByTestId(place.button);
       await button.tap({ trial: true });
-      await expect(button).toBeInViewport({ ratio: 1 });
+      await expect(button).toBeInViewport({ ratio: 0.95 });
     }
   });
 

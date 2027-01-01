@@ -52,7 +52,7 @@ export const coreOnlyPhrase = (page: Page) => page.getByTestId("restore-input").
 export const ordinaryPhrase = (page: Page) => page.getByTestId("restore-input").fill(SECOND_PHRASE);
 
 /** Each place, from where the app starts. `settings`: opens that page of Settings. `answer`: a phone's PIN.
- * `button`: what goes on from there. */
+ * `button`: what goes on from there, or what is under the note in a phone's sheet of options. */
 export const places = (settings: (page: Page, tab: "backups" | "advanced") => Promise<unknown>, answer?: Go): Record<string, { scenario: string; go: Go; note: string; button: string }> => {
   const toRestoreFile = async (page: Page) => {
     if (answer) await page.getByTestId("onboarding-advanced").click();
@@ -84,6 +84,12 @@ export const places = (settings: (page: Page, tab: "backups" | "advanced") => Pr
       note: "restore-also-in-core",
       button: "restore-finish",
       go: async (page) => (await toPhrase(page), await coreOnlyPhrase(page), await page.getByTestId("restore-core-confirm").check()),
+    },
+    "restore-option": {
+      scenario: "no-wallet",
+      note: "restore-option-also-in-core",
+      button: answer ? "restore-scan-height" : "restore-finish",
+      go: async (page) => (await toPhrase(page), await ordinaryPhrase(page), await page.getByTestId("restore-advanced").click(), await page.getByTestId("restore-core-compat").check()),
     },
   };
 };

@@ -297,8 +297,8 @@ export function importPlan(info: WalletFileInfo, network: string): ImportPlan {
   }
 }
 
-/** Whether an export goes on finding new addresses in Dash Core. A dumpwallet file is only the keys in it: what
- * `alsoInCore` warns of doesn't happen there, and a rescan would find nothing more. */
+/** Whether Dash Core goes on making addresses of an export's wallet. A dumpwallet file is only the keys in it: payments
+ * from later addresses are missing there too, but no spent coin comes back as spendable, and a rescan finds nothing more. */
 export const followedByCore = (format: CoreExportFormatName): boolean => format !== "dumpWallet";
 
 export const isCoreFile = (kind: WalletFileInfo["kind"]): boolean => kind === "dumpWallet" || kind === "walletDatSqlite" || kind === "walletDatBdb";

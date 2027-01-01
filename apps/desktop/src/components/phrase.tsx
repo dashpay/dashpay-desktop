@@ -341,7 +341,7 @@ export function PhraseInput({
           <input
             type="checkbox"
             data-testid={`${testId}-core-confirm`}
-            aria-describedby={`${id}-core-only`}
+            aria-describedby={coreConfirm.checked ? `${id}-core-only ${id}-also-in-core` : `${id}-core-only`}
             checked={coreConfirm.checked}
             onChange={(e) => coreConfirm.onChange(e.target.checked)}
           />
@@ -349,7 +349,7 @@ export function PhraseInput({
         </label>
       )}
       {coreConfirm?.checked && entry.valid && entry.coreOnly && (
-        <p className="form-hint" role="note" data-testid={`${testId}-also-in-core`}>
+        <p id={`${id}-also-in-core`} className="form-hint" role="note" data-testid={`${testId}-also-in-core`}>
           {t("settings.backups.files.alsoInCore")}
         </p>
       )}

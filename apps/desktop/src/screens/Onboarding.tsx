@@ -1337,13 +1337,14 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
           data-testid="restore-core-compat"
           checked={coreCompat}
           disabled={model.entry.coreOnly}
+          aria-describedby={coreCompat && !model.entry.coreOnly ? `${id}-also-in-core` : undefined}
           onChange={(e) => model.setCoreCompatible(e.target.checked)}
         />
         {t("onboarding.options.coreCompat")}
       </label>
       {/* A phrase that only Dash Core takes says it under the phrase. */}
       {coreCompat && !model.entry.coreOnly && (
-        <p className="form-hint" role="note" data-testid="restore-option-also-in-core">
+        <p id={`${id}-also-in-core`} className="form-hint" role="note" data-testid="restore-option-also-in-core">
           {t("settings.backups.files.alsoInCore")}
         </p>
       )}
