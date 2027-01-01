@@ -1,4 +1,4 @@
-// A payment refused for an earlier step: the page is told each time its quote answers otherwise, however often it is refused for that step again.
+// A payment refused for an earlier step: the page is told each time its quote answers otherwise, and how.
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -69,7 +69,7 @@ it("says nothing while the quote is refused for the same step, and goes on askin
 it("goes on asking and telling when the payment is refused for that step again after a change was told", async () => {
   answer = quotes;
   await show(earlier("a"));
-  expect(changed.mock.calls).toEqual([[null]]);
+  expect(changed.mock.calls).toEqual([[null, true]]);
   answer = refuses(earlier("a"));
   await show(earlier("a"));
   await pass(SEND_ROUTE_POLL_MS);
@@ -77,7 +77,7 @@ it("goes on asking and telling when the payment is refused for that step again a
   expect(changed).toHaveBeenCalledTimes(1);
   answer = quotes;
   await pass(SEND_ROUTE_POLL_MS);
-  expect(changed.mock.calls).toEqual([[null], [null]]);
+  expect(changed.mock.calls).toEqual([[null, true], [null, true]]);
   await pass(SEND_ROUTE_POLL_MS);
   expect(changed).toHaveBeenCalledTimes(3);
 });
@@ -87,12 +87,33 @@ it("tells another step and that step's new state by name, and stops once nothing
     changed.mockClear();
     answer = refuses(now);
     await show(earlier("a"));
-    expect(changed.mock.calls).toEqual([[now]]);
+    expect(changed.mock.calls).toEqual([[now, false]]);
     await show(null);
   }
   const before = asked;
   await pass(3 * SEND_ROUTE_POLL_MS);
   expect(asked).toBe(before);
+});
+
+it("tells that the step is locked and waits to be finished, and asks on until it is", async () => {
+  const pending = appError("shielded.shield_pending", { kind: "txid", txid: "t" });
+  answer = refuses(pending);
+  await show(earlier("a"));
+  expect(changed.mock.calls).toEqual([[pending, false]]);
+  await show(pending);
+  await pass(2 * SEND_ROUTE_POLL_MS);
+  expect(asked).toBe(4);
+  expect(changed).toHaveBeenCalledTimes(1);
+  answer = quotes;
+  await pass(SEND_ROUTE_POLL_MS);
+  expect(changed.mock.calls[1]).toEqual([null, true]);
+});
+
+it("tells why the coins that the step left can't pay", async () => {
+  const spent = appError("shielded.coins_locked");
+  answer = refuses(spent);
+  await show(earlier("a"));
+  expect(changed.mock.calls).toEqual([[spent, true]]);
 });
 
 it("takes no word from an answer that says nothing of the step", async () => {

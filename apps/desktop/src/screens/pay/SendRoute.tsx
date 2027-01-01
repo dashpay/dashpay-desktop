@@ -215,8 +215,13 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
     if (held.current && !syncHeld && isCode(flow.error?.error, "platform.sync_not_ready")) flow.clearError();
     held.current = syncHeld;
   }, [flow, syncHeld]);
-  // Its refusal for an earlier step is over once that one ended, and says how it stands until then.
-  useEarlierStep(walletId, { recipient: quote.recipient, duffs: quote.amountDuffs, coins: quote.source === "core" ? quote.coins : null }, flow.error?.call === "start" ? flow.error.error : null, (now) => (now ? flow.refusedNow(now) : flow.clearError()));
+  // Its refusal for an earlier step is over once that one ended, and says how it stands until then. The coins that step
+  // took may refuse the payment after it: these figures are not to be approved then.
+  useEarlierStep(walletId, { recipient: quote.recipient, duffs: quote.amountDuffs, coins: quote.source === "core" ? quote.coins : null }, quote.source === "core" && flow.error?.call === "start" ? flow.error.error : null, (now, ended) => {
+    if (!now) return flow.clearError();
+    flow.refusedNow(now, ended);
+    void client.invalidateQueries({ queryKey: ["sendRouteQuote", walletId] });
+  });
   const holdId = useId();
   const syncOff = syncOffOf(usePaymentSync(walletId, !!route && routeWaitsForSync(route)).data);
   const { refetch: rereadRoutes } = routes;
@@ -248,7 +253,7 @@ export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, 
   const other = refused !== null ? (routes.data?.find(routeOpen) ?? null) : null;
   // The Dash wallet's approval is for the fee it was reviewed with. A coin that came since may change that, which reads
   // the same as an approval that ran out: another press would be refused again, a new review helps with both.
-  const reviewsAgain = refusedForEarlier(flow.error?.error) || (quote.source === "core" && isCode(flow.error?.error, "platform.grant_invalid"));
+  const reviewsAgain = refusedForEarlier(flow.error?.error) || flow.error?.outdated === true || (quote.source === "core" && isCode(flow.error?.error, "platform.grant_invalid"));
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   // A paid route's Done (or Escape) forgets it: nothing of a finished payment stays on Send. A
   // refusal to forget it is left to its card, which shows it.

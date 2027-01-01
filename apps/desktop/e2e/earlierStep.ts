@@ -18,6 +18,16 @@ export const earlierStep = (page: Page, is: Earlier | null) =>
     pool.shieldWillBeSent = is === "sending" ? "step" : undefined;
   }, is);
 
+/** What is said once that step is locked and waits to be finished. */
+export const LOCKED = "An earlier move into Shielded is still pending.";
+
+/** The earlier step is such a lock, or that one is finished. */
+export const lockedStep = (page: Page, is: boolean) =>
+  page.evaluate((is) => {
+    const pool = window.__dwFixture!.world.pending.shielded!;
+    pool.pendingShields = is ? [{ txid: "ab".repeat(32), duffs: 100_000, proved: true, consumptionUnknown: false }] : [];
+  }, is);
+
 /** The payments to a Shielded address that went out, how often Send reached the wallet, and the approvals it used. */
 export const went = (page: Page) =>
   page.evaluate(() => {

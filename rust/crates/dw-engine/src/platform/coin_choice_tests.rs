@@ -610,6 +610,40 @@ fn a_payment_short_of_the_coins_an_earlier_one_holds_names_that_one() {
     }
 }
 
+/// And where the coins it leaves could pay only as more inputs than a lock
+/// takes.
+#[test]
+fn a_payment_of_too_many_coins_names_the_earlier_one_first() {
+    let small = vec![AMOUNT / 50; 60];
+    let fragments = |fx: &Fixture| {
+        let lib = Arc::new(FakeShielded {
+            real_rows: true,
+            coins: small.clone(),
+            ..FakeShielded::default()
+        });
+        *lib.funder.lock().unwrap() = Some((Arc::downgrade(&fx.s), fx.wallet));
+        *lib.chosen.lock().unwrap() = chosen(&small);
+        lib
+    };
+    let fx = Fixture::new(0);
+    let quote = quote_from(&fx, &chooser(&fx, chosen(&[COIN])), None).unwrap();
+    let picked = (0..small.len() as u32).map(coin).collect();
+    let choices = [None, Some(picked)];
+    for coins in &choices {
+        let refused = quote_from(&fx, &fragments(&fx), coins.clone());
+        assert_eq!(code(refused), "shielded.too_many_inputs");
+    }
+    let named = (paid_without_a_result(&fx), false);
+    for coins in choices {
+        let lib = fragments(&fx);
+        assert_eq!(earlier(quote_from(&fx, &lib, coins.clone())), named);
+        let grant = grant_of(&fx, &quote);
+        assert_eq!(earlier(pay_from(&fx, &lib, grant.clone(), coins)), named);
+        unused(&fx, &grant);
+        assert!(lib.funded.lock().unwrap().is_empty());
+    }
+}
+
 /// Leaves `step` in doubt, whatever else is open.
 fn leave_in_doubt(fx: &Fixture, lib: &Arc<FakeShielded>, step: &str, quote: &ShieldQuote) {
     *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
@@ -673,6 +707,31 @@ fn a_payment_in_doubt_says_so_of_itself_whatever_else_is_open() {
     own_doubt(&fx, &lib);
     let again = chooser(&fx, chosen(&[COIN, COIN]));
     assert_eq!(earlier(quote_from(&fx, &again, None)).0, other);
+}
+
+/// It does so too where the record of whom it pays is gone or damaged: the
+/// journal still has its step.
+#[test]
+fn a_payment_in_doubt_says_so_of_itself_without_its_recipient() {
+    let fx = Fixture::new(0);
+    let lib = chooser(&fx, chosen(&[COIN, COIN]));
+    let quote = quote_from(&fx, &lib, None).unwrap();
+    let grant = grant_of(&fx, &quote);
+    *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
+    let artifact = pool::payment_step(&pool::payment_value(&grant, &to()));
+    let doubt = ShieldedError::from(PlatformError::BroadcastUnknown {
+        artifact: artifact.clone(),
+    });
+    assert_eq!(pay_from(&fx, &lib, grant.clone(), None).unwrap_err(), doubt);
+    let wallet = fx.wallet;
+    let gone = fx.s.appdb_op(move |db| {
+        db.set_setting_durable(&format!("shield-dispatch:{wallet}"), &artifact, None)
+    });
+    fx.engine.block_on(gone).unwrap();
+    for coins in [None, Some(vec![coin(0)])] {
+        let again = pay_from(&fx, &lib, grant.clone(), coins);
+        assert_eq!(again.unwrap_err(), doubt);
+    }
 }
 
 /// So does one whose lock is out and waits for its proof, which is no step
@@ -746,6 +805,7 @@ fn a_payment_that_waited_for_one_without_a_result_is_refused_for_it_by_name() {
         *lib.fund_end.lock().unwrap() = Some(FundEnd::Unknown);
         let lock = pool::wallet_lock(&fx.s, fx.wallet);
         let held = fx.engine.block_on(lock.lock());
+        let mut waiting = Arc::strong_count(&lock);
         // Each waits for the one before it.
         let [first, second, same] = [&grants[0], &grants[1], &grants[0]].map(|grant| {
             let (s, lib, wallet) = (Arc::clone(&fx.s), Arc::clone(&lib), fx.wallet);
@@ -766,8 +826,13 @@ fn a_payment_that_waited_for_one_without_a_result_is_refused_for_it_by_name() {
                 )
                 .await
             });
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            assert!(!paying.is_finished());
+            // Each takes the lock's handle as it starts to wait for it.
+            waiting += 1;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while Arc::strong_count(&lock) < waiting {
+                assert!(std::time::Instant::now() < until, "it never waited");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             paying
         });
         drop(held);

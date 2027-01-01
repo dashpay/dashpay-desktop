@@ -216,8 +216,9 @@ export type Busy = "start" | "finish" | "resume" | "cancel" | "dismiss";
 /** A wallet's two-step payments: one call at a time, each under the grant it needs. */
 export class SendRouteFlow extends Model {
   busy: Busy | null = null;
-  /** The route the last call was for, which call it was, and its refusal; `null` when it ended well. */
-  error: { id: string | null; call: Busy; error: unknown } | null = null;
+  /** The route the last call was for, which call it was, and its refusal; `null` when it ended well. `outdated`: a new
+   * quote is refused too, so the figures shown can't be approved any more. */
+  error: { id: string | null; call: Busy; error: unknown; outdated?: boolean } | null = null;
   /** Why the last Cancel of a route was refused, until the next call for that route: whoever left its sheet reads it when
    * they open the payment again, whatever they did meanwhile. */
   readonly cancelRefused = new Map<string, unknown>();
@@ -390,9 +391,9 @@ export class SendRouteFlow extends Model {
   }
 
   /** The shown refusal of a payment, as it stands by now. */
-  refusedNow(error: unknown) {
+  refusedNow(error: unknown, outdated: boolean) {
     if (this.error === null) return;
-    this.error = { ...this.error, error };
+    this.error = { ...this.error, error, outdated };
     this.changed();
   }
 

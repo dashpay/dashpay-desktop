@@ -495,24 +495,29 @@ export function usePendingPlatformFunds(walletId: string, enabled = true) {
   return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId), enabled), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
 }
 
+/** The refusals of a payment for an earlier step: one that is not settled, and one whose Dash is locked and waits to be
+ * finished, which the first can turn into. */
+const EARLIER_STEP: readonly string[] = [SHIELDED_CODES.earlierStep, SHIELDED_CODES.shieldPending];
 /** The answers of a payment's quote that an ended earlier step can leave. Any other (the network, the sync) says
  * nothing of that step. */
 const STEP_ENDED: readonly string[] = [SHIELDED_CODES.fundingInsufficient, SHIELDED_CODES.coinsLocked, SHIELDED_CODES.belowMinimum, SHIELDED_CODES.tooManyInputs];
+const forEarlierStep = (e: unknown): e is AppError => isAppError(e) && EARLIER_STEP.includes(e.code);
 
 /** While `refused` is a payment's from the Dash wallet to a Shielded address, refused for an earlier step: quotes `pay`
- * again and again, and tells `changed` each time the quote answers otherwise: for another step, or that step's new state
- * (`now`), or with none in the way (`null`). No event says that a step was settled. */
-export function useEarlierStep(walletId: string, pay: { recipient: string | null; duffs: number | null; coins: OutPoint[] | null }, refused: unknown, changed: (now: AppError | null) => void) {
+ * again and again, and tells `changed` each time the quote answers otherwise, with its refusal (`now`: another step, that
+ * step's new state, or, `ended`, the coins it left), or `null` where the payment can go. No event says that a step was
+ * settled. */
+export function useEarlierStep(walletId: string, pay: { recipient: string | null; duffs: number | null; coins: OutPoint[] | null }, refused: unknown, changed: (now: AppError | null, ended: boolean) => void) {
   const b = useBackend();
   const { recipient, duffs, coins } = pay;
-  const said = isAppError(refused) && refused.code === SHIELDED_CODES.earlierStep && recipient !== null && duffs !== null ? JSON.stringify(refused.data) : null;
+  const said = forEarlierStep(refused) && recipient !== null && duffs !== null ? JSON.stringify([refused.code, refused.data]) : null;
   const { data, dataUpdatedAt } = useQuery({
     queryKey: ["earlierStep", walletId, recipient, duffs, coins, said],
     queryFn: () => b.shieldPaymentQuote(walletId, recipient!, duffs!, coins).then(
       () => ({ changed: true, now: null }),
       (e: unknown) => {
-        if (!isAppError(e) || e.code !== SHIELDED_CODES.earlierStep) return { changed: isAppError(e) && STEP_ENDED.includes(e.code), now: null };
-        return { changed: JSON.stringify(e.data) !== said, now: e };
+        if (forEarlierStep(e)) return { changed: JSON.stringify([e.code, e.data]) !== said, now: e };
+        return isAppError(e) && STEP_ENDED.includes(e.code) ? { changed: true, now: e } : { changed: false, now: null };
       },
     ),
     enabled: said !== null,
@@ -527,7 +532,7 @@ export function useEarlierStep(walletId: string, pay: { recipient: string | null
     tell.current = changed;
   });
   useEffect(() => {
-    if (answer) tell.current(answer.now);
+    if (answer) tell.current(answer.now, !forEarlierStep(answer.now));
   }, [answer, dataUpdatedAt]);
 }
 
@@ -563,7 +568,7 @@ export function useSendRouteQuote(walletId: string, source: SendRouteSource | "c
     retry: false,
     gcTime: 0,
   });
-  useEarlierStep(walletId, { recipient, duffs, coins: chosen }, hold ? null : quoted.error, () => void client.invalidateQueries({ queryKey: ["sendRouteQuote", walletId] }));
+  useEarlierStep(walletId, { recipient, duffs, coins: chosen }, hold || source !== "core" ? null : quoted.error, () => void client.invalidateQueries({ queryKey: ["sendRouteQuote", walletId] }));
   return quoted;
 }
 
