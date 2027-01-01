@@ -2477,6 +2477,8 @@ impl Resumer for SessionTracked {
         if session.wallet_platform_held(wallet) {
             return Resumed::NotRun;
         }
+        #[cfg(test)]
+        session.leases.stops.at_pass().await;
         let Ok(w) = session.wallet(&wallet).await else {
             return Resumed::NotRun;
         };
@@ -2503,6 +2505,12 @@ impl Resumer for SessionTracked {
             tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
             return Resumed::NotRun;
         }
+        #[cfg(test)]
+        let await_asset_lock_resume = {
+            let stops = Arc::clone(&session.leases.stops);
+            let state = Arc::clone(w.wallet_manager());
+            move |gate, resume| await_asset_lock_resume(gate, stops.watched(txid, state, resume))
+        };
         drop(session);
         match await_asset_lock_resume(gate, async move {
             w.asset_locks().resume_asset_lock(&out_point, None).await

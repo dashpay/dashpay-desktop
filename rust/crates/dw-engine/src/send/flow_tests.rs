@@ -11600,7 +11600,7 @@ fn trezor_psbt_refuses_a_coin_held_for_a_masternode() {
 }
 
 #[path = "route_tests.rs"]
-mod route_tests;
+pub(crate) mod route_tests;
 
 #[path = "approval_tests.rs"]
 mod approval_tests;
