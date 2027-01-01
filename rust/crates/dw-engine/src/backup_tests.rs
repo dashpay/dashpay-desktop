@@ -400,6 +400,11 @@ fn a_generated_wallet_added_again_is_a_restored_one() {
     let restored = engine.block_on(session.restore_backup(file, passphrase));
     assert_eq!(restored.unwrap(), [id]);
     assert!(!marked(), "from the backup");
+    // A removal's pre-delete backup is named by the second.
+    let removed = unix_now();
+    while unix_now() <= removed {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     remove();
     assert_eq!(import(&engine, &session, PHRASE), id);
     assert!(!marked(), "from the phrase");
