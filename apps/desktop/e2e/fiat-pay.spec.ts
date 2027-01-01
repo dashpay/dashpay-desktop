@@ -130,10 +130,11 @@ test("switched before the DASH typed is read, the field still shows its value", 
 });
 
 test("switched while an earlier DASH text is still being read, the field shows the value of the one typed last", async ({ page }) => {
+  // Before the page: a clock put in later can't cancel the delay the form opened with, which then empties what it read.
+  await page.clock.install();
   await open(page, "fiat");
   await payToAddress(page);
   await expect(page.getByTestId("pay-continue")).toBeVisible();
-  await page.clock.install();
   const read = await page.evaluateHandle(() => window.__dwFixture!.hold("parse_amount", undefined, true));
   await page.getByTestId("pay-amount").fill("0.25");
   await page.clock.runFor(1_000);
