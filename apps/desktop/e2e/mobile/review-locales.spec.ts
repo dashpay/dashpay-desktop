@@ -262,8 +262,18 @@ const STATES: State[] = [
     },
   },
   {
-    name: "pending",
+    name: "waits-for-resume",
     scenario: "two-step-ready",
+    run: async (page) => {
+      await page.locator('[data-txid="route:route-1"]').tap();
+      await page.getByTestId("route-sheet").getByTestId("route-sheet-to").waitFor();
+      await settle(page);
+      return { review: await measure(page, "route-sheet") };
+    },
+  },
+  {
+    name: "pending",
+    scenario: "two-step-ready-armed",
     run: async (page) => {
       await page.locator('[data-txid="route:route-1"]').tap();
       await page.getByTestId("route-sheet").getByTestId("route-sheet-to").waitFor();

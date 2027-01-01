@@ -520,6 +520,8 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         if (!release.untilReleased) held.delete(key);
         const pause = release.atMoveStage ? stages.indexOf(release.atMoveStage) : Math.min(1, stages.length - 1);
         for (const stage of stages.splice(0, Math.max(1, pause + 1))) progress?.(stage, { kind: "running" });
+        // A refusal that comes meanwhile is the caller's, once the answer is let go.
+        if ("result" in answer) Promise.resolve(answer.result).catch(() => null);
         await release.promise;
       }
       for (const then of answered) then();
