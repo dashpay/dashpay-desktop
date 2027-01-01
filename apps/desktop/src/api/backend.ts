@@ -146,6 +146,8 @@ export interface Backend {
   shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId?: number, purchase?: PurchaseIntent, purpose?: MovePurposeName): Promise<ShieldedMoveOutcome>;
   /** Runs the rest of an unfinished move under a grant of at least what is left of its reviewed total. */
   shieldedMoveFinish(walletId: string, id: string, grant: string, progressId?: number): Promise<ShieldedMoveOutcome>;
+  /** Ends the move between balances `progressId` names while it is still checked: `true` when nothing of it was signed, and nothing will be. */
+  cancelMoveCheck(walletId: string, progressId: number): Promise<boolean>;
   shieldedMoveDismiss(walletId: string, id: string): Promise<ShieldedMoveView>;
   /** The wallet's moves of several transitions, oldest first; `null` where the command is absent. */
   shieldedMoves(walletId: string): Promise<ShieldedMoveView[] | null>;
@@ -163,7 +165,7 @@ export interface Backend {
   /** C-routes C1a: what moving `amount` of the Platform addresses' credits into Shielded in one step takes; `all` keeps the fee reserve on the first input. */
   platformShieldQuote(walletId: string, amount: WithdrawAmount): Promise<PlatformShieldQuote>;
   /** Moves `amount` of the Platform addresses' credits into the wallet's own shielded account under the quote's `platformOp` grant. */
-  platformShield(walletId: string, amount: WithdrawAmount, grant: string): Promise<PlatformShieldOutcome>;
+  platformShield(walletId: string, amount: WithdrawAmount, grant: string, progressId?: number): Promise<PlatformShieldOutcome>;
   /** Reads the Platform addresses from the network now (`platform_addresses_sync`). */
   platformAddressesSync(walletId: string): Promise<PlatformAddressBalance>;
   /** The payment account's lowest unused Platform address (`platform_receive_address`), bech32m. */

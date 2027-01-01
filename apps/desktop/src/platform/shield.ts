@@ -12,9 +12,10 @@ import { platformOp } from "../dashpay/topup";
 import { t } from "../i18n";
 import { Model } from "../onboarding/model";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
-import { moveErrorText, onMoveSettledNotify } from "./move";
+import { CORE_TO_PLATFORM_STAGES, MoveCheck, MoveProgress, type CheckEnd, type MoveProgressEvent } from "../transfer/progress";
+import { moveCanRetry, moveErrorText, onMoveSettledNotify } from "./move";
 
-export type PlatformShieldApi = Pick<Backend, "platformShieldQuote" | "platformShield" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type PlatformShieldApi = Pick<Backend, "platformShieldQuote" | "platformShield" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "cancelMoveCheck">>;
 
 export const PLATFORM_SHIELD_COPY = {
   get intro() {
@@ -66,6 +67,9 @@ export function platformShieldErrorText(e: unknown, credits: (c: string) => stri
   return moveErrorText(e, credits, activity, undefined, masks);
 }
 
+/** Whether two quotes of one amount take the same and bring the same. */
+const sameShield = (a: PlatformShieldQuote, b: PlatformShieldQuote): boolean => a.credits === b.credits && a.debitCredits === b.debitCredits && a.poolFeeCredits === b.poolFeeCredits;
+
 export type PlatformShieldStep = "form" | "confirm" | "running" | "done" | "refused";
 
 export class PlatformShieldFlow extends Model {
@@ -81,7 +85,11 @@ export class PlatformShieldFlow extends Model {
   outcome: PlatformShieldOutcome | null = null;
   error: unknown = null;
   running = false;
+  /** Why the sheet came back to the form or the review with nothing sent. */
+  notice: CheckEnd = null;
   readonly grants: GrantModel;
+  private readonly progress = new MoveProgress();
+  private readonly check: MoveCheck;
   private quoteGen = 0;
 
   constructor(
@@ -89,6 +97,7 @@ export class PlatformShieldFlow extends Model {
     readonly walletId: string,
   ) {
     super();
+    this.check = new MoveCheck(api.cancelMoveCheck && ((id) => api.cancelMoveCheck!(walletId, id)));
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
@@ -114,8 +123,52 @@ export class PlatformShieldFlow extends Model {
 
   setText(text: string) {
     this.text = text;
+    this.notice = null;
     this.changed();
   }
+
+  recordProgress(event: MoveProgressEvent) {
+    if (this.progress.record(event)) this.changed();
+  }
+
+  /** Whether Cancel may still stop the move that runs: nothing of it is signed yet. */
+  get canCancel(): boolean {
+    return this.running && this.step === "running" && this.check.canCancel(this.progress.stage);
+  }
+
+  cancelCheck() {
+    void this.check.cancel(() => this.changed());
+  }
+
+  /** The balance or the fee is not what the review showed any more: back to the form, which keeps what was typed. */
+  sendBack() {
+    if (this.running) return;
+    this.back();
+    this.notice = "changed";
+    this.changed();
+  }
+
+  /** The Platform balance changed under the review: it is quoted again, and one that differs, or is refused, goes back to
+   * the form. A read that fails for another reason leaves the review as it is: the move itself checks again. */
+  async quoteAgain(): Promise<void> {
+    const [shown, amount] = [this.quote, this.amount];
+    if (this.running || this.step !== "confirm" || !shown || !amount) return;
+    const gen = ++this.quoteGen;
+    this.rereading = true;
+    this.changed();
+    const now = await this.api.platformShieldQuote(this.walletId, amount).then(
+      (quote) => ({ quote }),
+      (error: unknown) => ({ error }),
+    );
+    if (gen !== this.quoteGen) return;
+    this.rereading = false;
+    if ("error" in now ? moveCanRetry(now.error) || (isAppError(now.error) && now.error.code === "credits.send_out_of_range") : !sameShield(shown, now.quote)) return this.sendBack();
+    if ("quote" in now) this.quote = now.quote;
+    this.changed();
+  }
+
+  /** The review's figures are read again: nothing is approved meanwhile. */
+  rereading = false;
 
   /** Opens the sheet: at a fresh form, or where a running or unseen call is. */
   begin() {
@@ -131,6 +184,8 @@ export class PlatformShieldFlow extends Model {
     this.amount = amount;
     this.quote = null;
     this.quoteError = null;
+    this.rereading = false;
+    this.notice = null;
     this.step = "confirm";
     this.changed();
     try {
@@ -152,6 +207,8 @@ export class PlatformShieldFlow extends Model {
     this.quote = null;
     this.quoteError = null;
     this.error = null;
+    this.rereading = false;
+    this.notice = null;
     this.grants.cancel();
     this.changed();
   }
@@ -180,25 +237,36 @@ export class PlatformShieldFlow extends Model {
     const named = this.grants.pressed();
     const q = this.quote;
     const amount = this.amount;
-    if (this.running || !q || !amount) return;
+    if (this.running || this.rereading || !q || !amount) return;
     let ran = false;
     this.running = true;
     this.error = null;
+    this.notice = null;
+    this.progress.clear();
     this.changed();
     try {
       const got = await this.grants.withGrant(platformOp(q.grant), this.walletId, (g: AuthGrant) => {
         ran = true;
         this.step = "running";
+        const progressId = this.progress.start(CORE_TO_PLATFORM_STAGES);
+        this.check.begin(progressId);
         this.changed();
-        return this.api.platformShield(this.walletId, amount, g.id);
+        return this.api.platformShield(this.walletId, amount, g.id, progressId);
       }, undefined, undefined, named);
       if (got) {
         this.outcome = got.value;
         this.step = "done";
       } else this.step = "confirm";
     } catch (e) {
-      this.error = e;
-      this.step = "refused";
+      const ended = this.open ? this.check.ended(e, moveCanRetry) : undefined;
+      if (ended !== undefined) {
+        // Nothing was signed: the approval is gone, what was typed stays.
+        this.notice = ended;
+        this.step = ended === "changed" ? "form" : "confirm";
+      } else {
+        this.error = e;
+        this.step = "refused";
+      }
     } finally {
       this.running = false;
       if (ran) onMoveSettledNotify();
@@ -215,11 +283,16 @@ export class PlatformShieldFlow extends Model {
     this.quoteError = null;
     this.outcome = null;
     this.error = null;
+    this.notice = null;
     if (notify) this.changed();
   }
 }
 
 const flows = new Map<string, PlatformShieldFlow>();
+
+export function recordPlatformShieldProgress(event: MoveProgressEvent) {
+  flows.get(event.walletId)?.recordProgress(event);
+}
 
 /** The wallet's Platform → Shielded flow, created on first use and kept while the app runs. */
 export function platformShieldFor(api: PlatformShieldApi, walletId: string): PlatformShieldFlow {

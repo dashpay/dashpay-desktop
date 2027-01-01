@@ -8,11 +8,15 @@ import { DashButton } from "./basics";
 import { CopyValue } from "./detail";
 import { DetailsSheet } from "./DetailsSheet";
 import { usePhoneAmount } from "./phoneAmount";
+import { useLongWait } from "./useLongWait";
 import { DetailsPanel, FeeParts, type FeeLineData } from "./ReviewSummary";
+
+/** The check before signing usually takes a moment: only one that takes longer offers Cancel. */
+const CANCEL_AFTER_MS = 2_000;
 
 export function TransferOutcome({
   title, text, balance, refreshing, success = false, details, identifiers = [],
-  kind, prefix, onDone, focusDone = true, doneId, progressTextId, currentStep, fees,
+  kind, prefix, onDone, onCancel, focusDone = true, doneId, progressTextId, currentStep, fees,
 }: {
   title: ReactNode;
   text?: ReactNode;
@@ -31,6 +35,8 @@ export function TransferOutcome({
   /** The fees, under Details: the line the confirmation showed, or what was paid. */
   fees?: { line: FeeLineData; duffs: (duffs: number) => string } | null;
   onDone?: () => void;
+  /** Stops what runs, while nothing of it is signed: offered once that takes a while, in Done's place. */
+  onCancel?: () => void;
 }) {
   const t = useT();
   const id = useId();
@@ -41,6 +47,7 @@ export function TransferOutcome({
   const phone = useCompact();
   const paid = success && fees ? fees : null;
   const trimmed = usePhoneAmount();
+  const offersCancel = useLongWait(onCancel !== undefined, CANCEL_AFTER_MS);
 
   return (
     <section className="transfer-outcome" data-result-success={success || undefined}>
@@ -83,7 +90,10 @@ export function TransferOutcome({
           </div>
         </Disclosure>
       ) : null}
-      <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={!onDone || undefined}>
+      <div className="sheet-actions sheet-actions-fit transfer-outcome-actions" aria-hidden={(!onDone && !offersCancel) || undefined}>
+        {offersCancel && !onDone && (
+          <DashButton variant="tintedGray" size="medium" data-testid={`${prefix}-check-cancel`} onClick={onCancel}>{t("common.cancel")}</DashButton>
+        )}
         {onDone && (
           <>
             <DashButton variant="filledBlue" size="medium" data-testid={doneId ?? `${prefix}-done`} data-result-action={focusDone ? "" : undefined} aria-describedby={`${id}-title ${id}-text`} onClick={onDone}>{t("transfer.outcome.done")}</DashButton>

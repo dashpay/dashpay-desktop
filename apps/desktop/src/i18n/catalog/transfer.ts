@@ -216,6 +216,18 @@ export const transfer = {
   heldCore: "Your Dash is locked or held for another payment.",
   confirmingCore: "Your Dash is still confirming. You can move it in a moment.",
   loading: "Reading your balances…",
+  /** Under From's figure while that balance is read again: the figure is the last one read on this device. */
+  updating: "Still updating",
+  /** In the same place for a balance that was never read on this device: it has no figure yet. */
+  stillReading: "Still being read",
+  /** In the same place once reading it failed: it is read again every few seconds. */
+  readFailed: "Couldn't be read. Trying again.",
+  /** Above the amount, once a newer balance or fee no longer fits what was reviewed or approved. Nothing was sent. */
+  changed: "Your balance or the fee changed. Nothing was sent. Check the amount, then continue.",
+  /** The same for a withdrawal of the whole Platform balance, which has no amount to change. */
+  changedWhole: "Your balance or the fee changed. Nothing was sent. Check the new figures, then continue.",
+  /** On the review, when the last check before signing got no answer in time. */
+  checkLate: "The last check took too long, so nothing was sent. Try again.",
   /** `what` is a route's name (`routeNames`). */
   running: "Running: {what}.",
   show: "Show",

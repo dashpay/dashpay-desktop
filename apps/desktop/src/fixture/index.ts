@@ -246,7 +246,7 @@ function oneOf<T extends string>(p: URLSearchParams, name: string, allowed: read
 
 /** Where `relaunch` leaves the world for the next page load (one tab's session). */
 const RELAUNCH_KEY = "dw-fixture-relaunch";
-const MOVE_COMMANDS = new Set(["shield_from_core", "unshield_to_core", "unshield_to_platform", "platform_fund", "resume_platform_fund", "platform_move_to_core", "shielded_move", "shielded_move_finish", "cardsrelay_gift_card_pay_shielded"]);
+const MOVE_COMMANDS = new Set(["shield_from_core", "unshield_to_core", "unshield_to_platform", "platform_fund", "resume_platform_fund", "platform_move_to_core", "platform_shield", "shielded_move", "shielded_move_finish", "cardsrelay_gift_card_pay_shielded"]);
 
 type FixtureAnswer = { result: unknown } | { error: unknown };
 
@@ -409,6 +409,8 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
       release();
     };
   };
+  /** The moves held in their check, each with what ends it for `cancel_move_check`. */
+  const checks = new Map<number, () => void>();
   const startReleases = new Map<string, () => void>();
   for (const c of opts.holds ?? []) startReleases.set(c, startHold(c, undefined, true));
   const relaunch = () => {
@@ -463,6 +465,11 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
       }
       const cls = failures.get(key as CommandName);
       const { walletId, progressId } = (payload ?? {}) as { walletId?: string; progressId?: number };
+      if (cmd === "cancel_move_check") {
+        const end = checks.get(progressId!);
+        end?.();
+        return end !== undefined;
+      }
       const network = world.launch.network.dirName;
       const progress = (MOVE_COMMANDS.has(key) && walletId && typeof progressId === "number")
         ? (stage: MoveStage, status: MoveProgressStatus) => ctx.emit({
@@ -476,6 +483,18 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
       // The phone's system prompt comes first, as dw-app shows it before it reads the device secret.
       const asked = promptFor(world, cmd, (payload ?? {}) as Record<string, unknown>);
       if (asked && world.phone) await systemPrompt(world.phone, asked.prompt, asked.biometricOnly);
+      const inCheck = held.get(key);
+      if (progress && inCheck?.atMoveStage === "checkTransfer") {
+        // Held before anything of it ran, as the engine checks it: what its world is by then decides.
+        held.delete(key);
+        progress("checkTransfer", { kind: "running" });
+        const cancelled = await Promise.race([inCheck.promise.then(() => false), new Promise<boolean>((r) => checks.set(progressId!, () => r(true)))]);
+        checks.delete(progressId!);
+        if (cancelled) {
+          progress("checkTransfer", { kind: "failed", code: "platform.cancelled" });
+          throw { code: "platform.cancelled", message: "fixture: cancelled before anything was sent", data: null } satisfies AppError;
+        }
+      }
       const stages: MoveStage[] = ["checkTransfer"];
       const answered: (() => void)[] = [];
       const callContext: Ctx = { ...ctx, whenAnswered: (then) => void answered.push(then), ...(progress ? { moveStage: (stage) => stages.push(stage) } : {}) };

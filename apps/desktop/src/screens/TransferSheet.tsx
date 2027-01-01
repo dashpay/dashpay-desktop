@@ -8,9 +8,10 @@ import { useCoinJoinAsked } from "../app/coinJoinAsked";
 import { revealRow, useCompact } from "../app/layout";
 import { handlingUserEvent, takesText } from "../app/userGesture";
 import { useQuery } from "@tanstack/react-query";
-import type { NetworkInfo, ShieldedStatus } from "../api/generated/types";
+import type { HomePools, NetworkInfo, ShieldedStatus } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
-import { assetLockBalance, shieldedDuffs, shieldedMostRest, shieldedMostShort, useShieldedMost, useBackend, useBalance, useConfirmedPlainSpendable, useKeyless, usePlainSpendable, usePendingPlatformFunds, usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote, usePoolBalances, useShieldedStatus, useSyncStatus, useUtxos } from "../api/queries";
+import { assetLockBalance, shieldedMostRest, shieldedMostShort, useShieldedMost, useBackend, useBalance, useConfirmedPlainSpendable, useKeyless, usePlainSpendable, usePendingPlatformFunds, usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote, usePoolBalances, useShieldedStatus, useShieldedSyncInfo, useSyncStatus, useUtxos } from "../api/queries";
+import { isAppError } from "../api/backend";
 import { heldForRescan } from "../app/rescanHold";
 import { openActivity, useUi } from "../app/ui";
 import { AmountInput, useKeepsKeypad, useKeypad } from "../components/AmountInput";
@@ -39,9 +40,11 @@ import { FUND_COPY, fundErrorText, fundRowView } from "../platform/fund";
 import { addressSendsOff, MAINNET_OFF_COPY, platformAddressSendsDisabledInSettings } from "../platform/mainnetOff";
 import { heldExitOps, MOVE_COPY, moveErrorText, moveFeeEstimate, moveReviewRows, type MoveBlock } from "../platform/move";
 import { PLATFORM_SHIELD_COPY, platformShieldErrorText } from "../platform/shield";
-import { SHIELDED_COPY, shieldedErrorText } from "../shielded/flow";
+import { useKeptPools } from "../app/lastPools";
+import { SHIELDED_COPY, shieldedClosedReason, shieldedErrorText } from "../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff } from "../shielded/spends";
-import { shieldedSyncing, shieldedWait } from "../shielded/syncing";
+import { SHIELDED_SYNC_COPY, shieldedWait, syncingRefusal } from "../shielded/syncing";
+import { shieldedPool } from "../transfer/lastKnown";
 import {
   canSwap,
   coreUnavailable,
@@ -57,6 +60,7 @@ import {
   platformToCoreOff,
   ROUTES,
   routeActive,
+  routeWaits,
   routeWhy,
   HOLDS_LIMIT,
   shieldedLimit,
@@ -86,6 +90,7 @@ import { ShieldedBody } from "./ShieldedSheet";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 import { RescanHoldAction } from "./RescanHoldAction";
+import { useAskAgain, useLongWait } from "./pay/shieldedComes";
 
 /** The balances the sheet shows and checks, from the reads Home's cards use. */
 export function useTransferPools(walletId: string, network: NetworkInfo, hold: ReturnType<typeof usePlatformHold>, keepMixing = false): Pools {
@@ -96,7 +101,13 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   const statusRead = useShieldedStatus(walletId);
   const status = statusRead.isError ? null : statusRead.data;
   const pools = usePoolBalances(walletId);
-  const addresses = usePlatformAddresses(walletId).data;
+  const info = useShieldedSyncInfo(walletId).data;
+  const kept = useKeptPools(network.dirName, walletId);
+  useAskAgain(coins, true);
+  useAskAgain(statusRead, info?.active === true && shieldedClosedReason(statusRead.error) === null);
+  const addressesRead = usePlatformAddresses(walletId);
+  const addresses = addressesRead.data;
+  useAskAgain(addressesRead, true);
   const prefs = useUi((s) => s.prefs);
   const fmt = useAmount(network);
   const sync = useSyncStatus().data;
@@ -115,6 +126,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   const mostPlatform = useShieldedMost(walletId, "platform", spends);
   return {
     core,
+    coreFailed: coins.isError && !rescanHold,
     // On a phone what is in CoinJoin is said apart, beside the action that frees it.
     coreGapText: captionText(gapParts, phone),
     coreGapCoinJoin: phone ? (gapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null,
@@ -132,14 +144,14 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     } : undefined,
     mixing: { duffs: typeof split?.mixing === "number" ? split.mixing : 0 },
     toMixing: transferToMixing(phone, asked, coinjoinSettingsRead, keepMixing),
-    shielded: status ? { active: status.active, syncing: shieldedSyncing(status), wait: shieldedWait(status), duffs: shieldedDuffs(status), spendsOff: shieldedSpendsOff(status) } : status,
+    shielded: shieldedPool(statusRead, info, kept),
     shieldedMost: { core: mostCore.data === undefined ? undefined : shieldedMostShort(mostCore.data, false), platform: mostPlatform.data === undefined ? undefined : shieldedMostShort(mostPlatform.data, false) },
     shieldedRest: { core: shieldedMostRest(mostCore.data), platform: shieldedMostRest(mostPlatform.data) },
     platform:
       !known(pools.platform)
-        ? pools.platform === "loading"
-          ? undefined
-          : null
+        ? pools.platform === "absent"
+          ? null
+          : platformKept(kept, hold, pools.platform === "failed")
         : {
             duffs: pools.platform,
             dust: BigInt(pools.platformDust) > 0n,
@@ -151,6 +163,31 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
     coreSyncing: sync !== undefined && isSyncing(sync),
     rescanHold,
   };
+}
+
+/** The Platform balance while it is read again: its last figure, held back from every move until the read answers. */
+function platformKept(kept: HomePools | undefined, hold: ReturnType<typeof usePlatformHold>, failed: boolean): Pools["platform"] {
+  const duffs = kept?.platform ?? null;
+  if (duffs === null && !failed) return undefined;
+  return { duffs, dust: false, dustText: "", block: hold.block ?? "checking", waitingText: hold.waitingText, updating: true, failed };
+}
+
+/** What a balance being read says of itself: its figure is the last one read here, none was ever read here, or its last
+ * read failed and is made again. `null`: it is as it was just read. */
+type Reading = "updating" | "reading" | "failed";
+const READING: Record<Reading, () => string> = {
+  updating: () => t("transfer.updating"),
+  reading: () => t("transfer.stillReading"),
+  failed: () => t("transfer.readFailed"),
+};
+
+function beingRead(pool: Pool, pools: Pools): Reading | null {
+  if (pool === "core") return pools.core !== null ? null : pools.coreFailed ? "failed" : "reading";
+  if (pool !== "shielded" && pool !== "platform") return null;
+  const p = pools[pool];
+  if (p === undefined) return "reading";
+  if (!p?.updating) return null;
+  return p.failed ? "failed" : p.duffs === null ? "reading" : "updating";
 }
 
 export function transferToMixing(phone: boolean, asked: boolean, read: { data?: { enabled: boolean }; isError: boolean }, keepMixing = false): boolean | undefined {
@@ -237,6 +274,8 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
   const pending = end === "from" && pool === "core" ? pools.corePending ?? 0 : 0;
   // Lower than Home's Dash: what it leaves out, said under the figure, on a line the row holds anyway.
   const gap = end !== "from" || pool !== "core" ? null : pools.coreGapText ?? null;
+  // The figure is the last one read, or still to come: said on that same line, so nothing moves as it arrives.
+  const reading = beingRead(pool, pools);
   // To's second line is what arrives once an amount is typed, and the pool's own balance until then: two lines in
   // both states, so nothing moves and the row's words stay centred on its label.
   const shown = end === "to" && receive !== null ? `+${transactionFmt(receive)}` : balance === null ? T.unknownBalance : fmt(balance);
@@ -279,7 +318,7 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
     <>
       <span className="transfer-end-label">{T[end]}</span>
       <span className="transfer-end-pool">{T.pools[pool]}</span>
-      <span className="transfer-end-balance">
+      <span className="transfer-end-balance" data-updating={(reading !== null && !(end === "to" && receive !== null)) || undefined}>
         {shown === T.unknownBalance ? (
           <>
             <span aria-hidden="true">{shown}</span>
@@ -297,11 +336,17 @@ function End({ t, end, pools, fmt, transactionFmt, receive = null }: { t: Transf
         pending > 0 && <span className="sr-only" id={pendingId}>{tr("common.pendingAmount", { amount: fmt(pending) })}</span>
       )}
       {/* From keeps the line the Dash wallet's difference takes, so nothing moves as From changes. */}
-      {gap === null && end === "from" && !(fromMixed && pools.mixed?.mixing) && (
+      {gap === null && end === "from" && reading !== null && (
+        <span className="field-hint transfer-from-gap" data-testid="transfer-from-reading" data-state={reading}>
+          {READING[reading]()}
+        </span>
+      )}
+      {gap === null && end === "from" && reading === null && !(fromMixed && pools.mixed?.mixing) && (
         <span className={`field-hint transfer-from-gap ${pools.coreGapText ? "is-held" : "is-empty"}`} aria-hidden="true">
           {pools.coreGapText ?? "\u00a0"}
         </span>
       )}
+      {end === "to" && reading !== null && <span className="sr-only">{READING[reading]()}</span>}
       {fromMixed && pools.mixed?.mixing && (
         <span className="field-hint" data-testid="transfer-mixing">{tr("home.mixed.mixing")}</span>
       )}
@@ -451,7 +496,7 @@ function StuckAdds({ walletId, network }: { walletId: string; network: NetworkIn
  * withdrawal is capped). */
 export function sourceBound(from: Pool, pools: Pools): number | null {
   if (from === "core") return pools.core;
-  if (from === "shielded") return pools.shielded && !pools.shielded.syncing && !pools.shielded.wait ? pools.shielded.duffs : null;
+  if (from === "shielded") return pools.shielded && !pools.shielded.syncing && !pools.shielded.wait && !pools.shielded.updating ? pools.shielded.duffs : null;
   return null;
 }
 
@@ -719,7 +764,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const blocked = why !== null || flow.running;
   // Once it could be typed in, the amount stays so though the route has to wait: nothing typed gets lost, and Continue waits.
   const typable = useRef(false);
-  if (own && !blocked) typable.current = true;
+  if (own && (!blocked || routeWaits(route, pools))) typable.current = true;
   const from = ROUTES[route].from;
   const probe = from === "core" ? pools.core : balanceOf(from, pools);
   // A Core Max is offered while the Dash wallet holds any coin not locked or reserved: its refusal says why it
@@ -771,8 +816,14 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
   const fromMax = hidden || maxRefused || (line.state.kind === "refused" && line.state.max);
   const masks = { chain: shown.chain, balance: discreet ? mask : undefined, needed: discreet && fromMax ? mask : undefined };
   const credits = (c: string) => shown.withUnit(creditsToDuffs(c));
+  // Shielded is read by the engine before it can be quoted: no refusal of this amount, which is quoted again once it is.
+  const updating = pools.shielded?.updating === true;
+  const unread = line.state.kind === "refused" && isAppError(line.state.error) && syncingRefusal(line.state.error.code, updating);
+  useEffect(() => {
+    if (!updating) line.again();
+  }, [line, updating]);
   const refusal =
-    line.state.kind !== "refused"
+    line.state.kind !== "refused" || (unread && !maxRefused)
       ? null
       : (platformHoldText(line.state.error, false) ??
         (route === "coreToPlatform"
@@ -781,7 +832,9 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           ? platformShieldErrorText(line.state.error, credits, platformActivity, masks)
           : shieldedErrorText(line.state.error, credits, shown.withUnit, route === "coreToShielded" ? "add" : "out", shieldedWait(status), maxRefused, shieldedSpendsOff(status), shown.phone, masks)));
   // What arrives reads as the balances do; a phone says the fee in money.
-  const fee = QUOTE_ON_CONTINUE.has(route)
+  const fee = unread
+    ? SHIELDED_SYNC_COPY.wait("syncing")
+    : QUOTE_ON_CONTINUE.has(route)
     ? T.feeOnNextStep
     : shown.phone
       ? feeText(route, line.state, transactionFmt, (duffs) =>
@@ -790,7 +843,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
       )
       : feeText(route, line.state, transactionFmt, undefined, hidden ? () => mask : transactionFmt);
   // A refusal of this very amount: Continue would only meet it again.
-  const refusedHere = line.state.kind === "refused" && line.state.amount === amount;
+  const refusedHere = line.state.kind === "refused" && !unread && line.state.amount === amount;
   const ready = !blocked && amount != null && amountProblem === null && mixedProblem === null && !refusedHere;
   // Max's own refusal says why it moved nothing ahead of the typed amount's problem, until the amount is edited.
   const read = maxRefused && refusal !== null ? refusal : (amountProblem ?? mixedProblem ?? refusal);
@@ -842,6 +895,11 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
         else t.flows.shielded.next({ kind: route === "shieldedToPlatform" ? "toPlatform" : "out", credits: String(BigInt(amount) * CREDITS_PER_DUFF) });
       }}
     >
+      {flow.notice === "changed" ? (
+        <p className="sheet-text" role="status" data-testid="transfer-changed">
+          {tr("transfer.changed")}
+        </p>
+      ) : (
       <p className="sheet-text" data-testid={INTRO[route].testId}>
         {INTRO[route].text}
         {HOW[route] && (
@@ -853,6 +911,7 @@ function AmountForm({ t, route, pools, why, network, walletId, status }: { t: Tr
           </CompactOnly>
         )}
       </p>
+      )}
       {why && (
         <p className="field-hint" role="status" id={`${id}-why`} data-testid="transfer-unavailable">
           {why}
@@ -996,7 +1055,9 @@ function WholeBalanceForm({ t, pools, why, network, walletId }: { t: TransferMod
           )}
         </p>
       ) : (
-        <p className="sheet-text">{INTRO.platformToCore.text}</p>
+        <p className="sheet-text" role={move.notice === "changed" ? "status" : undefined} data-testid={move.notice === "changed" ? "transfer-changed" : undefined}>
+          {move.notice === "changed" ? tr("transfer.changedWhole") : INTRO.platformToCore.text}
+        </p>
       )}
       {why && (
         <p className="field-hint" role="status" id={`${id}-why`} data-testid="transfer-unavailable">
@@ -1384,6 +1445,9 @@ function useFocusKey(t: TransferModel, here: RouteId | null, stepName: string): 
   return `${held ? "default" : (here ?? "")}:${stepName}`;
 }
 
+/** How long the sheet waits for the balances that choose its first route. */
+const OPENS_WITHIN_MS = 2_000;
+
 /** Home's Transfer sheet; it also carries the passphrase sheets of the Platform routes. */
 export function TransferSheet({ walletId, network }: { walletId: string; network: NetworkInfo }) {
   const tr = useT();
@@ -1399,7 +1463,10 @@ export function TransferSheet({ walletId, network }: { walletId: string; network
   const pools = useTransferPools(walletId, network, hold, t.open && t.route === "coreToMixing");
   const status = useShieldedStatus(walletId).data ?? null;
   const { block } = hold;
-  const defaultHere = defaultRoute(pools);
+  // A balance that stays unread holds the sheet back for a moment only: it opens, and the balance's row says so.
+  const late = useLongWait(t.awaitingDefault, OPENS_WITHIN_MS);
+  const settled = defaultRoute(pools);
+  const defaultHere = settled === undefined && late ? "coreToShielded" : settled;
   const mainnet = network.kind === "mainnet";
   useEffect(() => t.setMainnet(mainnet), [t, mainnet]);
   // A remembered or direct Mixing route can outlive the setting that made it available. Once the

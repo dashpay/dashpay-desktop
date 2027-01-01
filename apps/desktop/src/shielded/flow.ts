@@ -24,13 +24,13 @@ import { GrantModel, PAYMENT_PROMPT, type NamedRequest } from "../tools/grant";
 import { toastPendingShieldedSpend, toastPendingTransfer, toastTransferFailure } from "../transfer/dispatch";
 import { platformHoldText } from "../api/platformHold";
 import { syncRefusalText } from "../screens/pay/paymentSync";
-import { moveSteps, type MoveProgressEvent, type MoveProgressUpdate, type MoveStep } from "../transfer/progress";
+import { MoveCheck, moveSteps, type CheckEnd, type MoveProgressEvent, type MoveProgressUpdate, type MoveStep } from "../transfer/progress";
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../app/rescanHold";
 
 export type ShieldedApi = Pick<
   Backend,
   "shieldFromCore" | "resumeShield" | "shieldedSend" | "unshieldToCore" | "unshieldToPlatform" | "shieldedMove" | "shieldedMoveFinish" | "shieldedMoveDismiss" | "platformAddressesSync" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"
-> & Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">>;
+> & Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus" | "cancelMoveCheck">>;
 
 /** Where a username receives, seen from the address an open payment to them goes to: at `another` one, `nowhere` in
  * Shielded any more, or `unread`, not known. */
@@ -552,6 +552,10 @@ export function shieldedErrorText(e: unknown, credits: (c: string) => string, du
 export const shieldedCanChange = (e: unknown): boolean =>
   [SHIELDED_CODES.invalidAddress, SHIELDED_CODES.insufficientFunds, SHIELDED_CODES.tooManyNotes, SHIELDED_CODES.fundingInsufficient, SHIELDED_CODES.belowMinimum, SHIELDED_CODES.coinsChanged, "platform.grant_exceeded", "invalid_argument", SHIELDED_CODES.unrecordedSpend].some((c) => isCode(e, c));
 
+/** The engine's last check found the balance, the notes or the fee unlike what was approved, before it signed. */
+export const balanceMoved = (e: unknown): boolean =>
+  [SHIELDED_CODES.insufficientFunds, SHIELDED_CODES.tooManyNotes, SHIELDED_CODES.fundingInsufficient, SHIELDED_CODES.coinsChanged, "platform.grant_exceeded"].some((c) => isCode(e, c));
+
 export interface OptimisticShieldedMove {
   deltaDuffs: number;
   amountCredits: string;
@@ -647,7 +651,10 @@ export class ShieldedFlow extends Model {
   result: ShieldedResult | null = null;
   error: unknown = null;
   running = false;
+  /** Why the sheet came back to the form or the review with nothing sent. */
+  notice: CheckEnd = null;
   readonly grants: GrantModel;
+  private readonly check: MoveCheck;
   private progressId: number | undefined;
   private progress: MoveProgressUpdate | null = null;
   private progressInterrupted = false;
@@ -660,9 +667,33 @@ export class ShieldedFlow extends Model {
     readonly walletId: string,
   ) {
     super();
+    this.check = new MoveCheck(api.cancelMoveCheck && ((id) => api.cancelMoveCheck!(walletId, id)));
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
+  }
+
+  /** The user's own move between the wallet's balances: not Pay's send, nor the finish of an earlier lock. */
+  private get ownMove(): boolean {
+    const r = this.request;
+    return r?.kind === "add" || r?.kind === "toPlatform" || (r?.kind === "out" && !r.to);
+  }
+
+  /** Whether Cancel may still stop the move that runs: nothing of it is signed yet. */
+  get canCancel(): boolean {
+    return this.running && this.step === "running" && this.ownMove && this.check.canCancel(this.progress?.stage);
+  }
+
+  cancelCheck() {
+    void this.check.cancel(() => this.changed());
+  }
+
+  /** The balance or the fee is not what the review showed any more: back to the form, which keeps what was typed. */
+  sendBack() {
+    if (this.running) return;
+    this.back();
+    this.notice = "changed";
+    this.changed();
   }
 
   /** Dash Platform confirmed the move; the ~20s Shielded note scan now runs in the background. */
@@ -789,6 +820,7 @@ export class ShieldedFlow extends Model {
       this.request = null;
       this.result = null;
       this.error = null;
+      this.notice = null;
     }
     this.changed();
   }
@@ -804,11 +836,13 @@ export class ShieldedFlow extends Model {
 
   setText(text: string) {
     this.text = text;
+    this.notice = null;
     this.changed();
   }
 
   /** Form → confirm for a request the screen has checked. */
   next(request: ShieldedRequest) {
+    this.notice = null;
     this.request = request;
     this.step = "confirm";
     this.error = null;
@@ -822,6 +856,7 @@ export class ShieldedFlow extends Model {
     if (this.kind === "send") this.open = false;
     this.step = "form";
     this.error = null;
+    this.notice = null;
     this.grants.cancel();
     this.changed();
   }
@@ -1036,6 +1071,7 @@ export class ShieldedFlow extends Model {
     const outsideAtStart = outsideBusy(atStart);
     this.running = true;
     this.error = null;
+    this.notice = null;
     this.progressId = undefined;
     this.progress = null;
     this.progressInterrupted = false;
@@ -1055,6 +1091,7 @@ export class ShieldedFlow extends Model {
         if (request.kind === "add") sent = shieldSending(this.walletId, this.optimisticMove?.deltaDuffs ?? request.duffs);
         this.step = "running";
         if (moveStages(request.kind).length) this.progressId = crypto.getRandomValues(new Uint32Array(1))[0];
+        this.check.begin(this.progressId);
         this.changed();
         return this.call(request, g.id, confirmUnrecorded, coinSet);
       }, undefined, undefined, named);
@@ -1068,8 +1105,15 @@ export class ShieldedFlow extends Model {
         this.step = "form";
       } else this.step = "confirm";
     } catch (e) {
-      this.error = e;
-      this.step = "refused";
+      const ended = this.ownMove && this.open ? this.check.ended(e, balanceMoved) : undefined;
+      if (ended !== undefined) {
+        // Nothing was signed: the approval is gone, what was typed stays.
+        this.notice = ended;
+        this.step = ended === "changed" ? "form" : "confirm";
+      } else {
+        this.error = e;
+        this.step = "refused";
+      }
       if (isCode(e, SHIELDED_CODES.spendRefused)) toastTransferFailure();
     } finally {
       const hadOptimistic = this.optimisticDeltaDuffs !== 0;

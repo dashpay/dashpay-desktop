@@ -20,11 +20,11 @@ import { ui } from "../app/ui";
 import { isAddressSendsOff, MAINNET_OFF_COPY } from "./mainnetOff";
 import { platformHoldText } from "../api/platformHold";
 import { syncRefusalText } from "../screens/pay/paymentSync";
-import { MoveProgress, PLATFORM_TO_CORE_STAGES, type MoveProgressEvent } from "../transfer/progress";
+import { MoveCheck, MoveProgress, PLATFORM_TO_CORE_STAGES, type CheckEnd, type MoveProgressEvent } from "../transfer/progress";
 import { reviewFigures } from "../transfer/review";
 import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 
-export type PlatformMoveApi = Pick<Backend, "platformMoveToCore" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type PlatformMoveApi = Pick<Backend, "platformMoveToCore" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "cancelMoveCheck">>;
 
 export const MOVE_COPY = {
   card: {
@@ -435,14 +435,18 @@ export class PlatformMoveFlow extends Model {
   /** The held top-up or send the last move was the exit of, or `null`. */
   exitOf: string | null = null;
   running = false;
+  /** Why the sheet came back to the form or the review with nothing sent. */
+  notice: CheckEnd = null;
   readonly grants: GrantModel;
   private readonly progress = new MoveProgress();
+  private readonly check: MoveCheck;
 
   constructor(
     private readonly api: PlatformMoveApi,
     readonly walletId: string,
   ) {
     super();
+    this.check = new MoveCheck(api.cancelMoveCheck && ((id) => api.cancelMoveCheck!(walletId, id)));
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
@@ -488,7 +492,25 @@ export class PlatformMoveFlow extends Model {
       this.step = "confirm";
       this.outcome = null;
       this.error = null;
+      this.notice = null;
     }
+    this.changed();
+  }
+
+  /** Whether Cancel may still stop the move that runs: nothing of it is signed yet. */
+  get canCancel(): boolean {
+    return this.running && this.step === "running" && this.check.canCancel(this.progress.stage);
+  }
+
+  cancelCheck() {
+    void this.check.cancel(() => this.changed());
+  }
+
+  /** The balance or the fee is not what the review showed any more: back to the form, for a fresh quote. */
+  sendBack() {
+    if (this.running) return;
+    this.back();
+    this.notice = "changed";
     this.changed();
   }
 
@@ -497,6 +519,7 @@ export class PlatformMoveFlow extends Model {
     if (this.running) return;
     this.step = "confirm";
     this.error = null;
+    this.notice = null;
     this.grants.cancel();
     this.changed();
   }
@@ -530,6 +553,7 @@ export class PlatformMoveFlow extends Model {
     let ran = false;
     this.running = true;
     this.error = null;
+    this.notice = null;
     this.exitOf = exitOf;
     this.progress.clear();
     this.changed();
@@ -538,6 +562,7 @@ export class PlatformMoveFlow extends Model {
         ran = true;
         this.step = "running";
         const progressId = this.progress.start(PLATFORM_TO_CORE_STAGES);
+        this.check.begin(progressId);
         this.changed();
         return this.api.platformMoveToCore(this.walletId, amount, to, exitOf, g.id, progressId, "own");
       }, undefined, undefined, named);
@@ -546,8 +571,15 @@ export class PlatformMoveFlow extends Model {
         this.step = "done";
       } else this.step = "confirm";
     } catch (e) {
-      this.error = e;
-      this.step = "refused";
+      const ended = this.open ? this.check.ended(e, moveCanRetry) : undefined;
+      if (ended !== undefined) {
+        // Nothing was signed: the approval is gone.
+        this.notice = ended;
+        this.step = "confirm";
+      } else {
+        this.error = e;
+        this.step = "refused";
+      }
     } finally {
       this.running = false;
       // A cancelled passphrase ran nothing: nothing to read again.

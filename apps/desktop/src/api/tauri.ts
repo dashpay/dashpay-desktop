@@ -251,7 +251,8 @@ export class IpcBackend implements Backend {
   platformMoveToCoreQuote = (...a: Parameters<typeof cmd.platformMoveToCoreQuote>) => orUnavailable(cmd.platformMoveToCoreQuote(...a));
   platformMoveToCore: Backend["platformMoveToCore"] = (walletId, amount, to, exitOf, grant, progressId, purpose) => orUnavailable(cmd.platformMoveToCore(walletId, amount, to, exitOf, grant, progressId ?? null, purpose ?? null));
   platformShieldQuote = (...a: Parameters<typeof cmd.platformShieldQuote>) => orUnavailable(cmd.platformShieldQuote(...a));
-  platformShield = (...a: Parameters<typeof cmd.platformShield>) => orUnavailable(cmd.platformShield(...a));
+  platformShield: Backend["platformShield"] = (walletId, amount, grant, progressId) => orUnavailable(cmd.platformShield(walletId, amount, grant, progressId ?? null));
+  cancelMoveCheck = (...a: Parameters<typeof cmd.cancelMoveCheck>) => cmd.cancelMoveCheck(...a);
   platformAddressesSync = (...a: Parameters<typeof cmd.platformAddressesSync>) => orUnavailable(cmd.platformAddressesSync(...a));
   platformReceiveAddress = (...a: Parameters<typeof cmd.platformReceiveAddress>) => orUnavailable(cmd.platformReceiveAddress(...a));
   platformSendQuote = (...a: Parameters<typeof cmd.platformSendQuote>) => orUnavailable(cmd.platformSendQuote(...a));

@@ -2,6 +2,7 @@
 // Transfer shows after its form (TransferSheet.tsx). A lock not applied yet is pending on Platform's
 // balance row (UnfinishedTransfersCard.tsx).
 
+import { useReviewHolds } from "../transfer/reviewHolds";
 import { useId, useRef } from "react";
 import { useUi } from "../app/ui";
 import type { NetworkInfo, PendingPlatformFund, PlatformFundQuote } from "../api/generated/types";
@@ -16,7 +17,7 @@ import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useT } from "../i18n";
 import { useModel } from "../onboarding/model";
 import { preparingText } from "../transfer/preparing";
-import { endedBeforeApply, finishAfter, fundCanChange, fundErrorText, FUND_COPY as C, type PlatformFundFlow } from "../platform/fund";
+import { endedBeforeApply, finishAfter, fundCanChange, fundErrorText, fundMoved, FUND_COPY as C, type PlatformFundFlow } from "../platform/fund";
 import { coreMaxNotes } from "../transfer/model";
 import { namedElsewhere } from "../tools/grant";
 import { platformHoldText } from "../api/platformHold";
@@ -63,10 +64,12 @@ export function PlatformFundReview({ quote: q, duffs, remember }: { quote: Platf
 }
 
 function ConfirmStep({ flow, walletId, fmt, masked, masks }: { masks: RefusalMasks; flow: PlatformFundFlow; walletId: string; fmt: Formats; masked: Formats }) {
-  useT();
+  const tr = useT();
   const request = flow.request?.kind === "add" ? flow.request : null;
-  const quote = usePlatformFundQuote(walletId, request ? fundAmount(request) : null);
+  const quote = usePlatformFundQuote(walletId, request ? fundAmount(request) : null, flow.running);
   const q = quote.data;
+  const figures = q && !quote.isFetching && !quote.isError && !quote.isPlaceholderData ? [q.duffs, q.feeDuffs, q.feeCredits, q.credits].join() : null;
+  useReviewHolds(request, figures, quote.isError && !quote.isFetching && fundMoved(quote.error), flow.running, () => flow.sendBack());
   const { duffs } = fmt;
   const notes = q && request?.all ? coreMaxNotes(q.max, masked.duffs) : [];
   // The fees (the lock's and Platform's) against what is added.
@@ -96,6 +99,11 @@ function ConfirmStep({ flow, walletId, fmt, masked, masks }: { masks: RefusalMas
       {warning && (
         <p className="fee-warning" role="alert" data-testid="platform-fund-fee-warning">
           {feeWarningText(warning)}
+        </p>
+      )}
+      {flow.notice === "late" && (
+        <p className="form-problem" role="alert" data-testid="platform-fund-check-late">
+          {tr("transfer.checkLate")}
         </p>
       )}
       <div className="sheet-actions">
@@ -129,7 +137,7 @@ function Outcome({ flow, fmt, balanceFmt, pending, network }: { flow: PlatformFu
   const progress = <MoveSteps steps={steps} testId="platform-fund-progress" />;
   if (flow.step === "running") {
     return <TransferOutcome
-      kind={network.kind} prefix="platform-fund" title={C.running.title}
+      kind={network.kind} prefix="platform-fund" title={C.running.title} onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
       currentStep={stage && tr(`transfer.shielded.progress.stage.${stage}`)}
       text={flow.preparing.shown && !steps.length ? preparingText() : C.running.text}
       details={progress}

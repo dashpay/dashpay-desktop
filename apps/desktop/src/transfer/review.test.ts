@@ -103,6 +103,31 @@ describe("Platform → Shielded", () => {
     unlockMixingOnly: vi.fn(),
   });
 
+  it("quotes its review again once the Platform balance changed: the same figures stand, others or none go back to the form", async () => {
+    const a = api();
+    const flow = new PlatformShieldFlow(a as never, "w");
+    flow.begin();
+    flow.setText("0.1");
+    await flow.next({ kind: "credits", credits: "10000000000" });
+    const again = flow.quoteAgain();
+    expect(flow.rereading).toBe(true);
+    await flow.confirm();
+    expect(a.platformShield).not.toHaveBeenCalled();
+    await again;
+    expect([flow.step, flow.rereading, flow.notice]).toEqual(["confirm", false, null]);
+    a.platformShieldQuote.mockRejectedValueOnce({ code: "platform.unavailable", message: "", data: null });
+    await flow.quoteAgain();
+    expect([flow.step, flow.notice]).toEqual(["confirm", null]);
+    a.platformShieldQuote.mockResolvedValueOnce({ credits: "10000000000", poolFeeCredits: "3000000", feeReserveCredits: "4000000", debitCredits: "10007000000", inputs: [], grant: { maxDuffs: 0, maxCredits: "10007000000" } } as PlatformShieldQuote);
+    await flow.quoteAgain();
+    expect([flow.step, flow.notice, flow.text]).toEqual(["form", "changed", "0.1"]);
+    await flow.next({ kind: "credits", credits: "10000000000" });
+    expect(flow.notice).toBeNull();
+    a.platformShieldQuote.mockRejectedValueOnce({ code: "platform.insufficient_credits", message: "", data: null });
+    await flow.quoteAgain();
+    expect([flow.step, flow.notice, flow.text]).toEqual(["form", "changed", "0.1"]);
+  });
+
   it("reviews the amount Continue asked for, Max as the whole movable balance, and moves it in one call", async () => {
     const a = api();
     const flow = new PlatformShieldFlow(a as never, "w");
@@ -115,7 +140,7 @@ describe("Platform → Shielded", () => {
     vi.spyOn(flow.grants, "withGrant").mockImplementation(async (_p, _w, run) => ({ value: await run({ id: "g1" } as never) }) as never);
     await flow.confirm();
     expect(a.platformShield).toHaveBeenCalledTimes(1);
-    expect(a.platformShield).toHaveBeenCalledWith("w", { kind: "all" }, "g1");
+    expect(a.platformShield).toHaveBeenCalledWith("w", { kind: "all" }, "g1", expect.any(Number));
     expect([flow.step, flow.outcome?.state]).toEqual(["done", "done"]);
   });
 

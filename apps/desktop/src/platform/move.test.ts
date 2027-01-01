@@ -221,8 +221,8 @@ describe("Move to Dash wallet", () => {
     flow.close();
     flow.begin();
     await flow.move(EXIT);
-    expect([flow.step, moveCanRetry(flow.error)]).toEqual(["refused", true]);
-    expect(moveErrorText(flow.error, credits)).toBe("What you can move changed. Review it again.");
+    expect([flow.step, flow.notice, flow.error]).toEqual(["confirm", "changed", null]);
+    expect(moveErrorText(appError("credits.quote_changed"), credits)).toBe("What you can move changed. Review it again.");
   });
 
   it("a refusal keeps its error; Back only when a new quote may pass", async () => {
@@ -230,9 +230,7 @@ describe("Move to Dash wallet", () => {
     api.platformMoveToCore.mockRejectedValueOnce(appError("platform.grant_exceeded"));
     flow.begin();
     await flow.move(QUOTE);
-    expect([flow.step, moveCanRetry(flow.error)]).toEqual(["refused", true]);
-    flow.back();
-    expect([flow.step, flow.error]).toEqual(["confirm", null]);
+    expect([flow.step, flow.notice, flow.error]).toEqual(["confirm", "changed", null]);
     api.platformMoveToCore.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }));
     await flow.move(QUOTE);
     // An unknown outcome is never offered again from here: the move could happen twice.

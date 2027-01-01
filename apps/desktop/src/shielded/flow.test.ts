@@ -330,6 +330,12 @@ describe("the shielded flow", () => {
     flow.begin("out");
     flow.next({ kind: "out", credits: "10000000000" });
     await flow.run(GRANT);
+    // The balance fell after the approval: nothing was signed, and the form says so with what was typed.
+    expect([flow.step, flow.notice, flow.error]).toEqual(["form", "changed", null]);
+    api.unshieldToCore.mockRejectedValueOnce(appError("shielded.below_minimum" as never));
+    flow.next({ kind: "out", credits: "10000000000" });
+    expect(flow.notice).toBeNull();
+    await flow.run(GRANT);
     expect([flow.step, shieldedCanChange(flow.error)]).toEqual(["refused", true]);
     flow.back();
     expect([flow.step, flow.error]).toEqual(["form", null]);
@@ -337,6 +343,81 @@ describe("the shielded flow", () => {
     api.unshieldToCore.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }));
     await flow.run(GRANT);
     expect([flow.step, shieldedCanChange(flow.error)]).toEqual(["refused", false]);
+  });
+
+  describe("the check between the approval and the signature", () => {
+    const cancelled = appError("platform.cancelled" as never);
+    const checking = async (stop: (id: number) => Promise<boolean>) => {
+      const { flow, api } = setup();
+      let end!: (e: unknown) => void;
+      let id = 0;
+      (api as unknown as Record<string, unknown>).cancelMoveCheck = (_: string, progressId: number) => stop(progressId);
+      // The flow takes the command when it is made.
+      const checked = new ShieldedFlow(api as never, WALLET_A);
+      api.shieldedMove.mockImplementationOnce((...a: unknown[]) => {
+        id = a[5] as number;
+        return new Promise((_, fail) => (end = fail));
+      });
+      checked.begin("out");
+      checked.setText("5");
+      checked.next({ kind: "out", credits: "10000000000" });
+      const going = checked.run(GRANT);
+      await vi.waitFor(() => expect(checked.step).toBe("running"));
+      return { flow: checked, going, end, id: () => id, api, other: flow };
+    };
+    const at = (flow: ShieldedFlow, id: number, stage: "checkTransfer" | "shieldedProof") => flow.recordProgress({ progressId: id, stage, status: { kind: "running" } });
+
+    it("can be cancelled: back on the review, nothing said, the approval revoked", async () => {
+      const asked: number[] = [];
+      const c = await checking(async (id) => (asked.push(id), true));
+      at(c.flow, c.id(), "checkTransfer");
+      expect(c.flow.canCancel).toBe(true);
+      c.flow.cancelCheck();
+      await vi.waitFor(() => expect(asked).toEqual([c.id()]));
+      c.end(cancelled);
+      await c.going;
+      expect([c.flow.step, c.flow.notice, c.flow.running, c.flow.text, c.flow.canCancel]).toEqual(["confirm", null, false, "5", false]);
+      expect(c.api.revokeGrant).toHaveBeenCalledTimes(1);
+    });
+
+    it("that got no answer in time says that nothing was sent, on the review", async () => {
+      const c = await checking(async () => true);
+      c.end(cancelled);
+      await c.going;
+      expect([c.flow.step, c.flow.notice, c.flow.error]).toEqual(["confirm", "late", null]);
+      c.flow.back();
+      expect(c.flow.notice).toBeNull();
+    });
+
+    it("offers no Cancel once the approval is spent, and a cancel that came too late changes nothing", async () => {
+      const c = await checking(async () => false);
+      at(c.flow, c.id(), "checkTransfer");
+      c.flow.cancelCheck();
+      await vi.waitFor(() => expect(c.flow.canCancel).toBe(false));
+      expect(c.flow.step).toBe("running");
+      at(c.flow, c.id(), "shieldedProof");
+      c.end(appError("platform.broadcast_unknown" as never, { kind: "artifact", artifact: "x" }));
+      await c.going;
+      // What may have gone is never offered again.
+      expect([c.flow.step, c.flow.notice]).toEqual(["refused", null]);
+    });
+
+    it("that finds the balance changed goes back to the form, which keeps what was typed", async () => {
+      const c = await checking(async () => true);
+      c.end(appError("shielded.insufficient_funds" as never));
+      await c.going;
+      expect([c.flow.step, c.flow.notice, c.flow.text]).toEqual(["form", "changed", "5"]);
+      c.flow.setText("4");
+      expect(c.flow.notice).toBeNull();
+    });
+
+    it("that ends while the sheet is hidden keeps its result for the user to see", async () => {
+      const c = await checking(async () => true);
+      c.flow.close();
+      c.end(appError("shielded.insufficient_funds" as never));
+      await c.going;
+      expect([c.flow.step, c.flow.unseen]).toEqual(["refused", true]);
+    });
   });
 
   it("a cancelled Finish passphrase closes the sheet instead of leaving an empty form", async () => {

@@ -1,7 +1,8 @@
 // "Move to Dash wallet" (platform/move.ts): the steps Transfer shows for it (the quote, Confirm & move,
 // progress and outcome), and what holds a move back.
 
-import { useEffect, useId } from "react";
+import { useReviewHolds } from "../transfer/reviewHolds";
+import { useEffect, useId, useRef } from "react";
 import type { MoveToCoreQuote, NetworkInfo } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote } from "../api/queries";
@@ -54,11 +55,21 @@ export function PlatformMoveReview({ quote: q, amount, remember, balance }: { qu
 }
 
 function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }: { flow: PlatformMoveFlow; walletId: string; credits: (c: string) => string; balanceCredits: (c: string) => string; amount: (duffs: number) => string; block: MoveBlock | null }) {
-  useT();
+  const tr = useT();
   const quote = usePlatformMoveQuote(walletId, true);
   const activity = usePlatformActivity(walletId);
   const addresses = usePlatformAddresses(walletId).data;
   const q = quote.data;
+  const figures = q && !quote.isFetching && !quote.isError ? [q.credits, q.feeCredits, q.withdrawalCredits, q.expectedDuffs, q.exitOf].join() : null;
+  const held = addresses?.movableCredits;
+  const quotedAt = useRef(held);
+  const quoteAgain = quote.refetch;
+  useEffect(() => {
+    if (quotedAt.current === held) return;
+    quotedAt.current = held;
+    if (!flow.running) void quoteAgain();
+  }, [flow, held, quoteAgain]);
+  useReviewHolds(flow, figures, quote.isError && !quote.isFetching && moveCanRetry(quote.error), flow.running, () => flow.sendBack());
   const withdrawal = q ? BigInt(q.withdrawalCredits) : 0n;
   const warning = q ? feeWarning(BigInt(q.feeCredits), withdrawal) : null;
   // The move is the way out of a payment, move or cancel that may still go through: only one goes through.
@@ -103,6 +114,11 @@ function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }:
       {warning && (
         <p className="fee-warning" role="alert" data-testid="platform-move-fee-warning">
           {feeWarningText(warning)}
+        </p>
+      )}
+      {flow.notice === "late" && (
+        <p className="form-problem" role="alert" data-testid="platform-move-check-late">
+          {tr("transfer.checkLate")}
         </p>
       )}
       <div className="sheet-actions">
@@ -172,6 +188,7 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
       {(step === "running" || (step === "done" && outcome?.state === "done" && outcome.winnerKnown !== false && outcome.expectedDuffs !== null)) && (
         <TransferOutcome
           kind={network.kind} prefix="platform-move"
+          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
           success={step === "done"}
           title={step === "done" && outcome?.expectedDuffs != null
             ? tr("transfer.outcome.onItsWay")

@@ -12,7 +12,7 @@ import { createContext, useContext } from "react";
 import type { Backend } from "../api/backend";
 import type { DeviceUnlockStatus, LockStatus } from "../api/generated/types";
 import { closeWalletGate, lockCount, lockGeneration, lockUnanswered, lockUnconfirmed, subscribeLocked, subscribeWalletGate, walletGateClosed, whenUnlocked } from "../api/lockGate";
-import { keys } from "../api/queries";
+import { keys, readMoneyAgain } from "../api/queries";
 import { inTauri } from "../api/tauri";
 import { dropShellToast, showShellToast } from "../components/toast";
 import { t } from "../i18n";
@@ -362,6 +362,8 @@ export function startVaultLockGuard(
     }
     // Queued as the "away" is, so an "away" and a "front" in one task end in that order.
     if (event.kind === "presence" && event.state === "front") queueMicrotask(appBack);
+    // Back from another app: what is shown of the wallet's money was read before, so it is read again.
+    if (event.kind === "presence" && event.state === "front" && event.awayMs != null && !walletGateClosed()) readMoneyAgain(client);
     if (event.kind === "command" && event.command.kind === "lock" && !ui.get().switching) {
       void lockNow("manual");
     }

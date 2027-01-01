@@ -34,7 +34,7 @@ for (const typed of [0, 2, 4])
     await expect(page.getByTestId("transfer-fee")).not.toHaveText("");
   });
 
-test("another route chosen while the wallet syncs starts with its amount off, as one opened then does", async ({ page }) => {
+test("another route chosen while the wallet syncs takes its amount too, and Continue waits", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light"));
   await page.getByTestId("hero").waitFor();
   await openTransfer(page, "shieldedToCore");
@@ -42,5 +42,7 @@ test("another route chosen while the wallet syncs starts with its amount off, as
   await expect(amount(page)).toBeEnabled();
   await page.getByTestId("transfer-swap").click();
   await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
-  await expect(amount(page)).toBeDisabled();
+  await amount(page).fill("0.2");
+  await expect(amount(page)).toHaveValue("0.2");
+  await expect(page.getByTestId("transfer-continue")).toBeDisabled();
 });

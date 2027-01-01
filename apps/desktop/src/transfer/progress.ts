@@ -1,3 +1,4 @@
+import { isAppError } from "../api/backend";
 import type { AppEvent, MoveProgressStatus, MoveStage } from "../api/generated/types";
 
 export type MoveProgressEvent = Extract<AppEvent, { kind: "moveProgress" }>;
@@ -16,6 +17,49 @@ export function moveSteps(stages: readonly MoveStage[], stage: MoveStage, status
     if (status.kind === "failed") return { stage: step, state: "failed", code: status.code };
     return { stage: step, state: status.kind === "pending" ? "waiting" : "current" };
   });
+}
+
+/** What the last move ended as before anything of it was signed: its review says so above its button. */
+export type CheckEnd = "late" | "changed" | null;
+
+/** The check of a move after its approval and before its signature: it can be cancelled until the engine spends the
+ * approval, and ends by itself when nothing answers it. */
+export class MoveCheck {
+  private id: number | undefined;
+  private asked = false;
+  /** The engine said that it is too late to cancel. */
+  private past = false;
+
+  constructor(private readonly cancelCheck: ((progressId: number) => Promise<boolean>) | undefined) {}
+
+  begin(progressId: number | undefined) {
+    this.id = progressId;
+    this.asked = false;
+    this.past = false;
+  }
+
+  /** Whether Cancel may still stop the move that runs, at `stage` (`undefined`: none heard of yet). */
+  canCancel(stage: MoveStage | undefined): boolean {
+    return this.cancelCheck !== undefined && this.id !== undefined && !this.past && (stage === undefined || stage === "checkTransfer");
+  }
+
+  /** Asks the engine to end the move. The move's own call says that it did. */
+  async cancel(changed: () => void): Promise<void> {
+    const id = this.id;
+    if (id === undefined || this.asked) return;
+    this.asked = true;
+    const stopped = await this.cancelCheck!(id).catch(() => false);
+    if (this.id !== id) return;
+    this.past = !stopped;
+    this.asked = stopped;
+    changed();
+  }
+
+  /** How `e` ended the move, when nothing of it was signed: `undefined` for every other end. `null`: as the user asked. */
+  ended(e: unknown, changed: (e: unknown) => boolean): CheckEnd | undefined {
+    if (isAppError(e) && e.code === "platform.cancelled") return this.asked ? null : "late";
+    return changed(e) ? "changed" : undefined;
+  }
 }
 
 export class MoveProgress {
@@ -40,6 +84,10 @@ export class MoveProgress {
     if (this.event && this.event.status.kind !== "running" && event.status.kind === "running") return false;
     this.event = event;
     return true;
+  }
+
+  get stage(): MoveStage | undefined {
+    return this.event?.stage;
   }
 
   steps(final?: "done" | "failed"): MoveStep[] {

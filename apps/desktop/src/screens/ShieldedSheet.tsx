@@ -21,13 +21,14 @@ import { percentText } from "../format/sync";
 import { t as translate, useT } from "../i18n";
 import { feeWarning, feeWarningText } from "../format/feeWarning";
 import { useModel } from "../onboarding/model";
-import { isCode, pendingSpendOutcome, refusedForEarlier, SHIELDED_COPY as C, shieldedCanChange, shieldedErrorText, type OptimisticShieldedMove, type ShieldedFlow } from "../shielded/flow";
+import { balanceMoved, isCode, pendingSpendOutcome, refusedForEarlier, SHIELDED_COPY as C, shieldedCanChange, shieldedErrorText, type OptimisticShieldedMove, type ShieldedFlow } from "../shielded/flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsOff, spendsOffText } from "../shielded/spends";
 import { SHIELDED_SYNC_COPY, scanShare, shieldedReceiveGate, shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { coreMaxNotes } from "../transfer/model";
 import { Qr } from "./Receive";
 import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
 import { FinishReview } from "./pay/FinishReview";
+import { useReviewHolds } from "../transfer/reviewHolds";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 
@@ -133,6 +134,15 @@ export function ShieldedReview({ quote: q, request, fmt, flow, balance }: {
   );
 }
 
+/** A move between the wallet's own balances: its review goes back to Transfer's form. */
+const ownMove = (r: ShieldedFlow["request"]): boolean => r?.kind === "add" || r?.kind === "toPlatform" || (r?.kind === "out" && !r.to);
+
+/** What a review asks to approve. */
+const reviewed = (q: ShieldedQuoteView): string =>
+  q.kind === "add"
+    ? [q.quote.duffs, q.quote.feeDuffs, q.quote.poolFeeCredits, q.quote.credits].join()
+    : [q.quote.credits, q.quote.feeCredits, q.quote.totalCredits, q.quote.expectedDuffs, q.quote.transitions].join();
+
 /** About how long one step of a move out of Shielded takes, hold and pass included (measured on testnet). */
 const STEP_SECS = 21;
 
@@ -147,6 +157,8 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
   const compact = useCompact();
   const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
+  const own = ownMove(flow.request);
+  useReviewHolds(own ? flow.request : null, own && q && !quote.isFetching && !quote.isError && !quote.isPlaceholderData ? reviewed(q) : null, own && quote.isError && !quote.isFetching && balanceMoved(quote.error), flow.running, () => flow.sendBack());
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const masked = useFormats(network);
   const notes = q?.kind === "add" && coreMax ? coreMaxNotes(q.quote.max, masked.duffs) : [];
@@ -185,6 +197,11 @@ function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hid
       {warning && (
         <p className="fee-warning" role="alert" data-testid="shielded-fee-warning">
           {feeWarningText(warning)}
+        </p>
+      )}
+      {flow.notice === "late" && (
+        <p className="form-problem" role="alert" data-testid="shielded-check-late">
+          {translate("transfer.checkLate")}
         </p>
       )}
       {kind !== "add" && (
@@ -325,7 +342,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
       onDone={running ? undefined : close} />;
   }
   if (running) {
-    return <TransferOutcome {...common} title={C.running.title}
+    return <TransferOutcome {...common} title={C.running.title} onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
       currentStep={stage && t(`transfer.shielded.progress.stage.${stage}`)}
       text={flow.kind === "resume" ? C.running.lock : flow.kind === "send" ? C.running.prove : undefined}
       progressTextId={steps.length ? undefined : "shielded-progress"} />;

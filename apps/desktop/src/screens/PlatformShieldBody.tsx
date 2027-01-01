@@ -1,6 +1,8 @@
 // Platform → Shielded's steps after the form (platform/shield.ts): the review of the quoted amount, the
 // move while Dash Platform confirms it, and its outcome. One step, from the Platform balance.
 
+import { useEffect, useRef } from "react";
+
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
 import { usePlatformActivity, usePlatformAddresses } from "../api/queries";
@@ -42,7 +44,7 @@ export function PlatformShieldReview({ quote: q, amount, remember, balance }: { 
 }
 
 export function PlatformShieldBody({ flow, walletId, network, fromMax = false }: { fromMax?: boolean; flow: PlatformShieldFlow; walletId: string; network: NetworkInfo }) {
-  useT();
+  const tr = useT();
   useModel(flow);
   const shown = useDisplay(network);
   const activity = usePlatformActivity(walletId);
@@ -53,6 +55,13 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
   const mask = discreet ? shown.masked() : undefined;
   const masks = { balance: mask, needed: fromMax || flow.amount?.kind === "all" ? mask : undefined };
   const { step, quote: q } = flow;
+  const held = addresses?.movableCredits;
+  const quotedAt = useRef(held);
+  useEffect(() => {
+    if (quotedAt.current === held) return;
+    quotedAt.current = held;
+    void flow.quoteAgain();
+  }, [flow, held]);
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   const pending = flow.outcome?.state === "pending" && row?.state !== "done";
   const figures = q ? reviewFigures({ route: "platformToShielded", quote: q }) : null;
@@ -72,11 +81,16 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
           ) : (
             <PlatformShieldReview quote={q!} amount={amount} remember={{ owner: flow, key: flow.quote }} balance={addresses?.movableCredits} />
           )}
+          {flow.notice === "late" && (
+            <p className="form-problem" role="alert" data-testid="platform-shield-check-late">
+              {tr("transfer.checkLate")}
+            </p>
+          )}
           <div className="sheet-actions">
             <DashButton variant="tintedGray" size="large" data-testid="platform-shield-back" disabled={flow.running} onClick={() => flow.back()}>
               {C.back}
             </DashButton>
-            <DashButton variant="filledBlue" size="large" data-testid="platform-shield-go" arm disabled={!q || flow.running} why={flow.running ? C.running.title : !q && !flow.quoteError ? C.quoting : null} onClick={() => void flow.confirm()}>
+            <DashButton variant="filledBlue" size="large" data-testid="platform-shield-go" arm disabled={!q || flow.rereading || flow.running} why={flow.running ? C.running.title : !q && !flow.quoteError ? C.quoting : null} onClick={() => void flow.confirm()}>
               {C.go}
             </DashButton>
           </div>
@@ -86,6 +100,7 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
         <TransferOutcome
           kind={network.kind}
           prefix="platform-shield"
+          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined}
           success={step === "done" && !pending}
           title={step === "running" ? C.running.title : pending ? C.pending.title : C.done.title}
           text={step === "running" ? C.running.text : pending ? C.pending.text : C.done.text(credits(flow.outcome!.credits))}
