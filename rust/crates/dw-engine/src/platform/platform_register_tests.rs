@@ -671,10 +671,8 @@ fn only_a_plan_made_here_and_never_signed_is_given_up() {
     row.plan.as_mut().unwrap().inputs[0].1 = 3;
     keeps_its_plan(&w, &mut row);
     row.plan = Some(made);
-    let key = format!(
-        "{MOVE_PREFIX}{}",
-        record_id(1, &row.plan.as_ref().unwrap().identity)
-    );
+    let identity = &row.plan.as_ref().unwrap().identity;
+    let key = format!("{MOVE_PREFIX}register-1-{identity}");
     w.call(move |_, s, _, id| async move {
         let scope = dw_appdb::local_scope(&id.to_string());
         let write = s.appdb_op(move |db| db.set_setting_durable(&scope, &key, Some("{")));
@@ -683,6 +681,53 @@ fn only_a_plan_made_here_and_never_signed_is_given_up() {
     })
     .unwrap();
     keeps_its_plan(&w, &mut row);
+}
+
+/// #643: nor is one given up while the records can't be read at all.
+#[test]
+fn a_stored_plan_is_kept_while_the_records_cannot_be_read() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    w.activity();
+    let plan = row.plan.clone();
+    let file = w.f.s.data_dir().join("app.sqlite");
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute_batch("ALTER TABLE settings_kv RENAME TO hidden")
+        .unwrap();
+    let refused = w.pass(&mut row, true).unwrap_err();
+    db.execute_batch("ALTER TABLE hidden RENAME TO settings_kv")
+        .unwrap();
+    let why = matches!(
+        refused,
+        CreditsError::Platform(PlatformError::Storage { .. })
+    );
+    assert!(why, "{refused:?}");
+    assert_eq!(row.plan, plan);
+    let out = w.pass(&mut row, true).unwrap();
+    assert_eq!(out, RegisterOutcome::Replan(None));
+}
+
+/// On mainnet too a stored plan waits for a read as current as the one it was made
+/// on: refused before an approval is asked for, with nothing recorded, and signed as
+/// it is, under the same approval, at the next current read.
+#[test]
+fn a_stored_plan_waits_for_a_current_read_on_mainnet() {
+    let w = World::on(crate::DashNetwork::Mainnet);
+    let a = w.address(0);
+    w.net.fund(a, 5 * DASH);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 3;
+    let mut row = stored_plan(&w);
+    let plan = row.plan.clone().unwrap();
+    assert_eq!(plan.inputs[0].1, 4);
+    w.net.lag(a, true);
+    let approved = row.lease.take();
+    keeps_its_plan(&w, &mut row);
+    row.lease = approved;
+    keeps_its_plan(&w, &mut row);
+
+    w.net.lag(a, false);
+    let out = w.pass(&mut row, true).unwrap();
+    assert_eq!(out, RegisterOutcome::Registered(plan.identity.clone()));
+    assert_eq!(row.plan, Some(plan));
 }
 
 /// #643: nor is a registration given up that was signed before the network started
