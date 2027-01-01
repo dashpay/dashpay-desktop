@@ -1515,6 +1515,19 @@ impl SessionHub {
         let _ = self.leases.set(Arc::downgrade(leases));
     }
 
+    /// Whether `event` brings the InstantSend lock or ChainLock of a
+    /// transaction of `wallet` that locks Dash for Platform.
+    fn settles_asset_lock(&self, wallet: &WalletId, event: &WalletEvent) -> bool {
+        use dashcore::transaction::TransactionPayload::AssetLockPayloadType;
+        let txids = carried_txids(event);
+        (self.history).read_wallet(wallet, |h| {
+            (txids.iter().filter_map(|t| h.txs.get(t))).any(|e| {
+                let payload = &e.tx.special_transaction_payload;
+                matches!(payload, Some(AssetLockPayloadType(_))) && e.network_settled()
+            })
+        })
+    }
+
     fn lease_table(&self) -> Option<Arc<crate::platform::lease::LeaseTable>> {
         self.leases.get().and_then(std::sync::Weak::upgrade)
     }
@@ -4420,6 +4433,12 @@ impl EventHandler for SessionHub {
             && self.tracker().on_block_read(*height)
         {
             self.pump.mark_sync();
+        }
+        let wallet = WalletId(event.wallet_id());
+        if self.settles_asset_lock(&wallet, event)
+            && let Some(leases) = self.lease_table()
+        {
+            leases.request_resume(Some(wallet));
         }
         self.look_again();
     }
