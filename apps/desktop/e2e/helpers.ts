@@ -421,46 +421,13 @@ export async function expectWatchOnlyPayment(page: Page) {
   await expect(sheet).toHaveCount(0);
 }
 
-type PickNote = { ms: number; what: string; on: string; samePlace: boolean | null; sameRow: boolean; rowTop: number | null; choice: string | null };
-
-/** In the page: writes down what reaches the "From" choice from here on: every press, release and click with what it
- * hit, whether that is what was pressed and whether the row is still the one there was, and every change of the choice
- * or the row. It only listens: nothing in the page waits for it or changes with it. */
-function recordPick() {
-  const notes: PickNote[] = [];
-  (window as unknown as { __pickNotes: PickNote[] }).__pickNotes = notes;
-  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  const row = find("pay-from-core");
-  const since = performance.now();
-  const choice = () => find("pay-from")?.dataset.source ?? null;
-  let pressed: EventTarget | null = null;
-  let was = "";
-  const note = (what: string, target: EventTarget | null) => {
-    const now = find("pay-from-core");
-    const hit = target instanceof Element ? target : null;
-    notes.push({
-      ms: Math.round(performance.now() - since),
-      what,
-      on: hit?.closest<HTMLElement>("[data-testid]")?.dataset.testid ?? hit?.tagName ?? "",
-      samePlace: hit && hit === pressed && hit.isConnected,
-      sameRow: now === row,
-      rowTop: now && Math.round(now.getBoundingClientRect().top),
-      choice: choice(),
-    });
-  };
-  for (const type of ["pointerdown", "pointerup", "pointercancel", "click"])
-    document.addEventListener(type, (event) => {
-      if (type === "pointerdown") pressed = event.target;
-      note(type, event.target);
-    }, { capture: true, passive: true });
-  const look = () => {
-    const is = `${choice()} ${find("pay-from-core") === row}`;
-    if (is !== was) note("changed", null);
-    was = is;
-  };
-  look();
-  new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-source"] });
-}
+/** The sheet is drawn where it stays. WebKit, when busy, can end its slide by the clock and draw it part way a moment
+ * longer: it looks still, and a press begun there ends on another row as it jumps to its place, so nothing is clicked. */
+const inPlace = (sheet: Locator) =>
+  expect.poll(() => sheet.evaluate((el) => {
+    const at = getComputedStyle(el).transform;
+    return at === "none" || Math.abs(new DOMMatrixReadOnly(at).m42) < 0.5;
+  })).toBe(true);
 
 /** On Send, for a test about the Dash wallet's payment: picks the Dash wallet where the form is left to the wallet's own
  * choice, which is Shielded first. A balance the test picked itself, or a form with none to pick, stays as it is. */
@@ -475,13 +442,9 @@ export async function sendFromDash(page: Page) {
     if ((await page.getByTestId("pay-from-fold-sheet").count()) === 0) await fold.click();
     await expect(page.getByTestId("pay-from-core")).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
-  await page.evaluate(recordPick);
+  if (folded) await inPlace(page.getByTestId("pay-from-fold-sheet"));
   await page.getByTestId("pay-from-core").click();
-  await expect(from).toHaveAttribute("data-source", "core").catch(async (error: Error) => {
-    const notes = await page.evaluate(() => (window as unknown as { __pickNotes?: PickNote[] }).__pickNotes ?? []).catch(() => []);
-    error.message += `\nWhat reached the choice of the Dash wallet:\n${notes.map((n) => JSON.stringify(n)).join("\n") || "nothing kept: the page was loaded again"}`;
-    throw error;
-  });
+  await expect(from).toHaveAttribute("data-source", "core");
   if (folded) await expect(page.getByTestId("pay-from-fold-sheet")).toHaveCount(0);
 }
 
