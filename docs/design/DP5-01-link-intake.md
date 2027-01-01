@@ -10,7 +10,7 @@ and DP5-03 (its UI) take invitations from the stash by id.
 | Part | Where |
 |---|---|
 | Stash (files, sealing, bounds, TTL, dedupe, take once) | `rust/crates/dw-vault/src/vault/links.rs`, tests `links_tests.rs` |
-| Engine calls (`stash_link`, `stashed_links`, `take_stashed_link`, `forget_stashed_link`, the §2.9 invitation calls) | `rust/crates/dw-engine/src/platform/invitations.rs`; contract [m4 §2.9](m4-dashpay-engine.md) |
+| Engine calls (`stash_link`, `stashed_links`, `take_stashed_link`, `forget_stashed_link`, the §2.9 invitation calls) | `rust/crates/dw-engine/src/platform/invitations.rs`; contract [m4 §2.9](../contracts/m4-dashpay-engine.md) |
 | Intake (classify, stash or route) and the replay commands | `rust/crates/dw-app/src/shell/links.rs`, `rust/crates/dw-app/src/api/shell.rs` |
 | Redaction | `rust/crates/dw-uri/src/redact.rs`; installed by `dw_app::install_logging` and dwcli; test `rust/crates/dw-app/tests/link_redaction.rs` |
 | Parser fuzz seeds | `rust/crates/dw-uri/tests/link_fuzz.rs`, corpus `rust/crates/dw-uri/testdata/link-corpus/` |
