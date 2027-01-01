@@ -108,7 +108,7 @@ export function useTransferPools(walletId: string, network: NetworkInfo, hold: R
   const info = useShieldedSyncInfo(walletId).data;
   const kept = useKeptPools(network.dirName, walletId);
   const slow = useLongWait(statusRead.isFetching, SLOW_READ_MS);
-  const behind = useLongWait(info?.syncing === true, SLOW_READ_MS);
+  const behind = useLongWait(info?.syncing === true || info?.lastPassFailed === true, SLOW_READ_MS);
   useReadAgain(coins);
   useReadAgain(statusRead, info?.active === true && shieldedClosedReason(statusRead.error) === null);
   const addressesRead = usePlatformAddresses(walletId);

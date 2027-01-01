@@ -7223,7 +7223,8 @@ impl ShieldedLib for PwShielded {
     /// `last_sync_at`: the last pass's end, or a later skip's proof that
     /// the pool is unchanged ([`periodic_pass`]). `syncing` from a move's
     /// ask for a refresh on ([`Self::refresh_later`]), and after a scan that was
-    /// cut short until one has gone through: what it holds may be old.
+    /// cut short until one has ended by itself: what it holds may be old. That
+    /// one's failure is `last_pass_failed`.
     fn sync_state(&self) -> SyncState {
         let sync = self.manager.shielded_sync();
         let platform = &self.pw.session.platform;
@@ -10024,11 +10025,14 @@ impl<'a> PassTurn<'a> {
     }
 
     /// The pass's scan ran to its end, or failed by itself: reads may end a
-    /// later one again.
+    /// later one again, and the account is no longer behind for a cut. After a
+    /// failure the status says that instead, as without one before: a device
+    /// that is offline shows a balance that may be old, never an endless sync.
     fn ran_its_course(&self) {
         if !self.stopped.load(Ordering::Acquire) {
             super::runtime::guard(&self.session.platform.shielded_pass_preempt).cut_for_a_read =
                 false;
+            (self.session.platform.shielded_behind).store(false, Ordering::Release);
         }
     }
 }
@@ -10668,7 +10672,6 @@ async fn pass(
     }
     let wallets = pass_wallets(manager, &coordinator).await;
     if scan_ended(&session.platform, began, &summary) {
-        (session.platform.shielded_behind).store(false, Ordering::Release);
         note_given_up(session, &wallets, before).await;
     }
     lap.next();

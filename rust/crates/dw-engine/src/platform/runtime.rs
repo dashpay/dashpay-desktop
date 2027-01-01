@@ -296,7 +296,7 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
     /// A pass has scanned a wallet.
     pub(crate) shielded_scanned: AtomicBool,
-    /// The last scan was cut short, and none has gone through since: the
+    /// The last scan was cut short, and none has ended by itself since: the
     /// balance, its notes and what is pending are as the scan before left them.
     pub(crate) shielded_behind: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the

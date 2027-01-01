@@ -107,7 +107,13 @@ export function lastKnownTests(test: Test, open: Open) {
     await page.getByTestId("transfer-max").click();
     await expect(amount(page)).not.toHaveValue("");
     await expect(go(page)).toBeEnabled();
-    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.scanning = false));
+    // Offline, the next sync fails: the balance may be old all the same, and nothing is held back.
+    await page.evaluate(() => void Object.assign(window.__dwFixture!.world.pending.shielded!, { scanning: false, lastPassFailed: true }));
+    await shieldedIs(page, 1.25);
+    await settled(page);
+    await expect(reading(page)).toHaveText(UPDATING);
+    await expect(go(page)).toBeEnabled();
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.lastPassFailed = false));
     await expect(reading(page)).toHaveCount(0, { timeout: 10_000 });
   });
 
