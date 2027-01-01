@@ -393,6 +393,9 @@ pub(crate) enum AutoBackup {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Origin {
     CreatedHere,
+    /// Imported with a phrase the host just generated
+    /// ([`NetworkSession::import_generated_wallet`]).
+    Generated,
     Imported,
 }
 
@@ -445,6 +448,13 @@ impl Checked {
             birth_height: options.birth_height,
         })
     }
+}
+
+/// A wallet an import added.
+pub(crate) struct Added {
+    pub(crate) wallet_id: WalletId,
+    /// The vault already held its seed.
+    pub(crate) had_secret: bool,
 }
 
 /// What the first, read-only part of an import found.
@@ -1093,6 +1103,31 @@ impl NetworkSession {
         .await
     }
 
+    /// [`Self::import_wallet`] for a phrase this host generated and adds for
+    /// the first time: nothing was paid to the wallet before, so what the
+    /// first read of its Platform addresses finds came since (#3242). It
+    /// steers nothing else: the user has seen the phrase and may have used it
+    /// in another app, so an identity is searched as for any import.
+    pub async fn import_generated_wallet(
+        self: &Arc<Self>,
+        phrase: Zeroizing<Vec<u8>>,
+        bip39_passphrase: Zeroizing<Vec<u8>>,
+        options: ImportOptions,
+    ) -> Result<WalletId, EngineError> {
+        let core_compat = options.core_compat;
+        self.import_secret_inner(
+            options,
+            move || {
+                mnemonic::derive_secret(&phrase, &bip39_passphrase, core_compat)
+                    .map_err(mnemonic_error)
+            },
+            AutoBackup::Schedule,
+            Origin::Generated,
+            ImportedState::default(),
+        )
+        .await
+    }
+
     /// [`Self::import_wallet`] for a secret built by `make_secret` (a phrase,
     /// a raw seed from a Dash Core file, a restored backup). `make_secret`
     /// runs on the blocking pool; everything after it follows the same
@@ -1156,6 +1191,7 @@ impl NetworkSession {
             let held = this.wallet_lifecycle.hold().await;
             this.import_secret_locked(&held, checked, secret, auto_backup, origin, state)
                 .await
+                .map(|added| added.wallet_id)
         })
         .await
     }
@@ -1171,8 +1207,8 @@ impl NetworkSession {
         auto_backup: AutoBackup,
         origin: Origin,
         state: ImportedState,
-    ) -> Result<WalletId, EngineError> {
-        if origin == Origin::Imported {
+    ) -> Result<Added, EngineError> {
+        if origin != Origin::CreatedHere {
             self.require_journal()?;
         }
         let Checked {
@@ -1441,7 +1477,10 @@ impl NetworkSession {
                 self.leases.wallet_opened(wallet_id);
                 self.schedule_automatic_backup(wallet_id);
             }
-            return Ok(wallet_id);
+            return Ok(Added {
+                wallet_id,
+                had_secret,
+            });
         }
 
         let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
@@ -1606,6 +1645,9 @@ impl NetworkSession {
                 tracing::warn!(%wallet_id, error = %e, "could not mark the wallet's CoinJoin inputs as tracked");
             }
         }
+        if origin == Origin::Generated {
+            self.mark_generated_here(wallet_id).await;
+        }
         self.list_on_startup(held, wallet_id, true).await;
         self.load_added_wallet(wallet_id).await;
         self.sink.emit(EngineEvent::WalletCreated {
@@ -1619,7 +1661,10 @@ impl NetworkSession {
             self.leases.wallet_opened(wallet_id);
             self.schedule_automatic_backup(wallet_id);
         }
-        Ok(wallet_id)
+        Ok(Added {
+            wallet_id,
+            had_secret,
+        })
     }
 
     /// Tests: stores wallet `id`'s lookahead, a failure logged.

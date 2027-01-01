@@ -14,13 +14,15 @@ import { hasCode, type Backend } from "../api/backend";
 import type { ChosenNetwork } from "../api/generated/types";
 import { RESTORE_HOLD_CAUSES, storeRestore, type NotPrivateData, type RestoreState, type StoreButton, type StoreRefusedData, type StoreRestoreData, type StoreScreen } from "../api/storeOpen";
 import { useBackend, useRestoreAvailable } from "../api/queries";
+import { device } from "../app/device";
+import { ui } from "../app/ui";
 import { DashButton, DashLogo } from "../components/basics";
 import { Sheet } from "../components/sheet";
 import { Model, useModel } from "../onboarding/model";
 import { currentLanguage, t, useT, type Translate } from "../i18n";
 import { acrossParagraphs, flatten } from "../i18n/core";
 import { en } from "../i18n/en";
-import { FailedLink, failedLinkUrl } from "./settings/About";
+import { FailedLink, failedLinkUrl, SupportSheet } from "./settings/About";
 import { Problem } from "./settings/parts";
 
 const ENGLISH = flatten(en);
@@ -54,6 +56,8 @@ export function screenText(tr: Translate, screen: StoreScreen, folder: string, r
 }
 
 const RECOVER_KEY = "storeUpgrade.refused.recover";
+const REPORT_KEY = "storeUpgrade.refused.report";
+const PREVIOUS_WAY_OUT = "storeUpgrade.refused.wayOut.previous";
 const RESTORE_WAY_OUT = "storeUpgrade.refused.wayOut.restore";
 const RESTORE_HELD_KEY = "storeUpgrade.recover.restoreHeld";
 
@@ -141,8 +145,8 @@ export class OpenFailureActions extends Model {
     super();
   }
 
-  quit = () => this.#run(() => this.api.quitApp());
-  restart = () => this.#run(() => this.api.restartApp());
+  quit = () => this.#leave(() => this.api.quitApp());
+  restart = () => this.#leave(() => this.api.restartApp());
   keep = (reopen: () => void) => this.#then(() => this.api.keepCurrentFiles(), reopen);
   cancelRestore = (reopen: () => void) => this.#then(() => this.api.cancelRestore(), reopen);
   /** The confirm's Restart and restore: the request, then the restart that runs it; after a failed
@@ -154,13 +158,13 @@ export class OpenFailureActions extends Model {
       return false;
     };
     if (!this.requested) this.requested = await this.#run(() => this.api.requestRestore(), held);
-    if (this.requested) await this.#run(() => this.api.restartApp());
+    if (this.requested) await this.restart();
   };
   /** The recover confirm's Restart and set up: the new folder, then the restart that opens it; after a
    * failed restart, only the restart again. */
   recover = async (network: ChosenNetwork | null = null) => {
     if (!this.recovered) this.recovered = await this.#run(() => this.api.recoverInFreshFolder(network));
-    if (this.recovered) await this.#run(() => this.api.restartApp());
+    if (this.recovered) await this.restart();
   };
   /** The confirm closed: a request whose restart failed is dropped, so closing it leaves nothing asked. */
   dismissRestore = async () => {
@@ -179,6 +183,12 @@ export class OpenFailureActions extends Model {
       (e) => (this.failedLink = failedLinkUrl(e)) !== null,
     );
   };
+
+  /** The app is on its way out once `call` is taken: a phone says so until it is gone, as the wallet locks
+   * and its data closes first. */
+  async #leave(call: () => Promise<unknown>) {
+    if ((await this.#run(call)) && device.info.mobile) ui.set({ leaving: true });
+  }
 
   async #then(call: () => Promise<unknown>, after: () => void) {
     if (await this.#run(call)) after();
@@ -206,6 +216,18 @@ function useActions(folder?: string) {
   const backend = useBackend();
   const [actions] = useState(() => new OpenFailureActions(backend, folder));
   return useModel(actions);
+}
+
+/** What a screen's Report a problem opens: on a phone Settings' report, which goes to the share sheet with
+ * the app's log and needs no open wallet; on a computer the issues page, its log being a file there. */
+export function useReport(actions: OpenFailureActions, refused: ChosenNetwork | null = null): [run: (action: ButtonAction, reopen: () => void) => void, sheet: ReactNode] {
+  const [open, setOpen] = useState(false);
+  const run = (action: ButtonAction, reopen: () => void) => {
+    if (action !== "report" || !device.info.mobile) return perform(actions, action, reopen);
+    actions.clear();
+    setOpen(true);
+  };
+  return [run, open && <SupportSheet refused={refused} onClose={() => setOpen(false)} />];
 }
 
 /** Runs a screen button's action; `reopen` tries the open again. */
@@ -322,6 +344,13 @@ function withRecover(buttons: StoreButton[], english: string): StoreButton[] {
   return [...buttons.slice(0, at), { key: RECOVER_KEY, label: english, destructive: false, defaultFocus: false }, ...buttons.slice(at)];
 }
 
+/** The buttons of a file only the earlier version opens: a phone has no earlier version to go back to, so
+ * Report a problem comes before Quit. */
+function withReport(buttons: StoreButton[], english: string): StoreButton[] {
+  const at = buttons.findIndex((b) => buttonAction(b.key) === "quit");
+  return [...buttons.slice(0, at), { key: REPORT_KEY, label: english, destructive: false, defaultFocus: false }, ...buttons.slice(at)];
+}
+
 /** The engine's screen as it gives it: title, text, a button per its buttons, and its hint under them.
  * "Restore earlier data" shows only while a verified snapshot is there. On the Restore screen, once a
  * restore was refused for a shielded hold (here, or the engine's screen offering Set up from recovery
@@ -331,7 +360,8 @@ export function StoreRefusalView({ refusal, problem, failedLink = null, restoreA
   const id = useId();
   const { screen, folder } = refusal;
   const restoreScreen = screen.textKey === RESTORE_WAY_OUT;
-  const shown = restoreScreen && restoreHeld ? withRecover(screen.buttons, tr(RECOVER_KEY)) : screen.buttons;
+  const noWayBack = device.info.mobile && screen.textKey === PREVIOUS_WAY_OUT;
+  const shown = restoreScreen && restoreHeld ? withRecover(screen.buttons, tr(RECOVER_KEY)) : noWayBack ? withReport(screen.buttons, tr(REPORT_KEY)) : screen.buttons;
   const held = restoreScreen && shown.some((b) => b.key === RECOVER_KEY);
   const textScreen = held ? { ...screen, lines: screen.lines.map((l) => (l.key === RESTORE_WAY_OUT ? { ...l, key: RESTORE_HELD_KEY } : l)) } : screen;
   const buttons = shown
@@ -341,7 +371,8 @@ export function StoreRefusalView({ refusal, problem, failedLink = null, restoreA
       return { ...b, label: textFor(tr, b.key, b.label, folder), action };
     })
     .filter((b) => b.action !== "restore" || restoreAvailable);
-  const hint = screen.hint ? textFor(tr, screen.hint.key, screen.hint.text, folder) : null;
+  const issuesHint = screen.hint?.key === ISSUES_HINT && screen.hint.text === ENGLISH.get(ISSUES_HINT);
+  const hint = issuesHint ? tr(ISSUES_HINT) : screen.hint ? textFor(tr, screen.hint.key, screen.hint.text, folder) : null;
   // Report a problem always has the issues warning under it (MG); a screen whose one hint is another line gets it too.
   const warn = buttons.some((b) => b.action === "report") && screen.hint?.key !== ISSUES_HINT;
   return (
@@ -379,7 +410,8 @@ export function StoreRestoreView({ restore, problem, failedLink = null, busy = f
   const say = tr as unknown as LooseTranslate;
   const id = useId();
   const { state, folder } = restore;
-  const keys = RESTORE_BUTTONS[state];
+  // A phone app can't start itself again: Restart closes it there, as Quit does, and one of them is enough.
+  const keys = RESTORE_BUTTONS[state].filter((k, _, all) => !(k === "quit" && device.info.mobile && all.includes("restart")));
   const foreign = state === "foreign";
   const buttons = keys.map((k, i): ShownButton => {
     const key = restoreButtonKey(state, k);
@@ -551,6 +583,7 @@ export interface OpenFailureScreenProps {
 
 export function StoreRefusalScreen({ refusal, onReopen, retrying, recoveryNetwork = null, onBack }: OpenFailureScreenProps & { refusal: StoreRefusedData; recoveryNetwork?: ChosenNetwork | null; onBack?: () => void }) {
   const exit = useActions(refusal.folder);
+  const [run, report] = useReport(exit, recoveryNetwork);
   const offersRestore = refusal.screen.buttons.some((b) => buttonAction(b.key) === "restore");
   const restoreAvailable = useRestoreAvailable(offersRestore).data === true;
   const [confirming, setConfirming] = useState<"restore" | "recover" | null>(null);
@@ -578,9 +611,10 @@ export function StoreRefusalScreen({ refusal, onReopen, retrying, recoveryNetwor
         onAction={(action) => {
           if (action === "back") onBack?.();
           else if (action === "restore" || action === "recover") confirm(action);
-          else perform(exit, action, onReopen);
+          else run(action, onReopen);
         }}
       />
+      {report}
       {confirming === "restore" && <RestoreConfirmView folder={refusal.folder} busy={busy} problem={exit.problem} onConfirm={() => void exit.restore()} onClose={close} onRecover={exit.restoreHeld ? () => confirm("recover") : undefined} />}
       {confirming === "recover" && <RecoverConfirmView folder={refusal.folder} busy={busy} problem={exit.problem} onConfirm={() => void exit.recover(recoveryNetwork)} onClose={close} />}
     </>
@@ -589,17 +623,45 @@ export function StoreRefusalScreen({ refusal, onReopen, retrying, recoveryNetwor
 
 export function StoreRestoreScreen({ restore, onReopen, retrying }: OpenFailureScreenProps & { restore: StoreRestoreData }) {
   const exit = useActions();
-  return <StoreRestoreView restore={restore} problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => perform(exit, action, onReopen)} />;
+  const [run, report] = useReport(exit);
+  return (
+    <>
+      <StoreRestoreView restore={restore} problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => run(action, onReopen)} />
+      {report}
+    </>
+  );
 }
 
 export function StoreNotPrivateScreen({ notPrivate, onReopen, retrying }: OpenFailureScreenProps & { notPrivate: NotPrivateData }) {
   const exit = useActions();
-  return <StoreNotPrivateView notPrivate={notPrivate} problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => perform(exit, action, onReopen)} />;
+  const [run, report] = useReport(exit);
+  return (
+    <>
+      <StoreNotPrivateView notPrivate={notPrivate} problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => run(action, onReopen)} />
+      {report}
+    </>
+  );
 }
 
 export function StoreRetryScreen({ retrying }: { retrying: boolean }) {
   const exit = useActions();
-  return <StoreRetryView problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => perform(exit, action, () => {})} />;
+  const [run, report] = useReport(exit);
+  return (
+    <>
+      <StoreRetryView problem={exit.problem} failedLink={exit.failedLink} busy={exit.running || retrying} onAction={(action) => run(action, () => {})} />
+      {report}
+    </>
+  );
+}
+
+/** A phone's app on its way out, over every page and the lock screen: it ends by itself. */
+export function ClosingView() {
+  const tr = useT();
+  return (
+    <Panel id={useId()} testId="app-closing" title={tr("app.storageInUse.title")} text={tr("app.storageInUse.closing")} problem={null}>
+      {null}
+    </Panel>
+  );
 }
 
 export interface StorageInUseViewProps {

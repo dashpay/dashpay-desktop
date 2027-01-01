@@ -360,6 +360,56 @@ fn a_backup_of_a_non_utf8_key_restores_byte_identical() {
     assert_eq!(damaged_rows(&session_b, id), expected_damaged_row());
 }
 
+/// The mark of a phrase generated here (#3242) goes with the wallet: added
+/// again from a backup or from its phrase, it is a restored wallet.
+#[test]
+fn a_generated_wallet_added_again_is_a_restored_one() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session) = open(dir.path().join("a"), Arc::new(Notices::default()));
+    let id = engine
+        .block_on(session.import_generated_wallet(
+            Zeroizing::new(PHRASE.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    let scope = dw_appdb::local_scope(&id.to_string());
+    let marked = || {
+        let appdb = Arc::clone(&session.live().unwrap().appdb);
+        let key = "wallet.generated_here";
+        appdb.setting(&scope, key).unwrap().is_some()
+    };
+    let remove = || {
+        let wipe = session
+            .vault()
+            .authorize(
+                dw_vault::GrantPurpose::Wipe,
+                Some(&id.0),
+                dw_vault::Credential::None,
+            )
+            .unwrap()
+            .id;
+        engine.block_on(session.remove_wallet(id, wipe)).unwrap();
+    };
+    assert!(marked());
+    let file = dir.path().join("w.dwbackup");
+    backup(&engine, &session, id, &file);
+    remove();
+    assert!(!marked(), "removed");
+    let passphrase = Some(Zeroizing::new(b"bk".to_vec()));
+    let restored = engine.block_on(session.restore_backup(file, passphrase));
+    assert_eq!(restored.unwrap(), [id]);
+    assert!(!marked(), "from the backup");
+    // A removal's pre-delete backup is named by the second.
+    let removed = unix_now();
+    while unix_now() <= removed {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    remove();
+    assert_eq!(import(&engine, &session, PHRASE), id);
+    assert!(!marked(), "from the phrase");
+}
+
 /// What is stored of the blocks a wallet was scanned to belongs to this
 /// installation. No backup has it, a restore does not change it, and it goes with
 /// the wallet.
@@ -507,6 +557,84 @@ fn a_damaged_row_a_rolled_back_restore_leaves_does_not_break_a_backup() {
     let again = dir.path().join("again.dwbackup");
     backup(&engine, &session, a, &again);
     assert!(std::fs::read(&again).unwrap().starts_with(b"DWBACKUP 2\n"));
+}
+
+/// A session with an encrypted vault that holds `OTHER_PHRASE`'s wallet, and a
+/// backup whose restore there stores `PHRASE`'s and then fails.
+fn a_restore_about_to_fail(
+    dir: &Path,
+) -> (
+    Engine,
+    Arc<NetworkSession>,
+    WalletId,
+    impl FnOnce(&Engine, &Arc<NetworkSession>),
+) {
+    let (engine, session) = open(dir.join("a"), Arc::new(Notices::default()));
+    let a = import(&engine, &session, PHRASE);
+    let b = import(&engine, &session, OTHER_PHRASE);
+    let file = dir.join("two.dwbackup");
+    write_two_wallet_backup(&session, a, b, &file);
+    engine.block_on(engine.shutdown()).unwrap();
+
+    let (engine, session) = launch(
+        dir.join("b"),
+        Arc::new(Notices::default()),
+        &Arc::new(MemoryOsStore::new()),
+    );
+    engine
+        .block_on(session.vault_op(|v| v.create(Some(VAULT_PASSPHRASE))))
+        .unwrap();
+    assert_eq!(import(&engine, &session, OTHER_PHRASE), b);
+    let restore = move |engine: &Engine, session: &Arc<NetworkSession>| {
+        let passphrase = Some(Zeroizing::new(b"bk".to_vec()));
+        let restored = engine.block_on(session.restore_backup(file, passphrase));
+        assert!(
+            matches!(restored, Err(EngineError::Backup(BackupFailure::AlreadyExists(id))) if id == b),
+            "{restored:?}"
+        );
+    };
+    (engine, session, a, restore)
+}
+
+#[test]
+fn a_restore_that_fails_leaves_what_the_vault_held_before() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, a, restore) = a_restore_about_to_fail(dir.path());
+    let secret = dw_vault::mnemonic::derive_secret(PHRASE, b"", false).unwrap();
+    session.vault().store_wallet_secret(&a.0, &secret).unwrap();
+
+    restore(&engine, &session);
+
+    session.vault().lock();
+    unlock(&engine, &session);
+    let held = session.vault().reveal_open_mnemonic(&a.0).unwrap();
+    assert_eq!(&held.phrase[..], PHRASE);
+    assert!(engine.block_on(session.wallet(&a)).is_err(), "rolled back");
+    assert_eq!(import(&engine, &session, PHRASE), a);
+}
+
+#[test]
+fn a_restore_that_fails_takes_what_it_stored_out_of_the_vault() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, a, restore) = a_restore_about_to_fail(dir.path());
+
+    restore(&engine, &session);
+
+    assert!(!session.vault().has_wallet_secret(&a.0));
+    assert!(engine.block_on(session.wallet(&a)).is_err(), "rolled back");
+}
+
+#[test]
+fn a_restore_that_fails_leaves_a_watch_only_wallet_watch_only() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, a, restore) = a_restore_about_to_fail(dir.path());
+    assert_eq!(import(&engine, &session, PHRASE), a);
+    assert!(session.vault().delete_wallet_secret(&a.0).unwrap());
+
+    restore(&engine, &session);
+
+    assert!(!session.vault().has_wallet_secret(&a.0));
+    assert!(engine.block_on(session.wallet(&a)).is_ok(), "still there");
 }
 
 /// The automatic backups of the v0.3.0 release (encrypted vault, `DWBACKUP

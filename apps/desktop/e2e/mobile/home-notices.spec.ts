@@ -53,25 +53,21 @@ test("A2-04: Shielded couldn't open is one notice row on Home; why, Restart and 
   await expect(page.getByTestId("shielded-closed-restart")).toHaveCount(0);
   await page.getByTestId("shielded-closed-open").tap();
   const sheet = page.getByTestId("shielded-closed-sheet");
-  await expect(sheet.getByTestId("shielded-closed-text")).toContainText("Restart to try again");
+  await expect(sheet.getByTestId("shielded-closed-text")).toContainText("Close DashPay and open it again");
   await expect(sheet.getByTestId("shielded-closed-restart")).toBeVisible();
   await expect(sheet.getByTestId("shielded-closed-report")).toHaveText("Report a problem");
   await expect(sheet.getByTestId("shielded-closed-issues-hint")).toBeVisible();
 });
 
-test("A2-04: a Report that fails after the sheet closed still names the issues page when it opens again", async ({ page }) => {
-  await home(page, "shielded-closed-damaged", "&hold=open_project_link");
-  await page.evaluate(() => (window.__dwFixture!.world.linkOpenFails = true));
+test("A2-04: Report opens the report over the notice's sheet, which is there again once it closes", async ({ page }) => {
+  await home(page, "shielded-closed-damaged");
   await page.getByTestId("shielded-closed-open").tap();
   const sheet = page.getByTestId("shielded-closed-sheet");
   await sheet.getByTestId("shielded-closed-report").tap();
-  await expect(sheet.getByTestId("shielded-closed-report")).toBeDisabled();
-  await sheet.locator(".sheet-close").tap();
-  await expect(sheet).toHaveCount(0);
-  await page.evaluate(() => window.__dwFixture!.release("open_project_link"));
-  await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.linksOpened)).toEqual(["issues"]);
-  await page.getByTestId("shielded-closed-open").tap();
-  await expect(sheet.getByTestId("shielded-closed-link")).toBeVisible();
+  const report = page.getByTestId("contact-support");
+  await expect(report.getByTestId("contact-support-diagnostics")).toContainText("Type: Problem");
+  await report.locator(".sheet-close").tap();
+  await expect(report).toHaveCount(0);
   await expect(sheet.getByTestId("shielded-closed-report")).toBeEnabled();
 });
 

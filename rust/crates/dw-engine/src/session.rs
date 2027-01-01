@@ -1721,7 +1721,7 @@ impl NetworkSession {
     pub(crate) async fn signing_preflight(
         &self,
         signing: bool,
-    ) -> Result<Option<tokio::sync::RwLockReadGuard<'_, ()>>, EngineError> {
+    ) -> Result<Option<crate::platform::runtime::PreflightCall<'_>>, EngineError> {
         if !signing {
             return Ok(None);
         }
@@ -2493,6 +2493,10 @@ fn read_trusted_only(appdb: &AppDb, allowed: bool) -> bool {
     }
 }
 
+/// How long a Platform node may take to answer a connection. A request with a long
+/// limit of its own would otherwise wait for as long as the system tries.
+const DAPI_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn build_sdk(
     network: &DashNetwork,
     opts: &SessionOptions,
@@ -2534,16 +2538,14 @@ fn build_sdk(
     // Tests only: a session can hold a DAPI attempt open (`Some(0)` is
     // "no deadline" in rs-dapi-client) or cut it sooner than the default.
     #[cfg(test)]
-    if let Some(timeout) = opts.dapi_request_timeout {
-        builder = builder.with_settings(dash_sdk::RequestSettings {
-            connect_timeout: None,
-            timeout: Some(timeout),
-            retries: None,
-            ban_failed_address: None,
-            ban_busy_address: None,
-            max_decoding_message_size: None,
-        });
-    }
+    let timeout = opts.dapi_request_timeout;
+    #[cfg(not(test))]
+    let timeout = None;
+    builder = builder.with_settings(dash_sdk::RequestSettings {
+        connect_timeout: Some(DAPI_CONNECT_TIMEOUT),
+        timeout,
+        ..dash_sdk::RequestSettings::default()
+    });
     Ok(builder.build()?)
 }
 
@@ -2577,6 +2579,8 @@ async fn init_quorum_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::platform::PlatformError;
 
     #[test]
     fn spv_masternodes_require_opt_in_on_regtest() {
@@ -2635,13 +2639,206 @@ mod tests {
             network: dashcore::Network::Regtest,
             trust,
         };
-        let opts = SessionOptions {
-            dapi_addresses: vec!["http://127.0.0.1:1".into()],
-            ..opts
-        };
+        let mut opts = opts;
+        if opts.dapi_addresses.is_empty() {
+            opts.dapi_addresses = vec!["http://127.0.0.1:1".into()];
+        }
         let sdk_options =
             SdkOptions::validate(opts.ca_cert_path.as_deref(), opts.initial_protocol_version)?;
         build_sdk(&DashNetwork::Regtest, &opts, sdk_options, context, None)
+    }
+
+    /// The Platform activity waits for a read that shows a fund only as long
+    /// as the SDK lets a read be behind it (`platform_moves`): by block time
+    /// for [`PROOF_WAIT_SECS`], also when the clock jumped forward that far,
+    /// and by height not at all behind a proof it has verified.
+    ///
+    /// [`PROOF_WAIT_SECS`]: crate::platform::platform_moves::PROOF_WAIT_SECS
+    #[test]
+    fn the_sdk_refuses_a_read_behind_a_fund_once_it_is_not_waited_for() {
+        use crate::platform::platform_moves::PROOF_WAIT_SECS;
+        use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+        use dash_sdk::error::{Error, StaleNodeError};
+        let sdk = sdk_with(SessionOptions::default()).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        let read = |height, time_ms| {
+            let at = ResponseMetadata {
+                height,
+                time_ms,
+                ..ResponseMetadata::default()
+            };
+            (sdk.verify_response_metadata("get_addresses_infos", &at)).map_err(Box::new)
+        };
+        let past_half = (PROOF_WAIT_SECS / 2 + 60) * 1000;
+        for time in [now - past_half, now + past_half] {
+            let refused = read(101, time).unwrap_err();
+            assert!(
+                matches!(*refused, Error::StaleNode(StaleNodeError::Time { .. })),
+                "{refused:?}"
+            );
+        }
+        read(101, now).unwrap();
+        let refused = read(100, now).unwrap_err();
+        assert!(
+            matches!(*refused, Error::StaleNode(StaleNodeError::Height { .. })),
+            "{refused:?}"
+        );
+    }
+
+    /// A node that can't be reached: the listener's queue is full, so Linux
+    /// drops the next connection.
+    #[cfg(target_os = "linux")]
+    struct DeafNode {
+        url: String,
+        _node: tokio::net::TcpListener,
+        _queued: Vec<std::net::TcpStream>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl DeafNode {
+        /// Ready once a connection of its own got no answer.
+        async fn new() -> Self {
+            let node = tokio::net::TcpSocket::new_v4().unwrap();
+            node.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let node = node.listen(1).unwrap();
+            let addr = node.local_addr().unwrap();
+            let fill = move || {
+                let mut queued = Vec::new();
+                while queued.len() < 64 {
+                    match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                        Ok(stream) => queued.push(stream),
+                        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return queued,
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+                panic!("the listener's queue never filled");
+            };
+            Self {
+                url: format!("http://{addr}"),
+                _node: node,
+                _queued: tokio::task::spawn_blocking(fill).await.unwrap(),
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sdk_to(nodes: &[&str], request: Option<Duration>) -> dash_sdk::Sdk {
+        sdk_with(SessionOptions {
+            dapi_addresses: nodes.iter().map(|n| n.to_string()).collect(),
+            dapi_request_timeout: request,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    /// What the app sends through the SDK's own retries: a Platform payment, a
+    /// move between identities, a top-up, a registration and a batch of documents
+    /// (a username).
+    #[cfg(target_os = "linux")]
+    fn transitions() -> [dpp::state_transition::StateTransition; 5] {
+        use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+        use dpp::state_transition::batch_transition::BatchTransitionV1;
+        use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+        use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+        use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+        [
+            AddressFundsTransferTransitionV0::default().into(),
+            IdentityCreditTransferTransitionV0::default().into(),
+            IdentityTopUpTransitionV0::default().into(),
+            IdentityCreateTransitionV0::default().into(),
+            BatchTransitionV1::default().into(),
+        ]
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_cant_be_reached_is_given_up_and_got_nothing() {
+        use dash_sdk::platform::transition::broadcast::BroadcastStateTransition as _;
+        let deaf = DeafNode::new().await;
+        for transition in transitions() {
+            let sdk = sdk_to(&[&deaf.url], Some(Duration::from_secs(300)));
+            let started = tokio::time::Instant::now();
+            let error = transition.broadcast(&sdk, None).await.unwrap_err();
+            let took = started.elapsed();
+            assert!(
+                took < DAPI_CONNECT_TIMEOUT + Duration::from_secs(1),
+                "{took:?}"
+            );
+            assert!(
+                matches!(PlatformError::from(error), PlatformError::Unavailable),
+                "{transition:?}"
+            );
+        }
+    }
+
+    /// With the limit every payment has, 10 seconds: that one alone would end as
+    /// "maybe sent".
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_payment_to_a_node_that_cant_be_reached_is_soon_not_sent() {
+        use dash_sdk::platform::transition::broadcast::BroadcastStateTransition as _;
+        let deaf = DeafNode::new().await;
+        for transition in transitions() {
+            let sdk = sdk_to(&[&deaf.url], None);
+            let started = tokio::time::Instant::now();
+            let error = transition.broadcast(&sdk, None).await.unwrap_err();
+            let took = started.elapsed();
+            assert!(
+                matches!(PlatformError::from(error), PlatformError::Unavailable),
+                "{transition:?}"
+            );
+            assert!(took < Duration::from_secs(7), "{took:?}");
+        }
+    }
+
+    /// The first node has the transition and doesn't answer; the next one can't
+    /// be reached.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_one_node_has_stays_unconfirmed_when_the_next_cant_be_reached() {
+        use dash_sdk::platform::transition::broadcast::BroadcastStateTransition as _;
+        use dpp::serialization::PlatformSerializable as _;
+        use tokio::io::AsyncReadExt as _;
+        for transition in transitions() {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let deaf = DeafNode::new().await;
+                let node = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let first = format!("http://{}", node.local_addr().unwrap());
+                let sdk = sdk_to(&[&first, &deaf.url], Some(Duration::from_secs(300)));
+                let next: dash_sdk::dapi_client::Address = deaf.url.parse().unwrap();
+                assert!(sdk.address_list().ban(&next));
+                let list = sdk.address_list().clone();
+                let bytes = transition.serialize_to_bytes().unwrap();
+                let has_it = tokio::spawn(async move {
+                    let (mut stream, _) = node.accept().await.unwrap();
+                    let mut got = Vec::new();
+                    while !got.windows(bytes.len()).any(|w| w == bytes) {
+                        assert_ne!(stream.read_buf(&mut got).await.unwrap(), 0);
+                    }
+                    assert!(list.unban(&next));
+                    tokio::time::pause();
+                    stream
+                });
+                let error = transition.broadcast(&sdk, None).await.unwrap_err();
+                assert!(has_it.is_finished(), "the first node never had it");
+                let _open = has_it.await.unwrap();
+                assert!(
+                    format!("{error:?}").contains("ConnectError"),
+                    "the last answer is not the second node's: {error:?}"
+                );
+                assert!(
+                    matches!(
+                        PlatformError::from(error),
+                        PlatformError::BroadcastUnknown { .. }
+                    ),
+                    "{transition:?}"
+                );
+            });
+        }
     }
 
     #[test]
