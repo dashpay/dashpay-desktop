@@ -721,7 +721,7 @@ fn a_failed_automatic_backup_is_recorded_and_announced_until_one_succeeds() {
     );
 
     std::fs::remove_file(&backups).unwrap();
-    engine.block_on(session.automatic_backup(id));
+    engine.block_on(session.automatic_backup(id, false));
     assert_eq!(failures(), []);
     assert_eq!(notices.backup_failed(), 1);
     assert_eq!(
@@ -735,7 +735,7 @@ fn a_failed_automatic_backup_is_recorded_and_announced_until_one_succeeds() {
     let fail_again = || {
         block();
         let n = notices.backup_failed();
-        engine.block_on(session.automatic_backup(id));
+        engine.block_on(session.automatic_backup(id, false));
         assert_eq!(notices.backup_failed(), n + 1);
         assert_eq!(failures().len(), 1);
         std::fs::remove_file(&backups).unwrap();
@@ -750,7 +750,7 @@ fn a_failed_automatic_backup_is_recorded_and_announced_until_one_succeeds() {
     // From here on the vault's credential is this device's alone: no file is
     // made, and the failure no longer matters.
     session.set_device_bound(Arc::new(|_| true));
-    engine.block_on(session.automatic_backup(id));
+    engine.block_on(session.automatic_backup(id, false));
     assert_eq!(failures(), []);
     let files = engine.block_on(session.automatic_backups(Some(id)));
     assert_eq!(files.unwrap().len(), 0);
@@ -871,7 +871,7 @@ fn an_automatic_backup_of_a_minute_already_written_is_skipped() {
     let s = Arc::clone(&session);
     let task = session
         .rt
-        .spawn(async move { s.automatic_backup(id).await });
+        .spawn(async move { s.automatic_backup(id, false).await });
     assert!(pause.wait_reached(Duration::from_secs(60)));
     let now = unix_now();
     let taken: Vec<_> = [now - 60, now, now + 60]
@@ -946,7 +946,7 @@ fn an_automatic_backup_of_a_damaged_row_restores_byte_identical() {
     }
     store_damaged_row(&session, id);
 
-    engine.block_on(session.automatic_backup(id));
+    engine.block_on(session.automatic_backup(id, false));
 
     let written = engine
         .block_on(session.automatic_backups(Some(id)))
@@ -1111,7 +1111,7 @@ fn turning_backups_off_during_an_automatic_backup_keeps_its_backup_and_no_record
         *session.backups.pause.lock().unwrap() = Some(pause.clone());
         let s = Arc::clone(&session);
         let backup = session.rt.spawn(async move {
-            s.automatic_backup(id).await;
+            s.automatic_backup(id, false).await;
         });
         assert!(pause.wait_reached(Duration::from_secs(60)));
         if block {
@@ -2278,7 +2278,7 @@ fn a_wallet_removed_during_its_automatic_backup_gets_nothing_after_the_removal()
     *session.backups.pause.lock().unwrap() = Some(pause.clone());
     let s = Arc::clone(&session);
     let backup = session.rt.spawn(async move {
-        s.automatic_backup(id).await;
+        s.automatic_backup(id, false).await;
     });
     assert!(pause.wait_reached(Duration::from_secs(60)));
     let wipe = wipe_grant(&session, id);
@@ -2336,7 +2336,7 @@ fn a_restore_rolled_back_during_an_automatic_backup_leaves_none() {
     assert!(session.vault().has_wallet_secret(&a.0), "attached");
     let s = Arc::clone(&session);
     let backup = session.rt.spawn(async move {
-        s.automatic_backup(a).await;
+        s.automatic_backup(a, false).await;
     });
     wait_finished_or_held(&session, &backup);
 
@@ -2705,7 +2705,11 @@ fn an_automatic_backup_must_be_of_the_wallet_and_network_it_is_listed_for() {
     store_damaged_row(&session, a);
     let s = Arc::clone(&session);
     engine
-        .block_on(session.rt.spawn(async move { s.automatic_backup(a).await }))
+        .block_on(
+            session
+                .rt
+                .spawn(async move { s.automatic_backup(a, false).await }),
+        )
         .unwrap();
     let listed = list_automatic(&backups, "regtest", None).unwrap();
     assert_eq!(listed.len(), 1);
@@ -2878,7 +2882,7 @@ fn an_incomplete_file_at_this_minutes_name_neither_stops_its_backup_nor_hides_it
             .block_on(
                 session
                     .rt
-                    .spawn(async move { s.automatic_backup(id).await }),
+                    .spawn(async move { s.automatic_backup(id, false).await }),
             )
             .unwrap();
     };
@@ -3041,7 +3045,7 @@ fn a_backup_being_written_shows_no_failure() {
     let s = Arc::clone(&session);
     let backup = session
         .rt
-        .spawn(async move { s.automatic_backup(id).await });
+        .spawn(async move { s.automatic_backup(id, false).await });
     assert!(pause.wait_reached(Duration::from_secs(60)));
     let recorded = || {
         session
@@ -3178,7 +3182,7 @@ fn run_automatic(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -
         .block_on(
             session
                 .rt
-                .spawn(async move { s.automatic_backup(id).await }),
+                .spawn(async move { s.automatic_backup(id, false).await }),
         )
         .unwrap()
 }
@@ -3380,7 +3384,7 @@ fn a_fifo_at_a_backups_name_neither_hangs_nor_stops_a_backup() {
     mkfifo(&name);
     let s = Arc::clone(&session);
     unless_stuck_on(&engine, &session, &[&old, &name], async move {
-        s.automatic_backup(id).await
+        s.automatic_backup(id, false).await
     });
 
     assert!(failures(&engine, &session).is_empty());
@@ -3515,7 +3519,7 @@ fn a_symlink_to_a_fifo_at_this_minutes_name_is_set_aside() {
 
     let s = Arc::clone(&session);
     unless_stuck_on(&engine, &session, &[&fifo], async move {
-        s.automatic_backup(id).await
+        s.automatic_backup(id, false).await
     });
 
     assert!(failures(&engine, &session).is_empty());
@@ -3987,5 +3991,199 @@ fn read_header_refuses_fifo_without_blocking() {
                 panic!("read_header blocked on FIFO {}", target.display());
             }
         }
+    }
+}
+
+/// The automatic backups of `id`, newest first, each with whether `pw` restores
+/// it on another device.
+fn open_elsewhere(
+    root: &Path,
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    pw: &[u8],
+) -> Vec<(PathBuf, bool)> {
+    let listed = engine.block_on(session.automatic_backups(Some(id)));
+    (listed.unwrap().into_iter())
+        .map(|b| {
+            let opens = restores(root, &b.path, pw).is_ok_and(|ids| ids == [id]);
+            (b.path, opens)
+        })
+        .collect()
+}
+
+fn encrypt(engine: &Engine, session: &Arc<NetworkSession>) {
+    let grant = (session.vault())
+        .authorize(GrantPurpose::ChangeCredential, None, Credential::None)
+        .unwrap();
+    let new = Zeroizing::new(VAULT_PASSPHRASE.to_vec());
+    engine
+        .block_on(session.encrypt_vault(new, grant.id))
+        .unwrap();
+}
+
+/// A wallet made without a passphrase and given one within the minute of its
+/// first backup gets another, which that passphrase opens elsewhere. The first
+/// stays, unless the count of backups to keep leaves it no room.
+#[test]
+fn a_wallet_encrypted_in_the_minute_of_its_backup_gets_one_its_passphrase_opens() {
+    for (keep, kept) in [(10, 2), (1, 1)] {
+        not_at_a_minute_end();
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = open(dir.path().join("a"), Arc::new(Notices::default()));
+        engine.block_on(session.set_backup_policy(keep)).unwrap();
+        let id = import(&engine, &session, PHRASE);
+        wait_for_listed(&engine, &session, 1);
+        let first = engine.block_on(session.automatic_backups(None)).unwrap();
+        let bytes = std::fs::read(&first[0].path).unwrap();
+
+        encrypt(&engine, &session);
+        unlock(&engine, &session);
+        wait_for_runs(&session, 1);
+
+        let found = open_elsewhere(dir.path(), &engine, &session, id, VAULT_PASSPHRASE);
+        assert_eq!(found.len(), kept, "{found:?}");
+        assert_eq!(found.iter().filter(|(_, opens)| *opens).count(), 1);
+        if kept == 2 {
+            assert_eq!(std::fs::read(&first[0].path).unwrap(), bytes);
+        }
+        // One of the minute that opens is enough.
+        engine.block_on(session.automatic_backup(id, false));
+        let again = open_elsewhere(dir.path(), &engine, &session, id, VAULT_PASSPHRASE);
+        assert_eq!(again, found);
+    }
+}
+
+/// "Forgot passphrase" in the minute of a backup: another one opens with the
+/// new passphrase, and the one under the forgotten passphrase keeps its bytes.
+#[test]
+fn a_recovery_in_the_minute_of_a_backup_gets_one_the_new_passphrase_opens() {
+    not_at_a_minute_end();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, ids) = relaunched_locked(
+        &dir.path().join("a"),
+        &[PHRASE],
+        10,
+        Arc::new(Notices::default()),
+    );
+    unlock(&engine, &session);
+    wait_for_runs(&session, 1);
+    let bytes = |session: &NetworkSession| -> Vec<_> {
+        (list_automatic(&session.backup_directory(), "regtest", None).unwrap())
+            .into_iter()
+            .map(|b| (b.path.clone(), std::fs::read(&b.path).unwrap()))
+            .collect()
+    };
+    let before = bytes(&session);
+    session.vault().lock();
+
+    engine
+        .block_on(session.recover_vault(
+            ids[0].0,
+            Zeroizing::new(PHRASE.to_vec()),
+            Zeroizing::new(Vec::new()),
+            Zeroizing::new(b"new pw".to_vec()),
+        ))
+        .unwrap();
+    wait_for_runs(&session, 2);
+
+    let found = open_elsewhere(dir.path(), &engine, &session, ids[0], b"new pw");
+    assert_eq!(found.len(), before.len() + 1);
+    assert_eq!(found.iter().filter(|(_, opens)| *opens).count(), 1);
+    let after = bytes(&session);
+    assert!(before.iter().all(|file| after.contains(file)));
+}
+
+/// A passphrase changed in the minute of a backup, and a secret that nobody
+/// types set in its place: each gets a backup of its own at once.
+#[test]
+fn each_change_of_what_opens_the_vault_writes_a_backup_in_the_same_minute() {
+    not_at_a_minute_end();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, ids) = relaunched_locked(
+        &dir.path().join("a"),
+        &[PHRASE],
+        10,
+        Arc::new(Notices::default()),
+    );
+    unlock(&engine, &session);
+    wait_for_runs(&session, 1);
+    let count = || {
+        let all = engine.block_on(session.automatic_backups(None));
+        all.unwrap().len()
+    };
+    let before = count();
+
+    change(&engine, &session, b"new pw");
+    wait_for_runs(&session, 2);
+    assert_eq!(count(), before + 1);
+    let found = open_elsewhere(dir.path(), &engine, &session, ids[0], b"new pw");
+    assert!(
+        found.iter().all(|(_, opens)| *opens),
+        "the older ones follow"
+    );
+
+    engine
+        .block_on(session.vault_op(|v| v.change_passphrase(b"new pw", b"nobody types this")))
+        .unwrap();
+    session.back_up_after_credential_change();
+    wait_for_runs(&session, 3);
+    assert_eq!(count(), before + 2);
+    let found = open_elsewhere(dir.path(), &engine, &session, ids[0], b"nobody types this");
+    assert_eq!(found.iter().filter(|(_, opens)| *opens).count(), 1);
+
+    // A device's secret that is opened nowhere else gets none, and costs none.
+    session.set_device_bound(Arc::new(|_| true));
+    engine
+        .block_on(session.vault_op(|v| v.change_passphrase(b"nobody types this", b"the device's")))
+        .unwrap();
+    session.back_up_after_credential_change();
+    wait_for_runs(&session, 4);
+    assert_eq!(count(), before + 2);
+}
+
+/// The backup after a change that can't be written is said to have failed, and
+/// the clean-up takes none of those that are there, whatever their number.
+#[cfg(unix)]
+#[test]
+fn a_backup_that_fails_after_a_change_is_told_and_costs_no_older_one() {
+    not_at_a_minute_end();
+    let dir = dw_testutil::private_tempdir();
+    let notices = Arc::new(Notices::default());
+    let (engine, session) = open(dir.path().join("a"), notices.clone());
+    let id = import(&engine, &session, PHRASE);
+    wait_for_listed(&engine, &session, 1);
+    engine.block_on(session.set_backup_policy(1)).unwrap();
+    let backups = session.backup_directory();
+    let before = list_automatic(&backups, "regtest", None).unwrap();
+
+    set_mode(&backups, 0o500);
+    encrypt(&engine, &session);
+    unlock(&engine, &session);
+    wait_for_runs(&session, 1);
+    set_mode(&backups, 0o700);
+    notices.wait_for_backup_failed(1);
+    assert_eq!(failures(&engine, &session).len(), 1);
+    assert_eq!(list_automatic(&backups, "regtest", None).unwrap(), before);
+
+    engine.block_on(session.automatic_backup(id, false));
+    assert!(failures(&engine, &session).is_empty());
+    let found = open_elsewhere(dir.path(), &engine, &session, id, VAULT_PASSPHRASE);
+    assert!(matches!(&found[..], [(_, true)]), "{found:?}");
+}
+
+/// A backup that has something new to keep is written beside the one of the
+/// same minute, though that one opens.
+#[test]
+fn a_backup_with_something_new_to_keep_is_written_in_the_same_minute() {
+    not_at_a_minute_end();
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session) = open(dir.path().join("a"), Arc::new(Notices::default()));
+    let id = import(&engine, &session, PHRASE);
+    wait_for_listed(&engine, &session, 1);
+    for (anew, count) in [(false, 1), (true, 2), (false, 2), (true, 3)] {
+        engine.block_on(session.automatic_backup(id, anew));
+        let all = engine.block_on(session.automatic_backups(Some(id)));
+        assert_eq!(all.unwrap().len(), count, "{anew}");
     }
 }

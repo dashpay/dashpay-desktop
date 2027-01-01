@@ -429,7 +429,7 @@ fn bundle_ids(header: &BackupHeader, body: &Body) -> Result<Vec<WalletId>, Engin
 
 /// What is at an automatic backup's name.
 enum AtName {
-    Complete(BackupHeader),
+    Complete(Box<(BackupHeader, WalletBackupBundle)>),
     /// A file that is not a complete automatic backup of the name's wallet.
     Incomplete,
     Missing,
@@ -521,16 +521,28 @@ fn check_automatic(path: &Path, id: WalletId, network: &str) -> std::io::Result<
         Err(e) if e.is_io() => return Err(e.into()),
         Err(_) => return Ok(AtName::Incomplete),
     };
-    let bundle = &shape.bundles.0;
+    let bundle = shape.bundles.0;
     let complete = dw_vault::reads_bundle_version(u64::from(bundle.version()))
         && bundle.network() == network
         && bundle.wallet_id() == Some(id.0);
     Ok(if complete {
-        AtName::Complete(header)
+        AtName::Complete(Box::new((header, bundle)))
     } else {
         AtName::Incomplete
     })
 }
+
+/// The names an automatic backup of `id` made at `at` may take, in order: the
+/// minute's, then `…-HH-MM-2.dwbackup` and on, for one that a complete backup
+/// of the same minute does not stand in for.
+fn automatic_names(id: &WalletId, at: u64) -> impl Iterator<Item = String> {
+    let first = automatic_name(id, at);
+    let stem = first.trim_end_matches(&format!(".{EXTENSION}")).to_owned();
+    let more = (2..=MOST_IN_A_MINUTE).map(move |n| format!("{stem}-{n}.{EXTENSION}"));
+    std::iter::once(first).chain(more)
+}
+
+const MOST_IN_A_MINUTE: u32 = 99;
 
 /// `<wallet id>.YYYY-MM-DD-HH-MM.dwbackup` (UTC), dash-qt's automatic name
 /// with the wallet id for the wallet name.
@@ -545,7 +557,11 @@ fn automatic_name(id: &WalletId, at: u64) -> String {
 fn automatic_wallet(name: &str) -> Option<WalletId> {
     let stem = name.strip_suffix(&format!(".{EXTENSION}"))?;
     let (id, stamp) = stem.split_once('.')?;
-    (stamp.len() == 16).then_some(())?;
+    let nth = match stamp.get(16..)? {
+        "" => 1,
+        more => more.strip_prefix('-')?.parse().ok()?,
+    };
+    (1..=MOST_IN_A_MINUTE).contains(&nth).then_some(())?;
     id.parse().ok()
 }
 
@@ -818,7 +834,7 @@ impl NetworkSession {
             .await?
             .map_err(|e| BackupFailure::DestinationUnwritable(e.to_string()))?;
             if this.automatic_backup_failed(wallet_id).await {
-                this.automatic_backup(wallet_id).await;
+                this.automatic_backup(wallet_id, false).await;
             }
             Ok(BackupInfo {
                 path: dest,
@@ -960,7 +976,7 @@ impl NetworkSession {
                 .signal_at(committed, PlatformSignal::WalletAdded(id));
             // E0-04 §8.6 (review L-4): as `load_wallet`.
             self.leases.wallet_opened(id);
-            self.schedule_automatic_backup(id);
+            self.schedule_automatic_backup(id, false);
         }
         Ok(done.into_iter().map(|r| r.id).collect())
     }
@@ -1385,13 +1401,20 @@ impl NetworkSession {
     /// is recorded ([`Self::automatic_backup_failures`]) and sends
     /// `Notice{BackupFailed}`; a missing data key skips quietly (dash-qt
     /// backs up when the wallet loads; here the key may not be there yet),
-    /// and so does a backup of the same minute that is already written.
+    /// and so does a backup of the same minute that is already written and
+    /// opens as this one would ([`opens_today`]): one sealed under what
+    /// opened the vault before stays, and this one is written beside it.
+    /// `anew`: none stands in for this one, which has something new to keep.
     /// None is made of a device-bound vault ([`Self::set_device_bound`]).
     /// With `keep` 0 it only deletes the wallet's record. Runs under the
     /// wallet lifecycle lock (a wallet removed or a restore rolled back is
     /// not backed up) and the policy lock (`set_backup_policy` waits for
     /// it). The caller must not hold the lifecycle lock.
-    pub(crate) async fn automatic_backup(self: &Arc<Self>, id: WalletId) -> AutomaticRun {
+    pub(crate) async fn automatic_backup(
+        self: &Arc<Self>,
+        id: WalletId,
+        anew: bool,
+    ) -> AutomaticRun {
         let _lifecycle = self.wallet_lifecycle.hold().await;
         let _policy = self.backups.hold_policy().await;
         if self.require_wallet(&id).is_err() || !self.vault.has_wallet_secret(&id.0) {
@@ -1424,11 +1447,19 @@ impl NetworkSession {
         let dir = self.backup_directory();
         let network = self.network.dir_name();
         let now = unix_now();
-        let path = dir.join(automatic_name(&id, now));
-        let (p, n) = (path.clone(), network.clone());
-        if let Ok(Ok(AtName::Complete(header))) =
-            tokio::task::spawn_blocking(move || check_automatic(&p, id, &n)).await
-        {
+        let (d, n, vault) = (dir.clone(), network.clone(), self.vault.clone());
+        let written = move || {
+            automatic_names(&id, now).find_map(|name| {
+                let path = d.join(name);
+                match check_automatic(&path, id, &n) {
+                    Ok(AtName::Complete(found)) if opens_today(&vault, &found.1) => {
+                        Some((path, found.0))
+                    }
+                    _ => None,
+                }
+            })
+        };
+        if !anew && let Ok(Some((path, header))) = tokio::task::spawn_blocking(written).await {
             let this_minute = header.created_at / 60 == now / 60;
             let clears = match self.automatic_failure(id).await {
                 None => false,
@@ -1436,12 +1467,12 @@ impl NetworkSession {
                 Some(None) => this_minute,
             };
             if clears {
-                let (p, d) = (path.clone(), dir.clone());
+                let d = dir.clone();
                 let durable = tokio::task::spawn_blocking(move || {
                     #[cfg(unix)]
-                    std::fs::File::open(&p)?.sync_all()?;
+                    std::fs::File::open(&path)?.sync_all()?;
                     #[cfg(not(unix))]
-                    let _ = p;
+                    let _ = path;
                     sync_dir(&d)
                 })
                 .await
@@ -1484,14 +1515,30 @@ impl NetworkSession {
                 return Ok(false);
             }
             let (data_dir, d) = (self.data_dir().to_path_buf(), dir.clone());
+            let vault = self.vault.clone();
             tokio::task::spawn_blocking(move || -> Result<bool, EngineError> {
                 crate::fsutil::create_owned_dir(&data_dir, Path::new(BACKUP_DIR))?;
-                if !publish_automatic(&path, &bytes, id, &network)
-                    .map_err(|e| BackupFailure::DestinationUnwritable(e.to_string()))?
-                {
+                let today = |b: &WalletBackupBundle| opens_today(&vault, b);
+                let unwritable =
+                    |e: std::io::Error| BackupFailure::DestinationUnwritable(e.to_string());
+                let names = automatic_names(&id, now).map(|name| d.join(name));
+                let stands = |b: &WalletBackupBundle| !anew && today(b);
+                let Some(path) =
+                    publish_automatic(names, &bytes, id, &network, stands).map_err(unwritable)?
+                else {
                     return Ok(false);
+                };
+                if read_file(&path).map_err(unwritable)?.as_deref() != Some(&bytes[..]) {
+                    return Err(BackupFailure::DestinationUnwritable(
+                        "the backup does not read back as it was written".into(),
+                    )
+                    .into());
                 }
-                prune(&d, &network, Some(id), keep, Some(&path))?;
+                // What opens the vault may have changed since it was sealed.
+                let written = OwnBackup::parse(bytes.to_vec(), id, &network);
+                if written.is_some_and(|b| today(&b.bundle)) {
+                    prune(&d, &network, Some(id), keep, Some(&path))?;
+                }
                 Ok(true)
             })
             .await?
@@ -1621,14 +1668,15 @@ impl NetworkSession {
             .unwrap_or(true)
     }
 
-    /// Starts an automatic backup of `id` in the background.
-    pub(crate) fn schedule_automatic_backup(self: &Arc<Self>, id: WalletId) {
+    /// Starts an automatic backup of `id` in the background; `anew` as in
+    /// [`Self::automatic_backup`].
+    pub(crate) fn schedule_automatic_backup(self: &Arc<Self>, id: WalletId, anew: bool) {
         #[cfg(test)]
         self.backups.scheduled.fetch_add(1, Ordering::SeqCst);
         let this = Arc::clone(self);
         self.rt.spawn(async move {
             let Ok(_op) = this.enter().await else { return };
-            this.automatic_backup(id).await;
+            this.automatic_backup(id, anew).await;
             #[cfg(test)]
             this.backups.scheduled_done.fetch_add(1, Ordering::SeqCst);
         });
@@ -1666,7 +1714,7 @@ impl NetworkSession {
             let mut run = AutomaticRun::Done;
             for id in manager.list_wallet_ids_blocking() {
                 let Ok(_op) = this.enter().await else { return };
-                run = this.automatic_backup(WalletId(id)).await;
+                run = this.automatic_backup(WalletId(id), false).await;
                 if run == AutomaticRun::Locked {
                     break;
                 }
@@ -1921,34 +1969,52 @@ impl Drop for InFlight {
     }
 }
 
-/// Publishes the automatic backup `bytes` of `id` at `path`; `false` when a
-/// complete backup is there. A file there that is not one is set aside
+/// Publishes the automatic backup `bytes` of `id` at the first of `names` that
+/// no complete backup has, and says which; `None` when one of those before it
+/// `stands` for this one. A file there that is not a complete one is set aside
 /// first, and kept; one that cannot be read fails the backup.
 fn publish_automatic(
-    path: &Path,
+    names: impl Iterator<Item = PathBuf>,
     bytes: &[u8],
     id: WalletId,
     network: &str,
-) -> std::io::Result<bool> {
-    let mut set_aside_once = false;
-    for _ in 0..3 {
-        match publish_new_private(path, bytes, &id.to_string()) {
-            Ok(()) => return Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                match check_automatic(path, id, network)? {
-                    AtName::Complete(_) => return Ok(false),
-                    AtName::Missing => {}
-                    AtName::Incomplete if set_aside_once => return Err(e),
-                    AtName::Incomplete => {
-                        set_aside(path)?;
-                        set_aside_once = true;
+    stands: impl Fn(&WalletBackupBundle) -> bool,
+) -> std::io::Result<Option<PathBuf>> {
+    let taken = || std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    'names: for path in names {
+        let mut set_aside_once = false;
+        for _ in 0..3 {
+            match publish_new_private(&path, bytes, &id.to_string()) {
+                Ok(()) => return Ok(Some(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    match check_automatic(&path, id, network)? {
+                        AtName::Complete(found) if stands(&found.1) => return Ok(None),
+                        AtName::Complete(_) => continue 'names,
+                        AtName::Missing => {}
+                        AtName::Incomplete if set_aside_once => return Err(e),
+                        AtName::Incomplete => {
+                            set_aside(&path)?;
+                            set_aside_once = true;
+                        }
                     }
                 }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
+        return Err(taken());
     }
-    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+    Err(taken())
+}
+
+/// Whether `bundle` opens as one sealed now would, by what it says of itself:
+/// with the passphrase (or the secret nobody types) that opens the vault
+/// today, or, where none does, with this vault's own key.
+fn opens_today(vault: &Vault, bundle: &WalletBackupBundle) -> bool {
+    if vault.status().encrypted {
+        vault.takes_current_passphrase(bundle)
+    } else {
+        vault.wrote_bundle(bundle) && !bundle.has_passphrase_slot()
+    }
 }
 
 /// Renames the file at `path` to `<name>.incomplete` (or
@@ -2100,9 +2166,10 @@ fn list_all(dir: &Path, network: &str) -> Result<Vec<BackupInfo>, EngineError> {
         if header.automatic && automatic_wallet(&name) != Some(id) {
             continue;
         }
-        let Ok(AtName::Complete(header)) = check_automatic(&path, id, network) else {
+        let Ok(AtName::Complete(found)) = check_automatic(&path, id, network) else {
             continue;
         };
+        let (header, _) = *found;
         out.push(BackupInfo {
             size_bytes: meta.len(),
             path,
@@ -2138,9 +2205,10 @@ fn list_automatic(
             continue;
         }
         let path = entry.path();
-        let Ok(AtName::Complete(header)) = check_automatic(&path, id, network) else {
+        let Ok(AtName::Complete(found)) = check_automatic(&path, id, network) else {
             continue;
         };
+        let (header, _) = *found;
         if !header.automatic {
             continue;
         }
@@ -2254,6 +2322,18 @@ mod tests {
         let name = automatic_name(&id, 1_417_713_337);
         assert_eq!(name, format!("{id}.2014-12-04-17-15.dwbackup"));
         assert_eq!(automatic_wallet(&name), Some(id));
+        let names: Vec<_> = automatic_names(&id, 1_417_713_337).take(3).collect();
+        assert_eq!(names[0], name);
+        assert_eq!(
+            names[1],
+            name.replace(".dwbackup", "-2.dwbackup"),
+            "a second one of the minute"
+        );
+        assert!(names.iter().all(|n| automatic_wallet(n) == Some(id)));
+        for none in ["-0", "-1x", "-", "-100", "2", "x"] {
+            let name = name.replace(".dwbackup", &format!("{none}.dwbackup"));
+            assert_eq!(automatic_wallet(&name), None, "{name}");
+        }
         assert_eq!(automatic_wallet("x.2014-12-04-17-15.dwbackup"), None);
         assert_eq!(automatic_wallet(&format!("{id}.dwbackup")), None);
     }
@@ -2426,8 +2506,10 @@ mod tests {
                 let s = Arc::clone(&session);
                 let dest = out.join(format!("{n}.dwbackup"));
                 tasks.push(tokio::spawn(async move {
-                    let (user, _) =
-                        tokio::join!(s.backup_wallet(id, dest, None), s.automatic_backup(id));
+                    let (user, _) = tokio::join!(
+                        s.backup_wallet(id, dest, None),
+                        s.automatic_backup(id, false)
+                    );
                     user
                 }));
             }
