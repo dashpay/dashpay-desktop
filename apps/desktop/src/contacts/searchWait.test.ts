@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { due, marked, markOf, type Reach } from "./searchWait";
+import { due, marked, markedAs, markOf, type Reach } from "./searchWait";
 
 const refusal = (code: string) => ({ code, message: code, data: null });
 const EARLY = "platform.context_unavailable";
@@ -29,6 +29,15 @@ describe("a username search refused before the app is ready", () => {
     expect((await refused("invalid_argument", "none")).early).toBe(false);
     expect((await refused(EARLY, "live")).early).toBe(false);
     expect((await refused(EARLY, "ready")).early).toBe(false);
+  });
+
+  it("marks an answer that stands for the failure as the failure is, each on its own", async () => {
+    const error = refusal(EARLY);
+    await marked(async () => { throw error; }, () => "none").catch(() => undefined);
+    const shown = markedAs({ kind: "unknown" }, error);
+    expect(markOf(shown)).toBe(markOf(error));
+    expect(markOf({ kind: "unknown" })).toBeNull();
+    expect(markOf(markedAs({ kind: "unknown" }, new Error("not asked through it")))).toBeNull();
   });
 
   it("marks nothing on an answer", async () => {
