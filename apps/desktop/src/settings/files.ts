@@ -297,9 +297,9 @@ export function importPlan(info: WalletFileInfo, network: string): ImportPlan {
   }
 }
 
-/** Whether Dash Core goes on making addresses of an export's wallet. A dumpwallet file is only the keys in it: payments
- * from later addresses are missing there too, but no spent coin comes back as spendable, and a rescan finds nothing more. */
-export const followedByCore = (format: CoreExportFormatName): boolean => format !== "dumpWallet";
+/** What Dash Core does with an exported wallet that is used here too. It goes on making its addresses, except from a
+ * dumpwallet file: it takes only the listed keys, not the phrase and seed above them. */
+export const coreExportNote = (format: CoreExportFormatName): string => t(format === "dumpWallet" ? "settings.backups.files.onlyTheseKeys" : "settings.backups.files.alsoInCore");
 
 export const isCoreFile = (kind: WalletFileInfo["kind"]): boolean => kind === "dumpWallet" || kind === "walletDatSqlite" || kind === "walletDatBdb";
 
@@ -687,6 +687,8 @@ export class ExportModel extends Model {
   step: "loading" | "confirm" | "working" | "done" = "loading";
   encrypted = true;
   warnings: CoreExportWarningName[] = [];
+  /** The chosen one, and while it is written and after a lock in between, the file's. */
+  format: CoreExportFormatName = "dumpWallet";
   error: string | null = null;
   done: CoreExportReport | null = null;
   readonly lock: LockModel;
@@ -732,8 +734,15 @@ export class ExportModel extends Model {
     this.#epoch++;
   }
 
-  async export(format: CoreExportFormatName, passphrase: string) {
+  choose(format: CoreExportFormatName) {
+    if (this.busy) return;
+    this.format = format;
+    this.changed();
+  }
+
+  async export(passphrase: string) {
     if (this.step !== "confirm" || this.busy) return;
+    const { format } = this;
     let grant: string | null = null;
     const authorize = async (p: string) => {
       grant = (await this.api.authorize({ kind: "revealSecret" }, this.walletId, vaultCredential(this.encrypted, p))).id;

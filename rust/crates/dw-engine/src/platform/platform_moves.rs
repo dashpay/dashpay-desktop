@@ -3439,21 +3439,19 @@ async fn read_at_one_height(
 }
 
 /// `addresses` read once (module doc, Reads), converted for `network`. With
-/// `wait`, rule 5 applies: under an enforcing mode with the fallback latch
-/// set, the read repeats until its proofs used only SPV-verified quorum
-/// keys, within the gate's wait. Without, an unverified read is refused at
-/// once.
+/// `deadline`, rule 5 applies: under an enforcing mode with the fallback
+/// latch set, the read repeats until its proofs used only SPV-verified
+/// quorum keys, until then. Without, an unverified read is refused at once.
 async fn read(
     session: &NetworkSession,
     net: &impl MoveNet,
     wallet: WalletId,
     addresses: BTreeSet<PlatformAddress>,
-    wait: bool,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<Seen, PlatformError> {
     let network = session.vault.network();
     let provenance = session.live()?.provenance;
     let waits = session.platform.money_gate.waits();
-    let deadline = tokio::time::Instant::now() + waits.wait;
     let batches = read_batches(addresses, &published_fallbacks(session, wallet).await?);
     let ((height, infos), strict) = loop {
         let (read, tally) = trust::scoped(read_at_one_height(net, &batches)).await;
@@ -3465,7 +3463,7 @@ async fn read(
             let payouts_gated = session.trust.strict_rule_5() == Rule5::Enforce && used;
             break (read, !payouts_gated || tally.verified());
         }
-        if !wait || tokio::time::Instant::now() + waits.retry >= deadline {
+        if deadline.is_none_or(|end| tokio::time::Instant::now() + waits.retry >= end) {
             return Err(Refusal::Unverified.platform());
         }
         tokio::time::sleep(waits.retry).await;
@@ -3477,6 +3475,25 @@ async fn read(
             .collect(),
         strict,
     })
+}
+
+/// [`read`] of `addresses` for a plan, under rule 5: once more when
+/// it is [`behind`]. One node a block or two late is common and the SDK asks
+/// another each time (#643); a second read behind is the caller's to refuse.
+/// Both share rule 5's one wait.
+async fn read_to_plan(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    wallet: WalletId,
+    addresses: BTreeSet<PlatformAddress>,
+    moves: &[MoveRecord],
+) -> Result<Seen, PlatformError> {
+    let deadline = Some(tokio::time::Instant::now() + session.platform.money_gate.waits().wait);
+    let seen = read(session, net, wallet, addresses.clone(), deadline).await?;
+    if behind(moves, &seen).is_ok() {
+        return Ok(seen);
+    }
+    read(session, net, wallet, addresses, deadline).await
 }
 
 /// One wallet's moves and activity reads, one at a time.
@@ -4130,7 +4147,9 @@ pub(crate) async fn proved_read(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    // As the registration will refuse it (#643).
+    behind(&moves, &seen)?;
     if let Some(m) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: m.id.clone() });
     }
@@ -4224,7 +4243,7 @@ async fn activity_with(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let reading = read(session, net, wallet_id, covered(&pool, &moves), false);
+    let reading = read(session, net, wallet_id, covered(&pool, &moves), None);
     let ends_at_close = ends_at_close
         && !unsettled(&moves, &funds, &shielded)
         && !store
@@ -4542,6 +4561,20 @@ pub(super) fn sends_active(version: &PlatformVersion) -> Result<(), PlatformErro
     Ok(())
 }
 
+/// Settles `moves` in memory by `seen` and the evidence read for it, as
+/// [`observe`] does before it stores them.
+async fn settle_by_evidence(
+    session: &NetworkSession,
+    net: &impl MoveNet,
+    moves: &mut [MoveRecord],
+    seen: &Seen,
+) {
+    let evidence = exits(session, net, moves, seen).await;
+    let docs = documents(session, net, moves, seen).await;
+    settle_with(moves, seen, &evidence);
+    settle_payouts(moves, seen, &docs);
+}
+
 /// `DashPay::move_to_core_quote`.
 pub(crate) async fn quote(
     net: &impl MoveNet,
@@ -4551,14 +4584,19 @@ pub(crate) async fn quote(
     amount: WithdrawAmount,
 ) -> Result<MoveToCoreQuote, CreditsError> {
     let network = session.vault.network();
-    let moves = Store::of(session, wallet_id)?.moves().await?;
+    let mut moves = Store::of(session, wallet_id)?.moves().await?;
     held_exit_open_for(session, network, &moves)?;
     sends_active(net.sends_version().await)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    // As the move will decide: settled by this read and its evidence, so a
+    // record proved unexecuted offers its exit with no Activity read before.
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if !(moves.iter()).any(|m| m.holds() && !m.reached(&seen)) {
         address_sends_open_for(session, network)?;
     }
+    // As the move will refuse it (#643).
+    behind(&moves, &seen)?;
     // A move, send, cancel, contact payment, top-up or registration's create
     // not settled: the move beside it takes exactly its inputs (C-routes
     // C3-9, #762, #1006), as `run` plans it, so Confirm shows that move; one
@@ -4690,10 +4728,12 @@ pub(crate) async fn cancel_quote(
     let moves = Store::of(session, wallet_id)?.moves().await?;
     new_cancel_open_for(session, network, &moves, of)?;
     let pool = pool(wallet).await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     let held = (moves.iter())
         .find(|m| m.id == of && m.kind.withdraws() && m.holds() && !m.reached(&seen))
         .ok_or(CreditsError::QuoteChanged)?;
+    // As the cancel will refuse it (#643).
+    behind(&moves, &seen)?;
     // As the cancel will decide: nothing pending, and it follows only
     // withdrawals at that key.
     if let Some(p) = (moves.iter()).find(|m| m.state == PlatformActivityState::Pending) {
@@ -4812,7 +4852,9 @@ pub(crate) async fn contact_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    // As the payout will refuse it (#643).
+    behind(&moves, &seen)?;
     if let Some(h) = (moves.iter()).find(|m| m.holds() && !m.reached(&seen)) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -4869,7 +4911,7 @@ pub(crate) async fn send_quote(
     let version = net.sends_version().await;
     sends_active(version)?;
     let moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     let target = Target::Platform(address, None);
     let limits = target.limits(version)?;
     let to = bech32m(&address, network);
@@ -4882,6 +4924,11 @@ pub(crate) async fn send_quote(
         Some(id) => Some(retried(&moves, id, (&to, amount))?),
         None => moves.iter().find(|m| m.holds()),
     };
+    // As the send will refuse it (#643). A retry of a send that landed, or can
+    // no longer, is answered and never signed, whatever the read shows.
+    if held.is_none_or(MoveRecord::holds) {
+        behind(&moves, &seen)?;
+    }
     let (planned, retry_of) = match held {
         Some(h) if retry_of.is_some() || h.retried_by(&to, amount) => {
             if h.state == PlatformActivityState::Pending && !h.reached(&seen) {
@@ -4943,13 +4990,10 @@ pub(crate) async fn shield_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // A shield signs no other record's terms, so any hold refuses it, as
     // the shield will decide it: settled by this read and its evidence.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if let Some(h) = moves.iter().find(|m| m.holds()) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5128,13 +5172,10 @@ pub(crate) async fn top_up_quote(
     let network = session.vault.network();
     let pool = pool(wallet).await?;
     let mut moves = Store::of(session, wallet_id)?.moves().await?;
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     // A top-up signs no other record's terms, so any hold refuses it, as
     // the submit will decide it: settled by this read and its evidence.
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
-    settle_with(&mut moves, &seen, &evidence);
-    settle_payouts(&mut moves, &seen, &docs);
+    settle_by_evidence(session, net, &mut moves, &seen).await;
     if let Some(h) = moves.iter().find(|m| m.holds()) {
         return Err(CreditsError::MovePending { id: h.id.clone() });
     }
@@ -5372,7 +5413,7 @@ pub(crate) async fn run(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read(session, net, wallet_id, covered(&pool, &moves), true).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
     let evidence = exits(session, net, &moves, &seen).await;
@@ -5952,12 +5993,9 @@ pub(crate) async fn run(
         }
         // Done only on its proved nonces, whatever the call answered.
         let signed = moves[at].inputs.iter().filter_map(|i| parse(&i.address));
-        match read(session, net, wallet_id, signed.collect(), false).await {
+        match read(session, net, wallet_id, signed.collect(), None).await {
             Ok(after) => {
-                let evidence = exits(session, net, &moves, &after).await;
-                let docs = documents(session, net, &moves, &after).await;
-                settle_with(&mut moves, &after, &evidence);
-                settle_payouts(&mut moves, &after, &docs);
+                settle_by_evidence(session, net, &mut moves, &after).await;
             }
             Err(e) => tracing::info!(id = %moves[at].id, "reading a move's nonces: {e}"),
         }

@@ -5519,6 +5519,79 @@ fn a_send_on_a_read_behind_a_done_move_is_refused() {
     assert_eq!(last[&a].0, 2, "the nonce after the move's");
 }
 
+/// A wallet with a done move from its first address, which then holds 5 Dash
+/// more.
+fn moved_before() -> (World, PlatformAddress) {
+    let w = World::new();
+    let a = w.address(0);
+    w.net.fee.store(1, Ordering::SeqCst);
+    w.net.fund(a, 5 * DASH);
+    let one = WithdrawAmount::Credits { credits: DASH };
+    let moved = w.move_to(one, &w.to.clone(), &w.f.grant(2 * DASH)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    w.net.fund(a, 5 * DASH);
+    (w, a)
+}
+
+/// #643: the quote of a move to the Dash wallet refuses a read behind a done
+/// move as the move itself does, before Confirm shows a plan it would refuse.
+#[test]
+fn a_move_quote_on_a_read_behind_a_done_move_is_refused() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    w.net.lag(a, false);
+    w.quote(WithdrawAmount::All).unwrap();
+}
+
+/// #643: and the quote of a send.
+#[test]
+fn a_send_quote_on_a_read_behind_a_done_move_is_refused() {
+    let (w, a) = moved_before();
+    let (_, to) = w.theirs(9);
+    let one = WithdrawAmount::Credits { credits: DASH };
+    w.net.lag(a, true);
+    assert_eq!(
+        w.send_quote(one, &to).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    w.net.lag(a, false);
+    w.send_quote(one, &to).unwrap();
+}
+
+/// #643: one node behind refuses nothing: the read is made once more, and the
+/// quote and the move go on with the second one's nonce. Only two in a row
+/// behind refuse, with nothing signed and the grant kept.
+#[test]
+fn one_read_behind_is_read_again() {
+    let (w, a) = moved_before();
+    let lag_once = || {
+        w.net.lag(a, true);
+        (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    };
+    lag_once();
+    let q = w.quote(WithdrawAmount::All).unwrap();
+    let grant = w.f.grant(q.credits);
+    w.net.lag(a, true);
+    let before = w.net.sent().len();
+    assert_eq!(
+        w.move_all(&grant).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    assert_eq!(w.net.sent().len(), before, "nothing signed");
+    assert!(w.f.unused(&grant));
+    w.net.lag(a, false);
+    lag_once();
+    let moved = w.move_all(&grant).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    let sent = w.net.sent();
+    assert_eq!(sent.len(), before + 1);
+    assert_eq!(sent[before][&a].0, 2, "the nonce after the done move's");
+}
+
 /// A named retry of a send that landed answers that send's outcome on a read
 /// behind it too: it signs nothing, so the stale-read refusal does not apply.
 #[test]
@@ -5535,6 +5608,8 @@ fn a_retry_of_a_landed_send_on_a_read_behind_it_pays_nothing() {
     w.activity();
     assert_eq!(w.moves()[0].state, PlatformActivityState::Done);
     w.net.state.lock().unwrap().get_mut(&a).unwrap().0 -= 1;
+    let named = w.retry_quote(one, &to, Some(&first.id)).unwrap();
+    assert_eq!(named.retry_of.as_deref(), Some(first.id.as_str()));
     let grant = w.f.grant(quote.credits);
     let out = w.confirm(&quote.operation, &grant).unwrap();
     assert_eq!(
