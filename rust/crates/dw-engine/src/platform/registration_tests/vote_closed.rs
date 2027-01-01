@@ -460,10 +460,18 @@ fn a_row_held_for_the_network_asks_about_the_vote_after_the_wait() {
         let platform = Arc::new(PartialBringUp::default());
         *guard(&f.session.platform.recovery.mock) = Some(Arc::clone(&platform) as _);
         f.engine.block_on(f.session.start_spv()).unwrap();
+        let so_far = || {
+            let calls = platform.calls.load(Ordering::SeqCst);
+            let spv = f.session.spv_state();
+            let startup = f.session.dashpay_startup(&f.wallet).map(|s| s.startup);
+            let phase = f.row(draft).phase;
+            format!("{what}: {calls} bring-ups, SPV {spv:?}, startup {startup:?}, row {phase}")
+        };
         // A rerun asked for before is asked for again only 5 s later.
-        eventually("SPV", || {
-            f.session.spv_state().unwrap() == SpvState::Running
-        });
+        eventually_or(
+            || format!("SPV; {}", so_far()),
+            || f.session.spv_state().unwrap() == SpvState::Running,
+        );
         eventually("the wait for the network", || {
             f.session.dashpay_startup(&f.wallet).unwrap().startup
                 == StartupStatus::WaitingForNetwork
@@ -471,9 +479,10 @@ fn a_row_held_for_the_network_asks_about_the_vote_after_the_wait() {
         lib.startup_hold.store(true, Ordering::SeqCst);
         let asked = lib.w().lookups;
         f.spawn(&lib, draft, Some(lease));
-        eventually("the rerun the row asked for", || {
-            platform.calls.load(Ordering::SeqCst) == 2
-        });
+        eventually_or(
+            || format!("the rerun the row asked for; {}", so_far()),
+            || platform.calls.load(Ordering::SeqCst) == 2,
+        );
         assert_eq!(
             f.status(&lib, draft).waiting,
             Some(RegistrationWait::Startup),
