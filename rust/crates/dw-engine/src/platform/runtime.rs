@@ -170,6 +170,54 @@ pub(super) struct LockView {
     pub(super) locks: u64,
 }
 
+/// [`PlatformRuntime::close_preflight`]: a lock that tells whether a call holds it
+/// to read. To take it for that question would look like a call to whoever takes
+/// it, or asks, meanwhile.
+#[derive(Debug, Default)]
+pub(crate) struct ClosePreflight {
+    lock: tokio::sync::RwLock<()>,
+    calls: AtomicUsize,
+}
+
+/// A call that holds [`ClosePreflight`] to read. It lets go of the lock first:
+/// whoever hears that no call runs finds the lock free.
+#[derive(Debug)]
+pub(crate) struct PreflightCall<'a> {
+    _read: tokio::sync::RwLockReadGuard<'a, ()>,
+    _counted: CountedCall<'a>,
+}
+
+#[derive(Debug)]
+struct CountedCall<'a>(&'a AtomicUsize);
+
+impl Drop for CountedCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ClosePreflight {
+    pub(crate) async fn read(&self) -> PreflightCall<'_> {
+        let read = self.lock.read().await;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        PreflightCall {
+            _read: read,
+            _counted: CountedCall(&self.calls),
+        }
+    }
+
+    /// For a close: `Err` while a call runs.
+    pub(crate) fn try_write(
+        &self,
+    ) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, tokio::sync::TryLockError> {
+        self.lock.try_write()
+    }
+
+    fn call_runs(&self) -> bool {
+        self.calls.load(Ordering::SeqCst) > 0
+    }
+}
+
 /// The session's Platform state (DASHPAY §3.1 `PlatformRuntime`).
 pub(crate) struct PlatformRuntime {
     /// `false` for a chain without Platform (`SessionOptions::no_platform`):
@@ -349,7 +397,7 @@ pub(crate) struct PlatformRuntime {
     /// to its commit (`Engine::close_network`, E1 r2 R2-3), which a call
     /// running refuses. So no spend starts between that check and the
     /// close.
-    pub(crate) close_preflight: tokio::sync::RwLock<()>,
+    pub(crate) close_preflight: ClosePreflight,
     /// Held to read by a wallet's load from before it enters the session
     /// to its end; to write by an in-app close, which waits (bounded) for
     /// the loads in flight rather than refusing, then holds it to its
@@ -845,7 +893,7 @@ impl PlatformRuntime {
             scan_stopped: tokio::sync::Notify::new(),
             #[cfg(test)]
             pass_probes: Mutex::default(),
-            close_preflight: tokio::sync::RwLock::new(()),
+            close_preflight: ClosePreflight::default(),
             wallet_loads: tokio::sync::RwLock::new(()),
             #[cfg(test)]
             close_check_pause: Mutex::new(None),
@@ -1548,7 +1596,7 @@ impl NetworkSession {
     /// Whether a Shielded call that signs is running, a move into or out of
     /// the pool too (`close_preflight`).
     pub fn shielded_call_runs(&self) -> bool {
-        self.platform.close_preflight.try_write().is_err()
+        self.platform.close_preflight.call_runs()
     }
 
     /// Whether SPV is starting or running ([`Self::spv_state`] tells which).

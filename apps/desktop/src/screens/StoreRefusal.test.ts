@@ -229,6 +229,19 @@ describe("the store refusal screen", () => {
       }
     });
 
+    it.each(["ios", "android"] as const)("says where a report goes under every Report a problem (%s)", (os) => {
+      phone(os);
+      let warned = 0;
+      for (const [name, refusal] of FIXTURES) {
+        const html = renderRefusal(refusal);
+        if (!html.includes(">Report a problem<")) continue;
+        warned++;
+        expect(html, name).toContain(escaped(en.settings.about.links["issuesHint@mobile"]));
+        expect(html, name).not.toContain("Reports are public");
+      }
+      expect(warned).toBeGreaterThan(0);
+    });
+
     it("shows that the app closes once Quit or Close is taken, never after a failure or on a computer", async () => {
       const act = async (ok: boolean) => {
         const call = vi.fn(() => (ok ? Promise.resolve(null) : Promise.reject(new Error("no"))));
@@ -328,6 +341,14 @@ describe("the store refusal screen", () => {
     for (const line of refusal.screen.lines) expect(html).not.toContain(escaped(line.text));
     expect(html).toContain(FOLDER);
     expect(html).toContain('data-testid="store-refused-hint">A later hint.</p>');
+  });
+
+  it("gives the issues warning in the language", () => {
+    const { screen } = STORE_SCREENS.refusedRestore(FOLDER);
+    expect(screen.hint?.text).toBe(en.settings.about.links.issuesHint);
+    expect(renderRefusal(STORE_SCREENS.refusedRestore(FOLDER))).toContain(escaped(en.settings.about.links.issuesHint));
+    ui.set({ prefs: { ...DEFAULT_PREFS, language: "en-XA" } });
+    expect(renderRefusal(STORE_SCREENS.refusedRestore(FOLDER))).not.toContain(escaped(en.settings.about.links.issuesHint));
   });
 
   it("joins its lines as the engine does, each in the language", () => {

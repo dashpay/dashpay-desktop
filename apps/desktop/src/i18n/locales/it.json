@@ -6506,7 +6506,7 @@
   "settings.about.links.issueTracker": "Registro segnalazioni",
   "settings.about.links.issues": "Segnala un problema",
   "settings.about.links.issuesHint": "Le segnalazioni sono pubbliche. Non includere mai la frase di recupero, la passphrase o le chiavi private e non inviarle mai a chi te le chiede.",
-  "settings.about.links.issuesHint@mobile": "Le segnalazioni sono pubbliche: non includere mai la frase di recupero o le chiavi.",
+  "settings.about.links.issuesHint@mobile": "Scegli tu dove va la segnalazione. La pagina delle segnalazioni di assistenza è pubblica. Non includere mai la frase di recupero, la passphrase o le chiavi private e non inviarle mai a chi te le chiede.",
   "settings.about.links.sourceCode": "Codice sorgente",
   "settings.about.links.title": "Aiuto e codice sorgente",
   "settings.about.links.website": "Sito web di Dash",
