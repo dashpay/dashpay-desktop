@@ -237,7 +237,7 @@ fn a_file_that_may_not_be_read_is_no_damaged_file() {
 /// Overwrites the first page of one table, or of one index, that no check of
 /// the schema reads.
 fn damage_page(f: &Fixture, kind: &str) {
-    let page: usize = Connection::open(f.wallet())
+    let page: i64 = Connection::open(f.wallet())
         .unwrap()
         .query_row(
             "SELECT rootpage FROM sqlite_master WHERE type = ?1 AND rootpage > 0 \
@@ -247,7 +247,8 @@ fn damage_page(f: &Fixture, kind: &str) {
         )
         .unwrap();
     let mut bytes = fs::read(f.wallet()).unwrap();
-    bytes[(page - 1) * 4096..page * 4096].fill(0x5a);
+    let end = usize::try_from(page).unwrap() * 4096;
+    bytes[end - 4096..end].fill(0x5a);
     fs::write(f.wallet(), bytes).unwrap();
 }
 

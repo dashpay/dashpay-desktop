@@ -727,7 +727,7 @@ fn a_damaged_wallet_file_and_its_log_are_refused_and_kept_unchanged() {
             if what == "header" {
                 bytes[..23].copy_from_slice(b"not a database any more");
             } else {
-                let page: usize = conn
+                let page: i64 = conn
                     .query_row(
                         "SELECT rootpage FROM sqlite_master WHERE type = ?1 AND rootpage > 0 \
                          AND tbl_name NOT LIKE '%schema_history%' ORDER BY rootpage LIMIT 1",
@@ -735,7 +735,8 @@ fn a_damaged_wallet_file_and_its_log_are_refused_and_kept_unchanged() {
                         |r| r.get(0),
                     )
                     .unwrap();
-                bytes[(page - 1) * 4096..page * 4096].fill(0x5a);
+                let end = usize::try_from(page).unwrap() * 4096;
+                bytes[end - 4096..end].fill(0x5a);
             }
             drop(conn);
             fs::write(&wallet, &bytes).unwrap();
