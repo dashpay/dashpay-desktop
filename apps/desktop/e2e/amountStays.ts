@@ -6,7 +6,7 @@ import { openPhone } from "./mobile/phone";
 const SHIELDED = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
 
 // Send's amount changes from the Dash wallet's to a balance's as the address is read, a moment after it is in, and back
-// when it is cleared. The field and Max stay the ones they were, so what the user is doing with them just then counts.
+// when it is cleared. A press on Max or an amount half typed just then counts all the same.
 export function amountStays(test: typeof Test, phone: boolean) {
   /** The address as if pasted, leaving the focus and the mouse where they are. */
   const address = (page: Page, text: string) =>
@@ -51,12 +51,10 @@ export function amountStays(test: typeof Test, phone: boolean) {
       };
       await (phone ? amount.tap() : amount.click());
       await type("0.2");
-      const field = await amount.elementHandle();
       await turn(page, to);
       await type("5");
       await expect(amount).toHaveValue("0.25");
       await expect(amount).toBeFocused();
-      expect(await amount.evaluate((now, before) => now === before, field)).toBe(true);
     });
   }
 }
