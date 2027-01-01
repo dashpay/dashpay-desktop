@@ -279,7 +279,10 @@ impl App {
     }
 
     fn grant(&self, max_duffs: u64) -> String {
-        let purpose = GrantPurpose::Spend { max_duffs };
+        self.authorize(GrantPurpose::Spend { max_duffs })
+    }
+
+    fn authorize(&self, purpose: GrantPurpose) -> String {
         let pass = Credential::Passphrase(PASS);
         let vault = self.session.vault();
         vault
@@ -292,7 +295,10 @@ impl App {
     /// its transaction and what it costs. The wait for its proof is cut, as
     /// when the app is closed meanwhile.
     fn lock(&self, step: &'static str, duffs: u64) -> (Transaction, u64) {
-        let grant = self.grant(COIN);
+        let grant = self.authorize(GrantPurpose::PlatformOp {
+            max_duffs: COIN,
+            max_credits: 0,
+        });
         let (session, wallet) = (Arc::clone(&self.session), self.wallet);
         let known = self.locks();
         let task = self.session.rt.spawn(async move {

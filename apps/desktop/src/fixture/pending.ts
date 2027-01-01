@@ -9,7 +9,7 @@ import type { CommandArgs } from "../api/generated/commands";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import { heldExitOp, isHeldCancel, isHeldOp, isHeldSend } from "../platform/move";
-import { classifyAddress, fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
+import { classifyAddress, fundingHeld, moveCoreBalance, paysALock, refusesFunding } from "./send";
 import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
@@ -735,7 +735,7 @@ function fundQuote(ctx: Ctx, walletId: string, duffs: number, call: string): Pla
   const blocking = p.funds.find((f) => !NOT_BLOCKING.includes(f.state));
   if (blocking) throw fail("credits.fund_pending", "an earlier add is pending", { kind: "txid", txid: blocking.txid });
   const totalDuffs = duffs + LOCK_FEE_DUFFS;
-  const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
+  const available = w.coins.filter(paysALock).reduce((n, c) => n + c.amount, 0);
   if (totalDuffs > available) {
     const held = fundingHeld(ctx.world, w);
     throw fail("credits.funding_insufficient", "insufficient funds", { kind: "duffs", needed: totalDuffs, available, ...held });

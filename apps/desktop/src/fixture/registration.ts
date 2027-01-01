@@ -28,7 +28,7 @@ import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
 import { finishRestored, reportOf } from "./recovery";
 import { isHeldOp } from "../platform/move";
-import { fundingHeld, isAssetLockSpendable, refusesFunding } from "./send";
+import { fundingHeld, paysALock, refusesFunding } from "./send";
 import type { PlatformWorld } from "./pending";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { ShieldedWorld } from "./shielded";
@@ -295,7 +295,7 @@ export interface RegistrationDeps {
 
 /** The wallet's eligible coins for a `CoreBalance` funding (the quote's `availableDuffs`). */
 export function fundable(w: FixtureWallet): number {
-  return w.coins.filter(isAssetLockSpendable).reduce((total, coin) => total + coin.amount, 0);
+  return w.coins.filter(paysALock).reduce((total, coin) => total + coin.amount, 0);
 }
 
 /** PV13's smallest member, 0.03 Dash in credits: a plain name's Shielded registration (C-funding F14). */
