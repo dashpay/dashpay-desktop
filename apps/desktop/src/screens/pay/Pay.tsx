@@ -303,11 +303,11 @@ export function Pay({
   const retryButton = useRef<HTMLButtonElement>(null);
   // Read again as the user asked: the app's own reads, which go on meanwhile, switch nothing off.
   const [triesAgain, setTriesAgain] = useState(false);
-  const triedAgain = useRef(false);
+  const triedAgain = useRef<"press" | "itself" | null>(null);
   const readAgain = useRef<HTMLButtonElement | null>(null);
   /** Gone with the focus on it, as the app's own read was answered, it leaves the focus to what is next too. */
   const bindReadAgain = useCallback((button: HTMLButtonElement | null) => {
-    if (button === null && readAgain.current !== null && document.activeElement === readAgain.current) triedAgain.current = true;
+    if (button === null && readAgain.current !== null && document.activeElement === readAgain.current) triedAgain.current ??= "itself";
     readAgain.current = button;
   }, []);
   const psbtButton = useRef<HTMLButtonElement>(null);
@@ -1665,12 +1665,15 @@ export function Pay({
   const earlierHeldBy = (earlier.holds && !earlier.quiet) || lookingAgain ? EARLIER_TEXT : undefined;
   // One thing at a time: what an earlier payment asks comes first.
   const balanceNotice = asksBalance && earlierHeldBy === undefined && (
-    <ShieldedMissing name={{ identity: found.identity, username: found.username }} way={!!published?.core && rows.find((r) => r.source === "core")?.duffs !== 0} again={shieldedClosed ? null : { button: bindReadAgain, run: () => { setTriesAgain(true); triedAgain.current = true; void shieldedStatusRead.refetch({ cancelRefetch: false }).finally(() => setTriesAgain(false)); }, busy: triesAgain }} />
+    <ShieldedMissing name={{ identity: found.identity, username: found.username }} way={!!published?.core && rows.find((r) => r.source === "core")?.duffs !== 0} again={shieldedClosed ? null : { button: bindReadAgain, run: () => { setTriesAgain(true); triedAgain.current = "press"; void shieldedStatusRead.refetch({ cancelRefetch: false }).finally(() => setTriesAgain(false)); }, busy: triesAgain }} />
   );
   // Its button is off while it tries again and gone once it could: the focus stays with it, or goes on to what is next.
   useEffect(() => {
-    if (!triedAgain.current || triesAgain) return;
-    triedAgain.current = false;
+    const by = triedAgain.current;
+    if (by === null || triesAgain) return;
+    triedAgain.current = null;
+    // On a phone or tablet the amount opens a keyboard, over a Review that was just turned on: only a press does that.
+    if (by === "itself" && shown.phone) return;
     if (focusIsLost()) (readAgain.current ?? amountField.current)?.focus();
   });
   const form = useRef<HTMLFormElement>(null);
