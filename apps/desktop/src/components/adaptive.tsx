@@ -205,13 +205,12 @@ export function useNameFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
       letters?.then(() => live && fit()).catch(() => undefined);
     };
     fitText();
-    const watch = new ResizeObserver(fit);
-    watch.observe(el);
+    const unwatch = watchBoxes([el], fit);
     const edits = new MutationObserver(fitText);
     edits.observe(name, { childList: true, characterData: true, subtree: true });
     return () => {
       live = false;
-      watch.disconnect();
+      unwatch();
       edits.disconnect();
     };
   }, [row, drawn]);

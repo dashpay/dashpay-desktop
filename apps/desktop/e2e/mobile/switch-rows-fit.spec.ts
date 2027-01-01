@@ -72,3 +72,22 @@ test("a word a little too long stays whole in a smaller name, and at the normal 
   }
   expect(smaller).toBeGreaterThan(0);
 });
+
+test("a page of switches open while its width changes fits its names again, without an error", async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __errors: string[] };
+    w.__errors = [];
+    window.addEventListener("error", (e) => w.__errors.push(e.message));
+  });
+  await page.setViewportSize({ width: 430, height: 740 });
+  await openPhone(page, "funded", "light", "&textScale=1.3", info.project.name.startsWith("android") ? "android" : "ios");
+  await fromMore(page, "settings-advanced");
+  await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  for (const [width, smaller] of [[430, false], [360, true], [430, false], [360, true]] as const) {
+    await page.setViewportSize({ width, height: 740 });
+    await settle(page);
+    await expect.poll(async () => (await names(page)).smaller > 0, { message: `${width}` }).toBe(smaller);
+  }
+  expect(await page.evaluate(() => (window as unknown as { __errors: string[] }).__errors)).toEqual([]);
+});
