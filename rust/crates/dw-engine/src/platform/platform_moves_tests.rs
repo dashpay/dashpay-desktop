@@ -3550,6 +3550,34 @@ fn an_address_loaded_from_disk_past_the_derived_ones_pays() {
     );
 }
 
+/// #588: a send from such an address whose outcome is open holds it as any other,
+/// also when only the stored balance names it again: nothing else is quoted or
+/// signed until the send is settled.
+#[test]
+fn an_open_send_from_an_address_loaded_from_disk_holds_it() {
+    let w = World::new();
+    let far = (w.pool.iter().copied())
+        .find(|a| index_of(&w, bech32m(a, w.network())) == Some(5))
+        .unwrap();
+    w.net.fund(far, 5 * DASH);
+    reload_derived_to(&w, 0);
+    load_balance(&w, far);
+    let (_, to) = w.theirs(9);
+    let one = WithdrawAmount::Credits { credits: DASH };
+    w.net.then(Act::Lost);
+    let open = w.send(one, &to, &w.f.grant(2 * DASH)).unwrap();
+    assert_eq!(open.state, PlatformActivityState::Pending);
+
+    reload_derived_to(&w, 0);
+    load_balance(&w, far);
+    let grant = w.f.grant(5 * DASH);
+    let held = CreditsError::MovePending { id: open.id };
+    assert_eq!(w.quote(WithdrawAmount::All).unwrap_err(), held);
+    assert_eq!(w.move_all(&grant).unwrap_err(), held);
+    assert!(w.f.unused(&grant));
+    assert_eq!(w.net.sent().len(), 1);
+}
+
 /// C-funding F13: a fallback and the addresses handed out below the
 /// highest are skipped even before a reload derives them again. Mutant:
 /// mark them without deriving them first.
