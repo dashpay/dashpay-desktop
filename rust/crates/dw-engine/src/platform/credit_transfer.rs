@@ -230,7 +230,7 @@ async fn decide(
         if at < height {
             continue;
         }
-        match executed(net, session, row, id, (state, at)).await? {
+        match executed(net, session, row, id, (state, at), None).await? {
             Decided::Open => {}
             decided => return Ok(decided),
         }
@@ -300,6 +300,10 @@ pub(crate) async fn transfer(
     })
     .await;
     drop(signer);
+    if sent.is_err() {
+        // Nothing signed, or not stored: nothing went out.
+        permit.abort_unsent();
+    }
     permit.finish(matches!(sent, Ok((_, _, Ok(_)))));
     let (st_hash, row, answer) = sent.map_err(CreditsError::from)?;
     let (this, transition) = (Signed::Transfer { st_hash, effect }, hex::encode(st_hash));
@@ -320,10 +324,13 @@ pub(crate) async fn transfer(
         }
         // The nonce is used and no effect of this transfer shows: it can
         // never execute from now on, and that it did not is not claimed (#994).
+        // Where it can't be told, the next one says so before it goes on.
         Ok(decided @ (Decided::Never | Decided::Unknown)) => {
-            nonces.executed(wallet_id, id, nonce);
             if decided == Decided::Never {
+                nonces.executed(wallet_id, id, nonce);
                 unconfirmed::forget(session, wallet_id, id, nonce).await;
+            } else {
+                nonces.advance_floor(id, nonce);
             }
             Err(PlatformError::BroadcastUnknown {
                 artifact: transition,

@@ -52,7 +52,6 @@ use super::lease::session::HeldKey;
 use super::lease::{Lease, SignatureCount};
 use super::requests::{UpdateFailed, leased, write_permit};
 use super::signers::VaultIdentitySigner;
-use super::unconfirmed;
 use super::withdrawal::{KeyChangeWaits, key_change_nonce, takes};
 use crate::{
     ConnectStep, ConnectStepStatus, DashNetwork, EngineError, EngineEvent, NetworkSession, WalletId,
@@ -2308,10 +2307,6 @@ pub(crate) async fn approve(
         let unsent = written.as_ref().is_err_and(UpdateFailed::unsent);
         if unsent {
             nonces.key_change_unsent(id, earlier);
-        } else if written.is_ok() {
-            nonces.key_change_done(id);
-            nonces.executed(wallet_id, id, nonce);
-            unconfirmed::forget(session, wallet_id, id, nonce).await;
         }
         let written = written.map_err(UpdateFailed::error);
         if let Err(e) = &written {
@@ -2332,10 +2327,8 @@ pub(crate) async fn approve(
             ConnectStepStatus::Active,
         );
         let landed = confirm(net, wallet, id, &plan.add, &disable).await;
-        if written.is_err()
-            && !unsent
-            && let Ok((state, _)) = net.identity_nonce(id).await
-        {
+        // Also where it was accepted: another device can have added the same keys.
+        if !unsent && let Ok((state, _)) = net.identity_nonce(id).await {
             nonces.note_used(id, nonce, state);
         }
         if !landed {
@@ -3358,13 +3351,14 @@ pub(crate) async fn disconnect(
     };
 
     // Seeing disabled keys proves the requested result, but another update
-    // could have disabled them. Preserve an admissible nonce from our signed
-    // update so other writes cannot collide with it.
+    // could have disabled them, also where ours was accepted. Preserve an
+    // admissible nonce from our signed update so other writes cannot collide
+    // with it; only a read from after it was `sent` that shows it used ends that.
     let settle_nonce = async |record: &mut ConnectRecord,
                               pending: &PendingDisconnect,
                               keys_height: u64,
-                              accepted: bool| {
-        let (state, height) = if accepted || nonce_height >= keys_height {
+                              sent: bool| {
+        let (state, height) = if !sent && nonce_height >= keys_height {
             (nonce_state, nonce_height)
         } else {
             net.identity_nonce(id)
@@ -3372,20 +3366,13 @@ pub(crate) async fn disconnect(
                 .unwrap_or((nonce_state, nonce_height))
         };
         let tip = state & IDENTITY_NONCE_VALUE_FILTER;
-        if accepted
-            || (height >= keys_height
-                && pending.nonce <= tip
-                && !super::withdrawal::takes(state, pending.nonce, id))
+        if height >= keys_height
+            && pending.nonce <= tip
+            && !super::withdrawal::takes(state, pending.nonce, id)
         {
             session
                 .withdrawal_nonces
                 .note_disconnect_nonce_spent(id, pending.nonce);
-            if accepted {
-                // Nothing else signed at it can execute any more.
-                let nonces = &session.withdrawal_nonces;
-                nonces.executed(wallet_id, id, pending.nonce);
-                unconfirmed::forget(session, wallet_id, id, pending.nonce).await;
-            }
             if let Some(conflict) = &mut record.last_conflict {
                 conflict.clear_nonce();
             }
@@ -3503,7 +3490,7 @@ pub(crate) async fn disconnect(
             });
         }
 
-        let mut accepted = false;
+        let mut sent = false;
         let mut refusal = None;
         if pending.keys.iter().all(|k| verified.to_disable.contains(k)) {
             refusal = match live_disconnect_fee_raw(net, &fresh, &pending.keys).await {
@@ -3534,15 +3521,15 @@ pub(crate) async fn disconnect(
             if refusal.is_none()
                 && let Ok(bytes) = hex::decode(&pending.transition_hex)
             {
-                match net.broadcast_disable_keys(wallet, id, &bytes).await {
-                    Ok(()) => accepted = true,
-                    Err(e) => tracing::info!("app connect disconnect re-broadcast: {}", e.code()),
+                sent = true;
+                if let Err(e) = net.broadcast_disable_keys(wallet, id, &bytes).await {
+                    tracing::info!("app connect disconnect re-broadcast: {}", e.code());
                 }
             }
         }
 
         if let Some(height) = confirm_disabled(net, wallet, id, &record, &pending.keys).await {
-            settle_nonce(&mut record, &pending, height, accepted).await;
+            settle_nonce(&mut record, &pending, height, sent).await;
             return complete(record, pending.keys).await;
         }
         // Check whether the rebroadcast confirmed right after confirm_disabled or
@@ -3552,7 +3539,7 @@ pub(crate) async fn disconnect(
             read_consistent_state(net, wallet, id).await
         {
             if all_present_and_disabled(&fresh2, &record, &pending.keys) {
-                settle_nonce(&mut record, &pending, id_height2, accepted).await;
+                settle_nonce(&mut record, &pending, id_height2, sent).await;
                 return complete(record, pending.keys).await;
             }
             let tip2 = nonce_state2 & IDENTITY_NONCE_VALUE_FILTER;
@@ -3756,10 +3743,9 @@ pub(crate) async fn disconnect(
         tracing::info!("app connect disconnect: {}", e.code());
     }
     if let Some(height) = confirm_disabled(net, wallet, id, &record, &disable).await {
-        settle_nonce(&mut record, &pending, height, written.is_ok()).await;
+        settle_nonce(&mut record, &pending, height, true).await;
         return complete(record, disable).await;
     }
-    let accepted = written.is_ok();
     if let Err(e) = written
         && refused_unsent(&e)
     {
@@ -3775,7 +3761,7 @@ pub(crate) async fn disconnect(
         read_consistent_state(net, wallet, id).await
     {
         if all_present_and_disabled(&fresh2, &record, &disable) {
-            settle_nonce(&mut record, &pending, id_height2, accepted).await;
+            settle_nonce(&mut record, &pending, id_height2, true).await;
             return complete(record, disable).await;
         }
         let tip2 = nonce_state2 & IDENTITY_NONCE_VALUE_FILTER;

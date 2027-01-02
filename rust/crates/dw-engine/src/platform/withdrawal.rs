@@ -47,6 +47,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
@@ -532,11 +533,6 @@ impl WithdrawalNonces {
         };
     }
 
-    /// `id`'s last key change executed: nothing of it is open.
-    pub(super) fn key_change_done(&self, id: Identifier) {
-        self.key_change_unsent(id, None);
-    }
-
     /// The nonce of `id`'s last key change that is not known to have executed.
     pub(super) fn key_change(&self, id: Identifier) -> Option<u64> {
         let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
@@ -577,14 +573,6 @@ impl WithdrawalNonces {
         settled.remove(&(wallet, id, nonce));
     }
 
-    /// Keeps that `nonce` is past where a read after a write at it, `state`, shows
-    /// it used, by that write or another.
-    pub(super) fn note_used(&self, id: Identifier, nonce: u64, state: u64) {
-        if nonce <= state & IDENTITY_NONCE_VALUE_FILTER && !takes(state, nonce, id) {
-            self.advance_floor(id, nonce);
-        }
-    }
-
     pub(super) fn is_settled(&self, wallet: WalletId, id: Identifier, nonce: u64) -> bool {
         let settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
         settled.contains(&(wallet, id, nonce))
@@ -596,6 +584,14 @@ impl WithdrawalNonces {
         self.settled.lock().unwrap().clear();
         self.spent_disconnect_nonces.lock().unwrap().clear();
         self.key_changes.lock().unwrap().clear();
+    }
+
+    /// Keeps that `nonce` is past where a read after a write at it, `state`, shows
+    /// it used, by that write or another.
+    pub(super) fn note_used(&self, id: Identifier, nonce: u64, state: u64) {
+        if nonce <= state & IDENTITY_NONCE_VALUE_FILTER && !takes(state, nonce, id) {
+            self.advance_floor(id, nonce);
+        }
     }
 
     /// `wallet`'s writes at `nonce` are decided, and it is used.
@@ -616,6 +612,10 @@ pub(crate) fn takes(state: u64, k: u64, id: Identifier) -> bool {
     validate_identity_nonce_update(state, k, id).is_valid()
         && tip.saturating_sub(k) < MAX_MISSING_IDENTITY_REVISIONS
 }
+
+/// How long after its signing a withdrawal's missing document says, to the call that
+/// signed it, that it did not run.
+const OWN_READ_BACK: Duration = Duration::from_secs(60);
 
 /// Reads of a withdrawal's document before one recent enough decides: the
 /// SDK asks another node each time, and one a block behind is common.
@@ -659,17 +659,20 @@ async fn landed(
 /// when its own effect shows ([`moved`]).
 ///
 /// With the nonce used and none shown to have executed, none did
-/// ([`Decided::Never`]) only if each says so: a withdrawal by its missing
-/// document, while no finished one can be deleted yet ([`Row::documents_last`]),
-/// and a transfer by its address, whose nonce did not change while it gained less
-/// than the transfer. Anything else is [`Decided::Unknown`]. A `state` behind the
-/// nonce decides nothing (`platform.unavailable`).
+/// ([`Decided::Never`]) only if each says so: a transfer by its address, whose nonce
+/// did not change while it gained less than the transfer; a withdrawal by its missing
+/// document only in the call that signed it, `own`, within [`OWN_READ_BACK`] and with
+/// no other one at the nonce. Platform lets an identity delete the document of a
+/// complete withdrawal, and none is complete before its payout was mined and locked
+/// on Core. Anything else is [`Decided::Unknown`]. A `state` behind the nonce decides
+/// nothing (`platform.unavailable`).
 pub(super) async fn executed(
     net: &impl WithdrawNet,
     session: &NetworkSession,
     row: &Row,
     id: Identifier,
     (state, height): (u64, u64),
+    own: Option<(Signed, Instant)>,
 ) -> Result<Decided, PlatformError> {
     if let Some(w) = landed(net, &row.writes, height).await? {
         return Ok(Decided::Landed(w));
@@ -683,33 +686,37 @@ pub(super) async fn executed(
         }
         return Err(PlatformError::Unavailable);
     }
-    let mut never = !row.unread && row.documents_last();
-    let mut ran = Vec::new();
+    let withdrawals = (row.writes.iter()).filter(|w| matches!(w.signed, Signed::Withdrawal { .. }));
+    let just_signed = |(signed, at): (Signed, Instant)| {
+        let mut all = withdrawals.clone().map(|w| w.signed);
+        at.elapsed() < OWN_READ_BACK && all.next() == Some(signed) && all.next().is_none()
+    };
+    // Whether one that doesn't show may have run, or another one shows too.
+    let mut unsure =
+        row.unread || withdrawals.clone().next().is_some() && !own.is_some_and(just_signed);
+    let mut ran: Option<(Signed, Effect)> = None;
     for w in &row.writes {
-        if let Signed::Transfer { effect, .. } = w.signed {
-            match moved(net, id, effect, height).await? {
-                Moved::Yes { exactly } => ran.push((w.signed, exactly)),
-                Moved::No => {}
-                Moved::Unknown => never = false,
-            }
+        let Signed::Transfer { effect, .. } = w.signed else {
+            continue;
+        };
+        match (moved(net, id, effect, height).await?, ran) {
+            (Moved::No, _) => {}
+            (Moved::Yes, None) => ran = Some((w.signed, effect)),
+            // Of the same amount to the same address, whichever it was.
+            (Moved::Yes, Some((_, e))) if (e.to, e.credits) == (effect.to, effect.credits) => {}
+            (Moved::Yes | Moved::Unknown, _) => unsure = true,
         }
     }
-    Ok(match ran[..] {
-        [] if never => Decided::Never,
-        [] => Decided::Unknown,
-        [(transfer, _)] => Decided::Landed(transfer),
-        // Another one's effect shows a smaller one's too.
-        _ => (ran.iter().find(|(_, exactly)| *exactly))
-            .map_or(Decided::Unknown, |(transfer, _)| Decided::Landed(*transfer)),
+    Ok(match ran {
+        _ if unsure => Decided::Unknown,
+        Some((transfer, _)) => Decided::Landed(transfer),
+        None => Decided::Never,
     })
 }
 
 /// Whether a transfer's effect shows.
 enum Moved {
-    /// It does; `exactly`: its recipient gained just its credits.
-    Yes {
-        exactly: bool,
-    },
+    Yes,
     /// The transfer did not execute.
     No,
     Unknown,
@@ -769,9 +776,7 @@ async fn moved(
     if identity_now.saturating_add(effect.credits) > effect.identity_before {
         return Ok(Moved::Unknown);
     }
-    Ok(Moved::Yes {
-        exactly: to_now == to_then,
-    })
+    Ok(Moved::Yes)
 }
 
 /// What a write is called in an answer: a withdrawal's document, a transfer's
@@ -849,7 +854,7 @@ pub(super) async fn nonce_for(
     let mut open = None;
     for row in unconfirmed::rows(session, wallet_id, id).await? {
         let k = row.nonce;
-        match executed(net, session, &row, id, (state, height)).await? {
+        match executed(net, session, &row, id, (state, height), None).await? {
             Decided::Landed(s) => {
                 nonces.executed(wallet_id, id, k);
                 return Err(landed_error(s));
@@ -871,15 +876,16 @@ pub(super) async fn nonce_for(
                 unconfirmed::forget(session, wallet_id, id, k).await;
             }
             Decided::Open => {
-                if transfer
-                    && row.waits()
-                    && let Some(earlier) = row.transfer()
-                {
+                if transfer && let Some(earlier) = row.waiting_transfer() {
                     return Err(CreditsError::MovePending { id: name(earlier) });
                 }
                 open = open.or(Some(k));
             }
         }
+    }
+    if open.is_some() && tip + 1 < nonces.floor(id) {
+        // From before a nonce this session saw used: it may be that one.
+        return Err(PlatformError::Unavailable.into());
     }
     let next = open
         .or(retired)
@@ -1278,6 +1284,7 @@ pub(crate) async fn withdraw(
         document: doc,
         credits,
     };
+    let signed_at = Instant::now();
     let sent = leased(&lease, async {
         let signed = transition(
             &me,
@@ -1292,8 +1299,11 @@ pub(crate) async fn withdraw(
     })
     .await;
     drop(signer);
+    if sent.is_err() {
+        // Nothing signed, or not stored: nothing went out.
+        permit.abort_unsent();
+    }
     permit.finish(matches!(sent, Ok((_, Ok(_)))));
-    // Nothing signed, or not stored: nothing went out.
     // Every write signed at this nonce: at most one executes.
     let (row, broadcast) = sent.map_err(CreditsError::from)?;
     let withdrawal = doc.to_string(Encoding::Base58);
@@ -1329,7 +1339,7 @@ pub(crate) async fn withdraw(
     let (Unsent::Refused(e) | Unsent::Unknown(e)) = &failure;
     tracing::info!(identity = %identity, "a withdrawal's broadcast failed: {e}");
     let decided = match net.nonce_state(id).await {
-        Ok(read) => executed(net, session, &row, id, read).await,
+        Ok(read) => executed(net, session, &row, id, read, Some((this, signed_at))).await,
         Err(e) => Err(e),
     };
     let decided = match decided {
