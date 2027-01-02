@@ -474,12 +474,16 @@ impl NetworkSession {
         step: &str,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, EngineError> {
         let _op = self.enter().await?;
-        if !is_funding_step(step) || !self.leases.refresh_funding(wallet_id).await {
+        if !is_funding_step(step) {
             return Ok(None);
         }
-        let Ok(check) = (self.leases).check_stuck_funding_for_repair(wallet_id, step) else {
-            return Ok(None);
-        };
+        // In the draft's order, and each its refusal: a lock that the client may still send
+        // can't be seen from here then, and the draft may read the step right after.
+        self.refuse_while_restored()?;
+        if !self.leases.refresh_funding(wallet_id).await {
+            return Err(StuckFundingRefusal::RowsUnknown.into());
+        }
+        let check = (self.leases).check_stuck_funding_for_repair(wallet_id, step)?;
         let abandoned = |lock: &Txid| {
             let held = self.hub.history.get(&wallet_id, lock);
             held.is_some_and(|e| e.is_abandoned())

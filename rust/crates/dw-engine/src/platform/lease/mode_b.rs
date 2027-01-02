@@ -2381,6 +2381,10 @@ impl TrackedLocks for SessionTracked {
                 let _ = held.send(());
                 std::future::pending::<()>().await;
             }
+            let unread = &session.leases.test_rows_unread;
+            if unread.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
         }
         let least = credit_costs::registration_least(&session);
         let cleared = registration_look::cleared(&session, wallet);

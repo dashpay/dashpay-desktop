@@ -791,8 +791,7 @@ fn a_resend_that_gives_up_after_the_app_sent_the_payment_says_that_nobody_can_te
     assert_eq!(refusal(said), "busy");
     *f.session.hand_over.waits.lock().unwrap() = Some(Duration::from_secs(10));
     let pressed = f.resend(txid);
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(!pressed.is_finished(), "it waits");
+    until("it waits", || f.session.hand_over.one.try_lock().is_err());
     f.session.hand_over.note(txid, Some(f.run() + 1));
     nobody_can_tell(&f.engine.block_on(pressed).unwrap());
     drop(sending);
