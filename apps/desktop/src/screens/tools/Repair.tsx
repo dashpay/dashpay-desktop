@@ -15,17 +15,36 @@ import { unreadText } from "../../dashpay/registration";
 import { ChoiceOnPhone } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
 import { DateField } from "../../components/DateField";
-import { Sheet } from "../../components/sheet";
+import { returnFocusTo, Sheet } from "../../components/sheet";
 import { useDisplay } from "../../format/display";
 import { formatLocale, useT } from "../../i18n";
 import { numberFormat } from "../../i18n/core";
 import { useModel } from "../../onboarding/model";
 import type { GrantModel } from "../../tools/grant";
-import { dateForHeight, heightForDate, isFund, isPayment, isShield, isStoppable, isTopUp, parseHeight, RepairModel, RepairText, shieldBlockedText, type Confirmation, type TipClock } from "../../tools/repair";
+import { dateForHeight, fundingStep, heightForDate, isFund, isPayment, isShield, isStoppable, isTopUp, parseHeight, RepairModel, RepairText, shieldBlockedText, type Confirmation, type StuckTarget, type TipClock } from "../../tools/repair";
 import { Outcome, ToolCard, useReloadOnSync } from "./common";
 
 /** The rescan's progress is read this often while one runs (D10). */
 const POLL_MS = 1000;
+
+/** The button that settles a stuck payment. Busy it keeps its box and takes no press (`RepairModel.ask`). `asking`: its
+ * passphrase is asked for, in a sheet whose opener closed before it: the focus comes back here. */
+function StuckButton({ step, label, busy, asking, off, why, onPress }: { step: string; label: string; busy: boolean; asking: boolean; off: boolean; why: string | null; onPress: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asking) asked.current = busy;
+    else if (asked.current) {
+      asked.current = false;
+      returnFocusTo(button);
+    }
+  }, [asking, busy]);
+  return (
+    <DashButton ref={button} variant="tintedBlue" size="small" className="asks-network" data-testid={`repair-resolve-${step}`} busy={busy} aria-disabled={busy || undefined} disabled={off && !busy} why={why} onClick={onPress}>
+      <span>{label}</span>
+    </DashButton>
+  );
+}
 
 export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wallet: WalletSummary; network: NetworkInfo }) {
   const t = useT();
@@ -40,10 +59,20 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   useEffect(() => {
     spendsOffNow.current = spendsOff;
   }, [spendsOff]);
-  const [model] = useState(() => new RepairModel(b, grants, wallet.walletId, () => spendsOffNow.current));
+  const [model] = useState(() => new RepairModel(b, grants, wallet.walletId, () => spendsOffNow.current, network.dirName));
   const unfinished = useUnfinishedTransfers(wallet.walletId);
   const keyless = useKeyless(wallet.walletId);
   useModel(model);
+  useModel(grants);
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    // The page comes back where it was scrolled: an answer nobody saw is brought into view.
+    const show = () => line.current?.scrollIntoView({ block: "nearest" });
+    return model.open(() => {
+      show();
+      requestAnimationFrame(show);
+    });
+  }, [model]);
   // A phone picks a rescan start and the wallet's start by date (RescanChoices, BirthChoice); a
   // window keeps its block-height fields.
   const compact = useCompact();
@@ -65,6 +94,7 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
     resolveStuck: { title: RepairText.resolveStuck, text: RepairText.resolveStuckQuestion, action: t("tools.repair.resolveAction") },
   };
   const { state } = model;
+  const working = state.kind === "working" ? state : null;
   const outcome = state.kind === "done" ? { ok: true, text: state.text } : state.kind === "failed" ? { ok: false, text: state.text } : null;
   const target = state.kind === "confirming" ? state.target : undefined;
   const question =
@@ -84,6 +114,13 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
   const fraction = model.progressFraction;
   const stuckFunds = model.stuckShields.filter(isFund);
   const stuckShields = model.stuckShields.filter((f) => !isFund(f));
+  const stuckButton = (target: StuckTarget, step: string, off = false) => ({
+    busy: working?.step === step,
+    asking: grants.pending !== null,
+    off: off || model.busy || keyless,
+    why: keyless ? t("home.keysFirst") : null,
+    onPress: () => model.ask("resolveStuck", target),
+  });
   const stuckMove = (f: StuckShieldFunding) => {
     const plain = isFund(f) || spendsOff;
     const stops = isStoppable(f);
@@ -97,22 +134,13 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
     return (
       <li key={f.step} data-testid={`repair-stuck-${f.step}`}>
         <span>{t("tools.repair.shieldLine", { what: isFund(f) ? RepairText.fund : isPayment(f) ? RepairText.shieldPayment : RepairText.shield(f.repair?.mixed ?? false), detail })}</span>
-        <DashButton
-          variant="tintedBlue"
-          size="small"
-          data-testid={`repair-resolve-${f.step}`}
-          disabled={model.busy || keyless || (!f.repair && !stops)}
-          why={keyless ? t("home.keysFirst") : null}
-          onClick={() => model.ask("resolveStuck", f)}
-        >
-          {t(stops ? "tools.repair.stopPayment" : "tools.repair.sendCoinsBack")}
-        </DashButton>
+        <StuckButton step={f.step} label={t(stops ? "tools.repair.stopPayment" : "tools.repair.sendCoinsBack")} {...stuckButton(f, f.step, !f.repair && !stops)} />
       </li>
     );
   };
   return (
     <div className="tool-stack" data-testid="tools-repair">
-      <Outcome ok={outcome?.ok ?? true} text={outcome?.text ?? null} testId="repair-outcome" polite reserved />
+      <Outcome ref={line} ok={outcome?.ok ?? true} text={outcome?.text ?? working?.text ?? null} testId="repair-outcome" polite reserved running={working !== null} />
       <ToolCard title={t("tools.repair.rescanTitle")} testId="repair-rescan">
         {model.rescanning ? (
           <div className="tool-progress" data-testid="repair-progress">
@@ -194,9 +222,7 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
             {model.stuck.map((r) => (
               <li key={r.draft} data-testid={`repair-stuck-${r.draft}`}>
                 <span>{r.label ? <bdi className="verbatim">{r.label}</bdi> : RepairText.unnamedRegistration}</span>
-                <DashButton variant="tintedBlue" size="small" data-testid={`repair-resolve-${r.draft}`} disabled={model.busy || keyless} why={keyless ? t("home.keysFirst") : null} onClick={() => model.ask("resolveStuck", r)}>
-                  {t("tools.repair.resolveButton")}
-                </DashButton>
+                <StuckButton step={r.draft} label={t("tools.repair.resolveButton")} {...stuckButton(r, fundingStep(r))} />
               </li>
             ))}
           </ul>
@@ -209,16 +235,7 @@ export function RepairTab({ grants, wallet, network }: { grants: GrantModel; wal
             {model.stuckTopUps.map(({ funding, name }) => (
               <li key={funding.step} data-testid={`repair-stuck-${funding.step}`}>
                 <span>{RepairText.topUp(name)}</span>
-                <DashButton
-                  variant="tintedBlue"
-                  size="small"
-                  data-testid={`repair-resolve-${funding.step}`}
-                  disabled={model.busy || keyless}
-                  why={keyless ? t("home.keysFirst") : null}
-                  onClick={() => model.ask("resolveStuck", funding)}
-                >
-                  {t("tools.repair.resolveButton")}
-                </DashButton>
+                <StuckButton step={funding.step} label={t("tools.repair.resolveButton")} {...stuckButton(funding, funding.step)} />
               </li>
             ))}
           </ul>

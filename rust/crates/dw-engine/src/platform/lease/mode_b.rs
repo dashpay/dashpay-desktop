@@ -2607,6 +2607,8 @@ impl NetworkSession {
             }
         }
         recalled?;
+        let run = self.manager()?.spv().run_session();
+        self.hand_over.may_get([&txid], run);
         Ok(Some(gate))
     }
 

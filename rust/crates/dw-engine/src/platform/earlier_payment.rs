@@ -69,6 +69,16 @@ pub(super) const LOOK: Duration = match cfg!(test) {
     false => Duration::from_secs(30),
 };
 
+/// [`LOOK`], or what a test gives a look that is not to run out while the machine is
+/// busy (`NetworkSession::look_limit`).
+pub(super) fn look_limit(_session: &NetworkSession) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = *_session.look_limit.lock().unwrap() {
+        return limit;
+    }
+    LOOK
+}
+
 /// How long a status waits for what was paid after a payment.
 pub(super) const GLANCE: Duration = match cfg!(test) {
     true => Duration::from_millis(400),
@@ -1268,7 +1278,14 @@ pub(super) async fn listed(
     let network = session.network.core_network();
     let whom = published(network, asked.person.address, payee.as_ref())?;
     after_sends(session, wallet, &whom).await?;
-    if !needs_look(session, wallet, &asked, Instant::now() + LOOK).await? {
+    if !needs_look(
+        session,
+        wallet,
+        &asked,
+        Instant::now() + look_limit(session),
+    )
+    .await?
+    {
         return abandoned(session, wallet, asked.person, payee.as_ref()).await;
     }
     pool::on_pool(session, wallet, move |session, lib| async move {
@@ -1288,7 +1305,7 @@ pub(super) async fn standing(
     payee: Option<&ShieldPayee>,
 ) -> Result<Vec<EarlierPayment>, ShieldedError> {
     let person = person(lib.network(), to, payee)?;
-    let _held = in_time(Instant::now() + LOOK, "", async {
+    let _held = in_time(Instant::now() + look_limit(session), "", async {
         Ok(turn_after(session, wallet, &person).await)
     })
     .await?;
@@ -1410,7 +1427,7 @@ async fn looked(
     person: &Person,
     accepted: &[Txid],
 ) -> Result<Vec<(Earlier, Found)>, ShieldedError> {
-    let until = Instant::now() + LOOK;
+    let until = Instant::now() + look_limit(session);
     let mut open = earlier_in_time(session, wallet, lib, person, accepted, until, "").await?;
     open.retain(|e| e.sent || person.identity.is_some() && !e.unsure);
     let found = look(session, wallet, lib, &open, false, until).await;
@@ -1703,7 +1720,7 @@ pub(crate) async fn admit_payee_past_locks(
     wallet: WalletId,
     payee: Payee,
 ) -> Result<Admitted, ShieldedError> {
-    let until = Instant::now() + LOOK;
+    let until = Instant::now() + look_limit(session);
     if !needs_look(session, wallet, &payee, until).await? {
         return Ok(Admitted::default());
     }
@@ -1743,7 +1760,7 @@ pub(crate) async fn admit_under_lock(
     payee: &Payee,
 ) -> Result<Admitted, ShieldedError> {
     let accepted = &payee.accepted;
-    if needs_look(session, wallet, payee, Instant::now() + LOOK).await? {
+    if needs_look(session, wallet, payee, Instant::now() + look_limit(session)).await? {
         admit_to(session, wallet, lib, &payee.person, accepted, false).await?;
     }
     past_abandoned(session, wallet, &payee.to, accepted, Admitted::default()).await
@@ -1894,7 +1911,7 @@ pub(crate) async fn turn_to(
             return Ok(held);
         }
         drop(held);
-        if Instant::now() >= *until.get_or_insert_with(|| Instant::now() + LOOK) {
+        if Instant::now() >= *until.get_or_insert_with(|| Instant::now() + look_limit(session)) {
             let txid = String::new();
             return Err(ShieldedError::EarlierUnchecked { txid });
         }
@@ -2034,7 +2051,7 @@ pub(super) async fn answer(
         address,
         identity: None,
     };
-    let until = Instant::now() + LOOK;
+    let until = Instant::now() + look_limit(session);
     let asked = txid.to_string();
     let open: Vec<_> = earlier_in_time(session, wallet, lib, &person, &[], until, &asked)
         .await?

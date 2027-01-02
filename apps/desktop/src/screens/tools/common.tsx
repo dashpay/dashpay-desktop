@@ -3,7 +3,7 @@
 // needs.
 
 import { AddressLine } from "../../components/AddressLine";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useDeviceApproval, useSyncStatus } from "../../api/queries";
 import { ui } from "../../app/ui";
@@ -309,10 +309,11 @@ export function useReloadOnSync(reload: () => void) {
 }
 
 /** An outcome line under an action: the result, or what went wrong. `reserved`: keeps one line's
- * room when empty so nearby controls stay in place when the result appears or clears. */
-export function Outcome({ ok, text, testId, polite = false, reserved = false }: { ok: boolean; text: string | null; testId: string; polite?: boolean; reserved?: boolean }) {
+ * room when empty so nearby controls stay in place when the result appears or clears.
+ * `running`: there is none yet, and the line says what runs. */
+export function Outcome({ ok, text, testId, polite = false, reserved = false, running = false, ref }: { ok: boolean; text: string | null; testId: string; polite?: boolean; reserved?: boolean; running?: boolean; ref?: Ref<HTMLParagraphElement> }) {
   return (
-    <p className={`outcome ${ok ? "form-ok" : "form-problem"}${reserved ? " outcome-reserved" : ""}`} role={ok || polite ? "status" : "alert"} data-testid={testId}>
+    <p ref={ref} className={`outcome ${running ? "field-hint" : ok ? "form-ok" : "form-problem"}${reserved ? " outcome-reserved" : ""}`} role={ok || polite ? "status" : "alert"} data-testid={testId}>
       {text}
     </p>
   );
