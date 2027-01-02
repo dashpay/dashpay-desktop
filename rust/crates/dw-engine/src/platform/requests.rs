@@ -816,10 +816,10 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
 /// what this session signed or saw used. It leaves out the nonce of a request a
 /// person approved in DashPay Sign and can still send again: Platform takes
-/// that one before or after this. A key change that may still execute on the
-/// same `revision`, an earlier one of this session or one kept in DashPay Sign,
-/// shares its nonce instead: only one of the two can execute, and Platform
-/// charges nothing for the other. Nothing is signed or redeemed yet.
+/// that one before or after this. An earlier key change of this session that may
+/// still execute shares its nonce instead, and so does one kept in DashPay Sign
+/// for the revision after `revision`: only one of the two can execute, and
+/// Platform charges nothing for the other. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
@@ -873,14 +873,14 @@ async fn update_nonce(
     }
     let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
     kept.retain(|k| takes(state, k.nonce, identity));
-    let same_revision = (nonces.key_change_on(identity, revision))
+    let shared = (nonces.key_change(identity))
         .filter(|k| takes(state, *k, identity))
         .or_else(|| {
             let next = revision.checked_add(1);
             let same = kept.iter().filter(|k| k.revision == next);
             same.map(|k| k.nonce).min()
         });
-    if let Some(nonce) = same_revision {
+    if let Some(nonce) = shared {
         return Ok(nonce);
     }
     while kept.iter().any(|k| k.nonce == nonce) {
@@ -1012,7 +1012,7 @@ pub(super) async fn enable_keys(
     })?;
     let keys: Vec<IdentityPublicKey> = keys.into_values().collect();
     let nonces = &session.withdrawal_nonces;
-    nonces.key_change_signed(identity, nonce, current.revision());
+    let earlier = nonces.key_change_signed(identity, nonce);
     let written = leased(
         &lease,
         net.add_keys(&current, master_key_id, keys.clone(), nonce, &signer),
@@ -1023,7 +1023,7 @@ pub(super) async fn enable_keys(
     drop(lease);
     if let Err(e) = written {
         if refused_unsent(&e) {
-            nonces.key_change_unsent(identity);
+            nonces.key_change_unsent(identity, earlier);
         }
         // Whether it landed despite that: Platform's word on the keys.
         let (after, _) = match read_together(net, wallet, &pair).await {

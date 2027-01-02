@@ -2714,6 +2714,47 @@ fn confirmed_keys_of_a_wallet_gone_from_the_manager_do_not_panic() {
     assert_gone(r.map_err(|e| e.code()));
 }
 
+/// A kept key change and the update share a nonce, so one of them executes.
+/// Enabling first, the kept one is refused and costs nothing. The kept one
+/// first, also while the update is on its way, the keys are not enabled and the
+/// update says so; asked again, it signs at the next nonce and revision.
+#[test]
+fn a_kept_key_change_and_the_update_execute_one_at_a_time() {
+    use super::super::app_sign::HeldNonce;
+    for kept_first in [false, true] {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        let kept = HeldNonce {
+            transition_hash: [9; 32],
+            nonce: 5,
+            revision: Some(1),
+        };
+        f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+        let lands = (id(ME), 5, 0, Vec::new());
+        let grant = f.grant(KEY_UPDATE_CREDITS);
+        if kept_first {
+            let (net, lands) = (Arc::clone(&f.net), lands.clone());
+            *f.net.during.lock().unwrap() = Some(Box::new(move || {
+                net.land(lands.clone());
+            }));
+            f.enable_keys(&grant).unwrap_err();
+            *f.net.during.lock().unwrap() = None;
+            assert_eq!(f.eligibility(BOB).unwrap(), Eligibility::NoDashPayKeys);
+            assert_eq!(f.net.charged.load(Ordering::SeqCst), 1, "the kept one");
+            let again = f.grant(KEY_UPDATE_CREDITS);
+            f.enable_keys(&again).unwrap();
+            assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 6]);
+            assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), [0, 1]);
+            assert_eq!(f.net.charged.load(Ordering::SeqCst), 2);
+        } else {
+            f.enable_keys(&grant).unwrap();
+            assert!(!f.net.land(lands));
+            assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(f.eligibility(BOB).unwrap(), Eligibility::Ok);
+    }
+}
+
 /// An update whose outcome is not known is asked again at its own nonce, also
 /// when the kept requests changed in between: at most one of the two executes
 /// and Platform charges for one. One that never went out frees its nonce.
@@ -2752,6 +2793,23 @@ fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
         assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
     }
 
+    // The identity moved on meanwhile, by another device: still at that nonce.
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+    f.net.late.store(true, Ordering::SeqCst);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&grant).unwrap_err();
+    assert!(f.net.land((id(ME), 6, 0, Vec::new())));
+    *f.net.fails.lock().unwrap() = None;
+    f.net.late.store(false, Ordering::SeqCst);
+    let again = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&again).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
+    assert_eq!(*f.net.add_keys_revisions.lock().unwrap(), [0, 1]);
+    assert_eq!(f.net.land_late(), 0);
+    assert_eq!(f.net.charged.load(Ordering::SeqCst), 2, "theirs and ours");
+
     let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     *f.net.fails.lock().unwrap() = Some(PlatformError::SignerUnavailable);
@@ -2762,6 +2820,38 @@ fn an_update_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
     let again = f.grant(KEY_UPDATE_CREDITS);
     f.enable_keys(&again).unwrap();
     assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 6]);
+}
+
+/// A try of which nothing was sent changes nothing about an earlier one that may
+/// still execute: the next one shares that one's nonce again. Mutant: forget it
+/// with the try that was not sent.
+#[test]
+fn a_try_that_was_not_sent_leaves_the_earlier_one_remembered() {
+    use super::super::app_sign::HeldNonce;
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    f.net.late.store(true, Ordering::SeqCst);
+    *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.timeout");
+    f.net.late.store(false, Ordering::SeqCst);
+    *f.net.fails_unsigned.lock().unwrap() = Some(PlatformError::SignerUnavailable);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&grant).unwrap_err();
+    let kept = HeldNonce {
+        transition_hash: [9; 32],
+        nonce: 5,
+        revision: None,
+    };
+    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+
+    *f.net.fails_unsigned.lock().unwrap() = None;
+    *f.net.fails.lock().unwrap() = None;
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 5]);
+    assert_eq!(f.net.land_late(), 0);
+    assert_eq!(f.net.charged.load(Ordering::SeqCst), 1);
 }
 
 /// A transfer approved in DashPay Sign that can still be sent keeps its nonce:
