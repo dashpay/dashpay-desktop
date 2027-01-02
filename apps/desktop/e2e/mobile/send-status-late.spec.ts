@@ -73,6 +73,7 @@ for (const who of ["an address", "a contact", "a username"] as const) {
     await type(page);
     await page.getByTestId("compact-title").tap();
     await page.getByTestId("pay-from-fold").tap();
+    await settle(page);
     await page.getByTestId("pay-from-shielded").tap();
     await pass(page, 5_000);
     await expect(from(page)).toHaveAttribute("data-source", "shielded");
