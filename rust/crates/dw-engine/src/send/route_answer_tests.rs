@@ -21,7 +21,7 @@ use tokio_util::codec::Framed;
 
 use super::*;
 use crate::kill9;
-use crate::platform::abandoned_payment::step_key;
+use crate::platform::abandoned_payment::{answered_key, step_key};
 use crate::send::route::ROUTE_PREFIX;
 use crate::send::route_more::{Answer, By};
 
@@ -2596,6 +2596,39 @@ fn the_note_of_a_second_step_alone_decides() {
     f.took(txid);
     until("it is answered", || !f.is_asked_about(txid));
     assert_eq!(f.setting(&note).as_deref(), Some("1"));
+}
+
+/// Where the answer of a second step is in its route's entry alone, as an older version has
+/// it, one from a backup is asked about again, and the route shows as it did.
+#[test]
+fn an_answer_in_the_routes_entry_alone_is_asked_about() {
+    let f = fixture(true);
+    let (record, txid) = f.answered(Ok(()));
+    f.set(&answered_key(txid), None);
+    assert!(!f.is_asked_about(txid), "its route has the answer");
+    let (entry, state) = (f.kept(&record.id), f.state_of(&record.id));
+    let file = f._dir.path().join("w.dwbackup");
+    let saved = f.session.backup_wallet(f.wallet, file.clone(), None);
+    f.engine.block_on(saved).unwrap();
+    let wipe = (f.session.vault()).authorize(
+        GrantPurpose::Wipe,
+        Some(&f.wallet.0),
+        Credential::Passphrase(b"pass phrase"),
+    );
+    let removed = f.session.remove_wallet(f.wallet, wipe.unwrap().id);
+    f.engine.block_on(removed).unwrap();
+    let phrase = Zeroizing::new(b"pass phrase".to_vec());
+    f.engine
+        .block_on(f.session.restore_backup(file, Some(phrase)))
+        .unwrap();
+    assert!(f.is_asked_about(txid), "restored");
+    assert_eq!(f.kept(&record.id), entry);
+    assert_eq!(f.state_of(&record.id), state);
+    let f = f.reopen();
+    assert!(f.is_asked_about(txid), "after a start");
+    assert_eq!(f.state_of(&record.id), state, "after a start");
+    f.took(txid);
+    until("it is answered again", || !f.is_asked_about(txid));
 }
 
 /// So does the answer that Resume brings.

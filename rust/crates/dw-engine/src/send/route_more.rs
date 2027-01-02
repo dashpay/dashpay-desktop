@@ -219,6 +219,13 @@ pub(super) fn sent_step(
     Ok(Some((txid, sent)))
 }
 
+/// The transaction of the second step that the setting `key`, with its `value`, says was
+/// handed over.
+pub(crate) fn step_handed_over(key: &str, value: &str) -> Option<String> {
+    key.strip_prefix(MORE_PREFIX)?;
+    Some(read(key, Some(value)).out?.txid)
+}
+
 /// What is kept of the answer to `txid`, the second step of the two-step payment `id`.
 pub(crate) fn step_answer(
     db: &AppDb,
