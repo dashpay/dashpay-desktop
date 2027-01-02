@@ -7,6 +7,7 @@ use std::thread;
 use dashcore::Address;
 use dw_bip70::testkit::{TestPki, details, unsigned};
 use dw_bip70::Message;
+use dw_testutil::ClosedPort;
 use serde_json::{Value, json};
 
 use super::*;
@@ -57,12 +58,6 @@ impl Seen {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
-}
-
-/// A loopback URL nothing listens on.
-fn closed_port() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", listener.local_addr().unwrap())
 }
 
 /// A loopback HTTP server answering requests in order with `replies`.
@@ -215,10 +210,11 @@ fn only_a_merchant_that_does_not_answer_leaves_the_uris_own_address() {
     let (demo, _) = demo_with_wallet(&pki);
     let uri = |base: &str| format!("dash:{REGTEST_A}?amount=0.5&label=Shop&r={base}/pr");
     // Nothing listening: the address is offered.
-    let (base, _) = stub(vec![]);
+    let closed = ClosedPort::new();
+    let nowhere = format!("http://{}", closed.addr());
     let fallback = json!({ "address": REGTEST_A, "amount": 50_000_000, "label": "Shop", "message": null, "memo": null });
     assert_eq!(
-        open(&demo, &uri(&base)),
+        open(&demo, &uri(&nowhere)),
         json!({ "kind": "failed", "reason": { "kind": "fetchFailed" }, "fallback": fallback })
     );
     // Any answer that is not a request can be an order already paid: no
@@ -246,7 +242,7 @@ fn only_a_merchant_that_does_not_answer_leaves_the_uris_own_address() {
             status: 302,
             content_type: "text/plain",
             body: Vec::new(),
-            location: Some(format!("{}/pr", closed_port())),
+            location: Some(format!("{nowhere}/pr")),
             cut_short: false,
         },
         Reply {
@@ -266,8 +262,7 @@ fn only_a_merchant_that_does_not_answer_leaves_the_uris_own_address() {
         json!({ "kind": "failed", "reason": { "kind": "tooLarge" }, "fallback": null })
     );
     // No address, or one of another network: nothing to fall back to.
-    let (base, _) = stub(vec![]);
-    let nothing = open(&demo, &format!("dash:?r={base}/pr"));
+    let nothing = open(&demo, &format!("dash:?r={nowhere}/pr"));
     assert_eq!(nothing["fallback"], Value::Null);
     assert_eq!(nothing["reason"]["kind"], "fetchFailed");
     // An http request URL is refused before any fetch, and offers no

@@ -116,6 +116,7 @@ export const RepairText = {
 const SHIELD_BLOCKED = messageTable("tools.repair.shieldBlockedReason", [
   "notReady",
   "spendUnsettled",
+  "spendAbandonable",
   "ownLockUnfinalized",
   "ownLockUnconfirmed",
   "coinsChecked",
@@ -172,6 +173,7 @@ export function stuckFundingText(r: StuckFundingRefusalName, retryLater: boolean
   if (r.kind === "lockAbandoned") return t("tools.repair.stuckFunding.abandonedRetryLater");
   if (r.kind === "lockCoinsUncounted") return t("tools.repair.stuckRefusal.lockCoinsUncounted");
   if (r.kind === "spendUnsettled") return t("tools.repair.stuckRefusal.spendUnsettled", { txid: r.txid });
+  if (r.kind === "spendAbandonable") return t("tools.repair.stuckRefusal.spendAbandonable", { txid: r.txid });
   const text = ((): string => {
     switch (r.kind) {
       case "rowsUnknown":
@@ -294,11 +296,15 @@ export const resetUnderway = (api: object): boolean => resets.has(api);
 
 export type Confirmation = "resetChainData" | "dropUnconfirmed" | "resolveStuck";
 
+/** What runs; `step` is the stuck payment it is for, and `text` says so. */
+type Working = { kind: "working"; step?: string; text?: string };
+
 export type RepairState =
   | { kind: "idle" }
   | { kind: "confirming"; what: Confirmation; target?: StuckTarget }
-  | { kind: "working" }
-  | { kind: "done"; text: string }
+  | Working
+  /** `stopped`: a payment was stopped, nothing was sent. */
+  | { kind: "done"; text: string; stopped?: true }
   | { kind: "failed"; text: string };
 
 type Api = Pick<
@@ -322,6 +328,20 @@ type Api = Pick<
   DownloadApi &
   Partial<Pick<Backend, "historyGap" | "uiSettings">>;
 
+/** A wallet's Repair of a stuck payment goes on when its page is left: what runs, or what came of it until a page showed it. */
+interface Kept {
+  working: Working & { step: string };
+  answer: RepairState | null;
+  page: RepairModel | null;
+}
+/** An answer nobody saw, and who hears once it is said. */
+interface Unseen {
+  kept: Kept;
+  answer: RepairState;
+  answered?: () => void;
+}
+const keptBy = new WeakMap<object, Map<string, Kept>>();
+
 export class RepairModel extends Model {
   state: RepairState = { kind: "idle" };
   /** `null` while no rescan runs. */
@@ -338,6 +358,8 @@ export class RepairModel extends Model {
   stuckShields: StuckShieldFunding[] = [];
   /** `stuck_shield_fundings` failed: the screen says so. */
   stuckShieldsUnreadable = false;
+  /** Which of the three lists the last read got. */
+  #read = { registrations: false, topUps: false, shields: false };
 
   constructor(
     private readonly api: Api,
@@ -345,8 +367,73 @@ export class RepairModel extends Model {
     readonly walletId: string,
     /** This build cannot send from Shielded (`shieldedSpendsOff`), read when a stuck move's outcome is said. */
     private readonly spendsOff: () => boolean = () => false,
+    /** A wallet can have the same ID on two networks. */
+    private readonly network = "",
   ) {
     super();
+    if (!keptBy.has(api)) keptBy.set(api, new Map());
+  }
+
+  get #kept(): Map<string, Kept> {
+    return keptBy.get(this.api)!;
+  }
+
+  get #key(): string {
+    return `${this.network}:${this.walletId}`;
+  }
+
+  #left = false;
+  /** What came of a stuck payment is said, until the page is left. */
+  #told = false;
+  /** Until this page can say it. */
+  #waiting: Unseen | null = null;
+
+  /** The page shows: it goes on with what runs for its wallet, or says what came of it meanwhile (`answered`). Returns
+   * what its leaving does. */
+  open(answered?: () => void): () => void {
+    this.#left = false;
+    const kept = this.#kept.get(this.#key);
+    this.#waiting = kept?.answer ? { kept, answer: kept.answer, answered } : null;
+    if (this.#waiting) void this.#tell(this.#waiting);
+    else if (kept) {
+      kept.page = this;
+      this.#set(kept.working);
+    }
+    return () => {
+      this.#left = true;
+      this.#waiting = null;
+      if (this.#told) this.#set({ kind: "idle" });
+      const now = this.#kept.get(this.#key);
+      if (now?.page === this) now.page = null;
+    };
+  }
+
+  /** Says an answer nobody saw, unless its payment has gone on since: its row says how it stands then. What the page was
+   * used for meanwhile stays, and the answer waits until the page is idle again or is opened the next time. */
+  async #tell(waiting: Unseen) {
+    const before = this.state;
+    await this.#readStuck();
+    if (this.#waiting !== waiting) return;
+    const { kept, answer, answered } = waiting;
+    const there = this.#kept.get(this.#key) === kept;
+    // A page that began it itself still shows it: nothing else runs there.
+    const used = this.state !== before || before.kind === "confirming" || (before.kind === "working" && before !== kept.working);
+    if (there && used) return this.changed();
+    this.#waiting = null;
+    if (there) this.#kept.delete(this.#key);
+    if (!there || !this.#holds(answer, kept.working.step)) return this.state === kept.working ? this.#set({ kind: "idle" }) : this.changed();
+    this.#set(answer);
+    this.#told = true;
+    answered?.();
+  }
+
+  /** Whether `answer` still fits what is listed: a stop while its coins are being checked, a failure while the payment is
+   * there. What was sent was sent. */
+  #holds(answer: RepairState, step: string): boolean {
+    const list = ORPHAN_STEP.test(step) ? "registrations" : step.startsWith("topup/") ? "topUps" : "shields";
+    if (!this.#read[list]) return true;
+    if (answer.kind === "done" && answer.stopped) return this.stuckShields.some((f) => f.step === step && f.blocked?.reason === "coinsChecked");
+    return answer.kind !== "failed" || this.#lists(step);
   }
 
   get rescanning(): boolean {
@@ -379,6 +466,13 @@ export class RepairModel extends Model {
       this.progress = null;
       if (!hasCode(e, "not_implemented")) this.#set({ kind: "failed", text: repairErrorText(e) });
     }
+    // While one of them runs its row stays as it was pressed.
+    if (this.state.kind === "working" && this.state.step !== undefined && this.#lists(this.state.step)) return this.changed();
+    await this.#readStuck();
+    this.changed();
+  }
+
+  async #readStuck() {
     try {
       this.stuck = (await this.api.registrations(this.walletId)).filter(isStuck);
       this.stuckUnreadable = false;
@@ -393,7 +487,11 @@ export class RepairModel extends Model {
     const shields = await this.api.stuckShieldFundings(this.walletId).catch(() => null);
     this.stuckShields = shields ?? [];
     this.stuckShieldsUnreadable = shields === null && !this.stuckUnreadable;
-    this.changed();
+    this.#read = { registrations: !this.stuckUnreadable, topUps: topUps !== null, shields: shields !== null };
+  }
+
+  #lists(step: string): boolean {
+    return this.stuck.some((r) => fundingStep(r) === step) || this.stuckTopUps.some((f) => f.funding.step === step) || this.stuckShields.some((f) => f.step === step);
   }
 
   /** The answer to a phone's question about a rescan. Blocks that are stored are only looked through again. One that
@@ -489,8 +587,10 @@ export class RepairModel extends Model {
   async resolveStuck(target: StuckTarget) {
     if (this.busy) return;
     const since = this.grants.epoch;
+    const stops = isShield(target) && isStoppable(target);
+    const step = "step" in target ? target.step : fundingStep(target);
+    const working = { kind: "working" as const, step, text: t(stops ? "coinjoin.stopping" : "transfer.status.sending") };
     await this.#run(async () => {
-      const stops = isShield(target) && isStoppable(target);
       const maxDuffs = stops ? STOP_CAP : isShield(target) ? target.repair?.feeDuffs : (await this.api.feePolicy()).maxTxFee;
       if (maxDuffs === undefined) return { kind: "idle" };
       // A stop pays nothing, so its passphrase authorizes no payment.
@@ -498,7 +598,10 @@ export class RepairModel extends Model {
       const sent = await this.grants.withGrant(
         { kind: "spend", maxDuffs },
         this.walletId,
-        (grant) => this.api.resolveStuckFunding(this.walletId, "step" in target ? target.step : fundingStep(target), grant.id),
+        (grant) => {
+          this.#kept.set(this.#key, { working, answer: null, page: this.#left ? null : this });
+          return this.api.resolveStuckFunding(this.walletId, step, grant.id);
+        },
         since,
         undefined,
         nothingReviewed("repair-stuck"),
@@ -508,13 +611,13 @@ export class RepairModel extends Model {
       }).finally(() => {
         this.grants.prompt = null;
       });
-      if (sent === "stopped") return { kind: "done", text: RepairText.stopped(isShield(target) && isPayment(target)) };
+      if (sent === "stopped") return { kind: "done", text: RepairText.stopped(isShield(target) && isPayment(target)), stopped: true };
       if (!sent) return { kind: "idle" };
       if (isShield(target)) return { kind: "done", text: RepairText.resolvedShield(sent.value.txid, isFund(target) || this.spendsOff()) };
       if (!isTopUp(target)) return { kind: "done", text: RepairText.resolved(sent.value.txid) };
       forgetTopUp(this.walletId);
       return { kind: "done", text: RepairText.resolvedTopUp(sent.value.txid) };
-    });
+    }, undefined, working);
   }
 
   /** "Finish transfers" (DP1-09 D10): resumes the asset locks no flow finished, registrations' and
@@ -548,20 +651,36 @@ export class RepairModel extends Model {
     }));
   }
 
-  async #run(f: () => Promise<RepairState>, what?: Confirmation) {
-    this.#set({ kind: "working" });
+  async #run(f: () => Promise<RepairState>, what?: Confirmation, working: Working = { kind: "working" }) {
+    this.#set(working);
+    let answer: RepairState;
     try {
-      this.#set(await f());
+      answer = await f();
     } catch (e) {
       const unreadable = unreadableWallet(e);
       const text = unreadable === undefined ? repairErrorText(e, what) : recordUnreadableText(unreadable, await this.api.listWallets().catch(() => []));
-      this.#set({ kind: "failed", text });
+      answer = { kind: "failed", text };
     }
-    await this.refresh();
+    const kept = this.#kept.get(this.#key);
+    if (kept?.working !== working) {
+      this.#set(answer);
+      return this.refresh();
+    }
+    if (!kept.page) {
+      kept.answer = answer;
+      return;
+    }
+    this.#kept.delete(this.#key);
+    const { page } = kept;
+    page.#set(answer);
+    page.#told = true;
+    await page.refresh();
   }
 
   #set(state: RepairState) {
+    this.#told = false;
     this.state = state;
     this.changed();
+    if (state.kind === "idle" && this.#waiting) void this.#tell(this.#waiting);
   }
 }

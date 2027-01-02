@@ -213,6 +213,12 @@ const fn at_lock_rate(bytes: u64) -> u64 {
 /// adds nothing to a lock: no funding takes it.
 pub(crate) const LOCK_INPUT_FEE: u64 = at_lock_rate(MAX_INPUT_BYTES);
 
+/// Whether a coin of `value` costs an asset lock as much as it brings: every
+/// lock leaves it out, and so does what combines coins for one.
+pub(crate) const fn costs_a_lock(value: u64) -> bool {
+    value <= LOCK_INPUT_FEE
+}
+
 /// The fee of an asset lock that takes `inputs` coins whole, without change.
 pub(crate) fn asset_lock_drain_fee(inputs: usize) -> u64 {
     let inputs = inputs.min(MAX_LOCK_INPUTS) as u64;

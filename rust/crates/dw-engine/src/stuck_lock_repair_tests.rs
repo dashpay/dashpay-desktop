@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use dashcore::{OutPoint, Transaction, Txid};
 use dw_vault::{Credential, GrantPurpose};
@@ -28,6 +29,8 @@ use crate::{Engine, EngineError, WalletId};
 mod never_sent;
 #[path = "overtaken_older_coins_tests.rs"]
 mod older_coins;
+#[path = "taken_back_lock_tests.rs"]
+mod taken_back_lock_tests;
 
 /// A registration's funding step whose call signed `lock` and failed: its
 /// marker stands, and the wallet tracks `lock` as `Broadcast` with no
@@ -276,6 +279,305 @@ fn rescan_back(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId, pai
         mined(engine, session, id, height, txs);
     }
     assert!(session.hub.rescan_held(&id).is_empty(), "still held");
+}
+
+/// What Repair waits for before it reads anything.
+fn waits(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    step: &str,
+) -> Result<(), EngineError> {
+    let (s, step) = (Arc::clone(session), step.to_owned());
+    let waited = async move { s.lock_is_out_of_the_client(id, &step).await.map(drop) };
+    engine.block_on(session.on_runtime(waited))
+}
+
+/// Each SPV client that runs finds a peer `after` it has none, until this is dropped.
+struct Peers(tokio::task::JoinHandle<()>);
+
+impl Drop for Peers {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn peers(session: &Arc<NetworkSession>, after: Duration) -> Peers {
+    let weak = Arc::downgrade(session);
+    Peers(session.rt.spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let none = session.hub.tracker().snapshot().connected_peers == 0;
+            if none && session.manager().is_ok_and(|m| m.spv().is_started()) {
+                tokio::time::sleep(after).await;
+                let peer = "127.0.0.1:9".parse().unwrap();
+                (session.hub.tracker())
+                    .on_network_event(&dash_spv::network::NetworkEvent::PeerConnected(peer));
+            }
+        }
+    }))
+}
+
+/// However often Repair is pressed, the client that may still send the stopped lock is
+/// replaced once, and once more where the lock was resumed since.
+#[test]
+fn a_stopped_lock_has_the_client_replaced_once() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    let run = || session.manager().unwrap().spv().run_session();
+    let _peers = peers(&session, Duration::ZERO);
+    let before = run();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    for _ in 0..10 {
+        waits(&engine, &session, id, &step).unwrap();
+        assert_eq!(run(), before + 1);
+    }
+    session.hand_over.may_get([&lock.txid()], run());
+    for _ in 0..10 {
+        waits(&engine, &session, id, &step).unwrap();
+        assert_eq!(run(), before + 2);
+    }
+}
+
+/// A step with two stopped locks, an older one and one the client got since: it is
+/// replaced once for both.
+#[test]
+fn two_stopped_locks_have_the_client_replaced_once() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    let run = || session.manager().unwrap().spv().run_session();
+    let _peers = peers(&session, Duration::ZERO);
+    let before = run();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    let mut other = lock.clone();
+    other.lock_time += 1;
+    let mark = format!("{}{}", crate::tx_actions::ABANDONED_PREFIX, other.txid());
+    let bytes = Some(dashcore::consensus::encode::serialize_hex(&other));
+    (engine.block_on(session.write_marks(id, vec![(mark, bytes)]))).unwrap();
+    let funding_type = platform_wallet::AssetLockFundingType::IdentityRegistration;
+    track(&engine, &session, id, &other, funding_type);
+    refresh(&engine, &session, id);
+    let own = session.leases.check_stuck_funding_for_repair(id, &step);
+    assert_eq!(own.unwrap().locks.len(), 2, "both are the step's");
+    (session.hub.history).with_wallet(id, |h| {
+        let mut entry = h.txs[&lock.txid()].clone();
+        entry.tx = other.clone();
+        h.txs.insert(other.txid(), entry);
+    });
+    waits(&engine, &session, id, &step).unwrap();
+    assert_eq!(run(), before + 1);
+    session.hand_over.may_get([&other.txid()], run());
+    for _ in 0..10 {
+        waits(&engine, &session, id, &step).unwrap();
+        assert_eq!(run(), before + 2);
+    }
+}
+
+/// The client could not be replaced and runs on: the next Repair asks again.
+#[test]
+fn a_replacement_that_failed_is_asked_for_again() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    let run = || session.manager().unwrap().spv().run_session();
+    let _peers = peers(&session, Duration::ZERO);
+    let before = run();
+    let fails = &session.hand_over.rebuild_fails;
+    fails.store(true, std::sync::atomic::Ordering::SeqCst);
+    phase_one(&engine, &session, id, &step, lock.txid());
+    eventually("the replacement failed", || {
+        !fails.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(run(), before);
+    waits(&engine, &session, id, &step).unwrap();
+    assert_eq!(run(), before + 1);
+}
+
+/// What could hand a stopped lock over later: the catch-up and a resume pass it by, and
+/// the client of the next start has never had it.
+#[test]
+fn a_stopped_lock_is_handed_to_no_later_client() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    let lock = lock.txid();
+    let first = peers(&session, Duration::ZERO);
+    phase_one(&engine, &session, id, &step, lock);
+    waits(&engine, &session, id, &step).unwrap();
+    let noted = session.hand_over.may_have_run(&lock);
+    let s = Arc::clone(&session);
+    let resumed = session.on_runtime(async move {
+        let wallet = s.wallet(&id).await?;
+        let gate = s.asset_lock_resume_gate(&wallet, lock).await?;
+        Ok(gate.is_some())
+    });
+    assert!(!engine.block_on(resumed).unwrap());
+    assert_eq!(session.hand_over.may_have_run(&lock), noted);
+
+    drop(first);
+    let session = super::reopen(&engine, session);
+    refresh(&engine, &session, id);
+    start_spv(&engine, &session);
+    assert_eq!(session.hand_over.may_have_run(&lock), None);
+    let run = || session.manager().unwrap().spv().run_session();
+    let started = run();
+    waits(&engine, &session, id, &step).unwrap();
+    assert_eq!(run(), started);
+}
+
+/// The lock confirms while Repair waits for a peer: nothing is sent back.
+#[test]
+fn a_lock_that_confirms_while_repair_waits_is_not_sent_back() {
+    let (_dir, engine, session, id, step, lock, _a, paid) = recorded_stuck_lock();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    rescan_back(&engine, &session, id, &paid);
+    let grant = (session.vault())
+        .authorize(
+            GrantPurpose::Spend { max_duffs: 100_000 },
+            Some(&id.0),
+            Credential::None,
+        )
+        .unwrap()
+        .id;
+    let (s, of) = (Arc::clone(&session), step.clone());
+    let repair = (session.rt).spawn(async move { s.resolve_stuck_funding(id, of, grant).await });
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!repair.is_finished(), "it waits");
+    let block = block_with(vec![lock.clone()]);
+    mined(&engine, &session, id, TIP + 1, vec![lock]);
+    chain_lock(&engine, &session, id, TIP + 1, block.block_hash());
+    refresh(&engine, &session, id);
+    let _peers = peers(&session, Duration::ZERO);
+    let said = engine.block_on(repair).unwrap();
+    assert!(
+        matches!(said, Err(EngineError::StuckFunding(_))),
+        "{said:?}"
+    );
+    assert!(session.leases.call_step(id, &step).self_spends.is_empty());
+}
+
+/// While the new client has no peer Repair waits, holds no coins and signs nothing.
+#[test]
+fn repair_waits_for_a_peer_of_the_new_client() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    let late = Duration::from_secs(4);
+    let _peers = peers(&session, late);
+    let (began, s, of) = (
+        std::time::Instant::now(),
+        Arc::clone(&session),
+        step.clone(),
+    );
+    let waiting =
+        (session.rt).spawn(async move { s.lock_is_out_of_the_client(id, &of).await.map(drop) });
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!waiting.is_finished());
+    let fence =
+        async { tokio::time::timeout(Duration::from_secs(1), session.coin_fence(id)).await };
+    drop(engine.block_on(fence).expect("its coins are free"));
+    engine.block_on(waiting).unwrap().unwrap();
+    assert!(began.elapsed() >= late);
+    assert!(session.leases.call_step(id, &step).self_spends.is_empty());
+}
+
+/// No peer comes: the answer is that there is no connection, and nothing is signed.
+#[test]
+fn repair_without_a_peer_says_so() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    let grant = (session.vault())
+        .authorize(
+            GrantPurpose::Spend { max_duffs: 100_000 },
+            Some(&id.0),
+            Credential::None,
+        )
+        .unwrap()
+        .id;
+    let refused = engine.block_on(session.resolve_stuck_funding(id, step.clone(), grant));
+    assert!(
+        matches!(refused, Err(EngineError::Send(SendFailure::NoPeers))),
+        "{refused:?}"
+    );
+    assert!(session.leases.call_step(id, &step).self_spends.is_empty());
+}
+
+/// Whoever pressed Repair is gone: the wait ends and holds up no other payment.
+#[test]
+fn a_repair_nobody_waits_for_holds_up_nothing() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    let s = Arc::clone(&session);
+    let repair =
+        (session.rt).spawn(async move { s.resolve_stuck_funding(id, step, "none".into()).await });
+    let waits = || session.hand_over.one.try_lock().is_err();
+    eventually("it waits", waits);
+    repair.abort();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!waits(), "it goes on");
+}
+
+/// The app closes meanwhile: the wait ends at once.
+#[test]
+fn closing_the_app_ends_repairs_wait_for_a_peer() {
+    let (_dir, engine, session, id, step, lock, _a, _paid) = recorded_stuck_lock();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    let (s, of) = (Arc::clone(&session), step.clone());
+    let waiting =
+        (session.rt).spawn(async move { s.lock_is_out_of_the_client(id, &of).await.map(drop) });
+    std::thread::sleep(Duration::from_secs(1));
+    let began = std::time::Instant::now();
+    drop(session);
+    engine.block_on(engine.shutdown()).unwrap();
+    assert!(engine.block_on(waiting).unwrap().is_err());
+    assert!(began.elapsed() < Duration::from_secs(15));
+}
+
+/// Another payment in the way of Repair: it is named as one to abandon while it is
+/// in no block, not locked, and Activity offers that.
+#[test]
+fn repair_names_a_payment_to_abandon_only_where_activity_offers_it() {
+    let (_dir, engine, session, id, step, lock, _, paid) = recorded_stuck_lock();
+    let spv = || session.manager().unwrap().spv_arc();
+    let run = spv().run_session();
+    phase_one(&engine, &session, id, &step, lock.txid());
+    eventually("a new client runs", || {
+        spv().run_session() > run && spv().is_started()
+    });
+    rescan_back(&engine, &session, id, &paid);
+    let own = own_scripts(&engine, &session, id);
+    let coin = (0..paid.output.len() as u32)
+        .map(|vout| OutPoint::new(paid.txid(), vout))
+        .find(|coin| !lock.input.iter().any(|i| i.previous_output == *coin))
+        .unwrap();
+    let from = CoinSource::Outpoints(vec![coin]);
+    let other = send(&engine, &session, id, from, COIN / 2, false);
+    mempool(&engine, &session, id, &other);
+    wait_stored(&session, id, &[other.txid()]);
+    let blocked = || match engine.block_on(session.stuck_funding_draft(id, &step)) {
+        Err(EngineError::StuckFunding(refusal)) => refusal,
+        other => panic!("{:?}", other.map(drop)),
+    };
+    let to_abandon = StuckFundingRefusal::SpendAbandonable(other.txid());
+    let to_wait_for = StuckFundingRefusal::SpendUnsettled(other.txid());
+    assert_eq!(blocked(), to_abandon);
+
+    // A lock that may still go out spends from it: its Abandon is refused.
+    let script = own.iter().next().unwrap().clone();
+    let change = super::own_spend_disk_tests::change_of(&other, &own);
+    let pending = super::spend_of(change, vec![(script, COIN / 4)]);
+    let top_up = platform_wallet::AssetLockFundingType::IdentityTopUp;
+    track(&engine, &session, id, &pending, top_up);
+    assert_eq!(blocked(), to_wait_for);
+    let s = Arc::clone(&session);
+    let untracked = session.on_runtime(async move {
+        let wallet = s.wallet(&id).await?;
+        let mut state = wallet.state_mut().await;
+        (state.tracked_asset_locks).retain(|at, _| at.txid != pending.txid());
+        Ok(())
+    });
+    engine.block_on(untracked).unwrap();
+    assert_eq!(blocked(), to_abandon);
+
+    super::instant_lock(&engine, &session, id, &other);
+    assert_eq!(blocked(), to_wait_for);
 }
 
 /// Phase 1: Resolve abandons the lock the wallet recorded, refused
@@ -551,6 +853,7 @@ fn a_stop_that_comes_late_pays_nothing() {
     let (_dir, engine, session, id, step, lock, _a, paid) = recorded_stuck_lock();
     phase_one(&engine, &session, id, &step, lock.txid());
     rescan_back(&engine, &session, id, &paid);
+    let _peers = peers(&session, Duration::ZERO);
     let grant = (session.vault())
         .authorize(
             GrantPurpose::Spend { max_duffs: 1 },
@@ -582,6 +885,9 @@ fn a_lock_resent_between_the_phases_is_stopped_again() {
     let (_dir, engine, session, id, step, lock, a, paid) = recorded_stuck_lock();
     phase_one(&engine, &session, id, &step, lock.txid());
     let abandoned = super::balances(&session, id).total;
+    let first = peers(&session, Duration::ZERO);
+    waits(&engine, &session, id, &step).unwrap();
+    drop(first);
 
     let tx = lock.clone();
     super::deliver(&engine, &session, id, move |wm| {
@@ -599,8 +905,12 @@ fn a_lock_resent_between_the_phases_is_stopped_again() {
     );
     assert_eq!(super::balances(&session, id).total, abandoned);
 
+    let run = || session.manager().unwrap().spv().run_session();
+    let (resent, _peers) = (run(), peers(&session, Duration::ZERO));
+    session.hand_over.may_get([&lock.txid()], resent);
+    waits(&engine, &session, id, &step).unwrap();
+    assert_eq!(run(), resent + 1, "the client that got it is gone");
     phase_one(&engine, &session, id, &step, lock.txid());
-    assert!(stopped(&session, &engine, lock.txid()), "not stopped again");
     assert_eq!(super::balances(&session, id).total, abandoned);
     assert_eq!(session.hub.rescan_held(&id), BTreeSet::from([a]));
 

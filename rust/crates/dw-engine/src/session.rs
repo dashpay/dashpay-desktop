@@ -562,6 +562,9 @@ pub struct NetworkSession {
     /// load (`test_support::hold_close_fence`).
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) close_load_wait: std::sync::Mutex<Option<std::time::Duration>>,
+    /// Tests: how long a look at earlier payments may take.
+    #[cfg(test)]
+    pub(crate) look_limit: std::sync::Mutex<Option<std::time::Duration>>,
     /// Tests: the library cannot spend from the pool's key set
     /// (`shielded_pool::keyset_spends`).
     #[cfg(test)]
@@ -1294,6 +1297,8 @@ impl NetworkSession {
             gate: OpGate::default(),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             close_load_wait: Default::default(),
+            #[cfg(test)]
+            look_limit: Default::default(),
             #[cfg(test)]
             keyset_spends_off: Default::default(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -2061,6 +2066,13 @@ impl NetworkSession {
                     .store(generation + 1, Ordering::Release);
                 if let Err(error) = session.rebuild_spv(&manager).await {
                     session.rebroadcast_replay.store(0, Ordering::Release);
+                    // The same run may be asked about again.
+                    if let Ok(live) = session.live() {
+                        live.rebroadcast_rebuild.send_if_modified(|requested| {
+                            *requested = 0;
+                            false
+                        });
+                    }
                     session.sink.emit(EngineEvent::Notice {
                         network: Some(session.network.clone()),
                         code: NoticeCode::SpvError,
@@ -2074,6 +2086,10 @@ impl NetworkSession {
     }
 
     async fn rebuild_spv(&self, manager: &Manager) -> Result<(), EngineError> {
+        #[cfg(test)]
+        if self.hand_over.rebuild_fails.swap(false, Ordering::SeqCst) {
+            return Err(crate::send::SendFailure::NoPeers.into());
+        }
         if let Err(error) = self.stop_spv_inner(manager).await {
             tracing::debug!(%error, "joining SPV teardown before restarting");
             manager.spv().stop().await?;

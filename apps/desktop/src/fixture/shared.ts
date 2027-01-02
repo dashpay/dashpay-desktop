@@ -105,9 +105,9 @@ const messageCode = (tag: string) => {
   return `${s.slice(0, 4)}-${s.slice(4)}`;
 };
 
-/** The relay minimum of an abandon spend of `inputs` P2PKH coins to one P2PKH output, as the
+/** The fee of an abandon spend of `inputs` P2PKH coins to one P2PKH output, as the
  * engine's coin test charges it. */
-export const abandonFee = (inputs: number): number => 45 + 148 * inputs;
+export const abandonFee = (inputs: number): number => 100 * (45 + 148 * inputs);
 
 /** The recovery read's Abandon charge: every reserved coin spent, while Abandon is offered. */
 const withCharge = <T extends { abandonable: boolean; reserved: string[]; abandonCharge: number | null }>(s: T): T => ({ ...s, abandonCharge: s.abandonable ? abandonFee(s.reserved.length) : null });

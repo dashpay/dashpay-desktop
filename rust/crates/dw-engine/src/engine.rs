@@ -49,8 +49,11 @@ fn install_poison_hook() {
 /// (`Engine::close_network`): a load reads local storage only.
 #[cfg(not(test))]
 const CLOSE_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Tests: longer, as a load (once SPV runs also the shielded store's) takes up to
+/// minutes on a busy machine (#399). One that wants the close refused sets
+/// `NetworkSession::close_load_wait`.
 #[cfg(test)]
-pub(crate) const CLOSE_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const CLOSE_LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 fn close_load_wait(_session: &NetworkSession) -> Duration {
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
