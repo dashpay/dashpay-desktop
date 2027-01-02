@@ -60,21 +60,6 @@ src/history/payoutNames.ts | react-hooks(exhaustive-deps) | React Hook useMemo h
 src/history/shieldLocks.ts | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'locks'
 src/screens/contacts/ContactsPage.tsx | react-hooks(exhaustive-deps) | React Hook useLayoutEffect has a missing dependency: 'display'
 src/screens/giftCards/GiftCards.tsx | react-hooks(exhaustive-deps) | React Hook useEffect has a missing dependency: 'c'
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'signedIn'
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'signedIn'
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has a missing dependency: 'signedIn'
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: bitrefillSignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: bitrefillSignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: bitrefillSignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: cardsrelaySignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: cardsrelaySignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: cardsrelaySignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: ctxSignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: ctxSignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: ctxSignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: piggySignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: piggySignedIn
-src/screens/giftCards/PurchasePane.tsx | react-hooks(exhaustive-deps) | React Hook useMemo has unnecessary dependency: piggySignedIn
 src/screens/pay/Pay.tsx | react-hooks(exhaustive-deps) | React Hook useCallback has a missing dependency: 'rawAmount'
 
 # The list may be the same object after a change, or another without one: its key says when what is used of it changed.

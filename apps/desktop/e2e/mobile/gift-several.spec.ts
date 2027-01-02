@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { GiftCardProduct } from "../../src/api/generated/types";
 import { expect, test, type Page } from "./base";
 import { stubMapTiles, THEMES, type Theme } from "../helpers";
-import { fromMore, giftSignInOnPhone, horizontalOverflow, openGiftOnPhone, openPhone, settle } from "./phone";
+import { comeBack, fromMore, giftSignInOnPhone, horizontalOverflow, openGiftOnPhone, openPhone, settle } from "./phone";
 
 // Several PiggyCards cards of one value in one order on a phone (gift-several.spec.ts is the
 // window's). DW_SEVERAL_SHOTS=<dir> writes <dir>/<theme>/phone-<width>-NN-name.png.
@@ -21,8 +21,9 @@ async function shot(page: Page, theme: Theme, name: string) {
 
 test.slow();
 
-/** Hudson Market's card open to buy, signed in to PiggyCards; `products`: what it sells there; `ctx`: CTX sells it too. */
-async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[], ctx = false) {
+/** Hudson Market's card open to buy, signed in to PiggyCards; `products`: what it sells there; `other` sells it too;
+ * `prepare` runs before the card opens. */
+async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[], other?: "ctx" | "bitrefill", prepare?: () => Promise<unknown>) {
   await stubMapTiles(page);
   await openPhone(page, "funded", theme, "&network=mainnet");
   if (products) await page.evaluate((p) => void (window.__dwFixture!.world.giftCardProducts = p), products);
@@ -31,14 +32,117 @@ async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[], 
   await page.getByTestId("compact-back").tap();
   await fromMore(page, "explore-spend");
   await giftSignInOnPhone(page);
-  if (ctx) {
+  if (other) {
     await fromMore(page, "settings-advanced");
-    await page.getByTestId("settings-gift-cards-ctx").check();
+    await page.getByTestId(`settings-gift-cards-${other}`).check();
     await page.getByTestId("compact-back").tap();
     await fromMore(page, "explore-spend");
   }
+  await prepare?.();
   await openGiftOnPhone(page, "hudson market");
 }
+
+for (const theme of THEMES) {
+  test(`the only seller failing at once is asked again from under its message, which stays meanwhile (${theme})`, async ({ page }) => {
+    await openCard(page, theme, undefined, undefined, () => page.evaluate(() => window.__dwFixture!.fail("gift_card_products", "none")));
+    const pane = page.getByTestId("gift-purchase-pane");
+    const message = pane.getByRole("alert");
+    const again = page.getByTestId("gift-ask-again");
+    await expect(message).toHaveText("PiggyCards could not complete this request. Try again.");
+    await expect(again).toHaveText("Try again");
+    await expect(page.getByTestId("gift-provider-picker")).toHaveCount(0);
+    await shot(page, theme, "10-only-seller-failed");
+    const places = page.getByTestId("gift-merchant-places");
+    const at = [await message.boundingBox(), await again.boundingBox(), await places.boundingBox()];
+
+    for (const fails of [true, false]) {
+      const late = await page.evaluateHandle((fails) => {
+        window.__dwFixture!.fail("gift_card_products", fails ? "none" : null);
+        return window.__dwFixture!.hold("gift_card_products", undefined, true);
+      }, fails);
+      await again.tap();
+      await expect(again).toBeDisabled();
+      await expect(again).toHaveText("Checking price…");
+      await expect(message).toHaveText("PiggyCards could not complete this request. Try again.");
+      await expect(page.getByTestId("gift-products-loading")).toHaveCount(0);
+      expect([await message.boundingBox(), await again.boundingBox(), await places.boundingBox()]).toEqual(at);
+      await late.evaluate((release) => release());
+      if (fails) await expect(again).toBeEnabled();
+    }
+    await expect(again).toHaveCount(0);
+    await expect(message).toHaveCount(0);
+    await page.getByTestId("gift-amount-2500").tap();
+    await expect(page.getByTestId("gift-quote-submit")).toHaveText("Buy");
+    await expect(page.getByTestId("gift-quote-submit")).toBeEnabled();
+  });
+}
+
+test("the only seller failing after it had nothing to sell is asked again too", async ({ page }) => {
+  await openCard(page, "light", []);
+  const pane = page.getByTestId("gift-purchase-pane");
+  const again = page.getByTestId("gift-ask-again");
+  await expect(pane).toContainText("This merchant has no gift cards in stock right now.");
+  await page.evaluate(() => window.__dwFixture!.fail("gift_card_products", "none"));
+  await comeBack(page);
+  await expect(again).toHaveText("Try again");
+  await expect(pane).not.toContainText("no gift cards in stock");
+  const late = await page.evaluateHandle(() => {
+    const f = window.__dwFixture!;
+    f.fail("gift_card_products", null);
+    f.world.giftCardProducts = undefined;
+    return f.hold("gift_card_products", undefined, true);
+  });
+  await again.tap();
+  await expect(again).toBeDisabled();
+  await expect(again).toHaveText("Checking price…");
+  await expect(pane.getByRole("alert")).toHaveText("PiggyCards could not complete this request. Try again.");
+  await late.evaluate((release) => release());
+  await expect(page.getByTestId("gift-amount-2500")).toBeVisible();
+  await expect(again).toHaveCount(0);
+});
+
+test("with two sellers the failure waits for both answers, keeps its words while they are asked again, and is not called out of stock", async ({ page }) => {
+  const hold = (piggy: "fails" | "nothing" | "sells", bitrefill: "fails" | "sells") =>
+    page.evaluateHandle(({ piggy, bitrefill }) => {
+      const f = window.__dwFixture!;
+      f.fail("gift_card_products", piggy === "fails" ? "none" : null);
+      f.fail("bitrefill_gift_card_merchant", bitrefill === "fails" ? "none" : null);
+      f.world.giftCardProducts = piggy === "nothing" ? [] : undefined;
+      return { piggy: f.hold("gift_card_products", undefined, true), bitrefill: f.hold("bitrefill_gift_card_merchant", undefined, true) };
+    }, { piggy, bitrefill });
+  let held!: Awaited<ReturnType<typeof hold>>;
+  await openCard(page, "light", undefined, "bitrefill", async () => (held = await hold("fails", "fails")));
+  const pane = page.getByTestId("gift-purchase-pane");
+  const message = pane.getByRole("alert");
+  const again = page.getByTestId("gift-ask-again");
+  const loading = page.getByTestId("gift-products-loading");
+  await held.evaluate((h) => h.bitrefill());
+  await page.waitForTimeout(2_500);
+  await expect(loading).toBeVisible();
+  await expect(again).toHaveCount(0);
+  await expect(message).toHaveCount(0);
+  await held.evaluate((h) => h.piggy());
+  await expect(message).toHaveText("PiggyCards could not complete this request. Try again.");
+  await expect(loading).toHaveCount(0);
+
+  held = await hold("nothing", "fails");
+  await again.tap();
+  await expect(again).toBeDisabled();
+  await held.evaluate((h) => h.bitrefill());
+  await page.waitForTimeout(300);
+  await expect(again).toBeDisabled();
+  await expect(message).toHaveText("PiggyCards could not complete this request. Try again.");
+  await held.evaluate((h) => h.piggy());
+  await expect(message).toHaveText("Bitrefill could not complete this request. Try again.");
+  await expect(again).toBeEnabled();
+  await expect(pane).not.toContainText("no gift cards in stock");
+
+  held = await hold("nothing", "sells");
+  await again.tap();
+  await held.evaluate((h) => h.bitrefill());
+  await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", "bitrefill");
+  await expect(again).toHaveCount(0);
+});
 
 for (const theme of THEMES) {
   test(`a phone buys two $25 cards at once, and says while one is missing (${theme})`, async ({ page }) => {
@@ -113,13 +217,15 @@ for (const theme of THEMES) {
 
   test(`with several cards chosen, each seller's price is said to be one card's (${theme})`, async ({ page }) => {
     const card = { name: "Hudson Market", min: null, max: null, maxQuantity: 5, instantDelivery: true };
-    await openCard(page, theme, [{ ...card, id: 31, values: [5000], discountBps: 1050 }], true);
+    await openCard(page, theme, [{ ...card, id: 31, values: [5000], discountBps: 1050 }], "ctx");
     await page.getByTestId("gift-amount-5000").tap();
     const piggy = page.getByTestId("gift-offer-piggy");
+    await page.getByTestId("gift-provider-picker").tap();
     await expect(piggy).toContainText("You pay about $44.75");
+    await piggy.tap();
     await page.getByTestId("gift-quantity-more").tap();
     await expect(page.getByTestId("gift-summary")).toContainText("$89.50");
-    await piggy.scrollIntoViewIfNeeded();
+    await page.getByTestId("gift-provider-picker").tap();
     await shot(page, theme, "09-price-of-one");
     await expect(piggy).toContainText("About $44.75 per card");
     await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");

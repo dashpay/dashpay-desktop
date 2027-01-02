@@ -58,7 +58,8 @@ export const app = {
     integration: "Exchange links are not supported",
     notALink: "This is not a link DashPay Desktop can open",
     tooLong: "This link is too long to open",
-    notSaved: "This invitation couldn't be saved. Open the link again once DashPay Desktop has started.",
+    /** There is no wallet yet, or the app has only just started. "Ready": set up and open. */
+    notSaved: "This invitation couldn't be saved. Open the link again once your wallet is ready.",
     payment: {
       doubleSlash: "This payment link starts with dash:// — Dash links start with dash: alone",
       notDashUri: "This is not a Dash payment link",

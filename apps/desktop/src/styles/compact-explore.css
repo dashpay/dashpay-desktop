@@ -137,7 +137,7 @@
 [data-layout="compact"] .explore-list-pane > .explore-map {
   position: sticky;
   top: 0;
-  height: clamp(200px, 40svh, 360px);
+  height: var(--explore-map-height, clamp(200px, 40svh, 360px));
   margin: 0 calc(-1 * var(--compact-gutter-end)) calc(-1 * var(--dw-space-xl)) calc(-1 * var(--compact-gutter-start));
   border-radius: 0;
 }
@@ -149,6 +149,25 @@
   border-radius: var(--dw-radius-card) var(--dw-radius-card) 0 0;
   background: var(--dw-role-canvas);
   box-shadow: 0 -1px 0 var(--dw-role-separator);
+}
+
+/* Searched, the list reaches the page's foot however few it finds, so the page can scroll it over the map. */
+[data-layout="compact"] .explore-sheet[data-searching] {
+  min-height: calc(100svh - var(--dw-layout-compact-top-bar-height) - var(--safe-top));
+}
+
+/* WebKit's scroll anchoring would hold the list where the slide has it when the keyboard comes, short of the top. */
+[data-layout="compact"] .page:has(.explore-sheet[data-searching]) {
+  overflow-anchor: none;
+}
+
+/* Android's tab bar stays over a keyboard; while the list is searched its room is the matches'. */
+[data-layout="compact"][data-typing]:has(.explore-sheet[data-searching]) {
+  --compact-chrome-bottom: 0px;
+}
+
+[data-layout="compact"][data-typing]:has(.explore-sheet[data-searching]) .tab-bar {
+  display: none;
 }
 
 [data-layout="compact"] .explore-sheet::before {
@@ -208,9 +227,18 @@
   background: none;
 }
 
-/* A second way to pay is a button of the page's width. */
-[data-layout="compact"] .gift-inline-signin-btn {
-  align-self: stretch;
+/* The pinned bar grows by what stops the purchase, over the page; the page gains the room to scroll clear of it. */
+[data-layout="compact"] .page-explore .action-bar > .gift-notice {
+  order: -1;
+}
+
+[data-layout="compact"] .app-page > main.page-explore:has(.gift-notice) > .page-column {
+  padding-bottom: calc(50px + 2 * var(--dw-space-m) + var(--dw-layout-section-gap) + 120px);
+}
+
+/* While the amount is typed the keyboard leaves little room: only what is wrong, the figures once it is down. */
+[data-layout="compact"] .gift-purchase:has([data-testid="gift-custom-input"]:focus) [data-testid="gift-insufficient"] > .field-hint {
+  display: none;
 }
 
 /* The order's details: its first copy icon's tap clear of the header's ×; Delete starts where the
