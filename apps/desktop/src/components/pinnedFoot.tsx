@@ -207,7 +207,19 @@ export function StayingActions({ className, children }: { className?: string; ch
     if (!staying || !el || !body) return;
     const focused = ({ target }: FocusEvent) => void requestAnimationFrame(() => target instanceof Element && showAbove(el, target));
     body.addEventListener("focusin", focused);
-    return () => body.removeEventListener("focusin", focused);
+    // A window made lower pins the buttons over what was in view: the field in use, else what the form says is wrong.
+    const resized = () => {
+      const form = el.parentElement!;
+      const at = document.activeElement;
+      const problem = [...form.querySelectorAll(":scope > .form-problem")].findLast((p) => p.textContent);
+      showAbove(el, at && form.contains(at) && !el.contains(at) ? at : problem);
+    };
+    const size = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resized);
+    size?.observe(body);
+    return () => {
+      body.removeEventListener("focusin", focused);
+      size?.disconnect();
+    };
   }, [staying]);
   return (
     <div ref={row} className={`sheet-actions${staying ? " is-staying" : ""}${className ? ` ${className}` : ""}`}>

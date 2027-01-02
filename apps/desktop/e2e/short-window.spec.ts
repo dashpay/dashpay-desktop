@@ -71,6 +71,21 @@ for (const from of ["any", "dash"] as const) {
       await expect(page.locator(".sheet-body[data-above]")).toHaveCount(0);
     });
 
+  test(`the payment from ${from} is in view whole at every height between`, async ({ page }) => {
+    await page.setViewportSize(LOW);
+    await pay(page, from, "en", "dark");
+    await expect(page.getByTestId(PARTS[from][4])).toBeFocused();
+    const body = page.locator(".sheet-body").last();
+    const short: string[] = [];
+    for (const width of [700, 920])
+      for (let height = 450; height <= 820; height += 10) {
+        await page.setViewportSize({ width, height });
+        const over = await body.evaluate((b) => new Promise<number>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(b.scrollHeight - b.clientHeight)))));
+        if (over > 0) short.push(`${width} × ${height}: ${over} px`);
+      }
+    expect(short).toEqual([]);
+  });
+
   test(`a low window makes no text of the payment from ${from} smaller and no button lower, and today's smallest none narrower`, async ({ page }) => {
     const sizes: { id: string; type: number; height: number; width: number }[][] = [];
     for (const size of [{ width: 1280, height: 820 }, SMALLEST, LOW]) {
@@ -152,6 +167,35 @@ for (const [name, { button, go }] of Object.entries(APPROVALS))
       expect(moved.by).toBeCloseTo(moved.scrolled, 0);
       if (button === "sign-approve" || size === LOW) expect(moved.scrolled, "longer than its window").toBeGreaterThan(button === "sign-approve" ? 50 : 10);
     });
+
+test("a window made lower hides neither the field in use nor a problem behind the buttons", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 820 });
+  const { scenario, extra, go } = STATES["sheet-top-up"];
+  await page.goto(fixtureUrl(scenario, "light", extra ?? ""));
+  await page.getByTestId("toolbar").waitFor();
+  await go(page);
+  await page.getByTestId("topup-other").click();
+  const field = page.getByTestId("topup-other-field");
+  await field.click();
+  await field.fill("0.07");
+  for (const size of [SMALLEST, LOW]) {
+    await page.setViewportSize(size);
+    await expect.poll(async () => (await read(page, ["topup-other-field"]))[0].seen).toBe(true);
+  }
+  await page.setViewportSize({ width: 920, height: 820 });
+  await field.fill("9000");
+  const problem = page.locator(".topup-form > .form-problem");
+  await expect(problem).not.toHaveText("");
+  await page.getByTestId("topup-cancel").focus();
+  await page.setViewportSize(LOW);
+  const actions = page.locator(".sheet-actions.is-staying");
+  await expect
+    .poll(async () => {
+      const [line, row] = [(await problem.boundingBox())!, (await actions.boundingBox())!];
+      return row.y - (line.y + line.height);
+    })
+    .toBeGreaterThanOrEqual(0);
+});
 
 test("a problem that comes up in a form is not behind its buttons", async ({ page }) => {
   await page.setViewportSize(LOW);

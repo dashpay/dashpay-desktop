@@ -5672,9 +5672,9 @@ select.verbatim,
 }
 
 /* A low window on a computer (the smallest, or one zoomed in): a sheet stands closer to the window's edges and its
-   parts closer together, so that an ordinary payment is in view whole, from its amount to its buttons. No text and no
-   button gets smaller. */
-@media (max-height: 640px) {
+   parts closer together, so that an ordinary payment is in view whole, from its amount to its buttons. No text gets
+   smaller and no button lower. Each step starts where the looser one no longer holds that payment. */
+@media (max-height: 680px) {
   :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) {
     .sheet-scrim {
       padding-block: var(--dw-space-m);
@@ -5718,7 +5718,7 @@ select.verbatim,
   }
 }
 
-@media (max-height: 500px) {
+@media (max-height: 580px) {
   :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) {
     .sheet-scrim {
       padding-block: var(--dw-space-xs);
