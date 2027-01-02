@@ -969,6 +969,7 @@ fn a_payout_whose_dispatch_was_not_recorded_is_not_sent_with_its_address_consume
 #[test]
 fn a_payment_by_username_waits_for_the_one_to_the_contact() {
     let f = fixture(false);
+    *f.session.look_limit.lock().unwrap() = Some(std::time::Duration::from_secs(180));
     let lib = f.hooked();
     let held = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
     let held = f.engine.block_on(async move { held.lock_owned().await });
@@ -995,6 +996,7 @@ fn a_payment_by_username_waits_for_the_one_to_the_contact() {
 #[test]
 fn a_payment_to_a_contact_waits_for_the_one_started_before() {
     let f = fixture(false);
+    *f.session.look_limit.lock().unwrap() = Some(std::time::Duration::from_secs(180));
     let lib = f.hooked();
     let payee = crate::platform::ShieldPayee {
         identity: b58(BOB),
