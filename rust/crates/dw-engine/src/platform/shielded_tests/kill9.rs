@@ -197,12 +197,12 @@ impl Flow {
         }
     }
 
-    /// The two coins its lock spends.
+    /// The two coins its lock spends: of a CoinJoin denomination when mixed, as
+    /// an ordinary funding leaves those out.
     fn coins(self, at: &At) -> HashSet<OutPoint> {
         let mixed = self == Self::Mixed;
-        [0x61, 0x62]
-            .map(|seed| at.coin(seed, COIN + 1_000, mixed))
-            .into()
+        let value = COIN + if mixed { 1_000 } else { 2_000 };
+        [0x61, 0x62].map(|seed| at.coin(seed, value, mixed)).into()
     }
 
     /// The funding the flow makes, by the real library, under a lease and a
