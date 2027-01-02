@@ -74,6 +74,20 @@ impl Fixture {
         (self.session.rt).spawn(async move { shielded_payout::pay(&s, w, &*lib, call).await })
     }
 
+    /// Waits until `paying` is among the payments being sent, which it stays
+    /// until something lets it go on.
+    fn until_sending(
+        &self,
+        paying: &tokio::task::JoinHandle<Result<ContactPayOutcome, ContactError>>,
+    ) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while self.session.platform.sends.lock().unwrap().is_empty() {
+            assert!(!paying.is_finished(), "it did not wait");
+            assert!(std::time::Instant::now() < until, "it did not start");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     pub(super) fn shielded(
         &self,
         lib: &Arc<FakeShielded>,
@@ -986,8 +1000,8 @@ fn a_payment_by_username_waits_for_the_one_to_the_contact() {
     let held = f.engine.block_on(async move { held.lock_owned().await });
     let call = f.call(BOB, credits(), &f.credits_grant(), false);
     let paying = f.spawn_shielded(&lib, call);
+    f.until_sending(&paying);
     let (s, w) = (Arc::clone(&f.session), f.wallet);
-    std::thread::sleep(std::time::Duration::from_millis(200));
     let new = f.session.rt.spawn(async move {
         let to = crate::platform::abandoned_payment::To {
             identity: Some(b58(BOB)),
@@ -1019,10 +1033,7 @@ fn a_payment_to_a_contact_waits_for_the_one_started_before() {
     let paying = f.spawn_shielded(&lib, call);
     // It waits without the wallet's lock, which the other one needs.
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-    while f.session.platform.sends.lock().unwrap().is_empty() {
-        assert!(!paying.is_finished(), "it did not wait");
-        pause(5);
-    }
+    f.until_sending(&paying);
     pause(100);
     let lock = crate::platform::shielded_pool::wallet_lock(&f.session, f.wallet);
     let free = (0..40).any(|_| {

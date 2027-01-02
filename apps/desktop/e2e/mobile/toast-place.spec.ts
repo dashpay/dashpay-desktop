@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./base";
 import { deliverConnect, quoted } from "../connect";
-import { openPhone, tab } from "./phone";
+import { fromMore, openPhone, tab } from "./phone";
 
 // A toast covers nothing the user is reading or pressing: not the header's logo, title or buttons, not the
 // tab bar or a pinned action. On iOS as on Android it is a pill above the tab bar (or the pinned action),
@@ -120,6 +120,37 @@ for (const os of ["ios", "android"] as const)
         const { toast, sheet } = await bannerOverHeader(page);
         // The sheet is at its full height here: the banner reaches into it, by its grabber's band and no more.
         expect(toast.y + toast.height).toBeGreaterThan(sheet.y);
+      });
+    });
+
+for (const os of ["ios", "android"] as const)
+  for (const small of [false, true])
+    test.describe(`${os} ${small ? "320" : "390"}`, () => {
+      if (small) test.use({ viewport: { width: 320, height: 568 } });
+      test(`on Welcome, a toast covers neither the title nor a way in (${os}, ${small ? "small" : "usual"} phone)`, async ({ page }, info) => {
+        test.skip(info.project.name !== (os === "ios" ? "iphone-webkit" : "android-chromium"));
+        for (const [scenario, lang] of [["no-wallet", "en"], ["no-wallet", "de"], ["funded", "en"], ["funded", "uk"]] as const) {
+          await openPhone(page, scenario, "light", `${small ? "&safeTop=20&safeBottom=0" : ISLAND}&lang=${lang}`, os);
+          if (scenario === "funded") {
+            await fromMore(page, "settings-wallets");
+            await page.getByTestId("settings-add-wallet").tap();
+          }
+          await page.getByTestId("onboarding-welcome").waitFor();
+          await page.evaluate(() => window.__dwFixture!.deliverLinks([{ kind: "rejected", reason: { kind: "notSaved" } }]));
+          const toast = page.locator(".toast").first();
+          await expect(toast).toBeVisible();
+          await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished)));
+          const over = await toast.evaluate((el) => {
+            const t = el.getBoundingClientRect();
+            return [...document.querySelectorAll(".onboarding :is(button, summary, h1, h2, .network-capsule)")]
+              .filter((e) => { const b = e.getBoundingClientRect(); return b.width > 1 && t.left < b.right && t.right > b.left && t.top < b.bottom && t.bottom > b.top; })
+              .map((e) => e.getAttribute("data-testid") ?? e.className);
+          });
+          expect(over, `${scenario} ${lang}`).toEqual([]);
+          const box = (await toast.boundingBox())!;
+          expect(box.y).toBeGreaterThanOrEqual(small ? 20 : 59);
+          if (process.env.DW_WRITE_SCREENSHOTS) await page.screenshot({ path: `test-results/toast-welcome-${os}-${small ? "320" : "390"}-${scenario}-${lang}.png` });
+        }
       });
     });
 
