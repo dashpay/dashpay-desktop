@@ -30,31 +30,35 @@ export const placesOf = (page: Page, ids: readonly string[]) =>
     return [id, box ? [Math.round(box.top), Math.round(box.bottom)] : null];
   })), ids);
 
-/** What is held becomes `withheld` while a finger is on its way to `id`: the press lands where it was aimed, as soon as what
- * it says is drawn. Returns how far `id` moved, and what the press reached. */
+/** What is held becomes `withheld`, and `id` is pressed as soon as that is drawn and has moved it, where it is then: a
+ * finger that was on its way to something else there. Returns how far it moved, and what the press reached. */
 export async function pressAsHeldChanges(page: Page, id: string, withheld: number) {
   return page.evaluate(async ({ id, withheld }) => {
     const f = window.__dwFixture!;
     const w = f.world.wallets[0];
     const box = () => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
-    const before = box();
-    const at = { x: before.left + before.width / 2, y: before.top + before.height / 2 };
+    const frame = () => new Promise(requestAnimationFrame);
+    const before = box().top;
     const drawn = () => document.body.innerText.match(/held/g)?.length ?? 0;
     const was = drawn();
     w.summary = { ...w.summary, balances: { ...w.summary.balances!, withheld } };
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
     const until = performance.now() + 10_000;
-    while (drawn() === was && performance.now() < until) await new Promise(requestAnimationFrame);
-    const target = document.elementFromPoint(at.x, at.y)!;
-    const clicks: string[] = [];
-    const heard = (e: Event) => void clicks.push((e.target as Element).closest("[data-testid]")?.getAttribute("data-testid") ?? "");
+    while (drawn() === was && performance.now() < until) await frame();
+    // A phone's sheet fits itself to the words a frame or two later.
+    const settles = performance.now() + 200;
+    while (Math.abs(box().top - before) < 2 && performance.now() < settles) await frame();
+    const at = box();
+    const target = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)!;
+    const reached: string[] = [];
+    const heard = (e: Event) => void reached.push((e.target as Element).closest("[data-testid]")?.getAttribute("data-testid") ?? "");
     document.addEventListener("click", heard);
-    const init = { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, pointerId: 1, isPrimary: true, button: 0 };
+    const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0 };
     target.dispatchEvent(new PointerEvent("pointerdown", init));
     target.dispatchEvent(new PointerEvent("pointerup", init));
     target.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
     document.removeEventListener("click", heard);
-    return { moved: Math.round(box().top - before.top), reached: clicks };
+    return { moved: Math.round(at.top - before), reached };
   }, { id, withheld });
 }
 
@@ -66,7 +70,7 @@ export async function takesPresses(page: Page, id: string) {
       const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
       const heard = () => void (clicked = true);
       document.addEventListener("click", heard, { once: true });
-      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+      for (const type of ["pointerdown", "pointerup"]) el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1 }));
       el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
       document.removeEventListener("click", heard);
       return clicked;
@@ -74,3 +78,15 @@ export async function takesPresses(page: Page, id: string) {
     expect(reached).toBe(true);
   }).toPass({ timeout: 5_000 });
 }
+
+/** A block takes `duffs` of what the Dash wallet can send and holds it: its first coin loses them to a held one. */
+export const holdsMore = (page: Page, duffs: number) =>
+  page.evaluate((duffs) => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    const coin = w.coins.find((c) => c.spendable && c.confirmations > 0 && !c.coinjoinDenominated && c.amount > 2 * duffs)!;
+    w.coins = [...w.coins.map((c) => (c === coin ? { ...c, amount: c.amount - duffs } : c)), { ...coin, outpoint: { txid: "f7".repeat(32), vout: 0 }, amount: duffs, confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, isChange: true, reserved: true, spendable: false, excluded: "pendingUnproven" }];
+    const b = w.summary.balances!;
+    w.summary = { ...w.summary, balances: { ...b, confirmed: b.confirmed - duffs, total: b.total - duffs, withheld: b.withheld + duffs } };
+    f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
+  }, duffs);

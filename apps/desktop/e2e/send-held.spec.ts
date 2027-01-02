@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { fixtureUrl, FUNCTIONAL_THEMES, sendFromDash, trackPageErrors } from "./helpers";
 import { dashWalletHolds } from "./sendFunds";
-import { HELD, placesOf, pressAsHeldChanges, setCore, shot, takesPresses } from "./sendHeld";
+import { HELD, holdsMore, placesOf, pressAsHeldChanges, setCore, shot, takesPresses } from "./sendHeld";
 import { PAYEE } from "./wallet";
 
 // Part of the Dash wallet is held until its payment confirms: Send names it where it names what is pending, with
@@ -157,4 +157,43 @@ test("on Transfer a button that the held part moves takes no press just then, an
     expect(press.reached).toEqual([]);
     await takesPresses(page, "transfer-max");
   }
+});
+
+// What can be sent gets less as more is held: a press in that moment goes by the new figure, never by the old one.
+test("Max pressed as more is held fills in the lower amount", async ({ page }) => {
+  await openSend(page);
+  await sendFromDash(page);
+  await page.getByTestId("pay-max").click();
+  const amount = page.getByTestId("pay-amount");
+  await expect(amount).toHaveValue(/^30[.]19/);
+  await amount.fill("");
+  await holdsMore(page, 500_000_000);
+  await page.getByTestId("pay-max").click();
+  await expect(amount).toHaveValue(/^25[.]19/);
+});
+
+test("Review pressed as more is held sends no more than can go now", async ({ page }) => {
+  await openSend(page);
+  await sendFromDash(page);
+  const review = page.getByTestId("pay-continue");
+  await page.getByTestId("pay-amount").fill("29");
+  await expect(review).toBeEnabled();
+  await holdsMore(page, 500_000_000);
+  // In the same moment as the news: the press may open a review, which then goes by what can be sent now.
+  await review.click({ force: true, noWaitAfter: true, timeout: 2_000 }).catch(() => undefined);
+  await expect(page.locator(".pay-footer")).toContainText(/You can send up to 25[.]19\d* tDASH now[.] The rest: 0[.]20 tDASH pending · 5[.]74\d* tDASH held[.]/);
+  await expect(page.getByTestId("pay-confirm-send")).toHaveCount(0);
+  await expect(review).toBeDisabled();
+});
+
+test("on Transfer Max goes by the lower amount once it takes presses again", async ({ page }) => {
+  await page.goto(fixtureUrl("pending-unproven", "light"));
+  await page.getByTestId("hero").waitFor();
+  await setCore(page, { withheld: 0 });
+  await page.getByTestId("shortcut-transfer").click();
+  await expect(page.getByTestId("transfer-from")).toContainText("30.19");
+  await holdsMore(page, 500_000_000);
+  await expect(page.getByTestId("transfer-from")).toContainText("25.19");
+  await takesPresses(page, "transfer-max");
+  await expect(page.getByTestId("transfer-amount")).toHaveValue(/^25[.]1/);
 });

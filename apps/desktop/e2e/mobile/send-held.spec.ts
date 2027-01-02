@@ -112,19 +112,21 @@ test("Use any balance takes no press while the held part's sentence moves it, an
   await expect(notice(page)).toContainText("7499");
   const press = await pressAsHeldChanges(page, "pay-from-use-any", 0);
   expect(press.moved, "it moves with the sentence over it").toBeLessThan(-2);
-  expect(press.reached).not.toContain("pay-from-use-any");
+  expect(press.reached).toEqual([]);
   await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
   await takesPresses(page, "pay-from-use-any");
 });
 
 test("on Transfer what the held part moves takes no press just then", async ({ page }, info) => {
   await openPhone(page, "pending-unproven", "light", "", info.project.name.startsWith("android") ? "android" : "ios");
+  await setCore(page, { withheld: 0 });
   await page.getByTestId("shortcut-transfer").tap();
-  await expect(page.getByTestId("transfer-from-gap")).toContainText("held");
+  await expect(page.getByTestId("transfer-from-gap")).not.toContainText("held");
   await settle(page);
-  const press = await pressAsHeldChanges(page, "transfer-max", 0);
-  // The iPhone's sheet grows upwards, so that Max stays: its press counts.
-  if (Math.abs(press.moved) < 2) expect(press.reached).toEqual(["transfer-max"]);
-  else expect(press.reached).toEqual([]);
+  const press = await pressAsHeldChanges(page, "transfer-max", 74_999_774);
+  if (info.project.name.startsWith("android")) {
+    expect(Math.abs(press.moved), "the small screen's sheet fits itself anew").toBeGreaterThan(2);
+    expect(press.reached).toEqual([]);
+  } else expect(press, "the iPhone's sheet grows upwards: Max stays, and its press counts").toEqual({ moved: 0, reached: ["transfer-max"] });
   await takesPresses(page, "transfer-max");
 });

@@ -23,7 +23,7 @@ import { Sheet } from "../components/sheet";
 import { useDismiss, useMeasure } from "../components/sheetPopover";
 import { fieldAmount, useDisplay } from "../format/display";
 import { pendingCoreDuffs, pendingShortfall } from "../format/spendable";
-import { useCoreGap, useCoreHeld } from "../payments/coreGap";
+import { useCoreGap } from "../payments/coreGap";
 import { MovedGuard } from "../components/movedGuard";
 import { CoinJoinFree, useCoinJoinFree } from "../components/CoinJoinFree";
 import type { CoreGapPart } from "../format/spendable";
@@ -1427,11 +1427,10 @@ function TransferSheetDialog({
   mixing: boolean;
 }) {
   const tr = useT();
-  const held = useCoreHeld(walletId);
   return (
     <Sheet title={finishReviewed(t) ? tr("pay.finish.title") : steps ? T.routeNames[steps] : T.title} width="small" testId="transfer-sheet" grants={[t.flows.fund.grants, t.flows.move.grants, t.flows.platformShield.grants, t.flows.shielded.grants]} onClose={() => t.close()} focusKey={useFocusKey(t, here, stepName)}>
       <div ref={body} className="transfer" data-testid="transfer-body" data-route={here ?? route ?? ""} data-view={steps ? "steps" : "form"}>
-        <MovedGuard said={held} />
+        <MovedGuard said={pools.coreGapText ?? ""} />
         {!steps && !mixing && <RunningLines t={t} here={here} />}
         {mixing ? <p role="status" className="sheet-text">{tr("coinjoin.starting")}</p> : steps ? (
           <>
