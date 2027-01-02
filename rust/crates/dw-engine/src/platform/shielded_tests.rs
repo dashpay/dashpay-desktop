@@ -702,6 +702,8 @@ pub(crate) struct FakeShielded {
     consumed: AtomicBool,
     /// Platform never answers whether a lock is used.
     spent_hangs: AtomicBool,
+    /// Runs once, inside the next proved read of a lock.
+    spent_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How often the history of sends was read.
     pub(super) history_reads: AtomicU32,
     /// Whether an address is the wallet's own can't be told.
@@ -1011,6 +1013,7 @@ impl Default for FakeShielded {
             hooks: AtomicBool::new(false),
             drops_artifact: AtomicBool::new(false),
             spent_hangs: AtomicBool::new(false),
+            spent_probe: Mutex::default(),
             history_reads: AtomicU32::new(0),
             owner_unread: AtomicBool::new(false),
             scan_hangs: AtomicBool::new(false),
@@ -1908,6 +1911,10 @@ impl ShieldedLib for FakeShielded {
         self.spent_asked.lock().unwrap().push(outpoint);
         if self.spent_hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        let probe = self.spent_probe.lock().unwrap().take();
+        if let Some(probe) = probe {
+            probe();
         }
         (self.spent_reads.lock().unwrap().get(&outpoint)).map_or(SpentRead::Unspent, |r| *r)
     }
