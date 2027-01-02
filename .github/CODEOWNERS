@@ -1,6 +1,6 @@
 # What builds, signs and publishes a release, and what an installed app trusts for updates (#1929).
 # These paths decide what installed copies trust, and main is the only branch the stable key signs from, so a second
-# account approves every change to them: the one that also approves stable signing (docs/release/STABLE-SIGNING.md).
+# account approves every change to them. The owner alone approves a signing run (docs/release/STABLE-SIGNING.md).
 
 # CI, workflows, release and signing scripts.
 /.github/ @thepastaclaw
