@@ -303,11 +303,8 @@ mod tests {
 
     #[tokio::test]
     async fn connect_failure_is_reported() {
-        // Bind and drop to get a port nothing listens on.
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l);
-        let err = Session::connect(addr, Network::Regtest, SessionConfig::default())
+        let closed = dw_testutil::ClosedPort::new();
+        let err = Session::connect(closed.addr(), Network::Regtest, SessionConfig::default())
             .await
             .unwrap_err();
         assert!(matches!(err, P2pError::Connect { .. }));

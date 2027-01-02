@@ -251,6 +251,9 @@ fn a_payment_dropped_on_a_swept_claim_stops_its_rebroadcast_after_its_mark() {
         stopped.contains(&(payment.txid(), true)),
         "not stopped after its mark: {stopped:?}"
     );
+    let run = session.manager().unwrap().spv().run_session();
+    let noted = session.hand_over.may_have_run(&payment.txid());
+    assert_eq!(noted, Some(run), "the client that may have it is not noted");
 }
 
 #[test]
@@ -1326,7 +1329,6 @@ fn a_locked_grandchild_vetoes_a_recorded_claim_drop_at_load() {
     )
     .unwrap();
     let dir = session.data_dir().to_path_buf();
-    *session.close_load_wait.lock().unwrap() = Some(LOAD_WAIT);
     drop(session);
     assert!(
         engine

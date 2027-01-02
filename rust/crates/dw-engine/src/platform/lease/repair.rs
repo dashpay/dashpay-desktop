@@ -97,8 +97,10 @@
 //! (`crate::rescan_hold`), so it is refused `LockAbandoned`. Once they are
 //! back, Resolve again builds the self-spend from them. A resume of the
 //! lock in between sends it again; the wallet keeps it abandoned, and the
-//! next Resolve asks the stop again. The preview prices nothing for such a
-//! step: it is refused `OwnLockUnconfirmed`, which says that Resolve abandons.
+//! next Resolve has the client that got it replaced and waits for a peer of
+//! the new one ([`NetworkSession::lock_is_out_of_the_client`]). The preview
+//! prices nothing for such a step: it is refused `OwnLockUnconfirmed`, which
+//! says that Resolve abandons.
 //!
 //! The facade call under Tools ▸ Repair is DP1-02's (m4 contract,
 //! "Tools ▸ Repair ... gets a facade call; engine-internal until then").
@@ -116,7 +118,7 @@ use crate::coins::UnsettledSpend;
 use crate::platform::flows::is_funding_step;
 use crate::send::plan::{dust_threshold, whole_fee};
 use crate::send::{
-    BroadcastOutcome, CoinSource, FeeMode, RECOMMENDED_FEE_PER_KB, Recipient, TxDraft,
+    BroadcastOutcome, CoinSource, FeeMode, RECOMMENDED_FEE_PER_KB, Recipient, SendFailure, TxDraft,
 };
 use crate::{EngineError, NetworkSession, WalletId};
 
@@ -154,6 +156,18 @@ impl NetworkSession {
         step: String,
         grant_id: String,
     ) -> Result<BroadcastOutcome, EngineError> {
+        let (this, of) = (Arc::clone(self), step.clone());
+        // Dropped with this call, which ends the wait.
+        let (_asked, gone) = tokio::sync::oneshot::channel::<()>();
+        // Before anything is read: what the draft is made of can change meanwhile.
+        let _one = self
+            .on_runtime(async move {
+                tokio::select! {
+                    out = this.lock_is_out_of_the_client(wallet_id, &of) => out,
+                    _ = gone => Err(SendFailure::NoPeers.into()),
+                }
+            })
+            .await?;
         let draft = self.stuck_funding_draft_as(wallet_id, &step, true).await?;
         self.send_self_spend(&draft, &step, grant_id).await
     }
@@ -341,9 +355,6 @@ impl NetworkSession {
                 return Err(StuckFundingRefusal::LockAbandoned(lock).into());
             }
             // An own lock abandoned before: its coins wait for the rescan.
-            if resolve {
-                this.restop_abandoned_locks(wallet_id, &own).await;
-            }
             let held = this.hub.rescan_held(&wallet_id);
             if let Some((txid, _)) = (rows.iter()).find(|(_, i)| i.iter().any(|o| held.contains(o)))
             {
@@ -452,15 +463,41 @@ impl NetworkSession {
         Ok(())
     }
 
-    /// Retires any remaining retries of the step's own abandoned locks,
-    /// including those an earlier attempt may still have queued.
-    async fn restop_abandoned_locks(&self, wallet_id: WalletId, own: &BTreeSet<Txid>) {
-        let abandoned: Vec<Txid> = (own.iter())
-            .filter(|t| (self.hub.history.get(&wallet_id, t)).is_some_and(|e| e.is_abandoned()))
-            .copied()
-            .collect();
-        self.stop_rebroadcasts(wallet_id, abandoned.into_iter())
-            .await;
+    /// Waits until no SPV client runs that may still send one of the step's own
+    /// abandoned locks: one that ran when the lock was abandoned, or got it since, runs
+    /// anew ([`NetworkSession::client_runs_anew`]). After a client was replaced for
+    /// them, the self-spend needs a peer of the new one. `None` where neither is so. The
+    /// guard keeps another's restart out until the self-spend is sent.
+    pub(crate) async fn lock_is_out_of_the_client(
+        &self,
+        wallet_id: WalletId,
+        step: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, EngineError> {
+        let _op = self.enter().await?;
+        if !is_funding_step(step) || !self.leases.refresh_funding(wallet_id).await {
+            return Ok(None);
+        }
+        let Ok(check) = (self.leases).check_stuck_funding_for_repair(wallet_id, step) else {
+            return Ok(None);
+        };
+        let abandoned = |lock: &Txid| {
+            let held = self.hub.history.get(&wallet_id, lock);
+            held.is_some_and(|e| e.is_abandoned())
+        };
+        let had = (check.locks.iter().map(|(lock, _)| lock))
+            .filter(|lock| abandoned(lock))
+            .filter_map(|lock| self.hand_over.may_have_run(lock))
+            .max();
+        let Some(had) = had else {
+            return Ok(None);
+        };
+        if !self.spv_can_abandon(&*self.manager()?) {
+            return Err(SendFailure::NoPeers.into());
+        }
+        let one = self.hand_over_turn().await?;
+        self.client_runs_anew(Some(had)).await?;
+        self.has_a_peer().await?;
+        Ok(Some(one))
     }
 
     /// Prepares `draft`, records its txid against `step`'s marker, then

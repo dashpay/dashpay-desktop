@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "./base";
+import { authorize } from "../helpers";
 import { FIXTURE_NOW } from "../../src/fixture/wallet";
 import { fromMore, openPhone, settle } from "./phone";
 
@@ -436,3 +437,34 @@ for (const c of UNIT_CASES)
       const ends = await page.getByTestId("coin-table").first().locator(".data-list-title .amount-number").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().right)));
       expect(new Set(ends).size, ends.join(",")).toBe(1);
     });
+
+test("Repair: while a stuck payment is settled its button is busy in its place, also on coming back", async ({ page }) => {
+  await page.clock.setFixedTime(FIXTURE_NOW);
+  await openPhone(page, "coinjoin-move");
+  await page.evaluate(() => void (window.__dwFixture!.world.pending.platform!.fundUnknown = "recorded"));
+  await fromMore(page, "tools-repair");
+  const button = page.getByTestId("repair-resolve-paddr/0/funding");
+  const outcome = page.getByTestId("repair-outcome");
+  await button.scrollIntoViewIfNeeded();
+  await settle(page);
+  const before = await box(button);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("resolve_stuck_funding"));
+  await button.tap();
+  await authorize(page, page.getByTestId("repair-confirm-ok"));
+  await expect(outcome).toHaveText("Stopping…");
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await settle(page);
+  expect(await box(button)).toEqual(before);
+  await fromMore(page, "tools-peers");
+  await page.getByTestId("peers-table").waitFor();
+  await fromMore(page, "tools-repair");
+  await expect(outcome).toHaveText("Stopping…");
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await button.scrollIntoViewIfNeeded();
+  await fromMore(page, "tools-peers");
+  await page.getByTestId("peers-table").waitFor();
+  await release.evaluate((go) => go());
+  await fromMore(page, "tools-repair");
+  await expect(outcome).toContainText("Its coins come back once");
+  await expect(outcome).toBeInViewport({ ratio: 1 });
+});
