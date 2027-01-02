@@ -114,7 +114,7 @@ use super::mode_b::StuckFundingRefusal;
 use crate::coinjoin::CoinJoinFailure;
 use crate::coins::UnsettledSpend;
 use crate::platform::flows::is_funding_step;
-use crate::send::plan::{INPUT_SIZE, dust_threshold, fee_for, output_size, varint_size};
+use crate::send::plan::{dust_threshold, whole_fee};
 use crate::send::{
     BroadcastOutcome, CoinSource, FeeMode, RECOMMENDED_FEE_PER_KB, Recipient, TxDraft,
 };
@@ -639,8 +639,11 @@ fn usable(c: &crate::coins::WalletCoin) -> bool {
 
 /// What the self-spend of `inputs` coins pays.
 fn fee_of(inputs: usize) -> Option<u64> {
-    let size = 8 + varint_size(inputs) + inputs * INPUT_SIZE + 1 + output_size(P2PKH_SCRIPT);
-    fee_for(FeeRate::new(RECOMMENDED_FEE_PER_KB), size)
+    whole_fee(
+        FeeRate::new(RECOMMENDED_FEE_PER_KB),
+        &[P2PKH_SCRIPT],
+        inputs,
+    )
 }
 
 /// Whether `coins` leave an output above dust when they pay their own fee.
@@ -824,7 +827,7 @@ mod tests {
     fn the_largest_way_back_stays_below_the_highest_fee() {
         let n = crate::send::plan::MAX_INPUTS;
         let fee = super::fee_of(n).unwrap();
-        assert_eq!((n, fee), (500, 7_404_600));
+        assert_eq!((n, fee), (500, 7_404_400));
         assert!(fee < crate::MAX_TX_FEE);
     }
 
