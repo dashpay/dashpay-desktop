@@ -9,7 +9,7 @@
 import { shieldPayee, verifyTip, TipChanged, TipPending, type TipRecipient } from "../dashpay/tips";
 import { fundingSetAside, heldFundingText } from "../api/errorText";
 import { isAppError, type Backend } from "../api/backend";
-import type { AuthGrant, GrantRequest, PaidSince, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage, ReviewedMove } from "../api/generated/types";
+import type { AuthGrant, GrantRequest, PaidSince, PlatformPaymentTarget, ShieldedMoveOutcome, ShieldedPendingReason, ShieldedSpendOutcome, ShieldOutcome, MoveStage, ReviewedMove } from "../api/generated/types";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { coreMaxRefusal, CREDITS_PER_DUFF, creditsToDuffs, fundAmount, SHIELDED_CODES, type RefusalMasks } from "../api/pending";
 import { RESCAN_TEXT } from "../app/rescan";
@@ -1090,7 +1090,7 @@ export class ShieldedFlow extends Model {
     this.awaitingFinalProgress = false;
     this.changed();
     try {
-      const purpose = request.kind === "resume" && request.paymentPlan ? { kind: "shieldPayment" as const, maxDuffs: 1, plan: request.paymentPlan, ...(request.review && { handsOver: true }) } : platformOp(grant);
+      const purpose = request.kind === "resume" && request.paymentPlan ? { kind: "shieldPayment" as const, maxDuffs: 1, plan: request.paymentPlan, ...(request.review && { handsOver: true }) } : { ...platformOp(grant), ...paysOut(request) };
       const got = await this.grants.withGrant(purpose, this.walletId, async (g: AuthGrant) => {
         if (request.kind === "send" && request.tip) {
           await verifyTip(this.api, this.walletId, request.tip, request.to);
@@ -1197,6 +1197,12 @@ export class ShieldedFlow extends Model {
         return { kind: "spend", outcome: moveSpend(await this.api.shieldedMove(this.walletId, "platform", r.credits, grant, confirmUnrecorded, this.progressId, undefined, "own", reviewed)) };
     }
   }
+}
+
+/** The payment to someone else `r` is, for its grant to name; a move of the wallet's own is none. */
+function paysOut(r: ShieldedRequest): { to?: PlatformPaymentTarget } {
+  if (r.kind === "send") return { to: { kind: "shielded", to: r.to, credits: r.credits } };
+  return r.kind === "out" && r.to ? { to: { kind: "core", to: r.to, credits: r.credits } } : {};
 }
 
 const flows = new Map<string, ShieldedFlow>();

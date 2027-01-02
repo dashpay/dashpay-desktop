@@ -42,10 +42,10 @@ use dw_engine::platform::{
     ActivityFilter, AvatarChange, AvatarError, AvatarSize, AvatarSource, BearerSecret,
     ContactError, ContactQuery, ContactSection, ContactSort, CreditsError, DashPay, FlowKind,
     GrantAction, GrantRequest, IdentityError, InitialProfile, InvitationError, LockKindId, MoveFor,
-    MovePurpose, MoveToCoreQuote, NameError, PlatformError, PrivateDetails, ProfileBaseline,
-    ProfileEdit, ProfileError, RegistrationError, RegistrationFunding, RegistrationRequest,
-    RegistrationWait, ReviewedMove, ScannedCode, ShieldedError, ShieldedMoveTo, ShieldedSpendKind,
-    ShieldedStatus, WithdrawAmount, check_username,
+    MovePurpose, MoveToCoreQuote, NameError, PlatformError, PlatformPayment, PrivateDetails,
+    ProfileBaseline, ProfileEdit, ProfileError, RegistrationError, RegistrationFunding,
+    RegistrationRequest, RegistrationWait, ReviewedMove, ScannedCode, ShieldedError,
+    ShieldedMoveTo, ShieldedSpendKind, ShieldedStatus, WithdrawAmount, check_username,
 };
 use dw_engine::{
     ContactRecipient, Engine, EngineError, NetworkSession, PreparedSummary, PreparedTx,
@@ -1286,6 +1286,18 @@ impl Ctx<'_> {
         self.grant(dp, purpose)
     }
 
+    /// [`Self::platform_op`] for `payment` alone.
+    fn platform_payment(
+        &self,
+        dp: &DashPay,
+        caps: GrantRequest,
+        payment: PlatformPayment,
+    ) -> Result<String, CliError> {
+        let grant = self.platform_op(dp, caps)?;
+        (self.session).bind_platform_grant(dp.wallet_id(), &grant, payment);
+        Ok(grant)
+    }
+
     /// The grant `discover_identities` takes.
     fn identity_scan(&self, dp: &DashPay) -> Result<String, CliError> {
         self.grant(dp, GrantPurpose::IdentityScan)
@@ -1966,7 +1978,8 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
             if quote_only {
                 return Ok(json!({"quote": quote}));
             }
-            let grant = ctx.platform_op(&dp, quote.grant)?;
+            let payment = PlatformPayment::shielded(&to, credits);
+            let grant = ctx.platform_payment(&dp, quote.grant, payment)?;
             let outcome = ctx.block_on(dp.shielded_send(
                 to,
                 credits,
@@ -1992,7 +2005,13 @@ fn shielded_cmd(ctx: &Ctx, cmd: ShieldedCmd) -> Result<Value, CliError> {
             if quote_only {
                 return Ok(json!({"quote": quote}));
             }
-            let grant = ctx.platform_op(&dp, quote.grant)?;
+            let grant = match &to {
+                Some(to) => {
+                    let payment = PlatformPayment::core(to, credits);
+                    ctx.platform_payment(&dp, quote.grant, payment)?
+                }
+                None => ctx.platform_op(&dp, quote.grant)?,
+            };
             let outcome = ctx.block_on(dp.unshield_to_core(
                 credits,
                 to,
@@ -2300,8 +2319,9 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
                 return Ok(json!({"quote": quote}));
             }
             let to = to.expect("clap requires --to without --quote-only");
-            let grant = ctx.platform_op(&dp, quote.grant)?;
             let amount = quoted_amount(amount, quote.credits, quote.grant);
+            let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
+            let grant = ctx.platform_payment(&dp, quote.grant, payment)?;
             let outcome = ctx.block_on(dp.withdraw(identity.clone(), to, amount, grant));
             if let Err(e) = &outcome
                 && e.tells_of_an_earlier_one()

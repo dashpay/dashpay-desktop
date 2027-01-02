@@ -273,6 +273,7 @@ pub(crate) async fn transfer(
         to_before,
         identity_before,
     };
+    session.grant_pays(wallet_id, grant, None)?;
     let lease = write_lease(
         session,
         wallet_id,
