@@ -461,7 +461,7 @@ pub struct WalletSummary {
 
 /// The wallet an account belongs to, its number (1 is the first after the wallet itself) and that wallet's
 /// own name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WalletAccount {
     pub wallet_id: String,
