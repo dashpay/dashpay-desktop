@@ -19,11 +19,12 @@ async function shot(page: Page, theme: Theme, name: string) {
 }
 
 /** Hudson Market's card open to buy, signed in to PiggyCards; `products`: what it sells there, and CTX any amount. */
-async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[]) {
+async function openCard(page: Page, theme: Theme, products?: GiftCardProduct[], others: string[] = []) {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto(fixtureUrl("funded", theme, "&network=mainnet"));
   await page.getByTestId("sidebar-settings").click();
   await page.getByRole("checkbox", { name: "PiggyCards", exact: true }).check();
+  for (const name of others) await page.getByRole("checkbox", { name, exact: true }).check();
   if (products) {
     await page.getByRole("checkbox", { name: "CTX", exact: true }).check();
     await page.evaluate((p) => void (window.__dwFixture!.world.giftCardProducts = p), products);
@@ -173,7 +174,7 @@ for (const theme of THEMES) {
     ]);
     await page.getByTestId("gift-mode-custom").click();
     await page.getByTestId("gift-custom-input").fill("150");
-    await expect(page.getByTestId("gift-summary")).toContainText("$142.50");
+    await expect(page.getByTestId("gift-summary")).toContainText("$149.10");
     const several = page.getByTestId("gift-buy-several");
     await expect(several).toHaveText("Buy 3 × $50.00 for about $134.25");
     await shot(page, theme, "07-typed-150");
@@ -200,8 +201,10 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-purchase-pane")).toContainText("Up to 4 in one order");
     await page.getByTestId("gift-quantity-more").click();
     await expect(summary).toContainText("$90.00");
+    await page.getByTestId("gift-provider-picker").click();
     await expect(page.getByTestId("gift-offer-piggy")).toContainText("About $45.00 per card");
     await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");
+    await page.keyboard.press("Escape");
     await shot(page, theme, "15-two-at-theirs");
     await page.getByTestId("gift-quantity-less").click();
     await expect(summary).toContainText("$44.50");
@@ -210,6 +213,77 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-order-pane")).toBeVisible();
   });
 }
+
+test("PiggyCards failing with three cards chosen changes neither the seller nor the amount, and another seller picked stays at one", async ({ page }) => {
+  await openCard(page, "light", undefined, ["Bitrefill"]);
+  const picker = page.getByTestId("gift-provider-picker");
+  const buy = page.getByTestId("gift-quote-submit");
+  const summary = page.getByTestId("gift-summary");
+  await page.getByTestId("gift-amount-5000").click();
+  for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+  await expect(summary).toContainText("3 × $50.00");
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    f.world.giftCardProducts = [{ id: 21, name: "Hudson Market", values: [2500, 5000], min: null, max: null, maxQuantity: 2, discountBps: 350, instantDelivery: true }];
+    f.fail("gift_card_products", "none");
+  });
+  await buy.click();
+  await expect(buy).toHaveText("Try again");
+  await expect(picker).toHaveAttribute("data-provider", "piggy");
+  await expect(picker).toContainText("Price unavailable");
+
+  const late = await page.evaluateHandle(() => {
+    const f = window.__dwFixture!;
+    f.world.giftCardProducts = undefined;
+    f.fail("gift_card_products", null);
+    return f.hold("gift_card_products", undefined, true);
+  });
+  await buy.click();
+  await expect(picker).toContainText("Checking price…");
+  await expect(buy).toBeDisabled();
+  await picker.click();
+  await page.getByTestId("gift-offer-bitrefill").click();
+  await expect(summary).toContainText("$52.50");
+  await late.evaluate((release) => release());
+  await expect(page.getByTestId("gift-buy-several")).toContainText("2 × $25.00");
+  await expect(picker).toHaveAttribute("data-provider", "bitrefill");
+  await expect(summary).toContainText("$52.50");
+  await expect(summary).not.toContainText("×");
+});
+
+test("an amount stays while its seller fails, and one no longer sold leaves none chosen, not one typed before it", async ({ page }) => {
+  const products = (maxQuantity: number, values = [2500, 5000]): GiftCardProduct[] => [{ id: 21, name: "Hudson Market", values, min: null, max: null, maxQuantity, discountBps: 350, instantDelivery: true }];
+  await openCard(page, "light", products(5));
+  const typed = page.getByTestId("gift-custom-input");
+  const buy = page.getByTestId("gift-quote-submit");
+  const summary = page.getByTestId("gift-summary");
+  await page.getByTestId("gift-mode-custom").click();
+  await typed.fill("50");
+  await page.getByTestId("gift-mode-fixed").click();
+  await page.getByTestId("gift-amount-2500").click();
+  for (let i = 0; i < 2; i += 1) await page.getByTestId("gift-quantity-more").click();
+  await expect(summary).toContainText("3 × $25.00");
+  await page.evaluate((p) => {
+    window.__dwFixture!.world.giftCardProducts = p;
+    window.__dwFixture!.fail("gift_card_products", "none");
+  }, products(2));
+  await buy.click();
+  await expect(buy).toHaveText("Try again");
+  await expect(page.getByTestId("gift-amount-2500")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("gift-quantity-value")).toHaveText("3");
+
+  await page.evaluate((p) => {
+    window.__dwFixture!.world.giftCardProducts = p;
+    window.__dwFixture!.fail("gift_card_products", null);
+  }, products(5, [5000]));
+  await buy.click();
+  await expect(page.getByTestId("gift-amount-2500")).toHaveCount(0);
+  await expect(page.getByTestId("gift-amount-5000")).toHaveAttribute("aria-pressed", "false");
+  await expect(summary).toContainText("Estimated total—");
+  await expect(buy).toBeDisabled();
+  await page.getByTestId("gift-mode-custom").click();
+  await expect(typed).toHaveValue("");
+});
 
 for (const theme of THEMES) {
   test(`no more cards are offered than PiggyCards has, and fewer left than chosen says so before an order (${theme})`, async ({ page }) => {

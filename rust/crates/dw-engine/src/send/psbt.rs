@@ -1182,6 +1182,7 @@ impl NetworkSession {
             }
             drop(paying);
             let _sending = this.hand_over.again();
+            let came = this.hub.answers.now();
             let broadcast_result = {
                 #[cfg(test)]
                 if let Some(seam) = seam {
@@ -1221,6 +1222,10 @@ impl NetworkSession {
                 }
             };
             this.hub.note_announced(txid);
+            if outcome.is_ok() {
+                let payers = marked.iter().map(|m| m.wallet).collect();
+                this.note_answered(txid, payers, came).await;
+            }
             if outcome.is_ok()
                 && let Some((wallet, asks)) = went
             {

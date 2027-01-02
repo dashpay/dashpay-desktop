@@ -4896,9 +4896,11 @@ struct SendOp {
 
 /// The session's quoted sends not yet sent, the newest [`OPS_KEPT`]. Ids
 /// are 128 random bits, so none repeats in this session or another (a
-/// restart): an id from before matches nothing.
+/// restart): an id from before matches nothing. Beside them every grant issued for
+/// a quoted send, kept on when that is sent or no longer kept: none pays anything
+/// else.
 #[derive(Debug, Default)]
-pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>);
+pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<Vec<String>>);
 
 const OPS_KEPT: usize = 256;
 
@@ -4911,6 +4913,10 @@ fn unknown_op() -> PlatformError {
 impl SendOps {
     fn ops(&self) -> std::sync::MutexGuard<'_, Vec<(String, SendOp)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bound(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn issue(&self, op: SendOp) -> String {
@@ -4951,8 +4957,15 @@ impl SendOps {
         grant: &str,
     ) -> Result<Option<String>, PlatformError> {
         self.with(id, wallet, |ops, at| {
+            self.bound().push(grant.to_owned());
             Ok(ops[at].1.grant.replace(grant.to_owned()))
         })
+    }
+
+    /// Whether `flow` may redeem `grants`: none pays a quoted send it does not
+    /// make.
+    pub(crate) fn admit(&self, flow: FlowKind, grants: &[String]) -> bool {
+        flow == FlowKind::PlatformAddressSend || !self.bound().iter().any(|g| grants.contains(g))
     }
 
     /// Whether the quoted send `id` of `wallet` is a held send's retry;

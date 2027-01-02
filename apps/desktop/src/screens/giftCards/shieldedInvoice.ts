@@ -126,7 +126,7 @@ export function useShieldedInvoice(walletId: string, orderId: string, invoice: G
       direct: (estimate: DirectEstimate): DirectPayment | null =>
         estimate.directGrant
           ? {
-              grant: estimate.directGrant,
+              grant: { ...estimate.directGrant, to: { kind: "shielded", to: address, credits: creditsOf(BigInt(duffs)) } },
               send: (grantId, reviewed, progressId) => outsideShieldedSpend(walletId, () => b.cardsrelayGiftCardPayShielded(walletId, orderId, { address: reviewed.address, duffs: reviewed.amount }, grantId, progressId)).finally(() => {
                 shieldedSettled();
                 requote();

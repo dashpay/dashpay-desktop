@@ -16,12 +16,17 @@ use crate::events::SessionHub;
 use crate::{EngineError, NetworkSession, WalletId};
 
 /// The wallets with an abandoned asset lock whose evidence is missing.
-#[derive(Debug, Default)]
-pub(crate) struct AwaitsEvidence(Mutex<BTreeSet<WalletId>>);
+#[derive(Default)]
+pub(crate) struct AwaitsEvidence {
+    wallets: Mutex<BTreeSet<WalletId>>,
+    /// Tests: holds the next look once it knows a lock, before it accepts it.
+    #[cfg(test)]
+    pub(crate) pause: Mutex<Option<std::sync::Arc<crate::coins::TestPause>>>,
+}
 
 impl AwaitsEvidence {
     fn wallets(&self) -> std::sync::MutexGuard<'_, BTreeSet<WalletId>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.wallets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn note(&self, wallet: WalletId) {
@@ -61,6 +66,7 @@ impl NetworkSession {
     }
 
     async fn settled_by(&self, wallet: WalletId, txid: Txid) -> Result<bool, EngineError> {
+        // One that a ChainLocked payment beat leaves the history, its lock stays heard.
         let listed = self.hub.history.read_wallet(&wallet, |h| {
             let entry = h.txs.get(&txid)?;
             if h.defeats.contains_key(&txid) {
@@ -70,11 +76,9 @@ impl NetworkSession {
                 .then(|| entry.context.block_info())
                 .flatten()
                 .map(|b| (b.height(), b.block_hash()));
-            let taken = h.spent_by_another(&txid);
-            Some((h.session_locks.contains(&txid), taken, block))
+            Some((h.session_locks.contains(&txid), block))
         });
-        // One that a ChainLocked payment beat leaves the history, its lock stays heard.
-        let Some((heard, taken, block)) = listed else {
+        let Some((heard, block)) = listed else {
             return Ok(false);
         };
         if let Some(block) = block
@@ -85,11 +89,19 @@ impl NetworkSession {
         if !heard && !self.lock_is_stored(wallet, txid).await? {
             return Ok(false);
         }
+        #[cfg(test)]
+        crate::coins::pause_at(&self.hub.awaits_evidence.pause).await;
+        // Read only now: the looks above take time, and another payment can have its
+        // coin by then.
+        let (stands, taken) = self.hub.history.read_wallet(&wallet, |h| {
+            let stands = h.txs.contains_key(&txid) && !h.defeats.contains_key(&txid);
+            (stands, stands && h.spent_by_another(&txid))
+        });
         if taken {
             // Only its own block tells which of the two counts.
             self.hub.awaits_evidence.note(wallet);
         }
-        Ok(!taken)
+        Ok(stands && !taken)
     }
 
     /// Whether the store holds a verified InstantSend lock of `txid`.

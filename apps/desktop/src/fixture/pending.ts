@@ -10,7 +10,7 @@ import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import { heldExitOp, isHeldCancel, isHeldOp, isHeldSend } from "../platform/move";
 import { classifyAddress, fundingHeld, moveCoreBalance, paysALock, refusesFunding } from "./send";
-import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
+import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, requireNamed, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
 import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPayee, gateUnrecorded, withConfirmed, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
@@ -126,7 +126,7 @@ export interface PlatformWorld {
   nextFund: FundResult;
   /** An add's payment may have been sent: the next ones are refused `platform.broadcast_unknown` until
    * Repair settles it. */
-  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted";
+  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted" | "abandonable";
   /** An add left waiting for its proof gets it this long after (ms): it turns ready. */
   fundProofAfterMs?: number;
   /** When each waiting add gets its proof (ms since the epoch). */
@@ -414,10 +414,11 @@ export function contactPayoutQuote(world: Ctx["world"], walletId: string, credit
 
 /** `contact_pay` from the Platform balance under `grant`: as `nextPayout` says, sent (the debit and
  * a `contactPayment` row), unknown (a pending row that holds the balance) or not sent (nothing). */
-export function contactPayout(world: Ctx["world"], walletId: string, credits: string, grant: string, contact: TxCounterparty): { reference: string; state: PayoutStateName } {
+export function contactPayout(world: Ctx["world"], walletId: string, pair: { identity: string; contact: string }, credits: string, grant: string, contact: TxCounterparty): { reference: string; state: PayoutStateName } {
   const q = contactPayoutQuote(world, walletId, credits);
   const g = checkGrant(world, grant, walletId, ["platformOp"]);
   if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
+  requireNamed(g, { kind: "contact", ...pair, credits, source: "platform" });
   if (BigInt(g.grant.purpose.maxCredits) < BigInt(q.grant.maxCredits))
     throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: q.grant.maxCredits, remaining: g.grant.purpose.maxCredits });
   useGrant(world, grant);
@@ -892,8 +893,8 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     admitPayee(ctx.world, payment.payee, withConfirmed(ctx.world, payment.acceptEarlier, payment.source === "shielded" && payment.confirmUnrecorded));
     const counterparty = { identity: contact, username: c.summary.username, displayName: c.summary.displayName, avatarUrl: c.profile?.avatarUrl ?? null };
     const out = payment.source === "shielded"
-      ? shieldedPayout(ctx, walletId, payment.credits, grant, counterparty, payment.confirmUnrecorded)
-      : contactPayout(ctx.world, walletId, payment.credits, grant, counterparty);
+      ? shieldedPayout(ctx, walletId, pair, payment.credits, grant, counterparty, payment.confirmUnrecorded)
+      : contactPayout(ctx.world, walletId, pair, payment.credits, grant, counterparty);
     payoutOnContact(ctx, walletId, pair, c, out, payment.credits, payment.source);
     const p = ctx.world.pending.platform;
     if (p?.loseReply) {

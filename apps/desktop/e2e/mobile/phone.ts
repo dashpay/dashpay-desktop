@@ -20,6 +20,20 @@ export async function leaveAndReturn(page: Page) {
   });
 }
 
+/** Back in the app minutes later, the network up again: prices that old are read again. */
+export const comeBack = (page: Page) =>
+  page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now.call(Date) + 300_000;
+    let hidden = true;
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("offline"));
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+  });
+
 /** Taps a tab in the bottom tab bar. */
 export async function tab(page: Page, name: "home" | "activity" | "contacts" | "more") {
   await page.getByTestId(`tab-${name}`).tap();

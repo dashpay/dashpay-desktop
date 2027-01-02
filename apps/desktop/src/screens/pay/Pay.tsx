@@ -762,12 +762,12 @@ export function Pay({
   // the difference is said once that figure is read, not from the stand-in.
   const idleMixer = coinjoin?.state === "idle" && coinjoin.sessions.length === 0;
   const coreGapParts = useCoreGap(walletId, network, advanced.coins === "selected" || coinjoin === undefined || (idleMixer && plainSpendable === undefined) ? null : coreRowFigure, "send");
-  // On a phone what is in CoinJoin is said apart, beside the action that frees it; the rest under the figure.
-  const coinjoinPart = compact ? (coreGapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null;
-  const captionParts = coreGapParts?.filter((p) => coinjoinPart === null || p.kind !== "coinjoin") ?? [];
-  const coreGapWords = captionParts.length ? captionParts.map((p) => p.text).join(t("home.core.separator")) : null;
   // Send to an address mounts Home's Transfer sheet, which carries the flows' sheets; a contact's payment does not.
   const freeCoinJoin = useCoinJoinFree(walletId, network, { sheetsMounted: contact === null });
+  // On a phone what is in CoinJoin is said apart, beside the action that frees it; the rest under the figure.
+  const coinjoinPart = compact && freeCoinJoin.run ? (coreGapParts?.find((p) => p.kind === "coinjoin")?.text ?? null) : null;
+  const captionParts = coreGapParts?.filter((p) => coinjoinPart === null || p.kind !== "coinjoin") ?? [];
+  const coreGapWords = captionParts.length ? captionParts.map((p) => p.text).join(t("home.core.separator")) : null;
   // One payment from Shielded is one transition: what it can take, when not every note.
   // To a Platform address Shielded pays through Transfer's move first: no figure of one transition there.
   const shieldedMost = useShieldedMost(walletId, shieldedMostKind(contact !== null, address?.route), typeof pools.shielded === "number" && pools.shielded > 0 && !spendsOff && address?.route !== "platform");
@@ -1291,7 +1291,7 @@ export function Pay({
   const maxProblem = maxRefusal === null || maxRefusal.of !== ("waits" in maxRefusal ? maxWaitsOf : maxOf) ? null : "waits" in maxRefusal ? (maxRefusal.waits === "move" ? shielded.why : shieldedWaitWords(maxRefusal.waits)) : "cause" in maxRefusal
     ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core", coinsChosen)
     : t(maxRefusal.other ? "pay.error.exceedsBalance" : "common.noSpendable");
-  useEarlierStep(walletId, { recipient: address?.address ?? null, duffs: dashOwn ?? null, coins: null }, maxProblem !== null && maxRefusal && "cause" in maxRefusal ? maxRefusal.cause : null, (now, ended) => setMaxRefusal((was) => (ended ? null : was && { of: was.of, cause: now })));
+  useEarlierStep(walletId, { recipient: address?.address ?? null, duffs: dashOwn ?? null, coins: routeCoins }, maxProblem !== null && maxRefusal && "cause" in maxRefusal ? maxRefusal.cause : null, (now, ended) => setMaxRefusal((was) => (ended ? null : was && { of: was.of, cause: now })));
   const fillMax = (most: number) => {
     if (most <= othersTotal) return setMaxRefusal({ of: maxOf, other: othersTotal > 0 });
     maxFilledFor.current = maxFor(false);
@@ -1926,7 +1926,7 @@ export function Pay({
             {external && (
               <>
                 <section className="pay-section">
-                  <FromStep rows={fundsRows(externalFunds, externalRow, externalHeld, externalAmount.duffs)} source={externalFunds.offered ? externalFunds.choice : "core"} onChange={setExternalFunds} onFreeCoinJoin={watchOnly ? undefined : freeCoinJoin.run} />
+                  <FromStep rows={fundsRows(externalFunds, externalRow, externalHeld, externalAmount.duffs)} source={externalFunds.offered ? externalFunds.choice : "core"} onChange={setExternalFunds} onFreeCoinJoin={(!watchOnly && freeCoinJoin.run) || undefined} />
                 </section>
                 {phoneForm ? <ExternalPayRows amount={externalAmount} choices={external.evmChoices} assetId={externalAssetId} assetLabel={externalChoice?.label} onAsset={setExternalAssetId} /> : external.isEvm && (
                   <section className="pay-section">
@@ -1957,7 +1957,7 @@ export function Pay({
                     <Chip tone="info">{t("onboarding.hardware.name")}</Chip>
                   </div>
                 ) : (
-                  <FromStep rows={sendRows} source={choice} onChange={selectSource} onAny={!compact && offersAny ? backToAny : undefined} syncs={compact && shieldedUnread && !(reading && found) ? t("shell.status.syncingShielded") : null} chosenForYou={!moveFirst && !platformPay && chosenForYou} onNext={moveFirst ? openNext : undefined} held={shieldedActive || (shared && choice === "shielded") ? shielded.held : null} disabled={sheets.held} again={nobody || (noAddress && !card) || (choice === "core" && explicit === null) || explicitSource?.before === true} onFreeCoinJoin={watchOnly ? undefined : freeCoinJoin.run} />
+                  <FromStep rows={sendRows} source={choice} onChange={selectSource} onAny={!compact && offersAny ? backToAny : undefined} syncs={compact && shieldedUnread && !(reading && found) ? t("shell.status.syncingShielded") : null} chosenForYou={!moveFirst && !platformPay && chosenForYou} onNext={moveFirst ? openNext : undefined} held={shieldedActive || (shared && choice === "shielded") ? shielded.held : null} disabled={sheets.held} again={nobody || (noAddress && !card) || (choice === "core" && explicit === null) || explicitSource?.before === true} onFreeCoinJoin={(!watchOnly && freeCoinJoin.run) || undefined} />
                 )}
               </section>
             )}

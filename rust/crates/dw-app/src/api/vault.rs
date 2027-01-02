@@ -17,13 +17,15 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use dw_engine::{EngineError, NetworkSession, SendFailure};
-use dw_engine::platform::RevokeCause;
+use dw_engine::platform::{PlatformPayment, RevokeCause};
 use dw_vault::mnemonic::{Checksum, Language};
 use dw_vault::{Credential, GrantPurpose, MnemonicError, UnlockScope};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use zeroize::Zeroizing;
 
+use crate::api::identity::credits::WithdrawAmount;
+use crate::api::social::PaymentSourceName;
 use crate::dto::platform::LockOutcome;
 use crate::payment_words::PaymentWords;
 use crate::dto::{LockStatus, mirror_enum};
@@ -462,6 +464,57 @@ pub enum PaymentTarget {
     },
 }
 
+/// The payment a `platformOp` grant is issued for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PlatformPaymentTarget {
+    /// `contactPay` of `credits` by `identity` to `contact` from `source`.
+    Contact {
+        identity: String,
+        contact: String,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+        source: PaymentSourceName,
+    },
+    /// `shieldedSend` of `credits` to the Shielded address `to`.
+    Shielded {
+        to: String,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+    },
+    /// `unshieldToCore` of `credits` to the Dash address `to`.
+    Core {
+        to: String,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+    },
+    /// `creditsWithdraw` of `amount` of `identity`'s credits to the Dash
+    /// address `to`.
+    Withdrawal {
+        identity: String,
+        to: String,
+        amount: WithdrawAmount,
+    },
+}
+
+impl PlatformPaymentTarget {
+    fn payment(&self) -> Result<PlatformPayment, AppError> {
+        Ok(match self {
+            Self::Contact { identity, contact, credits, source } => {
+                PlatformPayment::contact(identity.trim(), contact.trim(), *credits, (*source).into())?
+            }
+            Self::Shielded { to, credits } => PlatformPayment::shielded(to, *credits),
+            Self::Core { to, credits } => PlatformPayment::core(to, *credits),
+            Self::Withdrawal { identity, to, amount } => {
+                PlatformPayment::withdrawal(identity.trim(), to, (*amount).into())?
+            }
+        })
+    }
+}
+
 /// What a grant authorizes (E0-04 design §3.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -489,11 +542,16 @@ pub enum GrantPurposeSpec {
     /// `removeWallet`.
     Wipe,
     /// Platform writes: Core funding up to `max_duffs`, credits up to `max_credits`.
+    /// With `to`, for that payment alone: it pays nothing else, and that payment
+    /// takes no other grant.
     PlatformOp {
         max_duffs: u64,
         #[ts(type = "string")]
         #[serde(with = "crate::dto::credits")]
         max_credits: u64,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<PlatformPaymentTarget>,
     },
     /// The identity scan, the only grant that releases the wallet's master key.
     IdentityScan,
@@ -569,6 +627,8 @@ pub enum GrantPurposeSpec {
 /// its value ([`GrantPurpose::quick_unlock_value`]), never issued.
 const UNREAD_PAYMENT: [u8; 32] = [0; 32];
 
+/// What the vault is asked for. It holds no payment: `authorize_specs` binds the
+/// one `to` names.
 impl From<GrantPurposeSpec> for GrantPurpose {
     fn from(p: GrantPurposeSpec) -> Self {
         use GrantPurposeSpec as S;
@@ -586,6 +646,7 @@ impl From<GrantPurposeSpec> for GrantPurpose {
             S::PlatformOp {
                 max_duffs,
                 max_credits,
+                to: _,
             } => GrantPurpose::PlatformOp {
                 max_duffs,
                 max_credits,
@@ -669,6 +730,7 @@ impl TryFrom<GrantPurpose> for GrantPurposeSpec {
             } => Self::PlatformOp {
                 max_duffs,
                 max_credits,
+                to: None,
             },
             P::IdentityScan => Self::IdentityScan,
             P::Governance => Self::Governance,
@@ -2015,7 +2077,8 @@ async fn issue_grants(
 
 /// One credential for `specs`, one grant each, in order. The payment among
 /// them is read and worded before the credential is asked for, so the prompt
-/// says what the grant then allows.
+/// says what the grant then allows. A `platformOp` that names its payment is
+/// bound to it before anyone has its id.
 async fn authorize_specs(
     state: &AppState,
     mut specs: Vec<GrantPurposeSpec>,
@@ -2024,14 +2087,31 @@ async fn authorize_specs(
 ) -> Result<Vec<AuthGrant>, AppError> {
     let session = state.session().await?;
     let (purposes, words) = bound_purposes(state, &session, wallet, &mut specs).await?;
+    let pays = (specs.iter())
+        .map(|spec| match spec {
+            GrantPurposeSpec::PlatformOp { to: Some(to), .. } => {
+                let wallet = wallet.ok_or_else(|| AppError::invalid_argument("a payment needs its wallet"))?;
+                to.payment().map(|payment| Some((wallet, payment)))
+            }
+            _ => Ok(None),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if pays.iter().flatten().count() > PlatformPayment::MOST {
+        return Err(AppError::invalid_argument("too many payments at once"));
+    }
     let credential = credential
         .resolve(state, &session, &purposes, words.as_ref())
         .await?;
     let issue = purposes.clone();
-    let grants = issue_grants(state, session, &purposes, credential, move |v, credential| {
+    let grants = issue_grants(state, Arc::clone(&session), &purposes, credential, move |v, credential| {
         v.authorize_set(&issue, wallet.as_ref().map(|w| &w.0), credential)
     })
     .await?;
+    for (grant, payment) in grants.iter().zip(pays) {
+        if let Some((wallet, payment)) = payment {
+            session.bind_platform_grant(wallet, &grant.id, payment);
+        }
+    }
     Ok(grants
         .into_iter()
         .zip(specs)
@@ -2503,7 +2583,8 @@ commands! {
         "Vault::authorize",
         "TxDraft::terms",
         "NetworkSession::psbt_terms",
-        "NetworkSession::address_terms"
+        "NetworkSession::address_terms",
+        "NetworkSession::bind_platform_grant"
     )]
     fn authorize(
         state,
@@ -2553,6 +2634,7 @@ commands! {
         let asked = GrantPurposeSpec::PlatformOp {
             max_duffs: cap.max_duffs,
             max_credits: cap.max_credits,
+            to: None,
         };
         let purpose = GrantPurpose::from(asked.clone());
         let grant = issue_grants(&state, Arc::clone(&session), &[purpose], credential, move |v, credential| {
@@ -2586,7 +2668,7 @@ commands! {
     /// and a `payment` together. Grants come back in the order of `purposes`;
     /// every purpose must be allowed or none is issued; `authorize`'s
     /// payment rule applies to the set.
-    #[facade("NetworkSession::vault_op", "Vault::authorize_set")]
+    #[facade("NetworkSession::vault_op", "Vault::authorize_set", "NetworkSession::bind_platform_grant")]
     fn authorize_set(
         state,
         purposes: Vec<GrantPurposeSpec>,
@@ -3829,6 +3911,7 @@ mod tests {
         let platform = GrantPurposeSpec::PlatformOp {
             max_duffs: 5,
             max_credits: 123_456_789_012_345_678,
+            to: None,
         };
         let json = serde_json::to_value(&platform).unwrap();
         assert_eq!(

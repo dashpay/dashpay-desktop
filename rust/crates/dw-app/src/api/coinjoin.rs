@@ -101,7 +101,7 @@ impl From<CoinJoinSettings> for settings::CoinJoinSettings {
 pub struct CoinJoinLimits {
     /// Largest first, duffs.
     pub denominations: Vec<u64>,
-    /// 0.00140001 DASH: smallest denomination plus the largest collateral.
+    /// 0.00162601 DASH: smallest denomination, largest collateral and their fee.
     pub min_mixing_balance: u64,
     pub collateral_amount: u64,
     pub max_collateral_amount: u64,
@@ -121,7 +121,7 @@ impl CoinJoinLimits {
     fn new() -> Self {
         CoinJoinLimits {
             denominations: denoms::DENOMINATIONS.to_vec(),
-            min_mixing_balance: denoms::MIN_MIXING_BALANCE,
+            min_mixing_balance: dw_engine::coinjoin::MIN_MIXING_BALANCE,
             collateral_amount: denoms::COLLATERAL_AMOUNT,
             max_collateral_amount: denoms::MAX_COLLATERAL_AMOUNT,
             min_rounds: settings::MIN_ROUNDS,
@@ -313,13 +313,21 @@ pub struct CoinJoinBalances {
     /// Denominated, not fully mixed, on the CoinJoin account: mixing here
     /// can still finish them. Restored BIP44 denominations are not included.
     pub mixable_unfinished: u64,
-    /// Every free coin of the CoinJoin account, mixed or not: the move card
-    /// shows while it is above zero.
+    /// Every free coin of the CoinJoin account, mixed or not.
     pub coinjoin_account: u64,
+    /// Of `coinjoin_account`, what "Move mixed coins" can take: a coin that
+    /// costs as much to spend as it is worth stays. The move card shows while
+    /// it is above zero.
+    pub coinjoin_movable: u64,
     /// Confirmed, unlocked CoinJoin-account coins held by a coordinator
-    /// hand-off (`Legacy`, `FinalInputs`, `Collateral`): what "Return to Core"
-    /// can recover.
+    /// hand-off (`Legacy`, `FinalInputs`, `Collateral`).
     pub held_from_mixing: u64,
+    /// Of `held_from_mixing`, what "Return to Core" can recover.
+    pub held_returnable: u64,
+    /// What a payment from the Dash wallet gains once all Dash in the CoinJoin
+    /// account is back there, after the fees: a locked, held or unconfirmed coin
+    /// counts as if it were free.
+    pub coinjoin_arrives: u64,
     /// What mixing could still use of the confirmed, unlocked plain coins:
     /// the most a target raise can take from the Dash wallet. Dust,
     /// collateral-sized coins and coins off the BIP44 account are not in it.
@@ -339,7 +347,10 @@ impl From<EngineBalances> for CoinJoinBalances {
             used,
             mixable_unfinished,
             coinjoin_account,
+            coinjoin_movable,
             held_from_mixing,
+            held_returnable,
+            coinjoin_arrives,
             plain_mixable,
         } = b;
         CoinJoinBalances {
@@ -353,7 +364,10 @@ impl From<EngineBalances> for CoinJoinBalances {
             used,
             mixable_unfinished,
             coinjoin_account,
+            coinjoin_movable,
             held_from_mixing,
+            held_returnable,
+            coinjoin_arrives,
             plain_mixable,
         }
     }
@@ -962,7 +976,7 @@ mod tests {
     fn limits_list_the_denominations_largest_first() {
         let l = CoinJoinLimits::new();
         assert!(l.denominations.windows(2).all(|w| w[0] > w[1]));
-        assert_eq!(l.min_mixing_balance, denoms::MIN_MIXING_BALANCE);
+        assert_eq!(l.min_mixing_balance, dw_engine::coinjoin::MIN_MIXING_BALANCE);
     }
 
     #[test]
@@ -972,10 +986,10 @@ mod tests {
             serde_json::to_value(code).unwrap(),
             serde_json::json!({ "kind": "masternode", "message": "queueFull" })
         );
-        let u = CoinJoinUnavailable::from(Unavailable::InsufficientFunds { min_duffs: 140_001 });
+        let u = CoinJoinUnavailable::from(Unavailable::InsufficientFunds { min_duffs: 162_601 });
         assert_eq!(
             serde_json::to_value(u).unwrap(),
-            serde_json::json!({ "kind": "insufficientFunds", "minDuffs": 140001 })
+            serde_json::json!({ "kind": "insufficientFunds", "minDuffs": 162601 })
         );
     }
 

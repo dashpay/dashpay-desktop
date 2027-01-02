@@ -508,7 +508,7 @@ fn a_cancel_runs_under_the_moves_own_flow() {
     w.net.fund(w.address(0), 5 * DASH);
     let held = w.held_move(one());
     let q = w.cancel_quote_of(&held.id).unwrap();
-    let grants = vec![w.f.grant(q.credits)];
+    let grants = vec![w.payout_grant(q.credits)];
     let source = Some(crate::platform::PaymentSource::Platform);
     let lease = (w.f.engine)
         .block_on(

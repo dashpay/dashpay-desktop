@@ -3871,6 +3871,7 @@ fn a_repair_refusal_has_a_code_and_says_whether_it_passes() {
         (F::CallRunning, "call_running", true),
         (F::JournalUnavailable, "journal_unavailable", true),
         (F::SpendUnsettled(txid(1)), "spend_unsettled", true),
+        (F::SpendAbandonable(txid(1)), "spend_unsettled", true),
         (F::OwnLockUnconfirmed(txid(1)), "spend_unsettled", true),
         (F::LockInputsSpent(txid(1)), "lock_inputs_spent", false),
         (F::MissesSignedLock(txid(1)), "misses_signed_lock", false),

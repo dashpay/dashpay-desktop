@@ -461,7 +461,7 @@ impl NetworkSession {
 
     /// The exit from an out session (§9.3, D26; MG-10 §4.4 changes 2 and
     /// 4): every reserved coin the wallet holds unspent, spent to one fresh
-    /// change address of its own (charged the relay minimum of that spend),
+    /// change address of its own (charged the fee of that spend),
     /// only when [`super::recovery::AbandonCoins::Usable`], so it takes every
     /// input an earlier abandon spend took and conflicts with all of them.
     /// `abandon_txid`, its bytes and its `abandon_log` entry are saved

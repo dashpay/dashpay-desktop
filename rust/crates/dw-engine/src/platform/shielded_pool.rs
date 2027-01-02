@@ -2163,6 +2163,14 @@ async fn unshield_plan_source(
     Ok((account, spend_quote(credits, fee, Some(duffs))))
 }
 
+/// Whether an unshield to the Core address `to` stays in the wallet.
+pub(crate) async fn pays_itself(lib: &impl ShieldedLib, to: &str) -> Result<bool, ShieldedError> {
+    let Ok(address) = core_address(lib.network(), to) else {
+        return Ok(false);
+    };
+    Ok(lib.owns_core_address(&address).await?)
+}
+
 pub(crate) async fn unshield_quote(
     lib: &impl ShieldedLib,
     credits: u64,
@@ -3091,6 +3099,7 @@ pub(super) async fn send_token(
     token_settled(session, wallet, lib).await?;
     // The signing window's limit counts DASH, not tokens.
     session.require_asked(grant).map_err(PlatformError::from)?;
+    session.grant_pays(wallet, grant, None)?;
     spend(session, wallet, lib, (0, None), grant, &to, [0; MEMO_BYTES]).await?;
     Ok(())
 }
@@ -3484,9 +3493,9 @@ async fn shield_max_gate(
 /// What a Core Max into the pool of `pool_fee` takes and buys, the funding
 /// accounts read under `fence` (`core_max.rs`). With `include_mixed`, the
 /// mixed leg is what "Move mixed coins" to Shielded drains, refused as that
-/// drain refuses (a held or unconfirmed CoinJoin coin, a leg below the
-/// floor) except for too many coins, which that move combines first; each
-/// leg is its own shield, so each pays the pool fee.
+/// drain refuses (a held or unconfirmed CoinJoin coin) except for too many
+/// coins, which that move combines first, and for a leg below the floor, which
+/// stays where it is; each leg is its own shield, so each pays the pool fee.
 async fn shield_max_plan(
     lib: &impl ShieldedLib,
     pool_fee: u64,
@@ -3496,13 +3505,15 @@ async fn shield_max_plan(
 ) -> Result<(ShieldQuote, MaxPlan), ShieldedError> {
     let floor = super::shield_drain::drain_floor(pool_fee);
     let mut read = lib.core_coins(fence).await?;
-    let drain = match include_mixed {
+    let mut drain = match include_mixed {
         true => lib.drain_coins(fence).await?,
         false => Vec::new(),
     };
     if !drain.is_empty() {
         match super::shield_drain::plan_of_max(&drain, pool_fee) {
             Ok(_) | Err(ShieldedError::TooManyInputs { .. }) => {}
+            // Too little to pay for its move: it stays, and the rest goes.
+            Err(ShieldedError::BelowMinimum { .. }) if !read.coins.is_empty() => drain.clear(),
             Err(refused) => return Err(refused),
         }
         let drained: u64 = drain.iter().map(|c| c.value).sum();
@@ -3513,10 +3524,10 @@ async fn shield_max_plan(
         });
         read.coins.extend(mixed);
     }
-    let both =
-        read.coins.iter().any(|c| c.fully_mixed) && read.coins.iter().any(|c| !c.fully_mixed);
-    let shields = if both { 2 } else { 1 };
     let plan = core_max::plan(read, floor, expected)?;
+    let both =
+        plan.coins.iter().any(|c| c.fully_mixed) && plan.coins.iter().any(|c| !c.fully_mixed);
+    let shields = if both { 2 } else { 1 };
     let pool_fees = pool_fee.saturating_mul(shields);
     let quote = ShieldQuote {
         payment_plan: None,

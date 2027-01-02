@@ -8,7 +8,7 @@ import * as cmd from "../api/generated/commands";
 import type { AppEvent } from "../api/generated/commands";
 import { coinjoinView, resumeView } from "../coinjoin/model";
 import { corePools } from "../format/homeBalance";
-import { COINJOIN_LIMITS, coinjoinStatusOf } from "./coinjoin";
+import { COINJOIN_LIMITS, coinjoinStatusOf, mixedMoveBrings } from "./coinjoin";
 import { installFixture, type FixtureHandle } from "./index";
 import { restarted } from "./registration";
 import { buildWorld, FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W, type ScenarioName } from "./scenarios";
@@ -33,6 +33,18 @@ async function events() {
 const coinJoinEvents = (seen: AppEvent[]) => seen.filter((e) => e.kind === "coinJoin").map((e) => (e.kind === "coinJoin" ? e.walletId : null));
 
 describe("fixture CoinJoin", () => {
+  it("prices a move to Shielded as the engine does: more coins than one lock takes are combined first", () => {
+    const coin = fixture.world.wallets[0].coins[0];
+    const fee = (n: number) => n * 1_000_010 - (mixedMoveBrings(Array.from({ length: n }, () => ({ ...coin, amount: 1_000_010 }))) ?? 0);
+    expect([0, 1, 50, 51, 120, 501].map(fee)).toEqual([0, 23_000, 753_100, 782_200, 1_803_400, 7_461_500]);
+    // 51 coins of 15,300 are combined for 759,200 duffs, and the 21,100 left pay for no lock.
+    const small = (amount: number) => mixedMoveBrings(Array.from({ length: 51 }, () => ({ ...coin, amount })));
+    expect([15_300, 15_533, 15_534].map(small)).toEqual([null, null, 10_034]);
+    // What the lock leaves out isn't combined for it either: no second transaction.
+    const big = Array.from({ length: 500 }, () => ({ ...coin, amount: 1_000_010 }));
+    expect(mixedMoveBrings([...big, { ...coin, amount: 14_900 }])).toBe(mixedMoveBrings(big));
+  });
+
   it("answers dw-coinjoin's limits and defaults", async () => {
     expect(await cmd.coinjoinLimits()).toEqual(COINJOIN_LIMITS);
     expect(await cmd.coinjoinSettings()).toEqual(COINJOIN_LIMITS.defaults);
@@ -139,7 +151,7 @@ describe("stopped-mixing scenarios: Home's Mixing tile is there, and says Resume
     ["coinjoin-resume", "resume", null],
     ["coinjoin-resume-syncing", "resume", "Mixing resumes once the wallet has synced."],
     ["coinjoin-resume-disabled", "settings", "CoinJoin is turned off in Settings ▸ CoinJoin."],
-    ["coinjoin-resume-too-little", "tooLittle", "You need at least 0.00140001 tDASH to mix."],
+    ["coinjoin-resume-too-little", "tooLittle", "You need at least 0.00162601 tDASH to mix."],
     [
       "coinjoin-resume-held",
       "held",

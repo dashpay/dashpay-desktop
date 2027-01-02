@@ -5,6 +5,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as cmd from "../api/generated/commands";
+import type { PlatformPaymentTarget, WithdrawAmount, WithdrawQuote } from "../api/generated/types";
 import { IDENTITY } from "./dashpay";
 import { installFixture } from "./index";
 import { FIXTURE_WALLET_ID, type ScenarioName } from "./scenarios";
@@ -131,9 +132,21 @@ describe("contest_status (DP1-04's call, DP1-10 R1–R5)", () => {
 
 describe("credits withdrawal (DP6-02)", () => {
   const TO = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
-  async function credits(maxCredits: string) {
-    return (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits }, W, { kind: "passphrase", passphrase: "demo" })).id;
+  const named = (amount: WithdrawAmount, to = TO): PlatformPaymentTarget => ({ kind: "withdrawal", identity: A, to, amount });
+  const all = (q: WithdrawQuote) => quotedAmount({ kind: "all" }, q.credits, q.grant);
+  async function credits(maxCredits: string, to?: PlatformPaymentTarget) {
+    return (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits, ...(to && { to }) }, W, { kind: "passphrase", passphrase: "demo" })).id;
   }
+
+  it("pays only under a grant issued for this withdrawal", async () => {
+    install("dashpay-registered");
+    const quote = await cmd.creditsWithdrawQuote(W, A, { kind: "all" });
+    const { grant } = quote;
+    const plain = (await cmd.authorize({ kind: "platformOp", ...grant }, W, { kind: "passphrase", passphrase: "demo" })).id;
+    const others = [plain];
+    for (const to of [named(all(quote), "other"), named({ kind: "all" }), named({ kind: "credits", credits: quote.credits })]) others.push(await credits(grant.maxCredits, to));
+    for (const id of others) expect(await code(cmd.creditsWithdraw(W, A, TO, all(quote), id))).toBe("platform.grant_invalid");
+  });
 
   it("Max keeps the fee in reserve in whole duffs; withdraws under the quote's grant and lists the document", async () => {
     install("dashpay-registered");
@@ -141,12 +154,11 @@ describe("credits withdrawal (DP6-02)", () => {
     const quote = await cmd.creditsWithdrawQuote(W, A, { kind: "all" });
     expect(BigInt(quote.credits)).toBe(balance - WITHDRAW_RULES.fee - ((balance - WITHDRAW_RULES.fee) % 1000n));
     expect(quote.grant).toEqual({ maxDuffs: 0, maxCredits: String(BigInt(quote.credits) + WITHDRAW_RULES.fee) });
-    expect(await code(cmd.creditsWithdraw(W, A, TO, quotedAmount({ kind: "all" }, quote.credits, quote.grant), await credits("1")))).toBe("platform.grant_exceeded");
+    expect(await code(cmd.creditsWithdraw(W, A, TO, all(quote), await credits("1", named(all(quote)))))).toBe("platform.grant_exceeded");
     // Everything without its figures, or with others than it comes to now: refused before the grant.
-    const kept = await credits(quote.grant.maxCredits);
     for (const other of [{ kind: "all" } as const, quotedAmount({ kind: "all" }, String(BigInt(quote.credits) - 1000n), quote.grant)])
-      expect(await code(cmd.creditsWithdraw(W, A, TO, other, kept))).toBe("credits.quote_changed");
-    const outcome = await cmd.creditsWithdraw(W, A, TO, quotedAmount({ kind: "all" }, quote.credits, quote.grant), await credits(quote.grant.maxCredits));
+      expect(await code(cmd.creditsWithdraw(W, A, TO, other, await credits(quote.grant.maxCredits, named(other))))).toBe("credits.quote_changed");
+    const outcome = await cmd.creditsWithdraw(W, A, TO, all(quote), await credits(quote.grant.maxCredits, named(all(quote))));
     expect(outcome).toMatchObject({ credits: quote.credits, expectedDuffs: quote.expectedDuffs, withdrawal: withdrawalId(1) });
     expect(BigInt(outcome.remainingCredits!)).toBe(balance - BigInt(quote.credits) - WITHDRAW_RULES.fee);
     expect((await cmd.identities(W))[0].balance).toBe(outcome.remainingCredits);
@@ -158,7 +170,8 @@ describe("credits withdrawal (DP6-02)", () => {
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "credits", credits: "1000" }))).toBe("credits.withdrawal_out_of_range");
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "credits", credits: "50000000000001" }))).toBe("credits.withdrawal_out_of_range");
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "credits", credits: "184400000000" }))).toBe("platform.insufficient_credits");
-    expect(await code(cmd.creditsWithdraw(W, A, "Xmainnet", { kind: "all" }, await credits("1")))).toBe("invalid_argument");
+    const amount = { kind: "credits", credits: "1000000000" } as const;
+    expect(await code(cmd.creditsWithdraw(W, A, "Xmainnet", amount, await credits("1", named(amount, "Xmainnet"))))).toBe("invalid_argument");
     install("dashpay-low-credits");
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "all" }))).toBe("platform.insufficient_credits");
   });
@@ -166,9 +179,9 @@ describe("credits withdrawal (DP6-02)", () => {
   it("an unanswered broadcast: unknown when its document is not found, landed when it is", async () => {
     install("dashpay-withdraw-lost");
     const q = await cmd.creditsWithdrawQuote(W, A, { kind: "all" });
-    expect(await code(cmd.creditsWithdraw(W, A, TO, quotedAmount({ kind: "all" }, q.credits, q.grant), await credits(q.grant.maxCredits)))).toBe("platform.broadcast_unknown");
+    expect(await code(cmd.creditsWithdraw(W, A, TO, all(q), await credits(q.grant.maxCredits, named(all(q)))))).toBe("platform.broadcast_unknown");
     install("dashpay-withdraw-landed");
-    const landed = await cmd.creditsWithdraw(W, A, TO, quotedAmount({ kind: "all" }, q.credits, q.grant), await credits(q.grant.maxCredits));
+    const landed = await cmd.creditsWithdraw(W, A, TO, all(q), await credits(q.grant.maxCredits, named(all(q))));
     expect(landed.remainingCredits).toBeNull();
   });
 

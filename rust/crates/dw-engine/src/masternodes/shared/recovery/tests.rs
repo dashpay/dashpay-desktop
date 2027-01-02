@@ -229,7 +229,7 @@ fn the_value_check_boundary_and_the_n_input_fee() {
     assert!(spend_fee(2) > spend_fee(1));
     assert_eq!(
         spend_fee(2),
-        fee_for(FeeRate::new(MIN_FEE_PER_KB), tx_size(2, &[25], 0)).unwrap()
+        fee_for(FeeRate::new(RECOMMENDED_FEE_PER_KB), tx_size(2, &[25], 0)).unwrap()
     );
 }
 
