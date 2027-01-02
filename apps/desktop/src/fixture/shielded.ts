@@ -8,7 +8,7 @@ import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierSta
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
-import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, sweptCoins } from "./coinjoin";
+import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixedMoveBrings, mixerBusy, SHIELD_LOCK_FLOOR, SHIELD_LOCK_INPUTS, sweepToLock } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, requireNamed, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
@@ -393,43 +393,43 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const heldDuffs = said.reduce((n, u) => n + u.amount, 0);
   const heldReason = (["userLocked", "masternode", "reserved"] as const).find((reason) => said.some((u) => (u.masternodeHeld ? "masternode" : u.reserved ? "reserved" : "userLocked") === reason));
   const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u) && u.amount > LOCK_INPUT_FEE);
-  const coreFinal = main.filter(isFinal);
+  let coreFinal = main.filter(isFinal);
   if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
   // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
   // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move:
   // to Shielded each leg bounds its own fee and the input cap is the core leg's; to Platform one lock follows the sweep,
-  // of its outputs and the core coins, unless it brings nothing worth a lock.
-  const sweep = () => {
-    const coins = w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
-    return sweptCoins(coins).length > 0 ? coins : [];
-  };
+  // of its outputs and the core coins, unless it brings nothing worth a lock. To Shielded a leg that can't pay for its
+  // own move is left where the other can (`legs_that_pay`).
+  const sweep = sweepToLock(includeMixed && domain === "credits" ? w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked) : []);
   const drain = () => {
     const coins = coinJoinMovable(w, world);
     if (coins.some((u) => u.userLocked && !u.reserved)) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: "userLocked" });
     if (coins.some((u) => u.reserved)) raise(`${domain}.coins_locked`, "coins reserved", { kind: "reason", reason: "reserved" });
     const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
     if (unconfirmed > 0) raise(`${domain}.coins_unconfirmed`, `${unconfirmed} mixed coins are not confirmed yet`, { kind: "number", value: unconfirmed });
-    if (coins.length > 0 && coins.length <= SHIELD_LOCK_INPUTS && coins.reduce((n, u) => n + u.amount, 0) - drainFee(coins.length) < floor) raise(`${domain}.below_minimum`, "below the minimum", { kind: "number", value: floor });
-    return coins;
+    if (coins.length === 0 || mixedMoveBrings(coins, floor) !== null) return coins;
+    // Too little to pay for its move: it stays, and the rest goes.
+    if (coreFinal.length === 0) raise(`${domain}.below_minimum`, "below the minimum", { kind: "number", value: floor });
+    return [];
   };
-  const mixedFinal = includeMixed ? (domain === "shielded" ? drain() : sweep()) : [];
+  const mixedFinal = includeMixed ? (domain === "shielded" ? drain() : sweep.coins) : [];
+  const pays = coreFinal.reduce((n, u) => n + u.amount, 0) - drainFee(coreFinal.length) >= floor;
+  if (domain === "shielded" && mixedFinal.length > 0 && !pays) coreFinal = [];
   const final = [...coreFinal, ...mixedFinal];
   const coinSet = final.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`).sort().join(",");
-  const mixedDuffs = mixedFinal.reduce((n, u) => n + u.amount, 0);
-  const swept = domain === "credits" ? sweptCoins(mixedFinal) : [];
-  const capped = coreFinal.length + swept.length;
+  const mixedDuffs = mixedFinal.reduce((n, u) => n + u.amount, 0) - sweep.stays;
+  const capped = coreFinal.length + sweep.toLock.length;
   if (capped > SHIELD_LOCK_INPUTS) raise(`${domain}.too_many_inputs`, "too many inputs", { kind: "number", value: capped });
-  const totalDuffs = final.reduce((n, u) => n + u.amount, 0);
-  const batched = (n: number) => Array.from({ length: Math.ceil(n / SHIELD_LOCK_INPUTS) }, (_, i) => drainFee(Math.min(SHIELD_LOCK_INPUTS, n - i * SHIELD_LOCK_INPUTS))).reduce((a, b) => a + b, 0);
+  const totalDuffs = final.reduce((n, u) => n + u.amount, 0) - sweep.stays;
   const feeOf = (core: number) => {
-    if (domain === "credits") return mixedDuffs - swept.reduce((a, b) => a + b, 0) + drainFee(core + swept.length);
-    return mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core);
+    if (domain === "credits") return mixedDuffs - sweep.toLock.reduce((a, b) => a + b, 0) + drainFee(core + sweep.toLock.length);
+    return mixedFinal.length ? mixedDuffs - (mixedMoveBrings(mixedFinal, floor) ?? 0) + (core > 0 ? drainFee(core) : 0) : drainFee(core);
   };
   const feeDuffs = feeOf(coreFinal.length);
   const duffs = Math.max(0, totalDuffs - feeDuffs);
-  const leftDuffs = w.coins.filter((u) => !funding.includes(u) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);
-  const arriving = main.filter((u) => !final.includes(u));
+  const leftDuffs = w.coins.filter((u) => (!funding.includes(u) || (coreFinal.length === 0 && main.includes(u) && isFinal(u))) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, sweep.stays);
+  const arriving = main.filter((u) => !isFinal(u));
   const arrivingDuffs = arriving.reduce((n, u) => n + u.amount, 0);
   if (duffs < floor) {
     const inputs = coreFinal.length + arriving.length;
@@ -450,8 +450,7 @@ function shieldQuoteOf(ctx: Ctx, walletId: string, amount: FundAmount): ShieldQu
   if (!s.ready) raise("platform.unavailable", "the fixture account is not established yet");
   const blocking = s.pendingShields.find((p) => !p.consumptionUnknown);
   if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
-  const min = Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF) + 1;
-  const p = coreMaxPlan(ctx.world, walletId, "shielded", min, amount.kind === "allWithMixed");
+  const p = coreMaxPlan(ctx.world, walletId, "shielded", SHIELD_LOCK_FLOOR, amount.kind === "allWithMixed");
   const poolFees = POOL_FEE_CREDITS * BigInt(p.locks);
   return { duffs: p.duffs, feeDuffs: p.feeDuffs, totalDuffs: p.totalDuffs, poolFeeCredits: String(poolFees), credits: String(BigInt(p.duffs) * CREDITS_PER_DUFF - poolFees), grant: { maxDuffs: p.totalDuffs, maxCredits: "0" }, max: p.max };
 }
@@ -469,13 +468,12 @@ function drainQuote(ctx: Ctx, walletId: string, call: string): { quote: MixedShi
   const unconfirmed = coins.filter((u) => u.confirmations === 0).length;
   if (unconfirmed > 0) raise(SHIELDED_CODES.coinsUnconfirmed, `${unconfirmed} mixed coins are not confirmed yet`, { kind: "number", value: unconfirmed });
   if (coins.length === 0) raise(SHIELDED_CODES.nothingToMove, "fixture: the CoinJoin account has nothing to drain");
+  if (mixedMoveBrings(coins) === null) raise(SHIELDED_CODES.belowMinimum, "below the minimum", { kind: "number", value: SHIELD_LOCK_FLOOR });
   if (coins.length > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: coins.length });
   const totalDuffs = coins.reduce((n, u) => n + u.amount, 0);
   const fullyMixedDuffs = coins.filter((u) => (u.coinjoinRounds ?? 0) >= ctx.world.coinjoin.settings.rounds).reduce((n, u) => n + u.amount, 0);
   const feeDuffs = drainFee(coins.length);
   const duffs = totalDuffs - feeDuffs;
-  const min = Number(POOL_FEE_CREDITS / CREDITS_PER_DUFF) + 1;
-  if (duffs < min) raise(SHIELDED_CODES.belowMinimum, "below the minimum", { kind: "number", value: min });
   const credits = String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS);
   const quote = { inputs: coins.length, totalDuffs, feeDuffs, duffs, poolFeeCredits: String(POOL_FEE_CREDITS), credits, fullyMixedDuffs, notFullyMixedDuffs: totalDuffs - fullyMixedDuffs };
   return { quote, coins };

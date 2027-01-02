@@ -23,10 +23,6 @@ pub const COLLATERAL_AMOUNT: u64 = SMALLEST_DENOMINATION / 10;
 /// Largest collateral (`GetMaxCollateralAmount`), 0.0004 DASH.
 pub const MAX_COLLATERAL_AMOUNT: u64 = COLLATERAL_AMOUNT * 4;
 
-/// Balance needed to start mixing (dash-qt `overviewpage.cpp`): smallest
-/// denomination plus the largest collateral, 0.00140001 DASH.
-pub const MIN_MIXING_BALANCE: u64 = SMALLEST_DENOMINATION + MAX_COLLATERAL_AMOUNT;
-
 /// Inputs per entry (`COINJOIN_ENTRY_MAX_SIZE`).
 pub const ENTRY_MAX_INPUTS: usize = 9;
 
@@ -51,8 +47,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn minimum_balance_is_the_dash_qt_constant() {
-        assert_eq!(MIN_MIXING_BALANCE, 140_001);
+    fn the_amounts_are_dash_cores() {
         assert_eq!(COLLATERAL_AMOUNT, 10_000);
         assert_eq!(MAX_COLLATERAL_AMOUNT, 40_000);
         assert!(is_denominated(100_001) && !is_denominated(100_000));

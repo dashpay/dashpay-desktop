@@ -313,10 +313,9 @@ impl WalletCoin {
         )
     }
 
-    /// Whether the coin costs an asset lock as much as it brings: every lock
-    /// leaves it out.
+    /// [`crate::fees::costs_a_lock`] of the coin.
     pub(crate) fn costs_a_lock(&self) -> bool {
-        self.utxo.value() <= crate::fees::LOCK_INPUT_FEE
+        crate::fees::costs_a_lock(self.utxo.value())
     }
 
     pub(crate) fn asset_lock_selectable(&self, height: u32) -> bool {

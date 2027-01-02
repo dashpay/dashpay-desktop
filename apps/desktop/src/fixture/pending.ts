@@ -126,7 +126,7 @@ export interface PlatformWorld {
   nextFund: FundResult;
   /** An add's payment may have been sent: the next ones are refused `platform.broadcast_unknown` until
    * Repair settles it. */
-  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted";
+  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted" | "abandonable";
   /** An add left waiting for its proof gets it this long after (ms): it turns ready. */
   fundProofAfterMs?: number;
   /** When each waiting add gets its proof (ms since the epoch). */

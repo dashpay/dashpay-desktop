@@ -11,7 +11,7 @@ const status = (over: { state?: CoinJoinStatus["state"]; averageRounds?: number 
   return {
     state,
     progress: { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds },
-    balances: { anonymizable: 0, denominated: 0, normalizedAnonymized: 0, fullyMixed: 0, poolBalance: 0, mixedBalance: 0, mixingBalance: 0, used: false, mixableUnfinished: 0, coinjoinAccount: 0, heldFromMixing: 0, plainMixable: 0, ...balances },
+    balances: { anonymizable: 0, denominated: 0, normalizedAnonymized: 0, fullyMixed: 0, poolBalance: 0, mixedBalance: 0, mixingBalance: 0, used: false, mixableUnfinished: 0, coinjoinAccount: 0, coinjoinMovable: 0, heldFromMixing: 0, heldReturnable: 0, plainMixable: 0, ...balances },
   } as CoinJoinStatus;
 };
 
@@ -48,7 +48,7 @@ describe("Activity's offered types", () => {
   it("CoinJoin comes from the status once mixing has run, with no row loaded", () => {
     expect(hasMixed(status())).toBe(false);
     expect(hasMixed(status({ anonymizable: 5, plainMixable: 5, poolBalance: 0 }))).toBe(false);
-    for (const over of [{ state: "mixing" as const }, { state: "stopping" as const }, { used: true }, { mixedBalance: 1 }, { mixingBalance: 1 }, { coinjoinAccount: 1 }, { denominated: 1 }, { fullyMixed: 1 }, { averageRounds: 0.5 }]) {
+    for (const over of [{ state: "mixing" as const }, { state: "stopping" as const }, { used: true }, { mixedBalance: 1 }, { mixingBalance: 1 }, { coinjoinAccount: 1, coinjoinMovable: 1 }, { denominated: 1 }, { fullyMixed: 1 }, { averageRounds: 0.5 }]) {
       expect(hasMixed(status(over)), JSON.stringify(over)).toBe(true);
       expect([...typesSeen([], [], status(over))]).toEqual(["mixing"]);
     }

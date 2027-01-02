@@ -3,16 +3,19 @@
 // figures never disagree unexplained. Home's figure is drawn as Overview draws it.
 
 import { useQuery } from "@tanstack/react-query";
-import type { NetworkInfo } from "../api/generated/types";
+import type { NetworkInfo, Utxo } from "../api/generated/types";
 import { keys, useBackend, useBalance, useHeroSync, useUtxos } from "../api/queries";
 import { useUi } from "../app/ui";
 import { useCoinJoinStatus } from "../coinjoin/queries";
 import { useDisplay } from "../format/display";
 import { homeBalance } from "../format/homeBalance";
-import { arrivingDuffs, coreGap, coreGapParts, coreGapText, type CoreGapPart } from "../format/spendable";
+import { arrivingCoins, arrivingDuffs, coreGap, coreGapParts, coreGapText, type CoreGapPart } from "../format/spendable";
 import { COIN_FEE_DUFFS, type DashElsewhere } from "../dashpay/status";
 import { coinJoinMoney, inCoinJoinText } from "./coinJoinMoney";
 import { t } from "../i18n";
+
+/** What a coin of the Dash wallet adds to a funding, whose lock pays to take it. */
+const paysIn = (coin: Utxo) => Math.max(0, coin.amount - COIN_FEE_DUFFS);
 
 /** What of Home's Dash figure `offered` leaves out, in parts (`coreGapParts`); `null` hides it (unread, or not
  * this source). The CoinJoin part is `coinJoinMoney`'s figure, with its action beside it where the screen offers it. */
@@ -29,7 +32,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   const { gap, parts, apart, status, amount, coins, read } = useGap(walletId, network, offered, "join");
   const free = status?.balances.coinjoinAccount ?? 0;
   const mixed = free > 0 || coins?.some((c) => (c.coinjoinAccount || c.coinjoinDenominated) && c.excluded === null && !c.dustLocked);
-  const canPlan = offered !== null && read && status?.state === "idle" && free > 0;
+  const canPlan = offered !== null && read && status?.state === "idle" && status.balances.coinjoinMovable > 0;
   const move = useQuery({
     queryKey: [...keys.coinsAll(walletId), "registrationMove", free],
     enabled: canPlan,
@@ -42,10 +45,12 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
   });
   if (offered === null || !read || (canPlan && move.isPending)) return undefined;
   const arriving = arrivingDuffs(coins);
+  // What a wallet without a coin to spend is quoted has the fee of its first one.
+  const paid = (duffs: number) => duffs + (duffs > 0 && offered === 0 ? COIN_FEE_DUFFS : 0);
   if (mixed) {
     let locked = 0;
     let reserved = 0;
-    let usableAfterRelease = 0;
+    let duffs = arrivingCoins(coins).reduce((n, c) => n + paysIn(c), status?.balances.coinjoinArrives ?? 0);
     let confirming = arriving;
     let blocked = false;
     for (const coin of coins ?? []) {
@@ -53,7 +58,7 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
       if (coin.reserved || coin.userLocked) {
         // A hold on even a small ordinary coin blocks the asset-lock builder.
         if (!coin.coinjoinAccount) blocked = true;
-        if (coin.coinjoinAccount || !coin.coinjoinDenominated) usableAfterRelease += coin.amount;
+        if (!coin.coinjoinAccount && !coin.coinjoinDenominated) duffs += paysIn(coin);
         if (coin.reserved) reserved += coin.amount;
         else locked += coin.amount;
       } else if (coin.coinjoinAccount && coin.confirmations === 0 && !coin.pendingUnproven) {
@@ -63,15 +68,15 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
     const planned = canPlan && move.isSuccess;
     const moveDuffs = planned && !blocked ? move.data : 0;
     const coinjoin = planned ? 0 : free;
-    const duffs = confirming + usableAfterRelease + (planned ? move.data : free);
     const text = coreGapText({ confirming, locked, reserved, coinjoin, denominated: 0, unavailable: 0 }, amount);
-    return { arriving, mixed, moveDuffs, held: text ? { duffs, text } : null };
+    return { arriving, mixed, moveDuffs, held: text ? { duffs: paid(duffs), text } : null };
   }
   const all = apart > 0 ? [...parts, { text: inCoinJoinText(amount(apart)) }] : parts;
-  const duffs = apart + (gap ? Object.values(gap).reduce((n, part) => n + part, 0) : 0);
+  const waiting = (coins ?? []).filter((c) => c.excluded === null && !c.dustLocked && (c.reserved || c.userLocked || (c.confirmations === 0 && !c.instantLocked)));
+  const duffs = Math.max(0, apart + (gap ? Object.values(gap).reduce((n, part) => n + part, 0) : 0) - waiting.length * COIN_FEE_DUFFS);
   return {
     arriving,
-    held: all.length > 0 ? { duffs, text: all.map((p) => p.text).join(t("home.core.separator")) } : null,
+    held: all.length > 0 ? { duffs: paid(duffs), text: all.map((p) => p.text).join(t("home.core.separator")) } : null,
   };
 }
 
