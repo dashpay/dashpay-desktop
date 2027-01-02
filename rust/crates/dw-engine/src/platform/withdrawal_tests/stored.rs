@@ -935,6 +935,7 @@ fn a_saved_success_of_a_network_started_over_is_forgotten() {
         (Testnet, HOUR - 60, true),
         (Mainnet, HOUR, true),
     ] {
+        let case = format!("{network:?} {secs}");
         let w = World::on(network, 20 * DASH);
         let out = w.undelivered(false);
         let name = out.name();
@@ -944,7 +945,7 @@ fn a_saved_success_of_a_network_started_over_is_forgotten() {
         w.net.used.lock().unwrap().clear();
         w.net.documents.lock().unwrap().clear();
         match told {
-            true => assert_eq!(landed_name(w.ask()), name, "{network:?} {secs}"),
+            true => assert_eq!(landed_name(w.ask()), name, "{case}"),
             false => drop(w.ask().unwrap()),
         }
     }
