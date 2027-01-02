@@ -38,12 +38,12 @@ impl World {
         self.f.engine.block_on(decided).unwrap()
     }
 
-    fn age(&self, secs: i64) {
+    pub(super) fn age(&self, secs: i64) {
         age(&self.f.s, self.f.wallet, secs);
     }
 
     /// Writes `sql` into the wallet's database, past the app.
-    fn sql(&self, sql: &str) {
+    pub(super) fn sql(&self, sql: &str) {
         let path = self.f.s.data_dir().join(dw_appdb::APP_DB_FILE);
         rusqlite::Connection::open(path)
             .unwrap()
@@ -896,7 +896,8 @@ fn a_row_that_can_not_be_removed_is_told_once_more() {
 }
 
 /// The same signed again at the nonce of one that went through, on an answer of Platform
-/// from before it: it is that one that went through, not this one. Its row stays then.
+/// from before it, with nothing kept of the nonce: it is that one that went through, not
+/// this one. Its row stays then.
 /// Mutant: take the earlier one's document for this one's.
 #[test]
 fn one_that_went_through_is_not_taken_for_a_later_one() {
@@ -904,6 +905,7 @@ fn one_that_went_through_is_not_taken_for_a_later_one() {
     let (state, _) = w.net.snapshot();
     let first = w.undelivered(false);
     let name = first.name();
+    w.sql("DELETE FROM settings_kv WHERE key LIKE 'platform_identity/used_nonce/%';");
     restart(&w);
     w.net.lag_for((state, 0), 1);
     *w.net.stale_reads.lock().unwrap() = 1;

@@ -52,6 +52,7 @@ use super::lease::session::HeldKey;
 use super::lease::{Lease, SignatureCount};
 use super::requests::{UpdateFailed, leased, write_permit};
 use super::signers::VaultIdentitySigner;
+use super::used_nonce;
 use super::withdrawal::{KeyChangeWaits, key_change_nonce, takes};
 use crate::{
     ConnectStep, ConnectStepStatus, DashNetwork, EngineError, EngineEvent, NetworkSession, WalletId,
@@ -1888,10 +1889,7 @@ pub(crate) async fn pending_disconnects_for_identity(
                 let observed_height = c.observed_height;
                 c.nonce
                     .filter(|&n| {
-                        pending_nonce != Some(n)
-                            && !session
-                                .withdrawal_nonces
-                                .disconnect_nonce_spent(identity, n)
+                        pending_nonce != Some(n) && !session.withdrawal_nonces.is_used(identity, n)
                     })
                     .map(|n| {
                         (
@@ -1935,29 +1933,21 @@ pub(crate) async fn clear_spent_conflict_nonces(
         }
     };
     let mut changed = false;
-    let mut cleared = Vec::new();
     for r in &mut all {
         if r.identity != owner {
             continue;
         }
         if let Some(c) = &mut r.last_conflict
             && let Some(k) = c.nonce
-            && (session
-                .withdrawal_nonces
-                .disconnect_nonce_spent(identity, k)
+            && (session.withdrawal_nonces.is_used(identity, k)
                 || (k <= tip && !super::withdrawal::takes(nonce_state, k, identity)))
         {
             c.clear_nonce();
             changed = true;
-            cleared.push(k);
         }
     }
     if changed {
-        for k in cleared {
-            session
-                .withdrawal_nonces
-                .note_disconnect_nonce_spent(identity, k);
-        }
+        used_nonce::learn(session, wallet, identity, nonce_state).await;
         match serde_json::to_string(&all) {
             Ok(value) => {
                 let scope = dw_appdb::local_scope(&wallet.to_string());
@@ -1996,9 +1986,7 @@ pub(super) async fn put_record(
         if let Some(conflict) = &mut record.last_conflict
             && let Some(nonce) = conflict.nonce
             && let Ok(identity) = parse_identity(&record.identity)
-            && session
-                .withdrawal_nonces
-                .disconnect_nonce_spent(identity, nonce)
+            && session.withdrawal_nonces.is_used(identity, nonce)
         {
             conflict.clear_nonce();
         }
@@ -2167,7 +2155,7 @@ pub(crate) async fn approve(
                 || r.last_conflict
                     .as_ref()
                     .and_then(|c| c.nonce)
-                    .is_some_and(|k| !session.withdrawal_nonces.disconnect_nonce_spent(id, k)))
+                    .is_some_and(|k| !session.withdrawal_nonces.is_used(id, k)))
     }) {
         return Err(ConnectError::Failed {
             failure: ConnectFailure::NotConfirmed,
@@ -2329,7 +2317,7 @@ pub(crate) async fn approve(
         let landed = confirm(net, wallet, id, &plan.add, &disable).await;
         // Also where it was accepted: another device can have added the same keys.
         if !unsent && let Ok((state, _)) = net.identity_nonce(id).await {
-            nonces.note_used(id, nonce, state);
+            used_nonce::learn(session, wallet_id, id, state).await;
         }
         if !landed {
             return Err(match written {
@@ -3313,7 +3301,7 @@ pub(crate) async fn disconnect(
     }
     if let Some(c) = &mut record.last_conflict
         && let Some(k) = c.nonce
-        && session.withdrawal_nonces.disconnect_nonce_spent(id, k)
+        && session.withdrawal_nonces.is_used(id, k)
     {
         c.clear_nonce();
     }
@@ -3370,9 +3358,7 @@ pub(crate) async fn disconnect(
             && pending.nonce <= tip
             && !super::withdrawal::takes(state, pending.nonce, id)
         {
-            session
-                .withdrawal_nonces
-                .note_disconnect_nonce_spent(id, pending.nonce);
+            used_nonce::learn(session, wallet_id, id, state).await;
             if let Some(conflict) = &mut record.last_conflict {
                 conflict.clear_nonce();
             }
@@ -3423,9 +3409,7 @@ pub(crate) async fn disconnect(
             let observed_tip = reserved.map(|_| nonce_state & IDENTITY_NONCE_VALUE_FILTER);
             let observed_height = reserved.map(|_| id_height.max(nonce_height));
             if reserved.is_none() {
-                session
-                    .withdrawal_nonces
-                    .note_disconnect_nonce_spent(id, pending.nonce);
+                used_nonce::learn(session, wallet_id, id, nonce_state).await;
             }
             record.pending_disconnect = None;
             record.last_conflict = Some(DisconnectConflictInfo {
@@ -3468,9 +3452,7 @@ pub(crate) async fn disconnect(
                     observed_debit = ?observed_debit,
                     "app connect disconnect retired after spent nonce at consistent height"
                 );
-                session
-                    .withdrawal_nonces
-                    .note_disconnect_nonce_spent(id, pending.nonce);
+                used_nonce::learn(session, wallet_id, id, nonce_state).await;
                 record.pending_disconnect = None;
                 record.last_conflict = Some(DisconnectConflictInfo {
                     transition_hash: pending.transition_hash,
@@ -3569,9 +3551,7 @@ pub(crate) async fn disconnect(
                 let observed_tip = reserved.map(|_| tip2);
                 let observed_height = reserved.map(|_| id_height2.max(nonce_height2));
                 if reserved.is_none() {
-                    session
-                        .withdrawal_nonces
-                        .note_disconnect_nonce_spent(id, pending.nonce);
+                    used_nonce::learn(session, wallet_id, id, nonce_state2).await;
                 }
                 record.pending_disconnect = None;
                 record.last_conflict = Some(DisconnectConflictInfo {
@@ -3784,9 +3764,7 @@ pub(crate) async fn disconnect(
             let observed_tip = reserved.map(|_| tip2);
             let observed_height = reserved.map(|_| id_height2.max(nonce_height2));
             if reserved.is_none() {
-                session
-                    .withdrawal_nonces
-                    .note_disconnect_nonce_spent(id, next_nonce);
+                used_nonce::learn(session, wallet_id, id, nonce_state2).await;
             }
             record.pending_disconnect = None;
             record.last_conflict = Some(DisconnectConflictInfo {

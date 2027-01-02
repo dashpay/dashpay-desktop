@@ -99,6 +99,7 @@ use super::money_gate::Subject;
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
 use super::unconfirmed::{self, Row, Undelivered, Write};
+use super::used_nonce::{self, used};
 use crate::{NetworkSession, WalletId};
 
 /// The Core fee rate the withdrawal asks for, in duffs per byte: Platform's
@@ -288,18 +289,24 @@ fn settled(result: Result<StateTransitionProofResult, dash_sdk::Error>) -> Resul
 }
 
 /// What the session knows of its identities' nonces past Platform's proved
-/// state (D24), beside what `unconfirmed.rs` stores. Not kept across a restart.
+/// state (D24), beside what `unconfirmed.rs` and `used_nonce.rs` store. Not kept
+/// across a restart itself.
 #[derive(Default)]
 pub(crate) struct WithdrawalNonces {
-    /// Past every write seen executed: a node behind it never hands back a nonce
-    /// this session saw used.
-    floors: Mutex<HashMap<Identifier, u64>>,
+    /// The nonces of each identity known to be used, and when that was known
+    /// (`used_nonce.rs`).
+    known: Mutex<HashMap<Identifier, (u64, u64)>>,
+    /// Whose kept ones are in there; since when where they can't be read.
+    loaded: Mutex<HashMap<(WalletId, Identifier), Option<u64>>>,
+    /// The nonce states Platform answers `used_nonce.rs` in a test, each with its
+    /// block's time; the last one stays.
+    #[cfg(test)]
+    pub(super) answers: Mutex<HashMap<Identifier, std::collections::VecDeque<(u64, u64)>>>,
     /// The nonces whose writes are decided: their stored rows count for nothing.
     settled: Mutex<HashSet<(WalletId, Identifier, u64)>>,
     /// Those of them that went through with their answer still on its way: their rows
     /// stay.
     undelivered: Mutex<HashSet<(WalletId, Identifier, u64)>>,
-    spent_disconnect_nonces: Mutex<HashSet<(Identifier, u64)>>,
     /// The nonce the last key change of an identity was signed at, unless
     /// nothing of it was sent.
     key_changes: Mutex<HashMap<Identifier, u64>>,
@@ -386,7 +393,7 @@ pub(super) async fn ownership(
             return Ok(NonceOwner::Behind);
         }
     }
-    if tip.saturating_add(1) < session.withdrawal_nonces.floor(id) {
+    if used_nonce::is_behind(session, wallet, id, state).await? {
         return Ok(NonceOwner::Behind);
     }
     Ok(owner)
@@ -496,12 +503,7 @@ pub(super) async fn key_change_nonce(
         let id = hex::encode(k.transition_hash);
         return Err(KeyChangeWaits::For { id });
     }
-    // One this session saw used is free only on a read from before that.
-    let nonces = &session.withdrawal_nonces;
-    if !takes(state, nonce, id)
-        || nonces.is_settled(wallet, id, nonce)
-        || nonces.disconnect_nonce_spent(id, nonce)
-    {
+    if !takes(state, nonce, id) {
         return Err(KeyChangeWaits::Behind);
     }
     Ok(nonce)
@@ -515,11 +517,46 @@ fn started_over(session: &NetworkSession, row: &Row) -> bool {
 }
 
 impl WithdrawalNonces {
-    /// Raises `id`'s nonce floor past `nonce` after a write at it executed.
-    pub(crate) fn advance_floor(&self, id: Identifier, nonce: u64) {
-        let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
-        let floor = floors.entry(id).or_default();
-        *floor = (*floor).max(nonce.saturating_add(1));
+    /// Keeps that the nonces are used that `state` shows so, known at `at`, in unix
+    /// seconds.
+    pub(super) fn learn(&self, id: Identifier, state: u64, at: u64) {
+        let mut all = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let (known, since) = all.entry(id).or_default();
+        let merged = used_nonce::merged(*known, state);
+        if merged != *known {
+            (*known, *since) = (merged, at.max(*since));
+        }
+    }
+
+    /// `id`'s nonces known to be used, as Platform's nonce state says them, and when
+    /// that was known.
+    pub(super) fn known(&self, id: Identifier) -> Option<(u64, u64)> {
+        let all = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        all.get(&id).copied()
+    }
+
+    /// What was known of `id` was of a test network before it was started over.
+    pub(super) fn drop_known(&self, id: Identifier) {
+        let mut all = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        all.remove(&id);
+    }
+
+    /// Whether what is kept of `id`'s used nonces is known here already.
+    pub(super) fn is_loaded(&self, wallet: WalletId, id: Identifier) -> bool {
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.get(&(wallet, id)).is_some_and(Option::is_none)
+    }
+
+    pub(super) fn loaded(&self, wallet: WalletId, id: Identifier) {
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.insert((wallet, id), None);
+    }
+
+    /// When this session noticed that what is kept can't be read, `now` the first
+    /// time.
+    pub(super) fn unread_since(&self, wallet: WalletId, id: Identifier, now: u64) -> u64 {
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        *(loaded.entry((wallet, id)).or_default()).get_or_insert(now)
     }
 
     /// A key change of `id` is signed at `nonce`: it may execute from now on.
@@ -545,26 +582,14 @@ impl WithdrawalNonces {
         all.get(&id).copied()
     }
 
-    pub(super) fn note_disconnect_nonce_spent(&self, id: Identifier, nonce: u64) {
-        self.advance_floor(id, nonce);
-        self.spent_disconnect_nonces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((id, nonce));
+    /// Whether `nonce` is known to be used.
+    pub(super) fn is_used(&self, id: Identifier, nonce: u64) -> bool {
+        (self.known(id)).is_some_and(|(known, _)| shows_used(known, nonce, id))
     }
 
-    pub(super) fn disconnect_nonce_spent(&self, id: Identifier, nonce: u64) -> bool {
-        self.spent_disconnect_nonces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(id, nonce))
-    }
-
-    /// Highest nonce floor recorded for `id` in this session (one past every
-    /// write seen executed or proven spent).
+    /// One past `id`'s newest nonce that is known to be used; 0: none is.
     pub(crate) fn floor(&self, id: Identifier) -> u64 {
-        let floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
-        floors.get(&id).copied().unwrap_or(0)
+        (self.known(id)).map_or(0, |(known, _)| used_nonce::newest(known) + 1)
     }
 
     /// `wallet`'s writes at `id`'s nonce `nonce` are decided.
@@ -603,24 +628,10 @@ impl WithdrawalNonces {
     #[cfg(test)]
     pub(crate) fn forget_all(&self) {
         self.undelivered.lock().unwrap().clear();
-        self.floors.lock().unwrap().clear();
+        self.known.lock().unwrap().clear();
+        self.loaded.lock().unwrap().clear();
         self.settled.lock().unwrap().clear();
-        self.spent_disconnect_nonces.lock().unwrap().clear();
         self.key_changes.lock().unwrap().clear();
-    }
-
-    /// Keeps that `nonce` is past where a read after a write at it, `state`, shows
-    /// it used, by that write or another. A retired Disconnect there is then spent.
-    pub(super) fn note_used(&self, id: Identifier, nonce: u64, state: u64) {
-        if nonce <= state & IDENTITY_NONCE_VALUE_FILTER && !takes(state, nonce, id) {
-            self.note_disconnect_nonce_spent(id, nonce);
-        }
-    }
-
-    /// `wallet`'s writes at `nonce` are decided, and it is used.
-    pub(super) fn executed(&self, wallet: WalletId, id: Identifier, nonce: u64) {
-        self.advance_floor(id, nonce);
-        self.settle(wallet, id, nonce);
     }
 }
 
@@ -634,6 +645,11 @@ pub(crate) fn takes(state: u64, k: u64, id: Identifier) -> bool {
     let tip = state & IDENTITY_NONCE_VALUE_FILTER;
     validate_identity_nonce_update(state, k, id).is_valid()
         && tip.saturating_sub(k) < MAX_MISSING_IDENTITY_REVISIONS
+}
+
+/// Whether `state` shows `nonce` used, or too far behind to be used any more.
+pub(super) fn shows_used(state: u64, nonce: u64, id: Identifier) -> bool {
+    nonce <= used_nonce::newest(state) && !takes(state, nonce, id)
 }
 
 /// Reads of a withdrawal's document before one recent enough decides: the
@@ -822,8 +838,22 @@ pub(super) async fn nonce_for(
     transfer: bool,
 ) -> Result<(u64, u64), CreditsError> {
     let nonces = &session.withdrawal_nonces;
-    let (state, height) = net.nonce_state(id).await?;
-    let tip = state & IDENTITY_NONCE_VALUE_FILTER;
+    // The SDK asks another node each time. With only older answers the last one is
+    // taken for what it is, below.
+    let mut tries = 0;
+    let (state, height, behind) = loop {
+        let (state, height) = net.nonce_state(id).await?;
+        let behind = used_nonce::is_behind(session, wallet_id, id, state).await?;
+        tries += 1;
+        if !behind || tries == READ_BACK_TRIES {
+            break (state, height, behind);
+        }
+    };
+    if transfer && behind {
+        // What its recipient had is from before the last one too (#994).
+        return Err(PlatformError::Unavailable.into());
+    }
+    let tip = used_nonce::newest(state);
     let mut had_spent_disconnect = false;
     let mut retired: Option<u64> = None;
     for (d_nonce, transition_hash, kind) in
@@ -846,11 +876,8 @@ pub(super) async fn nonce_for(
                         return Err(PlatformError::Unavailable.into());
                     }
                     // It can only use its nonce up, so this write may take it:
-                    // only one of the two can execute. Not one this session saw
-                    // used, on a read from before that.
-                    if !nonces.is_settled(wallet_id, id, d_nonce) {
-                        retired = Some(retired.map_or(d_nonce, |k| k.min(d_nonce)));
-                    }
+                    // only one of the two can execute.
+                    retired = Some(retired.map_or(d_nonce, |k| k.min(d_nonce)));
                 }
             }
             continue;
@@ -866,20 +893,28 @@ pub(super) async fn nonce_for(
     let mut open = None;
     for row in unconfirmed::rows(session, wallet_id, id).await? {
         let k = row.nonce;
+        // Told, or about to be by the call that saw it.
+        let going_out = row.done().is_some() && nonces.is_undelivered(wallet_id, id, k);
+        let quiet = row.all_told() || going_out;
         if let Some(done) = row.done()
-            && k <= tip
-            && !takes(state, k, id)
+            && shows_used(state, k, id)
         {
-            nonces.executed(wallet_id, id, k);
+            used(session, wallet_id, id, (k, state), row.all_told()).await;
+            if quiet {
+                continue;
+            }
             return Err(landed_error(done));
         }
         match executed(net, session, &row, id, (state, height)).await? {
+            Decided::Landed(_) if quiet => {
+                used(session, wallet_id, id, (k, state), row.all_told()).await;
+            }
             Decided::Landed(s) => {
-                nonces.executed(wallet_id, id, k);
+                used(session, wallet_id, id, (k, state), false).await;
                 return Err(landed_error(s));
             }
             Decided::Unknown => {
-                nonces.executed(wallet_id, id, k);
+                used(session, wallet_id, id, (k, state), false).await;
                 return Err(if row.withdrawals_only() {
                     CreditsError::EarlierWithdrawalUnknown
                 } else {
@@ -887,8 +922,7 @@ pub(super) async fn nonce_for(
                 });
             }
             Decided::Never => {
-                nonces.executed(wallet_id, id, k);
-                unconfirmed::forget(session, wallet_id, id, k).await;
+                used(session, wallet_id, id, (k, state), true).await;
             }
             Decided::Gone => {
                 nonces.settle(wallet_id, id, k);
@@ -902,13 +936,12 @@ pub(super) async fn nonce_for(
             }
         }
     }
-    if open.is_some() && tip + 1 < nonces.floor(id) {
-        // From before a nonce this session saw used: it may be that one.
+    let held = open.or(retired);
+    if held.is_some() && behind {
+        // What an older answer shows open may be used since.
         return Err(PlatformError::Unavailable.into());
     }
-    let next = open
-        .or(retired)
-        .unwrap_or_else(|| (tip + 1).max(nonces.floor(id)));
+    let next = held.unwrap_or_else(|| (tip + 1).max(nonces.floor(id)));
     if !takes(state, next, id) {
         return Err(PlatformError::Unavailable.into());
     }
@@ -1250,6 +1283,31 @@ pub(super) fn platform(e: ContactError) -> PlatformError {
     e.platform().cloned().unwrap_or_else(|| internal(e))
 }
 
+/// [`nonce_for`] a withdrawal to `script`, past each at which Platform already has the
+/// document it would get: another device of the wallet, or another wallet with the
+/// identity, used that nonce for an equal one, and its document would pass for this one's.
+async fn withdrawal_nonce(
+    net: &impl WithdrawNet,
+    session: &Arc<NetworkSession>,
+    (wallet_id, id): (WalletId, Identifier),
+    script: &CoreScript,
+) -> Result<u64, CreditsError> {
+    for _ in 0..READ_BACK_TRIES {
+        let (nonce, _) = nonce_for(net, session, wallet_id, id, false).await?;
+        let rows = unconfirmed::rows(session, wallet_id, id).await?;
+        // What is stored there was looked for just now.
+        if rows.iter().any(|row| row.nonce == nonce) {
+            return Ok(nonce);
+        }
+        let (document, _) = net.withdrawal(document_id(&id, nonce, script)).await?;
+        if document.is_none() {
+            return Ok(nonce);
+        }
+        used_nonce::learn(session, wallet_id, id, used_nonce::only(nonce)).await;
+    }
+    Err(PlatformError::Unavailable.into())
+}
+
 /// `DashPay::withdraw` (module doc).
 pub(crate) async fn withdraw(
     net: &impl WithdrawNet,
@@ -1277,8 +1335,7 @@ pub(crate) async fn withdraw(
     let expected = expected_duffs(credits, version)?;
     let quote = credits + rules.fee;
     amount.check_quoted(credits, quote)?;
-    let nonces = &session.withdrawal_nonces;
-    let (nonce, _) = nonce_for(net, session, wallet_id, id, false).await?;
+    let nonce = withdrawal_nonce(net, session, (wallet_id, id), &script).await?;
     let signs = (index, &me);
     let lease = write_lease(
         session,
@@ -1339,7 +1396,10 @@ pub(crate) async fn withdraw(
         (broadcast.as_ref().ok().copied()).filter(|b| b.saturating_add(credits) <= before);
     let failure = match broadcast {
         Ok(balance) if dropped.is_some() && row.writes.len() == 1 && !row.unread => {
-            nonces.executed(wallet_id, id, nonce);
+            // That is no proof that its nonce is used: a read is.
+            if let Some(state) = shown_used(net, id, nonce).await {
+                used(session, wallet_id, id, (nonce, state), false).await;
+            }
             let outcome = done(Some(balance));
             return Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await);
         }
@@ -1356,9 +1416,9 @@ pub(crate) async fn withdraw(
     // refusal is one node's unproved answer (D21), so it is read back too.
     let (Unsent::Refused(e) | Unsent::Unknown(e)) = &failure;
     tracing::info!(identity = %identity, "a withdrawal's broadcast failed: {e}");
-    let decided = match net.nonce_state(id).await {
-        Ok(read) => executed(net, session, &row, id, read).await,
-        Err(e) => Err(e),
+    let (decided, shown) = match net.nonce_state(id).await {
+        Ok(read) => (executed(net, session, &row, id, read).await, read.0),
+        Err(e) => (Err(e), 0),
     };
     let decided = match decided {
         Ok(decided) => Ok(decided),
@@ -1370,7 +1430,7 @@ pub(crate) async fn withdraw(
     };
     match decided {
         Ok(Decided::Landed(s)) => {
-            nonces.executed(wallet_id, id, nonce);
+            used(session, wallet_id, id, (nonce, shown), false).await;
             if s == this && !row.was_done(s) {
                 let outcome = done(dropped);
                 Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await)
@@ -1379,8 +1439,13 @@ pub(crate) async fn withdraw(
             }
         }
         decided => {
-            if let Err(again) = decided {
-                tracing::info!("reading the withdrawal back: {again}");
+            match decided {
+                // The nonce is used, and the next withdrawal says so first.
+                Ok(Decided::Unknown) => {
+                    used_nonce::learn(session, wallet_id, id, shown).await;
+                }
+                Ok(_) => {}
+                Err(again) => tracing::info!("reading the withdrawal back: {again}"),
             }
             Err(match failure {
                 Unsent::Refused(e) => e,
@@ -1391,6 +1456,22 @@ pub(crate) async fn withdraw(
             .into())
         }
     }
+}
+
+/// `id`'s nonce state that shows `nonce` used after a write at it ran, asked again where
+/// an answer is from before; `None` where none does.
+async fn shown_used(net: &impl WithdrawNet, id: Identifier, nonce: u64) -> Option<u64> {
+    for _ in 0..READ_BACK_TRIES {
+        match net.nonce_state(id).await {
+            Ok((state, _)) if shows_used(state, nonce, id) => return Some(state),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::info!("reading a nonce after its withdrawal: {}", e.code());
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// A withdrawal document's amount, in credits.

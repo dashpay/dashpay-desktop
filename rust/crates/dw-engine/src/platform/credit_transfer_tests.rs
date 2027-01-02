@@ -588,34 +588,6 @@ fn a_nonce_another_device_used_is_not_this_transfer() {
     assert_eq!(w.net.address_credits_now(parse(&to).unwrap()), DASH);
 }
 
-/// #994, a restart: the session's nonce record is gone, and the first
-/// nonce read comes from a node behind the transfer that executed at N
-/// before the restart. The next transfer signs at N, which Drive refuses;
-/// read back current, N is used, by the earlier transfer. That is not
-/// this one executing: it is never reported as done, and only the first
-/// transfer's credits moved.
-#[test]
-fn a_restart_and_a_lagging_read_never_report_a_refused_transfer_done() {
-    let w = World::new(10 * DASH);
-    let before = w.net.snapshot();
-    w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
-    let to = parse(&w.own()).unwrap();
-    w.send(DASH).unwrap();
-    let k = nonce_of(&w.net.sent()[0]);
-    restart(&w);
-    w.net.lag_for(before, 1);
-    let second = w.send(2 * DASH).unwrap_err();
-    let t = w.net.sent()[1].clone();
-    assert_eq!(nonce_of(&t), k, "signed at the used nonce");
-    assert_eq!(second, unknown(&t), "never done");
-    assert_eq!(w.executed(), 1);
-    assert_eq!(w.net.address_credits_now(to), DASH);
-
-    w.send(2 * DASH).unwrap();
-    assert_eq!(nonce_of(&w.net.sent()[2]), k + 1);
-    assert_eq!(w.net.address_credits_now(to), 3 * DASH);
-}
-
 /// #994: a used nonce and an unrelated deposit to the recipient are not
 /// the transfer either, while the identity's credits show nothing of it.
 #[test]

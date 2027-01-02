@@ -55,6 +55,7 @@ use super::identity_writes::identity_locks;
 use super::keys_policy::key_paths;
 use super::lease::LeaseError;
 use super::lease::session::HeldKey;
+use super::used_nonce;
 use crate::{DashNetwork, NetworkSession, WalletId};
 
 /// Maximum nesting depth allowed when decoding untrusted `platform_value::Value`
@@ -964,6 +965,18 @@ pub(crate) async fn forget(
     Ok(())
 }
 
+async fn confirmed(session: &NetworkSession, sent: PendingSign) -> SignDone {
+    (session.platform.app_sign).clear_confirmed(sent.wallet, sent.transition_hash);
+    if let Some(held) = sent.nonce {
+        used_nonce::confirmed(session, sent.wallet, sent.owner, held.nonce).await;
+    }
+    SignDone {
+        identity: b58(&sent.owner),
+        key_id: sent.key_id,
+        transaction_id: sent.transaction_id,
+    }
+}
+
 async fn broadcast_or_park(
     net: &impl SignNet,
     session: &NetworkSession,
@@ -973,17 +986,7 @@ async fn broadcast_or_park(
         .broadcast_signed(pending.owner, &pending.signed_bytes)
         .await
     {
-        Ok(()) => {
-            session
-                .platform
-                .app_sign
-                .clear_confirmed(pending.wallet, pending.transition_hash);
-            Ok(SignDone {
-                identity: b58(&pending.owner),
-                key_id: pending.key_id,
-                transaction_id: pending.transaction_id,
-            })
-        }
+        Ok(()) => Ok(confirmed(session, pending).await),
         Err(SignBroadcastError::Stale) => {
             if pending.may_have_landed {
                 if net
@@ -991,15 +994,7 @@ async fn broadcast_or_park(
                     .await
                     .is_ok()
                 {
-                    session
-                        .platform
-                        .app_sign
-                        .clear_confirmed(pending.wallet, pending.transition_hash);
-                    return Ok(SignDone {
-                        identity: b58(&pending.owner),
-                        key_id: pending.key_id,
-                        transaction_id: pending.transaction_id,
-                    });
+                    return Ok(confirmed(session, pending).await);
                 }
                 session
                     .platform
@@ -1024,15 +1019,7 @@ async fn broadcast_or_park(
                     .await
                     .is_ok()
                 {
-                    session
-                        .platform
-                        .app_sign
-                        .clear_confirmed(pending.wallet, pending.transition_hash);
-                    return Ok(SignDone {
-                        identity: b58(&pending.owner),
-                        key_id: pending.key_id,
-                        transaction_id: pending.transaction_id,
-                    });
+                    return Ok(confirmed(session, pending).await);
                 }
                 session
                     .platform

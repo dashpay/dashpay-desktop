@@ -298,10 +298,10 @@ pub(crate) struct FakeWithdrawals {
     lag: Mutex<Option<(u64, u64)>>,
     /// After this many more nonce reads the lag clears; 0: it stays.
     lag_reads: Mutex<u32>,
-    /// The document reads come from a node at height 0, which has none.
-    /// How many of the next document reads come from before every nonce
-    /// read.
+    /// How many of the next document reads come from a node that has none yet, and
+    /// its height: 0, before every nonce read, unless a test says another.
     stale_reads: Mutex<usize>,
+    stale_height: Mutex<u64>,
     answer: Mutex<Answer>,
     /// The transitions broadcast.
     sent: Mutex<Vec<StateTransition>>,
@@ -316,6 +316,10 @@ pub(crate) struct FakeWithdrawals {
     pub(crate) before_send: Mutex<Option<Box<dyn Fn(&StateTransition) + Send>>>,
     /// The document reads fail.
     reads_fail: Mutex<bool>,
+    /// They fail after this many more.
+    reads_left: Mutex<Option<u32>>,
+    /// The nonce reads never answer.
+    silent: Mutex<bool>,
     /// The Platform addresses' credits.
     addresses: Mutex<BTreeMap<PlatformAddress, u64>>,
     /// The Platform addresses' own nonces.
@@ -353,6 +357,7 @@ impl FakeWithdrawals {
             lag: Mutex::default(),
             lag_reads: Mutex::new(0),
             stale_reads: Mutex::new(0),
+            stale_height: Mutex::new(0),
             answer: Mutex::new(Answer::Applied { fee: FEE }),
             sent: Mutex::default(),
             pending: Mutex::default(),
@@ -360,6 +365,8 @@ impl FakeWithdrawals {
             transfers: Mutex::default(),
             before_send: Mutex::default(),
             reads_fail: Mutex::new(false),
+            reads_left: Mutex::default(),
+            silent: Mutex::new(false),
             addresses: Mutex::default(),
             address_nonces: Mutex::default(),
             balance_lag: Mutex::default(),
@@ -545,6 +552,9 @@ impl WithdrawNet for FakeWithdrawals {
     }
 
     async fn nonce_state(&self, _: Identifier) -> Result<(u64, u64), PlatformError> {
+        if *self.silent.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
         let mut lag = self.lag.lock().unwrap();
         let read = lag.unwrap_or_else(|| self.snapshot());
         let mut left = self.lag_reads.lock().unwrap();
@@ -617,10 +627,15 @@ impl WithdrawNet for FakeWithdrawals {
         if *self.reads_fail.lock().unwrap() {
             return Err(PlatformError::Unavailable);
         }
+        match &mut *self.reads_left.lock().unwrap() {
+            Some(0) => return Err(PlatformError::Unavailable),
+            Some(left) => *left -= 1,
+            None => {}
+        }
         let mut stale = self.stale_reads.lock().unwrap();
         if *stale > 0 {
             *stale -= 1;
-            return Ok((None, 0));
+            return Ok((None, *self.stale_height.lock().unwrap()));
         }
         drop(stale);
         let documents = self.documents.lock().unwrap();
@@ -660,6 +675,14 @@ pub(crate) struct World {
 }
 
 impl World {
+    /// The document reads fail once something was sent.
+    fn reads_fail_once_sent(&self) {
+        let net = Arc::downgrade(&self.net);
+        *self.net.before_send.lock().unwrap() = Some(Box::new(move |_: &StateTransition| {
+            *net.upgrade().unwrap().reads_fail.lock().unwrap() = true;
+        }));
+    }
+
     pub(crate) fn new(balance: u64) -> Self {
         Self::of(Fixture::new(balance), balance)
     }
@@ -1018,7 +1041,7 @@ fn a_failed_broadcast_after_signing() {
     let ask = WithdrawAmount::Credits { credits: DASH };
 
     w.net.answer(Answer::Unknown);
-    *w.net.reads_fail.lock().unwrap() = true;
+    w.reads_fail_once_sent();
     let unknown = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap_err();
     assert_eq!(unknown, unconfirmed(&w, nonce_of(&w.net.sent()[0])));
 
@@ -1029,6 +1052,7 @@ fn a_failed_broadcast_after_signing() {
     assert!(w.f.unused(&grant));
     assert_eq!(w.net.sent().len(), 1);
 
+    *w.net.before_send.lock().unwrap() = None;
     *w.net.reads_fail.lock().unwrap() = false;
     w.net.answer(Answer::Refused);
     let refused = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap_err();
@@ -1231,9 +1255,24 @@ fn a_refusal_with_the_document_on_platform_is_done() {
     // A refusal whose read-back fails stays the refusal.
     let w = World::new(10 * DASH);
     w.net.answer(Answer::Refused);
-    *w.net.reads_fail.lock().unwrap() = true;
+    w.reads_fail_once_sent();
     let refused = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap_err();
     assert_eq!(refused.code(), "platform.insufficient_credits");
+}
+
+/// Where the document that an equal withdrawal elsewhere would have can't be read,
+/// nothing is signed. Mutant: sign without that answer.
+#[test]
+fn nothing_is_signed_where_an_equal_one_can_not_be_looked_for() {
+    let w = World::new(10 * DASH);
+    *w.net.reads_fail.lock().unwrap() = true;
+    let grant = w.f.grant(2 * DASH);
+    let ask = WithdrawAmount::Credits { credits: DASH };
+    let late = w.withdraw(ask, &grant).unwrap_err();
+    assert_eq!(late.code(), "platform.unavailable");
+    assert!(w.net.sent().is_empty());
+    *w.net.reads_fail.lock().unwrap() = false;
+    w.withdraw(ask, &grant).unwrap();
 }
 
 /// Review r1 m4: the withdrawal signs with the CRITICAL TRANSFER key and
@@ -1527,6 +1566,8 @@ mod kill9;
 mod nonces;
 #[path = "withdrawal_tests/stored.rs"]
 mod stored;
+#[path = "withdrawal_tests/used.rs"]
+mod used;
 
 /// Everything withdrawn is signed as its quote showed it: unchanged it goes, and
 /// with more or less on the identity it is `credits.quote_changed`, nothing

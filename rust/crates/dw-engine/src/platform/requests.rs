@@ -51,6 +51,7 @@ use super::private_details::CONTACT_INFO;
 use super::profiles::PROFILE;
 use super::signers::{VaultContactCrypto, VaultIdentitySigner};
 use super::trust::TrustProvider;
+use super::used_nonce;
 use super::users::send_seam::ScanClaim;
 use crate::{NetworkSession, WalletId};
 
@@ -977,7 +978,7 @@ pub(super) async fn enable_keys(
             Ok(read) => read,
             Err(_) => return Err(e.into()),
         };
-        nonces.note_used(identity, nonce, state);
+        used_nonce::learn(session, wallet_id, identity, state).await;
         if !missing_dashpay_purposes(after.public_keys().values()).is_empty() {
             return Err(e.into());
         }
@@ -992,7 +993,7 @@ pub(super) async fn enable_keys(
         Ok((after, (state, _))) => {
             // The keys are there, which doesn't say that this update used the nonce: the
             // read does, and what is stored at it is decided by its own.
-            nonces.note_used(identity, nonce, state);
+            used_nonce::learn(session, wallet_id, identity, state).await;
             note_charge(&identity, before, after.balance());
         }
         Err(e) => tracing::info!("keys added; the read after failed: {}", e.code()),

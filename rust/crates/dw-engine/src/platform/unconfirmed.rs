@@ -10,7 +10,8 @@
 //! ([`super::withdrawal::nonce_for`]); one decided in this session counts for
 //! nothing and goes with the next [`store`] at the latest. One that went through is
 //! marked so before its call is answered ([`done`]) and goes once that answer is
-//! delivered ([`Undelivered::delivered`]): one still there after a restart was maybe
+//! delivered ([`Undelivered::delivered`]) and its nonce known to be used
+//! ([`super::used_nonce`]); until then it says that it was told. One not told and still there after a restart was maybe
 //! never seen, and is told once in each start until a later one is stored.
 
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use dpp::prelude::Identifier;
 use serde::{Deserialize, Serialize};
 
 use super::errors::PlatformError;
+use super::used_nonce;
 use super::withdrawal::{Effect, Signed};
 use crate::events::unix_now;
 use crate::{NetworkSession, WalletId};
@@ -37,13 +39,15 @@ const WAIT_SECS: u64 = 10 * 60;
 /// How old an answer of Platform can be at most.
 const PROOF_SECS: u64 = 60 * 60;
 
-/// A write, when it was signed, in unix seconds, and whether its own call saw that it
-/// went through.
+/// A write, when it was signed, in unix seconds, whether its own call saw that it went
+/// through, and whether that was told while nothing that Platform proved showed its
+/// nonce used yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Write {
     pub(super) signed: Signed,
     at: u64,
     done: bool,
+    told: bool,
 }
 
 /// The writes signed at one nonce of an identity: at most one executes.
@@ -65,9 +69,13 @@ impl Row {
     /// Whether all of it was signed longer ago than any answer of Platform can
     /// be old. Nobody knows when what can't be read was, nor what has a time to come.
     pub(super) fn is_old(&self) -> bool {
-        let now = unix_now();
-        let old = |w: &Write| now.checked_sub(w.at).is_some_and(|ago| ago >= PROOF_SECS);
-        !self.unread && self.writes.iter().all(old)
+        !self.unread && self.writes.iter().all(|w| is_old(w.at))
+    }
+
+    /// Whether the person knows what came of all of it: nothing was signed after what
+    /// they were told of.
+    pub(super) fn all_told(&self) -> bool {
+        !self.unread && self.writes.last().is_some_and(|w| w.told)
     }
 
     /// The write that went through, if nothing was signed after it.
@@ -95,6 +103,12 @@ impl Row {
     }
 }
 
+/// Whether any answer of Platform is from after `at`, in unix seconds. Not a time to
+/// come, after a change of the clock.
+pub(super) fn is_old(at: u64) -> bool {
+    (unix_now().checked_sub(at)).is_some_and(|ago| ago >= PROOF_SECS)
+}
+
 fn within(at: u64, secs: u64) -> bool {
     unix_now().checked_sub(at).is_some_and(|ago| ago < secs)
 }
@@ -116,6 +130,8 @@ enum StoredWrite {
         at: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         done: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        told: bool,
     },
     Transfer {
         transition: String,
@@ -139,6 +155,7 @@ impl From<&Write> for StoredWrite {
                 credits,
                 at,
                 done,
+                told: w.told,
             },
             Signed::Transfer { st_hash, effect } => Self::Transfer {
                 transition: hex::encode(st_hash),
@@ -162,6 +179,7 @@ impl StoredWrite {
                 credits,
                 at,
                 done,
+                told,
             } => Write {
                 signed: Signed::Withdrawal {
                     document: Identifier::from_string(&document, Encoding::Base58).ok()?,
@@ -169,6 +187,7 @@ impl StoredWrite {
                 },
                 at,
                 done,
+                told,
             },
             Self::Transfer {
                 transition,
@@ -192,6 +211,7 @@ impl StoredWrite {
                 },
                 at,
                 done,
+                told: false,
             },
         })
     }
@@ -211,11 +231,16 @@ fn read(nonce: u64, value: Option<&str>) -> Row {
     }
 }
 
+/// The key of the row at `nonce`.
+pub(super) fn key(id: Identifier, nonce: u64) -> String {
+    format!("{}{nonce}", prefix(id))
+}
+
 fn prefix(id: Identifier) -> String {
     format!("{PREFIX}{}/", id.to_string(Encoding::Base58))
 }
 
-fn storage(e: impl std::fmt::Display) -> PlatformError {
+pub(super) fn storage(e: impl std::fmt::Display) -> PlatformError {
     PlatformError::Storage {
         detail: e.to_string(),
     }
@@ -287,8 +312,9 @@ impl<T> Undelivered<T> {
         &self.outcome
     }
 
-    /// The answer is delivered: nothing is left to tell. Where that can't be stored the
-    /// next start tells it once more.
+    /// The answer is delivered: nothing is left to tell. Its row goes where its nonce is
+    /// known to be used, which is kept with that, both or neither. Until then it stays and
+    /// says that it was told. Where that can't be stored the next start tells it once more.
     pub async fn delivered(self) -> T {
         let Self {
             outcome,
@@ -300,28 +326,70 @@ impl<T> Undelivered<T> {
         } = self;
         let rt = session.rt.clone();
         let gone = rt.spawn(async move {
-            let (scope, key) = (
-                dw_appdb::local_scope(&wallet.to_string()),
-                format!("{}{nonce}", prefix(id)),
-            );
-            let gone = session
-                .appdb_op(move |db| {
-                    let row = read(nonce, db.setting(&scope, &key)?.as_deref());
-                    // Not where something was signed there since.
-                    if !row.unread && row.writes.last().is_some_and(|w| w.signed == signed) {
-                        db.set_setting_durable(&scope, &key, None)?;
-                    }
-                    Ok(())
-                })
-                .await;
-            (session.withdrawal_nonces).delivered(wallet, id, nonce);
-            gone.map_err(storage)
+            let nonces = &session.withdrawal_nonces;
+            let gone = if nonces.is_used(id, nonce) {
+                used_nonce::write(&session, wallet, id, Some((nonce, Some(signed))), false).await
+            } else {
+                tell(&session, wallet, id, nonce, signed).await
+            };
+            nonces.delivered(wallet, id, nonce);
+            gone
         });
         if let Err(e) = gone.await.unwrap_or_else(|e| Err(storage(e))) {
             let code = e.code();
             tracing::warn!("a withdrawal or transfer that was told stays stored: {code}");
         }
         outcome
+    }
+}
+
+/// Whether the last write of the row at `nonce`, stored as `value`, is `signed`.
+pub(super) fn ends_with(nonce: u64, value: Option<&str>, signed: Signed) -> bool {
+    let row = read(nonce, value);
+    !row.unread && row.writes.last().is_some_and(|w| w.signed == signed)
+}
+
+/// The answer that `signed`, at `nonce`, went through is delivered while nothing shows
+/// its nonce used yet: keeps that, so that it is not told once more, nor as what a later
+/// one did.
+async fn tell(
+    session: &NetworkSession,
+    wallet: WalletId,
+    id: Identifier,
+    nonce: u64,
+    signed: Signed,
+) -> Result<(), PlatformError> {
+    let (scope, key) = (dw_appdb::local_scope(&wallet.to_string()), key(id, nonce));
+    let kept = session
+        .appdb_op(move |db| {
+            for _ in 0..used_nonce::WRITE_TRIES {
+                let there = db.setting(&scope, &key)?;
+                let mut row = read(nonce, there.as_deref());
+                // Not where something was signed there since.
+                if !ends_with(nonce, there.as_deref(), signed) {
+                    return Ok(true);
+                }
+                if let Some(last) = row.writes.last_mut() {
+                    (last.done, last.told) = (true, true);
+                }
+                let Ok(value) = value(&row) else {
+                    return Ok(false);
+                };
+                let guard = Some((scope.as_str(), key.as_str(), there.as_deref()));
+                let write = (scope.as_str(), key.as_str(), Some(value.as_str()));
+                if db.set_scoped_settings_if_durable(guard, &[write])? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await
+        .map_err(storage)?;
+    match kept {
+        true => Ok(()),
+        false => Err(storage(
+            "a told withdrawal or transfer changes all the time",
+        )),
     }
 }
 
@@ -339,10 +407,7 @@ pub(super) async fn done<T>(
     if let Some(last) = row.writes.last_mut() {
         last.done = true;
     }
-    let (key, scope) = (
-        format!("{}{nonce}", prefix(id)),
-        dw_appdb::local_scope(&wallet.to_string()),
-    );
+    let (key, scope) = (key(id, nonce), dw_appdb::local_scope(&wallet.to_string()));
     let kept = match value(&row) {
         Ok(value) => (session
             .appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&value))))
@@ -394,6 +459,7 @@ pub(super) async fn store(
         signed,
         at: unix_now(),
         done: false,
+        told: false,
     });
     let value = value(&row)?;
     let over = |n: u64| settled(n) && !session.withdrawal_nonces.is_undelivered(wallet, id, n);
@@ -423,7 +489,7 @@ pub(super) async fn store(
 /// decided, once more after a restart.
 pub(super) async fn forget(session: &NetworkSession, wallet: WalletId, id: Identifier, nonce: u64) {
     let scope = dw_appdb::local_scope(&wallet.to_string());
-    let key = format!("{}{nonce}", prefix(id));
+    let key = key(id, nonce);
     let deleted = session
         .appdb_op(move |db| db.set_setting_durable(&scope, &key, None))
         .await;

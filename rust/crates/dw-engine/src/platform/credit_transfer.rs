@@ -53,9 +53,10 @@ use super::platform_moves::{
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
 use super::unconfirmed::{self, Row, Undelivered};
+use super::used_nonce::{self, used};
 use super::withdrawal::{
-    Decided, Effect, READ_BACK_TRIES, Signed, Unsent, WithdrawNet, WithdrawalNonces, address_at,
-    executed, internal, landed_error, nonce_for, own, platform,
+    Decided, Effect, READ_BACK_TRIES, Signed, Unsent, WithdrawNet, address_at, executed, internal,
+    landed_error, nonce_for, own, platform,
 };
 use crate::{NetworkSession, WalletId};
 
@@ -224,7 +225,7 @@ async fn decide(
     row: &Row,
     id: Identifier,
     height: u64,
-) -> Result<Decided, PlatformError> {
+) -> Result<(Decided, u64), PlatformError> {
     for _ in 0..READ_BACK_TRIES {
         let (state, at) = net.nonce_state(id).await?;
         if at < height {
@@ -232,10 +233,10 @@ async fn decide(
         }
         match executed(net, session, row, id, (state, at)).await? {
             Decided::Open => {}
-            decided => return Ok(decided),
+            decided => return Ok((decided, state)),
         }
     }
-    Ok(Decided::Open)
+    Ok((Decided::Open, 0))
 }
 
 /// `DashPay::withdraw_to_platform` (module doc).
@@ -263,7 +264,6 @@ pub(crate) async fn transfer(
     let version = net.version();
     let quote = credits + rules.fee;
     amount.check_quoted(credits, quote)?;
-    let nonces: &WithdrawalNonces = &session.withdrawal_nonces;
     let (nonce, height) = nonce_for(net, session, wallet_id, id, true).await?;
     let (to_nonce, to_before) = address_at(net, address, height).await?;
     let effect = Effect {
@@ -309,8 +309,8 @@ pub(crate) async fn transfer(
     let (st_hash, row, answer) = sent.map_err(CreditsError::from)?;
     let (this, transition) = (Signed::Transfer { st_hash, effect }, hex::encode(st_hash));
     match decide(net, session, &row, id, height).await {
-        Ok(Decided::Landed(s)) if s == this && !row.was_done(s) => {
-            nonces.executed(wallet_id, id, nonce);
+        Ok((Decided::Landed(s), state)) if s == this && !row.was_done(s) => {
+            used(session, wallet_id, id, (nonce, state), false).await;
             let outcome = WithdrawToPlatformOutcome {
                 credits,
                 to: bech32m(&address, network),
@@ -319,19 +319,18 @@ pub(crate) async fn transfer(
             };
             Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await)
         }
-        Ok(Decided::Landed(s)) => {
-            nonces.executed(wallet_id, id, nonce);
+        Ok((Decided::Landed(s), state)) => {
+            used(session, wallet_id, id, (nonce, state), false).await;
             Err(landed_error(s))
         }
         // The nonce is used and no effect of this transfer shows: it can
         // never execute from now on, and that it did not is not claimed (#994).
         // Where it can't be told, the next one says so before it goes on.
-        Ok(decided @ (Decided::Never | Decided::Unknown)) => {
+        Ok((decided @ (Decided::Never | Decided::Unknown), state)) => {
             if decided == Decided::Never {
-                nonces.executed(wallet_id, id, nonce);
-                unconfirmed::forget(session, wallet_id, id, nonce).await;
+                used(session, wallet_id, id, (nonce, state), true).await;
             } else {
-                nonces.advance_floor(id, nonce);
+                used_nonce::learn(session, wallet_id, id, state).await;
             }
             Err(PlatformError::BroadcastUnknown {
                 artifact: transition,

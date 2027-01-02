@@ -486,6 +486,8 @@ const NOT_FACADE: &[&str] = &[
     "trust.rs",
     "trust_tests.rs",
     "unconfirmed.rs",
+    "used_nonce.rs",
+    "used_nonce_tests.rs",
     "unfinished_auto.rs",
     "unfinished_auto_tests.rs",
     "unfinished_conformance.rs",

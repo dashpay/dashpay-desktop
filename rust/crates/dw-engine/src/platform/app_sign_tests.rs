@@ -726,6 +726,39 @@ fn closing_the_sheet_gives_its_nonce_to_the_next_write() {
     assert_eq!(f.net.broadcasts().len(), 1);
 }
 
+/// A confirmed request's nonce is kept as used once Platform shows it, also where the
+/// first answer is from before it; while none does, nothing is claimed. Mutants: keep
+/// nothing; ask once; keep it without an answer.
+#[test]
+fn a_confirmed_request_keeps_that_its_nonce_was_used() {
+    use super::super::used_nonce::{kept, newest};
+    for (waits, answers, used) in [
+        (false, vec![(7, 1)], Some(7)),
+        (true, vec![(7, 1)], Some(7)),
+        (false, vec![(6, 1), (7, 2)], Some(7)),
+        (false, vec![(6, 1)], None),
+        (false, vec![], None),
+    ] {
+        let f = SignFixture::new();
+        let st = credit_transfer_st(id(ME), 250_000_000, 0);
+        let link = f.sign_uri(&st, NOW_SECS + 600, NetworkSel::Devnet);
+        let states = &f.s.withdrawal_nonces.answers;
+        (states.lock().unwrap()).insert(id(ME), answers.into());
+        if waits {
+            f.unclear(&link);
+            f.net.queue_broadcast(Err(SignBroadcastError::Stale));
+            f.net.queue_wait(Ok(()));
+            f.retry(&link).unwrap();
+        } else {
+            let sheet = f.sheet(&link).unwrap();
+            f.approve(&link, f.grant_for(&sheet)).unwrap();
+        }
+        assert_eq!(kept(&f.s, f.wallet, id(ME)).map(newest), used);
+        let floor = f.s.withdrawal_nonces.floor(id(ME));
+        assert_eq!(floor, used.map_or(0, |n| n + 1));
+    }
+}
+
 /// Closing waits for the answer of a send that runs. Mutant: drop at once.
 #[test]
 fn closing_the_sheet_waits_for_a_retry_that_runs() {
