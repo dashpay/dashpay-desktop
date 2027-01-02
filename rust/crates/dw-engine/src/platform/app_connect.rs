@@ -53,7 +53,8 @@ use super::lease::{Lease, SignatureCount};
 use super::requests::{UpdateFailed, leased, write_permit};
 use super::signers::VaultIdentitySigner;
 use super::used_nonce;
-use super::withdrawal::{KeyChangeWaits, key_change_nonce, takes};
+use super::withdrawal::{KeyChangeWaits, key_change_nonce, shows_used, takes};
+use crate::events::unix_now;
 use crate::{
     ConnectStep, ConnectStepStatus, DashNetwork, EngineError, EngineEvent, NetworkSession, WalletId,
 };
@@ -2321,8 +2322,14 @@ pub(crate) async fn approve(
         );
         let landed = confirm(net, wallet, id, &plan.add, &disable).await;
         // Also where it was accepted: another device can have added the same keys.
-        if !unsent && let Ok((state, _)) = net.identity_nonce(id).await {
-            used_nonce::learn(session, wallet_id, id, state).await;
+        if !unsent {
+            let read = net.identity_nonce(id).await.map(|(state, _)| state);
+            if let Ok(state) = &read {
+                used_nonce::learn(session, wallet_id, id, *state).await;
+            }
+            if written.is_ok() && landed && !read.is_ok_and(|s| shows_used(s, nonce, id)) {
+                nonces.pass(id, (nonce, unix_now()));
+            }
         }
         if !landed {
             return Err(match written {

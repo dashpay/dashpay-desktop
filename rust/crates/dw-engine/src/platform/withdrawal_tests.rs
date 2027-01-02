@@ -1567,14 +1567,36 @@ fn a_withdrawal_takes_the_next_nonce_once_no_key_change_may_arrive_there() {
     assert_eq!(nonce_of(&w.net.sent()[0]), next);
 }
 
+/// Keys enabled and confirmed, and no read shows their nonce used yet: a withdrawal waits
+/// ten minutes, then goes past it, for the hour an answer can be from before. Mutants: sign
+/// at their nonce; wait for good.
+#[test]
+fn a_withdrawal_goes_past_confirmed_keys_no_read_shows() {
+    use super::super::flows::KEY_UPDATE_CREDITS;
+    let w = World::of(Fixture::with_keys(keys(false), 10 * DASH), 10 * DASH);
+    let next = (w.net.state() & IDENTITY_NONCE_VALUE_FILTER) + 1;
+    let read = (w.net.state(), 9);
+    w.f.net.nonces.lock().unwrap().insert(id(ME), read);
+    (w.f.net.down_once_written).store(true, std::sync::atomic::Ordering::SeqCst);
+    w.f.enable_keys(&w.f.grant(KEY_UPDATE_CREDITS)).unwrap();
+    assert_eq!(*w.f.net.add_keys_nonces.lock().unwrap(), [next]);
+    w.net.answer(Answer::Applied { fee: FEE });
+    let part = WithdrawAmount::Credits { credits: DASH };
+    let grant = w.f.grant(2 * DASH);
+    let waits = w.withdraw(part, &grant).unwrap_err();
+    assert_eq!(waits.code(), "credits.move_pending");
+    w.f.s.withdrawal_nonces.age_key_changes(10 * 60);
+    w.withdraw(part, &grant).unwrap();
+    assert_eq!(nonce_of(&w.net.sent()[0]), next + 1);
+}
+
 /// A Disconnect quoted again is signed at the nonce its own record holds, also where that is
-/// past the next one, which another app's holds: signed there, the earlier one could be
-/// charged too. Any other change takes the one at the next nonce. Mutant: hold no own one
-/// past the next.
+/// past the next one, which another app's holds or a withdrawal of unknown outcome: signed
+/// there, the earlier one could be charged too. Any other change takes the one at the next
+/// nonce. Mutant: hold no own one past the next.
 #[test]
 fn a_disconnect_quoted_again_keeps_its_own_nonce() {
     use super::super::app_connect::DisconnectNonceKind;
-    let w = World::new(DASH);
     let held = |nonce| {
         let kind = DisconnectNonceKind::Reserved {
             observed_tip: Some(29),
@@ -1582,10 +1604,23 @@ fn a_disconnect_quoted_again_keeps_its_own_nonce() {
         };
         (nonce, String::new(), kind)
     };
-    for (own, nonce) in [(Some(31), 31), (Some(30), 30), (None, 30)] {
-        let all = (vec![held(30), held(31)], own);
-        let chosen = key_change_nonce(&w.f.s, w.f.wallet, id(ME), 0, (29, 1), all);
-        assert_eq!(w.f.engine.block_on(chosen).unwrap(), nonce, "{own:?}");
+    for moved in [false, true] {
+        for (own, nonce) in [(Some(31), 31), (Some(30), 30), (None, 30)] {
+            let w = World::new(DASH);
+            if moved {
+                let signed = Signed::Withdrawal {
+                    document: id(9),
+                    credits: 1,
+                };
+                let stored = unconfirmed::store(&w.f.s, w.f.wallet, id(ME), 30, signed);
+                w.f.engine.block_on(stored).unwrap();
+                age(&w.f.s, w.f.wallet, 10 * 60);
+            }
+            let all = (vec![held(30), held(31)], own);
+            let chosen = key_change_nonce(&w.f.s, w.f.wallet, id(ME), 0, (29, 1), all);
+            let chosen = w.f.engine.block_on(chosen).unwrap();
+            assert_eq!(chosen, nonce, "{own:?} {moved}");
+        }
     }
 }
 
