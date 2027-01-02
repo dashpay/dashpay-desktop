@@ -181,6 +181,11 @@ impl NetworkSession {
         resolve: bool,
     ) -> Result<Arc<TxDraft>, EngineError> {
         let drafted = self.stuck_draft(wallet_id, step, resolve).await;
+        if let Err(EngineError::StuckFunding(StuckFundingRefusal::SpendUnsettled(spend))) = &drafted
+            && self.offers_abandon(wallet_id, *spend).await
+        {
+            return Err(StuckFundingRefusal::SpendAbandonable(*spend).into());
+        }
         let Err(EngineError::StuckFunding(StuckFundingRefusal::LockInputsSpent(lock))) = &drafted
         else {
             return drafted;
@@ -191,6 +196,22 @@ impl NetworkSession {
             Some(false) => drafted,
             None => Err(StuckFundingRefusal::RowsUnknown.into()),
         }
+    }
+
+    /// Whether the network has nothing of `spend` and Activity offers its Abandon now.
+    async fn offers_abandon(self: &Arc<Self>, wallet_id: WalletId, spend: Txid) -> bool {
+        let this = Arc::clone(self);
+        let offered = self.on_runtime(async move {
+            let _op = this.enter().await?;
+            let listed = this.hub.history.get(&wallet_id, &spend);
+            if listed.is_none_or(|e| e.network_has()) {
+                return Ok(false);
+            }
+            let running = this.manager()?.spv().is_started();
+            let exits = this.activity_exits(wallet_id, spend, running, 0).await?;
+            Ok(exits.is_some_and(|e| e.abandon.is_none()))
+        });
+        offered.await.unwrap_or(false)
     }
 
     /// Whether `lock` of `step` was stopped and the wallet only doesn't count one
