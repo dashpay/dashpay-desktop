@@ -3887,7 +3887,8 @@ mod tests {
             wallet: Some("11".repeat(32)),
         };
         let request = concat!(
-            r#"{"args":["identity","withdraw","--to","y","--credits","1000000000"]}"#,
+            r#"{"args":["identity","withdraw","--credits","1000000000","--to","#,
+            r#""yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf"]}"#,
             "\n"
         );
         let sent = Rc::new(Cell::new(0));
@@ -3912,6 +3913,7 @@ mod tests {
             session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&out))).unwrap();
             TEST_WITHDRAW.set(None);
             let out = String::from_utf8(out.borrow().clone()).unwrap();
+            assert!(!out.contains("invalid_argument"), "{out}");
             let told = |line: &str| line.contains("credits.withdrawal_landed");
             (out.lines().map(told).collect::<Vec<_>>(), sent.get())
         };
