@@ -5746,7 +5746,7 @@ fn approve_refuses_while_a_transfer_holds_the_next_nonce() {
         .count();
     assert_eq!(nonce_reads, 2, "one before it signs, one after");
 
-    f.s.withdrawal_nonces.advance_floor(id(ME), 4);
+    (f.s.withdrawal_nonces).learn(id(ME), 4, crate::events::unix_now());
     let l2 = devnet(second_app_request());
     let c2 = ConnectChoice {
         identity: me_b58,
@@ -6916,7 +6916,15 @@ fn disconnect_spent_retire_raises_nonce_floor_preventing_false_landed_on_lagging
         let amount = 100_000_000;
         let tq = f.transfer_quote(me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
+        assert_eq!(f.kept_nonce(), Some(30), "{arm}: over a restart too");
         *f.net.stale_nonce.lock().unwrap() = Some(29);
+        assert_eq!(
+            f.transfer_to_platform(me_b58, &tq.to, amount, &w_grant),
+            Err(CreditsError::Platform(PlatformError::Unavailable)),
+            "{arm}: nothing is signed on the lagging read"
+        );
+        assert_eq!(f.net.transfers_sent.lock().unwrap().len(), 0, "{arm}");
+        *f.net.stale_nonce.lock().unwrap() = None;
         f.net.transfer_timeout.store(true, Ordering::SeqCst);
         let t_err = f
             .transfer_to_platform(me_b58, &tq.to, amount, &w_grant)
@@ -6925,7 +6933,6 @@ fn disconnect_spent_retire_raises_nonce_floor_preventing_false_landed_on_lagging
             CreditsError::Platform(PlatformError::BroadcastUnknown { artifact }) => artifact,
             other => panic!("{arm}: expected BroadcastUnknown, got {other:?}"),
         };
-        *f.net.stale_nonce.lock().unwrap() = None;
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
 
         let sent = f.net.transfers_sent.lock().unwrap();
@@ -6937,7 +6944,7 @@ fn disconnect_spent_retire_raises_nonce_floor_preventing_false_landed_on_lagging
         assert_eq!(
             t.nonce(),
             31,
-            "{arm}: lagging read after proven-spent retire must sign transfer at exact nonce 31"
+            "{arm}: after a proven-spent retire the transfer must sign at exact nonce 31"
         );
         drop(sent);
 
@@ -7109,8 +7116,9 @@ fn disconnect_spent_retire_raises_nonce_floor_preventing_false_landed_on_lagging
 ///   at `k = 30`, times out, another identity-nonce transition consumes `k = 30` without
 ///   advancing identity revision, next Disconnect retires at step 3 (`nonce: None`).
 ///
-/// In both arms, a subsequent lagging read (`tip = 29`) + transfer timeout MUST sign at
-/// `>= 31` and the next transfer MUST report `MovePending`, never `WithdrawalLanded`.
+/// In both arms, a subsequent lagging read (`tip = 29`) MUST sign nothing, a transfer on
+/// a current one MUST sign at 31, and after its timeout the next one MUST report
+/// `MovePending`, never `WithdrawalLanded`.
 #[test]
 fn disconnect_step3_spent_nonce_retire_raises_nonce_floor_preventing_false_landed_on_lagging_read()
 {
@@ -7121,7 +7129,15 @@ fn disconnect_step3_spent_nonce_retire_raises_nonce_floor_preventing_false_lande
         let amount = 100_000_000;
         let tq = f.transfer_quote(me_b58, amount).unwrap();
         let w_grant = f.withdraw_grant(amount + tq.fee_credits);
+        assert_eq!(f.kept_nonce(), Some(30), "{arm}: over a restart too");
         *f.net.stale_nonce.lock().unwrap() = Some(29);
+        assert_eq!(
+            f.transfer_to_platform(me_b58, &tq.to, amount, &w_grant),
+            Err(CreditsError::Platform(PlatformError::Unavailable)),
+            "{arm}: nothing is signed on the lagging read"
+        );
+        assert_eq!(f.net.transfers_sent.lock().unwrap().len(), 0, "{arm}");
+        *f.net.stale_nonce.lock().unwrap() = None;
         f.net.transfer_timeout.store(true, Ordering::SeqCst);
         let t_err = f
             .transfer_to_platform(me_b58, &tq.to, amount, &w_grant)
@@ -7130,7 +7146,6 @@ fn disconnect_step3_spent_nonce_retire_raises_nonce_floor_preventing_false_lande
             CreditsError::Platform(PlatformError::BroadcastUnknown { artifact }) => artifact,
             other => panic!("{arm}: expected BroadcastUnknown, got {other:?}"),
         };
-        *f.net.stale_nonce.lock().unwrap() = None;
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
 
         let sent = f.net.transfers_sent.lock().unwrap();
@@ -7142,7 +7157,7 @@ fn disconnect_step3_spent_nonce_retire_raises_nonce_floor_preventing_false_lande
         assert_eq!(
             t.nonce(),
             31,
-            "{arm}: lagging read after step-3 spent-nonce retire must sign transfer at exact nonce 31"
+            "{arm}: after a step-3 spent-nonce retire the transfer must sign at exact nonce 31"
         );
         drop(sent);
 
@@ -7556,7 +7571,7 @@ fn retry_send_refuses_ambiguous_multi_identity_parked_responses_without_touching
 /// - Arm 2 (same nothing-to-disable state): app B's Disconnect signs at `>= 32`
 ///   (never `PendingWrite`) and disables B's keys;
 /// - Arm 3 (active A at tip = 29, k = 30 admissible): another write skips `k`
-///   by computing the max locally without calling `advance_floor(id, k)`, so
+///   by computing the max locally without keeping `k` as used, so
 ///   app A's own re-quote is NOT wedged by `NonceOwner::Behind` and still signs
 ///   at `k = 30`.
 #[test]
@@ -7768,7 +7783,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         assert_eq!(
             f.s.withdrawal_nonces.floor(id(ME)),
             2,
-            "skipping reserved k must compute max locally, never calling advance_floor(k)"
+            "skipping reserved k must compute max locally, never keeping k as used"
         );
         // App A's own re-quote still signs AT k = 30.
         let q_re = f.disconnect_quote(&me_b58, &req1).unwrap();
@@ -7837,7 +7852,8 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
         // 2. Another write at 31 lands, raising session floor to 32 while 30
         //    remains admissible.
         (f.net.nonces.lock().unwrap()).insert(id(ME), merge_fake_nonce(29, 31));
-        f.s.withdrawal_nonces.advance_floor(id(ME), 31);
+        let state = merge_fake_nonce(29, 31);
+        (f.s.withdrawal_nonces).learn(id(ME), state, crate::events::unix_now());
         assert_eq!(
             f.s.withdrawal_nonces.floor(id(ME)),
             32,
@@ -8497,17 +8513,25 @@ fn a_proved_spent_disconnect_nonce_is_not_reused_after_failed_cleanup() {
     f.engine
         .block_on(clear_spent_conflict_nonces(&f.s, f.wallet, id(ME), 31));
     assert_eq!(first_record(&f).last_conflict.unwrap().nonce, Some(30));
-    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 31);
+    assert!(f.s.withdrawal_nonces.is_used(id(ME), 30));
     db.execute_batch("DROP TRIGGER fail_cleanup;").unwrap();
 
     f.net.nonces.lock().unwrap().insert(id(ME), 31);
     *f.net.stale_nonce.lock().unwrap() = Some(merge_fake_nonce(29, 31));
     let quote = f.disconnect_quote(&me, &request).unwrap();
     let grant = f.disconnect_grant(quote.request, quote.max_credits);
+    let late = f.disconnect(&me, &request, &grant);
+    assert_eq!(
+        late,
+        Err(ConnectError::Platform(PlatformError::Unavailable)),
+        "a read from before 30 was used"
+    );
+    assert!(f.net.signed_disables.lock().unwrap().is_empty());
+    *f.net.stale_nonce.lock().unwrap() = None;
     f.disconnect(&me, &request, &grant).unwrap();
     assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 32);
-    let held = first_record(&f).last_conflict.unwrap().nonce;
-    assert_eq!(held, Some(32), "its own, until a read shows it used");
+    assert!(first_record(&f).last_conflict.is_none());
+    assert!(f.s.withdrawal_nonces.is_used(id(ME), 32));
 }
 
 /// Reviewer F / Opus B1 at 2545d85dc fail-first test:
@@ -9755,6 +9779,12 @@ impl Fixture {
         self.s.platform.app_sign.keep(self.wallet, id(ME), held);
     }
 
+    /// Our identity's newest used nonce, as a restart finds it.
+    fn kept_nonce(&self) -> Option<u64> {
+        let kept = super::super::used_nonce::kept(&self.s, self.wallet, id(ME));
+        kept.map(super::super::used_nonce::newest)
+    }
+
     /// Whether Platform takes `nonce` of our identity now.
     fn taken_by_platform(&self, nonce: u64) -> bool {
         let state = *(self.net.nonces.lock().unwrap().get(&id(ME))).unwrap_or(&0);
@@ -9922,6 +9952,7 @@ fn a_failed_connection_keeps_that_its_nonce_was_used() {
     }));
     f.approve(&l, &c, &grant).unwrap_err();
     f.net.lose_updates.store(false, Ordering::SeqCst);
+    assert_eq!(f.kept_nonce(), Some(1), "over a restart too");
     let grant = f.quoted_grant(&l, &c);
     *f.net.stale_nonce.lock().unwrap() = Some(0);
     let late = Err(ConnectError::Platform(PlatformError::Unavailable));
@@ -9958,15 +9989,23 @@ fn a_connection_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
 /// when a read behind it still shows it free. Mutant: leave the floor.
 #[test]
 fn a_transfer_after_a_connection_is_past_its_nonce_on_a_late_read() {
+    use crate::platform::errors::CreditsError;
     let f = Fixture::new();
     let me_b58 = b58(&id(ME));
     let (l, c) = (devnet(request()), Fixture::choice());
     let g = f.quoted_grant(&l, &c);
     f.approve(&l, &c, &g).unwrap();
+    assert_eq!(f.kept_nonce(), Some(1), "over a restart too");
     *f.net.stale_nonce.lock().unwrap() = Some(0);
     let amount = 100_000_000;
     let q = f.transfer_quote(&me_b58, amount).unwrap();
     let g = f.withdraw_grant(amount + q.fee_credits);
+    assert_eq!(
+        f.transfer_to_platform(&me_b58, &q.to, amount, &g),
+        Err(CreditsError::Platform(PlatformError::Unavailable))
+    );
+    assert!(f.taken_by_platform(2), "signed on the late read");
+    *f.net.stale_nonce.lock().unwrap() = None;
     let _ = f.transfer_to_platform(&me_b58, &q.to, amount, &g);
     assert!(!f.taken_by_platform(2), "signed past the connection's");
 }

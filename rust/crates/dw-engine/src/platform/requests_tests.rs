@@ -2575,7 +2575,8 @@ fn enabling_keys_never_takes_a_pending_transfers_nonce() {
     let grant = f.grant(KEY_UPDATE_CREDITS);
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
 
-    f.s.withdrawal_nonces.executed(f.wallet, id(ME), 1);
+    (f.s.withdrawal_nonces).learn(id(ME), 1, crate::events::unix_now());
+    (f.s.withdrawal_nonces).settle(f.wallet, id(ME), 1);
     assert_eq!(
         Fixture::code(f.enable_keys(&grant)),
         "platform.unavailable",
@@ -3095,8 +3096,7 @@ fn a_failed_update_with_its_keys_there_leaves_its_nonce() {
         }
         *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
         f.enable_keys(&f.grant(KEY_UPDATE_CREDITS)).unwrap();
-        let past = if ours { 6 } else { 0 };
-        assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), past, "{ours}");
+        assert_eq!(f.s.withdrawal_nonces.is_used(id(ME), 5), ours);
     }
 }
 
@@ -3111,6 +3111,9 @@ fn a_failed_update_at_a_nonce_used_by_another_write_is_past_it() {
     *f.net.lands_first.lock().unwrap() = Some((id(ME), 5, 0, Vec::new()));
     f.enable_keys(&f.grant(KEY_UPDATE_CREDITS)).unwrap_err();
     *f.net.fails.lock().unwrap() = None;
+    let kept = super::super::used_nonce::kept(&f.s, f.wallet, id(ME));
+    let newest = kept.map(super::super::used_nonce::newest);
+    assert_eq!(newest, Some(5), "over a restart too");
     f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     let grant = f.grant(KEY_UPDATE_CREDITS);
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");

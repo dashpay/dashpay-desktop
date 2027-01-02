@@ -51,10 +51,11 @@ use super::app_sign_system;
 use super::dashpay::DashPay;
 use super::errors::{PlatformError, SignError};
 use super::flows::FlowKind;
-use super::identity_writes::identity_locks;
+use super::identity_writes::{HeldWrite, hold_write, identity_locks};
 use super::keys_policy::key_paths;
 use super::lease::LeaseError;
 use super::lease::session::HeldKey;
+use super::used_nonce;
 use crate::{DashNetwork, NetworkSession, WalletId};
 
 /// Maximum nesting depth allowed when decoding untrusted `platform_value::Value`
@@ -335,10 +336,11 @@ fn check_freshness_for_hash(
 
 async fn resolve_expired_ambiguous(
     net: &impl SignNet,
-    session: &NetworkSession,
+    session: &Arc<NetworkSession>,
     wallet_id: WalletId,
     transition_hash: [u8; 32],
     approved_key_id: KeyID,
+    write: HeldWrite,
 ) -> Result<SignDone, SignError> {
     if let Some(mut parked) = session
         .platform
@@ -347,7 +349,7 @@ async fn resolve_expired_ambiguous(
         .filter(|e| e.key_id == approved_key_id)
     {
         parked.may_have_landed = true;
-        return broadcast_or_park(net, session, parked).await;
+        return broadcast_or_park(net, session, parked, write).await;
     }
     Err(SignError::OutcomeUnknown)
 }
@@ -768,8 +770,7 @@ pub(crate) async fn approve_with_net(
         locate_identity_in_session(session, wallet_id, owner_id).await?;
 
     let _refresh = session.after_spend(wallet_id, owner_id);
-    let locks = identity_locks(wallet_id, owner_id);
-    let _write_guard = locks.write.lock().await;
+    let write = hold_write(wallet_id, owner_id).await;
 
     // Re-check `exp` right before signing (DIP "sign URI"). If this transition
     // already entered an ambiguous broadcast state, never answer `ac=stale`:
@@ -790,6 +791,7 @@ pub(crate) async fn approve_with_net(
                 wallet_id,
                 transition_hash,
                 approved_key_id,
+                write,
             )
             .await;
         }
@@ -817,6 +819,7 @@ pub(crate) async fn approve_with_net(
                 wallet_id,
                 transition_hash,
                 approved_key_id,
+                write,
             )
             .await;
         }
@@ -864,7 +867,7 @@ pub(crate) async fn approve_with_net(
     {
         session.leases.end(&lease.id());
         parked.may_have_landed |= prior_ambiguous;
-        return broadcast_or_park(net, session, parked).await;
+        return broadcast_or_park(net, session, parked, write).await;
     }
 
     // Sign the exact transition bytes as given with ONLY the approved key id.
@@ -921,6 +924,7 @@ pub(crate) async fn approve_with_net(
             nonce: HeldNonce::of(&st, transition_hash),
             may_have_landed: prior_ambiguous,
         },
+        write,
     )
     .await
 }
@@ -937,14 +941,13 @@ pub(crate) async fn retry_broadcast_with_net(
     let (_st, owner_id, transition_hash) =
         decode_unsigned_identity_transition(&link.transition_bytes)?;
     let _refresh = session.after_spend(wallet_id, owner_id);
-    let locks = identity_locks(wallet_id, owner_id);
-    let _write_guard = locks.write.lock().await;
+    let write = hold_write(wallet_id, owner_id).await;
     let pending = session
         .platform
         .app_sign
         .get(wallet_id, transition_hash)
         .ok_or(SignError::NothingToRetry)?;
-    broadcast_or_park(net, session, pending).await
+    broadcast_or_park(net, session, pending, write).await
 }
 
 /// The person closed the sheet of `link`: its signed bytes are sent no more, and
@@ -964,26 +967,29 @@ pub(crate) async fn forget(
     Ok(())
 }
 
+fn confirmed(session: &Arc<NetworkSession>, sent: PendingSign, write: HeldWrite) -> SignDone {
+    (session.platform.app_sign).clear_confirmed(sent.wallet, sent.transition_hash);
+    if let Some(held) = sent.nonce {
+        used_nonce::confirmed(session, (sent.wallet, sent.owner, held.nonce), write);
+    }
+    SignDone {
+        identity: b58(&sent.owner),
+        key_id: sent.key_id,
+        transaction_id: sent.transaction_id,
+    }
+}
+
 async fn broadcast_or_park(
     net: &impl SignNet,
-    session: &NetworkSession,
+    session: &Arc<NetworkSession>,
     mut pending: PendingSign,
+    write: HeldWrite,
 ) -> Result<SignDone, SignError> {
     match net
         .broadcast_signed(pending.owner, &pending.signed_bytes)
         .await
     {
-        Ok(()) => {
-            session
-                .platform
-                .app_sign
-                .clear_confirmed(pending.wallet, pending.transition_hash);
-            Ok(SignDone {
-                identity: b58(&pending.owner),
-                key_id: pending.key_id,
-                transaction_id: pending.transaction_id,
-            })
-        }
+        Ok(()) => Ok(confirmed(session, pending, write)),
         Err(SignBroadcastError::Stale) => {
             if pending.may_have_landed {
                 if net
@@ -991,15 +997,7 @@ async fn broadcast_or_park(
                     .await
                     .is_ok()
                 {
-                    session
-                        .platform
-                        .app_sign
-                        .clear_confirmed(pending.wallet, pending.transition_hash);
-                    return Ok(SignDone {
-                        identity: b58(&pending.owner),
-                        key_id: pending.key_id,
-                        transaction_id: pending.transaction_id,
-                    });
+                    return Ok(confirmed(session, pending, write));
                 }
                 session
                     .platform
@@ -1024,15 +1022,7 @@ async fn broadcast_or_park(
                     .await
                     .is_ok()
                 {
-                    session
-                        .platform
-                        .app_sign
-                        .clear_confirmed(pending.wallet, pending.transition_hash);
-                    return Ok(SignDone {
-                        identity: b58(&pending.owner),
-                        key_id: pending.key_id,
-                        transaction_id: pending.transaction_id,
-                    });
+                    return Ok(confirmed(session, pending, write));
                 }
                 session
                     .platform

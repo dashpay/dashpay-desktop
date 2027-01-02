@@ -6,6 +6,7 @@
 use super::super::super::app_connect::{ConnectRecord, put_record};
 use super::super::super::app_sign::HeldNonce;
 use super::super::super::flows::KEY_UPDATE_CREDITS;
+use super::super::super::used_nonce;
 use super::*;
 
 /// What a request asks for; the number tells one from the next.
@@ -24,8 +25,8 @@ enum Flight {
 }
 
 /// A wallet and the Platform all of its writes reach.
-struct Sim {
-    w: World,
+pub(super) struct Sim {
+    pub(super) w: World,
     flights: Vec<Flight>,
     executed: BTreeMap<Request, u32>,
     withdrawal: u32,
@@ -34,7 +35,7 @@ struct Sim {
 }
 
 impl Sim {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let credits = 1_000 * DASH;
         let w = World::of(Fixture::with_keys(keys(false), credits), credits);
         w.net.answer(Answer::Pending);
@@ -52,7 +53,7 @@ impl Sim {
         }
     }
 
-    fn next(&self) -> u64 {
+    pub(super) fn next(&self) -> u64 {
         (self.w.net.state() & IDENTITY_NONCE_VALUE_FILTER) + 1
     }
 
@@ -116,7 +117,7 @@ impl Sim {
 
     /// A Disconnect signed at the next nonce lost its revision: it can only use
     /// that nonce up, and the wallet keeps a record of it.
-    fn disconnect(&mut self) {
+    pub(super) fn disconnect(&mut self) {
         let nonce = self.next();
         let me = id(ME).to_string(Encoding::Base58);
         let record: ConnectRecord = serde_json::from_value(serde_json::json!({
@@ -180,8 +181,20 @@ impl Sim {
         f.s.platform.app_sign.clear_wallet(f.wallet);
     }
 
+    /// Whatever the order, no number is known or kept as used that Platform still takes
+    /// or never saw. Mutant: learn the number a write is signed at.
+    fn knows_no_more_than_platform(&self) {
+        let (w, state) = (&self.w, self.w.net.state());
+        let known = w.f.s.withdrawal_nonces.known(id(ME)).map(|k| k.0);
+        let kept = used_nonce::kept(&w.f.s, w.f.wallet, id(ME));
+        for known in known.into_iter().chain(kept) {
+            assert_eq!(used_nonce::merged(known, state), state);
+        }
+    }
+
     /// The `n`th write in flight reaches Platform.
     fn execute(&mut self, n: usize) {
+        self.knows_no_more_than_platform();
         let flight = self.flights.remove(n);
         let nonce = flight.nonce();
         if nonce_after(self.w.net.state(), nonce).is_none() {
@@ -311,20 +324,47 @@ fn enabling_keys_beside_a_retired_disconnect_leaves_no_transfer_behind() {
 
 /// A withdrawal that ran at a retired Disconnect's nonce, and a node that answers
 /// from before it: the next one is a second withdrawal at a nonce of its own, not
-/// the first one's document. Mutant: take the Disconnect's nonce whenever a read
-/// shows it open.
+/// the first one's document, after a restart too. Mutants: take the Disconnect's nonce
+/// whenever a read shows it open; only after a restart.
 #[test]
 fn a_node_behind_does_not_bring_a_retired_disconnects_nonce_back() {
+    for restarts in [false, true] {
+        let mut sim = Sim::new();
+        sim.disconnect();
+        let w = &sim.w;
+        w.net.answer(Answer::Applied { fee: FEE });
+        let ask = WithdrawAmount::Credits { credits: DASH };
+        let before = w.net.snapshot();
+        let first = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();
+        w.net.lag(before);
+        if restarts {
+            restart(w);
+        }
+        let second = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();
+        assert_ne!(second.withdrawal, first.withdrawal);
+        assert_eq!(w.net.landed(), 2);
+    }
+}
+
+/// The same where a later nonce was used first, so that the answer from before the
+/// withdrawal has the newest nonce. Mutant: keep the newest nonce alone.
+#[test]
+fn a_retired_disconnects_nonce_below_a_later_one_is_not_taken_twice() {
     let mut sim = Sim::new();
+    let held = sim.next();
     sim.disconnect();
     let w = &sim.w;
+    w.net.other_write(held + 1);
     w.net.answer(Answer::Applied { fee: FEE });
     let ask = WithdrawAmount::Credits { credits: DASH };
-    let before = w.net.snapshot();
+    let between = w.net.snapshot();
     let first = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();
-    w.net.lag(before);
+    assert_eq!(nonce_of(&w.net.sent()[0]), held);
+    restart(w);
+    w.net.lag_for(between, READ_BACK_TRIES as u32);
     let second = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();
     assert_ne!(second.withdrawal, first.withdrawal);
+    assert_eq!(nonce_of(&w.net.sent()[1]), held + 2);
     assert_eq!(w.net.landed(), 2);
 }
 

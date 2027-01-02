@@ -38,12 +38,12 @@ impl World {
         self.f.engine.block_on(decided).unwrap()
     }
 
-    fn age(&self, secs: i64) {
+    pub(super) fn age(&self, secs: i64) {
         age(&self.f.s, self.f.wallet, secs);
     }
 
     /// Writes `sql` into the wallet's database, past the app.
-    fn sql(&self, sql: &str) {
+    pub(super) fn sql(&self, sql: &str) {
         let path = self.f.s.data_dir().join(dw_appdb::APP_DB_FILE);
         rusqlite::Connection::open(path)
             .unwrap()
@@ -935,6 +935,8 @@ fn a_saved_success_holds_a_key_change_an_hour_at_most() {
             drop(w.undelivered(false));
             let k = nonce_of(&w.net.sent()[0]);
             w.age(secs);
+            // An app that kept no used nonces wrote it.
+            w.sql("DELETE FROM settings_kv WHERE key LIKE 'platform_identity/used_nonce/%';");
             restart(&w);
             let owner = ownership(&w.f.s, w.f.wallet, id(ME), before.0);
             let want = if waits {
@@ -968,6 +970,7 @@ fn a_saved_success_of_a_network_started_over_is_forgotten() {
         let name = out.name();
         drop(out);
         w.age(secs);
+        w.sql("DELETE FROM settings_kv WHERE key LIKE 'platform_identity/used_nonce/%';");
         restart(&w);
         w.net.used.lock().unwrap().clear();
         w.net.documents.lock().unwrap().clear();

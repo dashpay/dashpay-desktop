@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use dpp::prelude::Identifier;
+use tokio::sync::OwnedMutexGuard;
 
 use crate::WalletId;
 
@@ -22,12 +23,28 @@ pub(crate) struct IdentityLocks {
     /// registration holds it throughout: two calls for one label would each
     /// pay a preorder, and a call's `NameKind` reads the open contests
     /// another call is changing.
-    pub(crate) write: tokio::sync::Mutex<()>,
+    pub(crate) write: Arc<tokio::sync::Mutex<()>>,
     /// Held, never across the network, around each change to the pending
     /// labels and the wallet's names that goes with it, and around a read
     /// of both, so a read never pairs one's old state with the other's new
     /// (names.rs).
     pub(crate) state: tokio::sync::Mutex<()>,
+}
+
+/// [`IdentityLocks::write`], held by what goes on after its caller too. It keeps the
+/// locks: without them the next caller would get new ones, and not wait.
+pub(crate) struct HeldWrite {
+    _write: OwnedMutexGuard<()>,
+    _locks: Arc<IdentityLocks>,
+}
+
+/// Waits for the write lock of `identity` in `wallet`.
+pub(crate) async fn hold_write(wallet: WalletId, identity: Identifier) -> HeldWrite {
+    let locks = identity_locks(wallet, identity);
+    HeldWrite {
+        _write: Arc::clone(&locks.write).lock_owned().await,
+        _locks: locks,
+    }
 }
 
 /// The locks of `identity` in `wallet`, shared by every caller while any
