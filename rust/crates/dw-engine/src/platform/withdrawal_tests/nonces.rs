@@ -145,6 +145,7 @@ impl Sim {
     /// More time passes than any write waits for another.
     fn wait(&mut self) {
         age(&self.w.f.s, self.w.f.wallet, 10 * 60);
+        self.w.f.s.withdrawal_nonces.age_key_changes(10 * 60);
     }
 
     /// An app asks for a key change of the identity's present revision at `nonce`,

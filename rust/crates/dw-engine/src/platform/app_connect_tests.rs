@@ -141,6 +141,8 @@ pub(crate) struct FakeConnect {
     /// Every identity read returns this, as a lagging node would.
     stale: Mutex<Option<Identity>>,
     stale_refresh_once: Mutex<Option<Identity>>,
+    /// A node behind answers the next identity read alone.
+    stale_identity_once: Mutex<Option<Identity>>,
     /// Updates are accepted but never land.
     lose_updates: AtomicBool,
     refuse_update: Mutex<Option<PlatformError>>,
@@ -256,6 +258,7 @@ impl FakeConnect {
             after_update: Mutex::default(),
             stale: Mutex::default(),
             stale_refresh_once: Mutex::default(),
+            stale_identity_once: Mutex::default(),
             lose_updates: AtomicBool::new(false),
             refuse_update: Mutex::default(),
             refreshed: AtomicBool::new(false),
@@ -331,7 +334,8 @@ impl ConnectNet for FakeConnect {
         id: Identifier,
     ) -> Result<(Option<Identity>, u64, u64), PlatformError> {
         self.read("identity");
-        let stale = self.stale.lock().unwrap().clone();
+        let once = self.stale_identity_once.lock().unwrap().take();
+        let stale = once.or_else(|| self.stale.lock().unwrap().clone());
         // A lagging node (`stale`) serves an older proved block height than the tip.
         let height = if stale.is_some() {
             self.identity_height.lock().unwrap().saturating_sub(1)
@@ -488,13 +492,12 @@ impl ConnectNet for FakeConnect {
         self.signed.lock().unwrap().push(master.id());
         self.update_nonces.lock().unwrap().push(nonce);
         if !self.refreshed.swap(false, Ordering::SeqCst) {
-            return Err(PlatformError::Internal {
+            return Err(UpdateFailed::PossiblySent(PlatformError::Internal {
                 detail: "Failed to broadcast identity update".into(),
-            }
-            .into());
+            }));
         }
         if let Some(e) = self.refuse_update.lock().unwrap().take() {
-            return Err(e.into());
+            return Err(UpdateFailed::PossiblySent(e));
         }
         if !self.lose_updates.load(Ordering::SeqCst) {
             let mut nonces = self.nonces.lock().unwrap();
@@ -528,7 +531,7 @@ impl ConnectNet for FakeConnect {
         }
         // Success is Platform's proof, which a lost update has not.
         if self.lose_updates.load(Ordering::SeqCst) {
-            return Err(PlatformError::Timeout.into());
+            return Err(UpdateFailed::PossiblySent(PlatformError::Timeout));
         }
         Ok(())
     }
@@ -6709,7 +6712,8 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
 /// BL-335: Approve and Disconnect wait ten minutes for a transfer of unknown
 /// outcome, over a restart too, then sign at the next nonce. Where that is the
 /// transfer's, it never executes and the next one goes on; where a later one was
-/// used meanwhile, the transfer stays open and the next one shares its nonce.
+/// used meanwhile, the change takes the transfer's. On an answer from before the change
+/// the next transfer signs nothing. Mutant: sign where that answer shows room.
 #[test]
 fn approve_and_disconnect_go_on_ten_minutes_after_a_transfer() {
     use crate::platform::withdrawal::tests::age;
@@ -6772,6 +6776,12 @@ fn approve_and_disconnect_go_on_ten_minutes_after_a_transfer() {
         assert!(!takes(state, 30, id(ME)), "{gap} {disconnects}");
 
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
+        // An answer from before the change shows the transfer's nonce open still.
+        let before = if gap { merge_fake_nonce(29, 31) } else { 29 };
+        *f.net.stale_nonce.lock().unwrap() = Some(before);
+        assert_eq!(transfer(&f).unwrap_err().code(), "platform.unavailable");
+        assert_eq!(f.transfer_nonces(), [30]);
+        *f.net.stale_nonce.lock().unwrap() = None;
         transfer(&f).unwrap();
         assert_eq!(f.transfer_nonces(), [30, if gap { 32 } else { 31 }]);
     }
@@ -10008,6 +10018,74 @@ fn a_transfer_after_a_connection_is_past_its_nonce_on_a_late_read() {
     *f.net.stale_nonce.lock().unwrap() = None;
     let _ = f.transfer_to_platform(&me_b58, &q.to, amount, &g);
     assert!(!f.taken_by_platform(2), "signed past the connection's");
+}
+
+/// A transfer after an approval whose result isn't known, or whose success no read shows
+/// yet: it waits, its own approval unused, until a read shows that nonce used, and for ten
+/// minutes at most. Mutants: sign at the approval's nonce at once; wait for good.
+#[test]
+fn a_transfer_waits_for_an_approval_that_may_still_arrive() {
+    use crate::platform::errors::CreditsError;
+    for (confirmed, shows) in [(true, true), (false, true), (false, false)] {
+        let f = Fixture::new();
+        let me = b58(&id(ME));
+        let (l, c) = (devnet(request()), Fixture::choice());
+        let g = f.quoted_grant(&l, &c);
+        if confirmed {
+            *f.net.after_update.lock().unwrap() =
+                Some(Box::new(|net| *net.stale_nonce.lock().unwrap() = Some(0)));
+            f.approve(&l, &c, &g).unwrap();
+        } else {
+            f.net.lose_updates.store(true, Ordering::SeqCst);
+            let unknown = f.approve(&l, &c, &g).unwrap_err();
+            f.net.lose_updates.store(false, Ordering::SeqCst);
+            let not_confirmed = ConnectFailure::NotConfirmed;
+            assert_eq!(
+                unknown,
+                ConnectError::Failed {
+                    failure: not_confirmed
+                }
+            );
+        }
+        assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
+
+        let amount = 100_000_000;
+        let quote = f.transfer_quote(&me, amount).unwrap();
+        let grant = f.withdraw_grant(amount + quote.fee_credits);
+        let transfer = || f.transfer_to_platform(&me, &quote.to, amount, &grant);
+        f.s.withdrawal_nonces.age_key_changes(10 * 60 - 30);
+        assert!(matches!(transfer(), Err(CreditsError::MovePending { .. })));
+        assert!(f.transfer_nonces().is_empty());
+        if shows {
+            *f.net.stale_nonce.lock().unwrap() = None;
+            f.net.nonces.lock().unwrap().insert(id(ME), 1);
+        } else {
+            f.s.withdrawal_nonces.age_key_changes(30);
+        }
+        transfer().unwrap();
+        assert_eq!(f.transfer_nonces(), [if shows { 2 } else { 1 }]);
+    }
+}
+
+/// The keys an approval adds are made from the identity as it was first read. Where another
+/// device added one since, nothing is signed and the approval is unused: asked again, it is
+/// made from the identity as it is. Mutant: sign at the newer revision all the same.
+#[test]
+fn an_approval_made_from_an_identity_that_changed_since_signs_nothing() {
+    let f = Fixture::new();
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let g = f.quoted_grant(&l, &c);
+    let before = f.net.me();
+    {
+        let mut all = f.net.identities.lock().unwrap();
+        let me = all.get_mut(&id(ME)).unwrap();
+        me.set_revision(me.revision() + 1);
+    }
+    *f.net.stale_identity_once.lock().unwrap() = Some(before);
+    assert_eq!(f.approve(&l, &c, &g), Err(ConnectError::PlanChanged));
+    assert!(f.net.update_nonces.lock().unwrap().is_empty());
+    assert!(f.unused(&g));
+    f.approve(&l, &c, &g).unwrap();
 }
 
 /// A connection signs on an identity no older than its nonce: while every read

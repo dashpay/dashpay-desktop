@@ -163,15 +163,9 @@ impl UpdateFailed {
     }
 }
 
-impl From<PlatformError> for UpdateFailed {
-    fn from(e: PlatformError) -> Self {
-        Self::PossiblySent(e)
-    }
-}
-
 /// An IdentityUpdate of `identity` at its next revision and exactly `nonce`,
 /// signed: the keys it adds and the ones it disables.
-async fn signed_update<S: Signer<IdentityPublicKey>>(
+pub(crate) async fn signed_update<S: Signer<IdentityPublicKey>>(
     version: &PlatformVersion,
     identity: &Identity,
     master_key_id: KeyID,
@@ -217,8 +211,7 @@ pub(crate) async fn update_identity<S: Signer<IdentityPublicKey>>(
     let id = identity.id();
     sdk.refresh_identity_nonce(&id).await;
     let _ = sdk.get_identity_nonce(id, false, None).await;
-    result.map_err(PlatformError::from)?;
-    Ok(())
+    (result.map(drop)).map_err(|e| UpdateFailed::PossiblySent(e.into()))
 }
 
 pub(crate) struct SdkRequests(pub(crate) Arc<dash_sdk::Sdk>);
@@ -451,6 +444,6 @@ mod tests {
         let failed = signed.unwrap_err();
         assert!(matches!(failed, UpdateFailed::NotSent(_)), "{failed:?}");
         assert!(failed.unsent());
-        assert!(!UpdateFailed::from(failed.error()).unsent());
+        assert!(!UpdateFailed::PossiblySent(failed.error()).unsent());
     }
 }

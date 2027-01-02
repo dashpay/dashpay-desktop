@@ -2184,6 +2184,11 @@ pub(crate) async fn approve(
     }
     let current = read_since(net, wallet, id, nonce_height).await?;
     let revision = current.revision();
+    // What is signed was made from the identity read before: another device may have
+    // changed its keys since.
+    if p.identity.revision() != revision {
+        return Err(ConnectError::PlanChanged);
+    }
     let held = (disconnects, None);
     let nonce = key_change_nonce(session, wallet_id, id, revision, read, held).await?;
     let master = master_key(&p.identity).ok_or(PlatformError::from(

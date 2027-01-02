@@ -158,6 +158,8 @@ export function withdrawErrorText(e: unknown, credits: (c: string) => string): s
       return t("dashpay.withdraw.error.maybeSent");
     case "credits.withdrawal_landed":
       return t("dashpay.withdraw.error.landed");
+    case "credits.move_pending":
+      return t("dashpay.connect.connected.err.pendingWrite");
     case "credits.earlier_withdrawal_unknown":
     case "credits.earlier_unknown":
       return errorMessage(e);
