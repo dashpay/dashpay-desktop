@@ -3,8 +3,8 @@
 //
 // - The coins: the CoinJoin account's own, free (`coinjoinAccount`) or held after a mixing round (`heldFromMixing`).
 //   No plain payment, move or asset lock takes them; the CoinJoin page frees them back to the Dash wallet.
-// - The figure: `coinjoinAccount + heldFromMixing`, as the engine reports them (confirmed coins above the sweep
-//   minimum). Nothing else is called "in CoinJoin": a figure with mixing's earmark or ordinary-account
+// - The figure: `coinjoinAccount + heldFromMixing`, as the engine reports them. What can leave is `coinjoinMovable`
+//   and `heldReturnable`: a coin that costs as much to spend as it is worth stays. Nothing else is called "in CoinJoin": a figure with mixing's earmark or ordinary-account
 //   denominations in it (`poolBalance`, `mixingBalance`) is a different fact and is not said under this name.
 // - Where it counts: in Home's Dash row on a phone while the mixer is idle (Home folds CoinJoin into Dash); while it
 //   mixes, and always in a window, Home shows CoinJoin's money in its own Mixing and Mixed rows, so it is no part
@@ -17,11 +17,11 @@ import { navigate } from "../app/ui";
 import { t } from "../i18n";
 
 export interface CoinJoinMoney {
-  /** In CoinJoin, duffs: `free + held`. */
+  /** In CoinJoin, duffs: `free + held`, and the coins too small to leave. */
   duffs: number;
-  /** Free coins of the CoinJoin account (what "Move" takes). */
+  /** What "Move" takes of the CoinJoin account's free coins. */
   free: number;
-  /** Coins held after a mixing round (what "Return" recovers). */
+  /** What "Return" recovers of the coins held after a mixing round. */
   held: number;
   /** Home's Dash row holds them: a phone, the mixer idle. */
   inHomeDash: boolean;
@@ -31,9 +31,8 @@ export interface CoinJoinMoney {
  * Home folds an idle CoinJoin into Dash. */
 export function coinJoinMoney(status: CoinJoinStatus | null | undefined, phone: boolean): CoinJoinMoney | null {
   if (!status || status.unavailable?.kind === "watchOnly") return null;
-  const free = Math.max(0, status.balances.coinjoinAccount);
-  const held = Math.max(0, status.balances.heldFromMixing);
-  const duffs = free + held;
+  const { coinjoinAccount, coinjoinMovable: free, heldFromMixing, heldReturnable: held } = status.balances;
+  const duffs = coinjoinAccount + heldFromMixing;
   if (duffs === 0) return null;
   return { duffs, free, held, inHomeDash: phone && status.state === "idle" };
 }
