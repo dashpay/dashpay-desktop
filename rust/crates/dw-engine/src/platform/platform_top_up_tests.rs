@@ -1750,3 +1750,19 @@ fn a_version_rise_inside_the_top_up_builds_at_the_planned_version() {
     assert_eq!(w.sent(), 1);
     assert_eq!(w.net.topped_up.load(Ordering::SeqCst), DASH);
 }
+
+/// #643: a top-up is quoted on one read more when the first is behind a done
+/// move, and on none when both are.
+#[test]
+fn the_top_up_quote_refuses_a_second_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    assert_eq!(
+        w.top_up_quote(&me(), WithdrawAmount::All)
+            .unwrap_err()
+            .code(),
+        "platform.unavailable"
+    );
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    w.top_up_quote(&me(), WithdrawAmount::All).unwrap();
+}

@@ -477,3 +477,17 @@ fn the_platform_shield_is_gated_by_protocol_version_only() {
         assert_eq!(out.state, PlatformActivityState::Done, "{network:?}");
     }
 }
+
+/// #643: a move to Shielded is quoted on one read more when the first is behind a done
+/// move, and on none when both are.
+#[test]
+fn the_shield_quote_refuses_a_second_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    assert_eq!(
+        w.shield_quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    w.shield_quote(WithdrawAmount::All).unwrap();
+}
