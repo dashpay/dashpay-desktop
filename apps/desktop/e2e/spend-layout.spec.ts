@@ -115,8 +115,9 @@ test("a gift card's QR, open for the cashier, is drawn again when the layout cha
   await expect(pane.or(buy)).toBeVisible();
   if (!(await pane.isVisible())) await buy.click();
   await page.getByTestId("gift-amount-2500").click();
-  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
   await page.getByTestId("gift-quote-submit").click();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("bitrefill-guest-buy").click();
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm")).toBeVisible();
   const passphrase = page.getByTestId("pay-confirm-passphrase");

@@ -8,7 +8,12 @@
 //! row that can't be read still says its nonce: it counts as a write whose
 //! outcome can't be told. `withdrawal.rs` decides the rows
 //! ([`super::withdrawal::nonce_for`]); one decided in this session counts for
-//! nothing and goes with the next [`store`] at the latest.
+//! nothing and goes with the next [`store`] at the latest. One that went through is
+//! marked so before its call is answered ([`done`]) and goes once that answer is
+//! delivered ([`Undelivered::delivered`]): one still there after a restart was maybe
+//! never seen, and is told once.
+
+use std::sync::Arc;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::platform_value::string_encoding::Encoding;
@@ -32,11 +37,13 @@ const WAIT_SECS: u64 = 10 * 60;
 /// How old an answer of Platform can be at most.
 const PROOF_SECS: u64 = 60 * 60;
 
-/// A write and when it was signed, in unix seconds.
+/// A write, when it was signed, in unix seconds, and whether its own call saw that it
+/// went through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Write {
     pub(super) signed: Signed,
     at: u64,
+    done: bool,
 }
 
 /// The writes signed at one nonce of an identity: at most one executes.
@@ -61,6 +68,17 @@ impl Row {
         let now = unix_now();
         let old = |w: &Write| now.checked_sub(w.at).is_some_and(|ago| ago >= PROOF_SECS);
         !self.unread && self.writes.iter().all(old)
+    }
+
+    /// The write that went through, if nothing was signed after it.
+    pub(super) fn done(&self) -> Option<Signed> {
+        let last = self.writes.last().filter(|w| w.done && !self.unread);
+        last.map(|w| w.signed)
+    }
+
+    /// Whether `signed` went through for an earlier call already.
+    pub(super) fn was_done(&self, signed: Signed) -> bool {
+        self.writes.iter().any(|w| w.done && w.signed == signed)
     }
 
     pub(super) fn withdrawals_only(&self) -> bool {
@@ -96,6 +114,8 @@ enum StoredWrite {
         document: String,
         credits: u64,
         at: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
     Transfer {
         transition: String,
@@ -105,17 +125,20 @@ enum StoredWrite {
         to_before: u64,
         identity_before: u64,
         at: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
 }
 
 impl From<&Write> for StoredWrite {
     fn from(w: &Write) -> Self {
-        let at = w.at;
+        let (at, done) = (w.at, w.done);
         match w.signed {
             Signed::Withdrawal { document, credits } => Self::Withdrawal {
                 document: document.to_string(Encoding::Base58),
                 credits,
                 at,
+                done,
             },
             Signed::Transfer { st_hash, effect } => Self::Transfer {
                 transition: hex::encode(st_hash),
@@ -125,6 +148,7 @@ impl From<&Write> for StoredWrite {
                 to_before: effect.to_before,
                 identity_before: effect.identity_before,
                 at,
+                done,
             },
         }
     }
@@ -137,12 +161,14 @@ impl StoredWrite {
                 document,
                 credits,
                 at,
+                done,
             } => Write {
                 signed: Signed::Withdrawal {
                     document: Identifier::from_string(&document, Encoding::Base58).ok()?,
                     credits,
                 },
                 at,
+                done,
             },
             Self::Transfer {
                 transition,
@@ -152,6 +178,7 @@ impl StoredWrite {
                 to_before,
                 identity_before,
                 at,
+                done,
             } => Write {
                 signed: Signed::Transfer {
                     st_hash: hex::decode(transition).ok()?.try_into().ok()?,
@@ -164,6 +191,7 @@ impl StoredWrite {
                     },
                 },
                 at,
+                done,
             },
         })
     }
@@ -226,6 +254,116 @@ pub(super) async fn rows(
     Ok(rows)
 }
 
+fn value(row: &Row) -> Result<String, PlatformError> {
+    serde_json::to_string(&StoredRow {
+        v: UNCONFIRMED_VERSION,
+        unread: row.unread,
+        writes: row.writes.iter().map(StoredWrite::from).collect(),
+    })
+    .map_err(storage)
+}
+
+/// What a withdrawal or transfer that went through answers, until that is delivered:
+/// printed, or handed to the page. Until [`Self::delivered`] it stays stored, so a
+/// process that ends before has it told by the next one.
+#[must_use]
+pub struct Undelivered<T> {
+    outcome: T,
+    session: Arc<NetworkSession>,
+    wallet: WalletId,
+    id: Identifier,
+    nonce: u64,
+    signed: Signed,
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Undelivered<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Undelivered").field(&self.outcome).finish()
+    }
+}
+
+impl<T> Undelivered<T> {
+    pub fn outcome(&self) -> &T {
+        &self.outcome
+    }
+
+    /// The answer is delivered: nothing is left to tell. Where that can't be stored the
+    /// next start tells it once more.
+    pub async fn delivered(self) -> T {
+        let Self {
+            outcome,
+            session,
+            wallet,
+            id,
+            nonce,
+            signed,
+        } = self;
+        let rt = session.rt.clone();
+        let gone = rt.spawn(async move {
+            let (scope, key) = (
+                dw_appdb::local_scope(&wallet.to_string()),
+                format!("{}{nonce}", prefix(id)),
+            );
+            let gone = session
+                .appdb_op(move |db| {
+                    let row = read(nonce, db.setting(&scope, &key)?.as_deref());
+                    // Not where something was signed there since.
+                    if !row.unread && row.writes.last().is_some_and(|w| w.signed == signed) {
+                        db.set_setting_durable(&scope, &key, None)?;
+                    }
+                    Ok(())
+                })
+                .await;
+            (session.withdrawal_nonces).delivered(wallet, id, nonce);
+            gone.map_err(storage)
+        });
+        if let Err(e) = gone.await.unwrap_or_else(|e| Err(storage(e))) {
+            let code = e.code();
+            tracing::warn!("a withdrawal or transfer that was told stays stored: {code}");
+        }
+        outcome
+    }
+}
+
+/// `signed`, the last write of `row`, went through, which is kept before `outcome` is
+/// answered. Where it can't be, the row stays as it was.
+pub(super) async fn done<T>(
+    session: &Arc<NetworkSession>,
+    (wallet, id): (WalletId, Identifier),
+    mut row: Row,
+    signed: Signed,
+    outcome: T,
+) -> Undelivered<T> {
+    let nonce = row.nonce;
+    (session.withdrawal_nonces).undelivered(wallet, id, nonce);
+    if let Some(last) = row.writes.last_mut() {
+        last.done = true;
+    }
+    let (key, scope) = (
+        format!("{}{nonce}", prefix(id)),
+        dw_appdb::local_scope(&wallet.to_string()),
+    );
+    let kept = match value(&row) {
+        Ok(value) => (session
+            .appdb_op(move |db| db.set_setting_durable(&scope, &key, Some(&value))))
+        .await
+        .map_err(storage),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = kept {
+        let code = e.code();
+        tracing::warn!("a withdrawal or transfer that went through is not kept so: {code}");
+    }
+    Undelivered {
+        outcome,
+        session: Arc::clone(session),
+        wallet,
+        id,
+        nonce,
+        signed,
+    }
+}
+
 /// Stores that `signed` is signed at `nonce`, beside what is already there, and
 /// gives the row. Nothing may be sent before this is `Ok`.
 pub(super) async fn store(
@@ -255,15 +393,12 @@ pub(super) async fn store(
     row.writes.push(Write {
         signed,
         at: unix_now(),
+        done: false,
     });
-    let value = serde_json::to_string(&StoredRow {
-        v: UNCONFIRMED_VERSION,
-        unread: row.unread,
-        writes: row.writes.iter().map(StoredWrite::from).collect(),
-    })
-    .map_err(storage)?;
+    let value = value(&row)?;
+    let over = |n: u64| settled(n) && !session.withdrawal_nonces.is_undelivered(wallet, id, n);
     let decided: Vec<String> = (stored.into_iter().map(|(k, _)| k))
-        .filter(|k| *k != key && k[prefix.len()..].parse().is_ok_and(settled))
+        .filter(|k| *k != key && k[prefix.len()..].parse().is_ok_and(over))
         .collect();
     let scope = dw_appdb::local_scope(&wallet.to_string());
     let same = session

@@ -4688,8 +4688,9 @@ struct SendOp {
 
 /// The session's quoted sends not yet sent, the newest [`OPS_KEPT`]. Ids
 /// are 128 random bits, so none repeats in this session or another (a
-/// restart): an id from before matches nothing. Beside them the grants of the
-/// newest sent ones: one that was not redeemed pays nothing else either.
+/// restart): an id from before matches nothing. Beside them every grant issued for
+/// a quoted send, kept on when that is sent or no longer kept: none pays anything
+/// else.
 #[derive(Debug, Default)]
 pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<Vec<String>>);
 
@@ -4706,7 +4707,7 @@ impl SendOps {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn taken(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+    fn bound(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
         self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -4748,6 +4749,7 @@ impl SendOps {
         grant: &str,
     ) -> Result<Option<String>, PlatformError> {
         self.with(id, wallet, |ops, at| {
+            self.bound().push(grant.to_owned());
             Ok(ops[at].1.grant.replace(grant.to_owned()))
         })
     }
@@ -4755,11 +4757,7 @@ impl SendOps {
     /// Whether `flow` may redeem `grants`: none pays a quoted send it does not
     /// make.
     pub(crate) fn admit(&self, flow: FlowKind, grants: &[String]) -> bool {
-        flow == FlowKind::PlatformAddressSend
-            || !(self.ops().iter())
-                .filter_map(|(_, op)| op.grant.as_ref())
-                .chain(self.taken().iter())
-                .any(|g| grants.contains(g))
+        flow == FlowKind::PlatformAddressSend || !self.bound().iter().any(|g| grants.contains(g))
     }
 
     /// Whether the quoted send `id` of `wallet` is a held send's retry;
@@ -4778,11 +4776,6 @@ impl SendOps {
         self.with(id, wallet, |ops, at| {
             if ops[at].1.grant.as_deref() != Some(grant) {
                 return Err(PlatformError::GrantInvalid);
-            }
-            let mut taken = self.taken();
-            taken.push(grant.to_owned());
-            if taken.len() > OPS_KEPT {
-                taken.remove(0);
             }
             Ok(ops.remove(at).1)
         })

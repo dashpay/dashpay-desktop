@@ -481,7 +481,7 @@
 }
 
 [data-layout="compact"] .page-explore .gift-detail-pane--drag-children[data-sheet-dragging] > :not(form),
-[data-layout="compact"] .page-explore .gift-detail-pane--drag-children[data-sheet-dragging] > form > :not(.action-bar-inline) {
+[data-layout="compact"] .page-explore .gift-detail-pane--drag-children[data-sheet-dragging] > form > :not(.action-bar-inline, .gift-buy-action) {
   transform: translateY(var(--sheet-drag-offset, 0px));
   transition: var(--sheet-drag-transition, none);
 }

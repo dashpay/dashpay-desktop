@@ -196,6 +196,7 @@ export function useGiftCatalog(wallet: WalletSummary, network: NetworkInfo) {
     loading,
     failed,
     piggyCatalogReady: !piggySignedIn || piggyCatalog.isFetched,
+    piggyBrandsState: !piggySignedIn || !isUs || piggyBrands.data ? ("read" as const) : piggyBrands.isFetching || piggyBrands.isPending ? ("loading" as const) : ("failed" as const),
     orders,
     // An account not read yet may have cards: none are said to be missing before it answered.
     ordersLoading:
@@ -461,6 +462,7 @@ export function GiftBuyPane({
       onOrderCreated={created}
       details={details}
       signInOffers={signInOffers}
+      piggyBrandsState={catalog.piggyBrandsState}
     />
   );
 }

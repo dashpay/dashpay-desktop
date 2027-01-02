@@ -11,6 +11,7 @@ import { useAtms } from "../../explore/queries";
 import { useT } from "../../i18n";
 import { MapBox, mapSupported, type MapPoint } from "./map/MapBox";
 import { placeLines, PlaceRow } from "./MerchantDetail";
+import { useSearchOverMap } from "./searchOverMap";
 import { AtmBadge, EXPLORE_ICONS, Glyph20, LocationBar, PlaceSheet, RowActions, SearchBox, SkeletonRows, useDistance, useExploreLocating, useExploreSpot } from "./parts";
 
 let lastFilter: AtmFilter = "any";
@@ -27,6 +28,7 @@ export function AtmsTab({ net }: { net: string }) {
   const [chosen, setChosen] = useState<number | null>(null);
   const [mapBounds, setMapBounds] = useState<Bounds | null>(null);
   const distance = useDistance();
+  const search = useSearchOverMap(text);
   const [radiusKm] = useState(() => nearRadiusKm(distanceUnit()));
   const spotKey = spot ? `${spot.at.lat},${spot.at.lon}` : "";
   useEffect(() => {
@@ -135,10 +137,10 @@ export function AtmsTab({ net }: { net: string }) {
     <div className={split ? "explore-split" : "explore-stack"}>
       <div className="explore-list-pane">
         {!split && map}
-        <div className={map && !split ? "explore-sheet" : "explore-sheet-off"}>
+        <div ref={search.sheet} className={map && !split ? "explore-sheet" : "explore-sheet-off"} data-searching={search.searching || undefined}>
         <div className="explore-controls">
           <div className="explore-search-row">
-            <SearchBox value={text} onChange={setText} label={t("explore.search.atms")} testId="explore-atm-search" />
+            <SearchBox value={text} onChange={setText} onTyping={search.onTyping} label={t("explore.search.atms")} testId="explore-atm-search" />
           </div>
           <div className="segmented explore-scope" role="group" aria-label={t("explore.filters.atmKind")} data-testid="explore-atm-filter">
             {(

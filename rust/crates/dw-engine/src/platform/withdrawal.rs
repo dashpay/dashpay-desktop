@@ -98,7 +98,7 @@ use super::identity_writes::identity_locks;
 use super::money_gate::Subject;
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
-use super::unconfirmed::{self, Row, Write};
+use super::unconfirmed::{self, Row, Undelivered, Write};
 use crate::{NetworkSession, WalletId};
 
 /// The Core fee rate the withdrawal asks for, in duffs per byte: Platform's
@@ -296,6 +296,9 @@ pub(crate) struct WithdrawalNonces {
     floors: Mutex<HashMap<Identifier, u64>>,
     /// The nonces whose writes are decided: their stored rows count for nothing.
     settled: Mutex<HashSet<(WalletId, Identifier, u64)>>,
+    /// Those of them that went through with their answer still on its way: their rows
+    /// stay.
+    undelivered: Mutex<HashSet<(WalletId, Identifier, u64)>>,
     spent_disconnect_nonces: Mutex<HashSet<(Identifier, u64)>>,
     /// The nonce the last key change of an identity was signed at, unless
     /// nothing of it was sent.
@@ -581,8 +584,25 @@ impl WithdrawalNonces {
         settled.contains(&(wallet, id, nonce))
     }
 
+    /// What went through at `id`'s nonce `nonce` is not answered yet.
+    pub(super) fn undelivered(&self, wallet: WalletId, id: Identifier, nonce: u64) {
+        let mut all = (self.undelivered.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.insert((wallet, id, nonce));
+    }
+
+    pub(super) fn delivered(&self, wallet: WalletId, id: Identifier, nonce: u64) {
+        let mut all = (self.undelivered.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.remove(&(wallet, id, nonce));
+    }
+
+    pub(super) fn is_undelivered(&self, wallet: WalletId, id: Identifier, nonce: u64) -> bool {
+        let all = (self.undelivered.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.contains(&(wallet, id, nonce))
+    }
+
     #[cfg(test)]
     pub(crate) fn forget_all(&self) {
+        self.undelivered.lock().unwrap().clear();
         self.floors.lock().unwrap().clear();
         self.settled.lock().unwrap().clear();
         self.spent_disconnect_nonces.lock().unwrap().clear();
@@ -792,7 +812,8 @@ pub(super) fn landed_error(s: Signed) -> CreditsError {
 /// (`credits.move_pending{id}` naming it). One that executed is
 /// `credits.withdrawal_landed` naming it, and one of which that can't be told
 /// `credits.earlier_withdrawal_unknown` or `credits.earlier_unknown`: each once in
-/// a session, with nothing signed, and the next try goes on.
+/// a session, with nothing signed, and the next try goes on. So is one that went through
+/// for its own call, whose answer was not delivered before a restart.
 pub(super) async fn nonce_for(
     net: &impl WithdrawNet,
     session: &Arc<NetworkSession>,
@@ -845,6 +866,13 @@ pub(super) async fn nonce_for(
     let mut open = None;
     for row in unconfirmed::rows(session, wallet_id, id).await? {
         let k = row.nonce;
+        if let Some(done) = row.done()
+            && k <= tip
+            && !takes(state, k, id)
+        {
+            nonces.executed(wallet_id, id, k);
+            return Err(landed_error(done));
+        }
         match executed(net, session, &row, id, (state, height)).await? {
             Decided::Landed(s) => {
                 nonces.executed(wallet_id, id, k);
@@ -1230,7 +1258,7 @@ pub(crate) async fn withdraw(
     (wallet_id, identity): (WalletId, &str),
     (to, amount): (&str, WithdrawAmount),
     grant: &str,
-) -> Result<WithdrawOutcome, CreditsError> {
+) -> Result<Undelivered<WithdrawOutcome>, CreditsError> {
     let id = parse_identity(identity)?;
     let script = destination(session.vault.network(), to)?;
     own(wallet, id).await?;
@@ -1312,8 +1340,8 @@ pub(crate) async fn withdraw(
     let failure = match broadcast {
         Ok(balance) if dropped.is_some() && row.writes.len() == 1 && !row.unread => {
             nonces.executed(wallet_id, id, nonce);
-            unconfirmed::forget(session, wallet_id, id, nonce).await;
-            return Ok(done(Some(balance)));
+            let outcome = done(Some(balance));
+            return Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await);
         }
         Ok(_) if dropped.is_some() => {
             Unsent::Unknown(internal("the nonce was signed more than once"))
@@ -1343,9 +1371,9 @@ pub(crate) async fn withdraw(
     match decided {
         Ok(Decided::Landed(s)) => {
             nonces.executed(wallet_id, id, nonce);
-            if s == this {
-                unconfirmed::forget(session, wallet_id, id, nonce).await;
-                Ok(done(dropped))
+            if s == this && !row.was_done(s) {
+                let outcome = done(dropped);
+                Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await)
             } else {
                 Err(landed_error(s))
             }

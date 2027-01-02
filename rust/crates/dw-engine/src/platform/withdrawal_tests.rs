@@ -699,12 +699,23 @@ impl World {
         self.call(move |net, _, w| async move { quote(&*net, &w, &me, amount).await })
     }
 
+    /// What a withdrawal answers, delivered as the app does before it returns.
     fn withdraw_to(
         &self,
         to: &str,
         amount: WithdrawAmount,
         grant: &str,
     ) -> Result<WithdrawOutcome, CreditsError> {
+        let out = self.undelivered_to(to, amount, grant)?;
+        Ok(self.f.engine.block_on(out.delivered()))
+    }
+
+    fn undelivered_to(
+        &self,
+        to: &str,
+        amount: WithdrawAmount,
+        grant: &str,
+    ) -> Result<Undelivered<WithdrawOutcome>, CreditsError> {
         let (wallet, to, grant) = (self.f.wallet, to.to_owned(), grant.to_owned());
         let me = id(ME).to_string(Encoding::Base58);
         self.call(move |net, s, w| async move {

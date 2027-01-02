@@ -124,6 +124,15 @@ rust/crates/dw-engine/src/masternodes/shared/store.rs type:Recorded
 rust/crates/dw-engine/src/masternodes/shared/store.rs type:Approved
 rust/crates/dw-engine/src/masternodes/shared/recovery.rs type:LogEntry
 rust/crates/dw-engine/src/platform/abandoned_payment.rs type:Recipient
+# The mark of a payment that the network answered, beside its sent mark in the wallet's settings. An older app doesn't read it
+# and leaves it. A newer one asks about a payment without it until it is answered, locked or in a block
+# Once the network replaced a block of the payment it is 0 and that block (0:<hash>), which is no answer, and after an answer
+# since then 1 and that block. Anything else is no answer either. One from a backup is 0 with a block
+# of zeros until the payment is found
+rust/crates/dw-engine/src/platform/abandoned_payment.rs ANSWERED_FORMAT
+# Beside it, and as long: the mark that such a payment was the second step of a two-step payment whose record is gone
+# (second-step:), which says so whatever its value, so it has no version. An older app doesn't read it and leaves it; one that
+# forgets such a payment without the mark has a newer one ask nothing about it
 rust/crates/dw-engine/src/platform/app_connect.rs type:ConnectRecord
 rust/crates/dw-engine/src/platform/shielded.rs type:ShieldPayee
 rust/crates/dw-engine/src/governance/kept_votes.rs type:Kept

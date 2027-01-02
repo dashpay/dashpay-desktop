@@ -18,7 +18,7 @@ import type { RowDecor } from "../components/history";
 import { QuestionSheet, Sheet } from "../components/sheet";
 import type { ActivityRow } from "../history/sourceRows";
 import { t, useT } from "../i18n";
-import { usePaymentSync } from "../api/queries";
+import { isAnswered, useAbandonedPayments, usePaymentSync } from "../api/queries";
 import { useModel } from "../onboarding/model";
 import { routeAttention, routeChip, routeIdOf, routeLateAt, routeNeedsUser, type RouteAttention } from "../transfer/routePending";
 import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
@@ -197,11 +197,22 @@ export function RouteSheet({ walletId, network }: { walletId: string; network: N
   );
 }
 
-/** Before Finish: what may still go through to the recipient, abandoned since Start. */
-function RouteWarning({ asking: { warns, answer }, walletId, network }: { asking: NonNullable<SendRouteFlow["asking"]>; walletId: string; network: NetworkInfo }) {
+/** Before Finish: what may still go through to the recipient, abandoned since Start or without an answer. Once none
+ * of it does any more the question goes, and nothing is paid until the user presses again. */
+function RouteWarning({ asking: { view, warns: asked, answer }, walletId, network }: { asking: NonNullable<SendRouteFlow["asking"]>; walletId: string; network: NetworkInfo }) {
   const fmt = useFormats(network);
   const hidden = useUi((s) => s.discreet);
   const goes = useRef(false);
+  const now = useAbandonedPayments(walletId, [view.recipient], null);
+  /** As the last look that ended left them; a later one brings none back. */
+  const standing = useRef(asked);
+  if (isAnswered(now)) standing.current = standing.current.filter(({ txid }) => now.data!.some((p) => p.txid === txid && !p.arrived));
+  const warns = standing.current;
+  const over = warns.length === 0;
+  useEffect(() => {
+    if (over) answer(false);
+  }, [over, answer]);
+  if (over) return null;
   return (
     <EarlierWarning
       warns={warns.map((p) => ({ ...p, state: "warn" as const }))}

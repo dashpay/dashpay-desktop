@@ -1,6 +1,7 @@
 import { expect, test } from "./base";
-import { asksAgain, EARLIER, earlierStep, SHIELDED_ADDRESS, went, type Earlier } from "../earlierStep";
+import { asksAgain, EARLIER, earlierStep, LOOK, SHIELDED_ADDRESS, went, type Earlier } from "../earlierStep";
 import { armed, authorize } from "../helpers";
+import { RECIPIENTS, stepThenPayment } from "../stepAndPayment";
 import { horizontalOverflow, openPhone, settle } from "./phone";
 
 // The same on a phone: an earlier step into Shielded is named as such, and the sentence goes once it is settled.
@@ -43,9 +44,16 @@ for (const is of ["unknown", "sending"] as Earlier[])
     await expect(page.getByTestId("pay-amount")).toHaveValue("0.1");
     await expect(review).toBeDisabled();
     await earlierStep(page, null);
-    await asksAgain(page);
-    await expect(problem).toHaveCount(0);
+    await asksAgain(page, () => expect(problem).toHaveCount(0, LOOK));
     await review.and(page.locator(":enabled")).tap();
     await authorize(page, go);
     await expect.poll(() => went(page)).toEqual({ asked: 2, payments: before.payments + 1 });
+  });
+
+for (const to of RECIPIENTS)
+  test(`beside a payment to ${to} without an answer, the earlier step is said first and alone, then Review asks`, async ({ page }, info) => {
+    await page.clock.install();
+    await openPhone(page, "dashpay-registered", "light", "", info.project.name.startsWith("android") ? "android" : "ios");
+    await page.getByTestId("hero").waitFor();
+    await stepThenPayment(page, to, (id) => page.getByTestId(id).tap(), () => page.goBack());
   });

@@ -1141,7 +1141,7 @@ impl Fixture {
         );
         let (id_str, to, grant) = (identity.to_owned(), to.to_owned(), grant.to_owned());
         self.engine.block_on(async move {
-            crate::platform::credit_transfer::transfer(
+            let out = crate::platform::credit_transfer::transfer(
                 &*net,
                 &s,
                 &pw,
@@ -1152,7 +1152,8 @@ impl Fixture {
                 ),
                 &grant,
             )
-            .await
+            .await?;
+            Ok(out.delivered().await)
         })
     }
 

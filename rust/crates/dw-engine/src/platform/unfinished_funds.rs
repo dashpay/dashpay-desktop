@@ -236,8 +236,7 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
     /// signed), or whose record can't be read: it reads as unread, so it
     /// stays Checking and is never listed Ready, and its Check again
     /// settles the record.
-    async fn check(&self, outpoint: OutPoint) -> SpentRead {
-        let spent = self.lib.spent(outpoint).await;
+    async fn keep(&self, outpoint: OutPoint, spent: SpentRead) -> SpentRead {
         if spent == SpentRead::Unread {
             return spent;
         }
@@ -261,8 +260,12 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
         spent
     }
 
+    async fn read(&self, outpoint: OutPoint) -> SpentRead {
+        self.lib.spent(outpoint).await
+    }
+
     fn checked_unspent(&self) -> HashSet<OutPoint> {
-        (self.session.platform.auto_checks)
+        (self.session.hub.auto_checks)
             .of(self.wallet, self.id())
             .unspent()
     }

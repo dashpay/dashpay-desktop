@@ -374,12 +374,16 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
       return { credits: String(credits), feeCredits: String(WITHDRAW_RULES.fee), expectedDuffs: withdrawPayout(credits), grant: { maxDuffs: 0, maxCredits: String(credits + WITHDRAW_RULES.fee) } };
     },
-    // The engine's order (m4 §2.8): the destination, the plan on the balance, the grant, then the
-    // broadcast. Platform's fee is the reserve here; the real one is metered and lower.
+    // The engine's order (m4 §2.8): what the grant was issued for, the destination, the plan on the
+    // balance, the grant's budget, then the broadcast. Platform's fee is the reserve here; the real one
+    // is metered and lower.
     credits_withdraw: ({ walletId, identity, to, amount, grant }, ctx) => {
       const { world } = ctx;
       const dp = d.dashpay(world, walletId, identity);
       const me = dp.identities.find((i) => i.identity === identity)!;
+      if (amount.kind === "all") throw fail("credits.quote_changed", "everything is withdrawn as its quote showed it");
+      const g = d.grant(world, grant, walletId, ["platformOp"]);
+      d.named(g, { kind: "withdrawal", identity, to, amount });
       if (classifyAddress(world.launch.network.dirName, to).kind !== "core")
         throw fail("invalid_argument", "not a Dash address of the network", { kind: "reason", reason: "not a Dash address of the network" });
       const credits = withdrawPlan(BigInt(me.balance ?? "0"), amount);
@@ -402,8 +406,6 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         c.nextWithdraw = "applied";
         throw fail(code, "an earlier withdrawal may have gone through");
       }
-      const g = d.grant(world, grant, walletId, ["platformOp"]);
-      d.named(g, { kind: "withdrawal", identity, to, amount });
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
       if (BigInt(g.grant.purpose.maxCredits) < total)
         throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: String(total), remaining: g.grant.purpose.maxCredits });
