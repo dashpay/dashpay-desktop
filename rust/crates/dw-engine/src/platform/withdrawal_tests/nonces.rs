@@ -267,7 +267,8 @@ fn enabling_keys_leaves_no_transfer_behind() {
 
 /// A withdrawal beside a transfer another app asked for and keys enabled, each of
 /// unknown outcome, and the same one asked again after a restart: all at one
-/// nonce, once enabling has waited for it. Mutant: sign past the request.
+/// nonce, once enabling has waited for it, and it for the keys. Mutant: sign past the
+/// request.
 #[test]
 fn enabling_keys_leaves_no_withdrawal_behind() {
     let mut sim = Sim::new();
@@ -279,6 +280,8 @@ fn enabling_keys_leaves_no_withdrawal_behind() {
     assert_eq!(sim.enable(), Err("credits.move_pending"));
     sim.wait();
     assert_eq!(sim.enable(), Err("platform.timeout"));
+    assert_eq!(sim.withdraw(), Err("credits.move_pending"));
+    sim.wait();
     assert_eq!(sim.withdraw(), Err("platform.broadcast_unknown"));
     assert_eq!(sim.open(), [first; 4]);
     sim.execute(2);
