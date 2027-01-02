@@ -10243,7 +10243,7 @@ fn a_disconnect_past_a_transfer_that_may_still_run_ends_rightly_in_any_order() {
         let all = f.engine.block_on(records(&f.s, f.wallet)).unwrap();
         let mut record = all.into_iter().find(|r| r.request == app).unwrap();
         record.last_conflict = Some(DisconnectConflictInfo {
-            transition_hash: "retired".into(),
+            transition_hash: hex::encode([7u8; 32]),
             observed_debit: None,
             nonce: Some(31),
             observed_tip: Some(29),
