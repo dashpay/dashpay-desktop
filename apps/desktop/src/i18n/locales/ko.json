@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "만료된 코드입니다. 새 코드를 요청하세요.",
   "errors.contact.scan_unverified": "이 코드를 검증할 수 없습니다. 새 코드를 요청하세요.",
   "errors.contact.self": "본인입니다.",
+  "errors.credits.earlier_unknown": "이번에는 아무것도 전송되지 않았습니다. 이전 출금 또는 이체는 처리되었을 수 있습니다. 잔액을 확인한 다음 다시 시도하세요.",
+  "errors.credits.earlier_withdrawal_unknown": "이번에는 아무것도 전송되지 않았습니다. 이전 출금은 처리되었을 수 있습니다. 내 프로필에서 출금 내역을 확인한 다음 다시 시도하세요.",
   "errors.credits.fund_pending": "Platform으로의 이전 이동이 아직 대기 중입니다.",
   "errors.credits.move_pending": "다른 Platform 이체를 아직 확인하는 중입니다.",
   "errors.credits.out_of_range": "Platform에서 받지 않는 금액입니다.",

@@ -847,6 +847,15 @@ pub enum CreditsError {
     /// spent.
     #[error("the earlier withdrawal {artifact} went through; this one does not")]
     WithdrawalLanded { artifact: String },
+    /// A withdrawal signed earlier can't execute any more, and whether it did
+    /// can't be told (BL-335). Nothing was signed and the grant is unredeemed;
+    /// said once, and the next try goes on.
+    #[error("nothing was sent; an earlier withdrawal may have gone through")]
+    EarlierWithdrawalUnknown,
+    /// As [`Self::EarlierWithdrawalUnknown`], of a transfer, or of a write that
+    /// can't be read any more.
+    #[error("nothing was sent; an earlier withdrawal or transfer may have gone through")]
+    EarlierUnknown,
     /// An earlier "Move to Dash wallet" of the wallet, `id`, is still
     /// pending (release 0.1, m4 §2.12): its outcome is read first, so its
     /// credits are not spent twice.
@@ -931,6 +940,8 @@ impl CreditsError {
             Self::TopUpPending { .. } => "credits.top_up_pending",
             Self::WithdrawalOutOfRange { .. } => "credits.withdrawal_out_of_range",
             Self::WithdrawalLanded { .. } => "credits.withdrawal_landed",
+            Self::EarlierWithdrawalUnknown => "credits.earlier_withdrawal_unknown",
+            Self::EarlierUnknown => "credits.earlier_unknown",
             Self::MovePending { .. } => "credits.move_pending",
             Self::RecipientInvalid { .. } => "credits.recipient_invalid",
             Self::SendOutOfRange { .. } => "credits.send_out_of_range",

@@ -199,7 +199,7 @@ describe("Enter on a withdrawal", () => {
       f.step = "done";
       f.amount = { kind: "all" };
       f.destination = TO;
-      f.outcome = { credits: "100000000000", expectedDuffs: 99_960_000, remainingCredits: "0", withdrawal: "Fhz4yzJbYXHSZ7XxGFfHm2XpKMk5Wnq9sZcG2VbE3Lbf" };
+      f.outcome = { credits: "100000000000", expectedDuffs: 99_960_000, remainingCredits: "0", withdrawal: "Fhz4yzJbYXHSZ7XxGFfHm2XpKMk5Wnq9sZcG2VbE3Lbf", receipt: "me/5/Fhz4yzJbYXHSZ7XxGFfHm2XpKMk5Wnq9sZcG2VbE3Lbf" };
     });
     soleResult(html, "withdraw-done", `Withdrawal queued About 0.9996 tDASH is on its way to ${TO}.`);
   });

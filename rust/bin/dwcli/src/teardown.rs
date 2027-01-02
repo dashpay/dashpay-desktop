@@ -11,7 +11,9 @@
 //!   caller's thread, whose drop could block on a wedged runtime.
 //!
 //! An abandoned engine is neither stopped nor shut down: `main` wipes the
-//! passphrase, writes what it owes best effort and exits with status 1.
+//! passphrase, writes what it owes best effort and exits with status 1, or
+//! with 0 where a withdrawal that went through is answered already: a script
+//! must not take that one for not sent.
 
 use std::mem::ManuallyDrop;
 use std::sync::mpsc;
@@ -128,6 +130,16 @@ pub fn stop_spv(session: &Arc<NetworkSession>, probe_fault: bool) -> Result<(), 
         abandon(why.clone());
         Err(EngineError::Spv(why))
     })
+}
+
+/// Has `f` tell the engine something, under the deadline: a missed one abandons the
+/// engine. Nothing is told to one that is abandoned.
+pub fn tell(f: impl FnOnce() + Send + 'static) {
+    if abandoned().is_none()
+        && let Err(missed) = within("dwcli-tell", deadline(), f)
+    {
+        abandon(format!("telling the engine that an answer is out {missed}"));
+    }
 }
 
 /// Shuts the engine down, unless it [`must_abandon`], under the deadline.

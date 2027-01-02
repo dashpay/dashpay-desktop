@@ -45,7 +45,8 @@ use dw_engine::platform::{
     MovePurpose, MoveToCoreQuote, NameError, PlatformError, PlatformPayment, PrivateDetails,
     ProfileBaseline, ProfileEdit, ProfileError, RegistrationError, RegistrationFunding,
     RegistrationRequest, RegistrationWait, ReviewedMove, ScannedCode, ShieldedError,
-    ShieldedMoveTo, ShieldedSpendKind, ShieldedStatus, WithdrawAmount, check_username,
+    ShieldedMoveTo, ShieldedSpendKind, ShieldedStatus, WithdrawAmount, WithdrawOutcome,
+    WithdrawQuote, check_username,
 };
 use dw_engine::{
     ContactRecipient, Engine, EngineError, NetworkSession, PreparedSummary, PreparedTx,
@@ -495,7 +496,14 @@ pub enum IdentityCmd {
     /// Resolve a pending top-up lock whose consumption is unknown (its
     /// credits arrived): it no longer blocks the identity's top-ups.
     TopUpResolve { txid: String },
-    /// Withdraw credits to a Core address.
+    /// Withdraw credits to a Core address. Before one is signed, each start ends with
+    /// what came of an earlier withdrawal whose result wasn't known, until a later one is
+    /// stored. So does one that went through whose answer could not be written. Where
+    /// there is no quote, the identity's balance and `identity withdrawals` say it. Within
+    /// one `dashpay session` it is told once, and asked again the withdrawal goes on:
+    /// after `credits.withdrawal_landed`, `credits.earlier_withdrawal_unknown` or
+    /// `credits.earlier_unknown` a script must not just repeat the request, which then is
+    /// a second withdrawal.
     Withdraw {
         #[command(flatten)]
         who: Who,
@@ -1052,6 +1060,8 @@ fn credits_params(e: &CreditsError) -> Value {
         CreditsError::MaxHeld { reason } => json!({"reason": reason.as_str()}),
         CreditsError::QuoteChanged
         | CreditsError::TipChanged
+        | CreditsError::EarlierWithdrawalUnknown
+        | CreditsError::EarlierUnknown
         | CreditsError::CoinsChanged
         | CreditsError::MixingActive
         | CreditsError::MoveRunning
@@ -1291,9 +1301,51 @@ impl Ctx<'_> {
         caps: GrantRequest,
         payment: PlatformPayment,
     ) -> Result<String, CliError> {
+        #[cfg(test)]
+        if TEST_WITHDRAW.with_borrow(Option::is_some) {
+            return Ok("grant".into());
+        }
         let grant = self.platform_op(dp, caps)?;
         (self.session).bind_platform_grant(dp.wallet_id(), &grant, payment);
         Ok(grant)
+    }
+
+    fn withdraw_quote(
+        &self,
+        dp: &DashPay,
+        identity: String,
+        amount: WithdrawAmount,
+    ) -> Result<WithdrawQuote, CreditsError> {
+        #[cfg(test)]
+        if TEST_WITHDRAW.with_borrow(Option::is_some) {
+            return Ok(WithdrawQuote {
+                credits: 1_000_000_000,
+                fee_credits: 1,
+                expected_duffs: 999_810,
+                grant: GrantRequest {
+                    max_duffs: 0,
+                    max_credits: 1_000_000_001,
+                },
+            });
+        }
+        self.block_on(dp.withdraw_quote(identity, amount))
+    }
+
+    fn withdraw(
+        &self,
+        dp: &DashPay,
+        (identity, to): (String, String),
+        amount: WithdrawAmount,
+        grant: String,
+    ) -> Result<(WithdrawOutcome, OnceOut), CreditsError> {
+        #[cfg(test)]
+        if let Some(answer) = TEST_WITHDRAW.with_borrow_mut(|w| w.as_mut().map(|w| w())) {
+            return answer;
+        }
+        let out = self.block_on(dp.withdraw(identity, to, amount, grant))?;
+        let outcome = out.outcome().clone();
+        let once_out = Box::new(|| drop(crate::teardown::wait(out.delivered())));
+        Ok((outcome, once_out))
     }
 
     /// The grant `discover_identities` takes.
@@ -1320,6 +1372,41 @@ static REPORTED: AtomicBool = AtomicBool::new(false);
 /// the write may block.
 type Owed = (Option<request::Id>, Result<Value, CliError>);
 static OWED: std::sync::Mutex<Option<Owed>> = std::sync::Mutex::new(None);
+
+/// What the engine is told once an answer is written and flushed: until then a
+/// withdrawal that went through stays stored, and the next start tells it.
+type OnceOut = Box<dyn FnOnce() + Send>;
+
+thread_local! {
+    static ONCE_OUT: std::cell::Cell<Option<OnceOut>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the command's answer has to be out before the engine shuts down
+/// ([`report_early`]).
+pub fn reports_early() -> bool {
+    let owed = ONCE_OUT.take();
+    let early = owed.is_some();
+    ONCE_OUT.set(owed);
+    early
+}
+
+/// Writes a withdrawal's answer while the engine still runs, and tells the engine once
+/// it is out. [`report`] prints none then.
+pub fn report_early(result: &Result<Value, CliError>) {
+    REPORTED.store(true, Ordering::SeqCst);
+    let written = answer(&mut std::io::stdout().lock(), None, result);
+    told(result, &written);
+}
+
+/// `result` was written, or not: tells the engine where it was.
+fn told(result: &Result<Value, CliError>, written: &std::io::Result<()>) {
+    if let Some(once_out) = ONCE_OUT.take()
+        && result.is_ok()
+        && written.is_ok()
+    {
+        crate::teardown::tell(once_out);
+    }
+}
 
 /// Prints one line, best effort: a broken stdout must not turn the exit
 /// into a panic. Only the first line counts ([`REPORTED`]).
@@ -1372,9 +1459,13 @@ pub fn report(result: Result<Value, CliError>, teardown: Result<(), String>) -> 
 
 /// The lines of an abandoned engine's forced exit, written once `main`
 /// wiped the passphrase: the answer a poisoned session owes, then the
-/// result's line. Best effort: an error changes nothing. A write blocks
+/// result's line, unless that is out ([`report_early`]). Best effort: an error
+/// changes nothing. A write blocks
 /// while stdout is full and nobody reads it (callers must drain stdout).
 pub fn report_abandoned(result: &Result<Value, CliError>) {
+    if REPORTED.load(Ordering::SeqCst) {
+        return;
+    }
     write_abandoned(&mut std::io::stdout().lock(), result);
 }
 
@@ -1485,7 +1576,15 @@ pub(crate) fn clap_error_text(e: &clap::Error) -> String {
 thread_local! {
     /// A test's `DWCLI_FAULT_INJECT`, for this thread only.
     static TEST_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+
+    /// What the engine answers each withdrawal a test asks it for. It quotes and
+    /// approves any then, without Platform.
+    static TEST_WITHDRAW: std::cell::RefCell<Option<TestWithdraw>> =
+        const { std::cell::RefCell::new(None) };
 }
+
+#[cfg(test)]
+type TestWithdraw = Box<dyn FnMut() -> Result<(WithdrawOutcome, OnceOut), CreditsError>>;
 
 /// Debug builds only, `DWCLI_FAULT_INJECT`: with `panic`, `dashpay status`
 /// panics (with a bearer-shaped payload the hooks must withhold); with
@@ -1494,7 +1593,9 @@ thread_local! {
 /// health probe panic, and `-wedge` (after a task panic) then blocks every
 /// engine worker, so the probe times out. `stall` blocks every engine
 /// worker after any DashPay command, with no panic, so only the shutdown's
-/// deadline ends the process. A `-spawn-fail` suffix starts no teardown
+/// deadline ends the process. `withdrawn` answers `identity withdraw` as one
+/// that went through, with nothing sent, and `withdrawn-stall` then stalls. A
+/// `-spawn-fail` suffix starts no teardown
 /// thread (see `teardown`).
 #[cfg(debug_assertions)]
 fn injected_fault(point: &str) -> bool {
@@ -1506,6 +1607,8 @@ fn injected_fault(point: &str) -> bool {
         return false;
     };
     match point {
+        "withdrawn" => v.starts_with(point),
+        "stall" if v == "withdrawn-stall" => true,
         "poison" | "wedge" => v.ends_with(&format!("-{point}")),
         _ => {
             v.split_once("-poison")
@@ -1735,7 +1838,13 @@ fn session_loop(
                 json!({}),
             ));
         }
-        answer(stdout, id.as_ref(), &result)?;
+        let written = answer(stdout, id.as_ref(), &result);
+        told(&result, &written);
+        written?;
+        if let Some(why) = crate::teardown::abandoned() {
+            // The answer is out, and nothing more is asked of this engine.
+            return Err(CliError::new("session_poisoned", why, json!({})));
+        }
     }
     Ok(json!({"requests": requests}))
 }
@@ -2171,6 +2280,23 @@ fn register(
     Ok(result)
 }
 
+/// `e`, and how to go on where it tells of an earlier withdrawal. No option goes past
+/// one: given again with an interrupted command it would pass the newer one too.
+fn withdraw_error(e: CreditsError) -> CliError {
+    let earlier = matches!(
+        e,
+        CreditsError::WithdrawalLanded { .. }
+            | CreditsError::EarlierWithdrawalUnknown
+            | CreditsError::EarlierUnknown
+    );
+    let mut e = CliError::from(e);
+    if earlier {
+        e.message += ". Check it first. Within one `dwcli dashpay session` it is told \
+                      once: asked again there, the withdrawal goes on";
+    }
+    e
+}
+
 fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
     let dp = ctx.dashpay()?;
     match cmd {
@@ -2308,11 +2434,20 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             all: _,
             quote_only,
         } => {
+            #[cfg(debug_assertions)]
+            if injected_fault("withdrawn") {
+                let session = Arc::clone(ctx.session);
+                ONCE_OUT.set(Some(Box::new(move || {
+                    let _ = crate::teardown::wait(session.run_on_engine(async {}));
+                    eprintln!("dwcli: told");
+                })));
+                return Ok(json!({"outcome": {}}));
+            }
             let identity = who.or_main(&dp)?;
             let amount = credits.map_or(WithdrawAmount::All, |credits| WithdrawAmount::Credits {
                 credits,
             });
-            let quote = ctx.block_on(dp.withdraw_quote(identity.clone(), amount))?;
+            let quote = ctx.withdraw_quote(&dp, identity.clone(), amount)?;
             if quote_only {
                 return Ok(json!({"quote": quote}));
             }
@@ -2320,8 +2455,11 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             let amount = quoted_amount(amount, quote.credits, quote.grant);
             let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
             let grant = ctx.platform_payment(&dp, quote.grant, payment)?;
-            let outcome = ctx.block_on(dp.withdraw(identity, to, amount, grant))?;
-            Ok(json!({"quote": quote, "outcome": outcome}))
+            let (outcome, once_out) =
+                (ctx.withdraw(&dp, (identity, to), amount, grant)).map_err(withdraw_error)?;
+            let answer = json!({"quote": quote, "outcome": outcome});
+            ONCE_OUT.set(Some(once_out));
+            Ok(answer)
         }
         IdentityCmd::Withdrawals { who } => {
             let identity = who.or_main(&dp)?;
@@ -2858,6 +2996,36 @@ mod tests {
 
     use super::*;
     use crate::{Cli, Command};
+
+    /// What came of an earlier withdrawal is an error of its own, which says how to go
+    /// on; any other says nothing of it. No option goes past one.
+    #[test]
+    fn an_earlier_withdrawal_says_how_to_go_on() {
+        let artifact = || String::from("a");
+        let hint = "dwcli dashpay session";
+        for e in [
+            CreditsError::WithdrawalLanded {
+                artifact: artifact(),
+            },
+            CreditsError::EarlierWithdrawalUnknown,
+            CreditsError::EarlierUnknown,
+        ] {
+            let (code, text) = (e.code(), e.to_string());
+            let e = withdraw_error(e);
+            assert_eq!(e.code, code);
+            assert!(e.message.starts_with(&text) && e.message.contains(hint));
+        }
+        for e in [
+            CreditsError::MovePending { id: artifact() },
+            PlatformError::BroadcastUnknown {
+                artifact: artifact(),
+            }
+            .into(),
+        ] {
+            let text = e.to_string();
+            assert_eq!(withdraw_error(e).message, text);
+        }
+    }
 
     #[test]
     fn held_four_input_move_uses_the_quoted_principal() {
@@ -3812,6 +3980,196 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    const WITHDRAW: &str = concat!(
+        r#"{"args":["identity","withdraw","--credits","1000000000","--identity","#,
+        r#""8eTDkBhpQjHeqgbVeriwLeZr1tCa6yBGw76SckvD1cwc","--to","#,
+        r#""yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf"]}"#,
+        "\n"
+    );
+
+    fn withdrawn() -> WithdrawOutcome {
+        WithdrawOutcome {
+            credits: 1_000_000_000,
+            expected_duffs: None,
+            remaining_credits: None,
+            withdrawal: "b".into(),
+        }
+    }
+
+    /// The engine is told of a withdrawal's answer once its line is written and flushed,
+    /// for each one, and never where that failed. Mutants: tell it before; tell it
+    /// whatever came of the line.
+    #[test]
+    fn a_withdrawal_is_told_once_its_line_is_out() {
+        use std::sync::Mutex;
+        let _exclusive = crate::teardown::exclusive();
+        #[derive(Default)]
+        struct Log {
+            steps: Vec<&'static str>,
+            fails: Option<&'static str>,
+        }
+        struct Out(Arc<Mutex<Log>>);
+        impl Out {
+            fn step(&self, step: &'static str) -> std::io::Result<()> {
+                let mut log = self.0.lock().unwrap();
+                if log.fails == Some(step) {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                if log.steps.last() != Some(&step) {
+                    log.steps.push(step);
+                }
+                Ok(())
+            }
+        }
+        impl Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.step("write").map(|()| b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.step("flush")
+            }
+        }
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = session(dir.path());
+        let ctx = Ctx {
+            engine: &engine,
+            session: &session,
+            passphrase: None,
+            wallet: Some("11".repeat(32)),
+        };
+        for fails in [None, Some("write"), Some("flush")] {
+            let log = Arc::new(Mutex::new(Log {
+                fails,
+                ..Default::default()
+            }));
+            let told = Arc::clone(&log);
+            TEST_WITHDRAW.set(Some(Box::new(move || {
+                let told = Arc::clone(&told);
+                let once_out: OnceOut = Box::new(move || told.lock().unwrap().steps.push("told"));
+                Ok((withdrawn(), once_out))
+            })));
+            let requests = WITHDRAW.repeat(10);
+            let end = session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Arc::clone(&log)));
+            TEST_WITHDRAW.set(None);
+            assert_eq!(end.is_ok(), fails.is_none());
+            let steps = log.lock().unwrap().steps.clone();
+            match fails {
+                None => assert_eq!(steps, ["write", "flush", "told"].repeat(10)),
+                Some(_) => assert!(!steps.contains(&"told"), "{steps:?}"),
+            }
+            assert!(!reports_early());
+        }
+    }
+
+    /// A session whose engine could not be told of an answer in time ends there: that
+    /// answer stands, and no request after it is read. Mutant: go on.
+    #[test]
+    fn a_session_ends_where_the_engine_was_not_told_in_time() {
+        let _exclusive = crate::teardown::exclusive();
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = session(dir.path());
+        let ctx = Ctx {
+            engine: &engine,
+            session: &session,
+            passphrase: None,
+            wallet: Some("11".repeat(32)),
+        };
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = Arc::clone(&asked);
+        TEST_WITHDRAW.set(Some(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let missed: OnceOut = Box::new(|| crate::teardown::abandon("missed"));
+            Ok((withdrawn(), missed))
+        })));
+        let mut out = Vec::new();
+        let requests = WITHDRAW.repeat(3);
+        let end = session_loop(&ctx, &mut requests.as_bytes(), &mut out);
+        TEST_WITHDRAW.set(None);
+        assert_eq!(end.unwrap_err().code, "session_poisoned");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(out.contains(r#""ok":true"#), "{out}");
+    }
+
+    /// The one withdrawal of a command is told the same way, and only as what it was
+    /// answered: not where the command panicked after it. Mutant: tell it whatever the
+    /// answer says.
+    #[test]
+    fn a_commands_withdrawal_is_told_by_its_own_answer() {
+        let _exclusive = crate::teardown::exclusive();
+        let broken = || Err(std::io::ErrorKind::BrokenPipe.into());
+        for (result, written, tells) in [
+            (Ok(json!({})), Ok(()), true),
+            (Ok(json!({})), broken(), false),
+            (Err(panic_error("dwcli", "the command")), Ok(()), false),
+        ] {
+            let told = Arc::new(AtomicBool::new(false));
+            let tell = Arc::clone(&told);
+            ONCE_OUT.set(Some(Box::new(move || tell.store(true, Ordering::SeqCst))));
+            assert!(reports_early());
+            super::told(&result, &written);
+            assert_eq!(told.load(Ordering::SeqCst), tells);
+            assert!(!reports_early());
+        }
+    }
+
+    /// In a session an earlier withdrawal is told with its own code, and nothing is
+    /// sent; that answer is out before the same request, given again, is read, and
+    /// makes one withdrawal. The next session is told again. Each request asks the engine
+    /// once. Mutant: ask it again within the request.
+    #[test]
+    fn a_session_tells_an_earlier_withdrawal_before_it_goes_on() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        struct Out(Rc<RefCell<Vec<u8>>>);
+        impl Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().write(b)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = session(dir.path());
+        let ctx = Ctx {
+            engine: &engine,
+            session: &session,
+            passphrase: None,
+            wallet: Some("11".repeat(32)),
+        };
+        let sent = Rc::new(Cell::new(0));
+        // The engine tells each start of it once (`dw-engine`,
+        // `an_earlier_one_is_told_until_a_later_one_is_stored`).
+        let run = |requests: usize| {
+            let out = Rc::new(RefCell::new(Vec::new()));
+            let (seen, count) = (Rc::clone(&out), Rc::clone(&sent));
+            let mut told = false;
+            TEST_WITHDRAW.set(Some(Box::new(move || {
+                if !std::mem::replace(&mut told, true) {
+                    return Err(CreditsError::WithdrawalLanded {
+                        artifact: "a".into(),
+                    });
+                }
+                let seen = String::from_utf8(seen.borrow().clone()).unwrap();
+                assert!(seen.contains("credits.withdrawal_landed"), "{seen}");
+                count.set(count.get() + 1);
+                Ok((withdrawn(), Box::new(|| ())))
+            })));
+            let requests = WITHDRAW.repeat(requests);
+            session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&out))).unwrap();
+            TEST_WITHDRAW.set(None);
+            let out = String::from_utf8(out.borrow().clone()).unwrap();
+            assert!(!out.contains("invalid_argument"), "{out}");
+            let told = |line: &str| line.contains("credits.withdrawal_landed");
+            (out.lines().map(told).collect::<Vec<_>>(), sent.get())
+        };
+        assert_eq!(run(1), (vec![true], 0));
+        assert_eq!(run(1), (vec![true], 0));
+        assert_eq!(run(2), (vec![true, false], 1));
     }
 
     /// Sol r3 finding 1: a failed probe ends the session poisoned whatever
