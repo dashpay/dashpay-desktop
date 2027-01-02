@@ -23,6 +23,8 @@ const NAME_KEYS = {
   cardsrelay: "giftCards.cardsrelayName",
 } as const;
 
+const PROVIDER_IDS = Object.keys(NAME_KEYS) as ProviderId[];
+
 export function useProviderName(): (provider: ProviderId) => string {
   const t = useT();
   return (provider) => t(NAME_KEYS[provider]);
@@ -149,7 +151,7 @@ export function SellerOffer({ seller, choice }: { seller: Seller; choice: Choice
 }
 
 /** The sellers of this merchant, the chosen one on the trigger and all of them in a list over the page; picking one
- * re-quotes with it. The trigger keeps its two lines, whatever they say. */
+ * re-quotes with it. The trigger keeps its height, whatever it says. */
 export function ProviderPicker({ sellers, selected, passedOver = null, passedOverCount = false, disabled = false, onSelect, ...choice }: Choice & {
   sellers: readonly Seller[];
   selected: ProviderId;
@@ -166,7 +168,15 @@ export function ProviderPicker({ sellers, selected, passedOver = null, passedOve
   const valueId = useId();
   const name = useProviderName();
   const chosen = sellers.find((s) => s.provider === selected);
-  const passedOverText = passedOver && t(passedOverCount ? "giftCards.preferredFewer" : "giftCards.preferredUnavailable", { preferred: name(passedOver) });
+  const reason = (provider: ProviderId, count: boolean) => t(count ? "giftCards.preferredFewer" : "giftCards.preferredUnavailable", { preferred: name(provider) });
+  const passedOverText = passedOver && reason(passedOver, passedOverCount);
+  const percent = formatDiscountBps(8888);
+  const lines = [
+    ...PROVIDER_IDS.map((provider) => reason(provider, false)),
+    reason("piggy", true),
+    ...Object.values(NO_PRICE).map((key) => t(key)),
+    ...(["giftCards.saveBadge", "giftCards.saveUpTo", "giftCards.premiumBadge"] as const).map((key) => t(key, { percent })),
+  ];
   return (
     <div className="gift-provider-field">
       <span className="detail-label" id={labelId}>{t("giftCards.providerOffers")}</span>
@@ -203,8 +213,12 @@ export function ProviderPicker({ sellers, selected, passedOver = null, passedOve
                 {passedOverText ? (
                   <span data-testid="gift-preferred-unavailable">{passedOverText}</span>
                 ) : (
-                  chosen && (chosen.noPrice ? t(NO_PRICE[chosen.noPrice]) : <SellerSaving seller={chosen} choice={choice} />)
+                  <span>{chosen && (chosen.noPrice ? t(NO_PRICE[chosen.noPrice]) : <SellerSaving seller={chosen} choice={choice} />)}</span>
                 )}
+                {/* Unseen, all the line may come to say, whoever answers: it is as tall as the longest from the start. */}
+                {lines.map((text) => (
+                  <span key={text} className="gift-provider-line-room" data-line={text} aria-hidden="true" />
+                ))}
               </span>
             </span>
             <DropdownChevron />

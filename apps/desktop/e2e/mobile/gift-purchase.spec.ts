@@ -1,8 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "./base";
+import { LANGS } from "../languageFit";
 import { stubMapTiles, THEMES, type Theme } from "../helpers";
-import { fromMore, horizontalOverflow, keyboardHeight, openGiftOnPhone, openPhone, raiseKeyboard, settle } from "./phone";
+import { comeBack, fromMore, horizontalOverflow, keyboardHeight, openGiftOnPhone, openPhone, raiseKeyboard, settle } from "./phone";
 
 // A gift card's purchase on a phone: the sellers in one dropdown, the sign-in on the way, and a page on which no
 // amount, seller or shortfall moves anything; and the search of Stores, whose list slides over the map.
@@ -259,6 +260,73 @@ test("a seller that answers late never takes the place of the one on screen", as
   await expect(page.getByTestId("gift-order-pane")).toContainText("Sold by Bitrefill");
 });
 
+test("a seller whose account answers late does not take the place of the one on screen before an amount either", async ({ page }) => {
+  await stubMapTiles(page);
+  await openPhone(page, "funded", "light", "&network=mainnet", os());
+  const late = await page.evaluateHandle(() => {
+    window.__dwFixture!.world.ctxGiftCards = { account: { kind: "signedIn", email: "ctx@example.invalid" }, pendingEmail: null, orders: [], nextOrderId: 1 };
+    return window.__dwFixture!.hold("ctx_gift_card_account", undefined, true);
+  });
+  await fromMore(page, "explore-spend");
+  await page.getByTestId("explore-scope-all").tap();
+  await openGiftOnPhone(page, "hudson market");
+  const picker = page.getByTestId("gift-provider-picker");
+  await expect(picker).toHaveAttribute("data-provider", "bitrefill");
+  const box = await picker.boundingBox();
+  await late.evaluate((release) => release());
+  await picker.tap();
+  await expect(page.getByTestId("gift-offer-ctx")).toBeEnabled();
+  await expect(page.getByTestId("gift-offer-ctx")).not.toContainText("Sign-in needed");
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveAttribute("data-provider", "bitrefill");
+  expect(await picker.boundingBox()).toEqual(box);
+  // An amount is a new choice: the seller with an account comes first.
+  await page.getByTestId("gift-mode-fixed").tap();
+  await page.getByTestId("gift-amount-5000").tap();
+  await expect(picker).toHaveAttribute("data-provider", "ctx");
+});
+
+test("the closed list says why the seller changed in full, and as tall before as after, in every language", async ({ page }) => {
+  test.slow();
+  await page.setViewportSize({ width: 360, height: 640 });
+  await stubMapTiles(page);
+  await openPhone(page, "funded", "light", "&network=mainnet&textScale=1.3", os());
+  await fromMore(page, "explore-spend");
+  await page.getByTestId("explore-scope-all").tap();
+  await openGiftOnPhone(page, "hudson market");
+  const picker = page.getByTestId("gift-provider-picker");
+  const typed = page.getByTestId("gift-custom-input");
+  await page.getByTestId("gift-mode-custom").tap();
+  await picker.tap();
+  await page.getByTestId("gift-offer-bitrefill").tap();
+  /** How tall the closed list is, and what of its second line does not show whole. */
+  const line = () =>
+    picker.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const said = el.querySelector(".gift-provider-line > :first-child")!;
+      const range = document.createRange();
+      range.selectNodeContents(said);
+      const cut = [...range.getClientRects()].filter((r) => r.top < box.top || r.bottom > box.bottom || r.left < box.left || r.right > box.right).length;
+      const held = el.querySelector(".gift-provider-line")!;
+      return { text: said.textContent, height: box.height, cut: cut + Number(held.scrollWidth > held.clientWidth) + Number(held.scrollHeight > held.clientHeight) };
+    });
+  for (const lang of LANGS) {
+    await page.evaluate((lang) => window.__dwFixture!.setLanguage(lang), lang);
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await typed.fill("");
+    const before = await line();
+    await typed.fill("50");
+    await expect(picker).toHaveAttribute("data-provider", "bitrefill");
+    const premium = await line();
+    await typed.fill("7.5");
+    await expect(page.getByTestId("gift-preferred-unavailable")).toBeVisible();
+    const reason = await line();
+    expect.soft(reason.text, lang).toContain("Bitrefill");
+    expect.soft([before.cut, premium.cut, reason.cut], `${lang}: cut`).toEqual([0, 0, 0]);
+    expect.soft([premium.height, reason.height], `${lang}: height`).toEqual([before.height, before.height]);
+  }
+});
+
 test("the seller just signed in to stays chosen while its prices load, and nothing is bought meanwhile", async ({ page }) => {
   await openCard(page, "light");
   const picker = page.getByTestId("gift-provider-picker");
@@ -320,20 +388,6 @@ async function nextPrices(page: Page, seller: keyof typeof PRICES, fails: boolea
     return () => held.evaluate((h) => h.release());
   };
 }
-
-/** Back in the app minutes later, the network up again: prices that old are read again. */
-const comeBack = (page: Page) =>
-  page.evaluate(() => {
-    const now = Date.now;
-    Date.now = () => now.call(Date) + 300_000;
-    let hidden = true;
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
-    document.dispatchEvent(new Event("visibilitychange"));
-    window.dispatchEvent(new Event("offline"));
-    hidden = false;
-    document.dispatchEvent(new Event("visibilitychange"));
-    window.dispatchEvent(new Event("online"));
-  });
 
 async function signInToCtx(page: Page) {
   const step = page.getByTestId("gift-seller-step");

@@ -905,7 +905,7 @@ html:not([data-layout="compact"]) .gift-detail-pane .stepper-value {
   min-width: 0;
 }
 
-/* Two lines, each one line tall whatever it says: a change of seller or price moves nothing under it. */
+/* As tall whatever it says: a change of seller or price moves nothing under it. */
 .gift-provider-trigger {
   min-height: 56px;
   padding-inline: var(--dw-space-m);
@@ -920,15 +920,27 @@ html:not([data-layout="compact"]) .gift-detail-pane .stepper-value {
 }
 
 .gift-provider-line {
-  display: block;
-  overflow: hidden;
-  block-size: var(--dw-type-footnote-line);
+  display: grid;
+  min-block-size: var(--dw-type-footnote-line);
   color: var(--dw-role-text-secondary);
   font-size: var(--dw-type-footnote-size);
   line-height: var(--dw-type-footnote-line);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+
+.gift-provider-line > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.gift-provider-line-room {
+  font-weight: 600;
+  visibility: hidden;
+}
+
+.gift-provider-line-room::before {
+  content: attr(data-line);
 }
 
 .gift-provider-field .dropdown-option-body {

@@ -198,7 +198,10 @@ export function PurchasePane({
   const piggySignedIn = piggyAccount?.kind === "signedIn";
   const bitrefillSignedIn = bitrefillAccount?.kind === "signedIn";
   const cardsrelaySignedIn = cardsrelayAccount?.kind === "signedIn";
-  const signedIn = { ctx: ctxSignedIn, piggy: piggySignedIn, bitrefill: bitrefillSignedIn, cardsrelay: cardsrelaySignedIn };
+  const signedIn = useMemo(
+    () => ({ ctx: ctxSignedIn, piggy: piggySignedIn, bitrefill: bitrefillSignedIn, cardsrelay: cardsrelaySignedIn }),
+    [ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn],
+  );
   const currency = merchant.currency || "USD";
   const country = useGiftCountry();
 
@@ -261,7 +264,6 @@ export function PurchasePane({
 
   const piggyFailed = merchant.piggy !== null && piggySignedIn && piggyProducts.isError;
   const failedCtxQuery = ctxSignedIn ? ctxDetailQueries.find((q) => q.isError) ?? null : null;
-  const ctxAnyFailed = failedCtxQuery !== null;
   const bitrefillFailed = merchant.bitrefill !== null && bitrefillDetail.isError;
   // A seller that fails has no price, but keeps the amounts it last said it sells: the page and what is chosen on it stay.
   const ctxListed = useMemo(
@@ -273,7 +275,6 @@ export function PurchasePane({
     [ctxSignedIn, ctxListed, ctxDetailQueries],
   );
   const failedCardsrelayQuery = cardsrelayDetailQueries.find((q) => q.isError) ?? null;
-  const cardsrelayAnyFailed = failedCardsrelayQuery !== null;
   const [cardsrelayListed, cardsrelayOffers] = useMemo(() => {
     const each = merchant.cardsrelayOffers.map((listing, idx) => {
       const data = cardsrelayDetailQueries[idx]?.data;
@@ -308,23 +309,16 @@ export function PurchasePane({
     return () => window.clearTimeout(timer);
   }, []);
   if (!settled && !pricesPending) setSettled(true);
-  const othersLoading =
-    (comparingPiggy && ctxOffers.length === 0 && effectiveBitrefill === null) ||
-    (comparingCtx &&
-      merchant.ctxOffers.length > 0 &&
-      merchant.ctxOffers.every((m) => m.values.length === 0 && m.min === null) &&
-      products === null &&
-      effectiveBitrefill === null) ||
-    (comparingBitrefill && ctxOffers.length === 0 && products === null);
 
   const options = useMemo(
     () => resolveAmountOptions(ctxListed, productsListed, bitrefillListed, cardsrelayListed),
     [ctxListed, productsListed, bitrefillListed, cardsrelayListed],
   );
+  const reads = [piggyProducts, bitrefillDetail, ...ctxDetailQueries, ...cardsrelayDetailQueries];
   const loading =
     !settled ||
     signInOffers === null ||
-    ((othersLoading || comparingCardsrelay) && options.fixedValues.length === 0 && options.range === null);
+    (reads.some((q) => q.isLoading) && options.fixedValues.length === 0 && options.range === null);
 
   const hasFixed = options.fixedValues.length > 0;
   const hasRange = options.range !== null;
@@ -344,7 +338,7 @@ export function PurchasePane({
               ).length > 0,
           )
         : [],
-    [options.range, ctxListed, merchant.piggy?.brand.id, productsListed, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, bitrefillListed, cardsrelayListed],
+    [options.range, ctxListed, merchant.piggy?.brand.id, productsListed, signedIn, bitrefillListed, cardsrelayListed],
   );
   const discounts = useMemo(
     () =>
@@ -358,7 +352,7 @@ export function PurchasePane({
         bitrefillListed,
         cardsrelayListed,
       ),
-    [options, presets, ctxListed, merchant.piggy?.brand.id, productsListed, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, bitrefillListed, cardsrelayListed],
+    [options, presets, ctxListed, merchant.piggy?.brand.id, productsListed, signedIn, bitrefillListed, cardsrelayListed],
   );
 
   const [mode, setMode] = useState<"fixed" | "custom">(() => (hasFixed ? "fixed" : "custom"));
@@ -414,7 +408,7 @@ export function PurchasePane({
       effectiveBitrefill,
       cardsrelayOffers,
     );
-  }, [cents, ctxOffers, merchant.piggy?.brand.id, products, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, effectiveBitrefill, cardsrelayOffers]);
+  }, [cents, ctxOffers, merchant.piggy?.brand.id, products, signedIn, effectiveBitrefill, cardsrelayOffers]);
   const listedForOne = useMemo(() => {
     if (cents === null || cents <= 0) return [];
     return pickOffersForAmount(
@@ -426,7 +420,7 @@ export function PurchasePane({
       bitrefillListed,
       cardsrelayListed,
     );
-  }, [cents, ctxListed, merchant.piggy?.brand.id, productsListed, ctxSignedIn, piggySignedIn, bitrefillSignedIn, cardsrelaySignedIn, bitrefillListed, cardsrelayListed]);
+  }, [cents, ctxListed, merchant.piggy?.brand.id, productsListed, signedIn, bitrefillListed, cardsrelayListed]);
 
   const [preferredChoice, setPreferredChoice] = useState<{ key: string; provider: ProviderId } | null>(null);
   const preferredProvider = preferredChoice?.key === merchant.key ? preferredChoice.provider : null;
@@ -616,17 +610,24 @@ export function PurchasePane({
   const maxDiscountBps = Math.max(options.bestDiscountBps, merchant.bestDiscountBps);
   const activeDiscountBps = chosen && chosen.discountBps !== null && chosen.discountBps > 0 ? chosen.discountBps : 0;
   const headerDiscountBps = Math.max(activeDiscountBps, maxDiscountBps);
-  const loadError = hasFixed || hasRange
+  // With no amount known there is no form. Once every seller answered or failed, a failure is said with a way to ask
+  // again, and keeps its words and its place meanwhile.
+  const noAmounts = !hasFixed && !hasRange;
+  const askedAgain = noAmounts && reads.some((q) => q.isFetching && unansweredYet(q));
+  const failure = !noAmounts || (!askedAgain && loading)
     ? null
-    : piggyFailed && ctxOffers.length === 0 && effectiveBitrefill === null
+    : piggyFailed
       ? companyMessage(piggyProducts.error, t("giftCards.providerError"))
-      : ctxAnyFailed && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
+      : failedCtxQuery
         ? companyMessage(failedCtxQuery.error, t("giftCards.ctx.providerError"))
-        : bitrefillFailed && ctxOffers.length === 0 && products === null
+        : bitrefillFailed
           ? companyMessage(bitrefillDetail.error, t("giftCards.bitrefill.providerError"))
-          : cardsrelayAnyFailed && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
+          : failedCardsrelayQuery
             ? companyMessage(failedCardsrelayQuery.error, t("giftCards.cardsrelay.providerError"))
             : null;
+  const [lastFailure, setLastFailure] = useState<string | null>(null);
+  if (!askedAgain && failure !== lastFailure) setLastFailure(failure);
+  const loadError = askedAgain ? (lastFailure ?? failure) : failure;
   const needsPiggyOnlySignIn = !loading && !hasFixed && !hasRange && merchant.piggy !== null && merchantProviders(merchant).length === 1 && !piggySignedIn;
   const dashUnavailable =
     !loading &&
@@ -712,8 +713,22 @@ export function PurchasePane({
           {t("giftCards.alsoAt", { stores: new Intl.ListFormat(t.language.tag, { type: "conjunction" }).format(elsewhere) })}
         </p>
       )}
-      {loading && <LoadingState testId="gift-products-loading" text={t("giftCards.loadingProducts")} />}
-      {loadError && <p className="form-problem" role="alert">{loadError}</p>}
+      {loading && !loadError && <LoadingState testId="gift-products-loading" text={t("giftCards.loadingProducts")} />}
+      {loadError && (
+        <>
+          <p className="form-problem" role="alert">{loadError}</p>
+          <DashButton
+            variant="filledBlue"
+            size="large"
+            className="gift-cta-full"
+            data-testid="gift-ask-again"
+            disabled={askedAgain}
+            onClick={() => merchantProviders(merchant).forEach(askAgain)}
+          >
+            {t(askedAgain ? "giftCards.offerLoading" : "giftCards.retry")}
+          </DashButton>
+        </>
+      )}
       {dashUnavailable && <p className="field-hint">{t("giftCards.bitrefill.dashUnavailable")}</p>}
       {noStock && <p className="field-hint">{t("giftCards.noProducts")}</p>}
 
@@ -1010,7 +1025,7 @@ export function PurchasePane({
           onClose={() => setStep(null)}
         />
       )}
-      {!loading && details}
+      {(!loading || loadError) && details}
       {/* Last: they are the chosen seller's, and another seller has other ones or none. */}
       {!loading && (said?.instructions || said?.terms) && (
         <div className="gift-card-texts" data-testid="gift-card-texts">
