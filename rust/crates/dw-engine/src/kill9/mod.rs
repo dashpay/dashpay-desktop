@@ -61,6 +61,16 @@ pub(crate) fn engine_at(
     pass: &'static [u8],
     no_platform: bool,
 ) -> (Engine, Arc<NetworkSession>) {
+    engine_on(root, DashNetwork::Regtest, Some(pass), no_platform)
+}
+
+/// [`engine_at`] on `network`, the vault not encrypted without `pass`.
+pub(crate) fn engine_on(
+    root: &Path,
+    network: DashNetwork,
+    pass: Option<&'static [u8]>,
+    no_platform: bool,
+) -> (Engine, Arc<NetworkSession>) {
     let engine = Engine::new(
         EngineConfig {
             data_root: root.join("data"),
@@ -76,7 +86,7 @@ pub(crate) fn engine_at(
     .unwrap();
     let session = engine
         .block_on(engine.open_network(
-            DashNetwork::Regtest,
+            network,
             crate::SessionOptions {
                 dapi_addresses: vec!["http://127.0.0.1:1".into()],
                 quorum_url: Some("http://127.0.0.1:1".into()),
@@ -86,12 +96,14 @@ pub(crate) fn engine_at(
             },
         ))
         .unwrap();
-    match engine.block_on(session.vault_op(move |v| v.create(Some(pass)))) {
+    match engine.block_on(session.vault_op(move |v| v.create(pass))) {
         Ok(_) => {}
         Err(crate::EngineError::Vault(dw_vault::VaultError::AlreadyExists)) => {
-            engine
-                .block_on(session.vault_op(move |v| v.unlock(pass, UnlockScope::Full)))
-                .unwrap();
+            if let Some(pass) = pass {
+                engine
+                    .block_on(session.vault_op(move |v| v.unlock(pass, UnlockScope::Full)))
+                    .unwrap();
+            }
         }
         Err(e) => panic!("the test vault could not be made: {e:?}"),
     }

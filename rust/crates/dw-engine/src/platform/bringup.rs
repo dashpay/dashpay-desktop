@@ -1648,6 +1648,59 @@ impl NetworkSession {
         .await
     }
 
+    /// Before wallet `id` is added: forgets what was only true with the wallet
+    /// store it had before, if that was lost. That this device made it, what was
+    /// proven of it since, and how far and for whom its blocks were scanned. Its
+    /// contacts' payment locks are older than the wallet then, and the network's
+    /// answers to its payments are over, as in a restore.
+    pub(crate) async fn forget_lost_store(&self, id: WalletId) -> Result<(), EngineError> {
+        let wallet = id.to_string();
+        self.appdb_op(move |db| {
+            let local = dw_appdb::local_scope(&wallet);
+            let holds: Vec<_> =
+                db.settings_with_prefix_lossy(&wallet, crate::rescan_hold::RESCAN_HOLD_PREFIX)?;
+            let writes: Vec<_> = [
+                CREATED_HERE_KEY,
+                GENERATED_HERE_KEY,
+                NO_IDENTITY_KEY,
+                crate::contact_coverage::KEY,
+                crate::scanned_block::KEY,
+                crate::scanned_before::KEY,
+                crate::keys::UPGRADE_REPLAY_SETTING,
+            ]
+            .into_iter()
+            .map(|key| (local.as_str(), key, None))
+            .chain([(wallet.as_str(), crate::replay_record::KEY, None)])
+            .chain((holds.iter()).map(|(key, _)| (wallet.as_str(), key.as_str(), None)))
+            .collect();
+            db.age_dp_payment_locks(&wallet)?;
+            let text = dw_appdb::SqlValue::Text;
+            let rows = (db.settings_with_prefix_lossy(&wallet, "")?.into_iter())
+                .filter_map(|(key, value)| Some(vec![text(key), text(value?)]))
+                .collect();
+            let mut kept = [dw_appdb::TableRows {
+                table: "settings_kv".into(),
+                columns: vec!["key".into(), "value".into()],
+                rows,
+            }];
+            crate::backup::answers_are_over(&mut kept);
+            let answers: Vec<_> = (kept[0].rows.iter())
+                .filter_map(|row| match &row[..] {
+                    [
+                        dw_appdb::SqlValue::Text(key),
+                        dw_appdb::SqlValue::Text(value),
+                    ] if key.starts_with(super::abandoned_payment::ANSWERED_PREFIX) => {
+                        Some((wallet.as_str(), key.as_str(), Some(value.as_str())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let writes: Vec<_> = writes.into_iter().chain(answers).collect();
+            db.set_scoped_settings_durable(&writes)
+        })
+        .await
+    }
+
     /// Forgets that Platform proved `id` owns no identity: a search found one.
     pub(crate) async fn forget_proven_absence(&self, id: WalletId) -> Result<(), EngineError> {
         let scope = dw_appdb::local_scope(&id.to_string());

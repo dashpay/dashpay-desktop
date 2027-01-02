@@ -40,6 +40,12 @@ pub(crate) static FAIL_REGISTRATION_IN: std::sync::Mutex<Vec<std::path::PathBuf>
 pub(crate) static FAIL_AFTER_REGISTRATION_IN: std::sync::Mutex<Vec<std::path::PathBuf>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Tests: the next deletion of a seed whose wallet could not be added, in a
+/// session on one of these data directories, fails.
+#[cfg(test)]
+pub(crate) static FAIL_FORGET_SECRET_IN: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Tests: whether `list` names `data_dir`, taking it out.
 #[cfg(test)]
 pub(crate) fn take_test_failure(
@@ -1225,7 +1231,7 @@ impl NetworkSession {
         secret: WalletSecret,
         auto_backup: AutoBackup,
         origin: Origin,
-        state: ImportedState,
+        mut state: ImportedState,
     ) -> Result<Added, EngineError> {
         if origin != Origin::CreatedHere {
             self.require_journal()?;
@@ -1282,6 +1288,23 @@ impl NetworkSession {
         }
         if !registered {
             self.live()?.replay.forget(wallet_id).await;
+            // Left of a wallet whose store was lost: as far as it had addresses,
+            // they are watched from the first scan on.
+            let key = wallet_id.to_string();
+            let kept = self
+                .appdb_op(move |db| db.setting(&key, crate::compat::ISSUED_SETTING))
+                .await?;
+            let kept = kept.and_then(|value| {
+                let range = crate::compat::parse_issued(&value);
+                if range.is_none() {
+                    tracing::warn!(%wallet_id, "the wallet's stored address range does not read");
+                }
+                range
+            });
+            state.issued = match (state.issued, kept) {
+                (Some((e0, i0)), Some((e1, i1))) => Some((e0.max(e1), i0.max(i1))),
+                (given, kept) => given.or(kept),
+            };
         }
         // Keys for a watch-only wallet: it gets Core's range first. A range
         // applied before a later step fails is not narrowed again: its
@@ -1542,16 +1565,24 @@ impl NetworkSession {
         // Before SPV can match a batch with the pools it publishes: the
         // lookahead it is to scan with and the marker, put back if nothing is
         // registered.
+        let may_have_left = origin != Origin::CreatedHere && state.rows.is_none();
         let pending = async {
             self.import_fault(IMPORT_SECRET)?;
+            if origin != Origin::CreatedHere {
+                self.forget_lost_store(wallet_id).await?;
+            }
+            let left = match may_have_left {
+                true => self.payments_left(wallet_id).await?,
+                false => None,
+            };
             let previous = self.wide_scan(wallet_id).await?;
             self.mark_pending(wallet_id, WideScan::Birth).await?;
             self.write_lookahead(wallet_id, lookahead).await?;
-            Ok::<_, EngineError>(previous)
+            Ok::<_, EngineError>((previous, left))
         }
         .await;
-        let previous = match pending {
-            Ok(previous) => previous,
+        let (previous, left) = match pending {
+            Ok(pending) => pending,
             Err(e) => {
                 if !had_secret {
                     self.forget_secret(held, wallet_id).await;
@@ -1624,6 +1655,10 @@ impl NetworkSession {
                 return Err(e);
             }
         };
+        let any_left = left.is_some();
+        if let Some(left) = left {
+            self.apply_stored_spends(&manager, wallet_id, left).await;
+        }
         if let Ok(live) = self.live() {
             let (persister, db_path) = (
                 Arc::clone(&live.persister),
@@ -1670,6 +1705,9 @@ impl NetworkSession {
         // The wallet is registered; a failed name write leaves it with
         // the computed default name and is reported in the log only.
         let is_backup_restore = state.rows.is_some();
+        // Of one whose store was lost the app still has the name.
+        let kept = self.hub.name_of(&wallet_id);
+        let created_at = kept.as_ref().and_then(|kept| kept.created_at);
         let (stored_name, custom_name) = match name {
             Some(given) if is_backup_restore => {
                 let inferred = self.live().ok().and_then(|live| {
@@ -1678,14 +1716,14 @@ impl NetworkSession {
                 (given, inferred)
             }
             Some(given) => (given.clone(), Some(given)),
-            None => (default_name, None),
+            None => kept.map_or((default_name, None), |kept| (kept.name, kept.custom_name)),
         };
         if let Err(e) = self
             .store_name(
                 wallet_id,
                 stored_name,
                 custom_name,
-                None,
+                created_at,
                 !is_backup_restore,
             )
             .await
@@ -1703,6 +1741,9 @@ impl NetworkSession {
             self.mark_generated_here(wallet_id).await;
         }
         self.list_on_startup(held, wallet_id, true).await;
+        if any_left {
+            self.load_payments_left(&manager, wallet_id).await;
+        }
         self.load_added_wallet(wallet_id).await;
         self.sink.emit(EngineEvent::WalletCreated {
             network: self.network.clone(),
@@ -2422,6 +2463,10 @@ impl NetworkSession {
 
     /// Deletes the vault records of a wallet whose registration failed.
     pub(crate) async fn forget_secret(&self, _held: &Lifecycle<'_>, wallet_id: WalletId) {
+        #[cfg(test)]
+        if take_test_failure(&FAIL_FORGET_SECRET_IN, self.data_dir()) {
+            return;
+        }
         let vault = self.vault.clone();
         let deleted = tokio::task::spawn_blocking(move || vault.delete_wallet_secret(&wallet_id.0))
             .await

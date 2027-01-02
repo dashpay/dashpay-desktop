@@ -526,18 +526,35 @@ impl NetworkSession {
         .await
     }
 
-    /// An account that isn't registered: its keys, and then what its addition
-    /// stored before it was stopped. Keys without a row would be nobody's, a
-    /// row without keys is harmless and goes with the next addition. A paid
-    /// proposal it has is kept, as [`Self::remove_one`] does.
+    /// An account that isn't registered: its keys, and what its addition stored
+    /// before it was stopped, or a lost wallet store left.
     async fn forget_unfinished(
         &self,
         live: &crate::session::Live,
         id: WalletId,
         wipe: &mut Wipe,
     ) -> Result<(), EngineError> {
-        let (vault, token) = (self.vault.clone(), wipe.token(&self.vault).await?);
-        let (appdb, dir) = (Arc::clone(&live.appdb), self.data_dir().to_path_buf());
+        let token = wipe.token(&self.vault).await?;
+        let wipe = move |vault: &dw_vault::Vault| vault.wipe_account_secret(&id.0, &token);
+        self.forget_unregistered(live, id, true, wipe).await
+    }
+
+    /// Deletes what the app has of a wallet that isn't registered, and its keys
+    /// with `wipe`. Keys without a row would be nobody's where the row says whose
+    /// account they are: `keys_first` then, as a row without keys is harmless and
+    /// goes with the next addition. Otherwise the keys go last: until then it can
+    /// be removed again. A paid proposal it has is kept, as [`Self::remove_one`]
+    /// does.
+    pub(crate) async fn forget_unregistered(
+        &self,
+        live: &crate::session::Live,
+        id: WalletId,
+        keys_first: bool,
+        wipe: impl FnOnce(&dw_vault::Vault) -> Result<bool, dw_vault::VaultError> + Send + 'static,
+    ) -> Result<(), EngineError> {
+        crate::platform::preserve_consumed_proofs(self, id).await?;
+        let (vault, appdb) = (self.vault.clone(), Arc::clone(&live.appdb));
+        let dir = self.data_dir().to_path_buf();
         let storage = |e: dw_appdb::AppDbError| EngineError::Storage(e.to_string());
         tokio::task::spawn_blocking(move || {
             let wallet = id.to_string();
@@ -548,11 +565,21 @@ impl NetworkSession {
             }
             dw_store_upgrade::retire_snapshot_for_wallet_removal(&dir, &id.0)
                 .map_err(|e| EngineError::Storage(e.to_string()))?;
-            vault.wipe_account_secret(&id.0, &token)?;
-            crate::multiwallet::delete_wallet_listing(&appdb, id, None)
-                .map_err(|e| EngineError::Storage(e.to_string()))
+            let rows = || crate::multiwallet::delete_wallet_listing(&appdb, id, None);
+            if keys_first {
+                wipe(&vault)?;
+                rows().map_err(storage)
+            } else {
+                rows().map_err(storage)?;
+                wipe(&vault)?;
+                Ok(())
+            }
         })
-        .await?
+        .await??;
+        self.platform.forget_shielded(&live.manager, id).await;
+        self.hub.forget_wallet(&id);
+        self.erase_dispatch_rows(id).await;
+        Ok(())
     }
 
     /// [`Self::remove_wallet`] of one wallet, under the lifecycle lock and its
@@ -715,7 +742,14 @@ impl NetworkSession {
         if crate::keys::take_test_failure(&STOP_BEFORE_ERASE_IN, this.data_dir()) {
             return Ok(());
         }
-        this.erase_dispatch_rows(id).await;
+        this.erase_removed_rows(live, id).await;
+        Ok(())
+    }
+
+    /// The last of a removal: wallet `id`'s journal rows, and what deleted
+    /// rows left in the app database's files.
+    pub(crate) async fn erase_removed_rows(&self, live: &crate::session::Live, id: WalletId) {
+        self.erase_dispatch_rows(id).await;
         let appdb = Arc::clone(&live.appdb);
         match tokio::task::spawn_blocking(move || appdb.clear_deleted_rows()).await {
             Ok(Ok(())) => {}
@@ -726,7 +760,6 @@ impl NetworkSession {
                 tracing::warn!(error = %e, "the app database was not cleared after a wallet's removal")
             }
         }
-        Ok(())
     }
 }
 

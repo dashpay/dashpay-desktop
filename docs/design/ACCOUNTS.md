@@ -68,6 +68,10 @@ Otherwise:
 
 - **No row, or the wallet or its phrase isn't here:** the account shows as a wallet of its own, fully usable, its phrase
   sheet shows its own 12 words, and it stays when that wallet is removed.
+- **Keys that no list names:** the vault can hold an account's keys without the account in the list, after a wallet store
+  was lost or an addition that was stopped. Opened again (`unlisted.rs`) it comes back at its own number, whatever §4
+  would say of it, as its keys are here already, and under its wallet, which is opened first if it isn't in the list
+  either. Without a row, or without its wallet's phrase, it comes back as a wallet of its own, scanned from the start.
 - **1.0.3 and older** ignore the rows: each account is an ordinary wallet beside its wallet. Nothing is lost. Back in
   1.0.4 they nest again.
 

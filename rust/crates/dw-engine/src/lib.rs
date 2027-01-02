@@ -127,6 +127,9 @@ mod fork_restore;
 mod restore_gate;
 mod tools;
 mod tx_actions;
+mod unlisted;
+#[cfg(test)]
+mod unlisted_tests;
 mod wallet_read;
 mod wallets;
 mod withhold;
@@ -196,5 +199,6 @@ pub use tools::{
 pub use tx_actions::{
     DroppedNotice, TxActionRefusal, TxDetailExtras, TxNotice, is_coinjoin_internal,
 };
+pub use unlisted::UnlistedWallet;
 pub use wallets::{MAX_WALLET_NAME, WalletInfo};
 pub use withhold::ExclusionReason;

@@ -56,6 +56,26 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: `NetworkSession::add_account` derives an account's seed with it; no seed reaches the host",
     ),
     (
+        "NetworkSession::unlisted_wallets",
+        "not offered yet (#3445)",
+    ),
+    (
+        "NetworkSession::open_unlisted_wallet",
+        "not offered yet (#3445)",
+    ),
+    (
+        "NetworkSession::remove_unlisted_wallet",
+        "not offered yet (#3445)",
+    ),
+    (
+        "Vault::wallets_held",
+        "internal: `NetworkSession::unlisted_wallets` compares them with the list",
+    ),
+    (
+        "Vault::wallet_secret",
+        "internal: `NetworkSession::open_unlisted_wallet` adds the wallet with it; no seed reaches the host",
+    ),
+    (
         "Vault::account_ids",
         "internal: the engine finds the number of a wallet's next account with it",
     ),

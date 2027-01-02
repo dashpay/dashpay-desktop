@@ -909,6 +909,60 @@ fn a_wallet_opened_later_restores_its_claims_through_the_helper() {
     );
 }
 
+/// With the wallet store lost while a payment waits, the wallet opened again, or
+/// its phrase typed again, lists it at once, and the scan that finds its coin
+/// offers only the others.
+#[test]
+fn a_wallet_opened_again_without_its_store_holds_the_coins_of_its_payment() {
+    for typed in [false, true] {
+        held_after_a_lost_store(typed);
+    }
+}
+
+fn held_after_a_lost_store(typed: bool) {
+    let (_dir, engine, session, id) = engine_wallet();
+    let to: Vec<Address> = (0..COINS)
+        .map(|_| fresh_address(&engine, &session, id))
+        .collect();
+    let funded = funding(0x3f, &to, COIN);
+    mined(&engine, &session, id, FUNDED_AT, vec![funded.clone()]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    let (a, b) = (
+        OutPoint::new(funded.txid(), 0),
+        OutPoint::new(funded.txid(), 1),
+    );
+    let source = CoinSource::Outpoints(vec![a]);
+    let p = send(&engine, &session, id, source, COIN / 2, false);
+    mempool(&engine, &session, id, &p);
+    wait_stored(&session, id, &[p.txid()]);
+
+    let store = session.data_dir().join(crate::session::WALLET_DB_FILE);
+    drop(session);
+    let closed = engine.block_on(engine.close_network(crate::DashNetwork::Regtest));
+    assert!(closed.unwrap());
+    for end in ["", "-wal", "-shm"] {
+        let file = format!("{}{end}", store.display());
+        assert!(std::fs::remove_file(file).is_ok() || !end.is_empty());
+    }
+    let session = super::open(&engine);
+    match typed {
+        true => assert_eq!(super::import_phrase(&engine, &session), id),
+        false => engine.block_on(session.open_unlisted_wallet(id)).unwrap(),
+    }
+    let listed = || {
+        let rows = super::rows(&engine, &session, id);
+        rows.iter().any(|row| row.0 == p.txid().to_string())
+    };
+    assert!(listed(), "before the scan");
+    mined(&engine, &session, id, FUNDED_AT, vec![funded]);
+    mined(&engine, &session, id, TIP, vec![foreign()]);
+    let coins = held(&engine, &session, id);
+    assert!(!coins.contains(&a), "its payment spent it");
+    assert!(coins.contains(&b));
+    assert!(!spendable(&engine, &session, id, a));
+    assert!(listed());
+}
+
 /// A payment of A and B, InstantSend-locked, then beaten on B by another
 /// device's spend mined after a restart. A plain block does not override
 /// the lock (#170 case 11, key-wallet's finality order): after the next

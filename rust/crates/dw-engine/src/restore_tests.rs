@@ -4288,6 +4288,30 @@ fn an_import_with_the_default_lookahead_replaces_a_row_left_before_it() {
     assert_eq!(gap(&engine, &session, id, bip44()), 1_000);
 }
 
+/// Core handed out 1,200 addresses of the wallet, whose store was then lost. The
+/// phrase typed again watches them from the first scan on, and the gap past them.
+#[test]
+fn the_phrase_typed_again_after_a_lost_store_watches_every_address_the_wallet_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, session) = open_engine(dir.path().join("data"));
+    create_vault(&engine, &session);
+    let id = phrase_id();
+    let issued = crate::compat::ISSUED_SETTING;
+    store_setting(&engine, &session, id, issued, "1200,0");
+
+    assert_eq!(import_from_genesis(&engine, &session), id);
+
+    let manager = session.manager().unwrap();
+    let wm = manager.wallet_manager_arc();
+    let wm = engine.block_on(wm.read());
+    let accounts = &wm.get_wallet_info(&id.0).unwrap().core_wallet.accounts;
+    let pools = accounts.standard_bip44_accounts[&0]
+        .managed_account_type()
+        .address_pools();
+    assert!(pools[0].address_at_index(1_199).is_some());
+    assert!(pools[0].address_at_index(1_199 + 1_000).is_some());
+}
+
 /// F-A: as a seed import, a watch-only import with the default lookahead
 /// replaces a row an earlier attempt left.
 #[test]

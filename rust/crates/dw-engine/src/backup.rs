@@ -226,10 +226,10 @@ fn to_json(v: &SqlValue) -> serde_json::Value {
 pub(crate) static FAIL_STORED_WALLET_DELETE_IN: std::sync::Mutex<Vec<PathBuf>> =
     std::sync::Mutex::new(Vec::new());
 
-/// A backup holds no blocks, so an answer from it is asked about again until the payment is
+/// A backup holds no blocks, nor does a lost wallet store, so an answer from it is asked about again until the payment is
 /// found in one or the network answers. A second step may have its answer in its route's
 /// entry alone, which stays: the route shows by it.
-fn answers_are_over(tables: &mut [TableRows]) {
+pub(crate) fn answers_are_over(tables: &mut [TableRows]) {
     use crate::platform::abandoned_payment::{ANSWERED_PREFIX, answer_over};
     use crate::tx_actions::{SENT_PREFIX, SENT_TX_PREFIX};
     for t in tables.iter_mut().filter(|t| t.table == "settings_kv") {

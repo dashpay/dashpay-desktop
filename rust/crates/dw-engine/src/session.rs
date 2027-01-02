@@ -2279,8 +2279,10 @@ impl NetworkSession {
         // open, in this process or the next. App quit takes this path
         // (`Engine::shutdown`); an in-app close is refused beforehand
         // (`Engine::close_network`), and from that check to this close no
-        // signing shielded call starts, no wallet loads (an import or a
-        // create stores no spend) and the shielded store does not first
+        // signing shielded call starts, no wallet loads nor is opened again
+        // from its keys (a create stores no spend, and a phrase typed again
+        // after the wallet store was lost is not waited for: its wallet is
+        // kept) and the shielded store does not first
         // open (its open rehydrates the stored spends), so an in-app close
         // keeps no wallet (`PlatformRuntime::close_preflight`,
         // `wallet_loads`, E1 r2 R2-3, r3 m1).

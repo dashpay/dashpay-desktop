@@ -170,6 +170,98 @@ fn a_stored_redrive_refuses_the_removal_and_the_raw_row_survives() {
     assert_eq!(stored_rows(&data_dir, wallet), redrive_row());
 }
 
+/// Without the wallet store.
+fn relaunch_without_list(engine: &Engine, session: Arc<NetworkSession>) -> Arc<NetworkSession> {
+    let data_dir = session.data_dir().to_path_buf();
+    relaunch(engine, session, |_| {
+        for end in ["", "-wal", "-shm"] {
+            let file = data_dir.join(format!("{}{end}", crate::session::WALLET_DB_FILE));
+            assert!(std::fs::remove_file(file).is_ok() || !end.is_empty());
+        }
+    })
+}
+
+/// What an open shielded store has of a wallet goes with its keys, also of an
+/// account that goes with its wallet.
+#[test]
+fn the_shielded_notes_go_with_the_keys_of_a_wallet_that_is_not_listed() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = named_launch(&engine);
+    let account = engine.block_on(session.add_account(wallet, None)).unwrap();
+    let session = relaunch_without_list(&engine, session);
+    let note = |session: &Arc<NetworkSession>, id| {
+        let note = ShieldedNote {
+            position: 7,
+            cmx: [0x62; 32],
+            nullifier: NULLIFIER,
+            block_height: 1,
+            is_spent: true,
+            value: 1_000,
+            note_data: Vec::new(),
+        };
+        with_store(&engine, session, move |store| {
+            store.save_note(subwallet(id), &note).unwrap()
+        });
+    };
+    let notes = |session: &Arc<NetworkSession>, id| {
+        let all = with_store(&engine, session, move |s| s.get_all_notes(subwallet(id)));
+        all.unwrap().len()
+    };
+    engine
+        .block_on(session.open_unlisted_wallet(wallet))
+        .unwrap();
+    note(&session, account);
+    assert_eq!(notes(&session, account), 1);
+    let grant = wipe(&session, wallet);
+    (engine.block_on(session.remove_wallet_and_accounts(wallet, grant, vec![account]))).unwrap();
+    assert!(!session.vault.has_wallet_secret(&account.0));
+    assert_eq!(notes(&session, account), 0);
+
+    let imported = engine.block_on(session.import_wallet(
+        Zeroizing::new(PHRASE.as_bytes().to_vec()),
+        Zeroizing::new(Vec::new()),
+        ImportOptions::default(),
+    ));
+    assert_eq!(imported.unwrap(), wallet);
+    let session = relaunch_without_list(&engine, session);
+    note(&session, wallet);
+    let grant = wipe(&session, wallet);
+    (engine.block_on(session.remove_unlisted_wallet(wallet, grant))).unwrap();
+    assert!(!session.vault.has_wallet_secret(&wallet.0));
+    assert_eq!(notes(&session, wallet), 0);
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// With the wallet store lost, a stored redrive also refuses the removal of the
+/// wallet's keys: in flight as well, and the grant stays.
+#[test]
+fn a_stored_redrive_refuses_the_removal_of_keys_alone() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = named_launch(&engine);
+    let data_dir = session.data_dir().to_path_buf();
+    store_redrive(&engine, &session, wallet);
+    let session = relaunch_without_list(&engine, session);
+    let found = engine.block_on(session.unlisted_wallets()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name.as_deref(), Some(NAME));
+    let grant = wipe(&session, wallet);
+    let removed = engine.block_on(session.remove_unlisted_wallet(wallet, grant.clone()));
+    assert!(
+        matches!(&removed, Err(EngineError::ShieldedSpendHeld(_))),
+        "{removed:?}"
+    );
+    assert!(session.vault.has_wallet_secret(&wallet.0), "its seed stays");
+    assert!(
+        (session.vault)
+            .check_grant(&grant, GrantKind::Wipe, Some(&wallet.0))
+            .is_ok(),
+        "the grant is not redeemed"
+    );
+    assert_eq!(stored_rows(&data_dir, wallet), redrive_row());
+}
+
 /// A wallet goes with its accounts or not at all: a spend that holds the
 /// wallet, or only one of them, refuses it before the first account goes.
 #[test]
