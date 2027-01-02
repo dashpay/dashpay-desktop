@@ -17,7 +17,9 @@ use dpp::version::feature_initial_protocol_versions::ADDRESS_FUNDS_INITIAL_PROTO
 use super::super::flows::FlowKind;
 use super::super::journal_tests::id;
 use super::super::withdrawal::document_id;
-use super::super::withdrawal::tests::{Answer, DASH, FEE, ME, World, nonce_of, restart};
+use super::super::withdrawal::tests::{
+    Answer, DASH, FEE, ME, World, age, nonce_of, restart, stored,
+};
 use super::*;
 
 /// What a transfer Drive executes is charged on top of its amount here.
@@ -47,7 +49,7 @@ impl World {
         })
     }
 
-    fn transfer_to(
+    pub(crate) fn transfer_to(
         &self,
         to: &str,
         amount: WithdrawAmount,
@@ -60,13 +62,13 @@ impl World {
     }
 
     /// One of the wallet's own Platform addresses: the quote's.
-    fn own(&self) -> String {
+    pub(crate) fn own(&self) -> String {
         self.transfer_quote(WithdrawAmount::Credits { credits: DASH })
             .unwrap()
             .to
     }
 
-    fn send(&self, credits: u64) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+    pub(crate) fn send(&self, credits: u64) -> Result<WithdrawToPlatformOutcome, CreditsError> {
         let to = self.own();
         self.transfer_to(
             &to,
@@ -75,7 +77,7 @@ impl World {
         )
     }
 
-    fn executed(&self) -> usize {
+    pub(crate) fn executed(&self) -> usize {
         self.net.transfers.lock().unwrap().len()
     }
 }
@@ -494,33 +496,27 @@ fn a_read_far_behind_is_skipped() {
     assert_eq!(out.unwrap().transition, hash(&w.net.sent()[0]));
 }
 
-/// R1 for the nonce record: the transfer is in the session's record at its
-/// nonce before it leaves, so nothing it signed can execute unrecorded.
+/// R1 for the nonce record: the transfer is stored at its nonce before it
+/// leaves, so nothing it signed can execute unrecorded.
 #[test]
 fn the_transfer_is_recorded_before_it_is_sent() {
     let w = World::new(10 * DASH);
-    let s = Arc::clone(&w.f.s);
+    let (s, wallet) = (Arc::clone(&w.f.s), w.f.wallet);
     *w.net.before_send.lock().unwrap() = Some(Box::new(move |t: &StateTransition| {
-        let (k, signed) = s.withdrawal_nonces.unconfirmed(id(ME)).expect("recorded");
-        assert_eq!(k, nonce_of(t));
-        let st_hash = t.transaction_id().unwrap();
-        assert!(
-            matches!(signed.as_slice(), [Signed::Transfer { st_hash: h, .. }] if *h == st_hash),
-            "{signed:?}"
-        );
+        let [(key, value)] = &stored(&s, wallet)[..] else {
+            panic!("one row");
+        };
+        assert!(key.ends_with(&format!("/{}", nonce_of(t))), "{key}");
+        assert!(value.contains(&hash(t)), "{value}");
     }));
     w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
     w.send(DASH).unwrap();
-    assert!(
-        w.f.s.withdrawal_nonces.unconfirmed(id(ME)).is_none(),
-        "executed"
-    );
+    assert!(stored(&w.f.s, wallet).is_empty(), "executed");
 }
 
-/// A restart forgets the session's record (BL-335), and the decision
-/// Platform holds stands: a transfer seen executed is never signed again
-/// at its nonce, and the next transfer after an unknown one signs at that
-/// same nonce, so at most one of them executes.
+/// A restart keeps what was signed and its decision: the next transfer waits
+/// for an unknown one a while, then signs at its nonce, so at most one of them
+/// executes. Which one did is said once.
 #[test]
 fn a_restart_keeps_the_decision() {
     let w = World::new(10 * DASH);
@@ -528,6 +524,11 @@ fn a_restart_keeps_the_decision() {
     w.send(DASH).unwrap_err();
     let k = nonce_of(&w.net.sent()[0]);
     restart(&w);
+    let first = CreditsError::MovePending {
+        id: hash(&w.net.sent()[0]),
+    };
+    assert_eq!(w.send(2 * DASH).unwrap_err(), first);
+    age(&w.f.s, w.f.wallet, 10 * 60);
     w.send(2 * DASH).unwrap_err();
     assert_eq!(nonce_of(&w.net.sent()[1]), k);
     w.net.execute_pending();
@@ -536,6 +537,8 @@ fn a_restart_keeps_the_decision() {
 
     restart(&w);
     w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
+    let t = w.net.sent()[0].clone();
+    assert_eq!(w.send(DASH).unwrap_err(), landed(hash(&t)));
     w.send(DASH).unwrap();
     assert_eq!(nonce_of(&w.net.sent()[2]), k + 1);
     assert_eq!(w.executed(), 2);

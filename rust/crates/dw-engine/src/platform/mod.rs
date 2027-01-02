@@ -185,6 +185,7 @@ mod topup_tests;
 pub(crate) mod trust;
 #[cfg(test)]
 mod trust_tests;
+mod unconfirmed;
 mod unfinished;
 pub(crate) mod unfinished_auto;
 #[cfg(test)]

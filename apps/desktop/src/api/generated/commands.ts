@@ -8342,6 +8342,8 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "credits.top_up_pending",
   "credits.withdrawal_out_of_range",
   "credits.withdrawal_landed",
+  "credits.earlier_withdrawal_unknown",
+  "credits.earlier_unknown",
   "credits.move_pending",
   "credits.recipient_invalid",
   "credits.send_out_of_range",

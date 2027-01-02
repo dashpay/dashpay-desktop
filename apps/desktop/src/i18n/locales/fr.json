@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Ce code a expiré. Demandez-en un nouveau.",
   "errors.contact.scan_unverified": "Ce code n’a pas pu être vérifié. Demandez-en un nouveau.",
   "errors.contact.self": "C’est vous.",
+  "errors.credits.earlier_unknown": "Rien n’a été envoyé cette fois. Un retrait ou un transfert précédent a peut-être abouti. Vérifiez vos soldes, puis réessayez.",
+  "errors.credits.earlier_withdrawal_unknown": "Rien n’a été envoyé cette fois. Un retrait précédent a peut-être abouti. Vérifiez vos retraits dans Mon profil, puis réessayez.",
   "errors.credits.fund_pending": "Un transfert précédent vers Platform est encore en attente.",
   "errors.credits.move_pending": "Un autre transfert Platform est encore en cours de confirmation.",
   "errors.credits.out_of_range": "Platform n’accepte pas ce montant.",

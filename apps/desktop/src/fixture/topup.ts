@@ -40,7 +40,7 @@ export interface CreditsWorld {
   /** What the next `withdraw` comes to: Platform's answer, an unanswered broadcast whose document
    * is not found (`unknown`), or one whose document is (`landed`); `lostLanded`: unanswered and not
    * found, then it executes before the next withdrawal, which reads it back and is refused (D24). */
-  nextWithdraw: "applied" | "unknown" | "landed" | "lostLanded";
+  nextWithdraw: "applied" | "unknown" | "landed" | "lostLanded" | "earlierWithdrawal" | "earlierMove";
   /** `lostLanded`'s withdrawal, executing unseen, and what it takes. */
   lost: { doc: Withdrawal; total: bigint } | null;
 }
@@ -393,6 +393,12 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         c.withdrawals = [lost.doc, ...c.withdrawals];
         apply(d, ctx, walletId, dp, identity, -lost.total);
         throw fail("credits.withdrawal_landed", "the earlier withdrawal went through", { kind: "artifact", artifact: lost.doc.id });
+      }
+      // Nobody can tell what became of an earlier one: said once, before the grant.
+      if (c.nextWithdraw === "earlierWithdrawal" || c.nextWithdraw === "earlierMove") {
+        const code = c.nextWithdraw === "earlierMove" ? "credits.earlier_unknown" : "credits.earlier_withdrawal_unknown";
+        c.nextWithdraw = "applied";
+        throw fail(code, "an earlier withdrawal may have gone through");
       }
       const g = d.grant(world, grant, walletId, ["platformOp"]);
       if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");

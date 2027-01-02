@@ -136,6 +136,16 @@ impl Sim {
         self.flights.push(Flight::Disconnect(nonce));
     }
 
+    /// Another device uses a nonce.
+    fn elsewhere(&mut self, past: u64) {
+        self.w.net.other_write(self.next() + past);
+    }
+
+    /// More time passes than any write waits for another.
+    fn wait(&mut self) {
+        age(&self.w.f.s, self.w.f.wallet, 10 * 60);
+    }
+
     /// An app asks for a key change of the identity's present revision at `nonce`,
     /// approved and kept in DashPay Sign.
     fn keep_change(&mut self, nonce: u64) -> HeldNonce {
@@ -166,8 +176,7 @@ impl Sim {
     /// The app starts again: nothing that was only in memory is left.
     fn restart(&mut self) {
         let f = &self.w.f;
-        f.s.withdrawal_nonces.nonces.lock().unwrap().clear();
-        f.s.withdrawal_nonces.key_changes.lock().unwrap().clear();
+        f.s.withdrawal_nonces.forget_all();
         f.s.platform.app_sign.clear_wallet(f.wallet);
     }
 
@@ -204,6 +213,18 @@ impl Sim {
             *times += 1;
             assert_eq!(*times, 1, "{request:?} executes once");
         }
+    }
+
+    /// Whether the person can withdraw in a few tries, with nothing in flight and no
+    /// other write any more.
+    fn withdraws_in_the_end(&mut self) -> bool {
+        let before = self.executed.len();
+        (0..6).any(|_| {
+            self.wait();
+            let _ = self.withdraw();
+            self.execute_all();
+            self.executed.len() > before
+        })
     }
 
     fn execute_all(&mut self) {
@@ -245,7 +266,7 @@ fn enabling_keys_leaves_no_transfer_behind() {
 
 /// A withdrawal beside a transfer another app asked for and keys enabled, each of
 /// unknown outcome, and the same one asked again after a restart: all at one
-/// nonce. Mutant: sign past the request.
+/// nonce, once enabling has waited for it. Mutant: sign past the request.
 #[test]
 fn enabling_keys_leaves_no_withdrawal_behind() {
     let mut sim = Sim::new();
@@ -254,6 +275,8 @@ fn enabling_keys_leaves_no_withdrawal_behind() {
     assert_eq!(sim.enable(), Err("credits.move_pending"));
     assert_eq!(sim.withdraw(), Err("platform.broadcast_unknown"));
     sim.restart();
+    assert_eq!(sim.enable(), Err("credits.move_pending"));
+    sim.wait();
     assert_eq!(sim.enable(), Err("platform.timeout"));
     assert_eq!(sim.withdraw(), Err("platform.broadcast_unknown"));
     assert_eq!(sim.open(), [first; 4]);
@@ -281,8 +304,28 @@ fn enabling_keys_beside_a_retired_disconnect_leaves_no_transfer_behind() {
     assert_eq!(sim.executed.len(), 1);
 }
 
+/// A withdrawal that ran at a retired Disconnect's nonce, and a node that answers
+/// from before it: the next one is a second withdrawal at a nonce of its own, not
+/// the first one's document. Mutant: take the Disconnect's nonce whenever a read
+/// shows it open.
+#[test]
+fn a_node_behind_does_not_bring_a_retired_disconnects_nonce_back() {
+    let mut sim = Sim::new();
+    sim.disconnect();
+    let w = &sim.w;
+    w.net.answer(Answer::Applied { fee: FEE });
+    let ask = WithdrawAmount::Credits { credits: DASH };
+    let before = w.net.snapshot();
+    let first = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();
+    w.net.lag(before);
+    let second = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap();
+    assert_ne!(second.withdrawal, first.withdrawal);
+    assert_eq!(w.net.landed(), 2);
+}
+
 /// Random orders of all of them, each write executing late, at any time or
-/// never: a request executes once. Mutants: those above.
+/// never, and another device that can take the newest nonce to the end of the
+/// window: a request executes once, and in the end nothing holds back the next. Mutants: those above.
 #[test]
 fn a_request_executes_once_in_any_order_of_writes() {
     for seed in 1..=8u64 {
@@ -294,19 +337,21 @@ fn a_request_executes_once_in_any_order_of_writes() {
             random ^= random << 17;
             (random % n as u64) as usize
         };
-        // Withdrawals and a retired Disconnect are not mixed here yet.
-        let withdraws = seed % 2 == 0;
+        // The other app would have to ask for its transfer at the same nonce again.
+        let elsewhere = seed % 2 == 0;
         for _ in 0..60 {
-            match draw(8) {
-                0 | 1 => sim.ask(),
-                2 if withdraws => {
+            match draw(10) {
+                0 if elsewhere => sim.elsewhere([0, 1, 2, 23][draw(4)]),
+                0 | 1 if !elsewhere => sim.ask(),
+                1 | 2 => {
                     let _ = sim.withdraw();
                 }
-                2 => sim.disconnect(),
-                3 | 4 => {
+                3 => sim.disconnect(),
+                4 | 5 => {
                     let _ = sim.enable();
                 }
-                5 => sim.restart(),
+                6 => sim.wait(),
+                7 => sim.restart(),
                 _ if sim.flights.is_empty() => {}
                 _ => {
                     let n = draw(sim.flights.len());
@@ -315,7 +360,7 @@ fn a_request_executes_once_in_any_order_of_writes() {
             }
         }
         sim.execute_all();
-        assert!(!sim.executed.is_empty(), "seed {seed} executed a request");
+        assert!(sim.withdraws_in_the_end(), "seed {seed} holds it back");
     }
 }
 

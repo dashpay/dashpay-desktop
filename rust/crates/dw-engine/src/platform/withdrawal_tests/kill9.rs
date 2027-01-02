@@ -1,7 +1,7 @@
 //! H-03 row: a credit withdrawal killed with SIGKILL in a child process as it
-//! hands its signed transition to Platform. The wallet keeps no record of it,
-//! so a repeat after the relaunch must not withdraw twice: it signs at the
-//! same identity nonce, and Platform executes one of the two.
+//! hands its signed transition to Platform. The wallet has stored it by then, so
+//! a repeat after the relaunch signs at the same identity nonce, and Platform
+//! executes one of the two.
 
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 
@@ -53,6 +53,7 @@ fn kill9_a_withdrawal_killed_at_its_hand_off_withdraws_once() {
     let w = world(dir, &root, false);
     // Platform still has the first one to execute.
     w.net.pending.lock().unwrap().push(first.clone());
+    w.net.other_write(nonce_of(&first) + 1);
     w.net.answer(Answer::Pending);
     let grant = requests::grant(&w.f.s, w.f.wallet);
     let repeat = w.withdraw(WithdrawAmount::Credits { credits: DASH }, &grant);
@@ -62,9 +63,13 @@ fn kill9_a_withdrawal_killed_at_its_hand_off_withdraws_once() {
     assert_eq!(w.net.landed(), 1, "one of the two executed");
     assert_eq!(w.net.balance_now(), BALANCE - DASH - FEE);
 
-    // Once it executed, a further one is a second withdrawal of its own.
+    // Once it executed, that is said, and a further one is a second withdrawal
+    // of its own.
     restart(&w);
     w.net.answer(Answer::Applied { fee: FEE });
+    let grant = requests::grant(&w.f.s, w.f.wallet);
+    let told = w.withdraw(WithdrawAmount::Credits { credits: DASH }, &grant);
+    assert_eq!(told.unwrap_err().code(), "credits.withdrawal_landed");
     let grant = requests::grant(&w.f.s, w.f.wallet);
     w.withdraw(WithdrawAmount::Credits { credits: DASH }, &grant)
         .unwrap();

@@ -483,6 +483,7 @@ const NOT_FACADE: &[&str] = &[
     "topup_tests.rs",
     "trust.rs",
     "trust_tests.rs",
+    "unconfirmed.rs",
     "unfinished_auto.rs",
     "unfinished_conformance.rs",
     "unfinished_funds.rs",
@@ -1322,6 +1323,8 @@ fn error_codes_match_the_contract() {
             CreditsError::WithdrawalLanded {
                 artifact: String::new(),
             },
+            CreditsError::EarlierWithdrawalUnknown,
+            CreditsError::EarlierUnknown,
             CreditsError::MovePending { id: String::new() },
             CreditsError::RecipientInvalid {
                 reason: dw_engine::platform::RecipientProblem::Own,

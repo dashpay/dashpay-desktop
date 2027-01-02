@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Bu kodun süresi doldu. Yenisini isteyin.",
   "errors.contact.scan_unverified": "Bu kod doğrulanamadı. Yenisini isteyin.",
   "errors.contact.self": "Bu sizsiniz.",
+  "errors.credits.earlier_unknown": "Şimdi hiçbir şey gönderilmedi. Daha önceki bir çekim veya transfer gerçekleşmiş olabilir. Bakiyelerinizi kontrol edin, sonra tekrar deneyin.",
+  "errors.credits.earlier_withdrawal_unknown": "Şimdi hiçbir şey gönderilmedi. Daha önceki bir çekim gerçekleşmiş olabilir. Profilim sayfasından çekimlerinizi kontrol edin, sonra tekrar deneyin.",
   "errors.credits.fund_pending": "Platform’a yapılan önceki bir taşıma hâlâ beklemede.",
   "errors.credits.move_pending": "Başka bir Platform transferi hâlâ onaylanıyor.",
   "errors.credits.out_of_range": "Platform bu tutarı kabul etmiyor.",

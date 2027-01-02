@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Ten kod wygasł. Poproś o nowy.",
   "errors.contact.scan_unverified": "Nie udało się zweryfikować tego kodu. Poproś o nowy.",
   "errors.contact.self": "To Ty.",
+  "errors.credits.earlier_unknown": "Teraz nic nie zostało wysłane. Wcześniejsza wypłata lub wcześniejsze przeniesienie mogły jednak przejść. Sprawdź salda, a potem spróbuj ponownie.",
+  "errors.credits.earlier_withdrawal_unknown": "Teraz nic nie zostało wysłane. Wcześniejsza wypłata mogła jednak przejść. Sprawdź wypłaty w sekcji Mój profil, a potem spróbuj ponownie.",
   "errors.credits.fund_pending": "Wcześniejsze przeniesienie do Platform nadal oczekuje.",
   "errors.credits.move_pending": "Inne przeniesienie w sieci Platform czeka jeszcze na potwierdzenie.",
   "errors.credits.out_of_range": "Sieć Platform nie przyjmuje tej kwoty.",

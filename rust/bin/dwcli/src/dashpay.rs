@@ -1052,6 +1052,8 @@ fn credits_params(e: &CreditsError) -> Value {
         CreditsError::MaxHeld { reason } => json!({"reason": reason.as_str()}),
         CreditsError::QuoteChanged
         | CreditsError::TipChanged
+        | CreditsError::EarlierWithdrawalUnknown
+        | CreditsError::EarlierUnknown
         | CreditsError::CoinsChanged
         | CreditsError::MixingActive
         | CreditsError::MoveRunning

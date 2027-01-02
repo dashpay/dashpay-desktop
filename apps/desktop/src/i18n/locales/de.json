@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Dieser Code ist abgelaufen. Bitte um einen neuen.",
   "errors.contact.scan_unverified": "Dieser Code konnte nicht verifiziert werden. Bitte um einen neuen.",
   "errors.contact.self": "Das bist du.",
+  "errors.credits.earlier_unknown": "Jetzt wurde nichts gesendet. Eine frühere Auszahlung oder Übertragung ist vielleicht durchgegangen. Prüfe deine Guthaben und versuche es dann erneut.",
+  "errors.credits.earlier_withdrawal_unknown": "Jetzt wurde nichts gesendet. Eine frühere Auszahlung ist vielleicht durchgegangen. Prüfe unter „Mein Profil“ deine Auszahlungen und versuche es dann erneut.",
   "errors.credits.fund_pending": "Eine frühere Verschiebung zu Platform ist noch ausstehend.",
   "errors.credits.move_pending": "Eine andere Platform-Übertragung wird noch bestätigt.",
   "errors.credits.out_of_range": "Platform nimmt diesen Betrag nicht an.",

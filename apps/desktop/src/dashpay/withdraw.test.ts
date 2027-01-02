@@ -168,6 +168,21 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect([flow.step, refusalDocument(flow.error), unknownDocument(flow.error), flow.unconfirmedFor("A")]).toEqual(["refused", "Wd", null, null]);
     expect(amountCanChange(flow.error)).toBe(false);
     expect(refusalDocument(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wu" }))).toBe("Wu");
+    // One that can't be told can't go through any more either.
+    for (const code of ["credits.earlier_withdrawal_unknown", "credits.earlier_unknown"] as const) {
+      flow.close();
+      flow.begin("A");
+      api.creditsWithdraw.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wx" }));
+      flow.next({ kind: "credits", credits: "5000000000" }, TO);
+      await flow.withdraw(QUOTE);
+      expect(flow.unconfirmedFor("A")).toBe("Wx");
+      flow.close();
+      flow.begin("A");
+      api.creditsWithdraw.mockRejectedValueOnce(appError(code));
+      flow.next({ kind: "credits", credits: "5000000000" }, TO);
+      await flow.withdraw(QUOTE);
+      expect([flow.step, refusalDocument(flow.error), flow.unconfirmedFor("A")]).toEqual(["refused", null, null]);
+    }
     stop();
   });
 
@@ -202,6 +217,12 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(withdrawErrorText(appError("platform.broadcast_unknown"), credits)).toBe("It may have been sent. Check your withdrawals in My profile before trying again.");
     expect(withdrawErrorText(appError("credits.withdrawal_landed"), credits)).toBe(
       "Your last withdrawal went through after all, so this one didn't. Withdraw again only if you want a second one.",
+    );
+    expect(withdrawErrorText(appError("credits.earlier_withdrawal_unknown"), credits)).toBe(
+      "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again.",
+    );
+    expect(withdrawErrorText(appError("credits.earlier_unknown"), credits)).toBe(
+      "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again.",
     );
     expect(withdrawErrorText(appError("platform.trust_mismatch"), credits)).toBe("Couldn't verify with the network. Nothing was withdrawn.");
     expect(withdrawErrorText(appError("invalid_argument"), credits)).toBe("Enter a Dash address of this network.");

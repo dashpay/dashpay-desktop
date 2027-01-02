@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "此二维码已过期。请索取一个新的。",
   "errors.contact.scan_unverified": "无法验证此二维码。请索取一个新的。",
   "errors.contact.self": "这是您自己。",
+  "errors.credits.earlier_unknown": "本次未发送任何内容。之前的某笔提取或划转可能已经成功。请查看您的余额，然后重试。",
+  "errors.credits.earlier_withdrawal_unknown": "本次未发送任何内容。之前的某笔提取可能已经成功。请在“我的个人资料”中查看您的提取记录，然后重试。",
   "errors.credits.fund_pending": "先前一笔到 Platform 的划转仍在处理中。",
   "errors.credits.move_pending": "另一笔 Platform 划转仍在确认中。",
   "errors.credits.out_of_range": "Platform 不接受此金额。",

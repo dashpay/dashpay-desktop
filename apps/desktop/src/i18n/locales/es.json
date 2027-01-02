@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Este código venció. Pide uno nuevo.",
   "errors.contact.scan_unverified": "No se pudo verificar este código. Pide uno nuevo.",
   "errors.contact.self": "Eres tú.",
+  "errors.credits.earlier_unknown": "Ahora no se envió nada. Puede que un retiro o una transferencia anterior sí se haya completado. Revisa tus saldos y vuelve a intentarlo.",
+  "errors.credits.earlier_withdrawal_unknown": "Ahora no se envió nada. Puede que un retiro anterior sí se haya completado. Revisa tus retiros en “Mi perfil” y vuelve a intentarlo.",
   "errors.credits.fund_pending": "Un movimiento anterior a Platform aún está pendiente.",
   "errors.credits.move_pending": "Otra transferencia de Platform aún se está confirmando.",
   "errors.credits.out_of_range": "Platform no admite este importe.",

@@ -204,6 +204,26 @@ test("IOS-070 D24: a withdrawal after an unconfirmed one that went through is re
   expect(errors).toEqual([]);
 });
 
+for (const [scenario, text] of [
+  ["dashpay-withdraw-earlier-unknown", "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again."],
+  ["dashpay-withdraw-earlier-move-unknown", "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again."],
+] as const)
+  test(`IOS-070 D27: ${scenario} is refused once, and the next try goes on`, async ({ page }) => {
+    const errors = await openProfile(page, scenario);
+    await toQuote(page);
+    await authorize(page, page.getByTestId("withdraw-go"));
+    await expect(page.getByTestId("withdraw-refusal")).toHaveText(text);
+    await expect(page.getByTestId("withdraw-document")).toHaveCount(0);
+    await fontsReady(page);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await page.getByTestId("withdraw-close").click();
+    await expect(page.getByTestId("profile-withdraw-unconfirmed")).toHaveCount(0);
+    await toQuote(page);
+    await authorize(page, page.getByTestId("withdraw-go"));
+    await expect(page.getByTestId("profile-withdrawal")).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+
 test("IOS-070: a withdrawal read back after an unanswered broadcast says the balance updates", async ({ page }) => {
   await openProfile(page, "dashpay-withdraw-landed");
   await toQuote(page);

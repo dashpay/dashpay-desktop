@@ -2165,14 +2165,15 @@ pub(crate) async fn approve(
         ConnectStepStatus::Active,
     );
     // The update signs at `tip + 1` of this one read, so every check below
-    // decides the nonce it signs at. It never takes a nonce an unresolved
-    // transfer or withdrawal holds, a live pending Disconnect holds, or an
-    // ahead-of-tip conflict reservation holds (r4712173000 / G1).
+    // decides the nonce it signs at. It never takes a nonce a live pending
+    // Disconnect holds, or an ahead-of-tip conflict reservation holds
+    // (r4712173000 / G1), nor one of a transfer or withdrawal that may still
+    // arrive: after ten minutes it may, and that one then never executes.
     let (nonce_state, nonce_height) = net.identity_nonce(id).await?;
     let tip = nonce_state & IDENTITY_NONCE_VALUE_FILTER;
-    match session.withdrawal_nonces.ownership(id, nonce_state) {
-        super::withdrawal::NonceOwner::Free => {}
-        super::withdrawal::NonceOwner::Pending => {
+    match super::withdrawal::ownership(session, wallet_id, id, nonce_state).await? {
+        super::withdrawal::NonceOwner::Free | super::withdrawal::NonceOwner::Open(_) => {}
+        super::withdrawal::NonceOwner::Pending { .. } => {
             return Err(ConnectError::Failed {
                 failure: ConnectFailure::PendingWrite,
             });
@@ -3664,10 +3665,11 @@ pub(crate) async fn disconnect(
     }
     // One nonce owner per identity across Disconnect, transfers, withdrawals,
     // and any other app's live pending Disconnect: never sign a nonce held
-    // unresolved by another flow.
-    match session.withdrawal_nonces.ownership(id, nonce_state) {
-        super::withdrawal::NonceOwner::Free => {}
-        super::withdrawal::NonceOwner::Pending => {
+    // unresolved by another flow. A transfer or withdrawal holds its own for ten
+    // minutes; it stays stored, so the next one is never signed beside it.
+    match super::withdrawal::ownership(session, wallet_id, id, nonce_state).await? {
+        super::withdrawal::NonceOwner::Free | super::withdrawal::NonceOwner::Open(_) => {}
+        super::withdrawal::NonceOwner::Pending { .. } => {
             return Err(ConnectError::Failed {
                 failure: ConnectFailure::PendingWrite,
             });
@@ -3722,8 +3724,8 @@ pub(crate) async fn disconnect(
         .max(other_reserved_floor);
     // If this record retired an earlier revision-conflicted transition whose
     // nonce `k` is not proven spent yet, sign at `k` while `takes(nonce_state, k)`
-    // so the only competitor for `k` is our own dead bytes (never a transfer or
-    // withdrawal). Refuse `Unavailable` on a stale read (`k > tip`). Clear the
+    // so the only competitors for `k` are our own dead bytes, and a transfer or
+    // withdrawal that took it. Refuse `Unavailable` on a stale read (`k > tip`). Clear the
     // reservation only when `k` itself is proved spent (`k <= tip && !takes`).
     let next_nonce = if let Some(conflict) = record.last_conflict.as_ref()
         && let Some(reserved_k) = conflict.nonce

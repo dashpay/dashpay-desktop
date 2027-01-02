@@ -1350,7 +1350,7 @@ export type CredentialSpec = { "kind": "passphrase", passphrase: string, } | { "
  */
 export type CreditLevelName = "ok" | "low" | "empty";
 
-export type CreditsCode = "credits.funding_insufficient" | "credits.below_minimum" | "credits.coins_locked" | "credits.top_up_pending" | "credits.withdrawal_out_of_range" | "credits.withdrawal_landed" | "credits.move_pending" | "credits.recipient_invalid" | "credits.send_out_of_range" | "credits.quote_changed" | "credits.tip_changed" | "credits.fund_pending" | "credits.too_many_inputs" | "credits.coins_changed" | "credits.mixing_active" | "credits.move_running" | "credits.preflight_refused" | "credits.rules_unsupported";
+export type CreditsCode = "credits.funding_insufficient" | "credits.below_minimum" | "credits.coins_locked" | "credits.top_up_pending" | "credits.withdrawal_out_of_range" | "credits.withdrawal_landed" | "credits.earlier_withdrawal_unknown" | "credits.earlier_unknown" | "credits.move_pending" | "credits.recipient_invalid" | "credits.send_out_of_range" | "credits.quote_changed" | "credits.tip_changed" | "credits.fund_pending" | "credits.too_many_inputs" | "credits.coins_changed" | "credits.mixing_active" | "credits.move_running" | "credits.preflight_refused" | "credits.rules_unsupported";
 
 /**
  * Pixels of the source image.

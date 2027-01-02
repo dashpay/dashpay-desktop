@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "1c810bd6c4",
   "errors.contact.scan_unverified": "ac06124e76",
   "errors.contact.self": "0d6c9b35b2",
+  "errors.credits.earlier_unknown": "9b09b52809",
+  "errors.credits.earlier_withdrawal_unknown": "ad7eb750a8",
   "errors.credits.fund_pending": "174ca68f5f",
   "errors.credits.move_pending": "9b1322f293",
   "errors.credits.out_of_range": "fb8e51bd32",

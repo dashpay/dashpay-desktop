@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Este código expirou. Peça um novo.",
   "errors.contact.scan_unverified": "Não foi possível verificar este código. Peça um novo.",
   "errors.contact.self": "É você.",
+  "errors.credits.earlier_unknown": "Nada foi enviado agora. Um saque ou uma transferência anterior pode ter sido efetuada. Verifique seus saldos e tente novamente.",
+  "errors.credits.earlier_withdrawal_unknown": "Nada foi enviado agora. Um saque anterior pode ter sido efetuado. Verifique seus saques em Meu perfil e tente novamente.",
   "errors.credits.fund_pending": "Uma movimentação anterior para a Platform ainda está pendente.",
   "errors.credits.move_pending": "Outra transferência da Platform ainda está sendo confirmada.",
   "errors.credits.out_of_range": "A Platform não aceita este valor.",

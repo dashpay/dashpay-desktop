@@ -9,6 +9,7 @@ import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
 import { stoppedText } from "../api/stoppedText";
 import type { AuthGrant, CostTable, WithdrawAmount, Withdrawal, WithdrawalStatusName, WithdrawOutcome, WithdrawQuote } from "../api/generated/types";
+import { errorMessage } from "../api/errorText";
 import { failureText, Model } from "../onboarding/model";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
 import { messageTable, t } from "../i18n";
@@ -135,6 +136,10 @@ export const unknownDocument = (e: unknown) => (hasCode(e, "platform.broadcast_u
 export const refusalDocument = (e: unknown) =>
   unknownDocument(e) ?? (hasCode(e, "credits.withdrawal_landed") && e.data?.kind === "artifact" ? e.data.artifact : null);
 
+/** The refusals after which no earlier withdrawal is still on its way. */
+const endsUnconfirmed = (e: unknown) =>
+  hasCode(e, "credits.withdrawal_landed") || hasCode(e, "credits.earlier_withdrawal_unknown") || hasCode(e, "credits.earlier_unknown");
+
 /** A withdrawal's refusal, by code (§3's table). `credits` shows a credit figure as Dash. */
 export function withdrawErrorText(e: unknown, credits: (c: string) => string): string {
   const held = platformHoldText(e);
@@ -153,6 +158,9 @@ export function withdrawErrorText(e: unknown, credits: (c: string) => string): s
       return t("dashpay.withdraw.error.maybeSent");
     case "credits.withdrawal_landed":
       return t("dashpay.withdraw.error.landed");
+    case "credits.earlier_withdrawal_unknown":
+    case "credits.earlier_unknown":
+      return errorMessage(e);
     case "platform.context_unavailable":
       return t("dashpay.withdraw.error.context");
     case "platform.trust_mismatch":
@@ -315,8 +323,8 @@ export class WithdrawFlow extends Model {
       this.step = "refused";
       const id = unknownDocument(e);
       if (id !== null) this.unconfirmed = { identity, id };
-      // D24: the unconfirmed one went through, and no later one is pending.
-      else if (hasCode(e, "credits.withdrawal_landed") && this.unconfirmed?.identity === identity) this.unconfirmed = null;
+      // D24: the unconfirmed one went through, or can't from now on, and no later one is pending.
+      else if (endsUnconfirmed(e) && this.unconfirmed?.identity === identity) this.unconfirmed = null;
     } finally {
       this.running = false;
       // A cancelled passphrase ran nothing: nothing to read again.

@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Срок действия этого кода истёк. Попросите новый.",
   "errors.contact.scan_unverified": "Не удалось проверить этот код. Попросите новый.",
   "errors.contact.self": "Это вы.",
+  "errors.credits.earlier_unknown": "Сейчас ничего не отправлено. Но предыдущий вывод или перевод мог пройти. Проверьте балансы и повторите попытку.",
+  "errors.credits.earlier_withdrawal_unknown": "Сейчас ничего не отправлено. Но один из предыдущих выводов мог пройти. Проверьте выводы в разделе «Мой профиль» и повторите попытку.",
   "errors.credits.fund_pending": "Предыдущее перемещение в Platform ещё в ожидании.",
   "errors.credits.move_pending": "Другой перевод Platform ещё подтверждается.",
   "errors.credits.out_of_range": "Platform не принимает такую сумму.",
