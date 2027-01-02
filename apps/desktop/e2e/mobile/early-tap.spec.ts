@@ -200,3 +200,52 @@ test("a dragged sheet takes no digit of its amount while it goes back", async ({
   await page.getByTestId("amount-key-7").tap();
   await expect(page.getByTestId("transfer-amount")).toHaveValue("7");
 });
+
+/** Send to an address, its From sheet about to open. */
+async function toFrom(page: Page, project: string) {
+  await openPhone(page, "dashpay-registered", "light", "", project.startsWith("android") ? "android" : "ios");
+  await settle(page);
+  await page.getByTestId("tab-money").tap();
+  await settle(page);
+  await page.getByTestId("money-send").tap();
+  await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await page.getByTestId("compact-title").tap();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+  await settle(page);
+}
+
+test("no balance is picked while its sheet slides in, and the one tapped once it is there", async ({ page }, info) => {
+  await toFrom(page, info.project.name);
+  await page.addStyleTag({ content: SLOW });
+  await page.getByTestId("pay-from-fold").tap();
+  const row = page.getByTestId("pay-from-core");
+  await row.waitFor({ state: "attached" });
+  // Where the row is now, on the screen but not at rest.
+  const at = await row.evaluate(async (row) => {
+    const sheet = row.closest(".sheet")!;
+    for (;;) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const box = row.getBoundingClientRect();
+      if (box.bottom < innerHeight) return { x: box.x + box.width / 2, y: box.y + box.height / 2, moving: new DOMMatrixReadOnly(getComputedStyle(sheet).transform).m42 };
+    }
+  });
+  expect(at.moving).toBeGreaterThan(20);
+  await page.touchscreen.tap(at.x, at.y);
+  await expect(page.locator(".sheet[data-arriving]")).toHaveCount(0);
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
+  await row.tap();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+});
+
+test("a dragged From sheet takes no balance while it goes back", async ({ page }, info) => {
+  test.skip(info.project.name === "iphone-webkit", "no Touch constructor in desktop WebKit");
+  await toFrom(page, info.project.name);
+  await page.getByTestId("pay-from-fold").tap();
+  await page.getByTestId("pay-from-core").waitFor();
+  await settle(page);
+  const taken = await goesBack(page, ".pay-from-row");
+  expect(taken.length).toBeGreaterThan(0);
+  expect(taken).not.toContain(true);
+  await page.getByTestId("pay-from-core").tap();
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "core");
+});
