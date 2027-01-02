@@ -438,7 +438,9 @@ describe("SignFlow over fixture IPC", () => {
     const dismiss = vi.spyOn(backend, "appSignDismiss").mockRejectedValueOnce(err("vault.locked")).mockRejectedValue(err("platform.unavailable"));
     flow.close();
     flow.close();
+    expect([flow.busy, flow.closing]).toEqual([true, true]);
     await vi.waitFor(() => expect(flow.busy).toBe(false));
+    expect(flow.closing).toBe(false);
     expect([flow.closed, flow.phase, flow.actionError]).toEqual([false, "broadcastFailed", null]);
     expect(dismiss).toHaveBeenCalledTimes(1);
     expect(isClosed()).toBe(false);

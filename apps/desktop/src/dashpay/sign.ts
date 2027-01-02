@@ -162,6 +162,8 @@ export class SignFlow extends Model {
   /** Opening the return link failed. */
   returnFailed = false;
   busy = false;
+  /** Close waits for the signed bytes to be dropped, which another change of the identity can hold up. */
+  closing = false;
   readonly grants: GrantModel;
   /** The wallet whose approval was sent, and whose signed bytes are kept. */
   #sentBy: string | null = null;
@@ -410,13 +412,13 @@ export class SignFlow extends Model {
    */
   async #closeUnsent(): Promise<void> {
     if (this.busy) return;
-    this.busy = true;
+    this.busy = this.closing = true;
     this.changed();
     let locked = false;
     await this.#dismiss().catch((e) => {
       locked = hasCode(e, "vault.locked");
     });
-    this.busy = false;
+    this.busy = this.closing = false;
     if (!locked) this.#end();
     this.changed();
   }

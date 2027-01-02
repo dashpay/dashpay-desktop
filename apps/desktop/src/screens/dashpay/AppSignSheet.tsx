@@ -218,7 +218,7 @@ function EndActions({ flow, primary, noReturn }: { flow: SignFlow; primary?: Rea
   const t = useT();
   return (
     <div className="sheet-actions">
-      <DashButton variant="tintedGray" size="large" data-testid="sign-close" disabled={flow.busy} onClick={() => flow.close()}>
+      <DashButton variant="tintedGray" size="large" data-testid="sign-close" disabled={flow.busy} busy={flow.closing} onClick={() => flow.close()}>
         {t("dashpay.sign.close")}
       </DashButton>
       {primary}
