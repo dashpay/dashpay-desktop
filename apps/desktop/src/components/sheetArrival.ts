@@ -1,5 +1,5 @@
-/** While `panel` slides in, or back after a drag, its PIN and amount keys take no tap (pin.css, `data-arriving`): a key would be
- * under a finger aimed at where another comes to rest, and dots don't show a wrong digit. It ends once two looks in a
+/** While `panel` slides in, or back after a drag, its PIN and amount keys and the balances to pay from take no tap (pin.css,
+ * `data-arriving`): one would be under a finger aimed at where another comes to rest, and dots don't show a wrong digit. It ends once two looks in a
  * row, a frame apart, find the sheet in its place, however long that takes, or nothing that moves it any more (reduced
  * motion, a slide cut short), so the keys are never left dead. Returns what ends it at once. */
 export function holdPinKeys(panel: HTMLElement): () => void {
