@@ -1024,7 +1024,9 @@ fn platform_fund_move_progress_follows_the_lock_and_apply() {
             )
             .await
         });
+        // The second says that no cancel stops it any more.
         let mut expected = vec![
+            (Stage::CheckTransfer, Status::Running),
             (Stage::CheckTransfer, Status::Running),
             (Stage::CoreAssetLock, Status::Running),
         ];
@@ -1066,6 +1068,7 @@ fn platform_fund_move_progress_follows_the_lock_and_apply() {
                     progress_id,
                     stage,
                     status,
+                    can_cancel: _,
                 } => {
                     assert_eq!(network, fx.s.network());
                     assert_eq!((*wallet_id, *progress_id), (wallet, 1505));

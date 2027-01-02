@@ -51,3 +51,16 @@ test("chosen coins pay a Shielded address: the choice stays in sight and the rev
   await settle(page);
   expect(await horizontalOverflow(page)).toEqual([]);
 });
+
+test("the Dash wallet pays a Shielded address: Max fills in all it can send", async ({ page }, info) => {
+  const os = info.project.name.startsWith("android") ? "android" : "ios";
+  await openPhone(page, "shielded-empty", "light", "", os);
+  await page.getByTestId("tab-money").tap();
+  await page.getByTestId("money-send").tap();
+  await page.getByTestId("pay-address").fill(SHIELDED);
+  await expect(page.getByText("Checking recipient…")).toHaveCount(0);
+  await page.getByTestId("pay-max").tap();
+  await expect(page.getByTestId("pay-amount")).toHaveValue(/^\d+\.\d+$/);
+  await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  expect(await horizontalOverflow(page)).toEqual([]);
+});

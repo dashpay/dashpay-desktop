@@ -925,7 +925,8 @@ impl WaitBound {
 
 /// The quorum waits of one shielded pass: a background one that a spend or a
 /// quote waiting for the pass to end may take the turn of (#2295), or any
-/// that settles no payment, which a close ends ([`Preempt::close`], #3242).
+/// that settles no payment, which a close, or a read that waits for a scan
+/// that reads nothing, ends ([`Preempt::end`], #3242, #3385).
 /// Set on its task with [`Preempt::scope`]; the pass stops its library scan too
 /// (`shielded_pool::PassTurn::scan`). Only a wait for a quorum SPV has not
 /// verified ends, while a call asks: whether it was parked when the call
@@ -937,8 +938,9 @@ impl WaitBound {
 #[derive(Default)]
 pub(crate) struct Preempt {
     asked: AtomicBool,
-    /// The session closes: asked for good, whatever [`Self::withdraw`] says.
-    closing: AtomicBool,
+    /// Asked for good, whatever [`Self::withdraw`] says: the session closes,
+    /// or a read waited out a scan that reads nothing.
+    ended: AtomicBool,
     cut: AtomicBool,
     asked_now: tokio::sync::Notify,
 }
@@ -965,14 +967,14 @@ impl Preempt {
         self.asked_now.notify_waiters();
     }
 
-    /// The session closes: the pass's waits and its scan end.
-    pub(crate) fn close(&self) {
-        self.closing.store(true, Ordering::SeqCst);
+    /// The pass's waits and its scan end, for good.
+    pub(crate) fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
         self.asked_now.notify_waiters();
     }
 
     fn is_asked(&self) -> bool {
-        self.asked.load(Ordering::SeqCst) || self.closing.load(Ordering::SeqCst)
+        self.asked.load(Ordering::SeqCst) || self.ended.load(Ordering::SeqCst)
     }
 
     /// No call waits any more: later waits run their course.

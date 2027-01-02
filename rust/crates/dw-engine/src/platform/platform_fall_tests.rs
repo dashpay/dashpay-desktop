@@ -762,6 +762,7 @@ fn a_fund_at_an_address_the_reads_lack_stays_to_be_read() {
                     &Exits::new(),
                     &Documents::new(),
                 ),
+                false,
             ))
             .unwrap();
         assert_eq!(funds[0].unseen, DASH - 1, "{height}");

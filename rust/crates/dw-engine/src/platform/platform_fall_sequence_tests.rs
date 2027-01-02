@@ -376,6 +376,7 @@ impl Wallet {
                 (&mut self.moves, &mut self.funds, &mut []),
                 held,
                 (&seen, &Exits::new(), &docs),
+                false,
             )
             .await
             .unwrap();

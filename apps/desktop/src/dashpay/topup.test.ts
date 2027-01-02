@@ -332,7 +332,7 @@ describe("the top-up from Platform (C-routes D-C3, C3-8)", () => {
     flow.next(null);
     // Max: what Confirm showed, never "everything" read again after the click.
     await flow.payFromPlatform({ credits: "39997000000", grant: { maxDuffs: 0, maxCredits: "40000000000" }, inputs: [INPUT_0] });
-    expect(calls[1]).toBe('fromPlatform A {"kind":"credits","credits":"39997000000"} fee tdash1a:4999999999 grant-2');
+    expect(calls[1]).toBe('fromPlatform A {"kind":"quotedAll","credits":"39997000000","maxCredits":"40000000000"} fee tdash1a:4999999999 grant-2');
   });
 
   it("Confirm & pay of the Dash wallet never pays from Platform, nor the reverse", async () => {

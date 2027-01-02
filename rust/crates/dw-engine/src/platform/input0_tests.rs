@@ -181,7 +181,7 @@ fn a_plan_never_claims_past_the_proved_balances() {
             (b[&first] + later.map(|(_, c)| *c).sum::<u64>()) - RESERVE
         });
         let fits = match amount {
-            WithdrawAmount::All => max > 0,
+            WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => max > 0,
             WithdrawAmount::Credits { credits } => credits <= max,
         };
         let planned_now = plan(&b, amount, &r);
@@ -203,7 +203,7 @@ fn a_plan_never_claims_past_the_proved_balances() {
         assert!(p.inputs.values().sum::<u64>() >= p.credits);
         assert!(p.inputs.len() <= r.max_inputs);
         let expected = match amount {
-            WithdrawAmount::All => max,
+            WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => max,
             WithdrawAmount::Credits { credits } => credits,
         };
         assert_eq!(p.credits, expected);

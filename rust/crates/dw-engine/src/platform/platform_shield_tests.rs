@@ -1,6 +1,8 @@
 //! The quote of a move from the Platform addresses into Shielded
 //! (C-routes C1a-1).
 
+use std::time::Duration;
+
 use super::*;
 use crate::platform::{ShieldedError, ShieldedSyncWait};
 
@@ -476,6 +478,194 @@ fn the_platform_shield_is_gated_by_protocol_version_only() {
         let out = w.shield_as(credits(DASH), &grant).unwrap();
         assert_eq!(out.state, PlatformActivityState::Done, "{network:?}");
     }
+}
+
+/// Everything into Shielded: as its quote showed it, or not at all. The
+/// shield's fee is flat, so the same total on other addresses is the same
+/// review.
+#[test]
+fn everything_shielded_is_what_was_approved_or_nothing() {
+    everything_as_approved(
+        || world(World::new()),
+        |w| {
+            let q = w.shield_quote(WithdrawAmount::All).unwrap();
+            let amount = all_of(q.credits, q.grant);
+            let sign = move |w: &World, grant: &str| w.shield_as(amount, grant).map(drop);
+            (q.grant.max_credits, Box::new(sign))
+        },
+        false,
+    );
+}
+
+/// A shield whose proof takes longer than its check may is no check that got
+/// no answer: it goes.
+#[test]
+fn a_long_proof_ends_no_shield() {
+    use crate::platform::shielded::move_progress;
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(6));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(7));
+    let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
+    let moved = w.call(move |net, s, w, id| async move {
+        let ask = (credits(DASH), own());
+        let call = shield(&*net, &s, &w, id, ask, &grant);
+        let call = move_progress::limited(&s, call);
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    });
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+}
+
+/// A real proof blocks its thread. The clock of its check is looked at where the
+/// app waits for the call, a runtime of its own (`tauri::async_runtime`): not
+/// even with every thread of the engine busy does such a proof count as the app
+/// standing still.
+#[test]
+fn a_proof_that_blocks_its_thread_ends_no_shield() {
+    use crate::platform::shielded::move_progress;
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.f.s.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_secs(6));
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_secs(7));
+    w.net.proof_blocks.store(true, Ordering::SeqCst);
+    let (s, net, wallet) = (Arc::clone(&w.f.s), Arc::clone(&w.net), w.f.wallet);
+    let grant = w.f.grant(100 * DASH);
+    let app = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let call = app.spawn(async move {
+        let dp = s.dashpay(wallet);
+        let call = dp.on_wallet(move |s, _, w| async move {
+            shield(&*net, &s, &w, wallet, (credits(DASH), own()), &grant).await
+        });
+        let call = move_progress::limited(&s, call);
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !w.f.s.platform.move_checks.proves(wallet, 7) {
+        assert!(std::time::Instant::now() < until, "the proof began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..w.f.s.rt.metrics().num_workers() {
+        (w.f.s.rt).spawn(async { std::thread::sleep(Duration::from_secs(6)) });
+    }
+    let moved = app.block_on(call).unwrap();
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+}
+
+/// A shield as the facade runs it, its progress named 7.
+fn shielding(
+    w: &World,
+    grant: String,
+) -> tokio::task::JoinHandle<Result<PlatformShieldOutcome, CreditsError>> {
+    use crate::platform::shielded::move_progress;
+    let (net, s, wallet) = (Arc::clone(&w.net), Arc::clone(&w.f.s), w.f.wallet);
+    w.f.s.rt.spawn(async move {
+        let dp = s.dashpay(wallet);
+        let call = dp.on_wallet(move |s, _, w| async move {
+            shield(&*net, &s, &w, wallet, (credits(DASH), own()), &grant).await
+        });
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    })
+}
+
+/// A shield goes from its check to Platform with no stage between: the host
+/// still hears when its Cancel ends.
+#[test]
+fn the_host_hears_when_a_shield_can_be_cancelled_no_more() {
+    use crate::{MoveProgressStatus as Status, MoveStage};
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    let call = shielding(&w, w.f.grant(100 * DASH));
+    w.f.engine.block_on(call).unwrap().unwrap();
+    let told: Vec<_> = (w.f.events.0.lock().unwrap().iter())
+        .filter_map(|event| match event {
+            crate::EngineEvent::MoveProgress {
+                stage,
+                status,
+                can_cancel,
+                ..
+            } => Some((*stage, status.clone(), *can_cancel)),
+            _ => None,
+        })
+        .collect();
+    let check = MoveStage::CheckTransfer;
+    assert_eq!(
+        told,
+        [
+            (check, Status::Running, true),
+            (check, Status::Running, false),
+            (check, Status::Done, false),
+        ]
+    );
+}
+
+/// A cancelled move that Platform keeps waiting holds up no other of the
+/// wallet, and what it was waiting for signs nothing later.
+#[test]
+fn a_cancelled_shield_lets_go_of_the_wallet() {
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    w.net.block_read.store(true, Ordering::SeqCst);
+    let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
+    let call = shielding(&w, grant.clone());
+    w.f.engine.block_on(async {
+        w.net.read_entered.notified().await;
+        assert!(w.f.s.dashpay(wallet).cancel_move_check(7).unwrap());
+        let ended = call.await.unwrap();
+        assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+        let lock = wallet_lock(wallet);
+        let next = tokio::time::timeout(Duration::from_secs(20), lock.lock()).await;
+        assert!(next.is_ok(), "the wallet's next move goes ahead");
+    });
+    assert!(w.net.sent().is_empty() && w.moves().is_empty());
+    assert!(w.f.unused(&grant));
+}
+
+/// The app stood still while this device worked on a shield's proof. The time
+/// of the proof is not the check's, that pause is: the finished proof is not
+/// signed, and the approval stays unused.
+#[test]
+fn a_shield_whose_app_stood_still_in_its_proof_signs_nothing() {
+    use crate::platform::shielded::move_progress;
+    let w = world(World::new());
+    w.net.fund(w.address(0), 5 * DASH);
+    *w.net.proves_for.lock().unwrap() = Some(Duration::from_millis(900));
+    let (wallet, grant) = (w.f.wallet, w.f.grant(100 * DASH));
+    let (net, s, asked) = (Arc::clone(&w.net), Arc::clone(&w.f.s), grant.clone());
+    let call = w.f.s.rt.spawn(async move {
+        let dp = s.dashpay(wallet);
+        let call = dp.on_wallet(move |s, _, w| async move {
+            shield(&*net, &s, &w, wallet, (credits(DASH), own()), &asked).await
+        });
+        let call = move_progress::limited(&s, call);
+        move_progress::report_credits(&s, wallet, Some(7), call, |_| {
+            crate::MoveProgressStatus::Done
+        })
+        .await
+    });
+    let checks = &w.f.s.platform.move_checks;
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !checks.proves(wallet, 7) {
+        assert!(std::time::Instant::now() < until, "the proof began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    checks.stood_still(wallet, 7, Duration::from_secs(65));
+    let ended = w.f.engine.block_on(call).unwrap();
+    assert_eq!(ended.unwrap_err().code(), "platform.cancelled");
+    assert!(w.net.sent().is_empty() && w.moves().is_empty());
+    assert!(w.f.unused(&grant));
 }
 
 /// #643: a move to Shielded is quoted on one read more when the first is behind a done

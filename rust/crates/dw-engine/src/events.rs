@@ -140,6 +140,9 @@ pub enum EngineEvent {
         progress_id: u32,
         stage: MoveStage,
         status: MoveProgressStatus,
+        /// Whether [`crate::DashPay::cancel_move_check`] may still end it:
+        /// `false` from the moment its grant is spent, whatever the stage.
+        can_cancel: bool,
     },
     /// App Connect approval progress: emitted as `app_connect_approve` (or
     /// `app_connect_retry_send`) enters and finishes each step
@@ -777,6 +780,8 @@ pub(crate) struct SessionHub {
     shielded_scan: Mutex<Option<(u64, u64)>>,
     /// The batches shielded passes committed to the tree, this session.
     shielded_batches: std::sync::atomic::AtomicU64,
+    /// When the last of them came.
+    shielded_batch_at: Mutex<Option<tokio::time::Instant>>,
     /// Tests: run once, by the next batch a shielded pass commits.
     #[cfg(test)]
     pub(crate) shielded_batch_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -1180,10 +1185,15 @@ impl SessionHub {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Tests: the running pass committed a batch.
-    #[cfg(test)]
+    /// The running pass committed a batch.
     pub(crate) fn note_shielded_batch(&self) {
+        *lock(&self.shielded_batch_at) = Some(tokio::time::Instant::now());
         (self.shielded_batches).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// When a shielded pass last committed a batch.
+    pub(crate) fn last_shielded_batch(&self) -> Option<tokio::time::Instant> {
+        *lock(&self.shielded_batch_at)
     }
 
     /// No pass runs: its tree progress no longer reads.
@@ -1349,6 +1359,7 @@ impl SessionHub {
             final_sends: Mutex::new(Vec::new()),
             shielded_scan: Mutex::new(None),
             shielded_batches: std::sync::atomic::AtomicU64::new(0),
+            shielded_batch_at: Mutex::default(),
             #[cfg(test)]
             shielded_batch_probe: Mutex::default(),
             shielded_synced: Mutex::new(HashSet::new()),
@@ -4629,7 +4640,7 @@ impl PlatformEventHandler for SessionHub {
     /// pass's first batch tells the established wallets' hosts a pass runs
     /// (the others read their status until established).
     fn on_shielded_tree_progress(&self, leaves_committed: u64, total_target: u64) {
-        (self.shielded_batches).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.note_shielded_batch();
         let started = (lock(&self.shielded_scan))
             .replace((leaves_committed, total_target))
             .is_none();

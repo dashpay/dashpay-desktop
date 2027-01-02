@@ -1,6 +1,7 @@
 // "Move to Dash wallet" (platform/move.ts): the steps Transfer shows for it (the quote, Confirm & move,
 // progress and outcome), and what holds a move back.
 
+import { useQuoteAgain, useReviewHolds } from "../transfer/reviewHolds";
 import { useEffect, useId } from "react";
 import type { MoveToCoreQuote, NetworkInfo } from "../api/generated/types";
 import { CREDITS_PER_DUFF, creditsToDuffs } from "../api/pending";
@@ -8,7 +9,7 @@ import { usePlatformActivity, usePlatformAddresses, usePlatformMoveQuote } from 
 import { openActivity } from "../app/ui";
 import { DashButton } from "../components/basics";
 import { useT } from "../i18n";
-import { TransferOutcome } from "../components/TransferOutcome";
+import { CheckLate, TransferOutcome } from "../components/TransferOutcome";
 import { confirmedFees, payoutFeeCredits, ReviewSummary } from "../components/ReviewSummary";
 import { MoveSteps } from "../components/MoveSteps";
 import { usePhoneAmount } from "../components/phoneAmount";
@@ -59,6 +60,8 @@ function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }:
   const activity = usePlatformActivity(walletId);
   const addresses = usePlatformAddresses(walletId).data;
   const q = quote.data;
+  useQuoteAgain(addresses?.movableCredits, flow.running, quote.refetch);
+  useReviewHolds(flow, quote, (now) => [now.credits, now.feeCredits, now.withdrawalCredits, now.expectedDuffs, now.exitOf].join(), moveCanRetry, flow);
   const withdrawal = q ? BigInt(q.withdrawalCredits) : 0n;
   const warning = q ? feeWarning(BigInt(q.feeCredits), withdrawal) : null;
   // The move is the way out of a payment, move or cancel that may still go through: only one goes through.
@@ -105,6 +108,7 @@ function ConfirmStep({ flow, walletId, credits, balanceCredits, amount, block }:
           {feeWarningText(warning)}
         </p>
       )}
+      <CheckLate notice={flow.notice} prefix="platform-move" />
       <div className="sheet-actions">
         <DashButton variant="tintedGray" size="large" data-testid="platform-move-cancel" disabled={flow.running} onClick={() => flow.close()}>
           {C.back}
@@ -172,6 +176,7 @@ export function MoveBody({ flow, walletId, network, block, soleClose = true }: {
       {(step === "running" || (step === "done" && outcome?.state === "done" && outcome.winnerKnown !== false && outcome.expectedDuffs !== null)) && (
         <TransferOutcome
           kind={network.kind} prefix="platform-move"
+          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined} cancelTooLate={flow.cancelTooLate}
           success={step === "done"}
           title={step === "done" && outcome?.expectedDuffs != null
             ? tr("transfer.outcome.onItsWay")
