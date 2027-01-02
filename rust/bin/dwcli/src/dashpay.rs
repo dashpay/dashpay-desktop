@@ -498,7 +498,9 @@ pub enum IdentityCmd {
     /// Withdraw credits to a Core address. What came of an earlier withdrawal whose
     /// result wasn't known comes first: each start ends with it until a later one is
     /// stored. Within one `dashpay session` it is told once, and asked again the
-    /// withdrawal goes on.
+    /// withdrawal goes on: after `credits.withdrawal_landed`,
+    /// `credits.earlier_withdrawal_unknown` or `credits.earlier_unknown` a script
+    /// must not just repeat the request, which then is a second withdrawal.
     Withdraw {
         #[command(flatten)]
         who: Who,
@@ -1490,7 +1492,14 @@ pub(crate) fn clap_error_text(e: &clap::Error) -> String {
 thread_local! {
     /// A test's `DWCLI_FAULT_INJECT`, for this thread only.
     static TEST_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+
+    /// What the engine answers a test's `identity withdraw`, which has no Platform.
+    static TEST_WITHDRAW: std::cell::RefCell<Option<TestWithdraw>> =
+        const { std::cell::RefCell::new(None) };
 }
+
+#[cfg(test)]
+type TestWithdraw = Box<dyn FnMut() -> Result<(), CreditsError>>;
 
 /// Debug builds only, `DWCLI_FAULT_INJECT`: with `panic`, `dashpay status`
 /// panics (with a bearer-shaped payload the hooks must withhold); with
@@ -2330,6 +2339,10 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             all: _,
             quote_only,
         } => {
+            #[cfg(test)]
+            if let Some(answer) = TEST_WITHDRAW.with_borrow_mut(|w| w.as_mut().map(|w| w())) {
+                return answer.map(|()| json!({})).map_err(withdraw_error);
+            }
             let identity = who.or_main(&dp)?;
             let amount = credits.map_or(WithdrawAmount::All, |credits| WithdrawAmount::Credits {
                 credits,
@@ -3866,6 +3879,65 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    /// In a session an earlier withdrawal is told with its own code, and nothing is
+    /// sent; that answer is out before the same request, given again, is read, and
+    /// makes one withdrawal. The next session is told again. Mutant: ask the engine
+    /// again within the request.
+    #[test]
+    fn a_session_tells_an_earlier_withdrawal_before_it_goes_on() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        struct Out(Rc<RefCell<Vec<u8>>>);
+        impl Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().write(b)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = dw_testutil::private_tempdir();
+        let (engine, session) = session(dir.path());
+        let ctx = Ctx {
+            engine: &engine,
+            session: &session,
+            passphrase: None,
+            wallet: Some("11".repeat(32)),
+        };
+        let request = concat!(
+            r#"{"args":["identity","withdraw","--to","y","--credits","1000000000"]}"#,
+            "\n"
+        );
+        let sent = Rc::new(Cell::new(0));
+        // The engine tells each start of it once (`dw-engine`,
+        // `an_earlier_one_is_told_until_a_later_one_is_stored`).
+        let run = |requests: usize| {
+            let out = Rc::new(RefCell::new(Vec::new()));
+            let (seen, count) = (Rc::clone(&out), Rc::clone(&sent));
+            let mut told = false;
+            TEST_WITHDRAW.set(Some(Box::new(move || {
+                if !std::mem::replace(&mut told, true) {
+                    return Err(CreditsError::WithdrawalLanded {
+                        artifact: "a".into(),
+                    });
+                }
+                let seen = String::from_utf8(seen.borrow().clone()).unwrap();
+                assert!(seen.contains("credits.withdrawal_landed"), "{seen}");
+                count.set(count.get() + 1);
+                Ok(())
+            })));
+            let requests = request.repeat(requests);
+            session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&out))).unwrap();
+            TEST_WITHDRAW.set(None);
+            let out = String::from_utf8(out.borrow().clone()).unwrap();
+            let told = |line: &str| line.contains("credits.withdrawal_landed");
+            (out.lines().map(told).collect::<Vec<_>>(), sent.get())
+        };
+        assert_eq!(run(1), (vec![true], 0));
+        assert_eq!(run(1), (vec![true], 0));
+        assert_eq!(run(2), (vec![true, false], 1));
     }
 
     /// Sol r3 finding 1: a failed probe ends the session poisoned whatever
