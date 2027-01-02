@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { exact } from "../src/format/amount";
 import { minorToDuffs } from "../src/format/fiat";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl } from "./helpers";
+import { fixtureUrl, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // An amount typed with a comma, as a keyboard for German or French has it (src/format/typedAmount.ts): "0,5" pays what
@@ -26,6 +26,7 @@ test("Send: the field keeps the comma, Review and the draft have the amount it m
   await open(page, "funded");
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
+  await sendFromDash(page);
   const field = page.getByTestId("pay-amount");
   for (const typed of UNCLEAR) {
     await field.fill(typed);
@@ -45,6 +46,7 @@ test("Send in dollars: a comma converts as a point does, and switching units wit
   await open(page, "fiat");
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(MAIN_PAYEE);
+  await sendFromDash(page);
   const [field, other, toggle] = [page.getByTestId("pay-amount"), page.getByTestId("pay-amount-other"), page.getByTestId("pay-amount-toggle")];
   await field.fill("1,23456789");
   await expect(other).toContainText("$60.61");

@@ -36,7 +36,7 @@ afterEach(() => {
 
 const install = (scenario: ScenarioName = "dashpay-no-identity"): FixtureHandle => installFixture({ scenario });
 
-async function grant(maxDuffs = 3_002_261, maxCredits = "2000000000") {
+async function grant(maxDuffs = 3_041_201, maxCredits = "2000000000") {
   return (await cmd.authorize({ kind: "platformOp", maxDuffs, maxCredits }, W, { kind: "passphrase", passphrase: "demo" })).id;
 }
 
@@ -53,13 +53,22 @@ describe("start_registration", () => {
   it("writes a funded row, broadcasts one asset lock and says so; the status is registering", async () => {
     const f = install();
     const quote = await cmd.registrationQuote(W, coreRequest(LABEL));
-    expect(quote).toMatchObject({ contested: false, totalDuffs: 3_002_260, grant: { maxDuffs: 3_002_261 } });
+    expect(quote).toMatchObject({ contested: false, totalDuffs: 3_041_200, grant: { maxDuffs: 3_041_201 } });
     expect(quote.availableDuffs).toBeGreaterThan(quote.totalDuffs);
     const draft = await cmd.startRegistration(W, coreRequest(LABEL), await grant());
     expect(await rowOf(draft)).toMatchObject({ phase: "fundingSent", label: LABEL, waiting: "instantSend", holdsKey: false, running: true, fundsCommitted: true });
     expect(f.world.dashpay.assetLocks).toBe(1);
     expect(await cmd.dashpayStatus(W)).toEqual({ kind: "registering", draft });
     expect((await cmd.leases()).filter((l) => l.flow === "registration")).toHaveLength(1);
+  });
+
+  it("funds a username from free coins while a different coin is locked", async () => {
+    const f = install();
+    const locked = f.world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const draft = await cmd.startRegistration(W, coreRequest(LABEL), await grant());
+    expect(draft).toBeTruthy();
+    expect(locked.userLocked).toBe(true);
   });
 
   it("refuses before any row: a bad label, a small grant, too few coins, another registration", async () => {
@@ -73,9 +82,18 @@ describe("start_registration", () => {
     install("empty");
     await expect(cmd.startRegistration(W, coreRequest(LABEL), await grant())).rejects.toMatchObject({
       code: "registration.funding_insufficient",
-      data: { kind: "duffs", needed: 3_002_260, available: 0 },
+      data: { kind: "duffs", needed: 3_041_200, available: 0 },
     });
     expect((await cmd.registrationQuote(W, coreRequest(LABEL))).availableDuffs).toBe(0);
+  });
+
+  it("gives no costs beside a masternode's coin that something unfinished holds, as the start then refuses", async () => {
+    const w = install().world.wallets[0];
+    const coin = w.coins.find((c) => c.spendable && c.coinjoinRounds === null)!;
+    w.coins.push({ ...coin, amount: 100_000_000_000, outpoint: { ...coin.outpoint, vout: 88 }, reserved: true, spendable: false });
+    await expect(cmd.registrationQuote(W, coreRequest(LABEL))).rejects.toMatchObject({ code: "registration.coins_locked" });
+    await expect(cmd.startRegistration(W, coreRequest(LABEL), await grant())).rejects.toMatchObject({ code: "registration.coins_locked" });
+    expect(await cmd.registrationQuote(W, platformRequest(LABEL))).toBeTruthy();
   });
 
   it("starts past a registration whose funding is unknown only when told to", async () => {
@@ -260,9 +278,24 @@ describe("a run, step by step", () => {
     expect((await cmd.leases()).filter((l) => l.flow === "registration" && l.state.kind === "active")).toEqual([]);
   });
 
+  it("needs the identity step's duff past the total, and says too many coins only of those that pay", async () => {
+    const f = install();
+    expect(await cmd.startRegistration(W, coreRequest(LABEL), await grant(3_041_200)).catch((e: { code: string }) => e.code)).toBe("platform.grant_exceeded");
+    const w = f.world.wallets[0];
+    const of = (count: number) => (w.coins = Array.from({ length: count }, (_, vout) => ({ ...w.coins[0], outpoint: { ...w.coins[0].outpoint, vout }, amount: 60_000 })));
+    of(51);
+    const short = await cmd.registrationQuote(W, coreRequest(LABEL));
+    expect(short).toMatchObject({ tooManyCoins: false, availableDuffs: 3_060_000 });
+    expect(short.totalDuffs).toBeGreaterThan(short.availableDuffs);
+    of(120);
+    const many = await cmd.registrationQuote(W, coreRequest(LABEL));
+    expect(many).toMatchObject({ tooManyCoins: true, grant: { maxDuffs: many.totalDuffs + 1 } });
+    await expect(cmd.startRegistration(W, coreRequest(LABEL), await grant(many.grant.maxDuffs))).rejects.toMatchObject({ code: "invalid_argument" });
+  });
+
   it("contested: the vote starts and the row ends done; the status is contestPending", async () => {
     const f = install();
-    const draft = await cmd.startRegistration(W, coreRequest("alice"), await grant(25_002_260));
+    const draft = await cmd.startRegistration(W, coreRequest("alice"), await grant(25_041_201));
     while (f.advanceRegistration(draft));
     expect(await rowOf(draft)).toMatchObject({ phase: "done", contestEndsAt: expect.any(Number) });
     expect(await cmd.dashpayStatus(W)).toMatchObject({ kind: "contestPending", label: "alice" });
@@ -602,13 +635,13 @@ describe("a temporary name beside a contested label (DP1-09 D4 reversed)", () =>
   it("a contested temporary name is refused before any row", async () => {
     const f = install();
     await expect(cmd.registrationQuote(W, contested("bobby"))).rejects.toMatchObject({ code: "invalid_argument" });
-    await expect(cmd.startRegistration(W, contested("bobby"), await grant(25_002_261, String(2n * NAME_CREDITS)))).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(cmd.startRegistration(W, contested("bobby"), await grant(25_041_201, String(2n * NAME_CREDITS)))).rejects.toMatchObject({ code: "invalid_argument" });
     expect(f.world.dashpay.assetLocks).toBe(0);
   });
 
   it("registered right after the contest starts: the identity's main name while the vote runs", async () => {
     const f = install();
-    const draft = await cmd.startRegistration(W, contested("alice2"), await grant(25_002_261, String(2n * NAME_CREDITS)));
+    const draft = await cmd.startRegistration(W, contested("alice2"), await grant(25_041_201, String(2n * NAME_CREDITS)));
     expect((await rowOf(draft)).temporaryLabel).toBe("alice2");
     while (f.advanceRegistration(draft));
     expect(await rowOf(draft)).toMatchObject({ phase: "done", temporaryLabel: "alice2" });
@@ -621,7 +654,7 @@ describe("a temporary name beside a contested label (DP1-09 D4 reversed)", () =>
   it("refused: the contest goes on and the identity holds no name (the engine only logs it)", async () => {
     const f = install();
     f.world.dashpay.temporaryRefused = true;
-    const draft = await cmd.startRegistration(W, contested("alice2"), await grant(25_002_261, String(2n * NAME_CREDITS)));
+    const draft = await cmd.startRegistration(W, contested("alice2"), await grant(25_041_201, String(2n * NAME_CREDITS)));
     while (f.advanceRegistration(draft));
     expect(await cmd.dashpayStatus(W)).toMatchObject({ kind: "contestPending", label: "alice" });
     expect((await cmd.identities(W))[0]).toMatchObject({ names: [], mainName: null });

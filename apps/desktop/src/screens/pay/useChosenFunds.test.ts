@@ -18,6 +18,7 @@ import type { DraftApi, DraftSpec } from "./useDraft";
 const AMOUNT = 50_000_000;
 const SPEC: DraftSpec = {
   recipient: { address: "yMerchant", amount: AMOUNT, subtractFeeFromAmount: false, label: null, message: null },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "recommended", targetBlocks: 6 },
@@ -32,14 +33,15 @@ const free = () => !isHeld(WALLET_A, "yMoved");
 /** A Shielded balance of 1.25 DASH, and a move whose coin lands once `land` is called. */
 function world() {
   let landed = false;
-  const coin = { outpoint: { txid: "ab".repeat(32), vout: 0 }, address: "yMoved", amount: AMOUNT + FEE_ROOM, spendable: true, receivedUnconfirmed: false, confirmations: 1, instantLocked: true, chainLocked: false } as Utxo;
+  const coin = { outpoint: { txid: "ab".repeat(32), vout: 0 }, address: "yMoved", amount: AMOUNT + FEE_ROOM, spendable: true, dustLocked: false, receivedUnconfirmed: false, confirmations: 1, instantLocked: true, chainLocked: false } as Utxo;
   const kept: (PurchaseMove & Pick<PurchaseIntent, "provider" | "order">)[] = [];
   const answer = { view: { id: null, to: "core", address: "yMoved", credits: "1", feeCredits: "1", movedCredits: "0", leftCredits: "5", remainingCredits: "0", state: "done" }, balance: "1", stopped: null, unresolved: null, pendingReason: null, record: null };
   /** The engine keeps each move with the payment it was made for. */
   const keep = (credits: string, purchase: PurchaseIntent) => void kept.push({ ...purchase, id: "m", address: "yMoved", at: Math.floor(Date.now() / 1000), brings: Number(BigInt(credits) / 1000n), arriving: true, maybePaid: false });
   const b = {
     locale: "en",
-    shieldedStatus: async () => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000" }),
+    shieldedStatus: async () => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000", unseen: "0" }),
+    shieldedSyncInfo: async () => ({ active: true, established: true }),
     shieldedMoveQuote: async (_w: string, _to: string, credits: string) => ({ credits, feeCredits: "275000000", totalCredits: String(BigInt(credits) + 275_000_000n), expectedDuffs: Number(BigInt(credits) / 1000n), grant: { maxDuffs: 0, maxCredits: credits }, transitions: 1 }),
     shieldedMove: async (...args: Parameters<Backend["shieldedMove"]>) => (keep(args[2], args[6]!), answer),
     purchaseMoves: async (_w: string, provider: string, order: string) => kept.filter((m) => m.provider === provider && m.order === order).map((m) => ({ ...m, arriving: !landed })),
@@ -339,4 +341,31 @@ it("left to the wallet, Dash both balances' move left on its way still pays whil
   // Nothing on its way: it waits for the scan.
   Object.assign(w.b, { purchaseMoves: async () => [] });
   await expect(draft.estimate(SPEC)).rejects.toMatchObject({ text: "The wallet is still syncing. Try again once it has finished." });
+});
+
+it("pays a username from the Dash wallet only once Shielded was looked at, unless the user picked it", async () => {
+  const w = world();
+  const looked = { done: false };
+  Object.assign(w.b, {
+    shieldedStatus: async () => ({ active: true, ready: looked.done, spendsAvailable: true, balance: "0", unseen: "0" }),
+    shieldedSyncInfo: async () => ({ active: true, spendsAvailable: true, account: "bound", used: false, established: looked.done }),
+  });
+  const base = { estimate: async () => own, prepare: async () => { throw new Error("not here"); }, broadcast: async () => ({ txid: "cd".repeat(32) }), spendOnly: async () => undefined } as unknown as DraftApi;
+  const drafts: Record<string, DraftApi> = {};
+  function Page() {
+    drafts.auto = useChosenFunds(WALLET_A, base, network, 0, "", "auto", true, true, true);
+    drafts.core = useChosenFunds(WALLET_A, base, network, 0, "", "core", true, true, true);
+    drafts.picked = useChosenFunds(WALLET_A, base, network, 0, "", "core", true, true);
+    return null;
+  }
+  const noop = () => {};
+  const doc = { addEventListener: noop, removeEventListener: noop };
+  root = createRoot({ nodeType: 1, tagName: "DIV", textContent: "", ownerDocument: doc, addEventListener: noop, removeEventListener: noop } as unknown as Element);
+  await act(async () => root!.render(createElement(QueryClientProvider, { client }, createElement(BackendContext, { value: w.b }, createElement(Page)))));
+  const waits = { wait: "start" };
+  await expect(drafts.auto.estimate(SPEC)).rejects.toMatchObject(waits);
+  await expect(drafts.core.estimate(SPEC)).rejects.toMatchObject(waits);
+  await expect(drafts.picked.estimate(SPEC)).resolves.toEqual(own);
+  looked.done = true;
+  for (const draft of Object.values(drafts)) await expect(draft.estimate(SPEC)).resolves.toMatchObject({ totalSent: AMOUNT });
 });

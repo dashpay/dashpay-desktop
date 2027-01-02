@@ -329,7 +329,14 @@ pub(crate) fn invoke(
             cmd: cmd.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
-            url: "tauri://localhost".parse().unwrap(),
+            // Tauri refuses a command from any other address than the one it serves the page on.
+            url: if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
             body: tauri::ipc::InvokeBody::Json(args),
             headers: Default::default(),
             invoke_key: invoke_key.to_string(),
@@ -777,7 +784,7 @@ fn a_command_of_every_facade_over_ipc() {
             "subtractFeeFromAmount": false,
             "label": null,
             "message": null,
-        }] }),
+        }], "payee": null, "acceptEarlier": [] }),
     );
     // An empty wallet cannot fund it: an engine code, not a panic.
     assert_app_error(
@@ -2059,7 +2066,7 @@ fn the_last_prepared_handle_goes_to_one_prepare() {
             "subtractFeeFromAmount": false,
             "label": null,
             "message": null,
-        }] }),
+        }], "payee": null, "acceptEarlier": [] }),
     );
     let grant = || {
         demo.ok(
@@ -3057,7 +3064,7 @@ fn a_switch_refuses_while_a_platform_send_runs() {
     let (held, release) = dw_engine::test_support::hold_platform_send(&session);
     drop(session);
     let key = demo.app.invoke_key().to_string();
-    let args = json!({ "walletId": wallet, "operation": "op", "grant": "g" });
+    let args = json!({ "walletId": wallet, "operation": "op", "grant": "g", "tip": null, "payee": null, "acceptEarlier": [] });
     let (webview, key) = (&demo.webview, &key);
     let e = std::thread::scope(|s| {
         let sending = s.spawn(move || invoke(webview, key, "platform_send", args));
@@ -3561,7 +3568,7 @@ fn every_broadcast_command_counts_while_it_runs() {
         ),
         (
             "platform_send",
-            json!({ "walletId": wallet, "operation": "op", "grant": "g" }),
+            json!({ "walletId": wallet, "operation": "op", "grant": "g", "tip": null, "payee": null, "acceptEarlier": [] }),
         ),
     ];
     let taken = || (demo.state().broadcasts_taken).load(std::sync::atomic::Ordering::SeqCst);
@@ -3602,6 +3609,65 @@ fn the_open_network_carries_the_store_upgrade_notice() {
     let notice = json!({ "key": line.key, "text": line.text });
     assert_eq!(demo.open()["notice"], notice);
     assert_eq!(demo.ok("open_network", json!({}))["notice"], notice);
+}
+
+/// #3242: a wallet made in the app comes in through `import_wallet`, as onboarding adds it. The first
+/// one added from a phrase of this run is marked as made here, and only for the read of its Platform
+/// addresses: nothing says that it has no identity or never mixed. A typed phrase, one with a birth
+/// date and one of an earlier run are restores.
+#[test]
+fn onboarding_marks_a_wallet_of_a_phrase_made_in_this_run() {
+    let demo = Demo::new();
+    demo.open();
+    demo.ok("create_vault", json!({ "passphrase": "pw" }));
+    let generate = || {
+        demo.ok(
+            "generate_mnemonic",
+            json!({ "wordCount": 12, "language": "english" }),
+        )
+    };
+    let add = |phrase: &Value, birth: Value| {
+        let args = json!({
+            "mnemonic": phrase,
+            "bip39Passphrase": null,
+            "options": { "name": null, "birthHeight": birth, "coreCompat": false, "lookahead": null },
+        });
+        let id = demo.ok("import_wallet", args);
+        id.as_str().unwrap().to_owned()
+    };
+    let phrase = generate();
+    let made = add(&phrase, Value::Null);
+    let typed = add(
+        &json!("legal winner thank year wave sausage worth useful legal winner thank yellow"),
+        Value::Null,
+    );
+    let dated = add(&generate(), json!(0));
+    let later = generate();
+    let engine_made = demo.ok("create_wallet", json!({ "wordCount": 12 }))["walletId"].clone();
+
+    let quit = |demo: Demo| {
+        let path = demo.data_root().join("regtest").join("app.sqlite");
+        let dir = demo.quit();
+        let db = dw_appdb::AppDb::open(&path).unwrap();
+        let mark = move |wallet: &str, key: &str| {
+            db.setting(&dw_appdb::local_scope(wallet), key)
+                .unwrap()
+                .is_some()
+        };
+        (dir, mark)
+    };
+    // The next run knows no phrase of this one.
+    crate::phrase_backup::forget_generated(later.as_str().unwrap());
+    let earlier = add(&later, Value::Null);
+    let (_dir, mark) = quit(demo);
+    assert!(mark(&made, "wallet.generated_here"));
+    for wallet in [&typed, &dated, &earlier] {
+        assert!(!mark(wallet, "wallet.generated_here"), "{wallet}");
+    }
+    for key in ["dashpay.created_here", "coinjoin.handoff_tracked"] {
+        assert!(!mark(&made, key), "{key}");
+        assert!(mark(engine_made.as_str().unwrap(), key), "{key}");
+    }
 }
 
 /// Q107 C1: while the network's RESTORED mark is set a wallet is added only
@@ -4310,7 +4376,11 @@ fn send_routes_over_ipc() {
         demo.ok("send_routes", json!({ "walletId": wallet })),
         json!([])
     );
-    for cmd in ["send_route_cancel", "send_route_dismiss"] {
+    for cmd in [
+        "send_route_cancel",
+        "send_route_dismiss",
+        "send_route_resume",
+    ] {
         demo.err(
             cmd,
             json!({ "walletId": wallet, "id": "no-such-route" }),
@@ -4319,7 +4389,7 @@ fn send_routes_over_ipc() {
     }
     demo.err(
         "send_route_finish",
-        json!({ "walletId": wallet, "id": "no-such-route", "grant": "no-grant" }),
+        json!({ "walletId": wallet, "id": "no-such-route", "grant": "no-grant", "acceptEarlier": [] }),
         "send.route_refused",
     );
     let refused = demo.call(
@@ -4335,7 +4405,7 @@ fn send_routes_over_ipc() {
     for source in ["platform", "shielded"] {
         let refused = demo.err(
             "send_route_start",
-            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false }),
+            json!({ "walletId": wallet, "source": source, "recipient": "any", "amountDuffs": 100_000, "step1Credits": "1", "spendGrant": "no-grant", "grant": "no-grant", "confirmUnrecorded": false, "acceptEarlier": [] }),
             "platform.sync_not_ready",
         );
         assert_eq!(

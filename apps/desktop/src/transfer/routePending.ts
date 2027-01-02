@@ -7,7 +7,7 @@
 
 import type { SendRouteView } from "../api/generated/types";
 import type { ActivityRow } from "../history/sourceRows";
-import { routeOpen } from "../screens/pay/sendRouteFlow";
+import { routeOpen } from "../api/pending";
 
 /** An open route older than this (from its Start) asks for attention. Step 1 takes a few minutes. */
 export const ROUTE_LATE_MS = 30 * 60_000;
@@ -20,7 +20,7 @@ export const isRouteRow = (row: { txid: string }): boolean => row.txid.startsWit
 export const routeIdOf = (row: { txid: string }): string | null => (isRouteRow(row) ? row.txid.slice(ROUTE_ROW.length) : null);
 
 /** Why a route asks for attention: step 1 didn't go through (`notMoved`), step 2 was refused before it
- * went out (its own try, or the user's Finish), step 2 was refused after its send was bound, so it may
+ * went out (its own try, or the user's Finish), step 2 was handed over and no answer came, so it may
  * have gone out (`unknown`), less arrived than it pays (`short`), it has waited long for the user's
  * Finish (`waiting`), or it is taking far longer than it should (`late`). */
 export type RouteAttention = "notMoved" | "refused" | "unknown" | "short" | "waiting" | "late";
@@ -28,21 +28,11 @@ export type RouteAttention = "notMoved" | "refused" | "unknown" | "short" | "wai
 /** Ready, and its Start did not consent to step 2 running on its own: only the user's Finish sends it. */
 const waitsOnUser = (v: SendRouteView) => v.state.kind === "ready" && v.auto.kind === "off";
 
-/** Refusals a bound send can end in: it may have gone out (`unknown`), or the network rejected it. */
-const AFTER_BIND_UNKNOWN = ["send.broadcast_unknown", "send.held_until_restart"];
-const AFTER_BIND_REJECTED = ["send.broadcast_rejected"];
-
 /** `refused`: the code of the user's last refused Finish of this route, `null` for none. `now`: ms,
  * the backend's clock. */
 export function routeAttention(v: SendRouteView, now: number, refused: string | null): RouteAttention | null {
   if (v.state.kind === "notMoved") return "notMoved";
-  if (v.state.kind === "sent") {
-    // Step 2's send is bound to the route before it goes out: only a refusal of that send counts. A
-    // refusal before it (a Finish refused, then the engine's own send went out) is past.
-    const codes = [refused, v.auto.kind === "refused" ? v.auto.error.code : null];
-    if (codes.some((c) => c !== null && AFTER_BIND_UNKNOWN.includes(c))) return "unknown";
-    return codes.some((c) => c !== null && AFTER_BIND_REJECTED.includes(c)) ? "refused" : null;
-  }
+  if (v.state.kind === "unknown") return "unknown";
   if (!routeOpen(v)) return null;
   if (refused !== null || v.auto.kind === "refused") return "refused";
   if (v.state.kind === "ready" && v.arrivedDuffs < v.amountDuffs) return "short";
@@ -56,6 +46,13 @@ export const routeNeedsUser = (v: SendRouteView, now: number, refused: string | 
   const a = routeAttention(v, now, refused);
   return waitsOnUser(v) && (a === null || a === "waiting");
 };
+
+/** The word a route's row has in place of Pending: it stopped before it was sent and only the user sends it now, or it
+ * may have been sent. */
+export function routeChip(v: SendRouteView): "notSent" | "unknown" | null {
+  if (v.state.kind === "unknown") return "unknown";
+  return v.state.kind === "ready" && v.auto.kind !== "armed" ? "notSent" : null;
+}
 
 /** When `v` turns late (ms), for a redraw then; `null` once nothing changes by time alone. */
 export const routeLateAt = (v: SendRouteView): number | null => (routeOpen(v) ? v.createdAt * 1000 + ROUTE_LATE_MS : null);

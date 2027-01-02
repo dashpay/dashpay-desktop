@@ -16,6 +16,7 @@ fn bip44(i: u32, value: u64) -> DrainCoin {
         fully_mixed: false,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 
@@ -99,7 +100,7 @@ fn core_max_fund_quote_and_execute_agree() {
     let fx = Fixture::new(0);
     let lib = maxer(&fx, account());
     let quote = max_quote(&fx, &lib).unwrap();
-    let lock_fee = crate::fees::asset_lock_fee_bound(2);
+    let lock_fee = crate::fees::asset_lock_drain_fee(2);
     assert_eq!(
         (quote.total_duffs, quote.fee_duffs, quote.duffs),
         (TOTAL, lock_fee, TOTAL - lock_fee)
@@ -245,12 +246,12 @@ fn core_max_fund_refuses_before_signing() {
 fn core_max_fund_refuses_below_the_floor() {
     let fx = Fixture::new(0);
     let floor = fee() / 1_000 + 1;
-    let fee = crate::fees::asset_lock_fee_bound(1);
+    let fee = crate::fees::asset_lock_drain_fee(1);
     let read = CoreCoins {
         coins: vec![bip44(0, floor + fee - 1)],
         left_duffs: 3_000,
-        arriving_duffs: 8_000,
-        arriving: vec![late(1, 8_000)],
+        arriving_duffs: 80_000,
+        arriving: vec![late(1, 80_000)],
         ..CoreCoins::default()
     };
     let lib = maxer(&fx, read);
@@ -259,9 +260,11 @@ fn core_max_fund_refuses_below_the_floor() {
         max: Some(CoreMaxShort {
             duffs: floor - 1,
             left_duffs: 3_000,
-            arriving_duffs: 8_000,
+            arriving_duffs: 80_000,
             arriving_clears: true,
             arriving_block: None,
+            held_duffs: 0,
+            held_reason: None,
             other_arriving_duffs: 0,
         }),
     };
@@ -294,7 +297,7 @@ fn core_max_fund_says_whether_the_arriving_coins_would_clear() {
         }
     };
     let clears = |coins, arriving| readiness(coins, arriving).0;
-    let at = |n: usize| floor + crate::fees::asset_lock_fee_bound(n);
+    let at = |n: usize| floor + crate::fees::asset_lock_drain_fee(n);
     assert!(!clears(vec![], vec![]));
     assert!(!clears(vec![bip44(0, 1_000)], vec![]));
     assert!(!clears(vec![], vec![late(0, 5_000)]));
@@ -304,6 +307,7 @@ fn core_max_fund_says_whether_the_arriving_coins_would_clear() {
     assert!(!clears(vec![bip44(0, 1_000)], vec![late(1, at(2) - 1_001)]));
     let locked = DrainCoin {
         held: true,
+        held_reason: None,
         ..late(0, 10 * at(1))
     };
     assert_eq!(
@@ -368,8 +372,8 @@ fn mixed(i: u32, value: u64) -> DrainCoin {
 }
 
 /// Mixed coins count only when the user includes them: `All` leaves them
-/// behind, `AllWithMixed` quotes them as their own leg, each leg's fee
-/// bounded apart. Nothing mixed is ever funded: the fund reads without
+/// behind, `AllWithMixed` quotes them as swept to the Dash wallet first and
+/// then locked with the others. Nothing mixed is ever funded: the fund reads without
 /// them, so a mixed quote's set and a mixed amount are `coins_changed`,
 /// nothing stored, the grant unused.
 #[test]
@@ -398,8 +402,8 @@ fn core_max_fund_takes_mixed_coins_only_when_included_and_never_funds_them() {
         (TOTAL + 40_000_000, 3, 40_000_000)
     );
     assert_eq!(both_max.left_duffs, 3_000);
-    let bound = crate::fees::asset_lock_fee_bound;
-    assert_eq!(both.fee_duffs, bound(1) + bound(2));
+    let bound = crate::fees::asset_lock_drain_fee;
+    assert_eq!(both.fee_duffs, 192 + bound(3));
     assert_ne!(both_max.coin_set, core_max.coin_set);
 
     let (out, g) = fund_quoted(&fx, &lib, both.grant.max_duffs, both_max.coin_set);
@@ -448,4 +452,31 @@ fn mixed_platform_max_counts_the_swept_output_against_the_cap() {
             max: cap as u64,
         }
     );
+}
+
+/// While an earlier add may have been sent, Max says so at the quote, as an
+/// amount does, though it moves other coins. Once it is known that it was not
+/// sent, Max runs again. A payment that only holds coins doesn't stop it.
+#[test]
+fn core_max_fund_quote_names_an_add_of_unknown_outcome() {
+    let mut fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let payment = crate::send::SpendOwner::Tx(Txid::from_byte_array([0x99; 32]));
+    let coin = OutPoint::new(Txid::from_byte_array([0x98; 32]), 0);
+    fx.s.spends.reserve(fx.wallet, payment, [coin]);
+    max_quote(&fx, &lib).unwrap();
+
+    *lib.funding.lock().unwrap() = Script::LostUntracked;
+    let refused = fund_of(&fx, &lib).unwrap_err();
+    assert_eq!(refused.code(), "platform.broadcast_unknown");
+    drop(lib);
+    reopen(&mut fx);
+    let now = crate::events::unix_now();
+    (fx.s.leases).set_release_at(fx.wallet, &fund::fund_step(0), now - 2 * unsent::DAY);
+    let lib = maxer(&fx, account());
+    assert_eq!(max_quote(&fx, &lib).unwrap_err(), refused);
+    assert_eq!(quote_of(&fx, &lib, 1_000_000).unwrap_err(), refused);
+
+    unsent::synced_to(&fx, now);
+    max_quote(&fx, &lib).unwrap();
 }

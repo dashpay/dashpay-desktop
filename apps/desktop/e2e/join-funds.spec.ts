@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { LANGUAGES } from "../src/i18n";
 import { seriousAxeViolations } from "./axe";
-import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, mixedWait, lockFinishesAndIsFound, passFailed, payFrom, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "./dashpay";
 import { armed, fixtureUrl, fontsReady, trackPageErrors } from "./helpers";
 import { overflow } from "./pseudo";
 
@@ -79,7 +79,7 @@ test("Dash that arrives turns the page into the usual one, and nothing moves", a
   await create(page).click();
   // What the page asked for pays the next step's price, or shields the tip's amount.
   await expect(page.getByTestId("privacy-tip")).toContainText("0.03 tDASH");
-  await expect(page.getByTestId("registration-source-total")).toHaveText("0.0300226 tDASH");
+  await expect(page.getByTestId("registration-source-total")).toHaveText("0.030412 tDASH");
 });
 
 for (const [width, height] of [[1280, 820], [920, 600]] as const)
@@ -126,6 +126,75 @@ for (const [width, height] of [[1280, 820], [920, 600]] as const)
     await expect(page.getByTestId("page-receive")).toBeVisible();
     expect(errors).toEqual([]);
   });
+
+test("a move into Shielded that waits for the user's Finish is said, and its button leads to that Finish", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await expect(shortfall(page)).toBeVisible();
+  const before = await places(page);
+  await shieldAsksForFinish(page);
+  await expect(shortfall(page)).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  expect(await places(page)).toEqual(before);
+  for (const id of ["join-create", "join-receive"]) await expect(page.getByTestId(id)).toHaveCount(0);
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  await page.getByTestId("join-finish").click();
+  await expect(page.getByTestId("balance-info-sheet").getByTestId("pending-finish")).toBeVisible();
+  // Closed, it stays closed: also when Home is opened again.
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("balance-info-sheet")).toHaveCount(0);
+  await page.getByTestId("sidebar-receive").click();
+  await page.getByTestId("sidebar-home").click();
+  await expect(page.getByTestId("hero-amount")).toBeVisible();
+  await expect(page.getByTestId("balance-info-sheet")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the payment step says the same of a move that turns out to wait for Finish", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await setDash(page, 3_100_000);
+  await create(page).click();
+  await expect(page.getByTestId("privacy-tip")).toBeVisible();
+  await setDash(page, 0);
+  await shieldAsksForFinish(page);
+  await expect(page.getByTestId("privacy-tip")).toContainText("Finish your move to Shielded. You can pay with it a few hours later.");
+  for (const id of ["privacy-shield-first", "privacy-without", "registration-next", "registration-receive"]) await expect(page.getByTestId(id)).toHaveCount(0);
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  await page.getByTestId("privacy-finish").click();
+  await expect(page.getByTestId("balance-info-sheet").getByTestId("pending-finish")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Confirm says to finish the move too, once the Shielded balance that was to pay is gone", async ({ page }) => {
+  const errors = await open(page, "dashpay-no-identity");
+  await create(page).click();
+  await payFrom(page, "shielded");
+  await page.getByTestId("registration-name-field").fill("satoshi42");
+  await page.getByTestId("registration-next").click();
+  await expect(page.getByTestId("registration-pay")).toBeEnabled();
+  await setShielded(page, NO_SHIELDED);
+  const why = page.getByTestId("registration-shielded-block");
+  await expect(why).toHaveText("Not enough here. You need at least 0.03 tDASH.");
+  await shieldAsksForFinish(page);
+  await expect(why).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("the Dash wallet as the only way to pay is selected, and Continue goes on with it", async ({ page }) => {
+  const errors = await open(page, "dashpay-no-identity");
+  await page.evaluate(() => {
+    const f = window.__dwFixture!;
+    f.world.settings.ui = { ...f.world.settings.ui, experimentalOverrides: { [f.world.launch.network.dirName]: { shieldedRegistration: false, platformRegistration: false } } };
+    f.emit({ kind: "eventsOverflowed" } as never);
+  });
+  await create(page).click();
+  await expect(page.getByTestId("registration-pay-with").getByRole("radio")).toHaveCount(1);
+  await expect(page.getByTestId("pay-with-core").getByRole("radio")).toBeChecked();
+  expect(await seriousAxeViolations(page)).toEqual([]);
+  await page.getByTestId("registration-next").click();
+  await expect(page.getByTestId("registration-name-field")).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
 test("the payment step never suggests shielding Dash the wallet lacks", async ({ page }) => {
   await open(page, "empty-activity");
@@ -372,6 +441,29 @@ test("Dash moving into Shielded is waited for until it is found there, and then 
   expect(errors).toEqual([]);
 });
 
+test("beside an earlier move that will do by itself, the one that waits for Finish holds nothing up", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await home(page);
+  const move = await shieldForUsername(page, "applied", (id) => page.getByTestId(id).click());
+  await page.keyboard.press("Escape");
+  await andRead(page, ["shielded_status"], move.finish);
+  await page.getByTestId("shielded-unseen-action").click();
+  await page.getByTestId("shielded-done").click();
+  await passFailed(page);
+  await andRead(page, ["shielded_status"], () => shieldAsksForFinish(page));
+  // The second move has shown that it takes the user.
+  await page.getByTestId("breakdown-shielded").click();
+  await expect(page.getByTestId("pending-finish")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await joinPage(page);
+  await expect(create(page)).toBeEnabled();
+  await expect(page.getByTestId("join-finish")).toHaveCount(0);
+  await create(page).click();
+  await expect(page.getByTestId("privacy-tip")).toHaveText(new RegExp(MOVING));
+  await expect(page.getByTestId("privacy-finish")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("a move into Shielded that Platform refuses is not waited for", async ({ page }) => {
   await open(page, "empty-activity");
   await home(page);
@@ -506,3 +598,16 @@ for (const [width, height] of [[1280, 820], [920, 600]] as const)
       for (const [state, where] of Object.entries(at)) expect(where, `${tag} ${state}`).toEqual(at["0 spendable"]);
     }
   });
+
+for (const state of ["mixing", "plan failed", "unconfirmed"] as const)
+  test(`Join waits for mixed Dash: ${state}`, async ({ page }) => {
+    const errors = await open(page, "empty-activity");
+    await mixedWait(page, state);
+    expect(errors).toEqual([]);
+  });
+
+test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
+  const errors = await open(page, "empty-activity");
+  await mixedJoin(page, false);
+  expect(errors).toEqual([]);
+});

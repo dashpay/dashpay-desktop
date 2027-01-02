@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { IDENTITY } from "../src/fixture/dashpay";
 import { MARKER_SCRIPT } from "../e2e-tauri/atspi-marker";
 import { seriousAxeViolations } from "./axe";
-import { artifactPath, fixtureUrl, openPaySection } from "./helpers";
+import { artifactPath, fixtureUrl, openPaySection, sendFromDash } from "./helpers";
 
 const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 
@@ -18,6 +18,7 @@ test("a pasted payment URI reviews and sends the exact address and amount", asyn
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
   await expect(page.getByTestId("pay-label")).toHaveValue("Rent");
   await expect(page.getByTestId("pay-amount")).toHaveValue("0.02500001");
+  await sendFromDash(page);
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-address")).toContainText(ADDRESS);
   await expect(page.getByTestId("pay-confirm-amount")).toContainText("0.02500001");
@@ -42,6 +43,7 @@ test("keyboard suggestions lead to the contact send, with no layout shift", asyn
   await field.press("ArrowDown");
   await field.press("Enter");
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
+  await sendFromDash(page);
   await amount.fill("0.01");
   await openPaySection(page, "pay-add-note");
   await page.getByTestId("pay-note").fill("Lunch");
@@ -52,6 +54,291 @@ test("keyboard suggestions lead to the contact send, with no layout shift", asyn
   await page.getByTestId("pay-confirm-send").click();
   await expect(page.getByTestId("pay-result-sent")).toBeVisible();
   expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "draft_broadcast"))).toHaveLength(1);
+});
+
+test("Pay loads more username results in place and keeps the form focused", async ({ page }) => {
+  const field = await pay(page);
+  const amount = page.getByTestId("pay-amount");
+  await amount.fill("0.01");
+  await field.fill("ma");
+  await expect(page.getByTestId("contacts-network-more")).toBeVisible();
+  await expect(page.getByTestId("network-row")).toHaveCount(3);
+  const searchesBefore = await page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "search_users").length);
+
+  const more = page.getByTestId("contacts-network-more");
+  expect(await more.evaluate((element) => {
+    const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  })).toBe(true);
+  await more.click();
+
+  await expect(page.getByTestId("network-row")).toHaveCount(5);
+  await expect(page.getByTestId("contacts-network-more")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__dwFixture!.calls.filter((call) => call === "search_users").length)).toBe(searchesBefore);
+  await expect(field).toHaveValue("ma");
+  await expect(amount).toHaveValue("0.01");
+  await expect(field).toBeFocused();
+});
+
+test("Pay ignores the second pointer press when Show more reveals rows", async ({ page }) => {
+  await pay(page);
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("ma");
+  const more = page.getByTestId("contacts-network-more");
+  await expect(more).toBeVisible();
+  const box = await more.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(page.getByTestId("pay-recipient-chip")).toHaveCount(0);
+  await expect(page.getByTestId("network-row")).toHaveCount(5);
+});
+
+async function addNames(page: Page, prefix: string, count: number, samePerson = false) {
+  await page.evaluate(({ prefix, count, samePerson }) => {
+    const directory = window.__dwFixture!.world.dashpay.directory;
+    for (let i = 0; i < count; i++) {
+      const username = prefix + String(i).padStart(2, "0");
+      directory.push({
+        identity: prefix + String(samePerson ? 0 : i).padStart(40, "0"),
+        username, displayName: null, avatarUrl: null, relation: "stranger", unverified: false,
+      });
+    }
+  }, { prefix, count, samePerson });
+}
+
+async function usernameSearch(page: Page, count = 30) {
+  const field = await pay(page);
+  await addNames(page, "zq", count);
+  await field.fill("zq");
+  const rows = page.getByTestId("network-row");
+  await expect(rows).toHaveCount(3);
+  return { field, rows, more: page.getByTestId("contacts-network-more") };
+}
+
+async function holdSearch(page: Page, fail = false) {
+  const release = await page.evaluateHandle((offline) => {
+    const fixture = window.__dwFixture!;
+    fixture.world.dashpay.searchOffline = offline;
+    const resume = fixture.hold("search_users");
+    return () => {
+      fixture.world.dashpay.searchOffline = false;
+      resume();
+    };
+  }, fail);
+  return () => release.evaluate((resume) => resume());
+}
+
+test("a tap where Loading was cannot pick a username when the next page arrives", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const release = await holdSearch(page);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  const box = await more.boundingBox();
+  expect(box).not.toBeNull();
+  await page.waitForTimeout(700);
+  await release();
+  await expect(rows).toHaveCount(24);
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(page.getByTestId("pay-recipient-chip")).toHaveCount(0);
+  await expect(rows).toHaveCount(24);
+  for (let i = 0; i < 24; i++) await field.press("ArrowDown");
+  await expect(field).toHaveAttribute("aria-activedescendant", /zq23/);
+});
+
+test("Enter selects the second username when two names belong to the same person", async ({ page }) => {
+  const field = await pay(page);
+  await addNames(page, "zq", 2, true);
+  await field.fill("zq");
+  await expect(page.getByTestId("network-row")).toHaveCount(2);
+  await field.press("ArrowDown");
+  await field.press("ArrowDown");
+  await field.press("Enter");
+  await expect(page.getByTestId("pay-found-name")).toHaveText("@zq01");
+});
+
+test("after showing 96 usernames a new search still reaches every match", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page, 96);
+  for (let n = 12; n <= 96; n += 12) {
+    await more.click();
+    await expect(rows).toHaveCount(n);
+  }
+  await expect(more).toHaveCount(0);
+  await addNames(page, "xy", 18);
+  await field.fill("xy");
+  await expect(rows).toHaveCount(3);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  await more.click();
+  await expect(rows.locator(".contact-row-name")).toHaveText(Array.from({ length: 18 }, (_, i) => "@xy" + String(i).padStart(2, "0")));
+  await expect(more).toHaveCount(0);
+});
+
+test("usernames stay through one loading message and one error, and Try again adds the next page", async ({ page }) => {
+  const { rows, more } = await usernameSearch(page);
+  const popup = page.getByTestId("pay-recipient-popover");
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const firstPage = await rows.allTextContents();
+  const release = await holdSearch(page, true);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  await expect(popup.getByText(/Loading…|Checking recipient…/)).toHaveCount(1);
+  await expect(rows).toHaveText(firstPage);
+  await release();
+  await expect(popup.getByText("Could not search")).toHaveCount(1);
+  await expect(page.getByRole("status").filter({ hasText: "Could not search" })).toHaveCount(1);
+  await expect(rows).toHaveText(firstPage);
+  await popup.getByRole("button", { name: "Try again" }).click();
+  await expect(rows).toHaveCount(24);
+  expect((await rows.allTextContents()).slice(0, 12)).toEqual(firstPage);
+  await expect(popup.getByText("Could not search")).toHaveCount(0);
+});
+
+test("a late second page never replaces the names for a new search", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const release = await holdSearch(page);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  await addNames(page, "xy", 18);
+  await field.fill("xy");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("@xy00");
+  await release();
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  await more.click();
+  await expect(rows).toHaveCount(18);
+  await expect(rows.filter({ hasText: "@zq" })).toHaveCount(0);
+  await expect(field).toHaveValue("xy");
+});
+
+for (const paged of [false, true]) {
+  test(`refreshing ${paged ? "24 usernames" : "the first results"} hides old choices and offers Try again on failure`, async ({ page }) => {
+    const { field, rows, more } = await usernameSearch(page);
+    if (paged) {
+      await more.click();
+      await expect(rows).toHaveCount(12);
+      await more.click();
+      await expect(rows).toHaveCount(24);
+    }
+    await field.press("ArrowDown");
+    const release = await holdSearch(page, true);
+    await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+    const popup = page.getByTestId("pay-recipient-popover");
+    await expect(rows).toHaveCount(0);
+    await expect(popup).toHaveText("Checking recipient…");
+    await field.press("Enter");
+    await expect(field).toHaveValue("zq");
+    await release();
+    await expect(popup).toContainText("Could not search");
+    await expect(rows).toHaveCount(0);
+    await popup.getByRole("button", { name: "Try again" }).click();
+    await expect(rows).toHaveCount(paged ? 24 : 3);
+  });
+}
+
+test("usernames stay while an older copy of the next page is read again, and after that fails", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  await more.click();
+  await expect(rows).toHaveCount(24);
+  await addNames(page, "xy", 2);
+  await field.fill("xy");
+  await expect(rows).toHaveCount(2);
+  await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+  await field.fill("zq");
+  await expect(rows).toHaveCount(3);
+  await more.click();
+  await expect(rows).toHaveCount(12);
+  const release = await holdSearch(page, true);
+  await more.click();
+  await expect(more).toHaveText("Loading…");
+  await expect(rows).toHaveCount(12);
+  await release();
+  const popup = page.getByTestId("pay-recipient-popover");
+  await expect(popup).toContainText("Could not search");
+  await expect(rows).toHaveCount(12);
+  await popup.getByRole("button", { name: "Try again" }).click();
+  await expect(rows).toHaveCount(24);
+});
+
+test("Enter picks no wallet when the highlighted username is being read again", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  await addNames(page, "sa", 3);
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("sa");
+  const rows = page.getByTestId("network-row");
+  await expect(rows).toHaveCount(3);
+  await field.press("ArrowUp");
+  await expect(rows.last()).toHaveAttribute("aria-selected", "true");
+  const release = await holdSearch(page);
+  await page.clock.setFixedTime(new Date(Date.now() + 65_000));
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+  });
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await expect(page.getByTestId("pay-wallet-row")).toContainText("Savings");
+  await field.press("Enter");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await expect(field).toHaveValue("sa");
+  await release();
+  await expect(rows).toHaveCount(3);
+});
+
+test("a second Enter after the last usernames are shown picks nobody", async ({ page }) => {
+  const { field, rows, more } = await usernameSearch(page, 5);
+  await field.press("ArrowDown");
+  await field.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
+  // One Enter as early as a held key can reach the list, and one a person presses.
+  await page.evaluate(() => document.addEventListener("focusin", ({ target }) => {
+    if (target instanceof HTMLElement && target.role === "listbox") queueMicrotask(() => target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  }));
+  await page.keyboard.press("Enter");
+  await expect(rows).toHaveCount(5);
+  await expect(more).toHaveCount(0);
+  await expect(page.getByRole("listbox")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(rows).toHaveCount(5);
+  await expect(field).toHaveValue("zq");
+});
+
+test("typing back in Send to after Tab and Enter on Show more keeps every letter", async ({ page }) => {
+  await page.goto(fixtureUrl("dashpay-two-wallets", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  await addNames(page, "sa", 18);
+  const field = page.getByRole("combobox", { name: "Send to" });
+  await field.fill("sa");
+  const more = page.getByTestId("contacts-network-more");
+  await expect(more).toBeVisible();
+  await field.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("network-row")).toHaveCount(12);
+  await field.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type("vings");
+  await expect(field).toHaveValue("savings");
+  await expect(field).toBeFocused();
+  await expect(page.getByTestId("pay-wallet-row")).toContainText("Savings");
 });
 
 test("Contacts opens the list and clearing a picked contact returns to the same field", async ({ page }) => {
@@ -82,6 +369,7 @@ test("changing a quoted recipient requires a fresh estimate before review", asyn
   const field = await pay(page);
   const review = page.getByTestId("pay-continue");
   await field.fill(ADDRESS);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.02");
   await expect(review).toBeEnabled();
   await page.evaluate(() => {
@@ -116,6 +404,7 @@ test("a late payment link cannot replace a contact selected while it was resolvi
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
   const amount = page.getByTestId("pay-amount");
   await expect(amount).toHaveValue("");
+  await sendFromDash(page);
   await amount.fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-contact")).toContainText("Bob Builder");
@@ -193,6 +482,7 @@ test("a DashPay user link resolves to the verified contact identity", async ({ p
   );
   await field.fill(`dashpay://user?id=${identity}&username=bob`);
   await expect(page.getByTestId("pay-recipient-chip")).toContainText("Bob Builder");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-contact")).toContainText("@bob");
@@ -207,6 +497,7 @@ test("an address resolving preserves the amount typed before or during resolutio
   const amount = page.getByTestId("pay-amount");
   const review = page.getByTestId("pay-continue");
 
+  await sendFromDash(page);
   await amount.click();
   await page.keyboard.type("0.03700001");
   await expect(amount).toHaveValue("0.03700001");
@@ -291,6 +582,7 @@ test("an old send finishing after leaving Pay does not clear a contact picked in
   const field = await pay(page);
   await field.fill(ADDRESS);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.02");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-address")).toContainText(ADDRESS);
@@ -308,6 +600,7 @@ test("an old send finishing after leaving Pay does not clear a contact picked in
   await page.getByTestId("contact-row").filter({ has: page.locator(".contact-row-name", { hasText: "Bob Builder" }) }).click();
   await page.getByTestId("contact-pay").click();
   await expect(page.getByTestId("pay-payee-name")).toHaveText("Bob Builder");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.01");
   await page.getByTestId("pay-continue").click();
   await expect(page.getByTestId("pay-confirm-contact")).toContainText("Bob Builder");
@@ -352,6 +645,7 @@ test("a Core Max result is discarded when the recipient resolves to Platform, an
   const PLATFORM = "tdash1kq7r3m9x2v5c8n4z6w0e2t4y6u8p0s2a4d6f8h";
   const field = await pay(page);
   const amount = page.getByTestId("pay-amount");
+  await sendFromDash(page);
 
   // Case 1: Core Max in flight while Platform address resolves -> late Core Max is discarded.
   const classifyCalls = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "classify_address").length);
@@ -375,6 +669,7 @@ test("a Core Max result is discarded when the recipient resolves to Platform, an
   // Case 2: Core Max finishes before Platform resolution completes -> Platform resolution clears Core Max.
   const field2 = await pay(page);
   const amount2 = page.getByTestId("pay-amount");
+  await sendFromDash(page);
   const c1 = await classifyCalls();
   await page.evaluate(() => {
     (window as Window & { releaseClassify?: () => void }).releaseClassify = window.__dwFixture!.hold("classify_address");

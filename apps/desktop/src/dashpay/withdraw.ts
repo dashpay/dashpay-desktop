@@ -7,6 +7,7 @@
 
 import type { Backend } from "../api/backend";
 import { hasCode, isAppError } from "../api/backend";
+import { stoppedText } from "../api/stoppedText";
 import type { AuthGrant, CostTable, GrantRequest, WithdrawAmount, Withdrawal, WithdrawalStatusName, WithdrawOutcome } from "../api/generated/types";
 import { failureText, Model } from "../onboarding/model";
 import { GrantModel, PAYMENT_PROMPT } from "../tools/grant";
@@ -163,7 +164,7 @@ export function withdrawErrorText(e: unknown, credits: (c: string) => string): s
     case "platform.grant_exceeded":
       return t("dashpay.withdraw.error.grantExceeded");
     default:
-      return t("dashpay.withdraw.error.stoppedWith", { code: e.code });
+      return stoppedText("dashpay.withdraw.error.stoppedWith", e.code);
   }
 }
 

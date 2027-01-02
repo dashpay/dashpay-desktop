@@ -64,6 +64,11 @@ export const home = {
     later: "The sync will wait for Wi-Fi once what is under way is done",
     now: "Download now",
   },
+  /** A notice on a phone's Home while a long catch-up runs: the bold title, and one line under it. */
+  keepOnScreen: {
+    title: "Keep DashPay on the screen",
+    text: "Syncing stops when you leave the app.",
+  },
   /** The breakdown under the hero: each pool's name and what it is. */
   pools: {
     core: { title: "Dash", subtitle: "Dash wallet" },
@@ -102,6 +107,8 @@ export const home = {
     /** Under a balance offered for spending that is lower than Home's Dash: what of Home's figure it leaves out. */
     gap: {
       coinjoin: "{amount} in CoinJoin",
+      /** CoinJoin denominations on ordinary addresses, including coins still being mixed. */
+      denominated: "{amount} mixed",
       reserved: "{amount} reserved",
       /** Coins locked in coin control (dash-qt "Lock unspent"). */
       locked: "{amount} locked",
@@ -257,9 +264,6 @@ export const home = {
     /** `percent` has one decimal. */
     syncing: "Syncing {percent}%",
     filter: "Filter",
-    hidden: "Recent transactions are hidden in discreet mode",
-    /** A phone's one quiet line where History's rows are while balances are hidden. */
-    hiddenShort: "History is hidden",
     failed: "Could not load transactions",
     tryAgain: "Try again",
     loading: "Loading transactions",
@@ -287,7 +291,7 @@ export const home = {
    * progress sheet says `text` too. */
   syncStuck: {
     title: "Sync is stuck",
-    text: "DashPay is connected, but syncing hasn't moved for a while. Reset chain data and resync to start over. Your wallets and keys are kept. This can take a while, and you can't send until it finishes.",
+    text: "DashPay is connected, but syncing hasn't moved for a while. Restart DashPay Desktop first. If that doesn't help, reset chain data and resync. Your wallets and keys are kept. A resync can take a while, and you can't send until it finishes.",
   },
   /** Open wallets whose history starts before the block data this install keeps: their earlier
    * payments are missing until chain data is reset. `wallet` is a wallet's name. */

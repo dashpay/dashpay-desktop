@@ -266,7 +266,52 @@ describe("Dash wallet → Mixing", () => {
     expect(mix.text).toBe("");
   });
 
-  it("on a phone offers Mixing only to a wallet that asked for CoinJoin; a window always", () => {
+  it("leaves an open Mixing form on a usable Core destination when CoinJoin is disabled", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(true);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("forgets a closed Mixing destination without reopening Transfer", () => {
+    const { t, mix } = model();
+    t.start("coreToMixing");
+    mix.setText("2.5");
+    t.close();
+    t.leaveMixing(POOLS);
+    expect(t.open).toBe(false);
+    expect(t.shown).toBe(false);
+    expect([t.from, t.to, t.route]).toEqual(["core", "shielded", "coreToShielded"]);
+    expect(mix.text).toBe("");
+  });
+
+  it("keeps a closed sheet closed while an unknown default settles", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    t.close();
+    t.leaveMixing({ ...POOLS, core: null, shielded: undefined, platform: undefined });
+    expect(t.open).toBe(false);
+    t.settleDefault("coreToShielded");
+    expect([t.open, t.route]).toEqual([false, "coreToShielded"]);
+  });
+
+  it("waits once for an unknown default: leaving an open Mixing form again changes nothing", () => {
+    const { t } = model();
+    t.start("coreToMixing");
+    const unread: Pools = { ...POOLS, core: null, shielded: undefined, platform: undefined };
+    t.leaveMixing(unread);
+    expect([t.open, t.awaitingDefault, t.to]).toEqual([true, true, "mixing"]);
+    const version = t.version();
+    t.leaveMixing(unread);
+    expect(t.version()).toBe(version);
+    t.leaveMixing(POOLS);
+    expect([t.open, t.awaitingDefault, t.route]).toEqual([true, false, "coreToShielded"]);
+  });
+
+  it("lists Mixing only when the destination is available", () => {
     expect(listedPools(POOLS, "to", "core", true, false)).not.toContain("mixing");
     expect(listedPools(POOLS, "to", "core", true, true)).toContain("mixing");
     expect(listedPools(POOLS, "to", "core", false)).toContain("mixing");
@@ -592,15 +637,19 @@ describe("Max", () => {
     expect(t.lines.coreToShielded.state).toMatchObject({ kind: "refused", whole: true, error: { code: SHIELDED_CODES.tooManyInputs } });
   });
 
-  describe("from the Dash wallet: what a Core Max leaves arriving is said before Confirm, with its amount, only when above 0; CoinJoin coins are no note", () => {
+  describe("from the Dash wallet: what a Core Max leaves arriving, locked or held is said before Confirm, with its amount, only when above 0; CoinJoin coins are no note", () => {
     const fmt = (d: number) => `${d} duffs`;
     const ARRIVING = "5000 duffs still arriving stays in your Dash wallet. Move it once it confirms.";
+    const HELD = "7000 duffs stays in your Dash wallet because it's locked or held.";
     it.each([
-      ["nothing left or arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
-      ["CoinJoin coins only", { inputs: 2, leftDuffs: 633, arrivingDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
-      ["coins still arriving only", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
-      ["both", { inputs: 2, leftDuffs: 633, arrivingDuffs: 5_000, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
-      ["mixed coins included", { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, coinSet: "both", mixedDuffs: 7_000 }, ["Continue moves the 7000 duffs of mixed coins first, in their own step. Then use Max again for the rest."]],
+      ["Dash the person locked", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 7_000, heldReason: "userLocked", coinSet: "fixture", mixedDuffs: 0 }, [`${HELD} You can unlock coins in Coin selection.`]],
+      ["Dash of an unfinished payment", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 7_000, heldReason: "reserved", coinSet: "fixture", mixedDuffs: 0 }, [HELD]],
+      ["Dash for a masternode, and some arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, heldDuffs: 7_000, heldReason: "masternode", coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING, HELD]],
+      ["nothing left or arriving", { inputs: 2, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
+      ["CoinJoin coins only", { inputs: 2, leftDuffs: 633, arrivingDuffs: 0, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, []],
+      ["coins still arriving only", { inputs: 2, leftDuffs: 0, arrivingDuffs: 5_000, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
+      ["both", { inputs: 2, leftDuffs: 633, arrivingDuffs: 5_000, heldDuffs: 0, coinSet: "fixture", mixedDuffs: 0 }, [ARRIVING]],
+      ["mixed coins included", { inputs: 3, leftDuffs: 0, arrivingDuffs: 0, heldDuffs: 0, coinSet: "both", mixedDuffs: 7_000 }, ["Continue moves the 7000 duffs of mixed coins first, in their own step. Then use Max again for the rest."]],
     ] as const)("%s", (_name, max, notes) => {
       expect(coreMaxNotes(max, fmt)).toEqual(notes);
     });
@@ -679,6 +728,14 @@ describe("Max", () => {
     expect(shieldedRest(pools, "platform", true)).toBeNull();
     expect(shieldedRest({ shieldedMost: { core: 297_000_000, platform: null } }, "core", true)).toBeNull();
     expect(shieldedRest({ shieldedMost: { core: null, platform: null }, shieldedRest: { core: 357_000_000, platform: null } }, "core", true)).toBeNull();
+  });
+
+  it("marks a refused Shielded Max so its balance-derived shortfall stays masked", async () => {
+    const { timers } = manualTimers();
+    const refusal = appError("shielded.funding_insufficient", { kind: "duffs", needed: 4_000, available: 1_000 });
+    const line = new QuoteLine(async () => { throw refusal; }, timers);
+    expect(await line.max(5_000, () => null)).toBeNull();
+    expect(line.state).toMatchObject({ kind: "refused", max: true, error: refusal });
   });
 
   it("re-quotes once and fills only from the quote that took it", async () => {
@@ -776,6 +833,23 @@ describe("mixed coins in a transfer from the Dash wallet", () => {
     expect(t.isMax("coreToShielded")).toBe(false);
   });
 
+  it("Max says how much of it is mixed, from its quote and only while it holds", async () => {
+    const { t, quotes, shielded } = model();
+    const quote = (mixedDuffs: number) => ({ ...(coreMaxQuote(199_998_956) as ShieldQuote), max: { ...(coreMaxQuote(199_998_956) as ShieldQuote).max!, mixedDuffs } });
+    t.start("coreToShielded");
+    t.setIncludeMixed(true);
+    for (const mixed of [30_000_300, 0]) {
+      quotes.shieldQuote.mockResolvedValue(quote(mixed));
+      await t.max("coreToShielded", 3_400_000_000, (d) => shielded.setText(String(d)), String);
+      expect(t.isMax("coreToShielded")).toBe(true);
+      expect(t.mixedInMax("coreToShielded")).toBe(mixed);
+    }
+    quotes.shieldQuote.mockResolvedValue(quote(30_000_300));
+    await t.max("coreToShielded", 3_400_000_000, (d) => shielded.setText(String(d)), String);
+    shielded.setText("1");
+    expect(t.mixedInMax("coreToShielded")).toBe(0);
+  });
+
   it("a Max still being read when the switch flips fills nothing: it was read under the other setting", async () => {
     const { t, quotes, shielded } = model();
     let answer!: (q: ShieldQuote) => void;
@@ -831,6 +905,37 @@ describe("the fee line", () => {
     expect(fetch.mock.calls).toEqual([[123]]);
     await flush();
     expect(line.state).toEqual({ kind: "quoted", amount: 123, quote: { duffs: 123 } });
+  });
+
+  it("reads the unchanged amount again while a previous funding is still being sent", async () => {
+    const { timers, tick, pending } = manualTimers();
+    const fetch = vi.fn(async (d: number) => d).mockRejectedValueOnce(appError("platform.will_be_sent"));
+    const line = new QuoteLine(fetch, timers);
+    line.set(123);
+    tick(400);
+    await flush();
+    expect(line.state).toMatchObject({ kind: "refused", amount: 123 });
+    tick(14_999);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    tick(1);
+    await flush();
+    expect(line.state).toEqual({ kind: "quoted", amount: 123, quote: 123 });
+    expect(pending()).toBe(0);
+  });
+
+  it("cancels a pending retry and never retries an unknown broadcast", async () => {
+    const { timers, tick, pending } = manualTimers();
+    const fetch = vi.fn().mockRejectedValueOnce(appError("platform.will_be_sent")).mockRejectedValue(appError("platform.broadcast_unknown"));
+    const line = new QuoteLine(fetch, timers);
+    line.set(123);
+    tick(400);
+    await flush();
+    expect(pending()).toBe(1);
+    line.set(456);
+    tick(400);
+    await flush();
+    expect(pending()).toBe(0);
+    expect(fetch.mock.calls).toEqual([[123], [456]]);
   });
 
   it("has one quote out at a time: a newer amount waits for it and wins, the older answer is dropped", async () => {

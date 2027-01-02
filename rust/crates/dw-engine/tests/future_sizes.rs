@@ -166,5 +166,13 @@ fn the_engine_calls_futures_stay_small() {
             Default::default()
         )
     );
+    z!(
+        "NetworkSession::import_generated_wallet",
+        session.import_generated_wallet(
+            Zeroizing::new(vec![]),
+            Zeroizing::new(vec![]),
+            Default::default()
+        )
+    );
     assert!(big.is_empty(), "futures over {MAX_FUTURE} bytes: {big:?}");
 }

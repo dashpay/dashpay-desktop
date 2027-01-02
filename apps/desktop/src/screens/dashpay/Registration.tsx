@@ -20,7 +20,8 @@ import { CredentialPlace, focusIsLost, Sheet, useLayeredSheet } from "../../comp
 import { useBackend, usePoolBalances } from "../../api/queries";
 import { creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
 import { useCoreGapText, useDashElsewhere } from "../../payments/coreGap";
-import { useShieldArriving } from "../../transfer/shieldArriving";
+import { SHIELDED_COPY } from "../../shielded/flow";
+import { useShieldedWait } from "../../dashpay/shieldedWait";
 import { PAY_WITH_COPY, payWithRows, PRIVACY_COPY, privacyHeading, privacyStep, shieldedReason, type PaySource, type PaySourceRow, type PayWithInputs, type PrivacyStep as SourceStep } from "../../dashpay/payWith";
 import { FiatLine, timeText, useFiat } from "../../fiat/rates";
 import { useCompact } from "../../app/layout";
@@ -103,7 +104,7 @@ export function ErrorLine({ wiz, inputs, error = wiz.error, claim = false, fromP
   if (error === null) return null;
   return (
     <p className="registration-error" role="alert" data-testid="registration-error">
-      {claim || wiz.mode.kind === "invitation" ? claimErrorText(error, inputs.amount) : startErrorText(error, inputs.amount, inputs.discreet, fromPlatform, wiz.identityOnly)}
+      {claim || wiz.mode.kind === "invitation" ? claimErrorText(error, inputs.amount) : startErrorText(error, inputs.amount, inputs.discreet, fromPlatform, wiz.identityOnly, inputs.display)}
     </p>
   );
 }
@@ -499,10 +500,11 @@ function WedgeSheet({ wiz, quote, inputs }: { wiz: RegistrationWizard; quote: Re
 
 /** Why a Shielded quote cannot be paid now (C-funding F16), its first failing check; `null` for
  * another source's quote or one that can. */
-function useShieldedBlock(wiz: RegistrationWizard, quote: RegistrationQuote | undefined, inputs: StatusInputs): string | null {
+function useShieldedBlock(wiz: RegistrationWizard, walletId: string, quote: RegistrationQuote | undefined, inputs: StatusInputs): string | null {
   const b = useBackend();
+  const wait = useShieldedWait(walletId, wiz.identityOnly);
   if (!wiz.fromShielded || !quote) return null;
-  return shieldedReason(quote.readiness, inputs.amount, (secs) => timeText(secs, b.locale));
+  return shieldedReason(quote.readiness, inputs.amount, (secs) => timeText(secs, b.locale), wait.hold, wait.balance, wait.arriving, false, wait.toFinish);
 }
 
 /** Step 2's cost: the quote in Dash (D2) from the Dash wallet or the Platform balance (C-funding
@@ -528,7 +530,7 @@ function CostLines({
   const quote = useLabelQuote(wiz);
   const credits = useNameCredits(walletId, pair ? null : identity, wiz.label);
   const pools = usePoolBalances(walletId);
-  const block = useShieldedBlock(wiz, quote.data, inputs);
+  const block = useShieldedBlock(wiz, walletId, quote.data, inputs);
   // Either read failing says so (review r2 L1); a balance quote's refusal says why.
   const failed = identity !== null && !pair ? credits : quote;
   if (failed.isError) {
@@ -563,9 +565,10 @@ function CostLines({
   return (
     <>
       {/* What a PIN step for this registration approves: its cost and the name. */}
-      {model && <span hidden {...summaryMark(t("components.pinStep.register", { amount: model.cost }), wiz.identityOnly ? "" : wiz.label, model.cap)} />}
+      {model && model.cost !== null && <span hidden {...summaryMark(t("components.pinStep.register", { amount: model.cost }), wiz.identityOnly ? "" : wiz.label, model.cap)} />}
       <CostSummary
         label={label}
+        unpriced={model?.cost === null}
         duffs={duffs}
         from={PAY_WITH_COPY[wiz.source ?? "core"]}
         vote={contested ? REG_COPY.confirm.vote(voteFor) : null}
@@ -587,7 +590,7 @@ function CostLines({
       />
       {model?.shortfall && (
         <p className="registration-line registration-problem" data-testid="registration-shortfall">
-          {wiz.identityOnly ? t("dashpay.identityOnly.short", { amount: model.cost }) : model.shortfall}
+          {wiz.identityOnly && model.cost !== null && !read?.tooManyCoins ? t("dashpay.identityOnly.short", { amount: model.cost }) : model.shortfall}
         </p>
       )}
       {block !== null && (
@@ -601,14 +604,16 @@ function CostLines({
 
 /** Confirm's cost, one shape for every way of paying, kept while the figure is read (`duffs` is
  * `null`): the total, what pays in a window (a phone's From row says it), a voted name's one line
- * (first on a phone, where the actions could cover it), and the rest behind Details. */
-function CostSummary({ label, duffs, from, vote, details, inputs }: { label: string; duffs: number | null; from: string; vote: string | null; details: ReactNode; inputs: StatusInputs }) {
+ * (first on a phone, where the actions could cover it), and the rest behind Details. `unpriced`: nothing can
+ * pay it, so there is no total and nothing to detail. */
+function CostSummary({ label, unpriced = false, duffs, from, vote, details, inputs }: { label: string; unpriced?: boolean; duffs: number | null; from: string; vote: string | null; details: ReactNode; inputs: StatusInputs }) {
   useT();
   const compact = useCompact();
   const amount = duffs === null ? REG_COPY.confirm.quoting : inputs.amount(duffs);
   const testId = duffs === null ? undefined : "registration-fee";
   const body = details && <div className="registration-cost-details">{details}</div>;
   const voteLine = vote && <VoteLine text={vote} />;
+  if (compact && unpriced) return voteLine && <div className="registration-offer">{voteLine}</div>;
   if (compact)
     return (
       <div className="registration-offer" data-testid="registration-offer">
@@ -633,7 +638,7 @@ function CostSummary({ label, duffs, from, vote, details, inputs }: { label: str
     );
   return (
     <>
-      <p className="registration-fee">
+      {!unpriced && <p className="registration-fee">
         <span>
           {label}
           {body && (
@@ -645,7 +650,7 @@ function CostSummary({ label, duffs, from, vote, details, inputs }: { label: str
         <span className="registration-fee-amount" data-testid={testId}>
           {amount}
         </span>
-      </p>
+      </p>}
       <p className="registration-fee">
         <span>{PAY_WITH_COPY.title}</span>
         <span data-testid="registration-from">{from}</span>
@@ -757,7 +762,7 @@ function ConfirmStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWiza
   const check = useUsernameCheck(wiz.label);
   const contested = !wiz.identityOnly && ((identity === null ? quote.data?.contested : undefined) ?? check.data?.contested ?? false);
   const { voteFor, closed } = useStepVote(wiz, walletId, network);
-  const block = useShieldedBlock(wiz, quote.data, inputs);
+  const block = useShieldedBlock(wiz, walletId, quote.data, inputs);
   const waitingForSync = isWaitingForSync(inputs.status);
   // A refetch that fails keeps the last quote: Pay waits for one that stands, and a Shielded one
   // for every readiness check.
@@ -851,7 +856,8 @@ function ConfirmStep({ wiz, walletId, inputs, network }: { wiz: RegistrationWiza
 }
 
 /** One source to pick: its label, its note or balance, and why it cannot pay. `onPick` follows a pick. */
-function SourceChoice({ id, row, note, selected, wiz, onPick, regular = false }: { id: string; row: PaySourceRow; note: string | null; selected: boolean; wiz: RegistrationWizard; onPick?: () => void; regular?: boolean }) {
+function SourceChoice({ id, row, selected, wiz, onPick, regular = false }: { id: string; row: PaySourceRow; selected: boolean; wiz: RegistrationWizard; onPick?: () => void; regular?: boolean }) {
+  const note = wiz.identityOnly && row.source !== "platform" ? null : SOURCE_NOTE[row.source]?.() ?? null;
   return (
     <label className={`${regular ? "pay-from-row" : "topup-choice"} pay-with-source`} data-testid={`pay-with-${row.source}`} data-disabled={row.reason !== null || undefined}>
       <input
@@ -911,30 +917,32 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
   const readiness = hangs ? read.readiness ?? READINESS_FAILED : read.readiness;
   const shieldedClosed = useShieldedClosed(walletId, shieldedOn);
   const platform = usePlatformSource(walletId, platformOn, identityOnly);
-  const shieldedDuffs = known(pools.shielded) ? pools.shielded : null;
   const platformDuffs = known(pools.platform) ? pools.platform : null;
   const live =
     platformOn && shieldedOn
       ? undefined
       : new Set<PaySource>(["core", ...(platformOn ? ["platform" as const] : []), ...(shieldedOn ? ["shielded" as const] : [])]);
-  const shieldedArriving = useShieldArriving(walletId, identityOnly);
+  const wait = useShieldedWait(walletId, identityOnly);
+  const elsewhere = useDashElsewhere(walletId, network, core && core.availableDuffs < core.totalDuffs ? core.availableDuffs : null);
   const pay: PayWithInputs = {
+    mixed: elsewhere?.mixed,
     identityOnly,
     core,
     platformDuffs,
     platform,
-    shieldedDuffs,
+    shieldedDuffs: wait.balance,
     readiness,
     shieldedClosed,
-    shieldedHold: pools.shieldedHold,
-    shieldedArriving,
+    shieldedHold: wait.hold,
+    shieldedArriving: wait.arriving,
+    shieldedToFinish: wait.toFinish,
     amount: inputs.amount,
     clock: (secs) => timeText(secs, b.locale),
     discreet: inputs.discreet,
     live,
   };
   // A balance reads as everywhere else on the device (a phone's two decimals); what a source needs stays exact.
-  const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: shieldedDuffs };
+  const held: Record<PaySource, number | null> = { core: core?.availableDuffs ?? null, platform: platformDuffs, shielded: wait.balance };
   const coreGap = useCoreGapText(walletId, network, core?.availableDuffs ?? null);
   const brief = (r: PaySourceRow): PaySourceRow => {
     const said = r.source === "core" && coreGap ? { ...r, detail: coreGap } : r;
@@ -945,7 +953,7 @@ function usePaySources(walletId: string, inputs: StatusInputs, network: NetworkI
     step.kind === "sources"
       ? { ...step, rows: step.rows.map(brief), platform: step.platform && brief(step.platform) }
       : { ...step, platform: step.platform && brief(step.platform) };
-  return { step: briefStep, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness };
+  return { step: briefStep, elsewhere, rows: payWithRows(pay).map(brief), coreState, shieldedState, core, platform, readiness, finish: wait.finish };
 }
 
 /** A phone does not ask where a new username is paid from (owner: no user action needed for it):
@@ -986,12 +994,11 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
   const compact = useCompact();
   const [advanced, setAdvanced] = useState(false);
   const [slow, setSlow] = useState(false);
-  const { step, rows, coreState, shieldedState, core, platform, readiness } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
+  const { step, elsewhere, rows, coreState, shieldedState, core, platform, readiness, finish } = usePaySources(walletId, inputs, network, wiz.identityOnly, slow);
   // Only a source step after the name is about one.
   const { closed } = useStepVote(wiz, walletId, network, wiz.sourceDeferred ? wiz.label : "");
   const shown = useDisplay(network);
-  const elsewhere = useDashElsewhere(walletId, network, step.kind === "short" ? core?.availableDuffs ?? null : null);
-  const shortfall = step.kind === "short" && core !== null && elsewhere ? shortfallOf(inputs, core.totalDuffs, core.availableDuffs, elsewhere) : null;
+  const shortfall = step.kind === "short" && core !== null && elsewhere ? shortfallOf(inputs, core.totalDuffs, core.availableDuffs, elsewhere, wiz.identityOnly) : null;
   const waitingForSync = isWaitingForSync(inputs.status);
   const asksForDash = !waitingForSync && (shortfall === null || shortfall.kind === "add");
   const receiveDash = t("dashpay.topUp.shortfall.receive");
@@ -1085,7 +1092,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
           <p className="registration-line" data-testid="registration-no-funds">
             {waitingForSync ? (wiz.identityOnly ? t("dashpay.identityOnly.sync") : REG_COPY.name.syncWait)
               : shortfall === null ? t("transfer.loading")
-              : wiz.identityOnly && shortfall.kind === "add" ? t("dashpay.identityOnly.short", { amount: inputs.amount(roundedCost(core.totalDuffs)) })
+              : wiz.identityOnly && !elsewhere?.mixed && shortfall.kind === "add" ? t("dashpay.identityOnly.short", { amount: inputs.amount(roundedCost(core.totalDuffs)) })
               : wiz.identityOnly && shortfall.kind === "arriving" ? t("common.fundsConfirming", { amount: inputs.discreet ? shown.masked() : inputs.amount(elsewhere!.arriving) })
               : shortfall.text}
           </p>
@@ -1093,7 +1100,7 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
         {offered.length > 0 && (
           <fieldset className={`${compact ? "topup-choices" : "pay-from"} pay-with-sources`} aria-labelledby={`${id}-title`}>
             {offered.map((r) => (
-              <SourceChoice key={r.source} id={id} row={r} note={wiz.identityOnly && r.source !== "platform" ? null : SOURCE_NOTE[r.source]?.() ?? null} selected={chosen === r} wiz={wiz} regular={!compact} />
+              <SourceChoice key={r.source} id={id} row={r} selected={chosen === r} wiz={wiz} regular={!compact} />
             ))}
           </fieldset>
         )}
@@ -1133,12 +1140,24 @@ function PrivacyStep({ wiz, walletId, inputs, network, onCore }: { wiz: Registra
                   {REG_COPY.name.next}
                 </DashButton>
               )}
-              {step.corePays && (
+              {step.tip.kind === "finish" ? (
+                <DashButton variant="filledBlue" data-testid="privacy-finish" onClick={() => { wiz.close(); finish(); }}>
+                  {SHIELDED_COPY.card.finish}
+                </DashButton>
+              ) : step.corePays && (
                 <DashButton variant="filledBlue" data-testid="privacy-shield-first" disabled={waitingForSync || !step.shieldFirst} onClick={shieldFirst}>
                   {PRIVACY_COPY.shieldFirst}
                 </DashButton>
               )}
             </>
+          ) : step.kind === "short" && !waitingForSync && shortfall?.kind === "move" ? (
+            <DashButton variant="filledBlue" data-testid="registration-move" onClick={() => {
+              wiz.close();
+              navigate("home");
+              transferFor(b, walletId).startAt("mixed", "core");
+            }}>
+              {t("dashpay.join.move")}
+            </DashButton>
           ) : step.kind === "short" ? (
             <DashButton variant="filledBlue" data-testid={asksForDash ? "registration-receive" : "registration-next"} disabled={asksForDash && shortfall === null} aria-disabled={!asksForDash || undefined} onClick={() => asksForDash && navigate("receive")}>
               <SlotLabel label={asksForDash ? receiveDash : REG_COPY.name.next} other={asksForDash ? REG_COPY.name.next : receiveDash} />
@@ -1210,7 +1229,6 @@ function PayWithRow({ wiz, walletId, inputs, network, title }: { wiz: Registrati
                 key={r.source}
                 id={id}
                 row={r}
-                note={SOURCE_NOTE[r.source]?.() ?? null}
                 selected={chosen === r}
                 wiz={wiz}
                 onPick={() => {

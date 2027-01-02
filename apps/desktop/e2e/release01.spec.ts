@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { contrast } from "./contrast";
-import { armed, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, moveFromPlatform, openTransfer, platformMoveWhy, selectWallet, THEMES, trackPageErrors, type Theme } from "./helpers";
+import { armed, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, moveFromPlatform, openTransfer, platformMoveWhy, selectWallet, THEMES, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 
 // The 0.1 release's renderer pieces on the fixture backend: Welcome, the network
 // choice, Export CSV, Show Masternodes, the Experimental label and Home's three-pool balance.
@@ -907,6 +907,7 @@ test.describe("Export CSV", () => {
 
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill("yXdjeVZqmWp4ZcVJ2Hh8hcFhUzFE8wD1Cd");
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").click();
@@ -1248,10 +1249,10 @@ test.describe("Shielded", () => {
     await open(page, "funded");
     await amountStep(page, "add", "0.001");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("shielded-quote-total")).toContainText("0.00101");
+    await expect(page.getByTestId("shielded-quote-total")).toContainText("0.001412");
     await expect(page.getByTestId("shielded-quote-gain")).toContainText("0.0009 ");
     // Every fee the quote reports is shown, and the debit reconciles with the credit.
-    await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.00001 ");
+    await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.000412 ");
     await expect(page.getByTestId("shielded-quote-pool-fee")).toContainText("0.0001 ");
     const amountOf = async (id: string) => Math.round(parseFloat(((await page.getByTestId(id).textContent()) ?? "").replace(/[^0-9.]/g, "")) * 1e8);
     expect(await amountOf("shielded-quote-total")).toBe(
@@ -1336,9 +1337,9 @@ test.describe("Shielded", () => {
     await expect(page.getByTestId("shielded-fee-warning")).toHaveCount(0);
     // Between a tenth and a half it says how much, not "most".
     await page.getByTestId("shielded-back").click();
-    await page.getByTestId("transfer-amount").fill("0.001");
+    await page.getByTestId("transfer-amount").fill("0.004");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("shielded-fee-warning")).toHaveText("Fees are 11% of this amount.");
+    await expect(page.getByTestId("shielded-fee-warning")).toHaveText("Fees are 12% of this amount.");
   });
 
   test("Move to Dash wallet pays out, and shows in Activity", async ({ page }) => {

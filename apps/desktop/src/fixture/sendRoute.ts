@@ -13,15 +13,19 @@ import { paymentTerms } from "./send";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { pendingHandlers } from "./pending";
+import { admitPayee } from "./shielded";
 import { FIXTURE_NOW } from "./wallet";
 
 /** dw-engine `route_step2_fee`: the recommended fee for a 400-byte payment. */
 export const ROUTE_STEP2_FEE = 40_000;
 const NOW = Math.floor(FIXTURE_NOW.getTime() / 1000);
 
+/** How long a resumed payment waits for its answer. */
+const RESUMED_AFTER_MS = 400;
+
 /** How long a started payment stays on its way unless the scenario says (`World.sendRoutePaysAfterMs`). */
 const PAYS_AFTER_MS = 1_200;
-const STEP2_TXID = "5e".repeat(32);
+export const STEP2_TXID = "5e".repeat(32);
 
 const fail = (code: string, message: string, data: unknown = null): AppError => ({ code, message, data }) as AppError;
 const refused = (reason: string) => fail("send.route_refused", `the two-step payment cannot do this now: ${reason}`, { kind: "reason", reason });
@@ -82,10 +86,11 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
   send_route_quote: ({ walletId, source, recipient, amountDuffs }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number }, ctx: Ctx) =>
     quote(ctx, walletId, source, recipient, amountDuffs),
   send_route_start: (
-    { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean },
+    { walletId, source, recipient, amountDuffs, step1Credits, spendGrant, grant, confirmUnrecorded, acceptEarlier }: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: string[] },
     ctx: Ctx,
   ): SendRouteView => {
     refuseUnsynced(ctx.world, "payment");
+    admitPayee(ctx.world, null, acceptEarlier, [recipient]);
     const routes = routesOf(ctx, walletId);
     if (routes.some(open)) throw refused("open");
     const q = quote(ctx, walletId, source, recipient, amountDuffs);
@@ -117,6 +122,8 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
       arrivedDuffs: 0,
       step1Known: true,
       auto: { kind: "armed" },
+      acceptEarlier: acceptEarlier ?? [],
+      cancelWaits: false,
     };
     routes.unshift(view);
     const after = ctx.world.sendRoutePaysAfterMs === undefined ? PAYS_AFTER_MS : ctx.world.sendRoutePaysAfterMs;
@@ -127,7 +134,7 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
   send_routes: ({ walletId }: { walletId: string }, ctx: Ctx) => routesOf(ctx, walletId).map((route) =>
     route.auto.kind === "awaitingPassphrase" && !ctx.world.lock.deviceUnlocked
       ? { ...route, auto: { kind: "armed" as const } } : route),
-  send_route_finish: ({ walletId, id, grant }: { walletId: string; id: string; grant: string }, ctx: Ctx): SendRouteView => {
+  send_route_finish: ({ walletId, id, grant, acceptEarlier }: { walletId: string; id: string; grant: string; acceptEarlier: string[] }, ctx: Ctx): SendRouteView => {
     const v = routesOf(ctx, walletId).find((r) => r.id === id);
     if (!v) throw refused("notFound");
     if (v.state.kind !== "ready") throw refused(v.state.kind);
@@ -135,18 +142,36 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
     if (g?.pays !== step2Terms(ctx, walletId, v.recipient, v.amountDuffs)) throw fail("send.grant_invalid", "grant invalid");
     const refusal = ctx.world.sendRouteFinishRefusal;
     if (refusal) throw refusal;
+    admitPayee(ctx.world, null, [...v.acceptEarlier, ...acceptEarlier], [v.recipient]);
     useGrant(ctx.world, grant);
     v.state = { kind: "sent", txid: STEP2_TXID };
     v.auto = { kind: "off" };
     return v;
   },
-  send_route_cancel: ({ walletId, id }: { walletId: string; id: string }, ctx: Ctx): SendRouteView => {
-    const v = routesOf(ctx, walletId).find((r) => r.id === id);
+  send_route_resume: ({ walletId, id }: { walletId: string; id: string }, ctx: Ctx): SendRouteView => {
+    const routes = routesOf(ctx, walletId);
+    const i = routes.findIndex((r) => r.id === id);
+    const v = routes[i];
     if (!v) throw refused("notFound");
-    if (v.state.kind === "sent") throw refused("sent");
-    if (open(v)) v.state = { kind: "cancelled", moved: true };
-    v.auto = { kind: "off" };
-    return v;
+    if (v.state.kind !== "unknown" || !v.state.held) throw refused(v.state.kind);
+    if (ctx.world.sendRouteFinishRefusal) throw ctx.world.sendRouteFinishRefusal;
+    const { txid } = v.state;
+    routes[i] = { ...v, state: { kind: "sending", txid } };
+    setTimeout(() => answerRoute(ctx, walletId, id, { kind: "sent", txid }), RESUMED_AFTER_MS);
+    return routes[i];
+  },
+  send_route_cancel: async ({ walletId, id, unanswered }: { walletId: string; id: string; unanswered: string | null }, ctx: Ctx): Promise<SendRouteView> => {
+    if (ctx.world.sendRouteCancel && (await cancelWaited(ctx, walletId, id)) === "busy") throw refused("busy");
+    const routes = routesOf(ctx, walletId);
+    const i = routes.findIndex((r) => r.id === id);
+    const v = routes[i];
+    if (!v) throw refused("notFound");
+    if (v.state.kind === "sent" || v.state.kind === "sending") throw refused("sent");
+    if (v.state.kind === "unknown" && (!v.state.held || v.state.txid !== unanswered)) throw refused("unsure");
+    // A new record: a read handed out earlier keeps saying what it said.
+    const ends = v.state.kind === "unknown" || open(v);
+    routes[i] = { ...v, state: ends ? { kind: "cancelled", moved: true } : v.state, auto: { kind: "off" } };
+    return routes[i];
   },
   send_route_dismiss: ({ walletId, id }: { walletId: string; id: string }, ctx: Ctx) => {
     const routes = routesOf(ctx, walletId);
@@ -157,16 +182,48 @@ export const SEND_ROUTE_HANDLERS: Record<string, (args: never, ctx: Ctx) => unkn
   },
 };
 
+/** Cancel of route `id` waits until another payment is sent (`World.sendRouteCancel`), as its view says meanwhile. */
+async function cancelWaited(ctx: Ctx, walletId: string, id: string): Promise<"goes" | "busy"> {
+  const says = (cancelWaits: boolean) => {
+    const routes = routesOf(ctx, walletId);
+    const i = routes.findIndex((r) => r.id === id);
+    if (i >= 0) routes[i] = { ...routes[i], cancelWaits };
+    ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [] });
+  };
+  says(true);
+  while (!ctx.world.sendRouteCancel!.ends) await new Promise((later) => setTimeout(later, 20));
+  says(false);
+  return ctx.world.sendRouteCancel!.ends;
+}
+
 /** The engine's automatic step 2 pays route `id`, armed and on its way: its record reads sent, and
  * `historyChanged` names the payment as the engine's does. `false` when there is no such route. */
 export function payRoute(ctx: Ctx, walletId: string, id: string): boolean {
   const routes = routesOf(ctx, walletId);
   const i = routes.findIndex((r) => r.id === id && open(r) && r.auto.kind === "armed");
   if (i < 0) return false;
+  // An earlier payment to them stops it as it stops Finish.
+  try {
+    admitPayee(ctx.world, null, routes[i].acceptEarlier, [routes[i].recipient]);
+  } catch (error) {
+    routes[i] = { ...routes[i], state: { kind: "ready" }, arrivedDuffs: routes[i].step1ExpectedDuffs, auto: { kind: "refused", error: error as AppError } };
+    ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [] });
+    return false;
+  }
   // A new record: a read handed out earlier keeps saying what it said.
   routes[i] = { ...routes[i], state: { kind: "sent", txid: STEP2_TXID }, auto: { kind: "off" } };
   ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [STEP2_TXID] });
   return true;
+}
+
+/** Route `id`'s hand-off got its answer: it reads `state`, and the engine's `historyChanged` has the page read it. */
+export function answerRoute(ctx: Ctx, walletId: string, id: string, state: SendRouteView["state"], auto: SendRouteView["auto"] = { kind: "off" }) {
+  const routes = routesOf(ctx, walletId);
+  const i = routes.findIndex((r) => r.id === id);
+  if (i < 0) return;
+  const arrivedDuffs = state.kind === "ready" ? routes[i].step1ExpectedDuffs : 0;
+  routes[i] = { ...routes[i], state, auto, arrivedDuffs };
+  ctx.emit({ kind: "historyChanged", network: ctx.world.launch.network.dirName, walletId, txids: [] });
 }
 
 /** A route in `state` paying the fixture's Dash payee, for scenarios. */
@@ -187,5 +244,7 @@ export function seededRoute(source: SendRouteSource, state: SendRouteView["state
     step1Known: true,
     // As a relaunch finds it: nothing armed before the user unlocks.
     auto: { kind: "off" },
+    acceptEarlier: [],
+    cancelWaits: false,
   };
 }

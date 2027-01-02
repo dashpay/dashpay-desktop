@@ -6,9 +6,9 @@
 //! in `app.sqlite` and applies them when it lists coins and builds
 //! candidate sets for a payment. Into key-wallet's own lock set
 //! (`ManagedWalletInfo::locked_outpoints`, where the library keeps and
-//! stores masternode collaterals) the engine puts only a funding fence's
-//! denomination holds ([`NetworkSession::exclude_denominations_under_fence`]),
-//! and never hands those to the persister.
+//! stores masternode collaterals) the engine puts only the explicit funding
+//! exclusions ([`NetworkSession::exclude_funding_under_fence`]), and never
+//! hands those temporary locks to the persister.
 //!
 //! The inputs of the wallet's tracked `Built` and `Broadcast` asset locks
 //! read as reserved (E0-04 §2a.3's F7 mitigation, H6 part 1 in Mode B):
@@ -69,6 +69,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dashcore::{Address, OutPoint, Txid};
 use dw_appdb::{AppDb, AppDbError, GLOBAL_SCOPE, LabelKind, LockReason};
+use dw_protx::params::{EVONODE_COLLATERAL, MASTERNODE_COLLATERAL};
 use key_wallet::Utxo;
 use key_wallet::bip32::ChildNumber;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
@@ -211,7 +212,8 @@ pub(crate) struct WalletCoin {
     pub own_unconfirmed: bool,
     /// Locked by the user or by dust protection (`dust_locked` says which).
     pub user_locked: bool,
-    /// The lock is dust protection's (QT-075), not the user's.
+    /// Dust protection (QT-075) keeps the coin out, whether or not the user
+    /// locked it too.
     pub dust_locked: bool,
     pub reserved: bool,
     /// Reserved only by an active CoinJoin mixing session (`SpendOwner::Mixing`).
@@ -311,6 +313,12 @@ impl WalletCoin {
         )
     }
 
+    /// Whether the coin costs an asset lock as much as it brings: every lock
+    /// leaves it out.
+    pub(crate) fn costs_a_lock(&self) -> bool {
+        self.utxo.value() <= crate::fees::LOCK_INPUT_FEE
+    }
+
     pub(crate) fn asset_lock_selectable(&self, height: u32) -> bool {
         self.send_account
             && !self.counted_denomination
@@ -385,6 +393,8 @@ pub(crate) struct CoinSnapshot {
     /// ([`dw_appdb::AppDb::held_outpoints`]). Locked as a user's coin is,
     /// but a PSBT never spends one.
     pub masternode_held: HashSet<OutPoint>,
+    /// Outpoints held by a masternode operation or shared session.
+    pub masternode_operation_held: HashSet<OutPoint>,
 }
 
 /// Why a funding-account coin holds a library funding build back (E0-04
@@ -409,6 +419,12 @@ pub(crate) enum CoinHold {
     /// A coin of a masternode collateral amount whose transaction's event
     /// hasn't reached the history: it may be a ProRegTx's collateral.
     AwaitingHistory,
+    /// Held by a masternode operation or shared session.
+    Masternode,
+    /// Not eligible for asset-lock funding for another reason.
+    Unavailable,
+    /// A CoinJoin denomination kept apart from ordinary funding.
+    Denomination,
 }
 
 /// One coin that holds a funding build back, for the refusal to name.
@@ -420,54 +436,149 @@ pub(crate) struct HeldCoin {
 }
 
 impl CoinSnapshot {
+    /// The single funding policy used by all four Platform funding actions.
+    /// `refused` is reported as a lock refusal. `excluded` is explicitly
+    /// locked in key-wallet for this fence so the library cannot select it.
+    /// `held` describes every funding-account coin absent from the free
+    /// amount, including denominations and unavailable coins.
+    pub(crate) fn funding_policy(&self) -> FundingPolicy {
+        let mut policy = FundingPolicy::default();
+        for coin in self.coins.iter().filter(|c| c.send_account) {
+            // Excluded coins are already kept out by their existing fence and
+            // never participate in the funding refusal policy.
+            if coin.excluded.is_some() {
+                continue;
+            }
+            let outpoint = coin.utxo.outpoint;
+            let collateral = matches!(
+                coin.utxo.value(),
+                MASTERNODE_COLLATERAL | EVONODE_COLLATERAL
+            );
+            // These flags come only from app.sqlite's user/dust lock rows.
+            // key-wallet's collateral lock and an operation/session hold are
+            // separate sets, so a collateral can have both kinds of hold.
+            let own_lock = coin.user_locked || coin.dust_locked;
+            let operation_or_session_hold = self.masternode_operation_held.contains(&outpoint);
+            let lock_input_collateral =
+                coin.lock_input && !coin.unresolved_lock && collateral && !own_lock;
+            // A tracked collateral input is the existing library exception. It
+            // stays selectable and is neither refused nor temporarily fenced.
+            if lock_input_collateral {
+                policy.tracked.insert(outpoint);
+                continue;
+            }
+            let hold = if operation_or_session_hold || self.masternode_held.contains(&outpoint) {
+                CoinHold::Masternode
+            } else if coin.awaiting_history {
+                CoinHold::AwaitingHistory
+            } else if coin.unresolved_lock {
+                CoinHold::UnresolvedLock
+            } else if coin.lock_input || coin.reserved {
+                CoinHold::Reserved
+            } else if coin.dust_locked {
+                CoinHold::DustLock
+            } else if coin.user_locked {
+                CoinHold::UserLock
+            } else if coin.counted_denomination {
+                CoinHold::Denomination
+            } else if !coin.asset_lock_selectable(self.height) {
+                CoinHold::Unavailable
+            } else if coin.costs_a_lock() {
+                policy.excluded.push(outpoint);
+                continue;
+            } else {
+                policy.free.push((outpoint, coin.utxo.value()));
+                continue;
+            };
+            let held = HeldCoin {
+                outpoint,
+                value: coin.utxo.value(),
+                hold,
+            };
+            policy.held.push(held);
+            // A held coin of a collateral's size without its own lock refuses the funding.
+            let library_only_hold = coin.utxo.is_locked
+                && !operation_or_session_hold
+                && !coin.reserved
+                && !coin.awaiting_history;
+            let collateral_refused = collateral
+                && !matches!(hold, CoinHold::Unavailable | CoinHold::Denomination)
+                && !library_only_hold
+                && (operation_or_session_hold || coin.awaiting_history || !own_lock);
+            if collateral_refused {
+                policy.refused.push(held);
+            } else if !matches!(hold, CoinHold::Unavailable) {
+                policy.excluded.push(outpoint);
+            }
+        }
+        policy
+    }
+
+    /// The coins an asset lock of `duffs` may take, with the tracked inputs
+    /// the library still may ([`FundingPolicy::tracked`]), and the most it
+    /// costs.
+    pub(crate) fn lock_coins(&self, duffs: u64) -> (HashSet<OutPoint>, u64) {
+        let policy = self.funding_policy();
+        let lock = crate::fees::asset_lock_coins(&policy.free, duffs);
+        let coins = lock.coins.into_iter().map(|c| c.0).chain(policy.tracked);
+        (coins.collect(), lock.fee)
+    }
+
     /// The coins no lock, reservation or hold keeps back: all a library
     /// funding under this read's fence may spend.
     pub(crate) fn free_outpoints(&self) -> HashSet<OutPoint> {
         (self.coins.iter())
             .filter(|c| {
                 !(c.reserved || c.user_locked || c.dust_locked || c.unresolved_lock)
+                    && !self.masternode_held.contains(&c.utxo.outpoint)
                     && !(c.send_account && c.counted_denomination)
             })
             .map(|c| c.utxo.outpoint)
             .collect()
     }
 
-    /// The coins of the funding accounts (BIP44, BIP32, DashPay receiving)
-    /// the user or dust protection locked, or a pending payment of the
-    /// engine reserves: what the library's asset-lock builder does not see.
-    /// DP1-02's funding refuses while any stands, naming each with its
-    /// hold, checked under the fence its call permit then holds (module
-    /// doc). A coin both reserved and locked reads `Reserved`: releasing
-    /// its lock would not free it. A tracked lock's input (`lock_input`) is
-    /// not among them: the library reserves those itself. An unresolved
-    /// signed lock's input is ([`CoinHold::UnresolvedLock`]). An excluded
-    /// coin is not either: the funding's fence locks it in key-wallet for
-    /// the build ([`NetworkSession::exclude_denominations_under_fence`]).
-    pub(crate) fn held_funding_coins(&self) -> impl Iterator<Item = HeldCoin> + '_ {
-        self.coins
-            .iter()
-            .filter(|c| c.send_account && c.excluded.is_none())
-            .filter_map(|c| {
-                let hold = if c.awaiting_history {
-                    CoinHold::AwaitingHistory
-                } else if c.reserved && !c.lock_input {
-                    CoinHold::Reserved
-                } else if c.unresolved_lock {
-                    CoinHold::UnresolvedLock
-                } else if c.dust_locked {
-                    CoinHold::DustLock
-                } else if c.user_locked {
-                    CoinHold::UserLock
-                } else {
-                    return None;
-                };
-                Some(HeldCoin {
-                    outpoint: c.utxo.outpoint,
-                    value: c.utxo.value(),
-                    hold,
-                })
-            })
+    /// A held coin of a collateral's size without its own lock refuses the funding.
+    #[cfg(test)]
+    pub(crate) fn held_funding_coins(&self) -> impl Iterator<Item = HeldCoin> {
+        self.funding_policy().refused.into_iter()
     }
+
+    /// Explicit funding coins to leave out under a fence.
+    pub(crate) fn funding_coins_to_exclude(&self) -> impl Iterator<Item = OutPoint> {
+        self.funding_policy().excluded.into_iter()
+    }
+
+    /// All funding-account coins absent from the free amount.
+    #[cfg(test)]
+    pub(crate) fn funding_held_coins(&self) -> impl Iterator<Item = HeldCoin> {
+        self.funding_policy().held.into_iter()
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct FundingPolicy {
+    pub tracked: HashSet<OutPoint>,
+    /// The coins a lock may take, with their values.
+    pub free: Vec<(OutPoint, u64)>,
+    pub refused: Vec<HeldCoin>,
+    pub excluded: Vec<OutPoint>,
+    pub held: Vec<HeldCoin>,
+}
+
+impl FundingPolicy {
+    pub(crate) fn free_values(&self) -> Vec<u64> {
+        self.free.iter().map(|c| c.1).collect()
+    }
+
+    pub(crate) fn free_duffs(&self) -> u64 {
+        (self.free.iter()).fold(0, |sum, c| sum.saturating_add(c.1))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FundingCheck {
+    pub available: u64,
+    pub tracked: HashSet<OutPoint>,
 }
 
 type ManagerArc = Arc<
@@ -484,8 +595,47 @@ struct TempUtxoLocks {
     rt: tokio::runtime::Handle,
 }
 
+/// The coins of every account of `core` the library counts, set aside until
+/// this is dropped, by a panic too.
+struct CoinsAside<'a> {
+    core: &'a mut ManagedWalletInfo,
+    coins: Vec<std::collections::BTreeMap<OutPoint, key_wallet::Utxo>>,
+}
+
+impl<'a> CoinsAside<'a> {
+    fn new(core: &'a mut ManagedWalletInfo) -> Self {
+        let coins = (core.accounts.all_funding_accounts_mut().into_iter())
+            .map(|a| std::mem::take(&mut a.utxos))
+            .collect();
+        Self { core, coins }
+    }
+}
+
+impl Drop for CoinsAside<'_> {
+    fn drop(&mut self) {
+        let accounts = self.core.accounts.all_funding_accounts_mut();
+        for (account, coins) in accounts.into_iter().zip(self.coins.drain(..)) {
+            account.utxos = coins;
+        }
+        self.core.update_balance();
+    }
+}
+
+/// Runs `change`, which only locks or unlocks coins of `core`, with the coins
+/// set aside. The library recounts every balance for each coin it holds whose
+/// lock changes, seconds for thousands of them; the one recount at the end
+/// gives each coin its flag from the lock set. `core` stays under the caller's
+/// guard, so nobody reads it in between.
+fn with_one_recount<R>(
+    core: &mut ManagedWalletInfo,
+    change: impl FnOnce(&mut ManagedWalletInfo) -> R,
+) -> R {
+    let aside = CoinsAside::new(core);
+    change(&mut *aside.core)
+}
+
 /// Takes `outpoints` out of wallet `wallet_id`'s lock set, held or spent
-/// since; returns the wallet, its balances recomputed, when one was in it.
+/// since; returns the wallet, its balances recomputed.
 fn unlock_temp_utxos<'a>(
     wm: &'a mut platform_wallet::key_wallet_manager::WalletManager<
         platform_wallet::PlatformWalletInfo,
@@ -494,28 +644,29 @@ fn unlock_temp_utxos<'a>(
     outpoints: &[OutPoint],
 ) -> Option<&'a ManagedWalletInfo> {
     let info = wm.get_wallet_info_mut(wallet_id)?;
-    let mut changed = false;
-    for op in outpoints {
-        changed |= info.core_wallet.unlock_outpoint(op);
-    }
-    changed.then(|| {
-        info.core_wallet.update_balance();
-        &info.core_wallet
-    })
+    with_one_recount(&mut info.core_wallet, |core| {
+        for op in outpoints {
+            core.unlock_outpoint(op);
+        }
+    });
+    Some(&info.core_wallet)
 }
 
 impl TempUtxoLocks {
     /// Unlocks the coins and, under the same manager guard, hands the
-    /// recomputed balances to the hub, which would otherwise keep the last
-    /// event's until the next one.
+    /// recomputed balances to the hub, which took none while they were locked
+    /// ([`crate::events::SessionHub::hold_balance`]).
     fn release(
         &self,
         wm: &mut platform_wallet::key_wallet_manager::WalletManager<
             platform_wallet::PlatformWalletInfo,
         >,
     ) {
-        if let Some(core) = unlock_temp_utxos(wm, &self.wallet_id, &self.outpoints) {
-            (self.hub).apply_balance_read(WalletId(self.wallet_id), core);
+        let core = unlock_temp_utxos(wm, &self.wallet_id, &self.outpoints);
+        let id = WalletId(self.wallet_id);
+        self.hub.let_go_of_balance(&id);
+        if let Some(core) = core {
+            self.hub.apply_balance_read(id, core);
         }
     }
 }
@@ -525,6 +676,7 @@ impl TempUtxoLocks {
 /// what may be spent until it is dropped. Taken with
 /// [`NetworkSession::coin_fence`].
 pub struct CoinFence {
+    pub(crate) funding: Option<FundingCheck>,
     wallet: WalletId,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     /// The coins the last read under this fence found free
@@ -607,6 +759,9 @@ pub(crate) struct CoinFences {
     /// its ownership read.
     #[cfg(test)]
     pub(crate) pause_ownership: std::sync::Mutex<Option<Arc<TestPause>>>,
+    /// Tests: holds the next PSBT broadcast between its two reads of what holds its coins.
+    #[cfg(test)]
+    pub(crate) pause_psbt_check: std::sync::Mutex<Option<Arc<TestPause>>>,
     /// Tests: holds the next masternode row write after its reservation,
     /// its fence held: a shared session's (`start_shared`, `join_shared`,
     /// MG-04b D63) or a ProTx operation's (`save_operation`, BL-352).
@@ -739,6 +894,7 @@ impl CoinFences {
             wallet,
             guard: Some(fence.lock_owned().await),
             checked: std::sync::Mutex::new(None),
+            funding: None,
             temp_locks: std::sync::Mutex::new(None),
         }
     }
@@ -756,6 +912,7 @@ impl CoinFences {
             wallet,
             guard: Some(fence.try_lock_owned().ok()?),
             checked: std::sync::Mutex::new(None),
+            funding: None,
             temp_locks: std::sync::Mutex::new(None),
         })
     }
@@ -858,6 +1015,11 @@ pub struct CoinInfo {
     pub instant_locked: bool,
     pub chain_locked: bool,
     pub user_locked: bool,
+    /// Dust protection locked it (`user_locked` too), not the person.
+    pub dust_locked: bool,
+    /// Held for a masternode: its collateral, or a coin of a masternode
+    /// transaction that isn't finished. The person cannot unlock it here.
+    pub masternode_held: bool,
     pub reserved: bool,
     pub label: Option<String>,
     pub is_change: bool,
@@ -949,7 +1111,8 @@ fn collect(
 }
 
 /// The inputs of the tracked asset locks that may be sent (`Built`,
-/// `Broadcast`): reserved for them (module doc).
+/// `Broadcast`): reserved for them (module doc). A lock that Repair took back
+/// for good is left out by the caller.
 pub(crate) fn pending_lock_inputs<'a>(
     locks: impl IntoIterator<Item = &'a platform_wallet::TrackedAssetLock>,
 ) -> HashSet<OutPoint> {
@@ -991,7 +1154,51 @@ pub(crate) fn read_coins(info: &ManagedWalletInfo) -> CoinSnapshot {
         excluded: Default::default(),
         in_round: Vec::new(),
         masternode_held: HashSet::new(),
+        masternode_operation_held: HashSet::new(),
     }
+}
+
+/// A coin as `app.sqlite` names it ([`lock_key`]).
+type CoinKey = (String, u32);
+
+/// Each coin dust protection may lock, by its value: small, received from
+/// someone else.
+fn dust_candidates(coins: &[WalletCoin]) -> Vec<(u64, CoinKey)> {
+    (coins.iter())
+        .filter(|c| c.foreign_incoming && !c.is_change && !c.utxo.is_coinbase)
+        .map(|c| (c.utxo.value(), lock_key(&c.utxo.outpoint)))
+        .collect()
+}
+
+/// Dust protection's limit in duffs; `None` while it is off.
+fn dust_limit(db: &AppDb) -> Result<Option<u64>, AppDbError> {
+    parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?)
+}
+
+/// `candidates` at or below the limit set now, none with dust protection off.
+fn dust_now(db: &AppDb, candidates: Vec<(u64, CoinKey)>) -> Result<HashSet<CoinKey>, AppDbError> {
+    let limit = dust_limit(db)?;
+    Ok((candidates.into_iter())
+        .filter(|(value, _)| limit.is_some_and(|most| *value <= most))
+        .map(|(_, coin)| coin)
+        .collect())
+}
+
+/// The locks of `wallet` that hold a coin, oldest first. A dust lock holds one
+/// only while it is `dust`; a coin the user locked too is dust all the same.
+fn standing_locks(
+    db: &AppDb,
+    wallet: &str,
+    dust: &HashSet<CoinKey>,
+) -> Result<Vec<(CoinKey, LockReason)>, AppDbError> {
+    Ok((db.locks(wallet)?.into_iter())
+        .filter(|row| row.is_locked())
+        .map(|row| ((row.txid, row.vout), row.reason))
+        .filter_map(|(coin, reason)| match dust.contains(&coin) {
+            true => Some((coin, LockReason::Dust)),
+            false => (reason != LockReason::Dust).then_some((coin, reason)),
+        })
+        .collect())
 }
 
 fn parse_threshold(value: Option<String>) -> Result<Option<u64>, AppDbError> {
@@ -1218,20 +1425,6 @@ fn unseen_collateral_sized(
     })
 }
 
-/// How many unspent outputs the asset-lock builder may fund from: every coin
-/// of the accounts platform-wallet's `ASSET_LOCK_FUNDING_SOURCES` pools
-/// (BIP44, BIP32, DashPay receiving), whatever its maturity, locks or
-/// reservations, which the library does not all see (E0-04 §2a.3's
-/// `fee_bound_worst` counts a superset, so its bound stays an upper one).
-pub(crate) async fn funding_coin_count(wallet: &PlatformWallet) -> Result<usize, EngineError> {
-    let state = crate::wallet_read::info_of(wallet).await?;
-    Ok(read_coins(&state.core_wallet)
-        .coins
-        .iter()
-        .filter(|c| c.send_account)
-        .count())
-}
-
 impl NetworkSession {
     /// Runs a dw-appdb call on the blocking pool.
     pub(crate) async fn appdb_op<T, F>(&self, f: F) -> Result<T, EngineError>
@@ -1263,7 +1456,7 @@ impl NetworkSession {
 
     /// The fenced wallet's coins ([`Self::coin_snapshot`]), read under
     /// `fence`: what DP1-02's funding policy checks
-    /// ([`CoinSnapshot::held_funding_coins`]) before it hands the same fence
+    /// ([`CoinSnapshot::funding_policy`]) before it hands the same fence
     /// to [`Self::funding_call_permit`].
     pub(crate) async fn fenced_coins(
         &self,
@@ -1316,13 +1509,13 @@ impl NetworkSession {
     pub(crate) fn attach_replaced_claims(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let rt = self.rt.clone();
-        self.hub.attach_replaced_claims(Box::new(move |id| {
+        self.hub.attach_replaced_claims(Box::new(move |id, above| {
             let weak = weak.clone();
             #[cfg(test)]
             let running = weak.upgrade().map(|s| s.hub.reread_started());
             rt.spawn(async move {
                 if let Some(session) = weak.upgrade() {
-                    session.claim_replaced(id).await;
+                    session.claim_replaced(id, above).await;
                 }
                 #[cfg(test)]
                 drop(running);
@@ -1351,18 +1544,11 @@ impl NetworkSession {
         }));
     }
 
-    /// Keeps the funding coins the library's builder must not select though
-    /// no hold refuses the funding (denominations Dash Core counts, excluded
-    /// coins ([`crate::withhold`]) and coins waiting for their rescan) out of
-    /// its selection and spendable balance until `fence` drops. They go into
-    /// key-wallet's lock set, which every balance refresh and funding reads
-    /// the coins' lock flags from, through
-    /// `ManagedWalletInfo::lock_outpoint`, which stores nothing: the
-    /// persister stores only `PlatformWallet::lock_outpoint`/`unlock_outpoint`
-    /// and the collateral locks the library itself just added, so a crash
-    /// leaves no hold behind. Only the outpoints this call added are
-    /// released, so a lock already in the set stays.
-    pub(crate) async fn exclude_denominations_under_fence(
+    /// Keeps the explicit funding policy exclusions, denominations and the
+    /// CoinJoin account's coins that dust protection locked or that cost a
+    /// lock as much as they bring out of the library's selection until
+    /// `fence` drops.
+    pub(crate) async fn exclude_funding_under_fence(
         &self,
         fence: &CoinFence,
         snapshot: &CoinSnapshot,
@@ -1370,14 +1556,22 @@ impl NetworkSession {
         let denoms = snapshot
             .coins
             .iter()
-            .filter(|c| c.send_account && (c.counted_denomination || c.excluded.is_some()))
+            .filter(|c| {
+                (c.send_account && (c.counted_denomination || c.excluded.is_some()))
+                    || (c.coinjoin_account && (c.dust_locked || c.costs_a_lock()))
+            })
             .map(|c| c.utxo.outpoint);
-        self.lock_under_fence(fence, snapshot, denoms).await
+        self.lock_under_fence(
+            fence,
+            snapshot,
+            denoms.chain(snapshot.funding_coins_to_exclude()),
+        )
+        .await
     }
 
     /// Coin control for a library funding: keeps every funding coin outside
     /// `chosen` out of the builder's selection until `fence` drops, with
-    /// what [`Self::exclude_denominations_under_fence`] keeps out, the same
+    /// what [`Self::exclude_funding_under_fence`] keeps out, the same
     /// way: unstored locks only this call's fence releases.
     pub(crate) async fn exclude_unchosen_under_fence(
         &self,
@@ -1412,9 +1606,15 @@ impl NetworkSession {
             let info = guard
                 .get_wallet_info_mut(&fence.wallet.0)
                 .ok_or_else(|| EngineError::WalletNotFound(fence.wallet.to_string()))?;
-            held.into_iter()
-                .filter(|op| info.core_wallet.lock_outpoint(*op))
-                .collect()
+            let locked: Vec<OutPoint> = with_one_recount(&mut info.core_wallet, |core| {
+                (held.into_iter())
+                    .filter(|op| core.lock_outpoint(*op))
+                    .collect()
+            });
+            if !locked.is_empty() {
+                self.hub.hold_balance(fence.wallet);
+            }
+            locked
         };
         if !locked.is_empty() {
             fence.add_temp_locks(TempUtxoLocks {
@@ -1438,8 +1638,8 @@ impl NetworkSession {
     ///
     /// A coin of exactly a masternode collateral amount credited since the
     /// history loaded, whose transaction the history doesn't hold yet, is
-    /// reserved (and every asset-lock funding of the wallet refused with
-    /// `CoinsLocked`, [`CoinHold::AwaitingHistory`]): the wallet's event
+    /// reserved (and collateral-sized funding is refused with `CoinsLocked`,
+    /// [`CoinHold::AwaitingHistory`]): the wallet's event
     /// reaches the history one task hop after the coin reaches the wallet,
     /// and until then nothing says whether that transaction is a ProRegTx
     /// whose own output this coin is. A coin the wallet held at a clean
@@ -1480,14 +1680,31 @@ impl NetworkSession {
         if !self.gate.is_paused() {
             self.spends.releases_settled(&wallet_id).await;
         }
+        let taken_back = self.leases.locks_taken_back(wallet_id);
         let (mut snapshot, lock_inputs, unseen, applied, (mut excluded, round_candidates, own)) = {
             let state = crate::wallet_read::info_of(wallet).await?;
             let again = again.map(|tx| crate::withhold::SentAgain { tx, origins: false });
-            let snapshot = read_coins(&state.core_wallet);
+            let mut snapshot = read_coins(&state.core_wallet);
+            if let Some(locks) = fence
+                .temp_locks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+            {
+                let temporary: HashSet<_> = locks.outpoints.iter().copied().collect();
+                for coin in &mut snapshot.coins {
+                    if temporary.contains(&coin.utxo.outpoint) {
+                        coin.utxo.is_locked = false;
+                    }
+                }
+            }
             let unseen = unseen_collateral_sized(&self.hub.history, wallet_id, &snapshot.coins);
             (
                 snapshot,
-                pending_lock_inputs(state.tracked_asset_locks.values()),
+                pending_lock_inputs(
+                    (state.tracked_asset_locks.values())
+                        .filter(|l| !taken_back.contains(&l.out_point.txid)),
+                ),
                 unseen,
                 state
                     .core_wallet
@@ -1510,15 +1727,7 @@ impl NetworkSession {
             }
         }
         let id = wallet_id.to_string();
-        let dust_candidates: Vec<(u64, String, u32)> = snapshot
-            .coins
-            .iter()
-            .filter(|c| c.foreign_incoming && !c.is_change && !c.utxo.is_coinbase)
-            .map(|c| {
-                let (txid, vout) = lock_key(&c.utxo.outpoint);
-                (c.utxo.value(), txid, vout)
-            })
-            .collect();
+        let candidates = dust_candidates(&snapshot.coins);
         let sweep_scope = dw_appdb::local_scope(&id);
         let coinjoin_outpoints: Vec<_> = self.hub.history.read(&wallet_id, |txs| {
             let mut origins = HashMap::new();
@@ -1546,22 +1755,13 @@ impl NetworkSession {
             .collect();
         let (locked, sweep_outs, handoffs, returning, spend_unconfirmed_change, row_held) = self
             .appdb_op(move |db| {
-                if let Some(threshold) =
-                    parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?)?
-                {
-                    let now = now_secs();
-                    for (value, txid, vout) in &dust_candidates {
-                        if *value <= threshold {
-                            db.lock_dust(&id, txid, *vout, now)?;
-                        }
-                    }
+                let dust = dust_now(db, candidates)?;
+                let now = now_secs();
+                for (txid, vout) in &dust {
+                    db.lock_dust(&id, txid, *vout, now)?;
                 }
-                let locked: HashMap<(String, u32), LockReason> = db
-                    .locks(&id)?
-                    .into_iter()
-                    .filter(|row| row.is_locked())
-                    .map(|row| ((row.txid, row.vout), row.reason))
-                    .collect();
+                let locked: HashMap<(String, u32), LockReason> =
+                    standing_locks(db, &id, &dust)?.into_iter().collect();
                 let sweep_outs = crate::coinjoin::SweepRows::read(db, &sweep_scope)?;
                 let handoffs =
                     crate::coinjoin::read_handoffs(db, &sweep_scope, &coinjoin_outpoints)?;
@@ -1592,6 +1792,10 @@ impl NetworkSession {
                 ))
             })
             .await?;
+        let masternode_operation_held: HashSet<OutPoint> = row_held
+            .iter()
+            .filter_map(|(txid, vout)| Some(OutPoint::new(Txid::from_str(txid).ok()?, *vout)))
+            .collect();
         masternode_held.extend(
             row_held
                 .into_iter()
@@ -1617,7 +1821,8 @@ impl NetworkSession {
         self.spends.retain_unspent(&wallet_id, &unspent);
         let (mut reserved, mixing_only) = self.spends.snapshot_by_kind(&wallet_id, exempt);
         // The payment sent again, where it holds a coin.
-        let again = again.map(|tx| tx.txid()).filter(|_| !own.is_empty());
+        let sent_again = again.map(|tx| tx.txid());
+        let again = sent_again.filter(|_| !own.is_empty());
         if let Some(txid) = again {
             let mut its = vec![crate::send::SpendOwner::Tx(txid)];
             its.extend(exempt);
@@ -1676,7 +1881,7 @@ impl NetworkSession {
                 )
             });
         // A sweep publishes its retry hold before removing the old history.
-        for outpoint in self.hub.rebroadcast_held(&wallet_id) {
+        for outpoint in (self.hub).rebroadcast_held_but(&wallet_id, sent_again.as_ref()) {
             use crate::withhold::ExclusionReason;
             let reason = excluded
                 .entry(outpoint)
@@ -1763,6 +1968,7 @@ impl NetworkSession {
             .collect();
         snapshot.excluded = excluded;
         snapshot.masternode_held = masternode_held;
+        snapshot.masternode_operation_held = masternode_operation_held;
         // Coins of a payment whose record did not read, and every coin when
         // the sent marks did not: nothing offers them until a restart (#1221).
         let (marks_unread, unread_holds) = self
@@ -1904,6 +2110,8 @@ impl NetworkSession {
                         instant_locked: u.is_instantlocked,
                         chain_locked: c.chain_locked,
                         user_locked: c.user_locked,
+                        dust_locked: c.dust_locked,
+                        masternode_held: view.masternode_held.contains(&u.outpoint),
                         reserved: c.reserved,
                         is_change: c.is_change,
                         is_coinbase: u.is_coinbase,
@@ -1912,7 +2120,7 @@ impl NetworkSession {
                             .then_some(m.rounds as u32),
                         coinjoin_account: c.coinjoin_account,
                         spendable: can_spend && c.chosen_selectable(height),
-                        asset_lock_spendable: c.asset_lock_selectable(height),
+                        asset_lock_spendable: c.asset_lock_selectable(height) && !c.costs_a_lock(),
                         excluded: c.excluded,
                         pending_unproven: restore_outputs.contains(&u.outpoint.txid)
                             || restore_inputs.contains(&u.outpoint),
@@ -2056,19 +2264,32 @@ impl NetworkSession {
         let this = Arc::clone(self);
         self.on_runtime(async move {
             let _op = this.enter().await?;
-            this.wallet(&wallet_id).await?;
-            let id = wallet_id.to_string();
-            let rows = this.appdb_op(move |db| db.locks(&id)).await?;
-            rows.into_iter()
-                .filter(|r| r.is_locked())
-                .map(|r| {
-                    Txid::from_str(&r.txid)
-                        .map(|txid| OutPoint::new(txid, r.vout))
-                        .map_err(|_| EngineError::Storage(format!("bad lock txid {:?}", r.txid)))
-                })
-                .collect()
+            let locks = this.locked_coins(wallet_id).await?;
+            Ok(locks.into_iter().map(|(coin, _)| coin).collect())
         })
         .await
+    }
+
+    /// The coins a lock holds now, oldest first, and whose it is.
+    pub(crate) async fn locked_coins(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(OutPoint, LockReason)>, EngineError> {
+        let wallet = self.wallet(&wallet_id).await?;
+        let candidates = {
+            let state = crate::wallet_read::info_of(&wallet).await?;
+            dust_candidates(&read_coins(&state.core_wallet).coins)
+        };
+        let id = wallet_id.to_string();
+        let locks = self
+            .appdb_op(move |db| standing_locks(db, &id, &dust_now(db, candidates)?))
+            .await?;
+        (locks.into_iter())
+            .map(|((txid, vout), reason)| match Txid::from_str(&txid) {
+                Ok(txid) => Ok((OutPoint::new(txid, vout), reason)),
+                Err(_) => Err(EngineError::Storage(format!("bad lock txid {txid:?}"))),
+            })
+            .collect()
     }
 
     /// "Spend unconfirmed funds" (QT-065, owner ruling 2026-12-12): whether
@@ -2126,14 +2347,14 @@ impl NetworkSession {
         self.on_runtime(async move {
             let _op = this.enter().await?;
             this.manager()?;
-            this.appdb_op(|db| parse_threshold(db.setting(GLOBAL_SCOPE, DUST_PROTECTION_KEY)?))
-                .await
+            this.appdb_op(dust_limit).await
         })
         .await
     }
 
     /// Turns dust protection on (1…1,000,000 duffs) or off. Coins are locked
-    /// the next time the wallet's coins are read.
+    /// the next time the wallet's coins are read; off, or below a coin's
+    /// value, no lock it made holds that coin.
     pub async fn set_dust_protection(
         self: &Arc<Self>,
         threshold: Option<u64>,
@@ -2187,6 +2408,14 @@ mod tests {
         s.hub.wallet_state(&w).unwrap().balance.confirmed()
     }
 
+    /// What the library counts as confirmed and free, which the app doesn't
+    /// take while a funding holds its locks.
+    async fn counted(s: &NetworkSession, w: WalletId) -> u64 {
+        let wallet = s.wallet(&w).await.unwrap();
+        let state = wallet.state().await;
+        state.core_wallet.balance().confirmed()
+    }
+
     async fn locked(s: &NetworkSession, w: WalletId, outpoint: OutPoint) -> Option<bool> {
         let wallet = s.wallet(&w).await.unwrap();
         let state = wallet.state().await;
@@ -2200,42 +2429,103 @@ mod tests {
     async fn funding_fence(s: &Arc<NetworkSession>, w: WalletId) -> CoinFence {
         let fence = s.coin_fence(w).await.unwrap();
         let snapshot = s.fenced_coins(&fence).await.unwrap();
-        (s.exclude_denominations_under_fence(&fence, &snapshot).await).unwrap();
+        (s.exclude_funding_under_fence(&fence, &snapshot).await).unwrap();
         fence
     }
 
-    /// A wallet event inside a funding's fence hands the app a balance
-    /// without the locked denominations; once the fence drops, the app has
-    /// them back with no further event.
+    /// An asset lock keeps every coin it doesn't take, and the denominations,
+    /// locked while it is built. None of that reaches the app's balance: not
+    /// with the library's event, nor a read or a refresh of the wallet. What
+    /// arrives meanwhile counts once the fence drops, with no further event.
     #[test]
-    fn the_balance_counts_the_denominations_again_when_the_funding_fence_drops() {
+    fn a_funding_fence_never_shows_its_locks_in_the_balance() {
+        const COIN: u64 = 100_000_000;
+        const ARRIVES: u64 = 10_000_000;
         let f = crate::platform::lease::session_tests::fixture(false);
-        f.credit(1, 100_000_000);
-        f.credit(2, DENOMINATION);
+        f.credit(1, COIN);
+        f.credit(2, 2 * COIN);
+        f.credit(3, DENOMINATION);
         let (s, w) = (Arc::clone(&f.session), f.wallet);
         let inner = Arc::clone(&s);
-        let (before, during, after) = f
-            .engine
+        f.engine
             .block_on(s.on_runtime(async move {
                 wallet_event(&inner, w).await;
-                let before = confirmed(&inner, w);
+                let shown = || inner.hub.wallet_state(&w).unwrap().balances();
+                let before = shown();
+                assert_eq!(before.confirmed, 3 * COIN + DENOMINATION);
+                let manager = inner.manager()?;
+                let wm = manager.wallet_manager_arc();
+                let mut queue = wm.read().await.subscribe_events();
                 let fence = funding_fence(&inner, w).await;
+                let snapshot = inner.fenced_coins(&fence).await?;
+                let (taken, _) = snapshot.lock_coins(COIN);
+                assert_eq!(taken.len(), 1);
+                (inner.exclude_unchosen_under_fence(&fence, &snapshot, &taken)).await?;
+                arrival(&inner, w, ARRIVES).await;
+                let event = queue.try_recv().expect("the library emitted an event");
+                {
+                    let wm = wm.read().await;
+                    let core = &wm.get_wallet_info(&w.0).unwrap().core_wallet;
+                    assert!(core.balance().locked() >= COIN + DENOMINATION);
+                }
+                inner.hub.apply_wallet_event(&event);
+                assert_eq!(shown(), before, "the event");
+                inner.reread_balances(w).await;
+                assert_eq!(shown(), before, "a read");
                 wallet_event(&inner, w).await;
-                let during = confirmed(&inner, w);
+                assert_eq!(shown(), before, "a refresh");
                 drop(fence);
-                Ok((before, during, confirmed(&inner, w)))
+                until(|| shown() != before).await;
+                let after = shown();
+                assert_eq!(after.locked, 0);
+                assert_eq!(after.confirmed, before.confirmed);
+                assert_eq!(after.unconfirmed, before.unconfirmed + ARRIVES);
+                Ok(())
             }))
             .unwrap();
-        assert_eq!(during, before - DENOMINATION);
-        assert_eq!(after, before);
+    }
+
+    /// Waits for `ok`: a release put off while the manager is read, or a read
+    /// of the balances, still runs.
+    async fn until(ok: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !ok() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The library hears of a payment of `duffs` to the wallet.
+    async fn arrival(s: &NetworkSession, w: WalletId, duffs: u64) {
+        use platform_wallet::key_wallet_manager::WalletInterface;
+        let wallet = s.wallet(&w).await.unwrap();
+        let to = (wallet.core().next_receive_address_for_account(0).await).unwrap();
+        let tx = dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![dashcore::TxIn {
+                previous_output: OutPoint::new(
+                    dashcore::hashes::Hash::from_byte_array([0xee; 32]),
+                    (duffs / 1_000_000) as u32,
+                ),
+                ..Default::default()
+            }],
+            output: vec![dashcore::TxOut {
+                value: duffs,
+                script_pubkey: to.script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        let wm = s.manager().unwrap().wallet_manager_arc();
+        (wm.write().await)
+            .process_mempool_transaction(&tx, None)
+            .await;
     }
 
     /// A wallet event the library emitted while a funding held its locks,
     /// delivered from its queue only after the fence dropped, carries the
-    /// balance without the denominations; the app ends with them counted.
+    /// balance without the denominations; the app never shows it.
     #[test]
     fn a_wallet_event_queued_across_the_fence_release_leaves_the_balance_whole() {
-        use platform_wallet::key_wallet_manager::WalletInterface;
         let f = crate::platform::lease::session_tests::fixture(false);
         f.credit(1, 100_000_000);
         f.credit(2, DENOMINATION);
@@ -2250,31 +2540,11 @@ mod tests {
                 let wm = manager.wallet_manager_arc();
                 let mut queue = wm.read().await.subscribe_events();
                 let fence = funding_fence(&inner, w).await;
-                let wallet = inner.wallet(&w).await?;
-                let to = wallet.core().next_receive_address_for_account(0).await?;
-                let tx = dashcore::Transaction {
-                    version: 2,
-                    lock_time: 0,
-                    input: vec![dashcore::TxIn {
-                        previous_output: OutPoint::new(
-                            dashcore::hashes::Hash::from_byte_array([0xee; 32]),
-                            0,
-                        ),
-                        ..Default::default()
-                    }],
-                    output: vec![dashcore::TxOut {
-                        value: 10_000_000,
-                        script_pubkey: to.script_pubkey(),
-                    }],
-                    special_transaction_payload: None,
-                };
-                wm.write()
-                    .await
-                    .process_mempool_transaction(&tx, None)
-                    .await;
+                arrival(&inner, w, 10_000_000).await;
                 let queued = queue.try_recv().expect("the library emitted an event");
                 drop(fence);
                 inner.hub.apply_wallet_event(&queued);
+                assert_eq!(confirmed(&inner, w), before);
                 Ok(before)
             }))
             .unwrap();
@@ -2287,6 +2557,77 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// Two fundings in a row, the first's release put off while the manager is
+    /// read: it ends only its own hold. The second's locks show neither, and
+    /// its release hands over the balance.
+    #[test]
+    fn a_funding_right_after_another_holds_the_balance_for_itself() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        f.credit(1, 100_000_000);
+        f.credit(2, DENOMINATION);
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let inner = Arc::clone(&s);
+        f.engine
+            .block_on(s.on_runtime(async move {
+                wallet_event(&inner, w).await;
+                let shown = || inner.hub.wallet_state(&w).unwrap().balances();
+                let before = shown();
+                let wm = inner.manager()?.wallet_manager_arc();
+                let first = funding_fence(&inner, w).await;
+                let reading = wm.read().await;
+                drop(first);
+                let next = {
+                    let inner = Arc::clone(&inner);
+                    tokio::spawn(async move { funding_fence(&inner, w).await })
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                assert!(!next.is_finished(), "the first fence is still held");
+                drop(reading);
+                let second = next.await.unwrap();
+                arrival(&inner, w, 10_000_000).await;
+                wallet_event(&inner, w).await;
+                inner.reread_balances(w).await;
+                assert_eq!(shown(), before);
+                drop(second);
+                until(|| shown() != before).await;
+                assert_eq!(shown().confirmed, before.confirmed);
+                assert_eq!(shown().unconfirmed, before.unconfirmed + 10_000_000);
+                Ok(())
+            }))
+            .unwrap();
+    }
+
+    /// A wallet with a coin the library keeps locked: every event's balance
+    /// has a locked share and goes through a read, which shows it.
+    #[test]
+    fn an_event_shows_its_payment_in_a_wallet_with_a_locked_coin() {
+        let f = crate::platform::lease::session_tests::fixture(false);
+        f.credit(1, 100_000_000);
+        let kept = f.credit(2, 200_000_000);
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let inner = Arc::clone(&s);
+        f.engine
+            .block_on(s.on_runtime(async move {
+                let wallet = inner.wallet(&w).await?;
+                assert!(wallet.lock_outpoint(kept).await.unwrap());
+                wallet_event(&inner, w).await;
+                let wm = inner.manager()?.wallet_manager_arc();
+                let mut queue = wm.read().await.subscribe_events();
+                let shown = || inner.hub.wallet_state(&w).unwrap().balances();
+                for arrived in [10_000_000, 30_000_000] {
+                    let before = shown();
+                    arrival(&inner, w, arrived).await;
+                    inner.hub.apply_wallet_event(&queue.try_recv().unwrap());
+                    until(|| shown() != before).await;
+                    assert_eq!(shown().unconfirmed, before.unconfirmed + arrived);
+                    assert_eq!(shown().locked, 200_000_000);
+                    assert_eq!(shown().confirmed, 100_000_000);
+                }
+                Ok(())
+            }))
+            .unwrap();
     }
 
     /// A fence released after its wallet was unloaded hands the hub nothing:
@@ -2372,6 +2713,155 @@ mod tests {
         assert_eq!(balance.1, balance.0);
     }
 
+    /// A wallet with a coin in an account of every kind, and the coins.
+    fn a_coin_in_every_account() -> (ManagedWalletInfo, Vec<OutPoint>) {
+        use key_wallet::account::account_collection::DashpayAccountKey;
+        use key_wallet::managed_account::managed_account_collection::ManagedAccountCollection;
+        let f = crate::platform::lease::session_tests::fixture(false);
+        f.credit(1, 100_000_000);
+        let (s, w) = (Arc::clone(&f.session), f.wallet);
+        let inner = Arc::clone(&s);
+        let mut core = (f.engine)
+            .block_on(s.on_runtime(async move {
+                let wallet = inner.wallet(&w).await.unwrap();
+                Ok(wallet.state().await.core_wallet.clone())
+            }))
+            .unwrap();
+        // Each field by name: a new kind of account does not compile here until
+        // it has its coin.
+        let ManagedAccountCollection {
+            standard_bip44_accounts,
+            standard_bip32_accounts,
+            coinjoin_accounts,
+            dashpay_receival_accounts,
+            dashpay_external_accounts,
+            identity_registration: _,
+            identity_topup: _,
+            identity_topup_not_bound: _,
+            identity_invitation: _,
+            asset_lock_address_topup: _,
+            asset_lock_shielded_address_topup: _,
+            provider_voting_keys: _,
+            provider_owner_keys: _,
+            provider_operator_keys: _,
+            provider_platform_keys: _,
+            platform_payment_accounts: _,
+        } = &mut core.accounts;
+        let main = standard_bip44_accounts[&0].clone();
+        let (_, coin) = main.utxos.iter().next().unwrap();
+        let mut made = 0;
+        let mut account = || {
+            made += 1;
+            let mut account = main.clone();
+            account.utxos.clear();
+            for vout in 0..2 {
+                let mut coin = coin.clone();
+                coin.outpoint = OutPoint::new(Txid::from_byte_array([made; 32]), vout);
+                coin.txout.value = u64::from(made) * 10 + u64::from(vout) + 1_000_000;
+                account.utxos.insert(coin.outpoint, coin);
+            }
+            account
+        };
+        let contact = DashpayAccountKey {
+            index: 0,
+            user_identity_id: [1; 32],
+            friend_identity_id: [2; 32],
+        };
+        standard_bip44_accounts.insert(0, account());
+        standard_bip44_accounts.insert(7, account());
+        standard_bip32_accounts.insert(0, account());
+        coinjoin_accounts.insert(0, account());
+        dashpay_receival_accounts.insert(contact, account());
+        dashpay_external_accounts.insert(contact, account());
+        core.update_balance();
+        let coins = (1..=made)
+            .flat_map(|n| [0, 1].map(|vout| OutPoint::new(Txid::from_byte_array([n; 32]), vout)))
+            .collect();
+        (core, coins)
+    }
+
+    /// Everything a lock changes: each coin's flag, each account's balance, the
+    /// lock set and the wallet's balance.
+    fn lock_state(core: &ManagedWalletInfo) -> impl PartialEq + std::fmt::Debug + use<> {
+        let a = &core.accounts;
+        let accounts = (a.standard_bip44_accounts.values())
+            .chain(a.standard_bip32_accounts.values())
+            .chain(a.coinjoin_accounts.values())
+            .chain(a.dashpay_receival_accounts.values())
+            .chain(a.dashpay_external_accounts.values());
+        let accounts: Vec<_> = accounts
+            .map(|a| {
+                let coins = (a.utxos.iter()).map(|(o, u)| (*o, u.outpoint, u.is_locked, u.value()));
+                (coins.collect::<Vec<_>>(), format!("{:?}", a.balance))
+            })
+            .collect();
+        (
+            accounts,
+            core.locked_outpoints().clone(),
+            format!("{:?}", core.balance()),
+        )
+    }
+
+    /// Locks and unlocks with one recount leave the wallet as the library's own
+    /// do, which recount for each coin: in accounts of every kind, for a coin
+    /// locked before, one the wallet does not have and one named twice.
+    #[test]
+    fn one_recount_leaves_what_one_for_each_coin_does() {
+        let (mut one, coins) = a_coin_in_every_account();
+        assert_eq!(coins.len(), 12);
+        let theirs = coins[1];
+        let unknown = OutPoint::new(Txid::from_byte_array([99; 32]), 0);
+        assert!(one.lock_outpoint(theirs));
+        let mut each = one.clone();
+
+        let mut asked: Vec<_> = (coins.iter().copied()).filter(|o| o.vout == 0).collect();
+        asked.extend([theirs, unknown, coins[0], unknown]);
+        let lock = |core: &mut ManagedWalletInfo| -> Vec<OutPoint> {
+            (asked.iter().copied())
+                .filter(|o| core.lock_outpoint(*o))
+                .collect()
+        };
+        let (took, expected) = (with_one_recount(&mut one, lock), lock(&mut each));
+        assert_eq!(took, expected);
+        assert!(!took.contains(&theirs));
+        assert_eq!(took.len(), 7);
+        assert_eq!(lock_state(&one), lock_state(&each));
+        assert_ne!(one.balance().confirmed(), 0);
+
+        // What a build releases is what it locked: the earlier lock stays.
+        let again = [took.as_slice(), &[took[0], unknown, coins[3]]].concat();
+        let unlock = |core: &mut ManagedWalletInfo| -> Vec<bool> {
+            again.iter().map(|o| core.unlock_outpoint(o)).collect()
+        };
+        let (freed, expected) = (with_one_recount(&mut one, unlock), unlock(&mut each));
+        assert_eq!(freed, expected);
+        assert_eq!(freed.iter().filter(|f| **f).count(), took.len());
+        assert_eq!(one.locked_outpoints().iter().collect::<Vec<_>>(), [&theirs]);
+        assert_eq!(lock_state(&one), lock_state(&each));
+    }
+
+    /// A panic while the coins are set aside gives them back.
+    #[test]
+    fn coins_set_aside_come_back_after_a_panic() {
+        let (mut core, coins) = a_coin_in_every_account();
+        let mut expected = core.clone();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_one_recount(&mut core, |c| {
+                assert!(
+                    c.accounts
+                        .all_funding_accounts()
+                        .iter()
+                        .all(|a| a.utxos.is_empty())
+                );
+                c.lock_outpoint(coins[0]);
+                panic!("in the middle");
+            })
+        }));
+        assert!(panicked.is_err());
+        expected.lock_outpoint(coins[0]);
+        assert_eq!(lock_state(&core), lock_state(&expected));
+    }
+
     /// A denomination the wallet's lock set already held before a funding
     /// (a lock the library or the user made) stays locked when the
     /// funding's fence drops: the fence releases only its own locks.
@@ -2393,6 +2883,11 @@ mod tests {
                 }
                 let fence = funding_fence(&inner, w).await;
                 let other_held = locked(&inner, w, other).await;
+                let reread = inner.fenced_coins(&fence).await.unwrap();
+                assert_eq!(reread.masternode_held, HashSet::from([kept]));
+                for coin in reread.coins {
+                    assert_eq!(coin.utxo.is_locked, coin.utxo.outpoint == kept);
+                }
                 drop(fence);
                 wallet_event(&inner, w).await;
                 let wallet = inner.wallet(&w).await.unwrap();
@@ -2437,7 +2932,7 @@ mod tests {
                 }
                 wallet_event(&inner, w).await;
                 let under = locked(&inner, w, denom).await;
-                let during = confirmed(&inner, w);
+                let during = counted(&inner, w).await;
                 drop(fence);
                 wallet_event(&inner, w).await;
                 let after = locked(&inner, w, denom).await;
@@ -2527,7 +3022,7 @@ mod tests {
                 let before = confirmed(&inner, w);
                 let fence = funding_fence(&inner, w).await;
                 wallet_event(&inner, w).await;
-                let during = confirmed(&inner, w);
+                let during = counted(&inner, w).await;
                 let flag = locked(&inner, w, denom).await;
                 let large =
                     build_from_bip44(&inner, w, needs_both, SelectionStrategy::LargestFirst).await;
@@ -2691,10 +3186,6 @@ mod tests {
         }
     }
 
-    /// E0-04 §2a.6: the funding refusal names every held coin with its
-    /// hold, a dust lock apart from a user lock, and an unresolved signed
-    /// lock's input (review Opus O-2); a tracked lock's input, a free coin
-    /// and a CoinJoin coin hold nothing back.
     #[test]
     fn held_funding_coins_name_their_hold() {
         let user = WalletCoin {
@@ -2725,6 +3216,8 @@ mod tests {
             user_locked: true,
             ..coin(6, false)
         };
+        let mut free = coin(7, true);
+        free.utxo.is_confirmed = true;
         let unresolved = WalletCoin {
             reserved: true,
             lock_input: true,
@@ -2740,8 +3233,8 @@ mod tests {
                 dust.clone(),
                 paying.clone(),
                 paying_and_locked.clone(),
-                lock_input,
-                coin(7, true),
+                lock_input.clone(),
+                free,
                 coinjoin,
                 unresolved.clone(),
             ],
@@ -2749,8 +3242,9 @@ mod tests {
             excluded: Default::default(),
             in_round: Vec::new(),
             masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
         };
-        let held: Vec<HeldCoin> = snapshot.held_funding_coins().collect();
+        let held: Vec<HeldCoin> = snapshot.funding_held_coins().collect();
         let expect = |c: &WalletCoin, hold| HeldCoin {
             outpoint: c.utxo.outpoint,
             value: c.utxo.value(),
@@ -2763,9 +3257,247 @@ mod tests {
                 expect(&dust, CoinHold::DustLock),
                 expect(&paying, CoinHold::Reserved),
                 expect(&paying_and_locked, CoinHold::Reserved),
+                expect(&lock_input, CoinHold::Reserved),
                 expect(&unresolved, CoinHold::UnresolvedLock),
             ]
         );
+    }
+
+    #[test]
+    fn funding_policy_leaves_ordinary_holds_out_and_refuses_held_collateral() {
+        let mut collateral = coin(9, true);
+        collateral.utxo.txout.value = MASTERNODE_COLLATERAL;
+        collateral.utxo.is_confirmed = true;
+        collateral.reserved = true;
+        let mut collateral_locked = coin(10, true);
+        collateral_locked.utxo.txout.value = MASTERNODE_COLLATERAL;
+        collateral_locked.user_locked = true;
+        let operation = coin(11, true);
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![
+                coin(1, true),
+                WalletCoin {
+                    user_locked: true,
+                    ..coin(2, true)
+                },
+                WalletCoin {
+                    lock_input: true,
+                    reserved: true,
+                    ..coin(3, true)
+                },
+                collateral,
+                collateral_locked,
+                operation.clone(),
+            ],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: [operation.utxo.outpoint].into_iter().collect(),
+        };
+        let policy = snapshot.funding_policy();
+        assert_eq!(policy.refused.len(), 1);
+        assert!(
+            policy
+                .refused
+                .iter()
+                .any(|c| c.outpoint == snapshot.coins[3].utxo.outpoint)
+        );
+        assert!(
+            !policy
+                .refused
+                .iter()
+                .any(|c| c.outpoint == snapshot.coins[5].utxo.outpoint)
+        );
+        assert!(policy.excluded.contains(&snapshot.coins[5].utxo.outpoint));
+        assert!(policy.excluded.contains(&snapshot.coins[1].utxo.outpoint));
+        assert!(policy.excluded.contains(&snapshot.coins[2].utxo.outpoint));
+        assert!(!policy.excluded.contains(&snapshot.coins[0].utxo.outpoint));
+    }
+
+    #[test]
+    fn funding_policy_lock_input_collateral_is_neither_refused_nor_fenced() {
+        let mut tracked_collateral = coin(30, true);
+        tracked_collateral.utxo.txout.value = MASTERNODE_COLLATERAL;
+        tracked_collateral.utxo.is_confirmed = true;
+        tracked_collateral.lock_input = true;
+        tracked_collateral.reserved = true;
+        let mut tracked_other = coin(31, true);
+        tracked_other.utxo.is_confirmed = true;
+        tracked_other.lock_input = true;
+        tracked_other.reserved = true;
+        let mut excluded_collateral = coin(32, true);
+        excluded_collateral.utxo.txout.value = EVONODE_COLLATERAL;
+        excluded_collateral.utxo.is_confirmed = true;
+        excluded_collateral.excluded = Some(crate::withhold::ExclusionReason::RescanHold);
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![tracked_collateral, tracked_other, excluded_collateral],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
+        };
+        let policy = snapshot.funding_policy();
+        assert!(policy.refused.is_empty());
+        assert!(!policy.excluded.contains(&snapshot.coins[0].utxo.outpoint));
+        assert!(policy.excluded.contains(&snapshot.coins[1].utxo.outpoint));
+        assert!(!policy.excluded.contains(&snapshot.coins[2].utxo.outpoint));
+    }
+
+    #[test]
+    fn funding_policy_unresolved_collateral_lock_input_still_refuses() {
+        let mut unresolved = coin(37, true);
+        unresolved.utxo.txout.value = MASTERNODE_COLLATERAL;
+        unresolved.utxo.is_confirmed = true;
+        unresolved.lock_input = true;
+        unresolved.unresolved_lock = true;
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![unresolved],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
+        };
+        let policy = snapshot.funding_policy();
+        assert_eq!(policy.refused.len(), 1);
+        assert!(policy.excluded.is_empty());
+    }
+
+    #[test]
+    fn funding_policy_a_coin_the_library_locked_is_left_out() {
+        let mut library_locked = coin(38, true);
+        library_locked.utxo.txout.value = MASTERNODE_COLLATERAL;
+        library_locked.utxo.is_confirmed = true;
+        library_locked.utxo.is_locked = true;
+        let outpoint = library_locked.utxo.outpoint;
+        let mut snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![library_locked],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: [outpoint].into_iter().collect(),
+            masternode_operation_held: Default::default(),
+        };
+        let policy = snapshot.funding_policy();
+        assert!(policy.refused.is_empty());
+        assert_eq!(policy.held.len(), 1);
+        assert!(policy.excluded.contains(&outpoint));
+
+        snapshot.coins[0].utxo.is_locked = false;
+        assert_eq!(snapshot.funding_policy().refused, policy.held);
+    }
+
+    #[test]
+    fn funding_policy_collateral_operation_session_and_history_holds_refuse_with_rows() {
+        let mut operation = coin(33, true);
+        operation.utxo.txout.value = MASTERNODE_COLLATERAL;
+        operation.utxo.is_confirmed = true;
+        operation.user_locked = true;
+        let mut history = coin(34, true);
+        history.utxo.txout.value = EVONODE_COLLATERAL;
+        history.utxo.is_confirmed = true;
+        history.dust_locked = true;
+        history.awaiting_history = true;
+        let mut session = coin(36, true);
+        session.utxo.txout.value = MASTERNODE_COLLATERAL;
+        session.utxo.is_confirmed = true;
+        session.user_locked = true;
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![operation.clone(), history.clone(), session.clone()],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: [operation.utxo.outpoint, session.utxo.outpoint]
+                .into_iter()
+                .collect(),
+        };
+        let policy = snapshot.funding_policy();
+        assert_eq!(policy.refused.len(), 3);
+        assert!(
+            policy
+                .refused
+                .iter()
+                .all(|c| c.value >= MASTERNODE_COLLATERAL)
+        );
+    }
+
+    #[test]
+    fn funding_policy_does_not_refuse_unavailable_collateral() {
+        let mut arriving = coin(35, true);
+        arriving.utxo.txout.value = MASTERNODE_COLLATERAL;
+        arriving.utxo.is_confirmed = false;
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![arriving],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
+        };
+        let policy = snapshot.funding_policy();
+        assert!(policy.refused.is_empty());
+        assert!(policy.excluded.is_empty());
+        assert_eq!(policy.held[0].hold, CoinHold::Unavailable);
+    }
+
+    #[test]
+    fn funding_policy_keeps_free_and_tracked_collateral_usable() {
+        let mut free = coin(20, true);
+        free.utxo.txout.value = MASTERNODE_COLLATERAL;
+        free.utxo.is_confirmed = true;
+        let mut tracked = coin(21, true);
+        tracked.utxo.txout.value = MASTERNODE_COLLATERAL;
+        tracked.lock_input = true;
+        tracked.utxo.is_confirmed = true;
+        let mut held = coin(22, true);
+        held.utxo.txout.value = MASTERNODE_COLLATERAL;
+        held.user_locked = true;
+        held.utxo.is_confirmed = true;
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![free, tracked, held],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
+        };
+        let policy = snapshot.funding_policy();
+        assert!(policy.refused.is_empty());
+        assert!(policy.excluded.contains(&snapshot.coins[2].utxo.outpoint));
+        assert!(!policy.excluded.contains(&snapshot.coins[0].utxo.outpoint));
+        assert!(!policy.excluded.contains(&snapshot.coins[1].utxo.outpoint));
+    }
+
+    #[test]
+    fn funding_policy_does_not_fence_unavailable_or_excluded_coins() {
+        let mut unavailable = coin(23, true);
+        unavailable.utxo.is_confirmed = false;
+        let mut excluded = coin(24, true);
+        excluded.excluded = Some(crate::withhold::ExclusionReason::RescanHold);
+        let snapshot = CoinSnapshot {
+            height: 200,
+            coins: vec![unavailable, excluded],
+            spend_unconfirmed: true,
+            excluded: Default::default(),
+            in_round: Vec::new(),
+            masternode_held: Default::default(),
+            masternode_operation_held: Default::default(),
+        };
+        let policy = snapshot.funding_policy();
+        assert!(policy.refused.is_empty());
+        assert!(policy.excluded.is_empty());
+        assert_eq!(policy.held.len(), 1);
+        assert_eq!(policy.held[0].hold, CoinHold::Unavailable);
     }
 
     #[test]

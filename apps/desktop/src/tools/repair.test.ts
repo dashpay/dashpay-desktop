@@ -46,6 +46,7 @@ const QUOTE: RegistrationQuote = {
   remainingCredits: "1000000000",
   writesCredits: "1000000000",
   availableDuffs: 10e8,
+  tooManyCoins: false,
   grant: { maxDuffs: 3_002_261, maxCredits: "2000000000" },
   readiness: null,
   platform: null,
@@ -381,7 +382,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
   it("DP110_D16: lists a stuck top-up by its identity's name, asks with the top-up's copy and resolves its step", async () => {
     const { model, api, calls } = setup({ encrypted: false });
     const step = "topup/0-1/funding";
-    api.creditsStuckTopUpFundings.mockResolvedValue([{ step, identityIndex: 0, identity: "alice-id", state: "maybeSent" }]);
+    api.creditsStuckTopUpFundings.mockResolvedValue([{ step, identityIndex: 0, identity: "alice-id", state: "maybeSent", workedOn: null }]);
     await model.refresh();
     expect(model.stuckTopUps.map((t) => [t.funding.step, RepairText.topUp(t.name)])).toEqual([[step, "A top-up of @alice's DashPay balance"]]);
     ui.set({ prefs: { ...DEFAULT_PREFS, language: "ar-XB" } });
@@ -483,7 +484,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     expect(model.state).not.toMatchObject({ text: expect.stringContaining("Finish transfers") });
     // Refused so where no stop was asked, it is a refusal as before.
     api.resolveStuckFunding.mockRejectedValueOnce(refused("lockAbandoned"));
-    await model.resolveStuck({ step: "topup/0-0/funding", identityIndex: 0, identity: null, state: "maybeSent" });
+    await model.resolveStuck({ step: "topup/0-0/funding", identityIndex: 0, identity: null, state: "maybeSent", workedOn: null });
     expect(model.state.kind).toBe("failed");
 
     api.resolveStuckFunding.mockRejectedValueOnce(refused("spendUnsettled"));
@@ -517,7 +518,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       "Repair sends the move's 2 mixed coins (1.1 DASH) back to your wallet's main balance, at a network fee of 0.0000034 DASH.",
     );
     expect(RepairText.shieldRepair(false, 1, "1.1 DASH", "0.0000034 DASH", true)).toBe(
-      "Repair sends the one spendable coin of your main balance (1.1 DASH) back to your wallet, at a network fee of 0.0000034 DASH.",
+      "Repair sends one coin (1.1 DASH) back to your wallet, at a network fee of 0.0000034 DASH.",
     );
     for (const [mixed, n] of [[true, 1], [true, 2], [false, 1], [false, 2]] as const) {
       const on = RepairText.shieldRepair(mixed, n, "1.1 DASH", "0.0000034 DASH");
@@ -558,14 +559,14 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     );
   });
 
-  it("a stuck shield from the main balance says Repair sends every spendable coin of it", () => {
+  it("a stuck shield from the main balance says how many coins Repair sends back", () => {
     expect(RepairText.shieldRepair(false, 4, "2 DASH", "0.000006 DASH")).toBe(
-      "Repair sends all 4 spendable coins of your main balance (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
+      "Repair sends 4 coins (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
     );
     expect(RepairText.resolveStuckShieldQuestion(false, 4, "2 DASH", "0.000006 DASH")).toBe(
-      "Send all 4 spendable coins of your main balance (2 DASH) back to your wallet? You pay a network fee of 0.000006 DASH. Whether the move's payment reached the network is settled either way.",
+      "Send 4 coins (2 DASH) back to your wallet? You pay a network fee of 0.000006 DASH. Whether the move's payment reached the network is settled either way.",
     );
-    expect(RepairText.shieldRepair(false, 1, "1 DASH", "0.000002 DASH")).toMatch(/^Repair sends the one spendable coin of your main balance \(1 DASH\)/);
+    expect(RepairText.shieldRepair(false, 1, "1 DASH", "0.000002 DASH")).toMatch(/^Repair sends one coin \(1 DASH\)/);
   });
 
   it("a cancelled passphrase sends nothing", async () => {

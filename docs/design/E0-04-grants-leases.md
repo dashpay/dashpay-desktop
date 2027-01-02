@@ -457,8 +457,11 @@ recovery payload, `PreFence` seeding, restore and pending-spend re-fencing at lo
     its outcome.
 - **Status.** `dispatch_status`, `funds_committed`, `WillBeSent` and `DispatchResolved` are derived as §2a.5 says.
 - **Funding cap.** The engine refuses a call whose `amount + fee_bound_worst` exceeds the funding budget, where
-  `fee_bound_worst` is the fee of spending every spendable UTXO, a true upper bound. The exact debit is checked only
-  in Mode A (at `register`).
+  `fee_bound_worst` is the most a lock of `amount` costs from the fewest of the wallet's free coins that pay it; the
+  others are locked for the build. Where those coins leave less than that beyond `amount`, it is what they leave, as
+  long as it pays the fee without change. An identity's lock that needs more than 50 coins is refused here
+  (`lock_inputs::too_many`). A dearer build is refused unsigned (`coins_changed`). The
+  exact debit is checked only in Mode A (at `register`).
 - **No funding build over a possibly-sent row** (review Opus r2 4c). No library funding call starts while the wallet
   has a tracked `Built` or `Broadcast` row without a proof that the catch-up has not yet resumed. Otherwise the
   library's coin selection could pick that row's inputs. A row whose lock Platform's proved state showed used up
@@ -565,7 +568,7 @@ Mode B has no registered journal entries, so it derives every status from three 
   `RecoveredFromChain` lock) or to `NotSent` (a definite resolution, or the ChainLocked self-spend).
 - **An orphan can stay unresolved indefinitely.** A lock that lost its row and is withheld by a peer stays
   `MaybeSent` with no time bound. The user can force a resolution with Repair's "Cancel it" (§6.5): a self-spend of
-  every coin. Once that spend is ChainLocked, any lost lock whose inputs it consumed can no longer confirm. As
+  one coin of each lock. Once that spend is ChainLocked, any lost lock whose inputs it consumed can no longer confirm. As
   built, Repair refuses a step none of whose calls' locks is recorded, and such a step stays `MaybeSent` until its
   lock is found (§2a.6, reviews P2b r1 R1-01, r2 R2-01, r4 R4-01).
 - **Row-less state transitions after a restart, in both modes (H16).** The per-process set and its tombstones are
@@ -658,7 +661,7 @@ call permit when its task lands.
     keeps its own chunk's claim, which goes once its inputs are seen spent, and gives back only the later chunks',
     never broadcast (`coinjoin.broadcast_unknown`; review P2b r1).
   - Nothing the library or SPV runs inside a call takes it: the changeset tap (`LeaseTable::note_tracked` is one J
-    step), Mode B's refresh, `fee_bound_worst`/`funding_coin_count`, the event handlers and the catch-up's resume
+    step), Mode B's refresh, the event handlers and the catch-up's resume
     pass. The CoinJoin status refresher only tries it: a held fence skips that wallet's tick and keeps its cached
     status. `lock_vault`, a wallet's unload or removal, and the session's close never take it; they wait only for the
     engine operations and permits they always waited for (up to a permit's deadline), some of which may hold it. A
@@ -710,8 +713,11 @@ call permit when its task lands.
   following a failed one, and when a wallet is opened; a row stops blocking once its library attempt returned,
   whatever the result. A stop ends and disarms the passes: a row not yet resumed this
   session still blocks until the next start's pass. A closed wallet's rows block again until its reopen's pass.
-- Repair's self-spend spends every spendable coin of the funding accounts, the tracked locks' inputs exempt from
-  their reservation on this path only, to a fresh receive address. It is refused while any spend of the funding
+- Repair's self-spend spends one coin of each lock of the step, and more of the funding accounts' coins only while
+  those don't pay its fee (100 duffs/byte), the tracked locks' inputs exempt from their reservation on this path
+  only, to a fresh receive address. A later self-spend of the step takes the same coin of a lock again, so only one
+  of the two can confirm. Once it is ChainLocked the lock's other coins are free (`LeaseTable::locks_taken_back`),
+  though a registration's row stays tracked. It is refused while any spend of the funding
   accounts' coins is not ChainLocked, and unless it takes an input of every lock the step's calls signed (row or
   not) and of every tracked `Built`/`Broadcast` row of the step.
 - BL-76 (H12): the session hub feeds `note_seen` an InstantSend lock (also a transaction first seen through its
@@ -829,9 +835,9 @@ call permit when its task lands.
   to land (review F4). A flow resumed after a restart reports its funding the same way.
 
 **Residuals** (each fails closed unless marked):
-- D5's re-check in coin selection is unreachable at the pin (the library selects inside the call): a coin received
-  between the snapshot and the selection can leave the bound short by up to 149 duffs per such coin. (The bound
-  counts at most 500 inputs, the most a lock spends at the pin, so the cap itself loses nothing.)
+- D5's re-check in coin selection is unreachable at the pin (the library selects inside the call). The permit locks
+  every coin the quote didn't count until its fence drops, and its signer refuses a build with another coin, or one
+  that costs more than the quote, before any signature.
 - After a restart the per-step set of earlier rows is gone, so an older row under the same key counts again for a
   marked step.
 - At the pin, `reconstruction.rs` re-adds a lock whose row the wallet lost (a sweep's
@@ -905,8 +911,10 @@ call permit when its task lands.
   the input is not credited again while its spend is observed (key-wallet `take_in_output`). The chunk's other
   coins stay held and its bytes are sent again. There is no in-app way out short of removing the wallet: its
   removal deletes the wallet's app rows, the sweep records with them (dw-appdb `delete_wallet_rows`), and an
-  import from the seed starts without them (`a_winner_mined_again_after_a_fork_leaves_its_chunk_pending`). The
-  dead-tx unit's explicit "forget this chunk" is the light way out (BACKLOG). Fail closed.
+  import from the seed starts without them (`a_winner_mined_again_after_a_fork_leaves_its_chunk_pending`). Fail
+  closed. To the user: a part of "Move mixed coins" whose outcome the wallet cannot learn stays pending, its coins stay
+  held, and the app keeps sending it again. The way out is to remove the wallet and import it again from its recovery
+  phrase. An action in the app that gives up such a part is not built.
 - A top-up step has no funding key of its own after a lost journal: the draft's own key is a registration's, and
   every top-up of an identity shares one key. Until the credit task gives top-ups their own key,
   `funding_call_permit` refuses `topup/...` steps (review M-3); `dispatch_status` still answers them.
@@ -920,7 +928,7 @@ call permit when its task lands.
 - `sign_psbt` does not check reserved or user-locked coins (outside `TxDraft`): it signs the inputs the PSBT names.
   It does refuse an asset lock's input, tracked or of a lock a funding call signed whose step is unresolved (O-2,
   P2b r6), read under the coin fence it holds through the signing; `broadcast_psbt` refuses an unresolved lock's
-  input of any wallet (`send/psbt.rs` `held_lock_input`, `psbt.invalid` naming the input). Both read the raw
+  input of any wallet (`send/psbt.rs` `held_lock_input`, `psbt.coin_held` naming the input). Both read the raw
 unresolved set too, not only the coins: an input the wallet already reads spent (the lock seen, not proved) is held. Repair's self-spend is
   the one build exempt, and it is no PSBT. `broadcast_psbt` reads the hold after its peer wait, under the coin
   fence of each wallet owning an input, kept through the send (P2b r7): a funding call keeps its wallet's fence
@@ -2132,8 +2140,8 @@ of Mode B (§2a.5).
       case).
 
   There is no "Discard" from negative evidence, and no force-forget that would produce `NotSent`, `Cancelled` or a
-  retryable status. The same self-spend resolves a Mode B funding that lost its row (§2a.5): spending every coin
-  conflicts with any inputs such a lock consumed.
+  retryable status. The same self-spend resolves a Mode B funding that lost its row (§2a.5), by the inputs the
+  journal recorded for the lock.
 - **GC:** none in 1.0 (Q10). A row is about 120 bytes plus its payload, one per asset lock ever built.
 
 ## 7. Commit points and crash consistency

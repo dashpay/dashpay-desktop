@@ -367,6 +367,8 @@ struct Ticket {
 struct Generated {
     fingerprint: [u8; 32],
     passed: bool,
+    /// The networks' directories a wallet was added to from it.
+    added: Vec<PathBuf>,
 }
 
 static TICKETS: Mutex<Vec<Ticket>> = Mutex::new(Vec::new());
@@ -468,7 +470,24 @@ pub fn note_generated(phrase: &str) {
     generated.push(Generated {
         fingerprint: fingerprint(phrase),
         passed: false,
+        added: Vec::new(),
     });
+}
+
+/// Tests: as in a new process, which knows no phrase of the last one.
+#[cfg(test)]
+pub(crate) fn forget_generated(phrase: &str) {
+    let print = fingerprint(phrase);
+    let mut generated = GENERATED.lock().unwrap_or_else(|p| p.into_inner());
+    generated.retain(|g| g.fingerprint != print);
+}
+
+/// Whether this process generated `phrase` and added no wallet from it on `dir`'s network yet.
+pub(crate) fn is_new(dir: &Path, phrase: &str) -> bool {
+    let print = fingerprint(phrase);
+    let generated = GENERATED.lock().unwrap_or_else(|p| p.into_inner());
+    (generated.iter().find(|g| g.fingerprint == print))
+        .is_some_and(|g| !g.added.iter().any(|d| d == dir))
 }
 
 /// A check for a phrase this process generated; any other phrase is refused.
@@ -571,9 +590,15 @@ pub(crate) fn imported(
 ) -> Result<PhraseBackup, String> {
     let print = fingerprint(phrase);
     // Kept: the same phrase added again, on the other network for one, is still not a typed one.
-    let passed = (GENERATED.lock().unwrap_or_else(|p| p.into_inner()).iter())
-        .find(|g| g.fingerprint == print)
-        .map(|g| g.passed);
+    let passed = (GENERATED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter_mut())
+    .find(|g| g.fingerprint == print)
+    .map(|g| {
+        g.added.push(dir.to_owned());
+        g.passed
+    });
     let state = match passed {
         Some(true) | None => PhraseBackup::Verified,
         Some(false) => PhraseBackup::Pending,
@@ -772,6 +797,21 @@ mod tests {
         );
         // A phrase never generated here gets no check.
         assert!(for_generated("typed by the user with no generate").is_err());
+    }
+
+    /// A wallet removed and added again in one run may hold funds: only the first is new. Another
+    /// network's wallet is another one.
+    #[test]
+    fn a_generated_phrase_is_new_until_a_wallet_is_added_from_it() {
+        let (one, two) = (dir(), dir());
+        let made = "wood wool word work world worry";
+        assert!(!is_new(one.path(), made));
+        note_generated(made);
+        assert!(is_new(one.path(), &made.to_uppercase()));
+        assert!(!is_new(one.path(), "typed by the user"));
+        imported(one.path(), "made", made, &held()).unwrap();
+        assert!(!is_new(one.path(), made));
+        assert!(is_new(two.path(), made));
     }
 
     #[test]

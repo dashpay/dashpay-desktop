@@ -133,6 +133,10 @@ codes! {
     /// `PsbtFailure`: a PSBT could not be read, signed or sent.
     PsbtCode {
         Invalid = "psbt.invalid",
+        CoinHeld = "psbt.coin_held",
+        CoinSpent = "psbt.coin_spent",
+        CoinInUse = "psbt.coin_in_use",
+        CoinInUseNoAbandon = "psbt.coin_in_use_no_abandon",
         TooLarge = "psbt.too_large",
         NotComplete = "psbt.not_complete",
         FeeRateTooHigh = "psbt.fee_rate_too_high",
@@ -298,6 +302,8 @@ impl From<SendFailure> for AppError {
                 Some(ErrorData::Duffs {
                     needed: None,
                     available,
+                    held: None,
+                    held_reason: None,
                 }),
             ),
             F::AmountWithFeeExceedsBalance { fee, available } => (
@@ -315,14 +321,13 @@ impl From<SendFailure> for AppError {
                 Some(ErrorData::Duffs {
                     needed: None,
                     available,
+                    held: None,
+                    held_reason: None,
                 }),
             ),
             F::OutpointUnavailable(outpoint) => (
                 SendCode::OutpointUnavailable.into(),
-                Some(ErrorData::Outpoint {
-                    txid: outpoint.txid.to_string(),
-                    vout: outpoint.vout,
-                }),
+                Some(outpoint_data(outpoint)),
             ),
             F::AbsurdFee { fee } => (
                 SendCode::AbsurdFee.into(),
@@ -436,12 +441,30 @@ impl From<BackupFailure> for AppError {
     }
 }
 
+fn outpoint_data(coin: dashcore::OutPoint) -> ErrorData {
+    ErrorData::Outpoint {
+        txid: coin.txid.to_string(),
+        vout: coin.vout,
+    }
+}
+
 impl From<PsbtFailure> for AppError {
     fn from(f: PsbtFailure) -> Self {
         use PsbtFailure as F;
         let message = f.to_string();
         let mapped: Mapped = match f {
             F::Invalid(_) => (PsbtCode::Invalid.into(), None),
+            F::CoinHeld(_) => (PsbtCode::CoinHeld.into(), None),
+            F::CoinSpent(coin) => (PsbtCode::CoinSpent.into(), Some(outpoint_data(coin))),
+            F::CoinInUse {
+                coin, can_abandon, ..
+            } => {
+                let code = match can_abandon {
+                    true => PsbtCode::CoinInUse,
+                    false => PsbtCode::CoinInUseNoAbandon,
+                };
+                (code.into(), Some(outpoint_data(coin)))
+            }
             F::TooLarge(bytes) => (
                 PsbtCode::TooLarge.into(),
                 Some(ErrorData::Number { value: bytes }),
@@ -735,6 +758,27 @@ mod tests {
 
         let psbt = [
             (PsbtFailure::Invalid(s()), "psbt.invalid"),
+            (PsbtFailure::CoinHeld(s()), "psbt.coin_held"),
+            (
+                PsbtFailure::CoinSpent(dashcore::OutPoint::null()),
+                "psbt.coin_spent",
+            ),
+            (
+                PsbtFailure::CoinInUse {
+                    coin: dashcore::OutPoint::null(),
+                    by: dashcore::OutPoint::null().txid,
+                    can_abandon: true,
+                },
+                "psbt.coin_in_use",
+            ),
+            (
+                PsbtFailure::CoinInUse {
+                    coin: dashcore::OutPoint::null(),
+                    by: dashcore::OutPoint::null().txid,
+                    can_abandon: false,
+                },
+                "psbt.coin_in_use_no_abandon",
+            ),
             (PsbtFailure::TooLarge(9), "psbt.too_large"),
             (PsbtFailure::NotComplete, "psbt.not_complete"),
             (

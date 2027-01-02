@@ -1,3 +1,4 @@
+import { useLiveError, type LiveError } from "../../app/useLiveError";
 import { useEffect, useRef, useState } from "react";
 import { Said } from "../../api/errorText";
 import { summaryMark } from "../../components/stepSummary";
@@ -8,7 +9,9 @@ import { lockGeneration, walletGateClosed } from "../../api/lockGate";
 import { platformHoldText } from "../../api/platformHold";
 import { CREDITS_PER_DUFF, creditsToDuffs, creditsToDuffsUp } from "../../api/pending";
 import { useBackend, useLockStatus, useReceiveAddress } from "../../api/queries";
-import { ui } from "../../app/ui";
+import { ui, useUi } from "../../app/ui";
+import { AmountInput } from "../../components/AmountInput";
+import { useMaxOrigin } from "../pay/form";
 import { DashButton } from "../../components/basics";
 import { Sheet } from "../../components/sheet";
 import { fieldAmount, type Display } from "../../format/display";
@@ -25,6 +28,7 @@ type Props = { row: MasternodeRow; wallet: WalletSummary; shown: Display };
 export function Rewards({ row, wallet, shown }: Props) {
   const t = useT();
   const [sheet, setSheet] = useState<"withdraw" | "unlock" | "add" | null>(null);
+  const discreet = useUi((s) => s.discreet);
   const credits = useEvonodeCredits(row.proTxHash);
   useEffect(() => {
     if (sheet !== "unlock") return;
@@ -34,7 +38,7 @@ export function Rewards({ row, wallet, shown }: Props) {
   return (
     <div className="mg-notice-row" data-testid="mn-rewards">
       <DashButton variant="tintedBlue" size="small" data-testid="mn-withdraw-open" onClick={() => setSheet("withdraw")}>{t(`${P}.title`)}</DashButton>
-      {credits.isSuccess && <span>{formatCredits(credits.data.credits, shown.withUnit)}</span>}
+      {credits.isSuccess && <span>{discreet ? shown.masked() : formatCredits(credits.data.credits, shown.withUnit)}</span>}
       {sheet === "withdraw" && <WithdrawalSheet row={row} wallet={wallet} shown={shown} onClose={() => setSheet(null)} proceed={setSheet} />}
       {sheet === "add" && row.tracked && <AddKeySheet row={row} onClose={() => setSheet(null)} onUnlock={() => setSheet("unlock")} onWithdraw={() => setSheet("withdraw")} />}
     </div>
@@ -51,7 +55,7 @@ function WithdrawalSheet({ row, wallet, shown, onClose, proceed }: SheetProps) {
   const { walletId } = wallet;
   const hash = row.proTxHash;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLiveError();
   const [submitted, setSubmitted] = useState<MnWithdrawal | null>(null);
   const [retry, setRetry] = useState<MnWithdrawal | null>(null);
   const mounted = useRef(false);
@@ -228,7 +232,7 @@ interface FormProps {
   shown: Display;
   busy: boolean;
   setBusy: (busy: boolean) => void;
-  setError: (error: string | null) => void;
+  setError: (error: LiveError) => void;
   update: Update;
   recheck: () => Promise<boolean>;
 }
@@ -238,6 +242,7 @@ function WithdrawalForm({ quote, retryId, walletId, shown, busy, setBusy, setErr
   const backend = useBackend();
   const [key, setKey] = useState<MnWithdrawalKey>(quote.payoutKey ? "payout" : "owner");
   const [amount, setAmount] = useState("");
+  const { setFromMax, mask, balance } = useMaxOrigin(shown);
   const [to, setTo] = useState(quote.payoutDestination?.kind === "fixed" ? quote.payoutDestination.address : "");
   const [review, setReview] = useState<(MnWithdrawalReview & { request: MnWithdrawalRequest }) | null>(null);
   const charge = review?.purpose.kind === "masternodeWithdraw" ? creditsToDuffsUp(review.purpose.maxCredits) : null;
@@ -260,7 +265,7 @@ function WithdrawalForm({ quote, retryId, walletId, shown, busy, setBusy, setErr
       const duffs = await backend.parseAmount(amount.trim(), shown.unit);
       const credits = duffs && duffs > 0 ? String(BigInt(duffs) * CREDITS_PER_DUFF) : "0";
       const request = withdrawalRequest(quote, key, credits, to);
-      if (!request) return setError(t(`${P}.range`, { min: formatCredits(quote.minCredits, shown.withUnit), max: available }));
+      if (!request) return setError({ read: (discreet) => t(`${P}.range`, { min: formatCredits(quote.minCredits, shown.withUnit), max: discreet ? shown.masked() : available }) });
       if (!await recheck()) return setError(t(`${P}.changed`));
       const details = await backend.mnReviewWithdrawal(request);
       if (live.current) setReview({ request, ...details });
@@ -317,7 +322,7 @@ function WithdrawalForm({ quote, retryId, walletId, shown, busy, setBusy, setErr
   }
   if (busy) return <p role="status">{t(`${P}.sent`)}</p>;
   return <>
-    <div className="mg-notice-row"><span>{t(`${P}.available`)}</span><strong>{available}</strong></div>
+    <div className="mg-notice-row"><span>{t(`${P}.available`)}</span><strong>{balance ?? available}</strong></div>
     <div className="segmented" role="group" aria-label={t(`${P}.signedWith`)}>
       {(["owner", "payout"] as const).map((choice) => (choice === "owner" ? quote.ownerKey : quote.payoutKey) && (
         <button type="button" className="segment" key={choice} data-testid={`mn-withdraw-${choice}`} aria-pressed={key === choice}
@@ -337,9 +342,9 @@ function WithdrawalForm({ quote, retryId, walletId, shown, busy, setBusy, setErr
     ) : <>
       <div className="mg-notice-row">
         <label className="mg-field">{t(`${P}.amount`, { unit: shown.name })}
-          <input inputMode="decimal" data-testid="mn-withdraw-amount" value={amount} placeholder={shown.placeholder} onChange={(event) => setAmount(event.target.value)} />
+          <AmountInput nativeKeyboard data-testid="mn-withdraw-amount" value={amount} mask={mask} placeholder={shown.placeholder} onValue={(text) => { setFromMax(false); setAmount(text); }} />
         </label>
-        <DashButton variant="tintedBlue" size="small" data-testid="mn-withdraw-max" onClick={() => setAmount(fieldAmount(shown, creditsToDuffs(quote.claimableCredits)))}>{t(`${P}.max`)}</DashButton>
+        <DashButton variant="tintedBlue" size="small" data-testid="mn-withdraw-max" onClick={() => { setFromMax(true); setAmount(fieldAmount(shown, creditsToDuffs(quote.claimableCredits))); }}>{t(`${P}.max`)}</DashButton>
       </div>
       {owner ? <div className="mg-field">{t(`${P}.fixed`)}<bdi className="mono">{destination.address}</bdi></div>
         : <PayoutAddress walletId={walletId} to={to} setTo={(value) => { setTo(value); setError(null); }} />}

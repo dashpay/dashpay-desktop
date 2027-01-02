@@ -6,6 +6,7 @@
 It needs node, openssl and PyYAML, and no credentials: the key is made here and the stand-in is on 127.0.0.1.
 """
 
+import base64
 import http.server
 import json
 import os
@@ -48,6 +49,19 @@ class Apple:
         ]
         self.review = "WAITING_FOR_BETA_REVIEW"  # the state a submission leads to
         self.hide_reviews = False
+        self.leaves_as = self.second_reason = None
+        self.leaves_after = 0  # submissions refused after a withdrawal
+        self.unlisted = self.approved_after_the_list = self.approved_by_fault = None
+        self.approved_at_the_last_moment = self.approved_when_out = None
+        self.served = set()  # builds that public testers could install at some time
+        self.next_faults = {}  # start with the first fault
+        self.testers = []  # of the group behind the public link
+        self.usages = [
+            {"dataPoints": [{"values": {"sessionCount": 4, "crashCount": 1}}, {"values": {"sessionCount": 2}}], "dimensions": {"betaTesters": {"data": "t1"}}},
+            {"dataPoints": [{"values": {"sessionCount": 1}}]}, {"dataPoints": [{"values": {"sessionCount": 0}}]}, {}]
+        self.links = {}
+        self.refusal = {"code": "X", "title": "Try later", "detail": "busy"}
+        self.later = None  # (n, build): the build shows up in the nth list of builds from now on
 
     def add(self, number, version="1.0.3", external="READY_FOR_BETA_SUBMISSION", processing="VALID", groups=(), notes=None,
             notify=False, internal="READY_FOR_BETA_TESTING", expired=False):
@@ -60,6 +74,7 @@ class Apple:
     def settle(self, build):
         if build["external"] == "BETA_APPROVED" and build["notify"] and "ext" in build["groups"]:
             build["external"] = "IN_BETA_TESTING"
+            self.served.add(build["id"])
 
     def approve(self, build):
         build["external"] = "BETA_APPROVED"
@@ -74,6 +89,11 @@ class Apple:
         if path == "/v1/bundleIds":
             return 200, {"data": []}
         if path == "/v1/builds":
+            if self.later:
+                self.later = (self.later[0] - 1, self.later[1])
+                if self.later[0] == 0:
+                    self.add(10003001, **self.later[1])
+                    self.later = None
             found = list(self.builds)
             one = {"filter[version]": "number", "filter[preReleaseVersion.version]": "version", "filter[id]": "id"}
             for name, field in one.items():
@@ -85,6 +105,8 @@ class Apple:
                 found = [b for b in found if query["filter[betaGroups]"] in b["groups"]]
             if "filter[betaAppReviewSubmission.betaReviewState]" in query:
                 found = [b for b in found if b["external"] in IN_REVIEW and not self.hide_reviews]
+            elif self.unlisted:
+                found = [b for b in found if b is not self.unlisted]
             found = found[::-1][: int(query["limit"])]
             return 200, {
                 "data": [{"type": "builds", "id": b["id"], "attributes": {
@@ -97,9 +119,30 @@ class Apple:
                 + [{"type": "buildBetaDetails", "id": b["id"], "attributes": {"externalBuildState": b["external"]}} for b in found]}
         if path in ("/v1/apps/app/betaGroups", "/v1/betaGroups"):
             groups = [g for g in self.groups if "filter[isInternalGroup]" not in query or not g["isInternalGroup"]]
+            if "filter[builds]" in query:
+                groups = [g for g in groups if g["id"] in self.by_id(query["filter[builds]"])["groups"]]
             return 200, {"data": [{"type": "betaGroups", "id": g["id"], "attributes": g} for g in groups]}
+        if "/metrics/" in path and "limit" in query and "groupBy" not in query:
+            return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "A parameter has an invalid value", "detail":
+                                     "The parameter 'limit' can only be used together with 'groupBy' or 'filter' parameters"}]}
+        if path == "/v1/betaGroups/ext/metrics/betaTesterUsages":
+            if query.get("groupBy") != "betaTesters":
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.REQUIRED", "title": "A required parameter was not provided", "detail":
+                                         "The parameter 'groupBy' or 'filter' is required but was not provided"}]}
+            if query.get("period") != "P90D":
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "Another period", "detail": str(query)}]}
+            return 200, {"data": self.usages, "links": self.links if query["limit"] == "200" else {},
+                "included": [{"type": "betaTesters", "id": "t1", "attributes": {"firstName": "Some", "email": "some@example.org"}}]}
+        if path == "/v1/betaGroups/ext/betaTesters":
+            asked = query["fields[betaTesters]"].split(",")
+            return 200, {"data": [{"attributes": {name: t[name] for name in asked if name in t}} for t in self.testers],
+                         "links": self.links if query["limit"] == "200" else {}}
         build = self.by_id(path.split("/")[3])
+        if path.endswith("/metrics/betaBuildUsages"):
+            return 200, {"data": [{"dataPoints": [{"values": {"installCount": 2, "sessionCount": 5}}, {"values": {"installCount": 1}}]}]}
         if path.endswith("/buildBetaDetail"):
+            if build is self.approved_after_the_list:
+                self.approve(build)
             return 200, {"data": {"type": "buildBetaDetails", "id": build["id"], "attributes": {
                 "autoNotifyEnabled": build["notify"], "externalBuildState": build["external"], "internalBuildState": build["internal"]}}}
         if path.endswith("/betaBuildLocalizations"):
@@ -111,14 +154,37 @@ class Apple:
         data = body["data"]
         if path == "/v1/betaAppReviewSubmissions":
             build = self.by_id(data["relationships"]["build"]["data"]["id"])
-            if any(b["external"] in IN_REVIEW and b["version"] == build["version"] and b is not build for b in self.builds):
-                return 422, {"errors": [{"code": "ENTITY_UNPROCESSABLE.ANOTHER_BUILD_IN_REVIEW", "title": "Another build is in review",
-                                         "detail": "Another build in the same train is already in beta review."}]}
+            others = [b for b in self.builds if b["external"] in IN_REVIEW and b["version"] == build["version"] and b is not build]
+            leaving = self.leaves_after > 0 and any(b["expired"] for b in others)
+            self.leaves_after -= leaving
+            if leaving or any(not b["expired"] for b in others):
+                errors = [{"code": "ENTITY_UNPROCESSABLE.ANOTHER_BUILD_IN_REVIEW", "title": "Another build is in review",
+                           "detail": "Another build in the same train is already in beta review."}]
+                if self.second_reason in ("beside", "wrapped"):
+                    errors.append({"code": "ENTITY_UNPROCESSABLE.OTHER", "title": "Something else", "detail": "is missing"})
+                if self.second_reason in ("wrapped", "none, but wrapped"):
+                    errors = [{"code": "STATE_ERROR", "title": "Not now", "detail": "See inside", "meta": {"associatedErrors": {"/v1/x": errors}}}]
+                return 422, {"errors": errors}
             if build["external"] != "READY_FOR_BETA_SUBMISSION":
                 return 422, {"errors": [{"code": "ENTITY_UNPROCESSABLE", "title": "Not ready", "detail": "Already submitted."}]}
             build["external"] = self.review
             self.settle(build)
             return 201, {"data": {}}
+        if path.startswith("/v1/builds/") and path.endswith("/relationships/betaGroups"):
+            build, ids = self.by_id(path.split("/")[3]), {item["id"] for item in data}
+            build["groups"] = build["groups"] | ids if method == "POST" else build["groups"] - ids
+            self.settle(build)
+            if build is self.approved_when_out and method == "DELETE":
+                self.approve(build)
+            return 204, None
+        if path.startswith("/v1/builds/") and method == "PATCH":
+            if self.approved_at_the_last_moment:
+                self.approve(self.approved_at_the_last_moment)
+            if data["attributes"] != {"expired": True}:
+                return 409, {"errors": [{"code": "X", "title": "Wrong", "detail": "attributes"}]}
+            self.by_id(data["id"])["expired"] = True
+            self.by_id(data["id"])["external"] = self.leaves_as or self.by_id(data["id"])["external"]
+            return 200, {}
         if path.startswith("/v1/betaGroups/") and path.endswith("/relationships/builds"):
             for item in data:
                 self.by_id(item["id"])["groups"].add(path.split("/")[3])
@@ -146,10 +212,17 @@ class Apple:
             self.writes.append(f"{method} {url.path}")
         fault = self.faults.get((method, url.path))
         if fault:
+            if fault[0] is None:
+                fault.pop(0)
+                return self.write(method, url.path, body)
             status, applied = fault.pop(0)
+            self.faults.update(self.next_faults)
+            self.next_faults = {}
+            if self.approved_by_fault:
+                self.approve(self.approved_by_fault)
             if applied:
                 self.write(method, url.path, body)
-            return status, {"errors": [{"code": "X", "title": "Try later", "detail": "busy"}]}
+            return status, {"errors": [self.refusal]}
         if method == "GET":
             return self.get(url.path, dict(urllib.parse.parse_qsl(url.query)))
         return self.write(method, url.path, body)
@@ -198,6 +271,9 @@ class Case(unittest.TestCase):
 
 
 class Testers(Case):
+    EXPIRE = "PATCH /v1/builds/b10003001"
+    LEAVE = "DELETE /v1/builds/b10003001/relationships/betaGroups"
+
     def test_review_needed(self):
         build = self.apple.add(10003001)
         out = self.post(10003001)
@@ -247,28 +323,189 @@ class Testers(Case):
                 self.assertIn(words, self.post(10003001, KEEP_NOTES="true"))
                 self.assertEqual(self.apple.writes, [])
 
-    def test_another_build_of_the_version_is_in_review(self):
-        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
-        newer = self.apple.add(10003002)
-        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
-        self.assertIn("still reviewing build 10003001 of 1.0.3", out)
-        self.assertEqual((self.submissions(), newer["groups"], older["expired"]), (0, {"int"}, False))
-        self.apple.approve(older)
-        self.apple.review = "BETA_APPROVED"
-        self.assertIn("testers have it", self.post(10003002))
-        self.assertEqual((newer["external"], older["external"], older["expired"]), ("IN_BETA_TESTING", "IN_BETA_TESTING", False))
+    def test_an_older_build_in_review_makes_way(self):
+        for state in ("WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW"):
+            with self.subTest(state):
+                self.apple.builds, self.apple.writes = [], []
+                approved = self.apple.add(10003001, external="IN_BETA_TESTING", groups={"int", "ext"}, notify=True)
+                older = self.apple.add(10003002, external=state, groups={"int", "ext"}, notify=True)
+                newer = self.apple.add(10003003)
+                out = self.post(10003003)
+                self.assertIn("Withdrawn: `build 10003002 of 1.0.3, which was still in Apple's review`", out)
+                self.assertIn("testers get it once Apple approves it", out)
+                self.assertEqual((older["expired"], approved["expired"], newer["external"]), (True, False, "WAITING_FOR_BETA_REVIEW"))
+                self.assertLess(self.apple.writes.index("POST /v1/betaGroups/int/relationships/builds"),
+                                self.apple.writes.index("PATCH /v1/builds/b10003002"))
 
-    def test_another_review_starts_in_between(self):
+    def test_a_withdrawn_build_leaves_the_review_later(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.leaves_after = 3
+        self.assertIn("testers get it once Apple approves it", self.post(10003002))
+        self.assertEqual((self.submissions(), self.apple.writes.count(self.EXPIRE)), (5, 1))
+
+    def test_a_build_approved_between_two_tries_is_not_withdrawn(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, False)]}
+        self.apple.approved_by_fault = older
+        self.assertNotIn("Withdrawn", self.post(10003002))
+        self.assertEqual((older["expired"], older["external"], self.apple.writes.count(self.EXPIRE)), (False, "IN_BETA_TESTING", 1))
+
+    def test_a_build_approved_at_the_last_moment_never_reached_public_testers(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.approved_at_the_last_moment = older
+        self.assertIn("Withdrawn: `build 10003001", self.post(10003002))
+        self.assertTrue(older["expired"])
+        self.assertNotIn(older["id"], self.apple.served)
+
+    def test_a_build_that_cannot_leave_its_groups_is_not_withdrawn(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.faults = {("DELETE", "/v1/builds/b10003001/relationships/betaGroups"): [(403, False)]}
+        self.assertIn("from Apple's review did not go through: DELETE", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+        self.assertEqual((older["expired"], older["groups"], self.apple.writes.count(self.EXPIRE)), (False, {"int", "ext"}, 0))
+
+    def test_a_build_that_cannot_go_back_is_reported(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.approved_when_out = older
+        self.apple.faults = {("POST", "/v1/builds/b10003001/relationships/betaGroups"): [(403, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("Putting it back into its external groups failed: POST", out)
+        self.assertFalse(older["expired"])
+
+    def test_a_withdrawal_seen_only_at_the_next_look(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, True)]}
+        self.apple.next_faults = {("GET", "/v1/builds"): [(503, False)] * 5}
+        self.apple.leaves_as = "EXPIRED"
+        self.assertIn("Withdrawn: `build 10003001 of 1.0.3", self.post(10003002))
+        self.assertEqual(self.apple.writes.count(self.EXPIRE), 1)
+
+    def test_two_reasons_withdraw_nothing(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        for wrapped in (False, True):
+            with self.subTest(wrapped=wrapped):
+                self.apple.second_reason = "wrapped" if wrapped else "beside"
+                self.assertIn("-> 422", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+                self.assertEqual((older["expired"], self.apple.writes.count(self.EXPIRE)), (False, 0))
+
+    def test_a_wrapped_refusal_is_understood(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.second_reason = "none, but wrapped"
+        self.assertIn("Withdrawn: `build 10003001", self.post(10003002))
+
+    def test_a_withdrawal_whose_answer_got_lost(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, True)]}
+        self.assertIn("Withdrawn: `build 10003001 of 1.0.3", self.post(10003002))
+        self.assertEqual(self.apple.writes.count(self.EXPIRE), 1)
+
+    def test_a_build_approved_in_the_meantime_is_not_withdrawn(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.approved_after_the_list = older
+        self.assertNotIn("Withdrawn", self.post(10003002))
+        self.assertEqual((older["expired"], older["external"]), (False, "IN_BETA_TESTING"))
+        self.assertNotIn(self.LEAVE, self.apple.writes)
+
+    def test_a_build_approved_outside_its_groups_goes_back(self):
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        self.apple.add(10003002)
+        self.apple.approved_when_out = older
+        self.assertIn("Not withdrawn: `build 10003001 of 1.0.3: Apple was done with it", self.post(10003002))
+        self.assertEqual((older["expired"], older["groups"], older["external"]), (False, {"int", "ext"}, "IN_BETA_TESTING"))
+
+    def test_an_outcome_that_nobody_knows_is_not_green(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, True)]}
+        self.apple.next_faults = {("GET", "/v1/builds"): [(503, False)] * 10}
+        self.apple.leaves_as = "NOT_APPLICABLE"
+        self.assertIn("Whether it is expired after all is unknown", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+
+    def test_an_expiry_that_shows_late_is_a_withdrawal(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(503, True)]}
+        self.apple.next_faults = {("GET", "/v1/builds"): [(503, False)] * 5}
+        self.apple.leaves_as = "NOT_APPLICABLE"
+        self.assertIn("Withdrawn: `build 10003001", self.post(10003002))
+
+    def test_only_an_older_build_is_withdrawn(self):
+        newer = self.apple.add(10003002, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003001)
+        self.apple.unlisted = newer
+        self.assertIn("is not an older build of 1.0.3, so it stays", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003001"))
+        self.assertEqual((newer["expired"], self.submissions()), (False, 1))
+
+    def test_nothing_is_withdrawn_for_a_build_that_is_not_valid(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002, processing="INVALID")
+        self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertFalse(older["expired"])
+
+    def test_a_failed_withdrawal_is_said_and_changes_nothing(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW", groups={"int", "ext"}, notify=True)
+        newer = self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(403, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertRegex(out, r"the withdrawal of build 10003001 of 1\.0\.3 from Apple's review did not go through: PATCH .*\. It is not expired\.")
+        self.assertNotIn("Withdrawn", out)
+        self.assertEqual((older["expired"], older["groups"], newer["groups"], self.submissions()), (False, {"int", "ext"}, {"int"}, 1))
+
+    def test_a_withdrawal_that_nobody_can_check_is_called_unknown(self):
+        self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("PATCH", "/v1/builds/b10003001"): [(403, True)]}
+        self.apple.next_faults = {("GET", "/v1/builds"): [(503, False)] * 10}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("Whether it is expired after all is unknown", out)
+        self.assertNotIn("is not expired", out)
+
+    def test_a_build_that_apple_refuses_for_itself_withdraws_nothing(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("POST", "/v1/betaAppReviewSubmissions"): [(422, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("-> 422 Try later", out)
+        self.assertEqual((older["expired"], self.apple.writes.count(self.EXPIRE)), (False, 0))
+
+    def test_a_refusal_after_the_withdrawal_is_reported(self):
+        older = self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.faults = {("POST", "/v1/betaAppReviewSubmissions"): [None, (422, False)]}
+        out = self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002")
+        self.assertIn("Withdrawn: `build 10003001", out)
+        self.assertIn("-> 422 Try later", out)
+        self.assertTrue(older["expired"])
+
+    def test_a_review_that_never_ends_is_reported(self):
         self.apple.add(10003001, external="WAITING_FOR_BETA_REVIEW")
         self.apple.add(10003002)
         self.apple.hide_reviews = True
-        self.assertIn("still reviewing build before this one", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+        self.assertIn("Another build is in review", self.asc("post", ok=False, APP_VERSION="1.0.3", BUILD_NUMBER="10003002"))
+        self.assertEqual(self.submissions(), 6)
 
     def test_a_review_of_another_version_does_not_hold_it(self):
-        self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
+        other = self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
         self.apple.add(10003001)
         self.assertIn("testers get it once Apple approves it", self.post(10003001))
-        self.assertEqual(self.submissions(), 1)
+        self.assertEqual((self.submissions(), other["expired"]), (1, False))
+
+    def test_a_build_of_another_version_is_never_withdrawn(self):
+        other = self.apple.add(10002999, version="1.0.2", external="IN_BETA_REVIEW")
+        older = self.apple.add(10003001, external="IN_BETA_REVIEW")
+        self.apple.add(10003002)
+        self.apple.add(10002998, version="1.0.2", external="WAITING_FOR_BETA_REVIEW")
+        self.assertIn("Withdrawn: `build 10003001 of 1.0.3", self.post(10003002))
+        self.assertEqual((older["expired"], other["expired"], self.apple.builds[-1]["expired"]), (True, False, False))
 
     def test_an_older_build_does_not_take_the_review(self):
         self.apple.add(10003001)
@@ -303,8 +540,8 @@ class Testers(Case):
         named = {"APP_VERSION": "1.0.3", "BUILD_NUMBER": "10003001", "REFUSED_BUILD_ID": refused["id"]}
         self.assertEqual(self.asc("uploaded", **named), f"false{refused['id']}\n")
         self.assertIn("still missing", self.asc("post", ok=False, **named))
-        threading.Timer(0.7, lambda: self.apple.add(10003001)).start()
-        self.assertIn("testers get it once Apple approves it", self.asc("post", **named))
+        self.apple.later = (3, {})
+        self.assertIn("testers get it once Apple approves it", self.asc("post", **named, PROCESSING_TIMEOUT_MINUTES="1"))
         # A repeated run finds the accepted build, uploads nothing and remembers nothing.
         self.assertEqual(self.asc("uploaded", APP_VERSION="1.0.3", BUILD_NUMBER="10003001"), "true\n")
         self.assertIn("waiting for Apple's review", self.post(10003001))
@@ -335,8 +572,73 @@ class Testers(Case):
         out = self.asc("preflight")
         self.assertIn("In the group: `1.0.2 (10002001): IN_BETA_TESTING`", out)
         self.assertIn("In review: `1.0.2 (10002003): IN_BETA_REVIEW`", out)
+        self.assertIn("Used, internal testers included: `10002001: 3 installs, 5 sessions`", out)
+        self.assertIn("Public testers so far: `0 testers, 0 installed it; devices: none`", out)
+        self.assertIn("Public testers in the last 90 days: `2 testers opened it, 7 sessions, 1 crashes`", out)
         self.assertNotIn("Name nobody may rely on", out)
         self.assertEqual(self.apple.writes, [])
+
+    def test_one_unreadable_count_hides_no_other(self):
+        for number in (10002001, 10002002):
+            self.apple.add(number, version="1.0.2", external="IN_BETA_TESTING", groups={"ext"})
+        self.apple.faults = {("GET", "/v1/builds/b10002002/metrics/betaBuildUsages"): [(403, False)],
+                             ("GET", "/v1/betaGroups/ext/betaTesters"): [(400, False)]}
+        out = self.asc("preflight")
+        self.assertIn(": `10002002: not readable (403: X: Try later: busy); 10002001: 3 installs, 5 sessions`", out)
+        self.assertIn("Public testers so far: `not readable (400: X: Try later: busy)`", out)
+        self.assertIn("Public testers in the last 90 days: `2 testers opened it, 7 sessions, 1 crashes`", out)
+
+    def test_public_installs_are_counted_by_build_without_names(self):
+        def tester(state, *devices):
+            return {"state": state, "email": "some@example.org", "firstName": "Some", "lastName": "Body",
+                    "appDevices": [{"model": model, "platform": "IOS", "appBuildVersion": build} for model, build in devices]}
+
+        self.apple.testers = [
+            tester("INSTALLED", ("iPhone14_7", "10003005"), ("iPad16,3", "10003005")), tester("INSTALLED", ("iPhone17,1", "10003005")),
+            tester("INSTALLED", ("iPhone 13", "1.0.3 (10003004)")), tester("INSTALLED", ("iPhone 13", None), (None, "10003004")),
+            {"state": "INSTALLED", "appDevices": None}, tester("INSTALLED"), tester("ACCEPTED", ("iPhone 13", "10003005")), {"state": "INVITED"}]
+        out = self.asc("preflight")
+        self.assertIn("Public testers so far: `8 testers, 6 installed it; devices: unknown device with 10003004: 1, no device given: 2, "
+                      "iPhone with an unknown build: 1, iPhone with 10003005: 2, iPhone with 1.0.3 (10003004): 1, iPad with 10003005: 1`", out)
+        self.assertNotRegex(out, "Some|Body|@|iPhone ?1|iPad ?1|t1")
+
+    def test_missing_and_partial_numbers_say_so(self):
+        self.apple.links = {"next": "https://example.org/more"}
+        out = self.asc("preflight")
+        self.assertIn("so far: `of the first 0 testers, ", out)
+        self.assertIn("90 days: `of the first 200: 2 testers opened it, ", out)
+        for usages in ([], [{}], [{"dataPoints": []}]):
+            with self.subTest(usages):
+                self.apple.usages = usages
+                self.assertIn("90 days: `Apple gave no numbers`", self.asc("preflight"))
+        self.apple.usages = [{"dataPoints": [{"values": {"sessionCount": 0}}]}]
+        self.assertIn("0 testers opened it, 0 sessions", self.asc("preflight"))
+
+    def test_apples_reason_is_printed_without_addresses_and_denied_names(self):
+        path = ("GET", "/v1/betaGroups/ext/betaTesters")
+        self.apple.refusal = {"code": "X", "title": "No", "detail": "ask `a.b@example.org`\n::error::now " + "x" * 400}
+        self.apple.faults = {path: [(400, False)]}
+        out = self.asc("preflight")
+        self.assertIn("so far: `not readable (400: X: No: ask (address withheld) ::error::now xxx", out)
+        self.assertNotIn("x" * 300, out)
+        for name in ("Some Body", "Some\nBody", "Some `Body"):
+            with self.subTest(name):
+                self.apple.refusal = {"code": "X", "title": "No", "detail": f"{name} may not"}
+                self.apple.faults = {path: [(403, False)]}
+                out = self.asc("preflight", SIGNING_NAME_DENYLIST="some body")
+                self.assertIn("so far: `not readable (403: the reason contains a denylisted name)`", out)
+                self.assertNotIn("Body", out)
+
+    def test_counts_never_hold_up_or_stop_an_upload(self):
+        self.apple.add(10002001, version="1.0.2", external="IN_BETA_TESTING", groups={"ext"})
+        paths = ("/v1/builds/b10002001/metrics/betaBuildUsages", "/v1/betaGroups/ext/betaTesters", "/v1/betaGroups/ext/metrics/betaTesterUsages")
+        self.apple.faults = {("GET", path): [(503, False)] * 5 for path in paths}
+        self.assertEqual(self.asc("preflight").count("not readable (503: X: Try later: busy)"), 3)
+        self.assertEqual([len(left) for left in self.apple.faults.values()], [4, 4, 4])
+        # Names that are part of ordinary words.
+        self.apple.faults = {}
+        out = self.asc("preflight", SIGNING_NAME_DENYLIST="ester,session")
+        self.assertEqual(out.count(": `contains a denylisted name (value withheld)`"), 3)
 
     def test_denied_names_are_withheld(self):
         self.apple.add(10003001)
@@ -469,14 +771,15 @@ class Workflow(Case):
     def test_only_a_tag_or_a_failed_check_is_reported(self):
         doc, _ = steps("ios-testflight.yml", "report")
         self.assertEqual(" ".join(doc["jobs"]["report"]["if"].split()), "${{ always() && github.event_name == 'workflow_run' "
-                         "&& (needs.check.result == 'failure' || needs.check.outputs.go == 'true') }}")
+                         "&& needs.again.outputs.again != 'true' && (needs.check.outputs.go == 'true' || (needs.check.result != 'success' "
+                         "&& needs.check.result != 'skipped')) }}")
 
     def test_nothing_runs_on_a_timer(self):
-        for workflow, job in (("ios-testflight.yml", "sign"), ("ios-testflight-testers.yml", "testers")):
+        for workflow, job in (("ios-testflight.yml", "sign"), ("ios-testflight-testers.yml", "testers"), ("ios-testflight-again.yml", "again")):
             self.assertNotIn("schedule", steps(workflow, job)[0]["on"])
 
     def test_names_never_go_straight_into_a_script(self):
-        for workflow, job in (("ios-testflight.yml", "report"), ("ios-testflight-testers.yml", "testers")):
+        for workflow, job in (("ios-testflight.yml", "report"), ("ios-testflight-testers.yml", "testers"), ("ios-testflight-again.yml", "again")):
             doc, _ = steps(workflow, job)
             for job in doc["jobs"].values():
                 for step in job["steps"]:
@@ -487,6 +790,21 @@ class Workflow(Case):
         self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], "true")
         for name in ("Upload to TestFlight", "Internal and public testers"):
             self.assertEqual(named[name]["if"], "${{ needs.check.outputs.upload == 'true' }}")
+
+    def test_only_reading_changes_nothing(self):
+        doc, named = steps("ios-testflight-testers.yml", "testers")
+        self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["only_read"]["default"], "false")
+        step = named["Internal and public testers"]
+        self.assertEqual(step["env"]["MODE"], "${{ inputs.only_read && 'preflight' || 'post' }}")
+        self.apple.add(10003001, external="IN_BETA_TESTING", groups={"ext"})
+        for mode, ok, words in (("preflight", True, "10003001: 3 installs"), ("post", False, "APP_VERSION is not set")):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as temp:
+                done = subprocess.run(["bash", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, timeout=60, env=self.env(
+                    MODE=mode, APP_VERSION="", BUILD_NUMBER="", RUNNER_TEMP=temp, GITHUB_STEP_SUMMARY=f"{temp}/summary",
+                    ASC_PRIVATE_KEY_BASE64=base64.b64encode(KEY.read_bytes()).decode()))
+                self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+                self.assertIn(words, done.stdout)
+                self.assertEqual((self.apple.writes, os.listdir(temp)), ([], ["summary"]))
 
     def test_a_second_release_run_of_a_tag_uploads_nothing(self):
         doc, _ = steps("ios-testflight.yml", "sign")
@@ -545,7 +863,8 @@ class Workflow(Case):
 
     def test_a_failed_upload(self):
         self.assertIn("does not have the build", self.upload("exit 1", ok=False, wait=0)[1])
-        threading.Timer(1, lambda: self.apple.add(10003001, processing="PROCESSING")).start()
+        # Not there before the upload and right after it, but a moment later.
+        self.apple.later = (3, {"processing": "PROCESSING"})
         self.assertTrue(self.upload("exit 1", wait=1)[0])
 
     def test_no_upload_while_apple_does_not_answer(self):
@@ -555,20 +874,183 @@ class Workflow(Case):
         self.assertIn("-> 503", out)
 
 
+class Again(unittest.TestCase):
+    """ci/github/ios-testflight-again.sh, with a stand-in for GitHub."""
+
+    DROPPED = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+    def job(self, ident, conclusion="success", runner=5, steps=9, status="completed", name="A job"):
+        return {"id": ident, "name": name, "status": status, "conclusion": conclusion, "runner_id": runner, "steps": [{}] * steps}
+
+    def dropped_job(self, ident=2):
+        return self.job(ident, "cancelled", 0, 0)
+
+    def run_script(self, *args, jobs=None, notes=None, ok=True, runs=(".github/workflows/ios-testflight.yml 1 completed",),
+                   broken="", attempt="1", now="1", repeat_as=""):
+        jobs = [self.job(1), self.dropped_job(), self.job(3, None, status="in_progress", steps=1)] if jobs is None else jobs
+        notes = {2: [self.DROPPED, "capacity constraints"], **(notes or {})}
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            (temp / "jobs").write_text(json.dumps({"jobs": jobs}))
+            (temp / "runs").write_text("\n".join(runs) + "\n")
+            for ident, messages in notes.items():
+                (temp / f"notes{ident}").write_text(json.dumps([{"message": m} for m in messages]))
+            (temp / "gh").write_text(f"""#!/bin/sh
+case "$*" in
+  *"${{BROKEN:-nothing}}"*) echo '{{"message":"busy"}}'; exit 1 ;;
+  *rerun-failed-jobs*) head -1 {temp}/runs | grep -q completed || exit 1; echo "rerun $*" >> {temp}/log ;;
+  "workflow run"*) echo "$*" >> {temp}/log ;;
+  */attempts/*/jobs*) cat {temp}/jobs ;;
+  */annotations*) id=${{2#*check-runs/}}; cat {temp}/notes${{id%/annotations}} ;;
+  *actions/runs/77*run_attempt) echo "${{NOW:-1}}" ;;
+  *actions/runs/77*) head -1 {temp}/runs; [ $(wc -l < {temp}/runs) -gt 1 ] && sed -i.bak 1d {temp}/runs; exit 0 ;;
+esac
+""")
+            (temp / "gh").chmod(0o755)
+            env = {"PATH": f"{temp}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "77", "SUBJECT": "v1.0.3",
+                   "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(temp / "out"), "GITHUB_STEP_SUMMARY": str(temp / "summary"),
+                   "GITHUB_EVENT_NAME": "workflow_run", "REPEAT_AS": repeat_as, "NOW": now, "RETRY_SECONDS": "0", "POLL_SECONDS": "0"}
+            if broken:
+                env["BROKEN"] = broken
+            done = subprocess.run([str(ROOT / "ci/github/ios-testflight-again.sh"), *args], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+            read = lambda name: (temp / name).read_text().splitlines() if (temp / name).exists() else []
+            return read("out"), read("log")
+
+    def test_a_dropped_job_starts_the_repeat(self):
+        out, log = self.run_script("check")
+        self.assertEqual(out, ["dropped=true", "again=true"])
+        self.assertEqual(log, ["workflow run ios-testflight-again.yml -R o/r --ref main -f run=77 -f attempt=1 -f subject=v1.0.3 "
+                         "-f event=workflow_run"])
+
+    def test_the_tries_are_limited(self):
+        self.assertEqual(self.run_script("check", attempt="4")[0], ["dropped=true", "again=true"])
+        self.assertEqual(self.run_script("check", attempt="5"), (["dropped=true", "again=false"], []))
+        self.assertEqual(self.run_script("rerun", "77", "5", ok=False, runs=[".github/workflows/ios-testflight.yml 5 completed"])[1], [])
+
+    FAILED = {"id": 2, "name": "A job", "status": "completed", "conclusion": "failure", "runner_id": 5, "steps": [{}]}
+    OTHER_ENDS = {
+        "a failure inside the job": {"jobs": [FAILED]},
+        "a failure beside a dropped job": {"jobs": [FAILED, {**FAILED, "id": 3, "conclusion": "cancelled", "runner_id": 0, "steps": []}],
+                                           "notes": {3: [DROPPED]}},
+        "a job that ran out of time": {"jobs": [{**FAILED, "conclusion": "cancelled"}]},
+        "a machine that got lost after a step": {"jobs": [{**FAILED, "conclusion": "cancelled", "runner_id": 0}]},
+        "a waiting job that a person cancelled": {"jobs": [{**FAILED, "conclusion": "cancelled", "runner_id": 0, "steps": []}],
+                                                  "notes": {2: ["The run was canceled by @someone."]}},
+        "a machine without a step yet": {"jobs": [{**FAILED, "conclusion": "cancelled", "steps": []}]},
+        "a failure without a machine": {"jobs": [{**FAILED, "runner_id": 0, "steps": []}]},
+        "no unsuccessful job": {"jobs": [{**FAILED, "conclusion": "success"}]},
+    }
+
+    def test_nothing_else_is_repeated(self):
+        for name, case in self.OTHER_ENDS.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_script("check", **case), (["dropped=false", "again=false"], []))
+                self.assertEqual(self.run_script("rerun", "77", "1", ok=False, **case)[1], [])
+
+    def test_the_repeat_waits_for_the_end(self):
+        path = ".github/workflows/ios-testflight.yml"
+        done = [self.job(1), self.dropped_job(), self.job(3), self.job(4, "skipped", 0, 0)]
+        log = self.run_script("rerun", "77", "1", jobs=done, runs=[f"{path} 1 in_progress", f"{path} 1 queued", f"{path} 1 completed"])[1]
+        self.assertEqual(log, ["rerun api -X POST repos/o/r/actions/runs/77/rerun-failed-jobs --silent"])
+
+    def test_a_run_that_somebody_repeated_already_is_left_alone(self):
+        self.assertEqual(self.run_script("rerun", "77", "1", runs=[".github/workflows/ios-testflight.yml 2 queued"])[1], [])
+        jobs = [self.dropped_job()]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", now="2")[1], [])
+        self.run_script("rerun", "77", "1", jobs=jobs, broken="rerun-failed-jobs", ok=False)
+
+    def test_a_start_on_macos_is_repeated_under_its_own_name(self):
+        self.assertIn("-f event=macos-start", self.run_script("check", repeat_as="macos-start")[1][0])
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=[self.dropped_job()], runs=[".github/workflows/macos-start.yml 1 completed"])[1],
+                         ["rerun api -X POST repos/o/r/actions/runs/77/rerun-failed-jobs --silent"])
+
+    def test_only_these_workflows_can_be_repeated(self):
+        for path in ("ci.yml", "release-sign.yml", "ios-testflight-testers.yml", "releaseXyml"):
+            with self.subTest(path):
+                self.assertEqual(self.run_script("rerun", "77", "1", ok=False, runs=[f".github/workflows/{path} 1 completed"])[1], [])
+        self.assertEqual(self.run_script("rerun", "77/x", "1", ok=False)[1], [])
+
+    PUBLISH = "Publish (releases, continuous, attestations)"
+
+    def test_a_release_run_is_repeated_until_it_has_published(self):
+        release = {"runs": [".github/workflows/release.yml 1 completed"]}
+        rerun = ["rerun api -X POST repos/o/r/actions/runs/77/rerun-failed-jobs --silent"]
+        waiting = [self.job(1), self.dropped_job(), self.job(3, "skipped", 0, 0, name=self.PUBLISH)]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=waiting, **release)[1], rerun)
+        dropped_itself = [self.job(1), {**self.dropped_job(), "name": self.PUBLISH}]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=dropped_itself, **release)[1], rerun)
+        published = [self.job(1), self.dropped_job(), self.job(3, name=self.PUBLISH)]
+        self.assertEqual(self.run_script("rerun", "77", "1", jobs=published, ok=False, **release)[1], [])
+        self.assertEqual(self.run_script("check", jobs=published), (["dropped=false", "again=false"], []))
+
+    def test_release_uses_it(self):
+        doc, _ = steps("release.yml", "again")
+        again, publish = doc["jobs"]["again"], doc["jobs"]["publish"]
+        self.assertEqual(set(again["needs"]), set(doc["jobs"]) - {"again"})
+        self.assertEqual(again["if"], "${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') "
+                         "&& needs.publish.result != 'success' }}")
+        self.assertEqual(publish["name"], self.PUBLISH)
+        self.assertEqual([step.get("with", {}).get("ref") for step in again["steps"] if "uses" in step], ["main"])
+        self.assertEqual(again["steps"][-1]["run"], "ci/github/ios-testflight-again.sh check")
+        self.assertEqual(again["steps"][-1]["env"]["SUBJECT"], "${{ github.ref_name }}")
+        self.assertNotIn("outputs", again)
+
+    def test_no_answer_from_github_is_a_failure(self):
+        for broken in ("attempts/1/jobs", "annotations"):
+            with self.subTest(broken):
+                self.assertEqual(self.run_script("check", ok=False, broken=broken), ([], []))
+
+    def test_a_repeat_that_cannot_start_still_reports_the_drop(self):
+        self.assertEqual(self.run_script("check", broken="workflow run"), (["dropped=true", "again=false"], []))
+        doc, named = steps("ios-testflight-again.yml", "report")
+        self.assertIn("ios-testflight-issue.sh dropped", named["Open the issue"]["run"])
+        self.assertIn("actions/runs/${{ inputs.run }}", named["Open the issue"]["env"]["RUN"])
+
+    def test_the_workflows_use_it(self):
+        doc, _ = steps("ios-testflight.yml", "again")
+        again, report = doc["jobs"]["again"], doc["jobs"]["report"]
+        # GitHub calls a dropped job "abandoned" here, so the conditions ask for anything but a success.
+        self.assertEqual(" ".join(again["if"].split()), "${{ always() && github.ref == 'refs/heads/main' && "
+                         "needs.sign.result != 'success' && (needs.check.outputs.go "
+                         "== 'true' || (needs.check.result != 'success' && needs.check.result != 'skipped')) }}")
+        self.assertEqual(set(again["needs"]), {"check", "build", "sign"})
+        self.assertIn("again", report["needs"])
+        self.assertIn("needs.again.outputs.again != 'true'", report["if"])
+        self.assertIn("needs.again.outputs.dropped == 'true' && 'dropped' || needs.sign.result", json.dumps(report["steps"]))
+        self.assertEqual(doc["jobs"]["sign"]["runs-on"], "${{ inputs.mac == 'arm64' && 'macos-26' || 'macos-26-intel' }}")
+        self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["mac"]["default"], "intel")
+        other, _ = steps("ios-testflight-again.yml", "again")
+        self.assertEqual(list(other["on"]), ["workflow_dispatch"])
+        self.assertNotIn("secrets.", json.dumps(other))
+        self.assertNotIn("environment", other["jobs"]["again"])
+        self.assertEqual(other["jobs"]["report"]["if"], "${{ always() && github.ref == 'refs/heads/main' && (inputs.event == "
+                         "'workflow_run' || inputs.event == 'macos-start') && needs.again.result != 'success' }}")
+
+
 class Issue(unittest.TestCase):
-    def run_script(self, result, open_titles):
+    def run_script(self, result, open_titles, *more):
         with tempfile.TemporaryDirectory() as temp:
             gh = Path(temp) / "gh"
             listed = json.dumps([{"number": 7, "title": t} for t in open_titles])
-            gh.write_text(f"#!/bin/sh\necho \"$1 $2\" >> {temp}/log\n[ \"$2\" = list ] && echo '{listed}'\nexit 0\n")
+            gh.write_text(f"#!/bin/sh\necho \"$1 $2\" >> {temp}/log; echo \"$*\" >> {temp}/all\n[ \"$2\" = list ] && echo '{listed}'\nexit 0\n")
             gh.chmod(0o755)
-            subprocess.run([str(ROOT / "ci/github/ios-testflight-issue.sh"), result, "S", "The build", "https://x"], check=True,
+            subprocess.run([str(ROOT / "ci/github/ios-testflight-issue.sh"), result, "S", "The build", "https://x", *more], check=True,
                            capture_output=True, env={"PATH": f"{temp}:{os.environ['PATH']}", "GH_REPO": "o/r"})
+            self.said = (Path(temp) / "all").read_text()
             return [line for line in (Path(temp) / "log").read_text().split("\n") if line and line != "issue list"]
 
     def test_one_issue_while_it_fails(self):
         self.assertEqual(self.run_script("failure", []), ["issue create"])
         self.assertEqual(self.run_script("skipped", ["Nightly failure: other"]), ["issue create"])
+        self.assertEqual(self.run_script("dropped", []), ["issue create"])
+        self.assertIn("The build did not reach the TestFlight testers. GitHub had no free machine", self.said)
+        self.assertEqual(self.run_script("failure", [], "did not start"), ["issue create"])
+        self.assertIn("The build did not start. The run's summary", self.said)
+        self.assertEqual(self.run_script("failure", ["Nightly failure: S"], "did not start"), ["issue comment"])
+        self.assertEqual(self.run_script("failure", ["Nightly failure: S"], ""), [])
+        self.assertEqual(self.run_script("failure", [], ""), ["issue create"])
+        self.assertIn("did not reach the TestFlight testers", self.said)
         self.assertEqual(self.run_script("failure", ["Nightly failure: S"]), [])
         self.assertEqual(self.run_script("success", ["Nightly failure: S"]), ["issue close"])
         self.assertEqual(self.run_script("success", []), [])

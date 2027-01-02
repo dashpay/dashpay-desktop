@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { authorize, fixtureUrl, fontsReady, openConfirmDetails } from "./helpers";
+import { authorize, fixtureUrl, fontsReady, openConfirmDetails, sendFromDash } from "./helpers";
 import { grows, measure, type Measured } from "./reviewMeasure";
 import { PAYEE } from "./wallet";
 
@@ -21,6 +21,7 @@ async function review(page: Page, lang: string, width: number, height: number, b
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(PAYEE);
   await expect(page.getByTestId("pay-recipient-chip")).toBeVisible();
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.5");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").click();
@@ -74,6 +75,7 @@ const STATES: Record<string, (page: Page, lang: string, width: number, height: n
     await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "pay" }));
     await page.getByTestId("pay-contacts").click();
     await page.getByTestId("pay-picker-row").filter({ has: page.locator(".contact-row-name", { hasText: "Grace Hopper" }) }).click();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.02");
     await page.getByTestId("pay-fee-line").waitFor();
     await page.getByTestId("pay-continue").and(page.locator(":enabled")).click();
@@ -103,6 +105,7 @@ const STATES: Record<string, (page: Page, lang: string, width: number, height: n
     await open(page, "shielded-empty", lang, width, height);
     await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.shield = "proofWaiting"));
     await page.getByTestId("sidebar-pay").click();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.1");
     await page.getByTestId("pay-address").fill(SHIELDED);
     await expect(page.getByTestId("pay-continue")).toBeEnabled({ timeout: 15_000 });
@@ -155,9 +158,17 @@ const STATES: Record<string, (page: Page, lang: string, width: number, height: n
       return { result: await measure(page, "pay-balance-body") };
     },
   ])),
-  // An unfinished payment: its Pending chip.
+  // An unfinished payment: that it waits for Resume.
   unfinished: async (page, lang, width, height) => {
     await open(page, "two-step-ready", lang, width, height);
+    await page.locator('[data-txid="route:route-1"]').click();
+    await page.getByTestId("route-sheet").getByTestId("route-sheet-to").waitFor();
+    await settled(page);
+    return { review: await measure(page, "route-sheet") };
+  },
+  // One that goes on by itself: its Pending chip.
+  underWay: async (page, lang, width, height) => {
+    await open(page, "two-step-ready-armed", lang, width, height);
     await page.locator('[data-txid="route:route-1"]').click();
     await page.getByTestId("route-sheet").getByTestId("route-sheet-to").waitFor();
     await settled(page);

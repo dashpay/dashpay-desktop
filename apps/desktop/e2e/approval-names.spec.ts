@@ -81,7 +81,7 @@ test("a name from the user's own address book is not marked", async ({ page }) =
 test("a link's payment is sent without the link's name, also on Try again", async ({ page }) => {
   await page.goto(fixtureUrl("funded", "light"));
   await page.getByTestId("hero").waitFor();
-  await reviewLink(page);
+  await reviewLink(page, LINK_NAME, true);
   await page.evaluate(() => void (window.__dwFixture!.world.send.broadcast = "unknown"));
   await page.getByTestId("pay-confirm-passphrase").fill(FIXTURE_PASSPHRASE);
   await page.getByTestId("pay-confirm-send").click();

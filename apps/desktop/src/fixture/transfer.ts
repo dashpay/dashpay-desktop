@@ -5,7 +5,7 @@
 // the sheet (e2e/transfer.spec.ts).
 
 import type { ThemeName, Utxo } from "../api/generated/types";
-import type { World } from "./scenarios";
+import type { FixtureMaxHeldReason, World } from "./scenarios";
 
 type Base = (theme: ThemeName | null) => World;
 
@@ -42,10 +42,16 @@ function maxCoins(w: World, coins: Array<Partial<Utxo> & { amount: number }>): W
   return w;
 }
 
-/** A main balance of one coin of 0.00005 DASH, too little for either route's smallest amount once the
+function heldReason(w: World, reason: FixtureMaxHeldReason): World {
+  if (reason === "denomination") w.maxHeldReason = reason;
+  const held = reason === "userLocked" ? { userLocked: true } : reason === "dust" ? { userLocked: true, dustLocked: true } : reason === "masternode" ? { userLocked: true, masternodeHeld: true } : reason === "reserved" ? { reserved: true } : reason === "denomination" ? { coinjoinDenominated: true } : reason === "unavailable" ? { assetLockSpendable: false } : {};
+  return maxCoins(w, [{ amount: 200_000 }, { amount: 10_000_100, ...held }]);
+}
+
+/** A main balance of one coin of 0.00026852 DASH, too little for either route's smallest amount once the
  * fee comes out; with `mixed`, a mixed coin of 0.1 DASH as well, which Max leaves in the wallet. */
 const dustCoins = (w: World, mixed: boolean) =>
-  maxCoins(w, [{ amount: 5_000 }, ...(mixed ? [{ amount: 10_000_100, coinjoinDenominated: true, coinjoinRounds: w.coinjoin.settings.rounds }] : [])]);
+  maxCoins(w, [{ amount: 26_852 }, ...(mixed ? [{ amount: 10_000_100, coinjoinDenominated: true, coinjoinRounds: w.coinjoin.settings.rounds }] : [])]);
 
 /** A coin of the wallet's own change, not confirmed or InstantSend-locked yet. */
 const ARRIVING: Partial<Utxo> = { confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, isChange: true };
@@ -60,9 +66,9 @@ export function transferScenarios(base: Base) {
     "transfer-max-dust-left": (t: ThemeName | null) => dustCoins(base(t), true),
     /** Max from the Dash wallet has nothing final to move: its one coin, 0.002 DASH of its own change, is still arriving. */
     "transfer-max-arriving": (t: ThemeName | null) => maxCoins(base(t), [{ ...ARRIVING, amount: 200_000 }]),
-    /** As "transfer-max-arriving", the coin being 0.00005 DASH: too little for either route's smallest amount even
+    /** As "transfer-max-arriving", the coin being 0.0002 DASH: too little for either route's smallest amount even
      * once it has confirmed. */
-    "transfer-max-arriving-small": (t: ThemeName | null) => maxCoins(base(t), [{ ...ARRIVING, amount: 5_000 }]),
+    "transfer-max-arriving-small": (t: ThemeName | null) => maxCoins(base(t), [{ ...ARRIVING, amount: 20_000 }]),
     "transfer-max-arriving-locked": (t: ThemeName | null) =>
       maxCoins(base(t), [{ ...ARRIVING, amount: 200_000, userLocked: true, spendable: false }]),
     "transfer-max-arriving-locked-with-mixed": (t: ThemeName | null) => {
@@ -79,7 +85,7 @@ export function transferScenarios(base: Base) {
     /** The Dash wallet's only coin is an incoming payment of 0.002 DASH not confirmed yet, which a payment can't
      * spend: Max is still offered, and says the coins are arriving. */
     "transfer-max-incoming": (t: ThemeName | null) => maxCoins(base(t), [{ ...ARRIVING, amount: 200_000, isChange: false, spendable: false }]),
-    "transfer-max-incoming-small": (t: ThemeName | null) => maxCoins(base(t), [{ ...ARRIVING, amount: 5_000, isChange: false, spendable: false }]),
+    "transfer-max-incoming-small": (t: ThemeName | null) => maxCoins(base(t), [{ ...ARRIVING, amount: 20_000, isChange: false, spendable: false }]),
     /** The Dash wallet holds only a mixed coin of 0.1 DASH in the CoinJoin account, which neither a payment nor
      * Max takes: Max is still offered, and says it has nothing to move. */
     "transfer-max-mixed-only": (t: ThemeName | null) => {
@@ -93,6 +99,18 @@ export function transferScenarios(base: Base) {
     "transfer-max-tiny": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 500 }]),
     /** The Dash wallet's only coin, 0.002 DASH, is one the user locked: Max is not offered, as with no coin. */
     "transfer-max-locked-only": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 200_000, userLocked: true }]),
+    /** As "transfer-max-locked-only", the coin being a masternode's, or held by an unfinished payment, or one the
+     * person locked beside one a payment holds. */
+    "transfer-max-masternode-only": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 200_000, userLocked: true, masternodeHeld: true }]),
+    "transfer-max-reserved-only": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 200_000, reserved: true }]),
+    "transfer-max-locked-and-reserved-only": (t: ThemeName | null) => maxCoins(base(t), [{ amount: 200_000, userLocked: true }, { amount: 300_000, reserved: true }]),
+    /** A free coin beside a locked or held one, which Max leaves; a mixed or an unavailable one refuses it. */
+    "transfer-max-held-user": (t: ThemeName | null) => heldReason(base(t), "userLocked"),
+    "transfer-max-held-dust": (t: ThemeName | null) => heldReason(base(t), "dust"),
+    "transfer-max-held-masternode": (t: ThemeName | null) => heldReason(base(t), "masternode"),
+    "transfer-max-held-reserved": (t: ThemeName | null) => heldReason(base(t), "reserved"),
+    "transfer-max-held-denomination": (t: ThemeName | null) => heldReason(base(t), "denomination"),
+    "transfer-max-held-unavailable": (t: ThemeName | null) => heldReason(base(t), "unavailable"),
     /** No coin in the Dash wallet: Max is not offered. */
     "transfer-max-none": (t: ThemeName | null) => maxCoins(base(t), []),
     /** Shielded not active and no Platform addresses: Transfer has nowhere to go and says why. */

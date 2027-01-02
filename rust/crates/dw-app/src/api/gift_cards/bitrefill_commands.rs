@@ -19,10 +19,12 @@ use super::bitrefill::{
     ApiError, Bitrefill, InvoiceOrderCard, InvoiceStatusData, PkceFlow, TokenError,
     await_loopback_callback,
 };
+use super::payments::Bought;
 use super::store::{AccessToken, WalletScope, WalletStore};
 use super::{
     BitrefillAccount, BitrefillCardSecret, BitrefillMerchant, BitrefillMerchantDetails,
     BitrefillOrder, BitrefillOrderDetails, BitrefillOrderStatus, BitrefillPurchase, GiftInvoice,
+    GiftCardSeller,
     checked_id, claim_url, fail, logo_cache_dir, now, redeem_page,
 };
 use crate::error::AppError;
@@ -59,12 +61,33 @@ struct StoredOrder {
     is_guest: bool,
     #[serde(default)]
     payment_link: Option<String>,
+    /// Where the seller serves the merchant's logo; `None` for an order an
+    /// earlier version kept.
+    #[serde(default)]
+    logo: Option<String>,
 }
 
 impl StoredOrder {
     fn invoice_key(&self) -> [u8; 32] {
         bitrefill_invoice_key(&self.view.id)
     }
+}
+
+/// The order in the row `key`, when it is one of Bitrefill's.
+pub(super) fn bought(store: &WalletStore, key: &str, value: &str) -> Option<Bought> {
+    let order: StoredOrder = key.starts_with(BITREFILL_ORDER).then(|| store.open_ctx(BITREFILL_ORDER_PURPOSE, value).ok()).flatten()?;
+    Some(Bought {
+        seller: GiftCardSeller::Bitrefill,
+        key: order.invoice_key(),
+        order_id: order.view.id,
+        merchant_name: order.view.merchant_name,
+        merchant_id: Some(order.view.merchant_id),
+        logo: order.logo,
+        minor: Some(order.view.face_minor),
+        currency: order.view.currency,
+        cards: 1,
+        txid: order.view.txid,
+    })
 }
 
 pub(in crate::api) struct CachedCatalog {
@@ -1204,6 +1227,7 @@ pub(super) async fn bitrefill_purchase(
         access_token: buy.invoice_access_token,
         is_guest,
         payment_link: buy.payment_link,
+        logo: state.gift_cards.bitrefill_logos.address(&order.merchant_id),
     };
     let key = stored.invoice_key();
     context.write_order(&stored).await?;
@@ -1292,6 +1316,7 @@ pub(super) async fn bitrefill_orders(
                 access_token: None,
                 is_guest: false,
                 payment_link: None,
+                logo: None,
             });
         }
     }
@@ -1367,6 +1392,7 @@ pub(super) async fn bitrefill_order_details(
         access_token: None,
         is_guest: false,
         payment_link: None,
+        logo: None,
     });
 
     let network = context.session.network().core_network();
@@ -2959,6 +2985,7 @@ mod tests {
                     access_token: Some(Zeroizing::new("acct-at-1".into())),
                     is_guest: false,
                     payment_link: None,
+                    logo: None,
                 })
                 .await
                 .unwrap();

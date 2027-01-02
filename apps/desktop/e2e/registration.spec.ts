@@ -5,7 +5,7 @@ import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID } from "../src/fixture/scenarios"
 import { checkUsername } from "../src/fixture/registration";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
 import { seriousAxeViolations } from "./axe";
-import { foundElsewhere, payFrom, payFromDashWallet, platformRunFails, setDash, setShielded, shieldedRunFails } from "./dashpay";
+import { foundElsewhere, payFrom, payFromDashWallet, platformRunFails, setDash, setShielded, shieldedRunFails, splitDash } from "./dashpay";
 import { armed, artifactPath, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, network, trackPageErrors, type Theme } from "./helpers";
 
 // DP1-09: the username registration wizard on the fixture backend, by parity ID: IOS-066 (choose
@@ -107,9 +107,6 @@ async function identityOnly(page: Page, source: "core" | "shielded" | "platform"
   await page.getByTestId(`pay-with-${source}`).getByRole("radio").check();
   await page.getByTestId("registration-next").click();
   const confirm = page.getByTestId("registration-confirm");
-  const continueCore = page.getByTestId("mix-dash-first-continue");
-  await expect(confirm.or(continueCore)).toBeVisible();
-  if (await continueCore.isVisible()) await continueCore.click();
   await expect(confirm).toContainText("Confirm identity creation");
   await expect(page.getByTestId("registration-cost")).not.toContainText("username");
   await authorize(page, page.getByTestId("registration-pay"));
@@ -269,7 +266,7 @@ test("IOS-067 / IOS-068: Confirm & pay, the progress through its steps on the pa
   await page.getByTestId("join-create").click();
   await payFromDashWallet(page);
   await chooseName(page, LABEL);
-  await expect(page.getByTestId("registration-fee")).toHaveText("0.0300226 tDASH");
+  await expect(page.getByTestId("registration-fee")).toHaveText("0.030412 tDASH");
   await expect(page.getByTestId("registration-accept")).toHaveCount(0);
   await authorize(page, page.getByTestId("registration-pay"));
 
@@ -371,8 +368,6 @@ test("C-funding F19: Shielded is preferred, with Dash wallet and Platform choice
 
   await radio("core").check();
   await page.getByTestId("registration-next").click();
-  await expect(page.getByTestId("mix-dash-first")).toBeVisible();
-  await page.getByTestId("mix-dash-first-continue").click();
   await expect(page.getByTestId("registration-step")).toHaveText("Step 1 of 2");
   await chooseName(page, LABEL);
   await page.getByTestId("registration-back").click();
@@ -390,24 +385,17 @@ test("C-funding F19: Shielded is preferred, with Dash wallet and Platform choice
   expect(errors).toEqual([]);
 });
 
-test("Mix Dash first keeps registration paused until the wallet owner continues", async ({ page }) => {
+test("choosing the Dash wallet leaves its coins available for registration", async ({ page }) => {
   await open(page, "coinjoin-enabled", "light", "&network=mainnet");
   await toJoin(page);
   await page.getByTestId("join-create").click();
   await expect(page.getByTestId("pay-with-shielded").getByRole("radio")).toBeChecked();
   await page.getByTestId("pay-with-core").getByRole("radio").check();
   await page.getByTestId("registration-next").click();
-  const sheet = page.getByTestId("mix-dash-first");
-  await expect(sheet).toBeVisible();
-  await expect(page.getByTestId("registration-name-field")).toHaveCount(0);
-  await page.getByTestId("mix-dash-first-start").click();
-  await expect(page.getByTestId("coinjoin-status")).toHaveAttribute("data-state", /^(starting|mixing)$/);
-  await expect(page.getByTestId("coinjoin-explainer")).toHaveCount(0);
-  await toJoin(page);
-  await page.getByTestId("registration-next").click();
+  await expect(page.getByTestId("mix-dash-first")).toHaveCount(0);
   await expect(page.getByTestId("registration-name-field")).toBeVisible();
   const calls = await page.evaluate(() => window.__dwFixture!.calls);
-  expect(calls.filter((c) => c === "start_mixing" || c === "start_registration")).toEqual(["start_mixing"]);
+  expect(calls.filter((c) => c === "start_mixing" || c === "start_registration")).toEqual([]);
 });
 
 test("C-funding F16: while Shielded cannot pay, a tip card and its two buttons replace the sources; Shield your funds first waits while resting or the pool is small", async ({ page }) => {
@@ -546,7 +534,8 @@ test("an identity made in another app is shown instead of a second one being pai
   await payToTheEnd(page);
   await expect(screen(page)).toHaveAttribute("data-kind", "found");
   await expect(screen(page)).toContainText("Your username is @alice-phone.");
-  await expect(screen(page)).toContainText("Nothing was paid.");
+  await expect(screen(page)).toContainText("It was created in another app or before this wallet was restored.");
+  await expect(screen(page)).not.toContainText("Nothing was paid");
   await expect(page.getByTestId("registration-another")).toHaveCount(0);
   expect(await assetLocks(page)).toBe(0);
   expect(await page.evaluate(() => window.__dwFixture!.world.dashpay.registrations.length)).toBe(0);
@@ -564,7 +553,7 @@ test("a start that cannot check for an identity pays nothing, says so, and can b
     window.__dwFixture!.world.dashpay.elsewhere = "unreachable";
   });
   await payToTheEnd(page);
-  await expect(page.getByTestId("registration-error")).toContainText("Nothing was paid. Try again.");
+  await expect(page.getByTestId("registration-error")).toHaveText("Couldn't check whether this wallet already has a DashPay identity. Try again.");
   await expect(page.getByTestId("registration-pay")).toBeEnabled();
   expect(await assetLocks(page)).toBe(0);
   await page.evaluate(() => {
@@ -589,7 +578,7 @@ test("a registration confirmed with no network fails then in its own words, and 
     window.__dwFixture!.world.dashpay.elsewhere = "unreachable";
   });
   await authorize(page, page.getByTestId("registration-pay"));
-  await expect(page.getByTestId("registration-error")).toContainText("Nothing was paid. Try again.");
+  await expect(page.getByTestId("registration-error")).toHaveText("Couldn't check whether this wallet already has a DashPay identity. Try again.");
   expect(await starts()).toBe(1);
   await page.evaluate(() => {
     window.__dwFixture!.world.dashpay.elsewhere = undefined;
@@ -669,7 +658,7 @@ test("IOS-068 contested: I accept before paying, then voting has begun", async (
   await page.getByTestId("join-create").click();
   await payFromDashWallet(page);
   await chooseName(page, "alice");
-  await expect(page.getByTestId("registration-fee")).toHaveText("0.2500226 tDASH");
+  await expect(page.getByTestId("registration-fee")).toHaveText("0.250412 tDASH");
   await expect(page.getByTestId("registration-confirm-contested")).toBeVisible();
   await expect(page.getByTestId("registration-confirm-contested")).toHaveText("Goes to a vote for 1 hour 30 minutes. If someone else gets it or it's blocked, the payment isn't returned.");
   await expect(page.getByTestId("registration-pay")).toBeEnabled();
@@ -862,7 +851,19 @@ test("D5: a shortfall against what the wallet can spend holds Confirm & pay", as
   await chooseName(page, LABEL);
   // The Dash is spent elsewhere meanwhile.
   await setDash(page, 0);
-  await expect(page.getByTestId("registration-shortfall")).toHaveText("You need at least 0.0300226 tDASH to create this username.");
+  await expect(page.getByTestId("registration-shortfall")).toHaveText("You need at least 0.030412 tDASH to create this username.");
+  await armed(page.getByTestId("registration-pay"));
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+});
+
+test("a balance in more small coins than one payment takes holds Confirm & pay, and says to combine them", async ({ page }) => {
+  await open(page, "dashpay-no-identity");
+  await toJoin(page);
+  await page.getByTestId("join-create").click();
+  await payFromDashWallet(page);
+  await chooseName(page, LABEL);
+  await splitDash(page, 120);
+  await expect(page.getByTestId("registration-shortfall")).toHaveText("This payment would use too many coins at once. Send Dash to your own wallet first to combine them, then try again.");
   await armed(page.getByTestId("registration-pay"));
   await expect(page.getByTestId("registration-pay")).toBeDisabled();
 });
@@ -1115,7 +1116,7 @@ test("C-funding F4: a start refused for a changed cost writes nothing, and Pay w
     ];
   });
   await authorize(page, page.getByTestId("registration-pay"));
-  await expect(page.getByTestId("registration-error")).toHaveText("The fee changed. Review it and confirm again. Nothing was paid.");
+  await expect(page.getByTestId("registration-error")).toHaveText("The fee changed. Review it and confirm again.");
   // The new cost, read after the refusal, is the one Pay pays.
   await expect(await openDetails(page)).toContainText(
     "Up to 0.02513 tDASH leaves your Platform balance, including a fee of up to 0.00513 tDASH. Your DashPay balance starts at 0.02 tDASH.",
@@ -1220,7 +1221,7 @@ test.describe("the instant username beside a contested one", () => {
     await expect(line).toHaveText("Username available");
     await page.getByTestId("registration-next").click();
     await expect(page.getByTestId("registration-confirm-instant")).toHaveText("Instant username: @alice2");
-    await expect(page.getByTestId("registration-fee")).toHaveText("0.2500226 tDASH");
+    await expect(page.getByTestId("registration-fee")).toHaveText("0.250412 tDASH");
     await authorize(page, page.getByTestId("registration-pay"));
     expect(await startRequests(page)).toEqual([["alice", "alice2"]]);
     await complete(page, await draftOf(page));

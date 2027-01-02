@@ -11,10 +11,10 @@ import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import type { Backend } from "../api/backend";
 import type { DeviceUnlockStatus, LockStatus } from "../api/generated/types";
-import { closeWalletGate, lockGeneration, lockUnconfirmed, subscribeWalletGate, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, lockCount, lockGeneration, lockUnanswered, lockUnconfirmed, subscribeLocked, subscribeWalletGate, walletGateClosed, whenUnlocked } from "../api/lockGate";
 import { keys } from "../api/queries";
 import { inTauri } from "../api/tauri";
-import { showShellToast } from "../components/toast";
+import { dropShellToast, showShellToast } from "../components/toast";
 import { t } from "../i18n";
 import { ACTIVITY_EVENTS, armedFor, AutoLockTimer, AWAKE_LOCK_MIN_SECS, LOCK_ON_LEAVE_SECS, type AutoLockClock } from "../settings/autoLock";
 import { SecurityText } from "../settings/security";
@@ -22,7 +22,6 @@ import { shortcutFor } from "./shellBridge";
 import { ui } from "./ui";
 import { device } from "./device";
 import { watchAppPresence } from "./appPresence";
-import { noteScreenAwake } from "./screenAwake";
 import { deviceUnlockKey } from "./useDeviceUnlock";
 import { lockedBy, promptMayStart } from "./lockPromptWait";
 import { appBack, appLeft } from "../components/sheetExit";
@@ -106,6 +105,10 @@ export function startVaultLockGuard(
   let lockError: string | null = null;
   let disposed = false;
   let pendingLock: Promise<boolean> | null = null;
+  /** Forgets the lock under way, as the guard goes. */
+  let stopPending: (() => void) | null = null;
+  /** How often the wallet has opened: a lock's answer from before the last time is an old one. */
+  let opened = 0;
 
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -145,6 +148,18 @@ export function startVaultLockGuard(
     return unlock === undefined || unlock?.newPinDue === true;
   };
 
+  /** The wallet has locked, whoever locked it: no Auto-Lock is due, and none has failed. */
+  const onLocked = () => {
+    lockExpired = false;
+    setLockError(null);
+    if (knownStatus && knownStatus.state !== "locked") {
+      knownStatus = { ...knownStatus, state: "locked" };
+    }
+  };
+  const unsubLocked = subscribeLocked(onLocked);
+
+  /** Locks once for every caller until the lock has ended: the wallet is known to have locked, or the call answered or
+   * failed. An answer that comes after the wallet locked changes nothing any more. */
   const executeLock = (source: "manual" | "auto"): Promise<boolean> => {
     if (disposed) return Promise.resolve(true);
     if (pendingLock !== null) return pendingLock;
@@ -152,36 +167,53 @@ export function startVaultLockGuard(
     const since = lockGeneration();
     // Before the lock, so the lock screen it brings never starts the prompt first.
     lockedBy(source === "auto" ? "auto" : "manual");
-    const run = (source === "auto" ? backend.autoLock() : backend.lock())
-      .then(
-        (outcome) => {
-          lockExpired = false;
-          setLockError(null);
-          if (knownStatus && knownStatus.state !== "locked") {
-            knownStatus = { ...knownStatus, state: "locked" };
-          }
-          closeWalletGate(client, since);
-          if (source === "auto") {
-            showShellToast(outcome.status.mixingContinues ? SecurityText.lockedMixingContinues : SecurityText.lockedAutomatically);
-          }
-          if (crashed) {
-            void backend.shellSync({ discreet: ui.get().discreet, canLock: false, secretShown: false }).catch(() => undefined);
-          }
-          return true;
-        },
-        () => {
-          reportLockFailure();
-          // Still open: a later lock the shell makes by itself asks as before.
-          if (!walletGateClosed()) promptMayStart();
-          return false;
-        },
-      )
-      .finally(() => {
-        if (pendingLock === run) pendingLock = null;
+    const openedBefore = opened;
+    let over = false;
+    const run = new Promise<boolean>((tell) => {
+      const end = (locked: boolean) => {
+        over = true;
+        stop();
+        stopPending = null;
+        pendingLock = null;
         // If auto-lock failed after expiry, do not re-arm a fresh countdown on top of an already-expired deadline.
         if (!lockExpired) syncAutoLock();
-      });
-    pendingLock = run;
+        tell(locked);
+      };
+      const locked = () => {
+        onLocked();
+        if (crashed) {
+          void backend.shellSync({ discreet: ui.get().discreet, canLock: false, secretShown: false }).catch(() => undefined);
+        }
+        end(true);
+      };
+      const stop = subscribeLocked(locked);
+      stopPending = () => end(true);
+      (source === "auto" ? backend.autoLock() : backend.lock()).then(
+        (outcome) => {
+          if (disposed) return;
+          if (!over) closeWalletGate(client, since);
+          if (!over) locked();
+          if (source === "auto" && openedBefore === opened) {
+            showShellToast(outcome.status.mixingContinues ? SecurityText.lockedMixingContinues : SecurityText.lockedAutomatically);
+          }
+        },
+        (e: unknown) => {
+          if (over) return;
+          const failed = () => {
+            reportLockFailure();
+            // Still open: a later lock the shell makes by itself asks as before.
+            if (!walletGateClosed()) promptMayStart();
+          };
+          if (!lockUnanswered(e)) failed();
+          else {
+            const before = lockCount();
+            void whenUnlocked().then(() => !disposed && lockCount() === before && failed());
+          }
+          end(false);
+        },
+      );
+    });
+    if (!over) pendingLock = run;
     return run;
   };
 
@@ -235,6 +267,8 @@ export function startVaultLockGuard(
   const lockNow = async (source: "manual" | "auto" = "manual"): Promise<boolean> => {
     if (disposed) return true;
     if (source === "manual" && !canLock()) return true;
+    // Locked already, whatever an old call still has to answer.
+    if (walletGateClosed() && !lockUnconfirmed()) return true;
     return executeLock(source);
   };
 
@@ -299,12 +333,16 @@ export function startVaultLockGuard(
   const unsubGate = subscribeWalletGate(() => {
     const nowClosed = walletGateClosed();
     if (!prevGateClosed && nowClosed) {
+      if (!lockUnconfirmed()) dropShellToast(t("app.errorBoundary.lockFailed"));
       if (client.getQueryData<LockStatus>(keys.lockStatus) === undefined && knownStatus && knownStatus.state !== "locked") {
         knownStatus = { ...knownStatus, state: "locked" };
       }
     }
     // Open again, by whatever path (the lock screen, a reset with the phrase): the wait is over.
-    if (prevGateClosed && !nowClosed) promptMayStart();
+    if (prevGateClosed && !nowClosed) {
+      opened++;
+      promptMayStart();
+    }
     prevGateClosed = nowClosed;
     syncAutoLock();
   });
@@ -312,7 +350,7 @@ export function startVaultLockGuard(
   const unlistenShell = backend.onShellEvent((event) => {
     if (disposed) return;
     if (event.kind === "syncWait") void client.invalidateQueries({ queryKey: keys.syncWait });
-    if (event.kind === "awake") noteScreenAwake((awake = event.on));
+    if (event.kind === "awake") awake = event.on;
     if (event.kind === "presence") inFront = event.state === "front";
     if (event.kind === "awake" || event.kind === "presence") syncAutoLock();
     // A phone app's shell says when the user left it (the page's own `onLeave` never comes there).
@@ -389,6 +427,7 @@ export function startVaultLockGuard(
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      stopPending?.();
       timer.disarm();
       armedSecs = null;
       lockExpired = false;
@@ -397,6 +436,7 @@ export function startVaultLockGuard(
       unsubCache();
       unsubUi();
       unsubGate();
+      unsubLocked();
       void unlistenShell.then((f) => f(), () => undefined);
       stopPresence();
       if (target) {

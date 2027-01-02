@@ -203,7 +203,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     );
     expect(withdrawErrorText(appError("platform.trust_mismatch"), credits)).toBe("Couldn't verify with the network. Nothing was withdrawn.");
     expect(withdrawErrorText(appError("invalid_argument"), credits)).toBe("Enter a Dash address of this network.");
-    expect(withdrawErrorText(appError("platform.grant_invalid"), credits)).toBe("It stopped with platform.grant_invalid.");
+    expect(withdrawErrorText(appError("platform.grant_invalid"), credits)).toBe("The authorization expired. Try again.");
   });
 
   it("withdrawFor keeps one flow per wallet", () => {

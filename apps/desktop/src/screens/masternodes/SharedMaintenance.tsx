@@ -161,27 +161,27 @@ export function MaintenanceSheets({ c, sheet, onSheet }: { c: MaintenanceCtx; sh
 /** A call under a grant: busy, the refusal as a sentence, and a re-read afterwards. */
 function useGranted(c: MaintenanceCtx, ask: string) {
   const refresh = useMasternodesRefresh();
-  const { dash, networkName } = useSharedText(c.network);
+  const { dash, balance, networkName } = useSharedText(c.network);
   const credential = useCredential(c.wallet.walletId, ask, null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [cause, setCause] = useState<unknown>(null);
   const run = async <T,>(cap: number, call: (grant: string) => Promise<T>): Promise<T | null> => {
     if (busy || !credential.ready) return null;
     setBusy(true);
-    setError(null);
+    setCause(null);
     try {
       const grant = await credential.authorize({ kind: "masternodeOp", maxDuffs: cap });
       if (!grant) return null;
       return await call(grant.id);
     } catch (e) {
-      setError(sharedErrorText(e, { network: networkName, session: c.session, dash }));
+      setCause(e);
       return null;
     } finally {
       setBusy(false);
       void refresh();
     }
   };
-  return { credential, busy, error, run };
+  return { credential, busy, error: cause ? sharedErrorText(cause, { network: networkName, session: c.session, dash, balance }) : null, run };
 }
 
 function Problem({ text, testId }: { text: string | null; testId: string }) {

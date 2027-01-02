@@ -193,10 +193,10 @@ export function networkPrefix(text: string): string | null {
  * holds: a cached hit read before its request or contact arrived still says `stranger` (D21). */
 /** `anyRelation` keeps every hit `listed` does not hold, whatever its relation: for a surface whose
  * list holds only some sections (Pay's contacts and requests), the rest are found here. */
-export function networkHits(hits: UserHit[] | undefined, listed: ContactList | undefined, anyRelation = false): { shown: UserHit[]; more: boolean; count: number } {
+export function networkHits(hits: UserHit[] | undefined, listed: ContactList | undefined, anyRelation = false, shownLimit = NETWORK_SHOWN): { shown: UserHit[]; more: boolean; count: number } {
   const known = new Set(listed?.sections.flatMap((s) => s.contacts.map((c) => c.contact)));
   const fresh = (hits ?? []).filter((h) => (anyRelation || h.relation === "stranger") && !known.has(h.identity));
-  return { shown: fresh.slice(0, NETWORK_SHOWN), more: fresh.length > NETWORK_SHOWN, count: fresh.length };
+  return { shown: fresh.slice(0, shownLimit), more: fresh.length > shownLimit, count: fresh.length };
 }
 
 /** What the network search has to show for the prefix typed: `off` below two characters, `loading`

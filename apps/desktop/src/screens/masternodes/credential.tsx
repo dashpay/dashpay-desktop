@@ -5,6 +5,7 @@
 // so and holds the button for the vault's wait. A PIN wallet's PIN is the confirmation's own step: the
 // sheet's primary opens it, its pad takes the sheet's place, and the last digit authorises.
 
+import { useLiveError, type LiveError } from "../../app/useLiveError";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -58,7 +59,7 @@ export interface Credential {
   passphrase: string;
   setPassphrase: (p: string) => void;
   error: string | null;
-  setError: (e: string | null) => void;
+  setError: (e: LiveError) => void;
   waitSecs: number;
   /** The PIN's attempts left from the first wrong one, before the last one destroys it (the phone's). */
   attemptsLeft: number | null;
@@ -139,7 +140,7 @@ export function useCredential(walletId: string, ask: string, windowAmount: numbe
     committedRevision.current = active ? revision : null;
     return () => void (committedRevision.current = null);
   }, [active, revision]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useLiveError();
   const [retryAt, setRetryAt] = useState<number | null>(null);
   const [waitKnown, setWaitKnown] = useState(false);
   const [, tick] = useState(0);
@@ -593,9 +594,10 @@ export function CredentialField({ c, busy, testId, className }: { c: Credential;
   useLayoutEffect(() => {
     setSlot(c.stepOpen ? (anchor.current?.closest(".sheet-body")?.querySelector<HTMLElement>(":scope > .sheet-credential") ?? null) : undefined);
   }, [c.stepOpen]);
+  const hasError = !!c.error;
   useEffect(() => {
-    if (!busy && c.error) field.current?.focus();
-  }, [busy, c.error]);
+    if (!busy && hasError) field.current?.focus();
+  }, [busy, hasError]);
   if (c.pin) {
     const step = c.stepOpen && slot !== undefined && c.ownsStep(self) ? <PinStep c={c} testId={testId} before={c.stepBefore()} /> : null;
     // Only a step that names what it approves takes the sheet's place; else it stays here, in the body.

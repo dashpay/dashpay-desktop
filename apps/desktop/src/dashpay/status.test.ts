@@ -196,6 +196,17 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     expect(homeCard(inputs(REGISTERING, { registration: row({ waiting: "sync", holdsKey: false, running: false }) }))!.state).toBe("creating");
   });
 
+  it("shows the network unit and masks the held amount on a paused registration", () => {
+    const display = { chain: "test" as const, masked: () => "••••" };
+    const why = (reason: RegistrationFailure) => {
+      const registration = row({ phase: "failed", waiting: null, failure: reason });
+      return homeCard(inputs(REGISTERING, { registration, discreet: true, display }))!.lines[1];
+    };
+    expect(why(failure("registration.coins_locked"))).toContain("1,000 or 4,000 tDASH");
+    const short = failure("registration.funding_insufficient", { needed: "3002260", available: "1000000", held: "50000", heldReason: "unavailable" });
+    expect(why(short)).toBe("Not enough Dash to pay for the username: 0.0300226 tDASH needed. Another •••• isn't available yet. Try again later.");
+  });
+
   it("S13: a failure or an authorization wait pauses it, with Continue into the Join page", () => {
     const failed = row({ phase: "failed", waiting: null, failure: failure("registration.funding_insufficient", { needed: "3002260", available: "1000000" }) });
     expect(homeCard(inputs(REGISTERING, { registration: failed }))).toMatchObject({
@@ -259,6 +270,15 @@ describe("IOS-065 / AND-024 Home card: one per banner state", () => {
     // No end known; the temporary name only from a live read.
     expect(homeCard(inputs(contest(null), { main: identity(null, true) }))!.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
     expect(homeCard(inputs(contest(null)))!.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
+  });
+
+  it("a vote Platform left open for good says that it ended, never a date", () => {
+    const LEFT_OPEN = 9_223_372_036_854_775;
+    const date = (secs: number) => new Date(secs * 1000).toLocaleDateString("en-US");
+    const left: DashPayStatus = { kind: "contestPending", identity: "A", label: "alice", endsAt: LEFT_OPEN, votePollMs: null, others: [{ label: "bob", endsAt: LEFT_OPEN }] };
+    const i = { ...inputs(left, { main: identity("alice007") }), date };
+    expect(homeCard(i)!.lines).toEqual(["Voting has ended without a result."]);
+    expect(furtherVoteCards(i)[0].lines).toEqual(["Voting has ended without a result."]);
   });
 
   it("several votes: a card of its own for each further one, with when it is decided", () => {
@@ -441,6 +461,10 @@ describe("IOS-065 Join page readiness (J1–J7)", () => {
     expect(open(3_002_260, 0, { shielded: "unknown", platform: "unread" })).toBe("unknown");
     expect(open(3_002_260, 0, { ...none, platform: "unknown" })).toBe("unknown");
     expect(open(3_002_260, 0, none)).toBeNull();
+    // A move to finish: said, unless Platform may still pay; that read decides first.
+    expect(open(3_002_260, 0, { shielded: "finish", platform: "unknown" })).toBe("unknown");
+    expect(open(3_002_260, 0, { shielded: "finish", platform: "unread" })).toBe("reading");
+    expect(joinModel(inputs(noIdentity()), 3_002_260, 0, { shielded: "finish", platform: "no" }, NOTHING_ELSEWHERE, true)).toMatchObject({ shortfall: { kind: "finish" }, open: null });
     // The coins say whether there is Dash to add at all, once no other balance may pay.
     expect(open(3_002_260, 0, none, true, "unread")).toBe("reading");
     expect(open(3_002_260, 0, { ...none, platform: "unknown" }, true, "unread")).toBe("unknown");
@@ -484,6 +508,13 @@ describe("the voting card's instant username (D4 reversed)", () => {
   it("hides a cached temporary name when current ownership is unconfirmed", () => {
     const instant = { ...on, asked: { label: "alice2", outcome: null, recorded: true } };
     expect(homeCard(inputs(CONTEST, { main: named("alice2"), instant }))).toMatchObject({ lines: base });
+  });
+
+  it("still offered once Platform left the vote open for good, with no word of waiting for it", () => {
+    const left = { ...CONTEST, endsAt: 9_223_372_036_854_775 };
+    expect(homeCard(inputs(left, { main: named(null), instant: on }))).toMatchObject({ lines: ["Voting has ended without a result."], action: { kind: "instantName" } });
+    const failed = { ...on, asked: { label: "alice2", outcome: "failed" as const, recorded: true } };
+    expect(homeCard(inputs(left, { main: named(null), instant: failed }))!.lines).toEqual(["Voting has ended without a result.", "The instant username “alice2” could not be registered."]);
   });
 
   it("no temporary name: the hint and Create instant username, voting info beside it", () => {

@@ -57,6 +57,7 @@ codes! {
         InProgress = "registration.in_progress",
         FundingInsufficient = "registration.funding_insufficient",
         CoinsLocked = "registration.coins_locked",
+        CoinsChanged = "registration.coins_changed",
         IslockTimeout = "registration.islock_timeout",
         Recoverable = "registration.recoverable",
         AlreadyHasUsername = "registration.already_has_username",
@@ -223,11 +224,18 @@ impl From<ShieldedError> for AppError {
                 ShieldedCode::InsufficientFunds,
                 Some(ErrorData::Credits { needed, available }),
             ),
-            S::FundingInsufficient { needed, available } => (
+            S::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 ShieldedCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             S::BelowMinimum { min, max } => (
@@ -240,12 +248,20 @@ impl From<ShieldedError> for AppError {
                         arriving_duffs: m.arriving_duffs,
                         arriving_clears: m.arriving_clears,
                         arriving_block: m.arriving_block,
+                        held_duffs: m.held_duffs,
+                        held_reason: m.held_reason.map(|r| r.as_str().to_owned()),
                         other_arriving_duffs: m.other_arriving_duffs,
                     },
                     None => ErrorData::Number { value: min },
                 }),
             ),
             S::CoinsLocked => (ShieldedCode::CoinsLocked, None),
+            S::MaxHeld { reason } => (
+                ShieldedCode::CoinsLocked,
+                Some(ErrorData::Reason {
+                    reason: reason.as_str().into(),
+                }),
+            ),
             S::ShieldPending { txid } => {
                 (ShieldedCode::ShieldPending, Some(ErrorData::Txid { txid }))
             }
@@ -438,14 +454,22 @@ impl From<RegistrationError> for AppError {
                 RegistrationCode::InProgress,
                 Some(ErrorData::Draft { draft }),
             ),
-            R::FundingInsufficient { needed, available } => (
+            R::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 RegistrationCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             R::CoinsLocked => (RegistrationCode::CoinsLocked, None),
+            R::CoinsChanged => (RegistrationCode::CoinsChanged, None),
             R::IslockTimeout => (RegistrationCode::IslockTimeout, None),
             R::Recoverable { draft } => (
                 RegistrationCode::Recoverable,
@@ -742,11 +766,18 @@ impl From<CreditsError> for AppError {
         use CreditsError as C;
         let message = e.to_string();
         let (code, data) = match e {
-            C::FundingInsufficient { needed, available } => (
+            C::FundingInsufficient {
+                needed,
+                available,
+                held,
+                held_reason,
+            } => (
                 CreditsCode::FundingInsufficient,
                 Some(ErrorData::Duffs {
                     needed: Some(needed),
                     available,
+                    held,
+                    held_reason: held_reason.map(|r| r.as_str().to_owned()),
                 }),
             ),
             C::BelowMinimum { min, max } => (
@@ -759,12 +790,20 @@ impl From<CreditsError> for AppError {
                         arriving_duffs: m.arriving_duffs,
                         arriving_clears: m.arriving_clears,
                         arriving_block: m.arriving_block,
+                        held_duffs: m.held_duffs,
+                        held_reason: m.held_reason.map(|r| r.as_str().to_owned()),
                         other_arriving_duffs: m.other_arriving_duffs,
                     },
                     None => ErrorData::Limit { duffs: min },
                 }),
             ),
             C::CoinsLocked => (CreditsCode::CoinsLocked, None),
+            C::MaxHeld { reason } => (
+                CreditsCode::CoinsLocked,
+                Some(ErrorData::Reason {
+                    reason: reason.as_str().into(),
+                }),
+            ),
             C::TopUpPending { txid } => (CreditsCode::TopUpPending, Some(ErrorData::Txid { txid })),
             C::WithdrawalOutOfRange { min, max } => (
                 CreditsCode::WithdrawalOutOfRange,
@@ -905,6 +944,8 @@ mod tests {
             RegistrationError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             RegistrationError::CoinsLocked,
             RegistrationError::IslockTimeout,
@@ -997,9 +1038,14 @@ mod tests {
             CreditsError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             CreditsError::BelowMinimum { min: 5, max: None },
             CreditsError::CoinsLocked,
+            CreditsError::MaxHeld {
+                reason: dw_engine::platform::MaxHeldReason::Reserved,
+            },
             CreditsError::TopUpPending { txid: s() },
             CreditsError::WithdrawalOutOfRange { min: 1, max: 2 },
             CreditsError::WithdrawalLanded { artifact: s() },
@@ -1029,6 +1075,16 @@ mod tests {
         for e in credits {
             assert_eq!(AppError::from(e.clone()).code_str(), e.code());
         }
+        let held = AppError::from(CreditsError::MaxHeld {
+            reason: dw_engine::platform::MaxHeldReason::UserLocked,
+        });
+        assert_eq!(held.code_str(), "credits.coins_locked");
+        assert_eq!(
+            held.data,
+            Some(ErrorData::Reason {
+                reason: "userLocked".into()
+            })
+        );
         let shielded = [
             ShieldedError::NotActive {
                 protocol_version: 11,
@@ -1045,9 +1101,14 @@ mod tests {
             ShieldedError::FundingInsufficient {
                 needed: 2,
                 available: 1,
+                held: None,
+                held_reason: None,
             },
             ShieldedError::BelowMinimum { min: 5, max: None },
             ShieldedError::CoinsLocked,
+            ShieldedError::MaxHeld {
+                reason: dw_engine::platform::MaxHeldReason::Denomination,
+            },
             ShieldedError::ShieldPending { txid: s() },
             ShieldedError::PoolTooSmall {
                 notes: 10,
@@ -1142,6 +1203,39 @@ mod tests {
             AppError::from(SignError::Platform(PlatformError::Timeout)).code_str(),
             "platform.timeout"
         );
+    }
+
+    #[test]
+    fn every_max_held_reason_is_preserved_for_credits_and_shielded() {
+        use dw_engine::platform::MaxHeldReason;
+
+        let reasons = [
+            (MaxHeldReason::UserLocked, "userLocked"),
+            (MaxHeldReason::Dust, "dust"),
+            (MaxHeldReason::Masternode, "masternode"),
+            (MaxHeldReason::Reserved, "reserved"),
+            (MaxHeldReason::Denomination, "denomination"),
+            (MaxHeldReason::Unavailable, "unavailable"),
+        ];
+        for (reason, encoded) in reasons {
+            let credits = AppError::from(CreditsError::MaxHeld { reason });
+            assert_eq!(credits.code_str(), "credits.coins_locked");
+            assert_eq!(
+                credits.data,
+                Some(ErrorData::Reason {
+                    reason: encoded.into()
+                })
+            );
+
+            let shielded = AppError::from(ShieldedError::MaxHeld { reason });
+            assert_eq!(shielded.code_str(), "shielded.coins_locked");
+            assert_eq!(
+                shielded.data,
+                Some(ErrorData::Reason {
+                    reason: encoded.into()
+                })
+            );
+        }
     }
 
     #[test]
@@ -1288,11 +1382,14 @@ mod tests {
             arriving_duffs: 5_000,
             arriving_clears: false,
             arriving_block: Some(dw_engine::platform::CoreMaxArrivalBlock::Held),
+            held_duffs: 7_000,
+            held_reason: Some(dw_engine::platform::MaxHeldReason::UserLocked),
             other_arriving_duffs: 10_000,
         });
         let max = serde_json::json!({
             "kind": "maxMinimum", "min": 30_000, "duffs": 1_200, "leftDuffs": 40_000,
-            "arrivingDuffs": 5_000, "arrivingClears": false, "arrivingBlock": "held", "otherArrivingDuffs": 10_000
+            "arrivingDuffs": 5_000, "arrivingClears": false, "arrivingBlock": "held",
+            "heldDuffs": 7_000, "heldReason": "userLocked", "otherArrivingDuffs": 10_000
         });
         let below = [
             (

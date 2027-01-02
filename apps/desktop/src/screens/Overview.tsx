@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type WheelEvent } from "react";
 import { flushSync } from "react-dom";
 import { setHomeMini, setHomeTotal } from "../app/homeTop";
-import type { CoinJoinStatus, Balances, NetworkInfo, TxRow } from "../api/generated/types";
+import type { CoinJoinStatus, Balances, NetworkInfo, NoIdentityReason, TxRow } from "../api/generated/types";
 import { device } from "../app/device";
 import { launchReady, mark } from "../app/startup";
 import { useHomeReady } from "../app/unlockCover";
@@ -17,7 +17,7 @@ import { keepHomeCardHint, readHomeCardHint, type HomeCardHint } from "../app/ho
 import { dismissJoinRow, joinRowDismissed } from "../app/homeJoinRow";
 import { restoredWithBip39, showsBip39EmptyHint } from "../app/bip39Restore";
 import { useStatusBarOver } from "../app/statusBar";
-import { useBackend, useBalance, useDexOrders, useHeroSync, useHistory, useIncomingTransfers, usePendingPlatformFunds, usePlatformActivity, usePoolBalances, useShieldedHistory, useShieldedStatus, useShieldedSyncInfo, useSyncStatus, useWalletCatchUp, useWallets, type HistoryFilter, type ShieldedHold } from "../api/queries";
+import { useBackend, useBalance, useDexOrders, useGiftCardPayments, useHeroSync, useHistory, useIncomingTransfers, usePendingPlatformFunds, usePlatformActivity, usePoolBalances, useShieldedHistory, useShieldedStatus, useShieldedSyncInfo, useSyncStatus, useWalletCatchUp, useWallets, type HistoryFilter, type ShieldedHold } from "../api/queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AmountText, DashButton, EyeIcon, NetworkCapsule, VisuallyHidden } from "../components/basics";
 import { useStripFit } from "../components/adaptive";
@@ -25,7 +25,7 @@ import { VectorBadge, VectorIcon, type VectorName } from "../components/icons/ve
 import { HideSwap } from "../components/HideSwap";
 import { POOL_ICON } from "../components/poolIcon";
 import { historyEmptyCopy, listDisplay, optionalHistorySource, sourceGap, type ListArrival, type ListSource } from "../components/emptyStates";
-import { EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext } from "../components/history";
+import { type RowDecor, EmptyState, LoadingState, TxGroups, useLogHistoryFailure, useRowContext } from "../components/history";
 import { Sheet } from "../components/sheet";
 import { useContactsOwner } from "../contacts/queries";
 import { dashpayKeys, useStatusInputs } from "../dashpay/queries";
@@ -35,16 +35,17 @@ import { FiatLine, ratesNote, useFiat, type Fiat } from "../fiat/rates";
 import { coinJoinMoney, inCoinJoinText } from "../payments/coinJoinMoney";
 import { AmountWords, ExactBalances, markAmounts } from "./ExactBalances";
 import { heldLine, heldWayOutText } from "../format/heldUnfinished";
-import { dexOrdersByTxid } from "../dex/link";
+import { dexOrdersByTxid, orderShown } from "../dex/link";
 import { decorateActivityRow, heldActivities, mergeActivity, pendingFundTxids, pendingShieldDispatches, platformRow, rowSource, shieldedRow, withPayoutNames, withShieldedLegs } from "../history/sourceRows";
 import { moveLegRows, withoutMovePayouts } from "../history/shieldedMoves";
 import { usePayoutNames } from "../history/payoutNames";
 import { useShieldLocks } from "../history/shieldLocks";
+import { useArrivalReads } from "../history/arrivals";
 import { bandLayout, type BandSlotKind, breakdownRows, coreDetails, corePending, coreSubtitle, HERO_FIRST_READ_MS, HERO_SETTLE_MS, HERO_SYNC, heroDigits, heroSyncLine, homeBalance, syncMark, known, platformBusy, platformSubtitle, poolsAwaitingFigure, poolsUnread, POOL_ROWS, rowFigures, rowsWithFigures, shieldedDetails, type HeroSync, type HomeBalance, type Pool, type PoolReading } from "../format/homeBalance";
 import { useQuietPools } from "../format/quietPools";
 import { isSyncing, syncPercent, wholePercent } from "../format/sync";
 import { useShownPools } from "../app/lastPools";
-import { firstShownRows } from "../format/tx";
+import { firstShownRows, withoutNames } from "../format/tx";
 import { CoinJoinCard } from "./coinjoin/CoinJoinCard";
 import { mixingTileSubtitle, ResumeSheetPart, ResumeTileAction, useResumeMixing } from "./coinjoin/ResumeMixing";
 import { useCoinJoinStatus } from "../coinjoin/queries";
@@ -62,13 +63,14 @@ import { DroppedNoticeBanner } from "./DroppedNoticeBanner";
 import { KeepFileNotice } from "./KeepFileNotice";
 import { UpgradeReplayNotice } from "./UpgradeReplayNotice";
 import { HistoryGapNotice } from "./HistoryGapNotice";
+import { KeepOnScreenNotice } from "./KeepOnScreenNotice";
 import { WifiWaitNotice } from "./WifiWaitNotice";
 import { OwnAddressNotice } from "./OwnAddressNotice";
 import { ShieldedClosedNotice } from "./ShieldedClosedNotice";
 import { usePlatformHold } from "./PlatformMoveSheet";
 import { TransferSheet, useTransferPools } from "./TransferSheet";
-import { PendingTransfersPart, TransferAttention, usePendingAmounts } from "./UnfinishedTransfersCard";
-import { RouteFinishPart, RouteSheet, useRouteHistory } from "./RoutePending";
+import { PendingTransfersPart, TransferAttention, usePendingAmounts, usePendingListed } from "./UnfinishedTransfersCard";
+import { RouteFinishPart, RouteSheet, useRouteFinishListed, useRouteHistory } from "./RoutePending";
 import { LeavingNotices, NoticeRow, offerWaits } from "./HomeNotice";
 import { markRemoved, type LeavingProps } from "../components/leavingRows";
 import { withoutRouteLegs, withRoutes } from "../transfer/routePending";
@@ -112,11 +114,12 @@ function useBalanceTooltip() {
 }
 
 /** `amount` null: the read failed, shown as "—" with no unit; `undefined`: still being read. */
-function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount, unitName, testId, fiat, onOpen, action, icon, syncing = false, syncMark, provisional = false, masked }: { title: string; description: string; subtitle: string; detail: string; hoveredId: string | null; amount: string | null | undefined; unitName: string; testId: string; fiat: ReactNode; onOpen: () => void; action?: ReactNode; icon: VectorName; syncing?: boolean; syncMark?: string; provisional?: boolean; masked?: { hidden: boolean; amount: string | null | undefined; subtitle: string } }) {
+function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount, unitName, testId, fiat, onOpen, action, icon, syncing = false, syncMark, provisional = false, masked }: { title: string; description: string; subtitle: string; detail: string; hoveredId: string | null; amount: string | null | undefined; unitName: string; testId: string; fiat: ReactNode; onOpen?: () => void; action?: ReactNode; icon: VectorName; syncing?: boolean; syncMark?: string; provisional?: boolean; masked?: { hidden: boolean; amount: string | null | undefined; subtitle: string } }) {
   const tr = useT();
   const detailId = useId();
   const [dismissed, setDismissed] = useState(false);
   const hovered = !!detail && hoveredId === detailId;
+  const interactive = onOpen !== undefined;
   useEffect(() => {
     if (!hovered) return;
     const dismiss = (event: KeyboardEvent) => {
@@ -144,13 +147,14 @@ function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount
     <div
       className="breakdown-cell"
       data-testid={testId}
-      role="button"
-      aria-description={description}
-      aria-describedby={detail ? detailId : undefined}
+      role={interactive ? "button" : undefined}
+      aria-description={interactive ? description : undefined}
+      aria-describedby={interactive && detail ? detailId : undefined}
       data-hovered={hovered || undefined}
-      tabIndex={0}
-      onClick={onOpen}
+      tabIndex={interactive ? 0 : undefined}
+      onClick={interactive ? onOpen : undefined}
       onKeyDown={(e) => {
+        if (!onOpen) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onOpen();
@@ -160,8 +164,8 @@ function BreakdownCell({ title, description, subtitle, detail, hoveredId, amount
       data-dismissed={dismissed || undefined}
       data-syncing={syncing || undefined}
       data-provisional={provisional || undefined}
-      onFocus={() => setDismissed(false)}
-      onPointerEnter={() => setDismissed(false)}
+      onFocus={interactive ? () => setDismissed(false) : undefined}
+      onPointerEnter={interactive ? () => setDismissed(false) : undefined}
     >
       <VectorIcon name={icon} size={22} className="compact-only breakdown-icon" />
       <span className="breakdown-title">
@@ -396,7 +400,22 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
   const roomLeft = band ? band.room : 0;
   const fiat = useFiat();
   const [infoPool, setInfoPool] = useState<"core" | "mixing" | "mixed" | "shielded" | "platform" | null>(null);
+  // With balances hidden, a balance's sheet has no figure to say: it opens only for what the user can do in it.
+  const pendingListed = usePendingListed(walletId);
+  const routeListed = useRouteFinishListed(walletId);
+  const opens = (pool: Pool) => !discreet || (pool === "core" ? routeListed : pool === "mixing" ? !!home && home.pools.mixing !== "absent" : pool === "mixed" ? false : pendingListed[pool]);
+  const openPool = (pool: Pool) => (opens(pool) ? () => setInfoPool(pool) : undefined);
+  const closed = infoPool !== null && !opens(infoPool);
+  useEffect(() => {
+    if (closed) setInfoPool(null);
+  }, [closed]);
   const info = infoPool ? POOL_INFO[infoPool] : null;
+  const asked = useUi((s) => s.poolSheet);
+  useEffect(() => {
+    if (asked === null) return;
+    setInfoPool(asked);
+    ui.set({ poolSheet: null });
+  }, [asked]);
   const syncLine = heroSyncLine(balances, hero) || (provisional ? HERO_SYNC.syncing : "");
   // A row's caption and the details behind it, in `f`'s amounts: Home's short ones, or the sheet's exact ones.
   const describe = (pool: Pool, f: (duffs: number) => string, hide = hideCaptions) => {
@@ -460,11 +479,15 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
     return (
       <>
         {home && heroShown && <HeroFiat fiat={fiat} duffs={heroShown.duffs} hidden={masked} settling={settling} />}
-        {pending && (
+        {pending && (!opens(lone) ? (
+          <span className="hero-pending" data-testid="hero-pending">
+            <AmountWords text={pending} unitName={unit} />
+          </span>
+        ) : (
           <button type="button" className="hero-pending" data-testid="hero-pending" onClick={() => setInfoPool(lone)}>
             <AmountWords text={pending} unitName={unit} />
           </button>
-        )}
+        ))}
       </>
     );
   };
@@ -497,7 +520,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
           title={toggleLabel}
           aria-description={exactTotal === null ? undefined : `${exactTotal}. ${toggleLabel}`}
           onPointerDown={(e) => {
-            if (!shown.shortens || e.pointerType === "mouse") return;
+            if (!shown.shortens || !opens(lone) || e.pointerType === "mouse") return;
             const state = { fired: false, timer: setTimeout(() => {
               state.fired = true;
               device.haptic("light");
@@ -568,7 +591,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
                     icon={POOL_ICON[row.pool]}
                     fiat={figure !== null && <FiatLine fiat={fiat} duffs={shown.shownDuffs(figure)} hidden={discreet && !fades} className="breakdown-fiat" testId={`breakdown-${row.pool}-fiat`} orZero />}
                     masked={fades ? { hidden: discreet, amount: figure !== null ? shown.masked() : slot.kind === "failed" ? null : undefined, subtitle: "" } : undefined}
-                    onOpen={() => setInfoPool(row.pool)}
+                    onOpen={openPool(row.pool)}
                   />
                 </Fragment>
               );
@@ -598,7 +621,7 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
                   provisional={reread && !uncounted}
                   fiat={part && part.duffs > 0 && <FiatLine fiat={fiat} duffs={part.duffs} hidden={discreet && !fades} className="breakdown-fiat" testId={`breakdown-${row.pool}-fiat`} />}
                   masked={fades ? { hidden: discreet, amount: figureOf(true), subtitle: captionOf(true) } : undefined}
-                  onOpen={() => setInfoPool(row.pool)}
+                  onOpen={openPool(row.pool)}
                   action={row.pool === "mixing" && resume.resume ? <ResumeTileAction r={resume} onRefused={() => setInfoPool("mixing")} /> : undefined}
                 />
               </Fragment>
@@ -617,12 +640,12 @@ function BalanceHero({ walletId, balances, balancesPending, onKeptPending, shiel
         </div>
       )}
       {held && balances && <HeldLine text={held} unitName={unit} walletId={walletId} awaiting={balances.heldAwaiting} />}
-      {infoPool && info && (
-        <Sheet title={home && shown.phone ? tr("home.poolInfo.balances") : info.title} width="small" testId="balance-info-sheet" slideOut onClose={() => setInfoPool(null)}>
-          {home && shown.phone && <ExactBalances {...exactBalances(infoPool)} />}
-          {home && !shown.phone && (
+      {infoPool && !closed && info && (
+        <Sheet title={home && shown.phone && !discreet ? tr("home.poolInfo.balances") : info.title} width="small" testId="balance-info-sheet" slideOut onClose={() => setInfoPool(null)}>
+          {home && shown.phone && !discreet && <ExactBalances {...exactBalances(infoPool)} />}
+          {home && !shown.phone && !discreet && (
             <p className="field-hint" data-testid="balance-info-exact">
-              {tr("home.poolInfo.exact", { amount: discreet ? shown.masked() : known(home.pools[infoPool]) ? shown.withUnit(home.pools[infoPool] as number) : "—" })}
+              {tr("home.poolInfo.exact", { amount: known(home.pools[infoPool]) ? shown.withUnit(home.pools[infoPool] as number) : "—" })}
             </p>
           )}
           {infoPool === "mixing" && home && home.pools.mixing !== "absent" && <ResumeSheetPart r={resume} />}
@@ -815,26 +838,43 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
   // rather than arriving; if the first read resolves to nothing, the Looking row clears without
   // leaving an empty spacer above History.
   const phone = device.info.mobile;
-  const kept = useHomeCardHintOnce(phone, network.dirName, walletId);
+  const [kept, setKept] = useState(() => readHomeCardHint(network.dirName, walletId));
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const joinShown = dismissedFor !== walletId && !joinRowDismissed(walletId);
+  // A reopened wallet with a recent discovery result can skip startup, even on a sync snapshot.
+  const [absence, setAbsence] = useState<NoIdentityReason | null>();
   const read = homeCard(inputs);
-  const unread = inputs.status === undefined && !inputs.statusError;
-  const statusPending = homeCardPending(inputs);
+  const statusPending = homeCardPending(inputs) || (absence !== undefined && inputs.syncing === true && read?.state === "notStarted");
   const [answered, setAnswered] = useState(false);
   if (!answered && !statusPending) setAnswered(true);
   const firstPending = !answered && statusPending;
-  const hint = firstPending ? kept : null;
-  const card = !phone ? read : hint === "none" ? null : (read ?? (unread || firstPending ? lookingCard() : null));
+  const checking = statusPending && inputs.status?.kind !== "ready";
+  const current = !inputs.statusError && inputs.status?.kind === "noIdentity" ? inputs.status.reason : undefined;
+  if (!checking && absence !== current) setAbsence(current);
+  let card = read;
+  if (checking && absence !== undefined) {
+    card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: absence } });
+  } else if (phone && (firstPending || checking)) {
+    card = firstPending && (kept === "none" || (kept !== "card" && !joinShown)) ? null : (read ?? lookingCard());
+  }
+  // Behind the network, as at every start, a wallet keeps what it was last seen with: the offer as it is once synced (the
+  // step it opens says what to wait for), none of it on a phone where it was put away, or nothing. Only a wallet that
+  // showed none of these yet (its first sync) has the card that says to wait. What a start passes through is not kept.
+  if (card?.state === "joinWaiting") {
+    if (kept === "join" || !joinShown) card = homeCard({ ...inputs, status: { kind: "noIdentity", reason: null } });
+    else if (phone && kept === "none") card = null;
+  }
   const room = useKeptRoom(phone, card !== null && (!firstPending || card.state !== "looking"), card !== null);
   // DP1-10 D8: "Buy credits" (and the voting card's Top up) opens My Profile with the top-up sheet.
   const onAction = (kind: CardActionKind) => {
     if (identityCardAction(b, walletId, inputs.main, kind, card)) return;
     return defaultCardAction(kind, retry, () => moveToDashWallet(b, walletId));
   };
-  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
-  const joinShown = dismissedFor !== walletId && !joinRowDismissed(walletId);
-  const shown: HomeCardHint | null = !phone || statusPending || inputs.statusError || inputs.mainFailed ? null : !read || (read.state === "join" && !joinShown) ? "none" : read.state === "join" ? "join" : "card";
+  const shown: HomeCardHint | null = statusPending || inputs.statusError || inputs.mainFailed || inputs.status?.kind === "startupIncomplete" || read?.state === "joinWaiting" ? null : !read || (read.state === "join" && !joinShown) ? "none" : read.state === "join" ? "join" : "card";
   useEffect(() => {
-    if (shown) keepHomeCardHint(network.dirName, walletId, shown);
+    if (!shown) return;
+    keepHomeCardHint(network.dirName, walletId, shown);
+    setKept(shown);
   }, [shown, network.dirName, walletId]);
   if (!card)
     return (
@@ -876,17 +916,6 @@ function HomeDashPayCard({ walletId, network }: { walletId: string; network: Net
       </LeavingNotices>
     </>
   );
-}
-
-/** The hint as Home found it when it drew for this wallet: what the read writes later is for the next visit. */
-function useHomeCardHintOnce(on: boolean, network: string, walletId: string): HomeCardHint | null {
-  const [kept, setKept] = useState(() => ({ network, walletId, hint: on ? readHomeCardHint(network, walletId) : null }));
-  if (kept.network !== network || kept.walletId !== walletId) {
-    const next = { network, walletId, hint: on ? readHomeCardHint(network, walletId) : null };
-    setKept(next);
-    return next.hint;
-  }
-  return kept.hint;
 }
 
 /** Holds History where it was while Home is on screen once the DashPay card above it goes (a state
@@ -1222,8 +1251,8 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   const shieldedSync = useShieldedSyncInfo(walletId).data;
   const shieldedSyncing = !!shieldedSync?.active && shieldedSync.established && shieldedSync.syncing;
   const shieldedStale = !!shieldedSync?.active && shieldedSync.established && !shieldedSync.syncing && shieldedSync.lastPassFailed;
+  const giftCards = useGiftCardPayments(walletId);
   const dexOrdersQuery = useDexOrders(walletId, network.kind === "mainnet");
-  const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data), [dexOrdersQuery.data]);
   const pendingShields = useMemo(
     () => pendingShieldDispatches(shieldedStatus.data, shieldedStatus.isError),
     [shieldedStatus.data, shieldedStatus.isError],
@@ -1238,6 +1267,8 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   }, [platform.data, shielded.data, shieldedStatus.data, shieldedStatus.isError, routes.key]);
   const discreet = useUi((s) => s.discreet);
   const ctx = useRowContext(network);
+  const amountMask = discreet ? ctx.display.masked() : null;
+  const dexOrders = useMemo(() => dexOrdersByTxid(dexOrdersQuery.data?.map((o) => orderShown(o, amountMask))), [dexOrdersQuery.data, amountMask]);
   const pages = recent.data?.pages;
   const payouts = usePayoutNames(walletId);
   const coreRows = useMemo(
@@ -1246,9 +1277,10 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   );
   const more = !!recent.hasNextPage;
   const shieldLocks = useShieldLocks(walletId);
+  const arrivals = useArrivalReads(walletId, shieldLocks, coreRows);
   const merged = useMemo(
-    () => mergeActivity(withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list), more, extra, shieldLocks.locks, shieldLocks.pairUnlinked),
-    [coreRows, more, extra, shieldLocks, routes.key, shielded.data],
+    () => mergeActivity(withoutRouteLegs(withoutMovePayouts(coreRows, shielded.data), routes.list), more, extra, shieldLocks.locks, shieldLocks.pairUnlinked, arrivals),
+    [coreRows, more, extra, shieldLocks, arrivals, routes.key, shielded.data],
   );
   const rows = useMemo(() => firstShownRows(merged, RECENT_COUNT, ctx.now), [merged, ctx.now]);
   const { isFetchingNextPage, isFetchNextPageError, fetchNextPage } = recent;
@@ -1258,7 +1290,10 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
   }, [short, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
   const fundsRead = usePendingPlatformFunds(walletId);
   const pendingFunds = useMemo(() => pendingFundTxids(fundsRead.data, fundsRead.isError), [fundsRead.data, fundsRead.isError]);
-  const decorate = (row: TxRow) => routes.decorate(row) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds);
+  // While balances are hidden History says what kind of payment each was, not with whom (DP3-07 D8).
+  const shownRows = useMemo(() => (discreet ? rows.map(withoutNames) : rows), [discreet, rows]);
+  const withoutRecipient = (decor: RowDecor | undefined) => (discreet && decor ? { title: tr("pay.route.pendingTitle") } : decor);
+  const decorate = (row: TxRow) => withoutRecipient(routes.decorate(row)) ?? decorateActivityRow(row, pendingShields, dexOrders, pendingFunds, discreet ? undefined : giftCards);
   const openRow = (row: TxRow) => routes.open(row) || onOpen(row);
   const platformCount = extra.filter((r) => rowSource(r) === "platform").length;
   const shieldedCount = extra.filter((r) => rowSource(r) === "shielded").length;
@@ -1276,10 +1311,9 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
     arrival,
     extras: optional.map((x) => x.source),
   });
-  useHomeReady("history", discreet || historyList.kind !== "arriving" || historyList.why !== "pending");
+  useHomeReady("history", historyList.kind !== "arriving" || historyList.why !== "pending");
   const coreSource: ListSource = { pending: recent.isPending, failed: recent.isError, hasSnapshot: recent.data !== undefined, rowCount: coreRows.length };
   const gaps: Retryable[] = [...(sourceGap(coreSource) ? [recent] : []), ...optional.filter((x) => sourceGap(x.source)).map((x) => x.query)];
-  // The log says what the error state shows, and with the balance hidden it shows no message.
   useLogHistoryFailure(gaps[0]?.error);
   const retryGaps = () => {
     for (const q of gaps) void q.refetch();
@@ -1358,7 +1392,7 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
             much clear, so nothing in the hero is ever under the card, whatever the card's height. */}
         {compact && shortcuts}
         <div className="page-column">
-          {!trezor && <HomeDashPayCard walletId={walletId} network={network} />}
+          {!trezor && <HomeDashPayCard key={`${network.dirName}:${walletId}`} walletId={walletId} network={network} />}
           {!trezor && <TransferSheet walletId={walletId} network={network} />}
           {/* Who the wallet pays most is payment history: discreet mode hides it too (D8). */}
           {!trezor && !discreet && <HomeFrequent walletId={walletId} />}
@@ -1374,44 +1408,39 @@ export function Overview({ walletId, network, onOpen }: { walletId: string; netw
               </button>}
             </span>
           </div>
-          {discreet ? (
-            <EmptyState testId="history-hidden" title={compact ? tr("home.history.hiddenShort") : tr("home.history.hidden")} />
+          {gaps.length > 0 && (
+            <EmptyState
+              testId="history-error"
+              art={compact ? "error" : undefined}
+              title={tr("home.history.failed")}
+              action={
+                <DashButton variant="tintedBlue" data-testid="history-retry" onClick={retryGaps}>
+                  {tr("home.history.tryAgain")}
+                </DashButton>
+              }
+            />
+          )}
+          {historyList.kind === "failed" ? null : historyList.kind === "arriving" && historyList.why === "pending" ? (
+            <LoadingState testId="history-loading" text={tr("home.history.loading")} />
+          ) : historyList.kind === "arriving" && historyList.why !== "pending" ? (
+            <HistoryEmpty arrival={historyList.why} recheck={recheck} />
+          ) : historyList.kind === "empty" ? (
+            <HistoryEmpty arrival="settled" recheck={recheck} bip39Hint={bip39Hint} />
           ) : (
             <>
-              {gaps.length > 0 && (
-                <EmptyState
-                  testId="history-error"
-                  art={compact ? "error" : undefined}
-                  title={tr("home.history.failed")}
-                  action={
-                    <DashButton variant="tintedBlue" data-testid="history-retry" onClick={retryGaps}>
-                      {tr("home.history.tryAgain")}
-                    </DashButton>
-                  }
-                />
-              )}
-              {historyList.kind === "failed" ? null : historyList.kind === "arriving" && historyList.why === "pending" ? (
-                <LoadingState testId="history-loading" text={tr("home.history.loading")} />
-              ) : historyList.kind === "arriving" && historyList.why !== "pending" ? (
-                <HistoryEmpty arrival={historyList.why} recheck={recheck} />
-              ) : historyList.kind === "empty" ? (
-                <HistoryEmpty arrival="settled" recheck={recheck} bip39Hint={bip39Hint} />
-              ) : (
-                <>
-                  <TxGroups rows={rows} ctx={ctx} onOpen={openRow} testIdPrefix="overview" decorate={decorate} />
-                  <div className="see-all" data-testid="see-all">
-                    <DashButton variant="tintedBlue" size="medium" onClick={() => openActivity()}>
-                      {tr("home.history.seeAll")}
-                    </DashButton>
-                  </div>
-                </>
-              )}
+              <TxGroups rows={shownRows} ctx={ctx} onOpen={openRow} testIdPrefix="overview" decorate={decorate} />
+              <div className="see-all" data-testid="see-all">
+                <DashButton variant="tintedBlue" size="medium" onClick={() => openActivity()}>
+                  {tr("home.history.seeAll")}
+                </DashButton>
+              </div>
             </>
           )}
         </div>
       </div>
       <div className="home-notices" data-testid="home-notices" onWheel={wheelPastNotices}>
         <WifiWaitNotice />
+        <KeepOnScreenNotice />
         <RestoredBanner />
         <RestoredStatePanel />
         <UpgradeNoticeBanner />

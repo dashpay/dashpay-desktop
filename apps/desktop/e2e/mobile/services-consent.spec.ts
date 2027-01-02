@@ -4,7 +4,7 @@ import { stubMapTiles } from "../helpers";
 import { openPhone } from "./phone";
 
 const contacts = (page: Page) =>
-  page.evaluate(() => window.__dwFixture!.calls.filter((c) => /dex_|gift_card/.test(c) && !["dex_orders", "ctx_gift_card_post_due"].includes(c)));
+  page.evaluate(() => window.__dwFixture!.calls.filter((c) => /dex_|gift_card/.test(c) && !["dex_orders", "gift_card_payments", "ctx_gift_card_post_due"].includes(c)));
 const os = (name: string) => (name.startsWith("android") ? "android" : "ios");
 
 test("a phone's Swap and Stores contact nobody until the user agrees", async ({ page }, info) => {

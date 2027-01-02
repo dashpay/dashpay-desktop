@@ -10,6 +10,35 @@ import type { Balances, AppError, CsvUnitName, HistoryRequest, HistoryRows, Hist
  * `large`: 10,000 transactions (paging and render cost). */
 export type HistoryVariant = "default" | "xss" | "empty" | "large";
 
+const MAX_LOCK_INPUTS = 50;
+
+/** The fee of an asset lock that takes `inputs` coins whole, at 100 duffs a byte (dw-engine fees.rs `asset_lock_drain_fee`). */
+export const drainFee = (inputs: number) => 100 * (81 + 149 * Math.min(inputs, MAX_LOCK_INPUTS));
+
+/** What one more input adds to it. */
+export const LOCK_INPUT_FEE = drainFee(1) - drainFee(0);
+
+/** The most a lock of a fixed amount from one coin costs (`asset_lock_fee_bound`). */
+export const LOCK_FEE_DUFFS = drainFee(1) + 18_200;
+
+/** What `inputs` coins must leave for the library to make a lock of a fixed amount without change (`asset_lock_least_fee`). */
+const leastFee = (inputs: number) => 100 * (81 + 148 * Math.min(inputs, MAX_LOCK_INPUTS));
+
+/** What a lock of `duffs` takes of coins worth `amounts`, and the most it costs (`asset_lock_coins`): the fewest that pay
+ * it, the largest first, and no more than they leave. `refusal`: they pay it, but are too many (`lock_inputs::too_many`). */
+export function lockCoins(amounts: readonly number[], duffs: number): { inputs: number; feeDuffs: number; paid: boolean; refusal: string | null } {
+  const sorted = [...amounts].sort((a, b) => b - a);
+  let inputs = 0;
+  let sum = 0;
+  while (inputs < sorted.length && (inputs === 0 || sum < duffs + leastFee(inputs))) sum += sorted[inputs++];
+  const paid = sum >= duffs + leastFee(inputs);
+  const bound = drainFee(Math.max(1, inputs)) + 18_200;
+  const refusal = paid && inputs > MAX_LOCK_INPUTS
+    ? `this payment would use ${inputs} coins and at most ${MAX_LOCK_INPUTS} can be used: send Dash to your own wallet first to combine them, then try again`
+    : null;
+  return { inputs, feeDuffs: paid ? Math.min(bound, sum - duffs) : bound, paid, refusal };
+}
+
 /** Fixed "now": Tuesday 6 October 2026, 12:00 local time. */
 export const FIXTURE_NOW = new Date(2026, 9, 6, 12, 0, 0);
 
@@ -281,6 +310,7 @@ interface Filter {
   dateTo: number | null;
   /** Untrimmed; `null` when blank. */
   text: string | null;
+  textTxids: string[];
   minAmount: number | null;
   watchOnly: WatchOnlyFilterName;
 }
@@ -293,6 +323,7 @@ function filterOf(r: HistoryRequest): Filter {
     dateFrom: r.dateFrom ?? null,
     dateTo: r.dateTo ?? null,
     text: r.text != null && rustTrim(r.text) !== "" ? r.text : null,
+    textTxids: r.textTxids ?? [],
     minAmount: r.minAmount ?? null,
     watchOnly: r.watchOnly ?? "all",
   };
@@ -304,7 +335,7 @@ function queryTag(f: Filter, sort: HistorySortName): bigint {
   const debug =
     `HistoryFilter { types: ${list(f.types)}, categories: ${list(f.categories)}, statuses: ${list(f.statuses)}, ` +
     `date_from: ${debugOpt(f.dateFrom)}, date_to: ${debugOpt(f.dateTo)}, ` +
-    `text: ${f.text == null ? "None" : `Some(${rustDebugStr(f.text)})`}, min_amount: ${debugOpt(f.minAmount)}, ` +
+    `text: ${f.text == null ? "None" : `Some(${rustDebugStr(f.text)})`}, text_txids: [${f.textTxids.map(rustDebugStr).join(", ")}], min_amount: ${debugOpt(f.minAmount)}, ` +
     `watch_only: ${variant(f.watchOnly)} }|${variant(sort)}`;
   let h = 0xcbf2_9ce4_8422_2325n;
   for (const b of new TextEncoder().encode(debug)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x0100_0000_01b3n);
@@ -339,7 +370,8 @@ function matches(r: TxRow, f: Filter, needle: string | null): boolean {
       !!r.address?.toLowerCase().includes(needle) ||
       !!r.label?.toLowerCase().includes(needle) ||
       (r.purpose?.kind === "usernameRegistration" && r.purpose.username.toLowerCase().includes(needle)) ||
-      shownNames(r).some((name) => name.includes(needle))
+      shownNames(r).some((name) => name.includes(needle)) ||
+      f.textTxids.includes(r.txid)
     );
   return true;
 }

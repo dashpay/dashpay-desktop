@@ -11,7 +11,7 @@ use super::*;
 use crate::history::TxEntry;
 
 const STEP: &str = "paddr/0/funding";
-const DAY: u64 = 24 * 60 * 60;
+pub(in crate::platform) const DAY: u64 = 24 * 60 * 60;
 
 fn status(fx: &Fixture) -> Option<DispatchState> {
     fx.s.leases.funding_status(fx.wallet, STEP)
@@ -63,7 +63,7 @@ fn credit(fx: &Fixture, coin: OutPoint) {
 }
 
 /// SPV and the wallet's scan synced to a block of `time`.
-fn synced_to(fx: &Fixture, time: u64) {
+pub(in crate::platform) fn synced_to(fx: &Fixture, time: u64) {
     scanned_to(fx, 1000);
     let mut tracker = fx.s.hub.tracker();
     tracker.set_tip_height(1000);
@@ -85,7 +85,7 @@ fn scanned_to(fx: &Fixture, height: u32) {
     });
 }
 
-fn settle(fx: &Fixture) {
+pub(in crate::platform) fn settle(fx: &Fixture) {
     (fx.engine).block_on(fx.s.settle_unsent_fundings(fx.wallet));
 }
 
@@ -575,6 +575,15 @@ fn an_add_short_of_coins_an_earlier_one_holds_names_that_one() {
         let alone = code(quote_of(&fx, &Arc::new(lib), 1_000_000));
         assert_ne!(alone, "platform.broadcast_unknown");
     }
+
+    let (fx, ..) = left_unknown(crate::events::unix_now());
+    let refused = CreditsError::MaxHeld {
+        reason: crate::platform::MaxHeldReason::Reserved,
+    };
+    let named = fx
+        .engine
+        .block_on(fund::or_stuck(&fx.s, fx.wallet, refused));
+    assert_eq!(named.code(), "platform.broadcast_unknown");
 }
 
 /// An add killed between its first signature and its lock's record stops

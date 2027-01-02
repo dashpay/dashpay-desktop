@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./base";
-import { authorize } from "../helpers";
+import { authorize, sendFromDash } from "../helpers";
 import { LONG_MALLORY_LINK, LONG_NAME, longBob, longBobNamed, longGrace, longMallory, namesCut, reachedByScroll, sheetOverruns } from "../sheetFits";
 import { openPhone, settle, tab } from "./phone";
 
@@ -19,6 +19,7 @@ async function openPay(page: Page, width: number, height: number, scale: string,
 }
 
 async function typeAmount(page: Page, amount: string) {
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").tap().catch(() => undefined);
   for (const k of amount) await page.getByTestId(key(k)).tap();
 }

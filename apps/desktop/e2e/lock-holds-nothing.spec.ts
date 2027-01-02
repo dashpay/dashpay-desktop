@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { FIXTURE_PASSPHRASE, type World } from "../src/fixture/scenarios";
+import { ALSO_IN_CORE } from "./alsoInCore";
 import { FIXTURE_NOW } from "../src/fixture/wallet";
-import { fixtureUrl, trackPageErrors } from "./helpers";
+import { fixtureUrl, trackPageErrors, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // A locked window holds nothing of the wallet: the lock screen stands in place of the pages, not
@@ -177,6 +178,7 @@ async function payHeld(page: Page) {
   await page.evaluate((address) => window.__dwFixture!.deliverLinks([{ kind: "pay", uri: { address, amount: 50_000_000, label: null, message: null, memo: null }, username: null }]), PAYEE);
   await expect(page.getByTestId("pay-address")).toHaveValue(PAYEE);
   await expect(page.getByTestId("pay-amount")).toHaveValue("0.50");
+  await sendFromDash(page);
   await expect(page.getByTestId("pay-continue")).toBeEnabled();
   await page.getByTestId("pay-continue").click();
   await page.getByTestId("pay-confirm-passphrase").fill(FIXTURE_PASSPHRASE);
@@ -299,6 +301,50 @@ test("an export the lock caught while it wrote the file says where it went after
   await expect(page.getByTestId("settings-export-done")).toBeVisible();
   await expect(page.getByTestId("settings-export-path")).toContainText("-descriptors.json");
   expect(errors).toEqual([]);
+});
+
+/** Writes Dash Core descriptors, which a lock catches, and holds the write; `fails`: it will. */
+async function exportCaughtByTheLock(page: Page, fails = false) {
+  await page.goto(fixtureUrl("locked", "light"));
+  await unlock(page);
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "navigate", route: "settings" }));
+  await page.getByTestId("settings-tabs-advanced").click();
+  await page.getByTestId("settings-export").click();
+  await page.getByTestId("settings-export-descriptors").click();
+  await page.getByTestId("settings-export-passphrase-field").fill(FIXTURE_PASSPHRASE);
+  const release = await page.evaluateHandle(() => window.__dwFixture!.hold("export_for_core", undefined, true));
+  if (fails) await page.evaluate(() => window.__dwFixture!.fail("export_for_core", "io"));
+  await page.getByTestId("settings-export-passphrase-submit").click();
+  await expect.poll(async () => (await calls(page)).includes("export_for_core")).toBe(true);
+  await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+  await expect(page.getByTestId("lock-field")).toBeVisible();
+  return release;
+}
+const FORMATS = ["dumpwallet", "descriptors", "walletdat"];
+
+test("an export still being written after the unlock shows its own format, and no other can be chosen", async ({ page }) => {
+  const release = await exportCaughtByTheLock(page);
+  await unlock(page);
+  await expect(page.getByTestId("settings-export-descriptors")).toHaveAttribute("aria-pressed", "true");
+  for (const format of FORMATS) await expect(page.getByTestId(`settings-export-${format}`)).toBeDisabled();
+  await expect(page.getByTestId("settings-export-core-note")).toHaveText(ALSO_IN_CORE);
+  await release.evaluate((r) => r());
+  await expect(page.getByTestId("settings-export-done")).toBeVisible();
+  await expect(page.getByTestId("settings-export-done-core-note")).toHaveText(ALSO_IN_CORE);
+});
+
+test("an export that fails behind the lock says so after the unlock, and can be tried again in any format", async ({ page }) => {
+  const release = await exportCaughtByTheLock(page, true);
+  await release.evaluate((r) => r());
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+  await unlock(page);
+  await expect(page.getByTestId("settings-export-sheet").getByRole("alert").filter({ hasText: /\S/ })).toBeVisible();
+  for (const format of FORMATS) await expect(page.getByTestId(`settings-export-${format}`)).toBeEnabled();
+  await page.evaluate(() => window.__dwFixture!.fail("export_for_core", null));
+  await page.getByTestId("settings-export-walletdat").click();
+  await page.getByTestId("settings-export-passphrase-field").fill(FIXTURE_PASSPHRASE);
+  await page.getByTestId("settings-export-passphrase-submit").click();
+  await expect(page.getByTestId("settings-export-path")).toContainText(".dat");
 });
 
 const SEED = "0f".repeat(64);

@@ -28,7 +28,7 @@ import { useModel } from "../onboarding/model";
 import { OnboardingModel, type OnboardingFlow, type OnboardingStep } from "../onboarding/onboarding";
 import { useT } from "../i18n";
 import { clearWelcomeIntent, saveWelcomeIntent, takeWelcomeIntent } from "../onboarding/welcomeIntent";
-import { saysHowToCopy } from "../settings/files";
+import { isCoreFile, saysHowToCopy } from "../settings/files";
 import { BackupMade, BackupOf, ListedBackupRows, OlderBackup, useBackupWallets } from "./settings/ListedBackups";
 import { bip39PassphraseProblem } from "../onboarding/passphrase";
 import { RecoveryText } from "../onboarding/recovery";
@@ -804,6 +804,11 @@ function FileDetails({ model, network }: { model: OnboardingModel; network: stri
                 {t("settings.backups.files.walletDatCopy")}
               </p>
             )}
+            {isCoreFile(plan.kind) && (
+              <p className="form-hint" role="note" data-testid="restore-file-also-in-core">
+                {t("settings.backups.files.alsoInCore")}
+              </p>
+            )}
             {plan.passphrase && (
               <div className="form-field">
                 <label htmlFor={`${id}-pass`}>{t(backup ? "onboarding.file.backupPassphrase" : "onboarding.file.walletDatPassphrase")}</label>
@@ -1259,12 +1264,13 @@ function RestoreAdvanced({ model }: { model: OnboardingModel }) {
 function FirstUsed({ model }: { model: OnboardingModel }) {
   const t = useT();
   const id = useId();
+  const compact = useCompact();
   if (!model.phone) return null;
   const day = model.scanStart === "date" ? model.scanDate : "";
   return (
     <div className="form-field first-used">
       <span id={id}>{t("onboarding.options.firstUsed")}</span>
-      <span className="first-used-field">
+      <span className="first-used-field" onBlur={compact ? undefined : () => model.leftScanDate()}>
         <DateField
           label={t("onboarding.options.firstUsed")}
           labelledBy={id}
@@ -1288,6 +1294,7 @@ function FirstUsed({ model }: { model: OnboardingModel }) {
       <p className="form-hint" id={`${id}-hint`}>
         {t("onboarding.options.firstUsedHint")}
       </p>
+      {compact && model.birthDateError && <p className="form-problem" role="alert">{model.birthDateError}</p>}
     </div>
   );
 }
@@ -1313,7 +1320,7 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
   const [dateTouched, setDateTouched] = touched;
   const { locale } = useBackend();
   const compact = useCompact();
-  const datePending = scan === "date" && model.scanDate === "" && !dateTouched;
+  const datePending = scan === "date" && ((!model.birthDateValid && !model.birthDateError) || (model.scanDate === "" && !dateTouched));
   // A phone's date is on the phrase's own screen (`FirstUsed`).
   const dated = model.phone && scan === "date" ? parseDay(model.scanDate) : null;
   return (
@@ -1330,10 +1337,17 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
           data-testid="restore-core-compat"
           checked={coreCompat}
           disabled={model.entry.coreOnly}
+          aria-describedby={coreCompat && !model.entry.coreOnly ? `${id}-also-in-core` : undefined}
           onChange={(e) => model.setCoreCompatible(e.target.checked)}
         />
         {t("onboarding.options.coreCompat")}
       </label>
+      {/* A phrase that only Dash Core takes says it under the phrase. */}
+      {coreCompat && !model.entry.coreOnly && (
+        <p id={`${id}-also-in-core`} className="form-hint" role="note" data-testid="restore-option-also-in-core">
+          {t("settings.backups.files.alsoInCore")}
+        </p>
+      )}
       <div className="scan-start" role="group" aria-labelledby={`${id}-scan-title`}>
         <span id={`${id}-scan-title`} className="scan-start-title">
           {t("onboarding.options.scanFrom")}
@@ -1350,7 +1364,17 @@ function RestoreOptionsFields({ model, touched }: { model: OnboardingModel; touc
         )}
         {scan === "date" && !model.phone && (
           // A computer's field counts as touched once left; a narrow window's opens a sheet, so only a pick does.
-          <span className="scan-date" onBlur={compact ? undefined : () => setDateTouched(true)}>
+          <span
+            className="scan-date"
+            onBlur={
+              compact
+                ? undefined
+                : () => {
+                    setDateTouched(true);
+                    model.leftScanDate();
+                  }
+            }
+          >
             <DateField
               label={t("onboarding.options.dateLabel")}
               placeholder={t("onboarding.options.dateLabel")}

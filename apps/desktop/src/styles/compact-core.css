@@ -509,12 +509,12 @@
 }
 
 @container (max-width: 18em) {
-  [data-layout="compact"] [data-testid="tx-detail"] .detail-row:not(:is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"])) {
+  [data-layout="compact"] [data-testid="tx-detail"] .detail-row:not(:is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"])) {
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--dw-space-xxxs);
   }
 
-  [data-layout="compact"] [data-testid="tx-detail"] .detail-row:not(:is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"])) > .detail-value {
+  [data-layout="compact"] [data-testid="tx-detail"] .detail-row:not(:is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"])) > .detail-value {
     justify-content: flex-start;
     text-align: start;
   }
@@ -545,12 +545,12 @@
 
 /* The contact, or the swap, takes the row's width under its label: beside it, its icon and button
    leave the name or the amounts a few letters. */
-[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"]) {
+[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"]) {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--dw-space-xs);
 }
 
-[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"]) .detail-value {
+[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-contact"], [data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"]) .detail-value {
   justify-content: flex-start;
   text-align: start;
 }
@@ -560,12 +560,12 @@
   min-width: 0;
 }
 
-/* View swap goes under the amounts where it would part one from its unit. */
-[data-layout="compact"] [data-testid="tx-detail"] [data-testid="tx-detail-swap"] .tx-detail-contact {
+/* View swap and Show gift card go under the amounts where they would part one from its unit. */
+[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"]) .tx-detail-contact {
   flex-wrap: wrap;
 }
 
-[data-layout="compact"] [data-testid="tx-detail"] [data-testid="tx-detail-swap"] .tx-detail-contact-names {
+[data-layout="compact"] [data-testid="tx-detail"] :is([data-testid="tx-detail-swap"], [data-testid="tx-detail-gift-card"]) .tx-detail-contact-names {
   flex-basis: 10.5em;
 }
 
@@ -1281,7 +1281,7 @@
   margin-top: var(--dw-space-xxl);
 }
 
-[data-layout="compact"] .onboarding[data-hero] :is(.onboarding-title, .onboarding-advanced, .onboarding-advanced .check-row, .network-picker, .form-problem):not(.sheet *) {
+[data-layout="compact"] .onboarding[data-hero] :is(.onboarding-title, .onboarding-text, .onboarding-advanced, .onboarding-advanced .check-row, .network-picker, .form-problem):not(.sheet *) {
   color: var(--dw-role-text-on-hero);
 }
 

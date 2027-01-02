@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { MAIN_PHRASE } from "../../src/fixture/vault";
 import { seriousAxeViolations } from "../axe";
-import { trackPageErrors } from "../helpers";
+import { trackPageErrors, sendFromDash } from "../helpers";
 import { backUpNow, fromMore, leaveAndReturn, openActivity, openPhone, settle, tab } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN, refusedPin } from "./pin";
 
@@ -681,11 +681,17 @@ test.describe("onboarding", () => {
 });
 
 /** Send 0.25 DASH to a sample address up to the review sheet, once Send takes a press. */
-async function toReview(page: Page) {
+async function toReview(page: Page, closeKeypad = false) {
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-amount").waitFor();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  if (closeKeypad) {
+    await page.getByTestId("amount-keypad").waitFor();
+    await page.getByRole("banner").getByText("Send", { exact: true }).tap();
+    await expect(page.getByTestId("amount-keypad")).toHaveCount(0);
+  }
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();
@@ -726,7 +732,8 @@ test.describe("credential prompts", () => {
   test("hardware keyboard never enters PIN digits while the pad is scrolled off screen (#2486)", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 340 });
     await openPhone(page, "funded", "light", "&unlock=pin-nobio&textScale=1.3");
-    await toReview(page);
+    // The amount's keypad opens by itself, and leaves only Review in sight on a screen this low.
+    await toReview(page, true);
     await expect(page.getByTestId("pay-confirm-pin-keys")).toBeVisible();
     // Scroll the review sheet to the top so the PIN pad sits below the fold.
     await page.getByTestId("pay-confirm").locator(".sheet-body").evaluate((el) => {

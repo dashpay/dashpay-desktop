@@ -11,6 +11,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use key_wallet::bip32::DerivationPath;
 
 use super::*;
+use crate::platform::MaxHeldReason;
 use crate::platform::shielded::{MixedShieldQuote, ShieldOutcome};
 
 /// The `i`th coin of CoinJoin account 0 (regtest), worth `value`.
@@ -22,6 +23,7 @@ fn coin(i: u32, value: u64, fully_mixed: bool) -> DrainCoin {
         fully_mixed,
         confirmed: true,
         held: false,
+        held_reason: None,
     }
 }
 
@@ -85,7 +87,7 @@ fn a_drain_quote_takes_every_coin_and_names_the_fully_mixed_part() {
     let fx = Fixture::new(0);
     let lib = drainer(&fx, coins());
     let quote = quote_of(&fx, &lib).unwrap();
-    let fee = crate::fees::asset_lock_fee_bound(3);
+    let fee = crate::fees::asset_lock_drain_fee(3);
     assert_eq!(
         quote,
         MixedShieldQuote {
@@ -134,12 +136,37 @@ fn a_drain_plan_refuses_a_held_or_unconfirmed_coin_too_many_coins_or_too_little(
     );
     drain::plan_of(&many[..50], fee).unwrap();
     let min = fee / CREDITS_PER_DUFF + 1;
-    let at = |v: u64| vec![coin(0, v + crate::fees::asset_lock_fee_bound(1), true)];
+    let at = |v: u64| vec![coin(0, v + crate::fees::asset_lock_drain_fee(1), true)];
     assert_eq!(
         drain::plan_of(&at(min - 1), fee).unwrap_err(),
         ShieldedError::BelowMinimum { min, max: None }
     );
     drain::plan_of(&at(min), fee).unwrap();
+}
+
+#[test]
+fn plan_of_max_prioritizes_two_held_mixed_coins_in_either_order() {
+    let mut held = coins();
+    for (coin, reason) in held
+        .iter_mut()
+        .zip([MaxHeldReason::Reserved, MaxHeldReason::UserLocked])
+    {
+        coin.held = true;
+        coin.held_reason = Some(reason);
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            drain::plan_of_max(&held, 0).unwrap_err(),
+            ShieldedError::MaxHeld {
+                reason: MaxHeldReason::UserLocked
+            }
+        );
+        assert_eq!(
+            drain::plan_of(&held, 0).unwrap_err(),
+            ShieldedError::CoinsLocked
+        );
+        held.reverse();
+    }
 }
 
 /// A library that cannot spend from the key set refuses the drain before
@@ -636,7 +663,7 @@ fn the_repair_listing_holds_only_the_possibly_sent_moves() {
     );
     let cost = listed.repair.unwrap();
     assert_eq!((cost.mixed, cost.inputs, cost.total_duffs), (true, 2, sum));
-    assert!(cost.fee_duffs > 0 && cost.fee_duffs < 10_000, "{cost:?}");
+    assert!(cost.fee_duffs > 0 && cost.fee_duffs < 100_000, "{cost:?}");
     let tx = f.repair(Box::leak(listed.step.into_boxed_str()));
     let spent: std::collections::HashSet<OutPoint> =
         tx.input.iter().map(|i| i.previous_output).collect();
@@ -840,6 +867,17 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
     user.coin.user_locked = true;
     let mut reserved = mixed(6, true, cj);
     reserved.coin.reserved = true;
+    // The coin read marks an excluded coin reserved as well.
+    let mut excluded = mixed(10, true, cj);
+    excluded.coin.reserved = true;
+    excluded.coin.excluded = Some(crate::ExclusionReason::PendingUnproven);
+    // Dust protection's: not in the list at all, confirmed or not.
+    let mut dust = mixed(11, true, cj);
+    dust.coin.user_locked = true;
+    dust.coin.dust_locked = true;
+    let mut dust_arriving = dust.clone();
+    dust_arriving.coin.utxo.outpoint.txid = Txid::from_byte_array([12; 32]);
+    dust_arriving.coin.utxo.is_confirmed = false;
     let mut coinbase = mixed(8, true, cj);
     coinbase.coin.utxo.is_coinbase = true;
     coinbase.coin.utxo.height = 150;
@@ -848,7 +886,11 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
     let view = MixView {
         height: 200,
         coins: vec![
-            mixed(1, true, cj),
+            {
+                let mut denomination = mixed(1, true, cj);
+                denomination.coin.counted_denomination = true;
+                denomination
+            },
             mixed(2, false, "m/44'/1'/0'/0/1"),
             pending,
             locked_ix,
@@ -858,12 +900,30 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
             mixed(7, true, "m/9'/1'/5'/5'/0"),
             coinbase,
             mature,
+            excluded,
+            dust,
+            dust_arriving,
         ],
         balances: CoinJoinBalances::default(),
         total: 0,
         average_rounds: 0.0,
+        masternode_held: HashSet::new(),
     };
-    let got: Vec<(u8, bool, bool, bool)> = drain::drain_coins_of(view, dashcore::Network::Testnet)
+    let coins = drain::drain_coins_of(view, dashcore::Network::Testnet);
+    let reasons: Vec<(u8, MaxHeldReason)> = coins
+        .iter()
+        .filter_map(|c| Some((c.outpoint.txid.to_byte_array()[0], c.held_reason?)))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            (5, MaxHeldReason::UserLocked),
+            (6, MaxHeldReason::Reserved),
+            (7, MaxHeldReason::Unavailable),
+            (10, MaxHeldReason::Unavailable),
+        ]
+    );
+    let got: Vec<(u8, bool, bool, bool)> = coins
         .iter()
         .map(|c| {
             let n = c.outpoint.txid.to_byte_array()[0];
@@ -881,6 +941,7 @@ fn the_drain_reads_the_coinjoin_accounts_coins_and_what_holds_them() {
             (7, false, true, true),
             (8, true, false, false),
             (9, false, true, false),
+            (10, true, true, true),
         ]
     );
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # U-05 acceptance: the Tools tabs on the real engine against a dashd regtest chain (e2e-tauri/tools.ts).
 # Builds the app (production renderer, debug binary with the real engine) and dwcli as
-# scripts/e2e-tauri.sh does, then runs the Tools flow against dashd. Not in CI: it needs dashd. Needs a
+# scripts/e2e-tauri.sh does, then runs the Tools flow against dashd. CI runs it nightly. Needs a
 # private X display in $DISPLAY (xvfb-run, or `agent-gui start N` on agentbox), WebKitWebDriver,
 # tauri-driver (see scripts/e2e-tauri.sh), xdotool, and a dashd with dash-cli next to it:
 #

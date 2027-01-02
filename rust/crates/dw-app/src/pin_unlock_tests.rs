@@ -1887,8 +1887,7 @@ fn earlier_backups_follow_a_passphrase_and_never_a_pin() {
     );
     // Time for a run or a backup that should not happen.
     std::thread::sleep(Duration::from_secs(2));
-    // The move above backs up twice: a second file of the same minute would
-    // stand in the place of the next passphrase's.
+    // The move above backs up twice, so a second file may be there.
     if listed()
         .iter()
         .any(|p| !p.to_string_lossy().contains(".2020-"))
@@ -3482,7 +3481,7 @@ fn a_payments_prompt_says_the_payment_it_approves() {
         to.extend(more.as_array().cloned().unwrap_or_default());
         demo.ok(
             "draft_set_recipients",
-            json!({ "draft": draft, "recipients": to }),
+            json!({ "draft": draft, "recipients": to, "payee": null, "acceptEarlier": [] }),
         );
     };
     let purpose = |gets: u64, max: u64| json!({ "kind": "payment", "maxDuffs": max, "to": { "kind": "draft", "draft": draft, "receivedDuffs": gets } });
@@ -3574,7 +3573,7 @@ fn a_payments_prompt_says_what_its_review_says_the_payee_gets() {
         let draft = demo.ok("new_tx_draft", json!({ "walletId": wallet }));
         demo.ok(
             "draft_set_recipients",
-            json!({ "draft": draft, "recipients": [{ "address": TO, "amount": amount, "subtractFeeFromAmount": subtract_fee, "label": null, "message": null }] }),
+            json!({ "draft": draft, "recipients": [{ "address": TO, "amount": amount, "subtractFeeFromAmount": subtract_fee, "label": null, "message": null }], "payee": null, "acceptEarlier": [] }),
         );
         draft
     };

@@ -12,9 +12,9 @@ import { DEFAULT_PREFS, ui } from "../../app/ui";
 import { resetWizards, wizardFor } from "../../dashpay/wizard";
 import { installFixture } from "../../fixture";
 import { fundFor } from "../../platform/fund";
-import { shieldSending } from "../../shielded/arrivals";
+import { shieldArrivals, shieldSending } from "../../shielded/arrivals";
 import { resetShielded, shieldedFor } from "../../shielded/flow";
-import { LATE_MS, pendingFinisherFor, resetPendingFinishers } from "../../transfer/pendingFinish";
+import { LATE_MS, NEEDS_USER_RECHECK_MS, pendingFinisherFor, resetPendingFinishers } from "../../transfer/pendingFinish";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { appError } from "../../onboarding/testWorld";
 import { JoinDashPayPage } from "./JoinDashPay";
@@ -52,7 +52,7 @@ const SCANNING = { ...NO_SHIELDED, ready: false, scanning: true };
 const coin = (amount: number, over: Partial<Utxo> = {}): Utxo => ({
   outpoint: { txid: "7a".repeat(32), vout: 0 }, address: "yXbH3JxbVWgEzq6aZDyEbNQx5PtUfZvvXZ", amount, confirmations: 6, blockHeight: 1, timestamp: 1, instantLocked: true, chainLocked: true,
   userLocked: false, reserved: false, label: null, isChange: false, isCoinbase: false, coinjoinDenominated: false, coinjoinRounds: null, coinjoinAccount: false, spendable: true, assetLockSpendable: true, excluded: null,
-  pendingUnproven: false, receivedUnconfirmed: false, ...over,
+  pendingUnproven: false, dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false, ...over,
 });
 const LOCKED = { userLocked: true, spendable: false, assetLockSpendable: false } as const;
 const UNSEEN = { confirmations: 0, blockHeight: null, instantLocked: false, chainLocked: false, spendable: false, assetLockSpendable: false } as const;
@@ -187,10 +187,193 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
       expect(has(step, "registration-receive")).toBe(false);
     });
 
-  it("in CoinJoin, which a window's Home shows apart from Dash", async () => {
+  const line = (html: string) => html.match(/data-testid="join-shortfall">([^<]*)</)?.[1]?.replaceAll("&#x27;", "'");
+  const mixed = (amount: number, over: Partial<Utxo> = {}) =>
+    coin(amount, { coinjoinAccount: true, coinjoinDenominated: true, coinjoinRounds: 4, assetLockSpendable: false, ...over });
+
+  it("offers the same move on Join and the payment step when the sweep covers the price", async () => {
     const app = start("empty-activity");
-    app.dash([coin(10_000_100, { coinjoinDenominated: true, coinjoinRounds: 4, assetLockSpendable: false })], 10_000_100);
-    expect(await app.settled()).toContain("in CoinJoin.");
+    app.dash([mixed(10_000_100)], 10_000_100);
+    const text = "Only unmixed Dash can pay for a username. Move mixed Dash back to your Dash wallet first.";
+    const html = await app.settled();
+    expect(line(html)).toBe(text);
+    expect(has(html, "join-move")).toBe(true);
+    app.step();
+    const step = await app.settled();
+    expect(step).toContain(`data-testid="registration-no-funds">${text}<`);
+    expect(has(step, "registration-move")).toBe(true);
+  });
+
+  it.each([1, 4])("explains a restored ordinary denomination after %i rounds without offering a CoinJoin sweep", async (rounds) => {
+    const app = start("empty-activity");
+    const restored = mixed(10_000_100, { coinjoinAccount: false, coinjoinRounds: rounds });
+    app.world.coinjoin.restoredOutpoints = [`${restored.outpoint.txid}:0`];
+    app.dash([restored], restored.amount);
+    const html = await app.settled();
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH that isn't mixed.");
+    expect(has(html, "join-receive")).toBe(true);
+  });
+
+  it.each(["pending", "locked", "reserved"])("does not wait for a %s denomination on an ordinary address that cannot fund registration", async (state) => {
+    const app = start("empty-activity");
+    const hold = state === "pending" ? UNSEEN : state === "locked" ? LOCKED : { reserved: true, spendable: false };
+    const restored = mixed(10_000_100, { coinjoinAccount: false, ...hold });
+    const key = `${restored.outpoint.txid}:0`;
+    app.world.coinjoin.restoredOutpoints = [key];
+    if (restored.reserved) app.world.coinjoin.heldOutpoints = [key];
+    app.dash([restored], state === "pending" ? 0 : restored.amount, state === "pending" ? restored.amount : 0);
+    const html = await app.settled();
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH that isn't mixed.");
+    expect(has(html, "join-receive")).toBe(true);
+  });
+
+  it.each([
+    [2_056_000, "join-receive"],
+    [2_056_281, "join-receive"],
+    [2_056_282, "join-move"],
+  ])("checks the sweep fee and the new funding input at %i unmixed duffs", async (plain, action) => {
+    const app = start("empty-activity");
+    app.dash([mixed(1_000_010), coin(plain, { outpoint: { txid: "81".repeat(32), vout: 0 } })], plain + 1_000_010);
+    const html = await app.settled();
+    expect(line(html)).toContain("Only unmixed Dash can pay for a username.");
+    expect(has(html, action)).toBe(true);
+  });
+
+  it.each(["mixing", "plan failed", "unconfirmed", "unconfirmed change"] as const)("waits for mixed Dash when %s, even with balances hidden", async (state) => {
+    const app = start("empty-activity");
+    const pending = state.startsWith("unconfirmed");
+    const coin = state === "unconfirmed change"
+      ? mixed(10_000_000, { ...UNSEEN, coinjoinDenominated: false, coinjoinRounds: 0, isChange: true })
+      : mixed(10_000_100, pending ? UNSEEN : {});
+    app.dash([coin], pending ? 0 : coin.amount, pending ? coin.amount : 0);
+    if (state === "mixing") {
+      app.world.coinjoin.settings.enabled = true;
+      app.world.coinjoin.mixers[walletId] = {
+        state: "mixing", status: { kind: "idle" }, stopReason: null, sessions: [], queueSize: 0,
+        progress: { overallPercent: 50, denominatedPercent: 100, partiallyMixedPercent: 50, mixedPercent: 50, averageRounds: 2 },
+      };
+    }
+    const plan = vi.spyOn(app.backend, "mixedCoinsSweepPlan");
+    if (state === "plan failed") plan.mockRejectedValue(appError("internal"));
+    const reason = pending ? "pending" : "in CoinJoin";
+    const text = "Only unmixed Dash can pay for a username. Your Dash can’t be used for this yet: ";
+    const html = await app.settled();
+    expect(line(html)).toBe(text + "0.10 tDASH " + reason + ".");
+    expect(off(html, "join-create")).toBe(true);
+    expect(plan).toHaveBeenCalledTimes(state === "plan failed" ? 1 : 0);
+    ui.set({ discreet: true });
+    expect(line(await app.settled())).toBe(text + "#.## " + reason + ".");
+    app.step();
+    const step = await app.settled();
+    expect(step).toContain(`data-testid="registration-no-funds">${text}#.## ${reason}.<`);
+    expect(off(step, "registration-next")).toBe(true);
+  });
+
+  it("asks for the shortfall when a tiny lock and all the mixed Dash would still fall short", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(1_000_010), coin(1_000, { ...LOCKED, outpoint: { txid: "81".repeat(32), vout: 0 } })], 1_001_010);
+    const html = await app.settled();
+    expect(line(html)).toBe("Only unmixed Dash can pay for a username. Add about 0.031 tDASH that isn't mixed.");
+    expect(has(html, "join-receive")).toBe(true);
+  });
+
+  it("waits for an incoming payment that covers the price together with a move", async () => {
+    const app = start("empty-activity");
+    const arriving = coin(2_100_000, { ...UNSEEN, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash([mixed(1_000_010), arriving], 1_000_010, arriving.amount);
+    const html = await app.settled();
+    expect(line(html)).toContain("0.021 tDASH pending.");
+    expect(off(html, "join-create")).toBe(true);
+  });
+
+  it.each(["locked", "reserved"])("a %s mixed coin waits instead of offering a move", async (reason) => {
+    const app = start("empty-activity");
+    const held = mixed(10_000_100, reason === "locked" ? LOCKED : { reserved: true, spendable: false });
+    if (held.reserved) app.world.coinjoin.heldOutpoints = [`${held.outpoint.txid}:0`];
+    app.dash([held], held.amount);
+    const html = await app.settled();
+    expect(line(html)).toContain("Your Dash can’t be used for this yet:");
+    expect(line(html)).toContain("Only unmixed Dash can pay for a username.");
+    expect(off(html, "join-create")).toBe(true);
+  });
+
+  it.each([
+    [5_000_000, "locked"],
+    [1_000, "locked"],
+    [5_000_000, "reserved"],
+  ] as const)("waits for a plain %i-duff %s coin even with enough movable Dash", async (amount, reason) => {
+    const app = start("empty-activity");
+    const held = coin(amount, { outpoint: { txid: "81".repeat(32), vout: 0 }, userLocked: reason === "locked", reserved: reason === "reserved", assetLockSpendable: false, spendable: false });
+    app.dash([mixed(10_000_100), held], 10_000_100 + amount);
+    const html = await app.settled();
+    expect(line(html)?.replace(/[\u2066-\u2069]/g, "")).toContain(`${amount === 1_000 ? "&lt;0.0001" : "0.05"} tDASH ${reason}.`);
+    expect(off(html, "join-create")).toBe(true);
+    expect(has(html, "join-move")).toBe(false);
+    app.step();
+    expect(await app.settled()).toContain(`data-testid="registration-no-funds">${line(html)}<`);
+  });
+
+  it.each([true, false])("counts movable CoinJoin change, with a locked denomination %s", async (locked) => {
+    const app = start("empty-activity");
+    const change = coin(10_000_000, { coinjoinAccount: true, coinjoinRounds: 0, assetLockSpendable: false, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash(locked ? [change, mixed(1_000_010, LOCKED)] : [change], locked ? 11_000_010 : 10_000_000);
+    const html = await app.settled();
+    expect(line(html)).toContain("Move mixed Dash back to your Dash wallet first.");
+    expect(has(html, "join-move")).toBe(true);
+  });
+
+  it("keeps the move button and its explanation while checking the plan again", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(10_000_100)], 10_000_100);
+    const before = await app.settled();
+    const plan = app.client.getQueryCache().getAll().find((q) => q.queryKey.includes("registrationMove"))!;
+    const again = plan.fetch();
+    expect(plan.state.fetchStatus).toBe("fetching");
+    const during = app.page();
+    await again;
+    expect(line(during)).toBe(line(before));
+    expect(has(during, "join-move")).toBe(true);
+  });
+
+  it("a sweep output that is itself a denomination cannot fund the asset lock", async () => {
+    const app = start("empty-activity");
+    const change = coin(10_000_100 + 340 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash([mixed(1_000_010), change], 10_000_440);
+    const html = await app.settled();
+    expect(has(html, "join-receive")).toBe(true);
+    expect(line(html)).toContain("Only unmixed Dash");
+  });
+
+  it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(1_000_010), coin(1_500_000, { outpoint: { txid: "81".repeat(32), vout: 0 } })], 2_500_010);
+    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. Add about 0.016 tDASH that isn't mixed.");
+    ui.set({ discreet: true });
+    expect(line(await app.settled())).toBe("Only unmixed Dash can pay for a username. You need about 0.031 tDASH that isn't mixed.");
+  });
+
+  it("the payment step for an identity explains the same move without naming a username", async () => {
+    const app = start("empty-activity");
+    app.dash([mixed(10_000_100)], 10_000_100);
+    app.step(true);
+    const step = await app.settled();
+    expect(step).toContain('data-testid="registration-no-funds">Only unmixed Dash can pay for an identity. Move mixed Dash back to your Dash wallet first.<');
+  });
+
+  it("a coin mixing holds, once on a phone: too little stays too little", async () => {
+    const { mobile } = device.info;
+    device.info.mobile = true;
+    try {
+      const app = start("empty-activity");
+      const held = coin(1_600_000, { coinjoinRounds: 0, reserved: true, spendable: false, assetLockSpendable: false });
+      app.dash([held], 1_600_000);
+      app.world.coinjoin.heldOutpoints = [`${held.outpoint.txid}:${held.outpoint.vout}`];
+      const html = await app.settled();
+      expect(html).toContain("to create a username.");
+      expect(has(html, "join-receive")).toBe(true);
+    } finally {
+      device.info.mobile = mobile;
+    }
   });
 
   it("too little even so: what to add", async () => {
@@ -515,6 +698,121 @@ describe("Dash on its way into Shielded counts as Shielded that waits", () => {
     expect(waits(await late.settled())).toBe(true);
     vi.setSystemTime(Date.now() + LATE_MS);
     expect(has(late.page(), "join-receive")).toBe(true);
+  });
+});
+
+describe("a move into Shielded that waits for the user's Finish", () => {
+  const SAYS = "Finish your move to Shielded. You can pay with it a few hours later.";
+  /** Opens with one such move of `duffs`: the vault asks for the passphrase, so the wallet can't finish it by itself. */
+  const asks = async (duffs?: number) => {
+    const app = start("empty-activity");
+    app.world.lock = { ...app.world.lock, encrypted: true, state: "unlocked" };
+    app.world.paymentAuth = true;
+    app.shields(duffs === undefined ? {} : { duffs });
+    app.finisher.update({ shields: app.world.pending.shielded!.pendingShields, funds: null, shieldReady: true });
+    await vi.waitFor(() => expect(app.finisher.transfers[0].state).toBe("needsUser"));
+    return app;
+  };
+
+  it("says so on the page, whose button opens the Shielded balance on Home, where its Finish is", async () => {
+    const app = await asks();
+    const html = await app.settled();
+    expect(html).toContain(SAYS);
+    expect(html).not.toContain("on its way to Shielded");
+    for (const id of ["join-create", "join-receive"]) expect(has(html, id)).toBe(false);
+    press.get("join-finish")!();
+    expect(ui.get()).toMatchObject({ route: "home", poolSheet: "shielded" });
+  });
+
+  it("and in the payment step, which nothing else would pay", async () => {
+    const app = await asks();
+    app.step();
+    const html = await app.settled();
+    expect(tag(html, "privacy-tip")).toContain('data-kind="finish"');
+    expect(html).toContain(SAYS);
+    expect(has(html, "privacy-shield-first")).toBe(false);
+    press.get("privacy-finish")!();
+    expect(ui.get()).toMatchObject({ route: "home", poolSheet: "shielded" });
+    expect(wizardFor(app.backend, walletId).step).toBeNull();
+  });
+
+  it("still once it is late: no Dash is asked for, and Home's own line has its Finish", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = await asks();
+    await app.settled();
+    vi.setSystemTime(Date.now() + LATE_MS);
+    const html = app.page();
+    expect(html).toContain(SAYS);
+    expect(has(html, "join-receive")).toBe(false);
+    press.get("join-finish")!();
+    expect(ui.get()).toMatchObject({ route: "home", poolSheet: null });
+  });
+
+  it("also a late one this session sent that covers the price by less than the fee a lock is guessed to lose", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = start("empty-activity");
+    app.world.lock = { ...app.world.lock, encrypted: true, state: "unlocked" };
+    app.world.paymentAuth = true;
+    shieldSending(walletId, 3_000_000)({ txid: TXID, state: { kind: "proofWaiting" } } as never);
+    app.shields({ duffs: 3_210_000 });
+    app.finisher.update({ shields: app.world.pending.shielded!.pendingShields, funds: null, shieldReady: true });
+    await vi.waitFor(() => expect(app.finisher.transfers[0].state).toBe("needsUser"));
+    await app.settled();
+    vi.setSystemTime(Date.now() + LATE_MS);
+    const html = app.page();
+    expect(has(html, "join-finish")).toBe(true);
+    expect(has(html, "join-receive")).toBe(false);
+  });
+
+  it("also while the wallet looks again whether the passphrase is still asked for, and when a status read fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = await asks();
+    await app.settled();
+    let answer = () => {};
+    app.backend.lockStatus = () => new Promise((resolve) => (answer = () => resolve(app.world.lock)));
+    vi.setSystemTime(Date.now() + NEEDS_USER_RECHECK_MS);
+    app.finisher.update({ shields: app.world.pending.shielded!.pendingShields, funds: null, shieldReady: true });
+    expect(has(app.page(), "join-finish")).toBe(true);
+    answer();
+    await vi.waitFor(() => expect(shieldArrivals(walletId).moves.some((m) => m.state === "running")).toBe(false));
+    for (const more of [0, LATE_MS]) {
+      vi.setSystemTime(Date.now() + more);
+      app.finisher.update({ shields: null, funds: null, shieldReady: false });
+      expect(has(app.page(), "join-finish"), `${more}`).toBe(true);
+    }
+  });
+
+  for (const late of [false, true])
+    for (const [name, landed, open, says] of [
+      ["enough by itself: that is waited for, not the Finish", 3_190_000, 2_000_000, "unknown"],
+      ["enough only together: the Finish", 1_990_000, 2_000_000, "finish"],
+      ["the one to finish enough by itself: the Finish", 100_000, 5_000_000, "finish"],
+      ["too little together: Dash to add", 100_000, 1_000_000, "add"],
+    ] as const)
+      it(`beside an earlier move that landed${late ? ", late" : ""}, ${name}`, async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const app = await asks(open);
+        await app.settled();
+        if (late) vi.setSystemTime(Date.now() + LATE_MS);
+        shieldSending(walletId, landed)({ txid: "e".repeat(64), state: { kind: "applied", balance: "0" } });
+        const html = app.page();
+        expect(["join-create", "join-finish", "join-receive"].filter((id) => has(html, id))).toEqual([{ unknown: "join-create", finish: "join-finish", add: "join-receive" }[says]]);
+        app.step();
+        const step = await app.settled();
+        expect(has(step, "privacy-finish")).toBe(says === "finish");
+        expect(step.includes("on its way to Shielded")).toBe(says === "unknown");
+      });
+
+  it("never where finishing it would still be too little, nor beside a Dash wallet that pays", async () => {
+    const small = await asks(1_000_000);
+    expect(has(await small.settled(), "join-receive")).toBe(true);
+    clearMocks();
+    resetPendingFinishers();
+    const enough = await asks();
+    enough.dash([coin(5_000_000)], 5_000_000);
+    const html = await enough.settled();
+    expect(html).not.toContain('data-testid="join-shortfall"');
+    expect(has(html, "join-create")).toBe(true);
   });
 });
 

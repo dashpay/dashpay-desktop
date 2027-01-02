@@ -42,8 +42,29 @@ afterEach(() => {
 
 describe("Dash wallet coins held until a rescan", () => {
   it("Transfer (shield, Add to Platform) names the hold when the coin list is refused", () => {
-    expect(coreUnavailable(pools({ rescanHold: true }))).toBe(HELD());
-    expect(coreUnavailable(pools())).toBeNull();
+    expect(coreUnavailable(pools({ rescanHold: true }), fmt)).toBe(HELD());
+    expect(coreUnavailable(pools(), fmt)).toBeNull();
+  });
+
+  it("Transfer says how much is locked or held when nothing is free, and where to unlock what the person locked", () => {
+    const row = { amount: 200, coinjoinDenominated: false, reserved: false, userLocked: false, dustLocked: false, masternodeHeld: false, coinjoinAccount: false, pendingUnproven: false, excluded: null, confirmations: 6, instantLocked: false };
+    const said = (...coins: object[]) => coreUnavailable(pools({ coreCoinRows: coins.map((c) => ({ ...row, ...c })) as unknown as Pools["coreCoinRows"] }), fmt);
+    const [locked, reserved, dust] = [{ userLocked: true }, { amount: 300, reserved: true }, { amount: 5, userLocked: true, dustLocked: true }];
+    const UNLOCK = "You can unlock coins in Coin selection.";
+    expect(said(locked)).toBe(`200 stays in your Dash wallet because it's locked or held. ${UNLOCK}`);
+    expect(said(reserved)).toBe("300 stays in your Dash wallet because it's locked or held.");
+    expect(said(locked, reserved, dust)).toBe(`500 stays in your Dash wallet because it's locked or held. ${UNLOCK}`);
+    // One that dust protection keeps out is nothing at all.
+    expect(said(dust)).toBe("Nothing in your Dash wallet to move yet.");
+    expect(said({ excluded: "pendingUnproven" })).toBe("Your Dash is locked or held for another payment.");
+    // What a masternode or a payment holds too can't be unlocked.
+    for (const also of [{ masternodeHeld: true }, { reserved: true }]) expect(said({ ...locked, ...also })).toBe("200 stays in your Dash wallet because it's locked or held.");
+    // Beside mixed coins it is still said; a coin on the CoinJoin account is none of it.
+    expect(said(locked, { coinjoinDenominated: true })).toBe(said(locked));
+    expect(said({ ...locked, coinjoinAccount: true })).toBe("No Dash is available to move yet.");
+    // Dash that arrives comes first: it can move soon.
+    expect(said(locked, { confirmations: 0 })).toBe("Your Dash is still confirming. You can move it in a moment.");
+    expect(said({ coinjoinDenominated: true }, { confirmations: 0 })).toBe("Your Dash is still confirming. You can move it in a moment.");
   });
 
   it("the top-up's Dash wallet source names the hold, and its refusal routes to Repair", () => {

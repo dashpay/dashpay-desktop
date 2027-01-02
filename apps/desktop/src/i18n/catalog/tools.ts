@@ -308,8 +308,8 @@ export const tools = {
       other: "Repair sends the move's {count} mixed coins ({total}) back to your wallet's main balance, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
     },
     shieldRepairMain: {
-      one: "Repair sends the one spendable coin of your main balance ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
-      other: "Repair sends all {count} spendable coins of your main balance ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
+      one: "Repair sends one coin ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
+      other: "Repair sends {count} coins ({total}) back to your wallet, at a network fee of {fee}. You can move Dash into Shielded again once that payment is confirmed.",
     },
     /** `shieldRepairMixed`/`shieldRepairMain` where this version cannot send from Shielded, so moves into it stay off. */
     shieldRepairMixedSpendsOff: {
@@ -317,16 +317,16 @@ export const tools = {
       other: "Repair sends the move's {count} mixed coins ({total}) back to your wallet's main balance, at a network fee of {fee}.",
     },
     shieldRepairMainSpendsOff: {
-      one: "Repair sends the one spendable coin of your main balance ({total}) back to your wallet, at a network fee of {fee}.",
-      other: "Repair sends all {count} spendable coins of your main balance ({total}) back to your wallet, at a network fee of {fee}.",
+      one: "Repair sends one coin ({total}) back to your wallet, at a network fee of {fee}.",
+      other: "Repair sends {count} coins ({total}) back to your wallet, at a network fee of {fee}.",
     },
     resolveStuckShieldMixed: {
       one: "Send the move's mixed coin ({total}) back to your wallet's main balance? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
       other: "Send the move's {count} mixed coins ({total}) back to your wallet's main balance? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
     },
     resolveStuckShieldMain: {
-      one: "Send the one spendable coin of your main balance ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
-      other: "Send all {count} spendable coins of your main balance ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
+      one: "Send one coin ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
+      other: "Send {count} coins ({total}) back to your wallet? You pay a network fee of {fee}. Whether the move's payment reached the network is settled either way.",
     },
     resolvedShield: "The coins were sent back to your wallet (transaction {txid}). You can move Dash into Shielded again once it confirms.",
     /** `resolvedShield` where this version cannot send from Shielded, so moves into it stay off. */
@@ -527,6 +527,16 @@ export const tools = {
       grantExceeded: "The amount is more than was authorized. Please try again.",
       noPeers: "No peers are connected. Try again when the wallet is connected to the network.",
       broadcastRejected: "The network rejected the transaction.",
+      /** After "Transaction broadcast failed: ". "Pending" is the status Activity shows for the payment: use its word. Resend is a button in Activity; "holding" is the wallet keeping the coin back, not owning it. */
+      coinHeld: "The wallet is holding one of this payment's coins, so it can't be sent now. If this payment is pending in Activity, use Resend there.",
+      /** After Sign was pressed, on its own. */
+      coinHeldSign: "The wallet is holding one of this payment's coins, so it can't be signed now.",
+      /** After "Transaction broadcast failed: ". It can never be sent. */
+      coinSpent: "Another payment already spent one of this payment's coins, so it can't be sent.",
+      /** After "Transaction broadcast failed: ". Abandon is a button in Activity: only for a person who wants this payment instead of the other one. */
+      coinInUse: "Another payment that isn't confirmed yet uses one of this payment's coins, so only one of them can go through. To send this one instead, abandon the other one in Activity first.",
+      /** The other payment can't be abandoned, or Activity doesn't list it. */
+      coinInUseNoAbandon: "Another payment that isn't confirmed yet uses one of this payment's coins, so this one can't be sent now.",
       heldUntilRestart:
         "The network rejected the transaction, so it was not sent. Its saved copy couldn't be removed: after you restart DashPay Desktop it's listed as pending in Activity and holds its coins until you abandon it there.",
       walletLocked: "Cannot sign inputs while wallet is locked.",

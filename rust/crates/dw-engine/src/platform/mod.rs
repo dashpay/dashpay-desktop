@@ -30,6 +30,7 @@ mod bringup;
 #[cfg(test)]
 mod close_unload_gate_tests;
 mod coin_choice;
+mod contact_addresses;
 mod contact_names;
 pub(crate) mod contact_payout;
 mod contacts;
@@ -64,7 +65,9 @@ pub mod keys_policy;
 #[cfg(test)]
 mod known_wallets_tests;
 pub mod lease;
-mod lock_inputs;
+#[cfg(test)]
+mod lock_fee_regtest_tests;
+pub(crate) mod lock_inputs;
 mod marketplace;
 pub(crate) mod money_gate;
 #[cfg(test)]
@@ -75,11 +78,13 @@ mod notifications;
 #[cfg(test)]
 mod notifications_tests;
 mod old_identity;
+mod open_sends;
 pub(crate) mod payment_locks;
 mod payment_sync;
 mod payments;
 #[cfg(test)]
 mod payments_tests;
+mod payout_blocks;
 mod platform_addresses;
 pub(crate) mod platform_fund;
 #[cfg(test)]
@@ -92,7 +97,9 @@ mod profile;
 #[cfg(test)]
 mod profile_tests;
 mod profiles;
+mod takeover;
 mod tips;
+pub use takeover::TakeoverCheck;
 pub use tips::{TipAddresses, TipBinding, TipChange, TipKind};
 pub(crate) mod protocol;
 pub(crate) mod provenance;
@@ -106,8 +113,21 @@ mod registration_look;
 pub(crate) mod registration_platform;
 mod registration_rows;
 mod registration_shielded;
+pub(crate) use payout_blocks::{PaidInBlock, paid_in_blocks};
 pub(crate) use registration_shielded::preserve_consumed_proofs;
+pub(crate) mod abandoned_payment;
+pub use abandoned_payment::AbandonedPayment;
 mod earlier_payment;
+pub use earlier_payment::KnownPayee;
+pub(crate) use earlier_payment::{
+    Admitted, Payee, admit_payee, admit_payee_past_locks, admit_under_lock,
+    forget_wallet as forget_earlier_payments, payee_paid, turn_to,
+};
+#[cfg(test)]
+pub(crate) use earlier_payment::{Makes, arrived_untold};
+#[cfg(test)]
+pub(crate) use open_sends::Sends;
+pub(crate) use open_sends::after_sends;
 #[cfg(test)]
 mod own_unlock_tests;
 #[cfg(test)]
@@ -131,6 +151,7 @@ mod shielded;
 mod shielded_bound;
 #[cfg(test)]
 mod shielded_close_tests;
+mod shielded_fundraising;
 #[cfg(test)]
 mod shielded_import_tests;
 pub(crate) mod shielded_invoice;
@@ -195,10 +216,10 @@ pub use contacts::{
     RequestOutcome, ScannedCode, ScannedContact,
 };
 pub use credits::{
-    CoreMax, CoreMaxArrivalBlock, CoreMaxShort, CostTable, CreditLevel, FundAmount, PendingTopUp,
-    StuckTopUpFunding, TopUpFromPlatformOutcome, TopUpFromPlatformQuote, TopUpOutcome, TopUpQuote,
-    TopUpState, WithdrawAmount, WithdrawOutcome, WithdrawQuote, WithdrawToPlatformOutcome,
-    WithdrawToPlatformQuote, Withdrawal, WithdrawalStatus,
+    CoreMax, CoreMaxArrivalBlock, CoreMaxShort, CostTable, CreditLevel, FundAmount, MaxHeldReason,
+    PendingTopUp, StuckTopUpFunding, TopUpFromPlatformOutcome, TopUpFromPlatformQuote,
+    TopUpOutcome, TopUpQuote, TopUpState, WithdrawAmount, WithdrawOutcome, WithdrawQuote,
+    WithdrawToPlatformOutcome, WithdrawToPlatformQuote, Withdrawal, WithdrawalStatus,
 };
 pub use dashpay::{BearerSecret, DashPay};
 pub use errors::{
@@ -250,13 +271,14 @@ pub use registration::{
 };
 pub use shielded::{
     EarlierPayment, EarlierState, FinishReview, HeldSpend, LaterPayment, MixedShieldQuote,
-    PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
+    PaidFrom, PaidSince, PaymentAnswer, PaymentArrival, PendingShield, SHIELDED_ACTIVATION_VERSION,
     ShieldOutcome, ShieldPayee, ShieldQuote, ShieldRepairCost, ShieldState, ShieldedAccount,
     ShieldedActivity, ShieldedActivityKind, ShieldedActivityStatus, ShieldedAddress,
-    ShieldedDirection, ShieldedInvoice, ShieldedPendingReason, ShieldedRefusal,
-    ShieldedScanProgress, ShieldedSendOptions, ShieldedSpendOutcome, ShieldedSpendQuote,
-    ShieldedSpendState, ShieldedStatus, ShieldedStoreClosed, ShieldedSyncInfo, ShieldedSyncWait,
-    StuckShieldFunding, UnrecordedSpend, UnresolvedSpend, UnshieldToPlatformOutcome,
+    ShieldedDirection, ShieldedFundraising, ShieldedInvoice, ShieldedPendingReason,
+    ShieldedRefusal, ShieldedScanProgress, ShieldedSendOptions, ShieldedSpendOutcome,
+    ShieldedSpendQuote, ShieldedSpendState, ShieldedStatus, ShieldedStoreClosed, ShieldedSyncInfo,
+    ShieldedSyncWait, ShieldedViewingKey, StuckShieldFunding, UnrecordedSpend, UnresolvedSpend,
+    UnshieldToPlatformOutcome,
 };
 pub use shielded_move::{
     MAX_TRANSITIONS, MAX_TRANSITIONS_OWN_KEY, ShieldedMost, ShieldedMoveOutcome, ShieldedMoveState,

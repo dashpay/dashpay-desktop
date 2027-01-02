@@ -4,13 +4,33 @@
 // dw-app's (`generated/commands.ts`): lane E2's network choice and Platform addresses (contract
 // m4-dashpay-engine §2.12, §8) and lane E1's shielded funds (§2.13), integrated at m4 v47.
 
-import { Said } from "./errorText";
-import type { ErrorData, FundAmount, ShieldedActivity, ShieldedCode } from "./generated/types";
+import { heldText, Said } from "./errorText";
+import type { Backend } from "./backend";
+import type { EarlierPayment, ErrorData, FundAmount, SendRouteView, ShieldPayee, ShieldedActivity, ShieldedCode } from "./generated/types";
 import { t } from "../i18n";
 
 /** Platform's credits per duff (dpp's `CREDITS_PER_DUFF`): what `PlatformAddressBalance.duffs` and
  * the shielded pool's figures use. */
 export const CREDITS_PER_DUFF = 1000n;
+
+/** A two-step payment (`SendRouteView`) still to finish or cancel. */
+export const routeOpen = (v: Pick<SendRouteView, "state">): boolean => v.state.kind === "moving" || v.state.kind === "ready";
+
+/** A Shielded payment's activity id as the earlier payments name it: written as a txid is, its bytes the other way round. */
+export const activityTxid = (id: string): string => (id.match(/../g) ?? []).reverse().join("");
+
+/** How long Send waits for `earlierPayments`: the engine's look takes 30 seconds at most, but starts only once another
+ * Shielded payment of the wallet has ended. */
+export const EARLIER_LOOK_MS = 45_000;
+
+/** The wallet's earlier payments to the person at `to`, or to `payee` alone; rejects where that takes longer than [`EARLIER_LOOK_MS`]. */
+export async function earlierPaymentsInTime(api: Pick<Backend, "earlierPayments">, walletId: string, to: string | null, payee: ShieldPayee | null): Promise<EarlierPayment[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the earlier payments were not read in time")), EARLIER_LOOK_MS);
+  });
+  return Promise.race([api.earlierPayments(walletId, to, payee), late]).finally(() => clearTimeout(timer));
+}
 
 /** A shield's or a fund's amount: `duffs` with the fee on top, or, for a Core Max (`all`), everything
  * in the Dash wallet's account 0 with the fee out of it. */
@@ -19,11 +39,17 @@ export function fundAmount(r: { duffs: number; all?: boolean }, coinSet?: string
   return coinSet ? { kind: "quotedAll", coinSet } : { kind: "all" };
 }
 
+export interface RefusalMasks {
+  chain?: import("../format/amount").Chain;
+  balance?: string;
+  needed?: string;
+}
+
 /** The refusals only a Core Max meets (`shielded.*` or `credits.*`): mixing, another move of the coins,
  * coins changed since the quote. With `max` (the request was a Core Max) also its own words for a
  * locked coin, for more than 50 coins and for a lock below the smallest amount (`duffs` formats its
  * figures). `null`: another refusal. */
-export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => string): string | null {
+export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => string, mask?: string): string | null {
   if (typeof e !== "object" || e === null || !("code" in e) || typeof e.code !== "string") return null;
   // A Max's grant is exactly its quote's total: coins that grew since then exceed it.
   if (max && e.code === "platform.grant_exceeded") return t("transfer.maxChanged");
@@ -38,22 +64,45 @@ export function coreMaxRefusal(e: unknown, max: boolean, duffs: (d: number) => s
     case "coins_changed":
       return t("transfer.maxChanged");
     case "coins_locked":
-      return max ? t("transfer.maxLocked") : null;
+      if (!max || data?.kind !== "reason") return null;
+      switch (data.reason) {
+        case "userLocked":
+          return t("transfer.maxLocked");
+        case "reserved":
+          return t("transfer.maxReserved");
+        case "denomination":
+          return t("transfer.maxDenomination");
+        default:
+          return t("transfer.maxUnavailable");
+      }
     case "too_many_inputs":
       return max && data?.kind === "number" ? t("transfer.maxTooMany", { count: String(data.value) }) : null;
-    case "below_minimum":
+    case "below_minimum": {
       if (!max || data?.kind !== "maxMinimum") return null;
-      if (data.duffs > 0) return t("transfer.maxBelowMinimum", { amount: duffs(data.duffs), min: duffs(data.min) });
-      if (data.arrivingBlock === "held") return t("transfer.maxLocked");
-      if (data.arrivingDuffs > 0) {
-        const key = data.arrivingClears ? "transfer.maxAllArriving" : data.arrivingBlock === "inputCap" ? "transfer.maxArrivingCantMove" : "transfer.maxArrivingTooSmall";
-        return t(key, { arriving: duffs(data.arrivingDuffs) });
-      }
-      if (data.otherArrivingDuffs > 0) return t("transfer.maxArrivingCantMove", { arriving: duffs(data.otherArrivingDuffs) });
-      return t(data.leftDuffs > 0 ? "transfer.maxNothing" : "transfer.maxEmpty");
+      const short = maxShortKey(data);
+      // Nothing else there: the held Dash is all there is to say.
+      if (short === "transfer.maxEmpty" && data.heldDuffs > 0) return maxHeldText(data, (d) => mask ?? duffs(d));
+      const said = t(short, { amount: mask ?? duffs(data.duffs), min: duffs(data.min), arriving: mask ?? duffs(data.arrivingDuffs || data.otherArrivingDuffs) });
+      return [said, heldText(data.heldDuffs, data.heldReason, duffs, mask)].filter(Boolean).join(" ");
+    }
     default:
       return null;
   }
+}
+
+/** What a Max below the smallest amount would move, or why it moves nothing. */
+function maxShortKey(data: ErrorData & { kind: "maxMinimum" }) {
+  if (data.duffs > 0) return "transfer.maxBelowMinimum";
+  if (data.arrivingBlock === "held") return "transfer.maxArrivingHeld";
+  if (data.arrivingDuffs > 0) return data.arrivingClears ? "transfer.maxAllArriving" : data.arrivingBlock === "inputCap" ? "transfer.maxArrivingCantMove" : "transfer.maxArrivingTooSmall";
+  if (data.otherArrivingDuffs > 0) return "transfer.maxArrivingCantMove";
+  return data.leftDuffs > 0 ? "transfer.maxNothing" : "transfer.maxEmpty";
+}
+
+/** What Max leaves in the Dash wallet because it's locked or held, with the way to unlock what the person locked. */
+export function maxHeldText(max: { heldDuffs: number; heldReason?: string }, amount: (d: number) => string): string {
+  const stays = t("transfer.maxHeld", { amount: amount(max.heldDuffs) });
+  return max.heldReason === "userLocked" ? `${stays} ${t("transfer.maxHeldUnlock")}` : stays;
 }
 
 /** Whole duffs in `credits` (a decimal string). */

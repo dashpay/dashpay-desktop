@@ -206,6 +206,9 @@ jobs:
       - name: Which jobs main and a pull request run, how a red main is reported, the fee test check and the build pool's room (docs/ci.md, "Main", "Runners")
         working-directory: .
         run: ci/github/main-suite-test.sh && ci/github/main-result-test.sh && ci/github/nightly-result-test.sh && ci/github/build-pool-test.sh && ci/github/pr-jobs-test.sh && ci/github/playwright-files-test.sh && ci/github/side-by-side-test.sh
+      - name: What the daily audit of the npm packages fails for
+        working-directory: .
+        run: ci/github/npm-audit-test.sh
       - name: How scripts/fuzz.sh runs its targets at once
         working-directory: .
         run: ci/github/fuzz-test.sh
@@ -488,7 +491,10 @@ jobs:
     needs: [changes, lint, rust-linux-build, rust-linux-shard, rust-linux-integration, fee-bounds, desktop-renderer]
     if: ${{ always() && (github.event_name == 'pull_request' || !(needs.changes.result == 'success' && needs.changes.outputs.rust == 'false')) }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    # In a run that a newer head cancelled, the result job would still wait for a machine, and the newer run for it. There
+    # `fromJSON` is given no JSON on purpose: the job then ends at once and leaves no check at all, neither green nor
+    # skipped, so a required one stays unmet (docs/ci.md, "Runners").
+    timeout-minutes: ${{ github.event_name == 'pull_request' && contains(needs.*.result, 'cancelled') && fromJSON('a cancelled run') || 10 }}
     steps:
       - name: Require every job this run needs
         env:
@@ -555,6 +561,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm tokens:check
       - run: pnpm typecheck
+      # A few seconds. What it knows and why that is right: apps/desktop/scripts/lint-known.txt.
+      - run: pnpm lint
       # Vitest stops a test after 5 seconds by default, too soon for the pool's slowest host.
       - run: pnpm test --testTimeout=${{ runner.environment == 'self-hosted' && '30000' || '5000' }}
       # Each Playwright spec's imports, loaded as a fresh worker loads that spec first: a spec that
@@ -725,8 +733,9 @@ jobs:
     name: iOS compile (phone app)
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !(needs.changes.result == 'success' && needs.changes.outputs.ios == 'false') }}
-    runs-on: macos-26
-    timeout-minutes: 60
+    # The same Xcode as on macos-26. Compiling takes twice as long, but GitHub has more of these machines free (docs/ci.md).
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

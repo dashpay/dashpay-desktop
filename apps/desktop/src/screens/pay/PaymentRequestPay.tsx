@@ -169,7 +169,7 @@ export function useRequestDraft(
 /** The request's outputs as the confirm sheet's recipients, in its order. */
 export function requestSpec(request: Bip70Request): DraftSpec | null {
   const [first, ...rest] = request.outputs.map((o) => ({ address: o.address, amount: o.amount, subtractFeeFromAmount: false, label: null, message: null }));
-  return first ? draftSpec(first, DEFAULT_ADVANCED, rest) : null;
+  return first ? draftSpec(first, null, DEFAULT_ADVANCED, rest) : null;
 }
 
 /** What the page shows for the request, before any sheet. */
@@ -421,7 +421,7 @@ export function PaymentRequestPay({ link, opened: openedAs, walletId, network }:
   const live = request !== null && requestLive(request.expiresAt, nowMs);
   const spec = useMemo(() => (request ? requestSpec(request) : null), [request]);
   const settled = request !== null && request.paidTxid !== null;
-  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held || settled || !live || watchOnly, shown, `bip70:${request?.id ?? ""}:${funds.choice}`);
+  const { estimate, general, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held || settled || !live || watchOnly, shown, `bip70:${request?.id ?? ""}:${funds.choice}:${funds.comes}`);
   // A link can open the app: a request refused before Shielded was read is estimated again once it is, once for each
   // reading (an estimate that runs again is no error meanwhile, so the refusal alone would ask forever).
   const { data: shielded } = useShieldedStatus(walletId, true, estimate.isError);

@@ -360,6 +360,8 @@ const HANDOFF_PREFIX: &str = "coinjoin.handoff.";
 pub(crate) const TRACKED_WALLET_KEY: &str = "coinjoin.handoff_tracked";
 const TRACKED_ORIGIN_PREFIX: &str = "coinjoin.handoff_origin.";
 pub(crate) const RETURN_PREFIX: &str = "coinjoin.return.";
+/// The rate a sweep of mixed coins pays.
+pub(crate) const SWEEP_FEE_PER_KB: u64 = crate::send::MIN_FEE_PER_KB;
 
 fn handoff_key(outpoint: OutPoint) -> String {
     format!("{HANDOFF_PREFIX}{outpoint}")
@@ -1052,6 +1054,8 @@ pub(crate) struct MixView {
     pub balances: CoinJoinBalances,
     pub total: u64,
     pub average_rounds: f32,
+    /// The coins held for a masternode ([`crate::coins::CoinSnapshot`]).
+    pub masternode_held: HashSet<OutPoint>,
 }
 
 impl MixView {
@@ -1299,6 +1303,7 @@ fn compute_balances<'a>(
         balances: CoinJoinBalances::default(),
         total: 0,
         average_rounds: 0.0,
+        masternode_held: HashSet::new(),
     };
     let anonymizable = anonymizable_balance(&view.coins, network, true);
     let denoms: Vec<&MixViewCoin> = view.coins.iter().filter(|c| c.denominated()).collect();
@@ -1757,6 +1762,7 @@ impl NetworkSession {
             }
             (txs, used)
         };
+        let masternode_held = snapshot.masternode_held;
         let mut calc = RoundsCalculator::new(txs.as_ref());
         let mut view_coin = |coin: WalletCoin| {
             let path = paths.get(&coin.utxo.address).cloned();
@@ -1798,6 +1804,7 @@ impl NetworkSession {
             balances,
             total,
             average_rounds,
+            masternode_held,
         })
     }
 
@@ -2610,7 +2617,9 @@ impl NetworkSession {
         self.spends
             .reserve(wallet_id, owner, coins.iter().map(|c| c.coin.utxo.outpoint));
         drop(fence.take());
-        match wallet.core().broadcast_transaction(&tx).await {
+        let _sending = self.hand_over.again();
+        let sent = self.handing(tx.txid(), wallet.core().broadcast_transaction(&tx));
+        match sent.await {
             Ok(txid) => {
                 self.hub.note_announced(txid);
                 if let Ok(manager) = self.manager() {
@@ -2711,6 +2720,14 @@ impl NetworkSession {
             }
         }
         Ok(false)
+    }
+
+    /// Tests: makes collaterals of the wallet's coins, as mixing does.
+    #[cfg(test)]
+    pub(crate) async fn makes_collaterals(&self, wallet_id: WalletId) -> Result<bool, EngineError> {
+        let mut fence = Some(self.coin_fence(wallet_id).await?);
+        let view = self.mix_view(fence.as_ref().unwrap()).await?;
+        (self.make_collateral_amounts(&mut fence, wallet_id, &view)).await
     }
 
     /// `CreateCollateralTransaction` (client.cpp:2149-2191): one random
@@ -3472,7 +3489,7 @@ impl NetworkSession {
             .collect();
         let values: Vec<u64> = coins.iter().map(MixViewCoin::value).collect();
         let max_inputs = sweep_max_inputs(self);
-        let fee = crate::send::MIN_FEE_PER_KB;
+        let fee = SWEEP_FEE_PER_KB;
         let mut chunks = match target {
             SweepTarget::Bip44 | SweepTarget::ReturnToCore => {
                 dw_coinjoin::recovery::plan_sweep_chunked(&values, fee, max_inputs)
@@ -4848,19 +4865,17 @@ fn sweep_max_inputs(_session: &NetworkSession) -> usize {
 
 /// Hands a signed sweep chunk to the network.
 async fn broadcast_sweep(
-    _session: &NetworkSession,
+    session: &NetworkSession,
     wallet: &platform_wallet::PlatformWallet,
     tx: &Transaction,
 ) -> Result<Txid, Box<platform_wallet::PlatformWalletError>> {
     #[cfg(test)]
-    if let Some(hook) = sweep_hooks(_session).broadcast {
+    if let Some(hook) = sweep_hooks(session).broadcast {
         return hook(tx);
     }
-    wallet
-        .core()
-        .broadcast_transaction(tx)
-        .await
-        .map_err(Box::new)
+    let _sending = session.hand_over.again();
+    let sent = session.handing(tx.txid(), wallet.core().broadcast_transaction(tx));
+    sent.await.map_err(Box::new)
 }
 
 /// How a sweep that stopped at a chunk's broadcast ends.
@@ -5923,6 +5938,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         };
         let network = dashcore::Network::Testnet;
         assert_eq!(view.funding_inputs(network, true), expected);
@@ -6131,6 +6147,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         };
         assert_eq!(view.denom_counts()[2], 3);
         assert_eq!(view.unconfirmed_denominated(), d);
@@ -6263,6 +6280,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         };
         let got = fully_mixed_candidates(&view);
         assert_eq!(got.len(), 1);
@@ -6289,6 +6307,7 @@ mod tests {
             balances: CoinJoinBalances::default(),
             total: 0,
             average_rounds: 0.0,
+            masternode_held: HashSet::new(),
         }
     }
 

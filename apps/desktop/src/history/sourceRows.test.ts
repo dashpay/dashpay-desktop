@@ -9,14 +9,14 @@ vi.mock("../onboarding/model", async (importOriginal) => {
   return { ...actual, useModel: <M,>(model: M) => model };
 });
 import type { Backend } from "../api/backend";
-import type { NetworkInfo, TxPurpose, TxRow, PlatformActivity, ShieldedActivity, ShieldedStatus } from "../api/generated/types";
+import type { GiftCardPayment, NetworkInfo, TxPurpose, TxRow, PlatformActivity, ShieldedActivity, ShieldedStatus } from "../api/generated/types";
 import { BackendContext, keys } from "../api/queries";
 import { namesAnyPayout, namesFrom } from "./payoutNames";
 import { SourceDetailSheet } from "../screens/SourceDetailSheet";
 import { TxGroups, TxTable, type RowContext } from "../components/history";
 import { display } from "../format/display";
 import { DEFAULT_PREFS } from "../app/ui";
-import { activityList, activityRowTitle, decorateActivityRow, detailArrived, detailRow, filterExtra, findSourceRecord, heldActivities, isMayLandRow, isReplacedRow, isSettledUnknownRow, mergeActivity, pendingFundTxids, pendingShieldDispatches, platformFundId, platformRow, rowFigure, rowSource, settledUnknownText, shieldArrived, shieldedRow, SourceRowText, sourceRowTitle, payoutNames, withPayoutNames, withShieldedLegs } from "./sourceRows";
+import { activityList, activityRowTitle, arrivalGap, decorateActivityRow, detailArrived, detailRow, filterExtra, findSourceRecord, heldActivities, isMayLandRow, isReplacedRow, isSettledUnknownRow, mergeActivity, pendingFundTxids, pendingShieldDispatches, platformFundId, platformRow, rowFigure, rowSource, settledUnknownText, shieldArrived, shieldedRow, SourceRowText, sourceRowTitle, payoutNames, withPayoutNames, withShieldedLegs, type ActivityRow } from "./sourceRows";
 import { creditsToDuffs } from "../api/pending";
 import { shieldLockSet } from "./shieldLocks";
 import { ownShieldedRows } from "./activityTypes";
@@ -100,6 +100,22 @@ describe("pending transfer labels", () => {
     expect(decorateActivityRow(platformRow(act("i")), none)).not.toHaveProperty("tag");
     expect(decorateActivityRow(platformRow(act("m", { kind: "moveToCore" })), none)).toMatchObject({ title: "Withdraw" });
     expect(decorateActivityRow(platformRow(act("m", { kind: "moveToCore" })), none)).not.toHaveProperty("tag");
+  });
+
+  it("names a payment that bought a gift card by its merchant, under the label the user gave it", () => {
+    const paid = core("abc123", -100);
+    const card = { txid: "abc123", seller: "bitrefill" as const, orderId: "o1", merchantName: "Albertsons", minor: 2500, currency: "USD", cards: 1, logo: "data:image/png;base64,AA==" };
+    const decorate = (row: TxRow, of: GiftCardPayment = card) => decorateActivityRow(row, new Map(), undefined, undefined, new Map([[of.txid, of]]));
+    expect(decorate(paid)).toMatchObject({ title: "Albertsons", tag: "Gift card" });
+    expect(decorate(paid).leading).toBeDefined();
+    expect(decorate({ ...paid, label: "Groceries" })).not.toHaveProperty("title");
+    // The checkout's own label is the seller it paid, not a name the user gave.
+    for (const [seller, name] of [["piggy", "PiggyCards"], ["ctx", "CTX"], ["bitrefill", "Bitrefill"], ["cardsrelay", "CardsRelay"]] as const)
+      expect(decorate({ ...paid, label: name }, { ...card, seller })).toMatchObject({ title: "Albertsons" });
+    expect(decorate(paid, { ...card, logo: null })).not.toHaveProperty("leading");
+    // A failed payment keeps its problem icon.
+    expect(decorate({ ...paid, status: { ...paid.status, kind: "notAccepted" } })).not.toHaveProperty("leading");
+    expect(decorate(core("other", -100))).not.toHaveProperty("title");
   });
 
   it("decorates Core assetLock rows from pendingShields and ignores stale locks when the status read erred", () => {
@@ -1323,14 +1339,16 @@ describe("two Shields an add may come from pair alike in every view, and only on
   const l2 = lock("l2", -200_100_263);
   const l1 = lock("l1", -200_000_263);
   const legs = [leg("a1", "199835860000"), leg("a2", "199935860000")];
-  const figure = (row: TxRow | undefined) => (row ? rowFigure(row, fmt).duffs : undefined);
+  const figure = (row: ActivityRow | undefined) => (row ? (row.arrivalGap ?? rowFigure(row, fmt).duffs) : undefined);
+  const READ = { platform: false, shielded: false, onTheWay: () => false, waits: () => false };
   const views = (locks: TxRow[], shown: ShieldedActivity[], competing: readonly TxRow[], pairUnlinked: boolean) => {
     const adds = shown.map((a) => shieldedRow(a));
+    const arrived = detailArrived(l2, undefined, shown, competing, pairUnlinked);
     return {
       list: figure(mergeActivity(locks, false, adds, competing, pairUnlinked).find((r) => r.txid === "l2")),
       table: figure(activityList([l2], false, [], undefined, { sources: adds, competing, pairUnlinked }).rows[0]),
       filtered: figure(activityList([l2], false, adds, undefined, { competing, pairUnlinked }).rows.find((r) => r.txid === "l2")),
-      details: lockArrived({ amount: l2.amount, fee: l2.fee, arrived: detailArrived(l2, undefined, shown, competing, pairUnlinked) }),
+      details: arrivalGap({ ...l2, arrived }, READ) ?? lockArrived({ amount: l2.amount, fee: l2.fee, arrived }),
     };
   };
 
@@ -1345,13 +1363,13 @@ describe("two Shields an add may come from pair alike in every view, and only on
       }
   });
 
-  it("while the other locks are not all read, gives an add no link names to no lock: each view shows what it locked less its fee", () => {
+  it("while the other locks are not all read, gives an add no link names to no lock: each view says the amount isn't known", () => {
     const read = (rows: TxRow[], nextCursor: string | null = null) => ({ data: { rows, nextCursor, totalMatching: null }, isError: false });
     const named = (rows: TxRow[]) => rows;
-    const lockedLessFee = { list: 200_100_000, table: 200_100_000, filtered: 200_100_000, details: 200_100_000 };
+    const nowhere = { list: "unknown", table: "unknown", filtered: "unknown", details: "unknown" };
     for (const set of [shieldLockSet(true, { isError: false }, named), shieldLockSet(true, { isError: true }, named), shieldLockSet(true, read([l2, l1], "next"), named)]) {
-      expect(views([l2], legs, set.locks, set.pairUnlinked)).toEqual(lockedLessFee);
-      expect(views([l2, l1], legs, set.locks, set.pairUnlinked).list).toBe(200_100_000);
+      expect(views([l2], legs, set.locks, set.pairUnlinked)).toEqual(nowhere);
+      expect(views([l2, l1], legs, set.locks, set.pairUnlinked).list).toBe("unknown");
       // One add for each listed lock is not listed apart from it; the other, whose lock this view does not list, is.
       expect(ids(mergeActivity([l2, l1], false, legs.map((a) => shieldedRow(a)), set.locks, set.pairUnlinked))).toEqual(["l2", "l1"]);
       expect(ids(mergeActivity([l2], false, legs.map((a) => shieldedRow(a)), set.locks, set.pairUnlinked))).toEqual(["shielded:shieldFromCore:a2", "l2"]);

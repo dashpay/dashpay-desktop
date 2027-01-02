@@ -23,7 +23,7 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await expect(page.getByTestId("transfer-attention")).toHaveCount(0);
     const row = page.locator(ROUTE_ROW);
     await expect(row).toContainText("To");
-    await expect(row).toContainText("Pending");
+    await expect(row).toContainText("Not sent");
     await expect(row.locator(".address-line")).toHaveCount(1);
     expect(await seriousAxeViolations(page)).toEqual([]);
     await page.getByTestId("breakdown-core").click();
@@ -31,6 +31,16 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await authorize(page, page.getByTestId("balance-info-sheet").getByTestId("route-finish"));
     await expect(row).toHaveCount(0);
     expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "send_route_finish").length)).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("ready, waiting on the user: the row's sheet says that Resume sends it, and not Pending", async ({ page }) => {
+    const errors = await open(page, "two-step-ready");
+    await page.locator(ROUTE_ROW).click();
+    const sheet = page.getByTestId("route-sheet");
+    await expect(sheet.getByTestId("route-sheet-text")).toHaveText("Resume this payment to send it to the recipient.");
+    await expect(sheet.getByTestId("route-sheet-pending")).toHaveCount(0);
+    await expect(sheet.getByTestId("route-sheet-finish")).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -48,6 +58,7 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await page.locator(ROUTE_ROW).click();
     const sheet = page.getByTestId("route-sheet");
     await expect(sheet.getByTestId("route-sheet-facts")).toHaveAttribute("data-auto", "armed");
+    await expect(sheet.getByTestId("route-sheet-pending")).toHaveText("Pending");
     await expect(sheet.getByTestId("route-sheet-cancel")).toBeVisible();
     await expect(sheet.getByTestId("route-sheet-finish")).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -105,6 +116,67 @@ test.describe("a two-step payment is one pending payment on Home", () => {
     await authorize(page, page.getByTestId("route-sheet-finish"));
     await expect(page.getByTestId("route-sheet-refused")).toHaveText("Add funds to your Dash wallet to resume this payment, or cancel it.");
     expect(errors).toEqual([]);
+  });
+
+  test("a payment abandoned since Start is warned of before Finish pays its recipient", async ({ page }) => {
+    const errors = await open(page, "two-step-ready");
+    await page.evaluate(() => void (window.__dwFixture!.world.send.abandoned = [{ txid: "ab".repeat(32), duffs: 50_000_000, to: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf" }]));
+    const paid = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "send_route_finish").length);
+    const finish = async () => {
+      await page.getByTestId("breakdown-core").click();
+      await page.getByTestId("route-finish").click();
+    };
+    await finish();
+    await expect(page.getByTestId("earlier-warning-text")).toHaveText(/^Your earlier payment of 0\.50 tDASH to yNPbcFfa…\w+ may still go through\. If you pay again, they could get both\.$/);
+    await page.getByTestId("earlier-back").click();
+    await expect(page.getByTestId("earlier-warning-text")).toHaveCount(0);
+    expect(await paid()).toBe(0);
+    await finish();
+    await authorize(page, page.getByTestId("earlier-go"));
+    await expect.poll(paid).toBe(1);
+    await expect(page.locator(ROUTE_ROW)).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("the warning before Finish goes with a lock, and Finish is there again", async ({ page }) => {
+    await open(page, "two-step-ready");
+    await page.evaluate(() => void (window.__dwFixture!.world.send.abandoned = [{ txid: "ab".repeat(32), duffs: 50_000_000, to: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf" }]));
+    const finish = page.getByTestId("route-sheet-finish");
+    await page.locator(ROUTE_ROW).first().click();
+    await finish.click();
+    await expect(page.getByTestId("earlier-warning-text")).toBeVisible();
+    await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+    await page.getByTestId("lock-field").fill("demo");
+    await page.getByTestId("lock-submit").click();
+    await expect(page.getByTestId("lock-screen")).toHaveCount(0);
+    await expect(page.locator(ROUTE_ROW).first()).toBeVisible();
+    await expect(page.getByTestId("earlier-warning-text")).toHaveCount(0);
+    if (!(await finish.isVisible())) await page.locator(ROUTE_ROW).first().click();
+    await finish.click();
+    await authorize(page, page.getByTestId("earlier-go"));
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "send_route_finish").length)).toBe(1);
+  });
+
+  test("where the payments from Shielded can't be read, Finish says so first, and pays past it", async ({ page }) => {
+    await open(page, "two-step-ready");
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.shielded!.sendsUnread = true));
+    await page.locator(ROUTE_ROW).first().click();
+    await page.getByTestId("route-sheet-finish").click();
+    await expect(page.getByRole("dialog", { name: "Earlier payments can't be checked" })).toBeVisible();
+    await authorize(page, page.getByTestId("earlier-go"));
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "send_route_finish").length)).toBe(1);
+    await expect(page.getByTestId("route-sheet-refused")).toHaveCount(0);
+  });
+
+  test("one that arrived is said once, and then Finish pays", async ({ page }) => {
+    await open(page, "two-step-ready");
+    await page.evaluate(() => void (window.__dwFixture!.world.send.abandoned = [{ txid: "ab".repeat(32), duffs: 50_000_000, to: "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf", arrived: true }]));
+    await page.locator(ROUTE_ROW).first().click();
+    await authorize(page, page.getByTestId("route-sheet-finish"));
+    await expect(page.getByTestId("route-sheet-refused")).toHaveText("Your earlier payment arrived after all, so this one wasn't sent.");
+    await authorize(page, page.getByTestId("route-sheet-finish"));
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.send.abandoned!.length)).toBe(0);
+    await expect(page.getByTestId("route-sheet-refused")).toHaveCount(0);
   });
 
   test("Activity shows the same one pending row, and it opens the same sheet", async ({ page }) => {

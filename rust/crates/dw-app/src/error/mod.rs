@@ -391,6 +391,11 @@ pub enum ErrorData {
     Hardware { reason: HardwareReason },
     /// The provider's input-amount bound for a DASH sell quote.
     DexSellLimit { duffs: u64, minimum: bool },
+    /// Only a local validation error requires editing the address before retrying.
+    DexAddressRefused {
+        role: DexAddressRole,
+        permanent: bool,
+    },
     /// `vault.throttled`: when to allow the next try.
     RetryAfter { secs: u64 },
     /// `app.network_busy`: what runs on the network the window would leave.
@@ -443,7 +448,16 @@ pub enum ErrorData {
     },
     /// A duff shortfall (`*.funding_insufficient`, `send.amount_exceeds_balance`,
     /// `send.insufficient_mixed_funds`, …).
-    Duffs { needed: Option<u64>, available: u64 },
+    Duffs {
+        needed: Option<u64>,
+        available: u64,
+        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held: Option<u64>,
+        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_reason: Option<String>,
+    },
     /// `connect.failed`: where an approved login stopped.
     ConnectFailure { failure: ConnectFailureName },
     /// `connect.network` / `sign.network`: the network the request is for.
@@ -505,6 +519,10 @@ pub enum ErrorData {
         arriving_clears: bool,
         #[ts(type = "\"held\" | \"inputCap\" | null")]
         arriving_block: Option<dw_engine::platform::CoreMaxArrivalBlock>,
+        held_duffs: u64,
+        #[ts(optional)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held_reason: Option<String>,
         other_arriving_duffs: u64,
     },
     /// `send.absurd_fee`, `send.amount_with_fee_exceeds_balance`, `psbt.absurd_fee`.
@@ -723,6 +741,14 @@ pub enum ErrorData {
     /// `io` from the open's store-upgrade step: the machine failed (disk
     /// full, a read error), not the data; trying again may succeed.
     Io { retryable: bool },
+}
+
+/// Which swap address failed validation or a quote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DexAddressRole {
+    Destination,
+    Refund,
 }
 
 /// Payload for `sign.wrong_wallet` (boxed inside [`ErrorData`] to keep [`AppError`] compact).
@@ -985,6 +1011,12 @@ pub enum TxActionRefusalName {
     /// The network's data was restored from its backup: Abandon, Resend
     /// and Remove Unconfirmed wait for its first full sync.
     Restored,
+    /// The seller of this payment, or of a later one that spends from it,
+    /// confirmed it since Abandon was chosen.
+    WithSeller,
+    /// A later payment that spends from this one was made since Abandon was
+    /// chosen.
+    Changed,
 }
 
 impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
@@ -1002,6 +1034,8 @@ impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
             R::RecordUnreadable(_) => Self::RecordUnreadable,
             R::PlatformFunding => Self::PlatformFunding,
             R::Restored => Self::Restored,
+            R::WithSeller(_) => Self::WithSeller,
+            R::Changed => Self::Changed,
         }
     }
 }

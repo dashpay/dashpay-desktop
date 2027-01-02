@@ -27,7 +27,7 @@ fault-inject = ["dw-appdb/fault-inject"]
 # `platform::fuzzing`: the avatar decoder and the invitation parser for
 # dw-fuzz's libFuzzer targets (H-02), enabled only by its `engine` feature.
 fuzzing = []
-# Drive's own storage, for the tests that compare the app with Drive itself: nine
+# Drive's own storage, for the tests that compare the app with Drive itself: ten
 # meter what Platform charges against the fees the app shows, one the address an
 # owner-key withdrawal pays (`ci/github/fee-bounds.sh`, run from rust/).
 # It builds RocksDB, so no default build has it.
@@ -39,6 +39,10 @@ platform-wallet-storage = { workspace = true, features = ["kv"] }
 # Decodes the InstantSend locks the wallet's store keeps, with the store's
 # own codec (the crate the graph already uses).
 bincode = { package = "grovedb-bincode", version = "=2.1.0", features = ["serde"] }
+# The fundraising viewing key's bech32m (`dashivk`), and the Orchard keys it
+# and the fundraising address come from (the pinned platform's grovedb).
+bech32 = { version = "0.11.1", default-features = false, features = ["alloc"] }
+grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
 # The byte order Drive keeps an identity's key ids in (its own encoder).
 integer-encoding = "4"
 dash-sdk = { workspace = true }
@@ -122,15 +126,11 @@ rustix = { version = "1", default-features = false, features = ["std", "fs", "pr
 # input authorization tests.
 key-wallet = { workspace = true, features = ["test-utils"] }
 dash-spv = { workspace = true, features = ["test-utils"] }
-bech32 = { version = "0.11.1", default-features = false, features = ["alloc"] }
 dw-appdb = { workspace = true, features = ["test-mutations", "durability-sim", "fault-inject"] }
 # Cheap Argon2id parameters for test vaults (debug builds only, never mainnet/testnet).
 dw-vault = { workspace = true, features = ["insecure-test-kdf", "fault-inject"] }
 dw-message = { workspace = true }
 serde_json = "1"
-# The Orchard note an unshield test spends through dpp's own builder (the
-# pinned platform's grovedb, the crate the graph already uses).
-grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
 tempfile = { workspace = true }
 # A chosen P9a outcome on the real open path, one test binary each.
 dw-store-upgrade = { workspace = true, features = ["test-support"] }

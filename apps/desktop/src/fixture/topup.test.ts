@@ -8,7 +8,8 @@ import * as cmd from "../api/generated/commands";
 import { IDENTITY } from "./dashpay";
 import { installFixture } from "./index";
 import { FIXTURE_WALLET_ID, type ScenarioName } from "./scenarios";
-import { FROM_PLATFORM_RULES, TOP_UP_FEE_DUFFS, topUpStep, WITHDRAW_RULES, withdrawalId } from "./topup";
+import { FROM_PLATFORM_RULES, topUpStep, WITHDRAW_RULES, withdrawalId } from "./topup";
+import { LOCK_FEE_DUFFS } from "./wallet";
 
 const W = FIXTURE_WALLET_ID;
 const A = IDENTITY.alice;
@@ -33,10 +34,17 @@ async function grant(kind: "platformOp" | "spend", maxDuffs: number) {
 const code = (p: Promise<unknown>) => p.then(() => null, (e: { code: string }) => e.code);
 
 describe("credits top-up (DP1-06's calls, DP1-10)", () => {
+  it("refuses a top-up that needs more than 50 coins, with the advice to combine them", async () => {
+    const f = install("dashpay-registered");
+    const w = f.world.wallets[0];
+    w.coins = Array.from({ length: 120 }, (_, vout) => ({ ...w.coins[0], outpoint: { ...w.coins[0].outpoint, vout }, amount: 60_000 }));
+    await expect(cmd.creditsTopUpQuote(W, A, 3_000_000)).rejects.toMatchObject({ code: "invalid_argument", message: expect.stringContaining("combine them") });
+  });
+
   it("quotes, applies under the quote's grant, and adds the credits", async () => {
     install("dashpay-registered");
     const quote = await cmd.creditsTopUpQuote(W, A, 5_000_000);
-    expect(quote).toEqual({ feeDuffs: TOP_UP_FEE_DUFFS, totalDuffs: 5_000_000 + TOP_UP_FEE_DUFFS, credits: "4950000000", grant: { maxDuffs: 5_002_260, maxCredits: "0" } });
+    expect(quote).toEqual({ feeDuffs: LOCK_FEE_DUFFS, totalDuffs: 5_000_000 + LOCK_FEE_DUFFS, credits: "4950000000", grant: { maxDuffs: 5_041_200, maxCredits: "0" } });
     expect(await code(cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", 1)))).toBe("platform.grant_exceeded");
     const outcome = await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", quote.totalDuffs));
     expect(outcome.state).toEqual({ kind: "applied", creditsAdded: "4950000000", balance: "189450000000" });
@@ -48,6 +56,16 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
     install("dashpay-registered");
     expect(await code(cmd.creditsTopUpQuote(W, A, 10))).toBe("credits.below_minimum");
     expect(await code(cmd.creditsTopUpQuote(W, A, 1e15))).toBe("credits.funding_insufficient");
+  });
+
+  it("uses free coins when another funding coin is locked", async () => {
+    const { world } = install("dashpay-registered");
+    const locked = world.wallets[0].coins.find((coin) => coin.spendable)!;
+    locked.userLocked = true;
+    const quote = await cmd.creditsTopUpQuote(W, A, 5_000_000);
+    expect(quote.totalDuffs).toBe(5_041_200);
+    await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", quote.totalDuffs));
+    expect(locked.userLocked).toBe(true);
   });
 
   it("a pending lock refuses the next top-up; Finish applies it and Credits arrived needs a proof", async () => {
@@ -82,10 +100,10 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
   it("D16: a stuck funding refuses the identity's top-ups, before the grant, until Repair resolves its step", async () => {
     install("dashpay-top-up-stuck");
     const step = topUpStep(0, 1);
-    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step, identityIndex: 0, identity: A, state: "maybeSent" }]);
+    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step, identityIndex: 0, identity: A, state: "maybeSent", workedOn: null }]);
     // The quote does not look at the funding steps (m4 §2.8); `top_up` refuses and keeps the grant.
-    expect((await cmd.creditsTopUpQuote(W, A, 5_000_000)).totalDuffs).toBe(5_002_260);
-    const g = await grant("platformOp", 5_002_260);
+    expect((await cmd.creditsTopUpQuote(W, A, 5_000_000)).totalDuffs).toBe(5_041_200);
+    const g = await grant("platformOp", 5_041_200);
     expect(await code(cmd.creditsTopUp(W, A, 5_000_000, g))).toBe("platform.broadcast_unknown");
     await cmd.resolveStuckFunding(W, step, await grant("spend", 10_000_000));
     expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([]);
@@ -94,9 +112,9 @@ describe("credits top-up (DP1-06's calls, DP1-10)", () => {
 
   it("T8: a funding left unknown refuses with its step and lists it stuck", async () => {
     install("dashpay-top-up-lost");
-    const e = await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", 5_002_260)).catch((x: { code: string; data: unknown }) => x);
+    const e = await cmd.creditsTopUp(W, A, 5_000_000, await grant("platformOp", 5_041_200)).catch((x: { code: string; data: unknown }) => x);
     expect(e).toMatchObject({ code: "platform.broadcast_unknown", data: { kind: "artifact", artifact: topUpStep(0, 1) } });
-    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step: topUpStep(0, 1), identityIndex: 0, identity: A, state: "maybeSent" }]);
+    expect(await cmd.creditsStuckTopUpFundings(W)).toEqual([{ step: topUpStep(0, 1), identityIndex: 0, identity: A, state: "maybeSent", workedOn: null }]);
   });
 });
 

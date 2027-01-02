@@ -11,7 +11,7 @@ import { draftSpec, useEstimate, usePaySheets } from "../pay/form";
 import { confirmedOf, DEFAULT_ADVANCED, failureText, sendErrorText } from "../pay/model";
 import { ResultSheet, SendingSheet } from "../pay/ResultSheet";
 import { useDraft } from "../pay/useDraft";
-import { confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice } from "./model";
+import { cardsMoney, confirmSheetVisible, invoiceRecipient, paymentSent, showExpiredNotice } from "./model";
 import { CardMarketPrice } from "./CardMarketPrice";
 import { ProviderIdentity, useProviderName } from "./ProviderIdentity";
 import { NotKept } from "../../app/KeptPage";
@@ -93,7 +93,7 @@ export function Checkout({
   useEffect(() => {
     if (phase.kind === "confirm" && !payable && !inFlight) cancel();
   }, [phase.kind, payable, inFlight, cancel]);
-  const spec = payable ? draftSpec(invoiceRecipient(invoice, providerName("piggy"), t("giftCards.orderNote", { id: order.id })), DEFAULT_ADVANCED) : null;
+  const spec = payable ? draftSpec(invoiceRecipient(invoice, providerName("piggy"), t("giftCards.orderNote", { id: order.id })), null, DEFAULT_ADVANCED) : null;
   const { estimate, general, cleared, ready } = useEstimate(walletId, draft, spec, DEFAULT_ADVANCED, locked || sheets.held, shown, order.id);
   const issue = general ?? (estimate.isError ? failureText(estimate.error, shown.chain, shown.amountUnit) : null);
 
@@ -115,7 +115,7 @@ export function Checkout({
           }}>{t("giftCards.continue")}</DashButton>
         </div>
       )}
-      {pending && !inGraceWindow && status !== "complete" && status !== "processing" && (
+      {pending && !inGraceWindow && status !== "complete" && status !== "processing" && details.cards.length === 0 && (
         <div className="gift-state-card">
           <p className="field-hint">{t("giftCards.sentPending", { id: order.id })}</p>
           {status === "awaitingPayment" && order.txid && phase.kind !== "result" && (
@@ -139,6 +139,7 @@ export function Checkout({
       {confirmSheetVisible(phase.kind, payable, inFlight) && phase.kind === "confirm" && (
         <ConfirmSheet confirmed={phase.confirmed} spec={phase.spec} coins={DEFAULT_ADVANCED} walletId={walletId}
           network={network} draft={draft} returnFocus={backToReview} onCancel={sheets.cancel}
+          buys={order.quantity > 1 ? { label: t("giftCards.cardValue"), value: cardsMoney(order.quantity, order.cents / order.quantity) } : undefined}
           onOutcome={sheets.outcome} onSend={sheets.begin} />
       )}
       {phase.kind === "sending" && !phase.dismissed && <SendingSheet sending={phase.sending} network={network} onClose={sheets.cancel} />}

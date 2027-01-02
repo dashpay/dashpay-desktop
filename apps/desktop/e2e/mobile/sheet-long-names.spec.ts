@@ -246,7 +246,7 @@ for (const [width, height, scale] of [[360, 640, "1.3"], [390, 844, "1"]] as con
     await fits(page, "awaiting", [LONG_WALLET]);
   });
 
-  test(`a payment from Shielded to another wallet with a 64-character name ${at}: the confirm and its progress keep it inside`, async ({ page }, info) => {
+  test(`a payment from Platform to another wallet with a 64-character name ${at}: the confirm and its progress keep it inside`, async ({ page }, info) => {
     await open(page, info.project.name, width, height, scale, lang, "dashpay-dpns-two-wallets");
     await page.evaluate(() => (window.__dwFixture!.world.pending.shielded!.shield = "proofWaiting"));
     await nameWallet(page, 1, LONG_WALLET);
@@ -254,7 +254,7 @@ for (const [width, height, scale] of [[360, 640, "1.3"], [390, 844, "1"]] as con
     await page.getByTestId("pay-address").click();
     await page.locator("[data-testid=pay-wallet-row]").first().click();
     await page.getByTestId("pay-from-fold").tap();
-    await page.getByTestId("pay-from-shielded").tap();
+    await page.getByTestId("pay-from-platform").tap();
     const list = page.getByTestId("pay-from-fold-sheet");
     if (!(await list.waitFor({ state: "detached", timeout: 2_000 }).then(() => true, () => false))) await list.locator(".sheet-close").tap();
     await page.getByTestId("pay-amount").tap().catch(() => undefined);

@@ -1,14 +1,14 @@
 import { expect, test, type Page } from "./base";
 import { LANGUAGES } from "../../src/i18n";
-import { andRead, IDENTITY_ONLY_CREDITS, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
+import { andRead, IDENTITY_ONLY_CREDITS, mixedJoin, mixedWait, lockFinishesAndIsFound, recordFirstButton, setDash, setPlatform, setShielded, setSyncing, shieldAsksForFinish, shieldedPassEnds, shieldedStatusRead, shieldForUsername, stepPlaces, voteLeftOpen, WAITING_SAYS, WAITING_SHIELDED, whileQuotesAreRead } from "../dashpay";
 import { fontsReady, trackPageErrors } from "../helpers";
 import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
 // Joining DashPay without the Dash for it, on a phone (e2e/join-funds.spec.ts).
 
-async function open(page: Page, scenario = "empty-activity", extra = "") {
+async function open(page: Page, scenario = "empty-activity", extra = "", os: "ios" | "android" = "ios") {
   const errors = trackPageErrors(page);
-  await openPhone(page, scenario, "light", extra);
+  await openPhone(page, scenario, "light", extra, os);
   await tab(page, "contacts");
   await page.getByTestId("join-intro").waitFor();
   await settle(page);
@@ -45,6 +45,91 @@ test("with no Dash: what to add and Receive Dash; Dash that arrives moves nothin
   await page.getByTestId("join-create").tap();
   await expect(page.getByTestId("registration-name-field")).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("a move into Shielded that waits for the user's Finish is said, in the room there was, and its button leads to that Finish", async ({ page }) => {
+  const errors = await open(page);
+  await expect(page.getByTestId("join-shortfall")).toBeVisible();
+  const before = await places(page);
+  await shieldAsksForFinish(page);
+  await expect(page.getByTestId("join-shortfall")).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  expect((await places(page)).slice(0, 3)).toEqual(before.slice(0, 3));
+  await expect(page.getByTestId("join-create")).toHaveCount(0);
+  await page.getByTestId("join-finish").tap();
+  await expect(page.getByTestId("balance-info-sheet").getByTestId("pending-finish")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a vote Platform left open for good has ended, on a phone's Home too", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "dashpay-contest-pending");
+  await voteLeftOpen(page);
+  await expect(page.getByText("Voting has ended without a result.", { exact: true }).first()).toBeVisible();
+  for (const wrong of ["Invalid Date", "are deciding"]) await expect(page.getByText(wrong)).toHaveCount(0);
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("Confirm says to finish the move too, once the Shielded balance that was to pay is gone", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "dashpay-no-identity");
+  await tab(page, "contacts");
+  await page.getByTestId("join-create").tap();
+  await page.getByTestId("registration-name-field").fill("satoshi42");
+  await page.getByTestId("registration-next").tap();
+  await expect(page.getByTestId("registration-pay")).toBeEnabled();
+  await setShielded(page, { balance: "0", notes: undefined });
+  await shieldAsksForFinish(page);
+  await expect(page.getByTestId("registration-shielded-block")).toHaveText("Finish your move to Shielded. You can pay with it a few hours later.");
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a username nothing in Shielded can pay for shows no total, and why with room round it", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "dashpay-no-identity");
+  await tab(page, "contacts");
+  await page.getByTestId("join-create").tap();
+  await page.getByTestId("registration-name-field").fill("satoshi42");
+  await page.getByTestId("registration-next").tap();
+  await expect(page.getByTestId("registration-fee")).toBeVisible();
+  await setShielded(page, { active: false });
+  const why = page.getByTestId("registration-shielded-block");
+  await expect(why).toBeVisible();
+  await expect(page.getByTestId("registration-cost").getByText(/tDASH/)).toHaveCount(0);
+  await expect(page.getByTestId("registration-pay")).toBeDisabled();
+  const room = await why.evaluate((el) => {
+    const card = el.closest('[data-testid="registration-cost"]')!.getBoundingClientRect();
+    const line = el.getBoundingClientRect();
+    return [Math.round(line.top - card.top), Math.round(card.bottom - line.bottom)];
+  });
+  expect(room[1]).toBeGreaterThanOrEqual(12);
+  expect(Math.abs(room[0] - room[1])).toBeLessThanOrEqual(8);
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("the DashPay tab tapped before the wallet is known to have no username ends on Join DashPay", async ({ page }) => {
+  const errors = trackPageErrors(page);
+  await openPhone(page, "empty-activity", "light", "&hold=dashpay_status");
+  await page.getByTestId("tab-contacts").tap();
+  await expect(page.getByTestId("contacts-starting")).toBeVisible();
+  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  await expect(page.getByTestId("join-intro")).toBeVisible();
+  await expect(page.getByTestId("tab-contacts")).toHaveAttribute("aria-current", "page");
+  // A tab's own page: no way back to the Contacts it stood in for.
+  expect(await page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "dashpay_contacts").length)).toBe(0);
+  await expect(page.getByTestId("page-contacts")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the DashPay tab tapped as early by someone with a username stays on Contacts", async ({ page }) => {
+  await openPhone(page, "dashpay-registered", "light", "&hold=dashpay_status");
+  await page.getByTestId("tab-contacts").tap();
+  await expect(page.getByTestId("contacts-starting")).toBeVisible();
+  await page.evaluate(() => window.__dwFixture!.release("dashpay_status"));
+  await expect(page.getByTestId("contact-row").first()).toBeVisible();
 });
 
 for (const [what, change, why] of [
@@ -366,3 +451,47 @@ for (const [width, height] of [[390, 844], [320, 568]] as const)
       for (const [state, where] of Object.entries(at)) expect(where, `${tag} ${state}`).toEqual(at.spendable0);
     }
   });
+
+const phoneOs = () => test.info().project.name.startsWith("android") ? "android" : "ios";
+
+for (const state of ["mixing", "plan failed", "unconfirmed"] as const)
+  test(`Join waits for mixed Dash: ${state}`, async ({ page }) => {
+    const errors = await open(page, "empty-activity", "", phoneOs());
+    await mixedWait(page, state);
+    expect(errors).toEqual([]);
+  });
+
+test("Join explains mixed funds and moves only available coins back for the username", async ({ page }) => {
+  const errors = await open(page, "empty-activity", "", phoneOs());
+  await mixedJoin(page, true);
+  expect(errors).toEqual([]);
+});
+
+test("the identity-only source sheet describes an identity without a username", async ({ page }) => {
+  const errors = await open(page, "dashpay-no-identity", "", phoneOs());
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await page.getByTestId("join-advanced").tap();
+  await page.getByTestId("join-identity-only").tap();
+  await page.getByTestId("registration-source").tap();
+  const sheet = page.getByTestId("registration-source-sheet");
+  await expect(sheet.getByTestId("pay-with-core-reason")).toHaveText("Only unmixed Dash can pay for an identity.");
+  await expect(sheet).not.toContainText("username");
+  await expect(sheet.getByTestId("pay-with-platform-note")).toHaveText("This payment will be public");
+  expect(errors).toEqual([]);
+});
+
+test("Advanced scrolls clear of the two-line Move button at larger text", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await open(page, "empty-activity", "&textScale=1.3", phoneOs());
+  await page.evaluate(() => window.__dwFixture!.setLanguage("ru"));
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await setDash(page, 10_000_100, "spendable", "mixed");
+  await page.getByTestId("join-move").waitFor();
+  await fontsReady(page);
+  const advanced = page.getByTestId("join-advanced");
+  await advanced.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await settle(page);
+  const row = await advanced.boundingBox();
+  const bar = await page.locator(".join-actions").boundingBox();
+  expect(row!.y + row!.height).toBeLessThanOrEqual(bar!.y);
+});

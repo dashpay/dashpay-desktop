@@ -9,7 +9,7 @@ import { fromRows } from "../screens/pay/fromBalance";
 import { shieldedErrorText } from "./flow";
 import { SHIELDED_SPENDS_COPY, shieldedSpendsKnownOn, shieldedSpendsOff, spendsOffRefusal } from "./spends";
 
-const STATUS: ShieldedStatus = { active: true, protocolVersion: 13, activationVersion: 12, ready: true, balance: "125000000000", pending: "0", pendingShields: [], unresolvedSpends: [], heldSpends: [], held: "0", unrecordedSpends: [], syncedIndex: 4096, lastSyncAt: 1, syncing: false, proverReady: true, spendsAvailable: true, account: "bound", scan: null, lastPassFailed: false };
+const STATUS: ShieldedStatus = { active: true, protocolVersion: 13, activationVersion: 12, ready: true, balance: "125000000000", unseen: "0", pending: "0", pendingShields: [], unresolvedSpends: [], heldSpends: [], held: "0", unrecordedSpends: [], syncedIndex: 4096, lastSyncAt: 1, syncing: false, proverReady: true, spendsAvailable: true, account: "bound", scan: null, lastPassFailed: false };
 const credits = (c: string) => `${c} credits`;
 const duffs = (d: number) => `${d} duffs`;
 const UNAVAILABLE = appError("platform.unavailable");

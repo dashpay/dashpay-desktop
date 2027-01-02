@@ -1513,7 +1513,7 @@ fn a_finish_without_platform_holds_platform_funds_until_platform_is_checked() {
     let (g1, g2, g3, g4) = (grant(), grant(), grant(), grant());
     let codes = [
         engine
-            .block_on(dp.platform_send("op".into(), g1.clone(), None))
+            .block_on(dp.platform_send("op".into(), g1.clone(), None, None, Vec::new()))
             .err()
             .map(|e| e.code()),
         engine
@@ -1842,7 +1842,9 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
     call!("platform_send", |g| dp.platform_send(
         "op".into(),
         g.clone(),
-        None
+        None,
+        None,
+        Vec::new()
     ));
     call!("move_to_core", |g| dp.move_to_core(
         amount(),
@@ -1912,7 +1914,9 @@ fn without_platform_every_platform_funds_flow_is_refused_up_front() {
             source,
             None,
             g.clone(),
-            false
+            false,
+            None,
+            Vec::new()
         ));
     }
     for kind in [LockKindId::Shielded, LockKindId::PlatformAddress] {
@@ -2696,11 +2700,13 @@ fn a_wallet_closed_at_the_platform_check_is_held_until_checked_after_its_load() 
         )
         .unwrap()
         .id;
-    let send = engine.block_on(
-        session
-            .dashpay(other)
-            .platform_send("op".into(), grant, None),
-    );
+    let send = engine.block_on(session.dashpay(other).platform_send(
+        "op".into(),
+        grant,
+        None,
+        None,
+        Vec::new(),
+    ));
     assert_eq!(send.err().map(|e| e.code()), Some("platform.restored"));
     let status = engine.block_on(session.restore_status()).unwrap().unwrap();
     assert!(status.platform_only && !status.platform_off, "{status:?}");

@@ -6,6 +6,7 @@
 import { hasCode, isAppError, type Backend } from "../api/backend";
 import type { OpenedFile, PsbtAnalysis } from "../api/generated/types";
 import { base64ToBytes, saveBase64 } from "../app/files";
+import { isRescanFirst, RESCAN_HOLD_TEXT } from "../app/rescanHold";
 import { exactWithUnit, type Chain, type Unit } from "../format/amount";
 import { t } from "../i18n";
 import { failureText, Model } from "../onboarding/model";
@@ -84,9 +85,13 @@ export const PsbtText = {
   },
 };
 
+/** {@link psbtErrorText} where the PSBT was to be signed. */
+export const psbtSignErrorText = (e: unknown): string => (hasCode(e, "psbt.coin_held") ? t("tools.psbt.errors.coinHeldSign") : psbtErrorText(e));
+
 /** Copy for the `psbt.*` refusals (the Swift `L10n.M2Errors`). */
 export function psbtErrorText(e: unknown): string {
   if (!isAppError(e)) return failureText(e);
+  if (isRescanFirst(e)) return RESCAN_HOLD_TEXT.text;
   switch (e.code) {
     case "psbt.invalid":
       return PsbtText.invalid;
@@ -111,6 +116,14 @@ export function psbtErrorText(e: unknown): string {
       return t("tools.psbt.errors.broadcastRejected");
     case "psbt.broadcast_unknown":
       return PsbtText.broadcastUnknown;
+    case "psbt.coin_held":
+      return t("tools.psbt.errors.coinHeld");
+    case "psbt.coin_spent":
+      return t("tools.psbt.errors.coinSpent");
+    case "psbt.coin_in_use":
+      return t("tools.psbt.errors.coinInUse");
+    case "psbt.coin_in_use_no_abandon":
+      return t("tools.psbt.errors.coinInUseNoAbandon");
     case "send.held_until_restart":
       return t("tools.psbt.errors.heldUntilRestart");
     case "send.outpoint_unavailable":
@@ -346,7 +359,7 @@ export class PsbtModel extends Model {
               : PsbtText.couldNotSign;
       }
     } catch (e) {
-      this.#fail(psbtErrorText(e));
+      this.#fail(psbtSignErrorText(e));
     }
     this.#to("ready");
   }

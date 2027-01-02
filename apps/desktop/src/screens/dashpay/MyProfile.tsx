@@ -20,13 +20,13 @@ import { usePageStack, useSubPageTitle } from "../../app/navigation";
 import { useCompact } from "../../app/layout";
 import { InsetGroup } from "../../components/InsetGroup";
 import { CopyValue, DetailRow } from "../../components/detail";
-import { canAddUsername, creditBalance, creditsModel, headerModel, holdsTopUp, outcomeRows, pageModel, primaryErrorText, PROFILE_COPY, requestModel, type CreditsModel } from "../../dashpay/profile";
+import { canAddUsername, creditBalance, creditsModel, headerModel, holdsTopUp, outcomeRows, pageModel, primaryErrorText, PROFILE_COPY, requestModel, stuckAsRead, type CreditsModel } from "../../dashpay/profile";
 import { editProfileFor, type EditProfileModel } from "../../dashpay/editProfile";
 import { profileAvatarKey, useAvatarUploadAvailable, useContactPictures, useContest, useCostTable, useOutcomeEvents, usePendingTopUps, useProfileLimits, useRefreshBalanceOnVisit, useStuckTopUps } from "../../dashpay/profileQueries";
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { useStatusInputs } from "../../dashpay/queries";
 import { useMyUserLink } from "../../contacts/queries";
-import type { CardActionKind, CardModel, ContestRef, StatusInputs } from "../../dashpay/status";
+import { leftOpen, type CardActionKind, type CardModel, type ContestRef, type StatusInputs } from "../../dashpay/status";
 import { outcomeText, topUpErrorText, topUpFor, type TopUpFlow } from "../../dashpay/topup";
 import { withdrawFor } from "../../dashpay/withdraw";
 import { wizardFor } from "../../dashpay/wizard";
@@ -316,7 +316,7 @@ function Credits({
   const [tipDismissed, setTipDismissed] = useState(false);
   const C = PROFILE_COPY.credits;
   const result = flow.rowResult;
-  const rowText = result && (result.error ? topUpErrorText(result.error, inputs.amount, inputs.discreet) : result.outcome && outcomeText(result.outcome, () => "", inputs.amount).title);
+  const rowText = result && (result.error ? topUpErrorText(result.error, inputs.amount, inputs.discreet, inputs.display) : result.outcome && outcomeText(result.outcome, () => "", inputs.amount).title);
   // Why Top up is off, already said beside the row's Finish: not said twice.
   const saidInRow = !!rowText && rowText === model.topUp.reason && model.pending.some((p) => p.txid === result?.txid);
   return (
@@ -486,7 +486,7 @@ function RequestCard({ walletId, main, contest, inputs }: { walletId: string; ma
             <DashButton variant="tintedBlue" size="small" data-testid="profile-instant" disabled={keysFirst !== null} why={keysFirst} whyId={`${id}-keys`} onClick={() => chooseName(b, walletId, main.identity, true)}>
               {PROFILE_COPY.request.instant}
             </DashButton>
-            <span className="field-hint">{PROFILE_COPY.request.instantLine}</span>
+            {!leftOpen(read.data?.endsAt ?? contest.endsAt) && <span className="field-hint">{PROFILE_COPY.request.instantLine}</span>}
           </>
         )}
         {m.short && (
@@ -630,7 +630,7 @@ function Ready({ walletId, network, main, contests, inputs }: { walletId: string
   const model = creditsModel(main, {
     costs: costs.data,
     pending: pending.data ?? [],
-    stuck: stuck.data ?? [],
+    stuck: stuckAsRead(stuck),
     toppingUp: flow.running || flow.rowRunning !== null,
     unseen: flow.unseenFor(main.identity),
     answeredUnknown: flow.answeredUnknown,

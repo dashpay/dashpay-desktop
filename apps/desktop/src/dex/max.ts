@@ -1,4 +1,5 @@
 import { isAppError, type Backend } from "../api/backend";
+import { errorMessage } from "../api/errorText";
 import type { DexAsset } from "../api/generated/types";
 import { t } from "../i18n";
 import { shieldedAdds } from "../screens/giftCards/funding";
@@ -40,6 +41,9 @@ export function sellLimitText(error: unknown, format: (duffs: number) => string)
 export function sellMaxError(error: unknown, format: (duffs: number) => string): string {
   const limit = sellLimitText(error, format);
   if (limit !== null) return limit;
+  if (isAppError(error) && error.data?.kind === "dexAddressRefused") {
+    return errorMessage(error, t("dex.sell.maxUnavailable"));
+  }
   if (isAppError(error) && (error.code === "send.dust_amount" || error.code === "send.amount_too_small_after_fee")) {
     return t("pay.error.tooSmallAfterFee");
   }

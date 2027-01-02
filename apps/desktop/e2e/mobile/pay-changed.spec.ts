@@ -1,5 +1,6 @@
 import { expect, test } from "./base";
 import { confirmSend, openPhone } from "./phone";
+import { sendFromDash } from "../helpers";
 
 // The signed plan says more than the review showed (here: its coins became fully mixed meanwhile): nothing is
 // sent, the result says the payment changed in few words, and Review again opens the review with the new
@@ -14,6 +15,7 @@ for (const theme of ["light", "dark"] as const)
     await page.getByTestId("money-send").tap();
     await page.getByTestId("pay-address").fill(ADDRESS);
     await page.getByTestId("compact-title").tap();
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").tap();
     await page.getByTestId("amount-key-1").tap();
     await page.getByTestId("pay-continue").tap();

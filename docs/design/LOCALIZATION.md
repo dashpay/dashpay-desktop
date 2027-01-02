@@ -2,7 +2,7 @@
 
 The renderer's own screens are localized through one typed message catalog. English is the source, and
 every shipped language says everything English says: CI fails otherwise. The translations are made in this
-repository (docs/PLAN-1.0.md, lane P). This is how it works, how to add a string, how a screen is
+repository, by agents, each checked by a second one; there is no Transifex. This is how it works, how to add a string, how a screen is
 converted, and what stays English.
 
 ## The pieces
@@ -211,7 +211,8 @@ Documented English changes (copy fixes made on purpose, not by a conversion):
 - On Pay ▸ To a contact, with a contact picked and no amount, the hint beside Review reads "Enter an
   amount first." (`pay.incompleteContact`). The contact form has no address field, so the shared "Enter
   an address and an amount first." asked for something the user could not enter. To an address keeps
-  that text.
+  that text while both are missing. With an address and no amount it asks for the amount too, and with an
+  amount and nobody to pay it reads "Choose a recipient first." (`pay.incompleteRecipient`).
 
 - A maturing reward's confirmations in a transaction's details read "1 confirmation · Available in 99 more
   blocks" (was "1 confirmation, available in 99 more blocks"), its counts are formatted for the locale, and a

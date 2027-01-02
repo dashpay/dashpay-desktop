@@ -52,6 +52,22 @@
         }
       ],
       "wait_timer": 0
+    },
+    "testflight": {
+      "branch_policies": [
+        {
+          "name": "main",
+          "type": "branch"
+        }
+      ],
+      "can_admins_bypass": true,
+      "deployment_branch_policy": {
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "prevent_self_review": null,
+      "required_reviewers": [],
+      "wait_timer": 0
     }
   },
   "main": {

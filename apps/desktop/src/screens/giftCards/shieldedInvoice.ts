@@ -17,6 +17,16 @@ import type { DirectPayment } from "../pay/model";
 import type { DraftApi } from "../pay/useDraft";
 import { useFormats } from "../ShieldedSheet";
 
+class InvoiceRefusal extends Said {
+  constructor(private readonly read: () => string) {
+    super();
+  }
+
+  override get message() {
+    return this.read();
+  }
+}
+
 /** What an order placed now may cost above its estimate, in percent: the seller's price for Dash is not this
  * wallet's, and an order Shielded then can't pay whole would have to be placed again. */
 const PRICE_ROOM_PERCENT = 5n;
@@ -70,6 +80,7 @@ export function directEstimate(duffs: number, quote: ShieldedSpendQuote): Direct
     leftOver: 0,
     waitsForIncoming: false,
     spendsFullyMixed: false,
+    earlier: [],
     directGrant: quote.grant,
   };
 }
@@ -93,11 +104,14 @@ export function useShieldedInvoice(walletId: string, orderId: string, invoice: G
     quotedOn.current = stands;
     requote();
   }, [stands, requote]);
-  const formats = useFormats(network);
+  const formats = useFormats(network, "exact", true);
   const fmt = useRef(formats);
   fmt.current = formats;
   const { address, duffs } = invoice;
-  const said = useCallback((e: unknown) => shieldedErrorText(e, fmt.current.credits, fmt.current.duffs, "send"), []);
+  const said = useCallback((e: unknown) => {
+    const { credits, duffs, mask } = fmt.current;
+    return shieldedErrorText(e, credits, duffs, "send", false, false, false, false, { balance: mask });
+  }, []);
   return useMemo(
     () => ({
       giftOrderId: orderId,
@@ -106,7 +120,7 @@ export function useShieldedInvoice(walletId: string, orderId: string, invoice: G
         try {
           return directEstimate(duffs, await b.shieldedSendQuote(walletId, address, creditsOf(BigInt(duffs))));
         } catch (e) {
-          throw new Said(said(e));
+          throw new InvoiceRefusal(() => said(e));
         }
       },
       direct: (estimate: DirectEstimate): DirectPayment | null =>

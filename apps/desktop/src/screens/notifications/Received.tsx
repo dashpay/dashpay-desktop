@@ -3,15 +3,16 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NetworkInfo, WalletSummary } from "../../api/generated/types";
-import { useWalletGateClosed } from "../../api/lockGate";
+import { lockAsked, subscribeLockEnd, useWalletGateClosed } from "../../api/lockGate";
 import { useBackend } from "../../api/queries";
 import { useUi } from "../../app/ui";
-import { showToast } from "../../components/toast";
+import { onShellToastGone, shellToastUp, showToast } from "../../components/toast";
 import { useDisplay, type Display } from "../../format/display";
 import { detailDate, rowWhen } from "../../format/tx";
+import { exposedNow, useExposed } from "../../components/exposed";
 import { walletDisplayName } from "../../format/walletName";
 import { t, useT } from "../../i18n";
-import { exposedNow, markReceivedRead, onReceived, saidOnScreen, useReceived, type ReceivedPayment } from "../../payments/received";
+import { markReceivedRead, onReceived, saidOnScreen, useReceived, type ReceivedPayment } from "../../payments/received";
 import { isDead, isSettled, useSettled } from "../../payments/settled";
 
 /** "Confirming 0.01 DASH": a payment seen, not yet locked or confirmed; discreet mode does not say how much. */
@@ -42,7 +43,8 @@ export function receivedToast(batch: readonly ReceivedPayment[], current: string
 
 /** The toast for every payment that arrives, wherever the window is (one per batch, its total). It holds both texts, so Discreet mode masks it while it is up; locking takes it down (App),
  * and none comes while locked. It says "Received" once the batch is InstantSend-locked or confirmed: before,
- * the payer can still take it back. */
+ * the payer can still take it back. While a lock is under way, or the shell says something itself (that the lock
+ * failed), it waits. */
 export function ReceivedToaster({ network, walletId, wallets }: { network: NetworkInfo; walletId: string | undefined; wallets: readonly WalletSummary[] | undefined }) {
   const shown = useDisplay(network);
   const locked = useWalletGateClosed();
@@ -56,10 +58,13 @@ export function ReceivedToaster({ network, walletId, wallets }: { network: Netwo
     // Batches not yet locked or confirmed, read again with each history or balance change.
     let waiting: readonly ReceivedPayment[][] = [];
     const unread = new Map<readonly ReceivedPayment[], number>();
+    const wait = () => lockAsked() || shellToastUp();
     const check = async () => {
+      if (wait()) return;
       for (const batch of waiting) {
         const details = await Promise.all(batch.map((p) => b.txDetail(p.walletId, p.txid).catch(() => null)));
         if (!live || !waiting.includes(batch)) continue;
+        if (wait()) return;
         // A payment that can no longer land is never announced; one that can no longer be read is given up
         // after two minutes of failed reads: Activity has it.
         // A payment in it that can no longer land leaves the batch; the rest is still waited for.
@@ -96,31 +101,17 @@ export function ReceivedToaster({ network, walletId, wallets }: { network: Netwo
       if (e.kind === "eventsOverflowed" || e.kind === "sessionOpened") void check();
       else if ((e.kind === "historyChanged" || e.kind === "balances") && waiting.some((w) => w[0].walletId === e.walletId)) void check();
     });
+    const offLock = subscribeLockEnd(() => void check());
+    const offShell = onShellToastGone(() => void check());
     return () => {
       live = false;
+      offLock();
+      offShell();
       offReceived();
       void offEvents.then((off) => off());
     };
   }, [locked, b]);
   return null;
-}
-
-/** Whether `el` is on screen for someone: connected, and with no `inert` ancestor (the shell is inert
- * behind a sheet, a dialog, onboarding; a lock unmounts it). It follows the attribute as it changes. */
-function useExposed(el: HTMLElement | null): boolean {
-  const [exposed, setExposed] = useState(false);
-  useEffect(() => {
-    if (!el) {
-      setExposed(false);
-      return;
-    }
-    const check = () => setExposed(exposedNow(el));
-    check();
-    const watch = new MutationObserver(check);
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ["inert"], subtree: true });
-    return () => watch.disconnect();
-  }, [el]);
-  return exposed;
 }
 
 /** The bell's "Payments": what arrived since the app opened, the ones not seen before marked new.

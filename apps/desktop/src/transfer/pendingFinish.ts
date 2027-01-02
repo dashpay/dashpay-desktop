@@ -171,10 +171,11 @@ export class PendingFinisher extends Model {
     return out;
   }
 
-  /** Whether the listed `s` goes on by itself or at the user's Finish, and when it turns late (ms). */
-  shieldWaits(s: PendingShield): { waits: boolean; lateAt: number } {
+  /** Whether the listed `s` goes on by itself or at the user's Finish, whether it takes that Finish, late or not
+   * (the vault asked for a credential), and when it turns late (ms). */
+  shieldWaits(s: PendingShield): { waits: boolean; asks: boolean; lateAt: number } {
     const { state } = this.#view("shielded", s.txid, s.duffs, s.consumptionUnknown, s.proved, this.now());
-    return { waits: state === "pending" || state === "needsUser", lateAt: this.seenAt(key("shielded", s.txid)) + LATE_MS };
+    return { waits: state === "pending" || state === "needsUser", asks: !s.consumptionUnknown && this.#entries.get(key("shielded", s.txid))?.stop?.kind === "needsUser", lateAt: this.seenAt(key("shielded", s.txid)) + LATE_MS };
   }
 
   /** When this device first saw `id` (ms): now, the first time it is asked. Kept across restarts. */
@@ -222,10 +223,12 @@ export class PendingFinisher extends Model {
   }
 
   /** `run`, a finish of `txid`: a move into this wallet's Shielded balance is told of its start and end,
-   * its amount taken first, as the lists may drop the lock before the call returns. */
-  async #watched<T extends QuietFinish<Outcome> | null>(kind: PendingKind, txid: string, run: () => Promise<T>): Promise<T> {
+   * its amount taken first, as the lists may drop the lock before the call returns. The wallet's own look
+   * whether the vault still asks (`quiet`) is no finish of one that waits for the user. */
+  async #watched<T extends QuietFinish<Outcome> | null>(kind: PendingKind, txid: string, run: () => Promise<T>, quiet = false): Promise<T> {
     const s = kind === "shielded" ? this.#inputs.shields?.find((l) => l.txid === txid && !paysOther(l)) : undefined;
-    const ended = s && this.finishing({ txid, duffs: s.duffs, waits: this.shieldWaits(s).waits, checking: s.consumptionUnknown });
+    const at = s && this.shieldWaits(s);
+    const ended = s && this.finishing({ txid, duffs: s.duffs, waits: at!.waits && !(quiet && at!.asks), checking: s.consumptionUnknown });
     let came: FinishedAs = null;
     try {
       const got = await run();
@@ -269,7 +272,7 @@ export class PendingFinisher extends Model {
     const { e } = due;
     this.#busy = true;
     try {
-      const got = await this.#watched(due.kind, due.txid, () => (this.flows[due.kind] as QuietFinisher<Outcome>).finishQuietly(due.txid));
+      const got = await this.#watched(due.kind, due.txid, () => (this.flows[due.kind] as QuietFinisher<Outcome>).finishQuietly(due.txid), true);
       if (got.kind === "busy") return;
       e.lastTry = this.now();
       // A check that no grant can be had without a credential signs nothing: no try is spent on it.

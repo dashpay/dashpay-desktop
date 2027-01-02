@@ -185,13 +185,14 @@ pub fn hold_close_fence(
     let (release, released) = tokio::sync::oneshot::channel::<()>();
     let s = std::sync::Arc::clone(session);
     session.rt.spawn(async move {
-        let _fence = match fence {
-            CloseFence::WalletLoad => Some(s.platform.wallet_loads.read().await),
+        let (mut _load, mut _call) = (None, None);
+        match fence {
+            CloseFence::WalletLoad => _load = Some(s.platform.wallet_loads.read().await),
             CloseFence::ShieldedSpend | CloseFence::Preparing => {
-                Some(s.platform.close_preflight.read().await)
+                _call = Some(s.platform.close_preflight.read().await);
             }
-            CloseFence::Operation => None,
-        };
+            CloseFence::Operation => {}
+        }
         let _waiting = matches!(fence, CloseFence::Preparing).then(|| s.platform.waiting());
         let _op = match fence {
             CloseFence::WalletLoad => None,
@@ -199,7 +200,7 @@ pub fn hold_close_fence(
         };
         let _ = held_tx.send(());
         let _ = released.await;
-        drop((_waiting, _fence, _op));
+        drop((_waiting, _load, _call, _op));
         drop(done_tx);
     });
     held.recv().expect("the fence is held");
@@ -274,6 +275,17 @@ pub fn sent_marks(session: &NetworkSession, wallet: crate::WalletId) -> Vec<Stri
         .into_iter()
         .map(|(key, _)| key[prefix.len()..].to_string())
         .collect()
+}
+
+/// How many settings of `wallet` belong to its two-step payments, straight
+/// from the app database.
+pub fn route_settings(session: &NetworkSession, wallet: crate::WalletId) -> usize {
+    let live = session.live().expect("a live session");
+    (live
+        .appdb
+        .settings_with_prefix(&wallet.to_string(), "send-route"))
+    .expect("read the two-step payments")
+    .len()
 }
 
 /// Records `txid` as the durable payment of `invoice`, as a broadcast's

@@ -10,7 +10,7 @@ use platform_wallet::changeset::PendingContactCryptoOp;
 use platform_wallet::manager::startup::WalletStartupStatus;
 use zeroize::Zeroizing;
 
-use super::bringup::{CREATED_HERE_KEY, NO_IDENTITY_KEY};
+use super::bringup::{CREATED_HERE_KEY, GENERATED_HERE_KEY, NO_IDENTITY_KEY};
 use super::errors::PlatformError;
 use super::runtime::{CONTACT_DRAIN_BACKOFF, TestPause, guard, prompt_free};
 use super::{PlatformCadence, SpvState, StartupStatus};
@@ -177,6 +177,56 @@ fn create_marks_the_wallet_created_here() {
         .unwrap();
     let exported = format!("{rows:?}");
     assert!(!exported.contains(CREATED_HERE_KEY), "{exported}");
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
+/// A phrase the host generated and then imported (#3242) marks its wallet for
+/// the read of the Platform addresses only: it is not `created_here`, its
+/// CoinJoin coins count as a restored wallet's, and no backup carries the
+/// mark. Attached to a wallet that was already there, or with a birth height,
+/// it marks nothing.
+#[test]
+fn a_generated_import_is_marked_only_as_generated_here() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, s) = session(dir.path());
+    let import = |phrase: &[u8], birth_height| {
+        let (phrase, none) = (phrase.to_vec(), Zeroizing::new(Vec::new()));
+        let options = ImportOptions {
+            birth_height,
+            ..ImportOptions::default()
+        };
+        engine
+            .block_on(s.import_generated_wallet(Zeroizing::new(phrase), none, options))
+            .unwrap()
+    };
+    let generated = import(ABANDON_12, None);
+    assert!(marker(&engine, &s, generated, GENERATED_HERE_KEY));
+    for key in [CREATED_HERE_KEY, crate::coinjoin::TRACKED_WALLET_KEY] {
+        assert!(!marker(&engine, &s, generated, key), "{key}");
+    }
+    let rows = engine
+        .block_on(s.appdb_op(move |db| db.export_wallet_rows(&generated.to_string())))
+        .unwrap();
+    let exported = format!("{rows:?}");
+    assert!(!exported.contains(GENERATED_HERE_KEY), "{exported}");
+
+    let other = b"legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let restored = engine
+        .block_on(s.import_wallet(
+            Zeroizing::new(other.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    assert!(s.vault().delete_wallet_secret(&restored.0).unwrap());
+    assert_eq!(import(other, None), restored);
+    assert!(!marker(&engine, &s, restored, GENERATED_HERE_KEY));
+
+    let dated = import(
+        b"zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+        Some(0),
+    );
+    assert!(!marker(&engine, &s, dated, GENERATED_HERE_KEY));
     engine.block_on(engine.shutdown()).unwrap();
 }
 
@@ -2234,6 +2284,54 @@ fn a_bring_up_asks_again_about_an_index_a_wider_search_left_open() {
     assert!(open().is_empty());
 }
 
+/// A phrase generated here got its identity in another app: the start finds
+/// it as for any import (#3242), also in a later start than the first, which
+/// had no answer.
+#[test]
+fn a_generated_wallets_identity_from_another_app_is_found() {
+    let _serial = serial();
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine(dir.path(), 4);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    let options = SessionOptions {
+        spv_peers: vec!["127.0.0.1:1".into()],
+        sdk: Some(sdk.clone()),
+        ..Default::default()
+    };
+    let s = engine
+        .block_on(engine.open_network(DashNetwork::Regtest, options))
+        .unwrap();
+    engine.block_on(s.vault_op(|v| v.create(None))).unwrap();
+    let id = engine
+        .block_on(s.import_generated_wallet(
+            Zeroizing::new(ABANDON_12.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    assert!(marker(&engine, &s, id, GENERATED_HERE_KEY));
+    let bring_up = || {
+        engine.block_on(s.start_spv()).unwrap();
+        wait_until("the bring-up", Duration::from_secs(40), || {
+            !matches!(
+                startup(&s, &id),
+                StartupStatus::NotRun | StartupStatus::Starting
+            )
+        });
+        engine.block_on(s.stop_spv()).unwrap();
+        s.dashpay_startup(&id).unwrap()
+    };
+    let unanswered = bring_up();
+    assert_eq!(unanswered.identity, None);
+    assert_ne!(unanswered.startup, StartupStatus::NoIdentity);
+
+    engine.block_on(answer_identity_indexes(&mut sdk, 0..60));
+    let found = dpp::prelude::Identifier::new([7; 32])
+        .to_string(dpp::platform_value::string_encoding::Encoding::Base58);
+    assert_eq!(bring_up().identity, Some(found));
+    engine.block_on(engine.shutdown()).unwrap();
+}
+
 fn offline_testnet(engine: &Engine) -> Arc<NetworkSession> {
     let options = SessionOptions {
         dapi_addresses: vec!["https://127.0.0.1:1".into()],
@@ -2430,15 +2528,16 @@ fn a_standstill_is_counted_on_through_a_start_but_not_off_the_screen() {
     // One time that only goes on. The session looks as well, at its own: here every
     // look is under one lock, after one that ends what was before.
     let mut now = crate::standstill::Now::read();
+    let waits_for = Some(crate::standstill::WaitsFor::Filters);
     let mut still_for = |secs: u64| {
         let mut tracker = session.hub.tracker();
         let clock = tracker.standstill();
-        clock.look(now, true, true);
+        clock.look(now, waits_for, true);
         clock.heard_of_headers();
         for _ in 0..secs {
             now.steady += Duration::from_secs(1);
             now.wall += Duration::from_secs(1);
-            clock.look(now, true, true);
+            clock.look(now, waits_for, true);
         }
         clock.is_stuck()
     };

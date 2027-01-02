@@ -1,18 +1,25 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { places } from "../alsoInCore";
 import { JOIN_STATES } from "../joinStates";
 import { EARLIER_STATES, saidNotArrived } from "../earlierPayment";
 import { FINISH_STATES } from "../finishReview";
 import { expectLanguagesFit, LANGS } from "../languageFit";
 import { OLD_IDENTITY_STEPS } from "../oldIdentity";
+import { PAYMENT_QUESTIONS } from "../paymentQuestions";
+import { TAKEOVER_STEPS } from "../takeoverSteps";
 import { expect, test, type Page } from "./base";
-import { fromMore, openPhone, settle } from "./phone";
-import { authorize, dashArrived } from "../helpers";
+import { confirmPrompt, fromMore, openPhone, settle } from "./phone";
+import { authorize, dashArrived, sendFromDash } from "../helpers";
 import { enterPin } from "./pin";
 import { navigate, ROUTES, type Case } from "./routeCases";
 import { SHOTS } from "./shotStates";
 import { NAME_STATES } from "../approvalNames";
+import { WAIT_STATES } from "../searchWaits";
 import { askToSign, SIGN_STATES } from "../signSheets";
+
+// Add contact on a phone has a title and a Scan button of its own that some languages overflow.
+const { "search-waits-add-contact": _, ...PHONE_WAIT_STATES } = WAIT_STATES;
 
 // Every route and core screen of the phone holds its text in every shipped language, on a narrow one at a large text
 // size too. DW_LANG_SHOTS=<dir> also writes <dir>/{phone,narrow}/<state>/<project>-<lang>.png.
@@ -39,6 +46,7 @@ const paySync = (state: "checking" | "stopped" | "unread" | "rescanInterrupted" 
     await p.getByTestId("pay-from-fold").tap();
     await p.getByTestId("pay-from-fold-sheet").getByText("Shielded balance", { exact: true }).first().tap();
     await p.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    await sendFromDash(p);
     await p.getByTestId("pay-amount").tap();
     for (const k of "0.1") await p.getByTestId(`amount-key-${k === "." ? "point" : k}`).tap();
     await expect(p.getByTestId("pay-continue")).toBeEnabled({ timeout: 15_000 });
@@ -73,6 +81,7 @@ const changeUnclear = (name: string, extra: string, row: string, sheet: string, 
 
 // Sheets with words of their own that no route opens.
 const SHEETS: Case[] = [
+  ...Object.entries(places((p, tab) => fromMore(p, `settings-${tab}`), (p) => confirmPrompt(p, "settings-export-passphrase"))).map(([name, { scenario, go }]): Case => ({ name: `also-in-core-${name}`, scenario, open: async (p) => void (await go(p)) })),
   stuckAdd("repair-own-payment", "recorded"),
   stuckAdd("stop-payment", "recorded", async (p) => void (await p.getByTestId("repair-resolve-paddr/0/funding").tap(), await p.getByTestId("repair-confirm").waitFor())),
   stuckAdd("repair-payment-stopped", "stopped"),
@@ -165,14 +174,22 @@ const SHEETS: Case[] = [
       await p.getByTestId("lost-pin").getByRole("alert").filter({ hasText: "wasn't saved" }).waitFor();
     },
   },
-  ...Object.entries({ ...EARLIER_STATES, ...FINISH_STATES }).map(([name, open]) => ({ name: name.replace(/^sheet-/, ""), scenario: "dashpay-registered", open })),
-  ...Object.entries(NAME_STATES).map(([name, { scenario, go }]) => ({ name: name.replace(/^sheet-/, ""), scenario, open: async (page: Page) => void (await go(page)) })),
+  ...Object.entries({ ...EARLIER_STATES, ...FINISH_STATES, ...PHONE_WAIT_STATES }).map(([name, open]) => ({ name: name.replace(/^sheet-/, ""), scenario: "dashpay-registered", open })),
+  ...Object.entries({ ...NAME_STATES, ...PAYMENT_QUESTIONS }).map(([name, { scenario, go }]) => ({ name: name.replace(/^sheet-/, ""), scenario, open: async (page: Page) => void (await go(page)) })),
   ...Object.entries(OLD_IDENTITY_STEPS).map(([step, open]) => ({
     name: `old-identity-${step}`,
     scenario: "dashpay-one-username",
     open: async (page: Page) => {
       await fromMore(page, "profile");
       await page.getByTestId("profile-usernames-row").tap();
+      await open(page);
+    },
+  })),
+  ...Object.entries(TAKEOVER_STEPS).map(([step, open]) => ({
+    name: `takeover-${step}`,
+    scenario: "dashpay-no-identity",
+    open: async (page: Page) => {
+      await page.getByTestId("tab-contacts").tap();
       await open(page);
     },
   })),

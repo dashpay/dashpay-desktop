@@ -199,6 +199,22 @@ describe("fixture Sign/Verify", () => {
 });
 
 describe("fixture PSBT", () => {
+  it.each([
+    ["rescanHold", { code: "tx_action_refused", data: { kind: "txAction", refusal: "rescanFirst" } }],
+    ["rescanning", { code: "rescan_in_progress" }],
+    ["rescanInterrupted", { code: "rescan_interrupted" }],
+    ["rescanFirst", { code: "tx_action_refused", data: { kind: "txAction", refusal: "rescanFirst" } }],
+  ] as const)("refuses signing before consuming the grant during %s", async (state, error) => {
+    const psbt = FIXTURE_PSBT.unsigned;
+    const grant = await cmd.authorize({ kind: "payment", maxDuffs: 150_000_226, to: { kind: "psbt", psbt } }, W, PASS);
+    if (state === "rescanHold") fixture.world.send.rescanHold = true;
+    else fixture.world.paymentSync = state;
+    await expect(cmd.signPsbt(W, psbt, grant.id)).rejects.toMatchObject(error);
+    fixture.world.send.rescanHold = false;
+    fixture.world.paymentSync = "ready";
+    await expect(cmd.signPsbt(W, psbt, grant.id)).resolves.not.toBe(psbt);
+  });
+
   it("analyzes, signs under a grant for that PSBT covering the total, and broadcasts", async () => {
     const a = await cmd.analyzePsbt(W, FIXTURE_PSBT.unsigned);
     expect(a).toMatchObject({ status: "needsSignatures", signability: "canSign", unsignedInputs: 2, fee: 226, total: 150_000_226 });
@@ -217,7 +233,7 @@ describe("fixture PSBT", () => {
 
   it("Create Unsigned makes a PSBT of the draft that the PSBT tab can read (QT-077)", async () => {
     const d = await cmd.newTxDraft(W);
-    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: 100_000_000, subtractFeeFromAmount: false, label: null, message: null }]);
+    await cmd.draftSetRecipients(d, [{ address: PAYEE, amount: 100_000_000, subtractFeeFromAmount: false, label: null, message: null }], null, []);
     const est = await cmd.draftEstimate(d);
     const psbt = await cmd.draftCreateUnsigned(d);
     const a = await cmd.analyzePsbt(W, psbt);

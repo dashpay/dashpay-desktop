@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SignField, SignItem } from "../../api/generated/types";
 import { useBackend } from "../../api/queries";
+import { usePlatformReady } from "../../api/syncItems";
 import { useVaultLockGuard } from "../../app/vaultLockGuard";
 import { useKeysFirst } from "../../app/useKeysFirst";
 import { DashButton } from "../../components/basics";
@@ -19,6 +20,7 @@ import { shortId } from "../../contacts/model";
 import { formatSignExpiry, hasReturnAnswer, signErrorText, SignFlow, signFlowFor, signWarningText } from "../../dashpay/sign";
 import { identityShortfall } from "../../dashpay/topup";
 import { useDisplay } from "../../format/display";
+import { useUi } from "../../app/ui";
 import { useT } from "../../i18n";
 import { bootAgain } from "../../network/switch";
 import { useModel } from "../../onboarding/model";
@@ -114,6 +116,8 @@ function ReviewStep({ flow, network }: { flow: SignFlow; network: NetworkInfo })
   const backend = useBackend();
   const shown = useDisplay(network);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const sheet = flow.sheet!;
   const summary = signText(sheet.summary);
   const who = sheet.username ? `@${sheet.username} (${shortId(sheet.identity)})` : shortId(sheet.identity);
@@ -195,7 +199,7 @@ function ReviewStep({ flow, network }: { flow: SignFlow; network: NetworkInfo })
       </details>
       {flow.actionError !== null && (
         <p className="form-problem" role="alert" data-testid="sign-action-error">
-          {signErrorText(flow.actionError, network.dirName, amount)}
+          {signErrorText(flow.actionError, network.dirName, balance)}
         </p>
       )}
       <div className="sheet-actions">
@@ -239,6 +243,8 @@ function Body({
   const t = useT();
   const shown = useDisplay(network);
   const amount = (duffs: number) => `${shown.exact(duffs)} ${shown.name}`;
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const returnFailed = flow.returnFailed && flow.returnsTo !== null && (
     <p className="form-problem" role="alert" data-testid="sign-return-failed">
       {t("dashpay.sign.err.returnFailed", { host: flow.returnsTo })}
@@ -250,7 +256,7 @@ function Body({
       return (
         <div className="connect-loading" role="status" data-testid="sign-loading">
           <span className="spinner" aria-hidden="true" />
-          <span>{t("dashpay.sign.loading")}</span>
+          <span>{t(flow.waitingForNetwork ? "shell.sync.items.network" : "dashpay.sign.loading")}</span>
         </div>
       );
     case "sheet":
@@ -267,7 +273,7 @@ function Body({
       return (
         <>
           <p className="form-problem" role="alert" data-testid="sign-broadcast-failed" data-again={flow.retryFailed || undefined}>
-            {flow.actionError !== null ? signErrorText(flow.actionError, network.dirName, amount) : t("dashpay.sign.err.broadcastFailed")}
+            {flow.actionError !== null ? signErrorText(flow.actionError, network.dirName, balance) : t("dashpay.sign.err.broadcastFailed")}
           </p>
           <EndActions
             flow={flow}
@@ -311,7 +317,7 @@ function Body({
       return (
         <>
           <p className="form-problem" role="alert" data-testid="sign-wrong-wallet">
-            {signErrorText(flow.error, network.dirName, amount)}
+            {signErrorText(flow.error, network.dirName, balance)}
           </p>
           <div className="sheet-actions">
             <DashButton variant="tintedGray" size="large" data-testid="sign-deny" disabled={flow.busy} onClick={() => void flow.deny()}>
@@ -328,7 +334,7 @@ function Body({
       return (
         <>
           <p className="form-problem" role="alert" data-testid="sign-refusal">
-            {signErrorText(flow.error, network.dirName, amount)}
+            {signErrorText(flow.error, network.dirName, balance)}
           </p>
           {returnFailed}
           <EndActions
@@ -406,11 +412,17 @@ export function AppSignSheet({
   const client = useQueryClient();
   const lockGuard = useVaultLockGuard();
   const [flow] = useState(() => signFlowFor(backend, walletId, linkId, returnsTo, onClose));
+  const networkReady = usePlatformReady(walletId);
   useModel(flow);
+  useEffect(() => flow.setNetworkReady(networkReady), [flow, networkReady]);
   useEffect(() => {
     flow.rebind(backend, walletId, onClose);
     flow.ensureLoaded();
   }, [flow, backend, walletId, onClose]);
+  useEffect(() => {
+    flow.resume();
+    return () => flow.pause();
+  }, [flow]);
   const reloadBusy = useRef(false);
   const reloadWindow = () => {
     if (reloadBusy.current) return;

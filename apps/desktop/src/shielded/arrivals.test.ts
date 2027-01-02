@@ -331,3 +331,50 @@ describe("a move is over once a balance read has it", () => {
     expect(moves()[0].passAt).toBeNull();
   });
 });
+
+describe("a move that waits for the user's Finish is told apart from what arrives by itself", () => {
+  const OTHER = "b".repeat(64);
+  const asks = (over: Partial<OpenShield> = {}) => listed({ txid: OTHER, asks: true, ...over });
+  const both = (open: OpenShield[]) => {
+    const { duffs, toFinish } = sum(open);
+    return [duffs, toFinish];
+  };
+
+  it("alone, and beside one that landed: once, with this session's figure where it has one", () => {
+    expect(both([asks()])).toEqual([null, 2_000_000 - UNKNOWN_FEE_DUFFS]);
+    shieldSending(W, 700_000)(outcome("applied"));
+    expect(both([asks()])).toEqual([700_000, 700_000 + 2_000_000 - UNKNOWN_FEE_DUFFS]);
+    shieldSending(W, GAIN)(outcome("proofWaiting", OTHER));
+    expect(both([asks()])).toEqual([700_000, 700_000 + GAIN]);
+    expect(both([])[1]).toBeNull();
+  });
+
+  it("listed beside a send that has not named its lock, is that send's: once", () => {
+    const ended = shieldSending(W, GAIN);
+    expect(both([asks()])).toEqual([GAIN, null]);
+    shieldFinishing(W, { txid: OTHER, duffs: 2_000_000, waits: true, checking: false })(null);
+    expect(both([asks()])).toEqual([GAIN, null]);
+    ended(outcome("proofWaiting", OTHER));
+    expect(both([asks()])).toEqual([null, GAIN]);
+  });
+
+  it("one that Platform refused still waits for it, with this session's figure", () => {
+    shieldSending(W, GAIN)(outcome("notApplied", OTHER));
+    for (const waits of [true, false]) expect(both([asks({ waits })])).toEqual([null, GAIN]);
+    expect(both([asks({ asks: false })])).toEqual([null, null]);
+  });
+
+  it("late too, however long ago it was sent, where one that does not ask is waited for no more", () => {
+    shieldSending(W, GAIN)(outcome("proofWaiting", OTHER));
+    vi.setSystemTime(T0 + ARRIVING_MS);
+    expect(both([asks({ waits: false })])).toEqual([null, GAIN]);
+    expect(both([asks({ waits: false, asks: false })])).toEqual([null, null]);
+  });
+
+  it("is on its way by itself while the user finishes it", () => {
+    const ended = shieldFinishing(W, { txid: OTHER, duffs: 2_000_000, waits: true, checking: false });
+    expect(both([asks()])).toEqual([2_000_000 - UNKNOWN_FEE_DUFFS, null]);
+    ended("applied");
+    expect(both([asks()])).toEqual([2_000_000 - UNKNOWN_FEE_DUFFS, null]);
+  });
+});

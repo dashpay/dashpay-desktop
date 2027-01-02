@@ -7,6 +7,7 @@ import type { CsvUnitName, HistoryRequest } from "../api/generated/types";
 import { device } from "../app/device";
 import { saveText } from "../app/files";
 import { productName } from "../i18n/deviceCopy";
+import { historyFilterCannotMatch } from "./filter";
 
 export type CsvFilter = Omit<HistoryRequest, "cursor" | "limit">;
 
@@ -26,7 +27,7 @@ export function csvFileName(now: Date): string {
 export const utcOffsetSecs = (now: Date): number => -now.getTimezoneOffset() * 60;
 
 /** Exports the records `filter` selects, in its order. The saved path; `null` when the user
- * cancelled the dialog. */
+ * cancelled the dialog or the engine refuses the filter. */
 export async function exportHistory(
   b: Pick<Backend, "exportHistoryCsv" | "saveFileAs">,
   walletId: string,
@@ -34,6 +35,7 @@ export async function exportHistory(
   unit: CsvUnitName,
   now: Date,
 ): Promise<string | null> {
+  if (historyFilterCannotMatch(filter)) return null;
   const { sort, ...request } = filter;
   const csv = await b.exportHistoryCsv(walletId, request, sort, unit, [], utcOffsetSecs(now));
   return saveText(b, "historyCsv", csvFileName(now), csv);

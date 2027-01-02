@@ -1080,6 +1080,8 @@ impl StuckFundingRefusal {
 /// Result of [`LeaseTable::check_stuck_funding_for_repair`].
 pub(crate) struct StuckFundingCheck {
     pub(crate) locks: Vec<(Txid, Vec<OutPoint>)>,
+    /// The coins earlier self-spends of the step took of its locks.
+    pub(crate) paid_back: HashSet<OutPoint>,
     pub(crate) other_lock_inputs: HashSet<OutPoint>,
 }
 
@@ -1107,6 +1109,22 @@ pub(super) fn conflict_locks(
     locks
 }
 
+/// What a lock of an amount costs at most ([`NetworkSession::lock_fee`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LockFee {
+    pub(crate) duffs: u64,
+    /// How many coins it needs, when that is more than a lock may spend.
+    pub(crate) too_many: Option<usize>,
+}
+
+/// [`LeaseTable::locks_taken_back`] (J).
+fn locks_taken_back(i: &Inner, wallet: WalletId) -> HashSet<Txid> {
+    (i.fence.funding_steps_of(&wallet).into_iter())
+        .filter(|step| repaired(i, wallet, step))
+        .flat_map(|step| i.fence.signed_locks(&wallet, &step).iter().map(|l| l.txid))
+        .collect()
+}
+
 /// Inputs held by pending tracked locks or unresolved funding steps of
 /// `wallet` other than `step`'s own locks (`own`).
 fn other_pending_lock_inputs(
@@ -1117,8 +1135,9 @@ fn other_pending_lock_inputs(
 ) -> HashSet<OutPoint> {
     let mut out = HashSet::new();
     if let Some(snap) = i.mode_b.snapshots.get(&wallet) {
+        let taken_back = locks_taken_back(i, wallet);
         for r in &snap.rows {
-            if r.status.pending() && !own.contains(&r.txid) {
+            if r.status.pending() && !own.contains(&r.txid) && !taken_back.contains(&r.txid) {
                 out.extend(r.inputs.iter().copied());
             }
         }
@@ -1426,8 +1445,15 @@ impl LeaseTable {
             let locks = conflict_locks(i, wallet, step);
             let own: HashSet<Txid> = locks.iter().map(|(t, _)| *t).collect();
             let other_lock_inputs = other_pending_lock_inputs(i, wallet, step, &own);
+            let spends = i.fence.call_step_info(&wallet, step).self_spends;
+            let paid_back = (spends.into_iter())
+                .filter_map(|s| s.conflicts)
+                .flatten()
+                .map(|(_, coin)| coin)
+                .collect();
             Ok(StuckFundingCheck {
                 locks,
+                paid_back,
                 other_lock_inputs,
             })
         })
@@ -2112,6 +2138,13 @@ impl LeaseTable {
         })
     }
 
+    /// The locks of `wallet` that can't confirm any more: a payment of Repair
+    /// in a ChainLocked block spent a coin of each ([`repaired`]), which a
+    /// restart still knows. Nothing holds their other coins.
+    pub(crate) fn locks_taken_back(&self, wallet: WalletId) -> HashSet<Txid> {
+        self.with_j(|i, _| locks_taken_back(i, wallet))
+    }
+
     /// Whether the dispatch journal is read: until it is,
     /// [`Self::unresolved_lock_inputs`] knows no hold (review Opus closure
     /// C-1), so the unattended spenders spend nothing.
@@ -2124,6 +2157,17 @@ impl LeaseTable {
     /// newer schema (which does not clear).
     pub(crate) fn journal_loading(&self) -> bool {
         self.with_j(|i, _| i.fence.journal == JournalState::NotLoaded)
+    }
+
+    /// Tests: the journal is still being read, or can't be.
+    #[cfg(test)]
+    pub(crate) fn unread_journal(&self, loading: bool) {
+        self.with_j(|i, _| {
+            i.fence.journal = match loading {
+                true => JournalState::NotLoaded,
+                false => JournalState::Unavailable,
+            }
+        });
     }
 
     /// [`Self::unresolved_lock_inputs`] of every wallet with a funding
@@ -2147,6 +2191,20 @@ impl LeaseTable {
         wallet: WalletId,
     ) -> Result<Vec<(String, DispatchState)>, FundingStepsUnavailable> {
         self.stuck_steps(wallet, "topup/", top_up_step_order, |_, _, _| true)
+    }
+
+    /// The tracked lock of funding `step` while the call that signed it runs.
+    /// `None` once it ended, however it did, and where the step's lock isn't
+    /// known.
+    pub(crate) fn lock_worked_on(&self, wallet: WalletId, step: &str) -> Option<Txid> {
+        self.with_j(|i, _| {
+            let [lock] = i.fence.signed_locks(&wallet, step) else {
+                return None;
+            };
+            let tracked =
+                (i.mode_b.snapshots.get(&wallet)?.rows.iter()).any(|r| r.txid == lock.txid);
+            (tracked && funding_call_of(i, wallet, step)).then_some(lock.txid)
+        })
     }
 
     /// `wallet`'s shield funding steps (`shield/<k>/funding`, a shield's or
@@ -2466,6 +2524,8 @@ impl Resumer for SessionTracked {
         if session.wallet_platform_held(wallet) {
             return Resumed::NotRun;
         }
+        #[cfg(test)]
+        session.leases.stops.at_pass().await;
         let Ok(w) = session.wallet(&wallet).await else {
             return Resumed::NotRun;
         };
@@ -2483,15 +2543,17 @@ impl Resumer for SessionTracked {
         let Some(out_point) = out_point else {
             return Resumed::Ran;
         };
-        let gate = match session.asset_lock_resume_gate(wallet, txid).await {
+        let gate = match session.asset_lock_resume_gate(&w, txid).await {
             Ok(Some(gate)) => gate,
             Ok(None) => return Resumed::Suppressed,
             Err(_) => return Resumed::NotRun,
         };
-        if let Err(e) = session.recall(&w, txid).await {
-            tracing::warn!(wallet_id = %wallet, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
-            return Resumed::NotRun;
-        }
+        #[cfg(test)]
+        let await_asset_lock_resume = {
+            let stops = Arc::clone(&session.leases.stops);
+            let state = Arc::clone(w.wallet_manager());
+            move |gate, resume| await_asset_lock_resume(gate, stops.watched(txid, state, resume))
+        };
         drop(session);
         match await_asset_lock_resume(gate, async move {
             w.asset_locks().resume_asset_lock(&out_point, None).await
@@ -2511,14 +2573,35 @@ impl Resumer for SessionTracked {
 }
 
 impl NetworkSession {
-    /// A saved abandon leaves the row tracked for Repair and SPV events.
+    /// A saved abandon leaves the row tracked for Repair and SPV events. It
+    /// stands no longer once the network has settled the lock all the same
+    /// (`crate::settled`): key-wallet, which tells the ChainLock of a record it
+    /// has, gets its record back first, and never beside an abandon, which holds
+    /// the gate. An abandoned one whose record does not read is asked about again later
+    /// and holds up no other funding meanwhile.
     pub(crate) async fn asset_lock_resume_gate(
         &self,
-        wallet: WalletId,
+        wallet: &platform_wallet::PlatformWallet,
         txid: Txid,
     ) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>, crate::EngineError> {
-        let gate = self.asset_lock_gate(wallet, txid).read_owned().await;
-        Ok((!self.read_abandon_mark(wallet, txid).await?).then_some(gate))
+        let id = WalletId(wallet.wallet_id());
+        let gate = self.asset_lock_gate(id, txid).read_owned().await;
+        let recalled = self.recall(wallet, txid).await;
+        if let Err(e) = &recalled {
+            tracing::warn!(wallet_id = %id, %txid, error = %e, "a tracked asset lock is resumed later: its record does not read");
+        }
+        if self.read_abandon_mark(id, txid).await? {
+            // Settled or not: a resume without its record could send it.
+            if recalled.is_err() {
+                self.hub.awaits_evidence.note(id);
+                return Ok(None);
+            }
+            if !self.network_settled(id, txid).await {
+                return Ok(None);
+            }
+        }
+        recalled?;
+        Ok(Some(gate))
     }
 
     pub(crate) async fn resume_asset_lock_once(
@@ -2527,13 +2610,9 @@ impl NetworkSession {
         outpoint: dashcore::OutPoint,
         timeout: std::time::Duration,
     ) -> Result<Option<Result<(), platform_wallet::PlatformWalletError>>, crate::EngineError> {
-        let Some(gate) = self
-            .asset_lock_resume_gate(WalletId(wallet.wallet_id()), outpoint.txid)
-            .await?
-        else {
+        let Some(gate) = self.asset_lock_resume_gate(&wallet, outpoint.txid).await? else {
             return Ok(None);
         };
-        self.recall(&wallet, outpoint.txid).await?;
         await_asset_lock_resume(gate, async move {
             wallet
                 .asset_locks()
@@ -2545,19 +2624,40 @@ impl NetworkSession {
         .map(Some)
     }
 
-    /// E0-04 §2a.3's `fee_bound_worst` for `wallet_id`: the fee of an asset
-    /// lock spending every coin of its funding accounts
-    /// ([`crate::fees::asset_lock_fee_bound`]). Computed outside J; the
+    /// E0-04 §2a.3's `fee_bound_worst` for a lock of `duffs`: the most it
+    /// costs from the coins it takes ([`CoinSnapshot::lock_coins`]).
+    /// The permit refuses a build that costs more
+    /// ([`super::CallPermit::funding_signer`]). Computed outside J; the
     /// funding gate only compares.
-    pub(crate) async fn fee_bound_worst(&self, wallet_id: WalletId) -> Result<u64, PlatformError> {
-        let wallet = self.wallet(&wallet_id).await?;
-        Ok(crate::fees::asset_lock_fee_bound(
-            crate::coins::funding_coin_count(&wallet).await?,
-        ))
+    ///
+    /// [`CoinSnapshot::lock_coins`]: crate::coins::CoinSnapshot::lock_coins
+    pub(crate) async fn fee_bound_worst(
+        &self,
+        wallet_id: WalletId,
+        duffs: u64,
+    ) -> Result<u64, PlatformError> {
+        let fence = self.coin_fence(wallet_id).await?;
+        Ok(self.fenced_coins(&fence).await?.lock_coins(duffs).1)
+    }
+
+    /// [`Self::fee_bound_worst`] with whether the lock needs more coins than
+    /// it may spend.
+    pub(crate) async fn lock_fee(
+        &self,
+        wallet_id: WalletId,
+        duffs: u64,
+    ) -> Result<LockFee, PlatformError> {
+        let fence = self.coin_fence(wallet_id).await?;
+        let policy = self.fenced_coins(&fence).await?.funding_policy();
+        let lock = crate::fees::asset_lock_coins(&policy.free, duffs);
+        Ok(LockFee {
+            duffs: lock.fee,
+            too_many: lock.too_many(),
+        })
     }
 
     /// Takes a Mode B funding call's permit (§2a.3): the quote is `amount`
-    /// plus the wallet's `fee_bound_worst`, the wallet's tracked rows are
+    /// plus its `fee_bound_worst`, the wallet's tracked rows are
     /// read first, so the gate decides on fresh rows, and the step's marker
     /// is durable when it returns. DP1-02's registration and top-up
     /// funding take their permits here.
@@ -2605,7 +2705,8 @@ impl NetworkSession {
 
     /// [`Self::funding_call_permit`] for a drain of the CoinJoin account or
     /// a Core Max: the lock's fee comes out of its inputs, so the
-    /// quote is `inputs_duffs`, their sum, with no fee bound added.
+    /// quote is `inputs_duffs`, their sum, with no fee bound added. The coins
+    /// that stay are locked for the build.
     pub(crate) async fn drain_call_permit(
         &self,
         lease: &Lease,
@@ -2615,27 +2716,39 @@ impl NetworkSession {
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        check_funding_call(lease, &step, key, &fence)?;
+        let snapshot = self.fenced_coins(&fence).await?;
+        self.exclude_funding_under_fence(&fence, &snapshot).await?;
         self.quoted_funding_call_permit(lease, label, inputs_duffs, Some(0), step, key, fence)
             .await
     }
 
     /// [`Self::funding_call_permit`] for a lock of coins the user chose
     /// (`coin_choice.rs`): the quote is `amount` plus `fee_bound`, the fee
-    /// bound of a lock spending every chosen coin, not the wallet's.
+    /// bound of `coins`, those of them it takes. The others stay locked until
+    /// `fence` drops (`None`, for tests: they don't).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn chosen_call_permit(
         &self,
         lease: &Lease,
         label: impl Into<String>,
         (amount, fee_bound): (u64, u64),
+        coins: Option<&[OutPoint]>,
         step: String,
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        if let Some(coins) = coins {
+            let snapshot = self.fenced_coins(&fence).await?;
+            self.exclude_unchosen_under_fence(&fence, &snapshot, &coins.iter().copied().collect())
+                .await?;
+        }
         self.quoted_funding_call_permit(lease, label, amount, Some(fee_bound), step, key, fence)
             .await
     }
 
-    /// The permit of all three: `fee_bound_worst` the wallet's when `None`.
+    /// The permit of all three. `fee_bound_worst` the amount's when `None`:
+    /// the wallet's other coins then stay locked until `fence` drops.
     #[allow(clippy::too_many_arguments)]
     async fn quoted_funding_call_permit(
         &self,
@@ -2647,44 +2760,24 @@ impl NetworkSession {
         key: FundingKey,
         fence: CoinFence,
     ) -> Result<CallPermit, PlatformError> {
+        let own_key = check_funding_call(lease, &step, key, &fence)?;
         let refuse = |detail: String| Err(PlatformError::InvalidArgument { detail });
-        if fence.wallet_id() != lease.wallet() {
-            return refuse("the coin fence is another wallet's".into());
-        }
-        if !is_funding_step(&step) {
-            return refuse(format!("{step} is not a funding step"));
-        }
-        let own_key = if step.starts_with("topup/") {
-            Some((AssetLockFundingType::IdentityTopUp, "top-up"))
-        } else if step.starts_with("shield/") {
-            Some((
-                AssetLockFundingType::AssetLockShieldedAddressTopUp,
-                "shield",
-            ))
-        } else if step.starts_with("paddr/") {
-            Some((
-                AssetLockFundingType::AssetLockAddressTopUp,
-                "Platform address fund",
-            ))
-        } else {
-            None
-        };
-        if let Some((funding_type, flow)) = own_key
-            && key.funding_type != funding_type
-        {
-            return refuse(format!("{key:?} is no {flow}'s funding key"));
-        }
-        let top_up = own_key.is_some();
         let wallet = lease.wallet();
         let fee_bound_worst = match fee_bound_worst {
             Some(bound) => bound,
-            None => self.fee_bound_worst(wallet).await?,
+            None => {
+                let snapshot = self.fenced_coins(&fence).await?;
+                let (coins, fee) = snapshot.lock_coins(amount);
+                self.exclude_unchosen_under_fence(&fence, &snapshot, &coins)
+                    .await?;
+                fee
+            }
         };
         if !self.leases.refresh_funding(wallet).await {
             return Err(LeaseError::FundingBlocked(FundingBlock::RowsUnknown).into());
         }
         match self.leases.draft_key(wallet, &step) {
-            _ if top_up => {}
+            _ if own_key => {}
             Some(d) if d.matches(&key) => {}
             Some(_) => return refuse(format!("{key:?} is not the funding key of {step}'s draft")),
             None => return refuse(format!("{step}'s draft has no funding key")),
@@ -2714,6 +2807,44 @@ impl NetworkSession {
                 e => e.into(),
             })
     }
+}
+
+/// Refuses a funding call whose fence, step or key is another's; whether the
+/// step has a funding key of its own, so that it needs no draft's.
+fn check_funding_call(
+    lease: &Lease,
+    step: &str,
+    key: FundingKey,
+    fence: &CoinFence,
+) -> Result<bool, PlatformError> {
+    let refuse = |detail: String| Err(PlatformError::InvalidArgument { detail });
+    if fence.wallet_id() != lease.wallet() {
+        return refuse("the coin fence is another wallet's".into());
+    }
+    if !is_funding_step(step) {
+        return refuse(format!("{step} is not a funding step"));
+    }
+    let own_key = if step.starts_with("topup/") {
+        Some((AssetLockFundingType::IdentityTopUp, "top-up"))
+    } else if step.starts_with("shield/") {
+        Some((
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            "shield",
+        ))
+    } else if step.starts_with("paddr/") {
+        Some((
+            AssetLockFundingType::AssetLockAddressTopUp,
+            "Platform address fund",
+        ))
+    } else {
+        None
+    };
+    if let Some((funding_type, flow)) = own_key
+        && key.funding_type != funding_type
+    {
+        return refuse(format!("{key:?} is no {flow}'s funding key"));
+    }
+    Ok(own_key.is_some())
 }
 
 /// Logs what [`LeaseTable::note_spent_nullifiers`] did: each marker cleared,

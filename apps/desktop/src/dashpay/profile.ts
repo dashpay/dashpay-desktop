@@ -11,7 +11,7 @@ import type { ContestStatus, CostTable, CreditLevelName, DashPayEventInfo, DashP
 import { formatLocale, messageTable, t } from "../i18n";
 import { homographSafe, INSTANT_COPY, instantOffer, nameDuringVote, temporaryForDisplay, VOTE_COPY, type InstantInputs } from "./instantOffer";
 import { REG_COPY } from "./registration";
-import { COPY, homeCard, namesState, openVotes, temporaryLine, withTable, type CardModel, type ContestRef, type NamesState, type StatusInputs } from "./status";
+import { COPY, homeCard, leftOpen, namesState, openVotes, temporaryLine, votingLines, withTable, type CardModel, type ContestRef, type NamesState, type StatusInputs } from "./status";
 import { initials } from "../contacts/model";
 
 const pr = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(prefix ? `dashpay.profile.${prefix}` : "dashpay.profile", keys);
@@ -70,13 +70,6 @@ export const PROFILE_COPY = withTable(
     }),
     request: withTable(pr("request", ["instantLine", "readFailed", "retry", "votingLink", "votesFor", "others", "block", "abstain"]), {
       title: (label: string) => COPY.voting.title(label),
-      get deciding() {
-        return COPY.voting.deciding;
-      },
-      endsOn: (date: string) => COPY.voting.endsOn(date),
-      get notify() {
-        return COPY.voting.notify;
-      },
       temporary: (name: string) => COPY.voting.temporary(name),
       get instant() {
         return REG_COPY.name.instantTitle;
@@ -249,6 +242,10 @@ export function creditBalance(credits: string, costs: CostTable | undefined, dis
   return costs ? amount(creditsToDuffs(credits, costs)) : platformAmount(credits, amount);
 }
 
+/** The stuck top-ups as they were read. After a read that failed, none counts as still running. */
+export const stuckAsRead = ({ data = [], isError }: { data?: StuckTopUpFunding[]; isError: boolean }) =>
+  isError ? data.map((s) => ({ ...s, workedOn: null })) : data;
+
 /** The credits block (C1–C8). */
 export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsModel {
   const known = main.balance !== null;
@@ -275,6 +272,9 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
   const stuck = i.stuck
     .filter(ofIdentity(main))
     .map((s): StuckRow => ({ step: s.step, title: s.state === "willBeSent" ? PROFILE_COPY.stuck.willBeSent : PROFILE_COPY.stuck.maybeSent, text: PROFILE_COPY.stuck.text }));
+  // One whose own lock waits above, and whose top-up still runs, has nothing to repair.
+  const waits = new Set(i.pending.filter(ofIdentity(main)).flatMap((p) => (p.proved ? [] : [p.txid])));
+  const underWay = new Set(i.stuck.flatMap((s) => (s.workedOn !== null && waits.has(s.workedOn) ? [s.step] : [])));
   // A stuck funding or a pending lock refuses the next top-up (m4 §2.8): say so before Confirm.
   const reason = i.keyless ? t("home.keysFirst") : stuck.length > 0 ? stuck[0].title : pending.length > 0 ? PROFILE_COPY.credits.pendingFirst : i.toppingUp ? PROFILE_COPY.credits.toppingUp : null;
   return {
@@ -284,7 +284,7 @@ export function creditsModel(main: IdentitySummary, i: CreditsInputs): CreditsMo
     updating: known && main.balanceStale,
     warning,
     pending,
-    stuck,
+    stuck: stuck.filter((s) => !underWay.has(s.step)),
     topUp: { disabled: reason !== null, reason, primary: warning !== null },
     unseen: i.unseen,
   };
@@ -366,10 +366,9 @@ export function requestModel(
     default: {
       const end = read?.endsAt ?? endsAt;
       const temporary = nameDuringVote(fromMain, main.namesUpdating ? null : (read?.temporaryName ?? null), instant);
-      const lines: string[] = [C.deciding, end === null ? C.notify : C.endsOn(date(end))];
-      if (temporary) lines.push(temporaryLine(temporary, label, instant?.asked));
+      const lines = votingLines(end, date, temporary && temporaryLine(temporary, label, instant?.asked));
       const offer = instantOffer(main, temporary, instant);
-      if (offer?.kind === "failed") lines.push(INSTANT_COPY.failure(offer.label));
+      if (offer?.kind === "failed") lines.push(INSTANT_COPY.failure(offer.label, leftOpen(end)));
       const short = offer?.kind === "short" || (offer?.kind === "failed" && offer.short);
       if (short) lines.push(VOTE_COPY.instantShort);
       return {

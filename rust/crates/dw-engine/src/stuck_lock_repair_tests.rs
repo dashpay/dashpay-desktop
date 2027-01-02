@@ -24,6 +24,8 @@ use crate::send::{CoinSource, SendFailure};
 use crate::session::NetworkSession;
 use crate::{Engine, EngineError, WalletId};
 
+#[path = "never_sent_lock_tests.rs"]
+mod never_sent;
 #[path = "overtaken_older_coins_tests.rs"]
 mod older_coins;
 
@@ -231,7 +233,7 @@ fn resolve(
     *draft.broadcaster.lock().unwrap() = Some(seen.clone());
     let grant = (session.vault())
         .authorize(
-            GrantPurpose::Spend { max_duffs: 10_000 },
+            GrantPurpose::Spend { max_duffs: 100_000 },
             Some(&id.0),
             Credential::None,
         )
@@ -395,7 +397,8 @@ fn an_unrelated_abandon_can_finish_during_an_asset_lock_proof_wait() {
     let s = Arc::clone(&session);
     engine
         .block_on(session.on_runtime(async move {
-            let _proof_wait = s.asset_lock_resume_gate(id, lock.txid()).await?.unwrap();
+            let wallet = s.wallet(&id).await?;
+            let _proof_wait = (s.asset_lock_resume_gate(&wallet, lock.txid()).await?).unwrap();
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 s.abandon_transaction(id, payment.txid()),
@@ -804,6 +807,21 @@ fn track(
     lock: &Transaction,
     funding_type: platform_wallet::AssetLockFundingType,
 ) {
+    let status = platform_wallet::AssetLockStatus::Broadcast;
+    track_at(engine, session, id, lock, (funding_type, status));
+}
+
+/// [`track`] at `status`.
+fn track_at(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    lock: &Transaction,
+    (funding_type, status): (
+        platform_wallet::AssetLockFundingType,
+        platform_wallet::AssetLockStatus,
+    ),
+) {
     use platform_wallet::changeset::{
         AssetLockChangeSet, AssetLockEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
@@ -816,7 +834,7 @@ fn track(
         funding_type,
         identity_index: 0,
         amount: lock.output[0].value,
-        status: platform_wallet::AssetLockStatus::Broadcast,
+        status,
         proof: None,
     };
     let changes = PlatformWalletChangeSet {
@@ -1040,6 +1058,67 @@ fn a_registrations_overtaken_lock_is_kept() {
     assert!(tracked(&engine, &session, id, lock.txid()));
 }
 
+/// Repair takes one coin of a registration's lock back. The lock's other coin
+/// stays held while the lock may still confirm, and is free once the way back
+/// is ChainLocked: then and after a restart, though the wallet keeps tracking
+/// the lock.
+#[test]
+fn a_registrations_other_coin_is_free_once_its_way_back_is_chain_locked() {
+    let (_dir, engine, session, id, paid) = wallet_funded_unmined();
+    let [a, b] = [0, 1].map(|vout| OutPoint::new(paid.txid(), vout));
+    let coins = CoinSource::Outpoints(vec![a, b]);
+    let lock = send(&engine, &session, id, coins, COIN * 3 / 2, false);
+    mempool(&engine, &session, id, &lock);
+    wait_stored(&session, id, &[lock.txid()]);
+    start_spv(&engine, &session);
+    let step = stuck_on(&engine, &session, id, &lock);
+    let funding_type = platform_wallet::AssetLockFundingType::IdentityRegistration;
+    track(&engine, &session, id, &lock, funding_type);
+    phase_one(&engine, &session, id, &step, lock.txid());
+    rescan_back(&engine, &session, id, &paid);
+
+    let back = resolve(&engine, &session, id, &step).unwrap();
+    let spent: Vec<OutPoint> = back.input.iter().map(|i| i.previous_output).collect();
+    assert_eq!(spent.len(), 1);
+    let other = if spent[0] == a { b } else { a };
+    assert!(lock.input.iter().any(|i| i.previous_output == other));
+    let free = |session: &Arc<NetworkSession>| {
+        refresh(&engine, session, id);
+        spendable(&engine, session, id, other)
+    };
+    assert!(!free(&session), "sent");
+    mempool(&engine, &session, id, &back);
+    assert!(!free(&session), "in the mempool");
+    let txs = vec![back];
+    let block = block_with(txs.clone()).block_hash();
+    header_chain(&session, &[(TIP + 1, block)]);
+    mined(&engine, &session, id, TIP + 1, txs);
+    assert!(!free(&session), "mined");
+
+    chain_lock(&engine, &session, id, TIP + 1, block);
+    assert!(free(&session), "ChainLocked");
+    assert_eq!(status(&session, id, &step), Some(DispatchState::NotSent));
+    assert!(tracked(&engine, &session, id, lock.txid()));
+    let session = super::reopen(&engine, session);
+    assert!(tracked(&engine, &session, id, lock.txid()));
+    assert!(free(&session), "after a restart");
+
+    // A later lock of the coin that gets stuck too can be repaired in turn.
+    let mut later = lock.clone();
+    later.input.retain(|i| i.previous_output == other);
+    let step = "topup/0-0/funding";
+    let funding_type = platform_wallet::AssetLockFundingType::IdentityTopUp;
+    let call = (step, FlowKind::TopUp, funding_type);
+    // As the catch-up's pass after a start notes it.
+    session.leases.note_resumed(id, lock.txid());
+    signed_by(&engine, &session, id, &later, call);
+    track(&engine, &session, id, &later, funding_type);
+    refresh(&engine, &session, id);
+    let back = resolve(&engine, &session, id, step).unwrap();
+    let spent: Vec<OutPoint> = back.input.iter().map(|i| i.previous_output).collect();
+    assert_eq!(spent, [other]);
+}
+
 /// The other coin of an overtaken lock stays with the payment, which the
 /// session keeps (`drop_dead_unmined`: its drop would free a coin). Once the
 /// lock is dropped, Activity can abandon it, and the coin comes back.
@@ -1085,6 +1164,18 @@ fn asset_lock(
     coins: &[OutPoint],
     funding_type: platform_wallet::AssetLockFundingType,
 ) -> Transaction {
+    let credit = foreign().output[0].script_pubkey.clone();
+    asset_lock_to(engine, session, id, coins, (funding_type, credit))
+}
+
+/// [`asset_lock`] whose credit goes to `credit`.
+fn asset_lock_to(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+    coins: &[OutPoint],
+    (funding_type, credit): (platform_wallet::AssetLockFundingType, dashcore::ScriptBuf),
+) -> Transaction {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::CreditOutputFunding;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     let phrase = std::str::from_utf8(super::PHRASE).unwrap();
@@ -1106,7 +1197,7 @@ fn asset_lock(
     let credit = CreditOutputFunding {
         output: dashcore::TxOut {
             value: COIN * coins.len() as u64 - COIN / 2,
-            script_pubkey: foreign().output[0].script_pubkey.clone(),
+            script_pubkey: credit,
         },
         funding_type,
         identity_index: 0,

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { MAIN_PHRASE } from "../../src/fixture/vault";
 import { seriousAxeViolations } from "../axe";
-import { THEMES } from "../helpers";
+import { THEMES, sendFromDash } from "../helpers";
 import { fromMore, horizontalOverflow, leaveAndReturn, openPhone, settle } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as SIX, FIXTURE_SHORT_PIN_DIGITS as FOUR, refusedPin } from "./pin";
 
@@ -208,6 +208,7 @@ test("a payment's review: a four-digit wallet's fourth digit sends", async ({ pa
   await page.getByTestId("tab-money").tap();
   await page.getByTestId("money-send").tap();
   await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill("0.25");
   await page.getByTestId("pay-fee-line").waitFor();
   await page.getByTestId("pay-continue").tap();

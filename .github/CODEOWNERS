@@ -26,6 +26,7 @@
 
 # The in-app updater, the candidate key it pins, and the stable manifest check and signing script.
 /rust/crates/dw-app/src/updates.rs @thepastaclaw
+/rust/crates/dw-app/src/updates/ @thepastaclaw
 /rust/crates/dw-app/src/updates_tests.rs @thepastaclaw
 /rust/crates/dw-app/src/api/updates.rs @thepastaclaw
 /rust/crates/dw-app/dashpay-desktop-rc-updater.pub @thepastaclaw

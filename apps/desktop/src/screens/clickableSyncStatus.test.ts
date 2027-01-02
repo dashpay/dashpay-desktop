@@ -31,6 +31,7 @@ const mockState = vi.hoisted(() => ({
     totalDuffs: 3_002_260,
     remainingCredits: "1000000000",
     availableDuffs: 10e8,
+    tooManyCoins: false,
     grant: { maxDuffs: 3_002_261, maxCredits: "2000000000" },
     readiness: null,
     platform: null,
@@ -57,7 +58,7 @@ vi.mock("../onboarding/model", async (original) => ({
   useModel: (model: unknown) => model,
 }));
 
-vi.mock("../transfer/shieldArriving", () => ({ useShieldArriving: () => 0 }));
+vi.mock("../transfer/shieldArriving", () => ({ useShieldArriving: () => ({ arriving: 0, toFinish: null, finish: () => undefined }) }));
 vi.mock("../payments/coreGap", () => ({ useCoreGapText: () => null, useDashElsewhere: () => undefined }));
 vi.mock("../dashpay/queries", async (original) => ({
   ...(await original<typeof import("../dashpay/queries")>()),

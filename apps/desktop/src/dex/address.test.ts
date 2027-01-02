@@ -178,6 +178,7 @@ const XLM = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ";
 describe("a tag or memo a swap cannot send", () => {
   it.each([
     ["an XRP destination tag", `ripple:${XRP}?amount=100&dt=104398712`],
+    ["an xrp-scheme destination tag", `xrp:${XRP}?amount=5&dt=77`],
     ["an XRP tag of 0", `ripple:${XRP}?dt=0`],
     ["an XRP tag in capitals", `XRPL:${XRP}?DT=104398712`],
     ["an XRP tag after the bare address", `${XRP}?dt=104398712`],
@@ -209,9 +210,52 @@ describe("a tag or memo a swap cannot send", () => {
     expect(validateDexAddress("XRP", link)).toBe("Swaps can't send a tag or memo. Use an address that needs none.");
   });
 
+  it.each(["", "xrp:", "ripple:", "xrpl:", "XRP:", "RIPPLE:", "XRPL:"].flatMap((scheme) =>
+    [":", "%3A", "%253A"].flatMap((colon) => [`${scheme}${XRP}${colon}12345`, `${scheme}${XRP}${colon}12345?amount=5`]),
+  ))("blocks a typed or scanned XRP colon tag in %s", (link) => {
+    expect(carriesMemo(link)).toBe(true);
+    expect(validateDexAddress("XRP", link)).toBe("Swaps can't send a tag or memo. Use an address that needs none.");
+    expect(detectExternalCrypto(link)).toBeNull();
+    expect(payableAmong([link], link)).toBe(false);
+    expect(payableAmong([link, XRP], link)).toBe(false);
+    expect(payableAmong([link, XRP], XRP)).toBe(false);
+    expect(payableAmong([XRP, link], XRP)).toBe(false);
+    const other = "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh";
+    expect(payableAmong([link, other], other)).toBe(true);
+  });
+
+  it.each(["xrp", "ripple", "XRPL"])("refuses encoded tags in a %s link", (scheme) => {
+    for (const query of ["dt%3D5", "amount=5%26dt%3d77", "dt%3D5&label=%zz"]) {
+      const tagged = `${scheme}:${XRP}?${query}`;
+      expect(carriesMemo(tagged), tagged).toBe(true);
+      expect(detectExternalCrypto(tagged)).toBeNull();
+      expect(payableAmong([XRP, tagged], XRP)).toBe(false);
+    }
+    expect(carriesMemo(`${scheme}:${XRP}?label=%zz`)).toBe(false);
+  });
+
+  it.each([
+    `${XRP}:12345&amp;amount=5`, `${XRP}:12345#x`, `xrp:${XRP}:12345#x`, `xrp:${XRP}:12345&amp;amount=5`,
+    `${XRP}: 12345`, `${XRP} :12345`, `xrp: ${XRP}:12345`, `${XRP} 12345`, `${XRP}%3A12345`, `${XRP}:dt=5`,
+  ])("does not fall back to the bare account beside %s", (text) => {
+    const other = "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh";
+    for (const codes of [[XRP, text], [text, XRP]]) expect(payableAmong(codes, XRP)).toBe(false);
+    for (const codes of [[other, text], [text, other]]) expect(payableAmong(codes, other)).toBe(true);
+  });
+
+  it("keeps the payable XRP amount link when scanned beside its bare address", () => {
+    const link = `xrp:${XRP}?amount=5`;
+    for (const codes of [[XRP, link], [link, XRP]]) {
+      expect(payableAmong(codes, link)).toBe(true);
+      expect(payableAmong(codes, XRP)).toBe(false);
+    }
+    expect(payableAmong([XRP, XRP], XRP)).toBe(true);
+  });
+
   it("still reads links with no tag, an empty one, or a note for the payer", () => {
     expect(detectExternalCrypto(`ripple:${XRP}?amount=100`)).toMatchObject({ chain: "XRP", address: XRP, externalAmount: "100" });
     expect(detectExternalCrypto(`ripple:${XRP}?amount=100&dt=`)).toMatchObject({ chain: "XRP", externalAmount: "100" });
+    expect(detectExternalCrypto(`xrp:${XRP}?amount=5`)).toMatchObject({ chain: "XRP", address: XRP, externalAmount: "5" });
     expect(detectExternalCrypto(`solana:${SOL}?amount=1&label=Shop&message=Thanks`)).toMatchObject({ chain: "SOL", externalAmount: "1" });
     expect(detectExternalCrypto(`ton://transfer/${TON}?amount=1500000000`)).toMatchObject({ chain: "TON", externalAmount: "1.5" });
     expect(detectExternalCrypto("ethereum:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045@1?value=500000000000000000&nonce=5&data=0x")).toMatchObject({ chain: "ETH", externalAmount: "0.5" });

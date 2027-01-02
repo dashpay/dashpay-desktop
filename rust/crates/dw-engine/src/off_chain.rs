@@ -23,7 +23,7 @@ use crate::session::NetworkSession;
 use crate::{EngineError, WalletId};
 
 pub(crate) const KEY: &str = "off_chain";
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 /// What is known of a wallet's blocks, one setting of the wallet.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +35,9 @@ pub(crate) struct Note {
     pub done: BTreeSet<Block>,
     /// A block up to which all the store holds has been compared, with a header
     /// for each block. While it is on the chain, and so is the block the wallet
-    /// was scanned to, only what is above it is looked at.
+    /// was scanned to, only what is above it is looked at. An earlier version stored it as
+    /// `compared`: all is looked at once more after it.
+    #[serde(rename = "compared_all")]
     pub compared: Option<Block>,
     /// The records it was taken back for, until its scan has passed them
     /// ([`NetworkSession::awaiting_their_scan`]).
@@ -337,12 +339,13 @@ struct Named {
 }
 
 /// The blocks `wallet`'s records and spent coins are in, as `wallet.sqlite`
-/// holds them (read-only) `above` a height, but those of records that `left_out`
-/// names.
+/// holds them (read-only) `above` a height, and those of the records `always` names at
+/// any, but those of records that `left_out` names.
 fn named(
     db_path: &Path,
     wallet: WalletId,
     above: u32,
+    always: &HashSet<Txid>,
     left_out: impl Fn(&Txid, &BlockHash) -> bool,
 ) -> Result<Named, rusqlite::Error> {
     let (scanned, birth) = crate::store::stored_heights(db_path, &wallet.0)?;
@@ -369,6 +372,18 @@ fn named(
         };
         if !left_out(&txid, &block.1) {
             blocks.insert(block);
+        }
+    }
+    let mut record = conn.prepare(
+        "SELECT height, block_hash FROM core_transactions \
+         WHERE wallet_id = ?1 AND txid = ?2 AND block_hash IS NOT NULL",
+    )?;
+    for txid in always {
+        let id: &[u8] = txid.as_ref();
+        let mut rows = record.query(rusqlite::params![&wallet.0[..], id])?;
+        while let Some(row) = rows.next()? {
+            let hash: Vec<u8> = row.get(1)?;
+            blocks.extend(block(row.get(0)?, &hash).filter(|b| !left_out(txid, &b.1)));
         }
     }
     let mut spends = conn.prepare(
@@ -605,10 +620,8 @@ impl Closed<'_> {
                 && chain != last.block.hash
             {
                 let from = back_to(&last, stored, false, birth);
-                let left_out = |txid: &Txid, block: &BlockHash| {
-                    abandoned.contains(txid) || marked.get(txid) == Some(block)
-                };
-                let mut named = named(&path, wallet, from, left_out)
+                let left_out = |txid: &Txid, block: &BlockHash| marked.get(txid) == Some(block);
+                let mut named = named(&path, wallet, from, &abandoned, left_out)
                     .map_err(|e| EngineError::Storage(format!("the blocks of its records: {e}")))?;
                 (named.blocks)
                     .retain(|&(height, hash)| !note.done.contains(&Block { height, hash }));
@@ -715,12 +728,14 @@ impl Closed<'_> {
         if holds.iter().any(|e| Some(e.block()) == scanned) {
             more.push((local, crate::scanned_block::KEY.into(), None));
         }
+        // Before and after: the marks go with the rest of what is stored here.
+        (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         (self.replay)
             .go_back(wallet, from, known.stored, more)
             .await?;
+        (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         *found = false;
         crate::chain_files::cut(self.data_dir, "off_chain.stored")?;
-        (self.forks).note_marked(wallet.0, records.iter().map(|r| r.0));
         Ok(settled)
     }
 }
@@ -900,21 +915,29 @@ impl NetworkSession {
         };
         // A wallet's history, once it is read, lists its own records: a contact's,
         // which an older version stored, is not one.
-        let own = (self.hub.history).read_wallet(&wallet, |h| {
-            (h.loaded && !h.load_incomplete && !live.store.is_unloaded(&wallet.0))
-                .then(|| h.txs.keys().copied().collect::<HashSet<_>>())
-        });
-        let holds: HashSet<BlockHash> = (self.hub.history).read_wallet(&wallet, |h| {
-            (h.txs.values())
+        let (own, holds) = (self.hub.history).read_wallet(&wallet, |h| {
+            let own = (h.loaded && !h.load_incomplete && !live.store.is_unloaded(&wallet.0))
+                .then(|| h.txs.keys().copied().collect::<HashSet<_>>());
+            let holds: HashSet<BlockHash> = (h.txs.values())
                 .filter_map(|e| Some(e.context.block_info()?.block_hash()))
+                .collect();
+            (own, holds)
+        });
+        // One back in its block is no longer marked, whatever is still to be cleared.
+        let marks: HashMap<Txid, _> = (self.hub.history).read_wallet(&wallet, |h| {
+            let is_in = |t: &Txid| h.txs.get(t)?.context.block_info().map(|b| b.block_hash());
+            (marks.into_iter())
+                .filter(|(txid, mark)| mark.block.is_none() || is_in(txid) != mark.block)
                 .collect()
         });
+        let listed = own.is_some();
         let left_out = move |txid: &Txid, block: &BlockHash| {
-            abandoned.contains(txid)
-                || own.as_ref().is_some_and(|own| !own.contains(txid))
+            own.as_ref().is_some_and(|own| !own.contains(txid))
                 || (marks.get(txid)).is_some_and(|mark| mark.block == Some(*block))
         };
-        let mut named = tokio::task::spawn_blocking(move || named(&path, wallet, above, left_out))
+        // These are compared at any height.
+        let named = move || named(&path, wallet, above, &abandoned, left_out);
+        let mut named = tokio::task::spawn_blocking(named)
             .await?
             .map_err(|e| EngineError::Storage(format!("the blocks of its records: {e}")))?;
         let heights = (named.blocks.iter().map(|b| b.0))
@@ -929,7 +952,10 @@ impl NetworkSession {
         // One that is on the chain, or that the history has a payment in, is compared again.
         let back = |b: &Block| on_chain(*b, header(*b)) == OnChain::Yes || holds.contains(&b.hash);
         let done: BTreeSet<Block> = old.done.iter().filter(|b| !back(b)).copied().collect();
+        let before = named.blocks.len();
         (named.blocks).retain(|&(height, hash)| !done.contains(&Block { height, hash }));
+        // Only the history tells whether a payment is back in one of those.
+        let all_looked_at = listed || named.blocks.len() == before;
         let open = !live.store.is_unloaded(&wallet.0);
         let seen = (last.filter(|_| open))
             .and_then(|last| live.store.forks.followed.on_chain_up_to(wallet, last.block));
@@ -964,7 +990,7 @@ impl NetworkSession {
             ..old.clone()
         };
         // Not while anything is unknown, or of a chain that is gone meanwhile.
-        if let Some(up_to) = up_to.filter(|_| every_header)
+        if let Some(up_to) = up_to.filter(|_| every_header && all_looked_at)
             && on_the_chain(up_to).await
         {
             note.compared = Some(up_to);
@@ -1029,17 +1055,12 @@ impl NetworkSession {
         let known = appdb_job(Arc::clone(&live.appdb), known).await?;
         locked.extend(known.iter().filter(|(_, m)| m.locked).map(|(t, _)| *t));
         let marks = crate::fork_marks::writes(&records, &locked);
-        let write = move |db: &AppDb| {
-            let marks: Vec<_> = (marks.iter())
-                .map(|(key, value)| (key.as_str(), value.as_deref()))
-                .collect();
-            db.set_settings_durable(&wallet.to_string(), &marks)
-        };
+        let forks = Arc::clone(&live.store.forks);
+        let write = move |db: &AppDb| forks.mark(db, wallet.0, &marks, txids.into_iter());
         appdb_job(Arc::clone(&live.appdb), write).await?;
-        (live.store.forks).note_marked(wallet.0, txids.into_iter());
         let out = history.with_wallet(wallet, |h| h.take_out_stored(&records, &locked));
         self.hub.pump.mark_history(wallet, Some(&out));
-        self.hub.claim_replaced(wallet);
+        self.hub.claim_replaced(wallet, None);
         Ok(())
     }
 

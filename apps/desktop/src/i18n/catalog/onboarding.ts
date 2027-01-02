@@ -306,6 +306,8 @@ export const onboarding = {
     startsAtFirst: "The scan starts at the first block.",
     finish: "Restore wallet",
     birthDateInFuture: "The wallet creation date cannot be in the future.",
+    /** Shown beside the desktop and phone restore date fields. */
+    birthDateBeforeGenesis: "The wallet creation date cannot be before Dash's first block.",
     birthDateMissing: "Enter a valid wallet creation date, or choose The beginning.",
     "birthDateMissing@mobile": "Pick the wallet's date, or look from the beginning.",
     /** Before the date field is touched: nothing is wrong yet. */
@@ -408,7 +410,7 @@ export const onboarding = {
     not_implemented: "DashPay Desktop cannot do this yet.",
     io: "The file could not be read or written.",
     storage: "DashPay Desktop could not read or write its data folder. Check that the disk has free space, then try again or restart DashPay Desktop.",
-    "storage@mobile": "DashPay Desktop could not read or write its data. Check that this device has free storage, then try again or restart DashPay Desktop.",
+    "storage@mobile": "DashPay Desktop could not read or write its data. Check that this device has free storage, then try again, or close DashPay Desktop and open it again.",
     vault: {
       wallet_secret_exists: "This wallet's keys are already in the wallet.",
       locked: "Unlock the wallet and try again.",

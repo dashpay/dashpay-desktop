@@ -118,8 +118,17 @@ export const transfer = {
   /** Max from the Dash wallet (one lock of every coin it can spend, payments from contacts included, the fee out
    * of it): what it leaves there, before Confirm. */
   maxArriving: "{arriving} still arriving stays in your Dash wallet. Move it once it confirms.",
+  /** Beside Max's amount in the Dash wallet: what Max leaves there, whatever holds it (coins the person locked, or an
+   * unfinished payment). `amount` has its unit; it reads as dots while balances are hidden. */
+  maxHeld: "{amount} stays in your Dash wallet because it's locked or held.",
+  /** After `maxHeld`, only where the person locked coins themselves. */
+  maxHeldUnlock: "You can unlock coins in Coin selection.",
   /** Why Max from the Dash wallet can't run. */
-  maxLocked: "Max can't run: some coins in your Dash wallet are locked. Enter an amount instead.",
+  maxLocked: "Max can't run: some coins in your Dash wallet are locked. Unlock them in Coin selection, then try Max again.",
+  maxReserved: "Max can't run: some Dash is held by something unfinished. Finish it or wait, then try Max again.",
+  maxDenomination: "Max can't run: your Dash wallet holds mixed coins, which Max keeps apart. Enter an amount instead.",
+  maxUnavailable: "Max can't run: some Dash in your wallet is unavailable to this transfer. Enter an amount instead.",
+  maxArrivingHeld: "Max can't run yet: some arriving Dash is held. Try Max again once it confirms.",
   /** `count` is how many coins Max would spend. */
   maxTooMany: "Max needs at most 50 coins; this wallet has {count}. Enter an amount instead.",
   maxMixing: "Max can't run while mixing. Stop mixing first, or enter an amount.",
@@ -382,7 +391,6 @@ export const transfer = {
       tooSmall: "Too small to add.",
       insufficient: "Not enough Dash in your wallet: {needed} needed with the fee, {available} available.",
       insufficientShort: "Not enough Dash in your wallet.",
-      coinsLocked: "Your Dash is in use. Pause mixing or wait for pending payments, then try again.",
       tooManyInputs: "That uses too many coins at once. Try a smaller amount.",
       pending: "An earlier move to Platform is still pending.",
       featureOff: "Platform addresses are not active on this network yet.",
@@ -554,10 +562,15 @@ export const transfer = {
     closed: {
       title: "Shielded couldn't open",
       inUse: "Shielded is in use by another copy of DashPay Desktop. Close it, then restart. The rest of your wallet works as usual.",
+      "inUse@mobile":
+        "Shielded is still in use. Close DashPay Desktop and open it again. The rest of your wallet works as usual.",
       failed: "Shielded couldn't be opened. Restart to try again; if it still doesn't open, choose Report a problem, and keep your wallet data as it is. The rest of your wallet works as usual.",
+      "failed@mobile":
+        "Shielded couldn't be opened. Close DashPay Desktop and open it again to try once more; if it still doesn't open, choose Report a problem, and don't remove the app. The rest of your wallet works as usual.",
       damaged: "Shielded couldn't be opened. Choose Report a problem, and keep your wallet data as it is. The rest of your wallet works as usual.",
       noUpgradeCopy: "Shielded couldn't be opened after the update. Choose Report a problem, and keep your wallet data as it is. The rest of your wallet works as usual.",
       restart: "Restart",
+      "restart@mobile": "Close DashPay Desktop",
     },
     error: {
       poolTooSmall: "Not enough people use Shielded yet for this. Try again later.",
@@ -570,7 +583,6 @@ export const transfer = {
       largerAmount: "Enter a larger amount.",
       belowMinimumAdd: "Too small to add: the smallest amount is {amount}.",
       belowMinimum: "Too small: the smallest amount is {amount}.",
-      coinsLocked: "Your Dash is reserved right now (for example by CoinJoin). Try again shortly.",
       tooManyInputs: "That uses too many coins at once. Try a smaller amount.",
       tooManyNotes: "That's too many Shielded amounts for one move. Move up to {amount} first, then the rest.",
       tooManyNotesShort: "That takes too many separate Shielded amounts for one move. Try a smaller amount.",

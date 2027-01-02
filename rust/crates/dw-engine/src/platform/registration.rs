@@ -199,6 +199,9 @@ pub struct RegistrationQuote {
     /// (`registration.funding_insufficient`). 0 for funding that is not the
     /// Core balance.
     pub available_duffs: u64,
+    /// The lock would spend more coins than it may: `start_registration`
+    /// refuses it. The grant stands for finishing a lock already sent.
+    pub too_many_coins: bool,
     /// The grant to ask for: `max_duffs` covers `total_duffs` (one duff
     /// more for a lock, which the identity step's proof signer needs left
     /// once the funding charged the total), and `max_credits` the identity
@@ -340,6 +343,9 @@ pub struct RegistrationFailure {
     /// `needed` and `available` of a `*_insufficient*` code.
     pub needed: Option<u64>,
     pub available: Option<u64>,
+    /// Amount held back and its primary reason for a funding shortfall.
+    pub held: Option<u64>,
+    pub held_reason: Option<super::credits::MaxHeldReason>,
 }
 
 /// Tools ▸ Repair "Finish transfers". The totals count every finish it
@@ -478,7 +484,7 @@ impl DashPay {
     }
 
     /// Runs `body` on the engine runtime with the wallet's library.
-    async fn on_lib<T, F, Fut>(&self, body: F) -> Result<T, RegistrationError>
+    pub(super) async fn on_lib<T, F, Fut>(&self, body: F) -> Result<T, RegistrationError>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PwLib>) -> Fut + Send + 'static,
@@ -490,7 +496,11 @@ impl DashPay {
     /// [`Self::on_lib`]; `signing`: admitted under the session's
     /// `close_preflight` first, as `shielded_pool::on_pool_signing` is, so
     /// an in-app close is refused while it runs.
-    async fn run_lib<T, F, Fut>(&self, signing: bool, body: F) -> Result<T, RegistrationError>
+    pub(super) async fn run_lib<T, F, Fut>(
+        &self,
+        signing: bool,
+        body: F,
+    ) -> Result<T, RegistrationError>
     where
         T: Send + 'static,
         F: FnOnce(Arc<NetworkSession>, Arc<Manager>, Arc<PwLib>) -> Fut + Send + 'static,
@@ -541,13 +551,16 @@ struct Plan {
     profile: Option<ProfileRecord>,
     lock_duffs: u64,
     fee_duffs: u64,
+    /// The coins the lock needs, when those are more than it may spend.
+    too_many: Option<usize>,
     /// IdentityCreate (when funded here), the names and the profile.
     credits: u64,
     /// The credits the identity will hold before those writes.
     credits_held: u64,
     available_duffs: u64,
-    /// Coins the funding could spend that the engine keeps from selection.
     protected_coins: usize,
+    held_duffs: u64,
+    held_reason: Option<super::credits::MaxHeldReason>,
     readiness: Option<ShieldedReadiness>,
     platform: Option<PlatformRegistrationQuote>,
 }
@@ -623,10 +636,13 @@ async fn plan<L: RegistrationLib>(
         profile,
         lock_duffs: 0,
         fee_duffs: 0,
+        too_many: None,
         credits,
         credits_held: 0,
         available_duffs: 0,
         protected_coins: 0,
+        held_duffs: 0,
+        held_reason: None,
         readiness: None,
         platform: None,
     };
@@ -641,14 +657,18 @@ async fn plan<L: RegistrationLib>(
             // A lock always covers what it is meant to pay for.
             let lock_duffs = floor.max(credits.div_ceil(flow::CREDITS_PER_DUFF));
             let spendable = lib.spendable().await?;
+            let fee = lib.fee_bound(lock_duffs).await?;
             Ok(Plan {
                 funding: Funding::CoreBalance { lock_duffs },
                 lock_duffs,
-                fee_duffs: flow::fee_bound_worst(spendable.inputs),
+                fee_duffs: fee.duffs,
+                too_many: fee.too_many,
                 credits,
                 credits_held: lock_duffs.saturating_mul(flow::CREDITS_PER_DUFF),
                 available_duffs: spendable.duffs,
                 protected_coins: spendable.protected,
+                held_duffs: spendable.held_duffs,
+                held_reason: spendable.held_reason,
                 ..base
             })
         }
@@ -947,6 +967,8 @@ async fn invitation_plan<L: RegistrationLib>(
         return Err(RegistrationError::FundingInsufficient {
             needed: credits.div_ceil(flow::CREDITS_PER_DUFF),
             available: funding_duffs,
+            held: None,
+            held_reason: None,
         });
     }
     Ok(Plan {
@@ -981,6 +1003,9 @@ pub(crate) async fn quote<L: RegistrationLib>(
     req: &RegistrationRequest,
 ) -> Result<RegistrationQuote, RegistrationError> {
     let plan = plan(lib, req).await?;
+    if plan.protected_coins > 0 {
+        return Err(RegistrationError::CoinsLocked);
+    }
     let total_duffs = match plan.funding {
         Funding::Invitation { .. } => 0,
         _ => plan.lock_duffs.saturating_add(plan.fee_duffs),
@@ -1006,6 +1031,7 @@ pub(crate) async fn quote<L: RegistrationLib>(
         remaining_credits: plan.credits_held.saturating_sub(plan.credits),
         writes_credits: plan.credits,
         available_duffs: plan.available_duffs,
+        too_many_coins: plan.too_many.is_some(),
         grant: GrantRequest {
             max_duffs: total_duffs.saturating_add(proof_authority),
             max_credits,
@@ -1407,11 +1433,12 @@ pub(crate) async fn start_past<L: RegistrationLib + 'static>(
     if let Funding::CoreBalance { lock_duffs } = plan.funding {
         // The same checks the funding step makes, before a row exists.
         let needed = lock_duffs.saturating_add(plan.fee_duffs);
+        let asked = needed.saturating_add(flow::PROOF_AUTHORITY_DUFFS);
         let remaining = funding_cap(session, wallet, &grant).await?;
-        if needed > remaining {
+        if asked > remaining {
             return Err(PlatformError::GrantExceeded {
                 purpose: BudgetPurpose::Funding,
-                needed,
+                needed: asked,
                 remaining,
             }
             .into());
@@ -1423,7 +1450,12 @@ pub(crate) async fn start_past<L: RegistrationLib + 'static>(
             return Err(RegistrationError::FundingInsufficient {
                 needed,
                 available: plan.available_duffs,
+                held: Some(plan.held_duffs),
+                held_reason: plan.held_reason,
             });
+        }
+        if let Some(n) = plan.too_many {
+            return Err(super::lock_inputs::too_many(Some(n)).into());
         }
     }
     // D8: a claim's grant carries no duffs, so its lease has no funding
@@ -1590,11 +1622,14 @@ pub(crate) async fn statuses<L: RegistrationLib>(
         let phase = Phase::parse(&row.phase);
         let failure = match flow::failure_of(row) {
             Some((code, retryable)) => {
-                let (mut needed, mut available) = (None, None);
+                let (mut needed, mut available, mut held, mut held_reason) =
+                    (None, None, None, None);
                 if code
                     == (RegistrationError::FundingInsufficient {
                         needed: 0,
                         available: 0,
+                        held: None,
+                        held_reason: None,
                     })
                     .code()
                     && let Decoded::Known(Funding::CoreBalance { lock_duffs }) =
@@ -1605,8 +1640,11 @@ pub(crate) async fn statuses<L: RegistrationLib>(
                         None => *spendable.insert(lib.spendable().await.ok()),
                     };
                     if let Some(s) = s {
-                        needed = Some(lock_duffs.saturating_add(flow::fee_bound_worst(s.inputs)));
+                        needed = (lib.fee_bound(lock_duffs).await.ok())
+                            .map(|fee| lock_duffs.saturating_add(fee.duffs));
                         available = Some(s.duffs);
+                        held = Some(s.held_duffs);
+                        held_reason = s.held_reason;
                     }
                 }
                 Some(RegistrationFailure {
@@ -1615,6 +1653,8 @@ pub(crate) async fn statuses<L: RegistrationLib>(
                     retryable,
                     needed,
                     available,
+                    held,
+                    held_reason,
                 })
             }
             None => None,

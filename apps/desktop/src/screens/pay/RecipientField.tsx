@@ -1,8 +1,10 @@
 import { AddressLine } from "../../components/AddressLine";
-import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import type { UserHit } from "../../api/generated/types";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { errorMessage } from "../../api/errorText";
 import { useBackend } from "../../api/queries";
+import { usePlatformReach } from "../../api/syncItems";
 import { navigate, openPaymentRequest } from "../../app/ui";
 import { useDebounced } from "../../app/useDebounced";
 import { DashButton, Glyph, VisuallyHidden } from "../../components/basics";
@@ -13,8 +15,9 @@ import { CameraIcon, QrSources } from "../../components/qrSources";
 import { ScanScreen } from "../../components/ScanScreen";
 import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
-import { initials, NETWORK_DEBOUNCE_MS, networkPrefix, publicly, relationTitle, SEARCH_DEBOUNCE_MS } from "../../contacts/model";
+import { initials, NETWORK_DEBOUNCE_MS, NETWORK_LIMIT, NETWORK_LIMIT_MAX, NETWORK_SHOWN, networkPrefix, publicly, relationTitle, SEARCH_DEBOUNCE_MS } from "../../contacts/model";
 import { useNetworkSearch, useScreenScanMode } from "../../contacts/queries";
+import { marked, useAskedAgain } from "../../contacts/searchWait";
 import { useUsernameCheck } from "../../dashpay/queries";
 import { shortAddress } from "../../format/tx";
 import { useT } from "../../i18n";
@@ -31,6 +34,7 @@ import { chainUsesMemo, type ExternalCryptoMatch } from "../../dex/address";
 import type { PayScanModel } from "./scan";
 import type { ContactsOwner } from "../../contacts/model";
 import { PasteButton } from "../../components/PasteButton";
+import { ARM_MS } from "../../components/arm";
 
 type PickedPayee = { payee: Payee };
 
@@ -49,6 +53,8 @@ type Props = {
   wallets?: readonly WalletPayee[];
   wallet?: WalletPayee | null;
   walletChecking?: boolean;
+  /** What a recipient being looked at waits for, when that is known. */
+  waitsFor?: string | null;
   disabled: boolean;
   addressError: string | null;
   shieldedHint: boolean;
@@ -71,7 +77,7 @@ type Props = {
 };
 
 export function RecipientField({
-  addressOnly, walletId, network, owner, retryOwner, inputRef, text, address, external = null, contact, found, wallets = [], wallet = null, walletChecking = false, disabled,
+  addressOnly, walletId, network, owner, retryOwner, inputRef, text, address, external = null, contact, found, wallets = [], wallet = null, walletChecking = false, waitsFor = null, disabled,
   addressError, shieldedHint, note, onText, onValidation, onAddress, onExternal, scanner, onContact, onWallet, onFound, onAddressBook, onMyself, onSaved, onClear,
 }: Props) {
   const t = useT();
@@ -121,14 +127,17 @@ export function RecipientField({
   const check = directRecipient(parsed) && address === null && external === null && !selectedRecipient && !disabled ? parsed.text : "";
   const checked = useDebounced(check, SETTLE_MS);
   const bareSolana = bareSolanaAllowed(owner);
+  const platform = usePlatformReach(walletId);
   const resolution = useQuery({
     queryKey: ["pay-recipient", walletId, network, checked, bareSolana] as const,
-    queryFn: () => resolveRecipient(b, walletId, network, parseRecipientInput(checked), bareSolana),
+    queryFn: () => marked(() => resolveRecipient(b, walletId, network, parseRecipientInput(checked), bareSolana), platform.now),
     enabled: check !== "" && check === checked && (parsed.kind !== "userLink" || identity !== null),
     retry: false,
     staleTime: parsed.kind === "userLink" ? 0 : Infinity,
     gcTime: 0,
   });
+  // A username's code read before the app was ready to look them up: it goes on once it is.
+  const resolutionWaits = useAskedAgain(check && check === checked && resolution.isError && !resolution.isFetching ? resolution.error : null, platform.reach, () => resolution.refetch({ cancelRefetch: false }))?.early === true;
   const resolved = check && check === checked && !resolution.isFetching && !resolution.isError ? resolution.data : null;
   useEffect(() => {
     if (resolved?.kind === "address") onAddress(resolved, check);
@@ -146,6 +155,15 @@ export function RecipientField({
   const localText = useDebounced(localQuery.replace(/^@/, ""), SEARCH_DEBOUNCE_MS);
   const prefix = networkPrefix(search.replace(/^@/, ""));
   const lookup = useDebounced(prefix, NETWORK_DEBOUNCE_MS);
+  // The first page keeps the picker compact. Show more asks the same search for the next page,
+  // while keeping the text, amount and any already selected recipient untouched.
+  const [networkPage, setNetworkPage] = useState({ prefix: null as string | null, identity: null as string | null, limit: NETWORK_LIMIT, shown: NETWORK_SHOWN });
+  const sameNetworkPage = networkPage.prefix === lookup && networkPage.identity === identity;
+  const networkLimit = sameNetworkPage ? networkPage.limit : NETWORK_LIMIT;
+  const networkShownLimit = sameNetworkPage ? networkPage.shown : NETWORK_SHOWN;
+  useEffect(() => {
+    setNetworkPage({ prefix: lookup, identity, limit: NETWORK_LIMIT, shown: NETWORK_SHOWN });
+  }, [lookup, identity]);
   // "all" is a window's list on a click in the empty field: recent contacts, wallets, then every contact.
   const browsingAll = popup === "all";
   const browsingContacts = popup === "contacts" || browsingAll;
@@ -153,14 +171,27 @@ export function RecipientField({
   const browsing = browsingContacts || browsingWallets;
   const local = usePayPicker(walletId, browsingContacts || localQuery ? identity : null, browsingContacts ? "" : localText);
   const frequent = useFrequentContacts(walletId, browsingContacts ? identity : null);
-  const remote = useNetworkSearch(walletId, identity ?? "", !browsing && identity && lookup === prefix ? lookup : null);
+  const remote = useNetworkSearch(walletId, identity ?? "", !browsing && identity && lookup === prefix ? lookup : null, networkLimit);
   const savedBook = useQuery({ queryKey: ["pay-saved-addresses", walletId], queryFn: () => b.addressBook(walletId, "send"), enabled: search !== "" && !disabled, staleTime: 0, retry: false });
   const saved = search ? savedMatches(savedBook.data ?? [], search.replace(/^@/, "")) : [];
   const listing = browsingContacts || localText === localQuery.replace(/^@/, "") ? pickerListing({ data: local.data, placeholder: local.isPlaceholderData, failed: local.isError }) : null;
   const remoteReady = prefix === null || (lookup === prefix && !remote.isFetching && !remote.isPending);
-  const hits = remoteReady && !remote.isError && !browsing && search !== "" ? remote.data : undefined;
-  const networkHits = listing ? pickerHits(hits, listing) : null;
-  const options = listing && !browsingWallets ? recipientSuggestions(listing, hits) : [];
+  const lastNetwork = useRef<{ prefix: string; identity: string; limit: number; hits: UserHit[] } | null>(null);
+  useEffect(() => {
+    if (lookup !== null && identity !== null && remoteReady && remote.data !== undefined && !remote.isError) lastNetwork.current = { prefix: lookup, identity, limit: networkLimit, hits: remote.data };
+  }, [identity, lookup, networkLimit, remoteReady, remote.data, remote.isError]);
+  // The names on screen stay while a page not shown yet loads or fails, also when an old copy of that page is cached.
+  const last = lastNetwork.current;
+  const retainedHits = last?.prefix === lookup && last.identity === identity && last.limit < networkLimit ? last.hits : undefined;
+  const moreRequested = !browsing && lookup === prefix && networkLimit > NETWORK_LIMIT;
+  const hits = !browsing && search !== "" && lookup === prefix ? (
+    remoteReady && !remote.isError ? remote.data
+      : remote.isPlaceholderData ? remote.data
+        : moreRequested ? retainedHits
+          : undefined
+  ) : undefined;
+  const networkHits = listing ? pickerHits(hits, listing, networkShownLimit) : null;
+  const options = listing && !browsingWallets ? recipientSuggestions(listing, hits, networkShownLimit) : [];
   const fallbackMatched = walletFallback || (addressFallback && options.length > 0);
   const listedWallets = browsingWallets || browsingAll ? wallets : browsingContacts ? (phone ? wallets : []) : matchedWallets;
   const recent = !disabled && browsingContacts ? (frequent.data ?? []) : [];
@@ -190,7 +221,7 @@ export function RecipientField({
       }
       const { hit } = o;
       const payee = payeeOf(publicly(hit));
-      return { key: hit.identity, payee, reason: hit.relation === "stranger" ? null : relationTitle(hit.relation), group: "network", pick: () => onFound(hit) };
+      return { key: `${hit.identity}/${hit.username}`, payee, reason: hit.relation === "stranger" ? null : relationTitle(hit.relation), group: "network", pick: () => onFound(hit) };
     }),
     ...(browsing ? [] : saved).map((e) => ({
       key: `saved-${e.address}`,
@@ -259,7 +290,7 @@ export function RecipientField({
   const invalid = addressOnly && parsed.kind === "userLink" ? t("pay.error.invalidAddress")
     : fallbackMatched ? null
     : resolved?.kind === "invalid" ? resolved.error
-    : check && check === checked && resolution.isError ? errorMessage(resolution.error)
+    : check && check === checked && resolution.isError && !resolutionWaits ? errorMessage(resolution.error)
     : problem ? problem.text
     : namesFinished && unmatched && !username.isLoading ? t("pay.error.invalidAddress")
     : null;
@@ -269,7 +300,43 @@ export function RecipientField({
     : note ? <span className="field-hint" data-testid="pay-recipient-note">{note}</span> : null;
   const checking = walletChecking || (!!check && !address && !found && !disabled && !resolved);
   const hasOptions = open && optionRows.length > 0;
+  // A typed name pays nobody until a row is picked: once the list has closed, the line under the field says so.
+  const unpicked = open || disabled || (search === "" && !fallbackMatched) ? null
+    : optionRows.length > 0 ? "choose"
+    : identity === null ? (owner.kind === "starting" ? "starting" : null)
+    : local.isError || (remoteReady && remote.isError) ? "failed"
+    : !listing || !remoteReady ? "checking" : null;
   const activeRow = hasOptions ? optionRows.find((row) => row.key === active) : undefined;
+  const moreAvailable = !browsing && lookup === prefix && (networkHits?.more === true || (networkLimit < NETWORK_LIMIT_MAX && (hits?.length ?? 0) >= networkLimit));
+  const moreFailed = moreRequested && remote.isError && !remote.isFetching;
+  const showMore = hasOptions && prefix !== null && (moreAvailable || (moreRequested && (remote.isFetching || remote.isError)));
+  const moreButtonHadFocus = useRef(false);
+  const pointerArmUntil = useRef(0);
+  useLayoutEffect(() => {
+    if (moreRequested) pointerArmUntil.current = performance.now() + ARM_MS;
+  }, [moreRequested, networkHits?.shown.length]);
+  const rememberMoreButtonFocus = () => {
+    moreButtonHadFocus.current = document.activeElement?.getAttribute("data-testid") === "contacts-network-more" || document.activeElement?.getAttribute("data-testid") === "contacts-network-more-retry";
+  };
+  const loadMore = () => {
+    if (lookup === null) return;
+    setNetworkPage({
+      prefix: lookup,
+      identity,
+      limit: networkHits?.more ? networkLimit : Math.min(networkLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX),
+      shown: Math.min(networkShownLimit + NETWORK_LIMIT, NETWORK_LIMIT_MAX),
+    });
+  };
+  // Before the browser takes the next key: a held Enter must not pick the row still highlighted.
+  useLayoutEffect(() => {
+    if (remote.isFetching) return;
+    const hadFocus = moreButtonHadFocus.current;
+    moreButtonHadFocus.current = false;
+    if (hadFocus && document.activeElement === document.body && !moreAvailable && !moreFailed) {
+      setActive(null);
+      listbox.current?.focus({ preventScroll: true });
+    }
+  }, [moreAvailable, moreFailed, moreRequested, remote.isFetching]);
   useEffect(() => {
     if (hasOptions && browsing && selectedRecipient) listbox.current?.focus({ preventScroll: true });
   }, [hasOptions, browsing, selectedRecipient]);
@@ -305,7 +372,7 @@ export function RecipientField({
       document.getElementById(`${id}-option-${key}`)?.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (hasOptions && (activeRow || optionRows.length === 1)) select(activeRow ?? optionRows[0]);
+      if (hasOptions && (activeRow || (active === null && optionRows.length === 1))) select(activeRow ?? optionRows[0]);
     }
   };
   const pasteIn = (pasted: string | null) => {
@@ -439,6 +506,7 @@ export function RecipientField({
               }}
               onClick={() => {
                 if (browsable) browseAll();
+                else if (unpicked) setPopup("search");
               }}
               onPaste={(e) => {
                 const file = imageOf(e.clipboardData);
@@ -532,7 +600,10 @@ export function RecipientField({
                         data-contact={!row.wallet && row.payee.contact ? row.payee.contact : undefined}
                         data-wallet-id={row.wallet?.walletId}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => select(row)}
+                        onClick={(e) => {
+                          if (e.detail > 0 && performance.now() < pointerArmUntil.current) return;
+                          select(row);
+                        }}
                       >
                         {row.wallet ? (
                           <Avatar letters={row.wallet.letters} identity={row.wallet.identity} own walletId={row.wallet.walletId} />
@@ -563,10 +634,25 @@ export function RecipientField({
                 );
               })}
             </div>}
-            {!browsingWallets && networkHits?.more && prefix !== null && (
-              <DashButton variant="tintedBlue" size="small" data-testid="contacts-network-more" onClick={() => navigate("contacts", { addContact: { walletId, query: prefix, hit: null }, contact: null, contactPrefill: null })}>
-                {t("contacts.network.more")}
-              </DashButton>
+            {showMore && (
+              <>
+                {moreFailed && <p data-testid="contacts-network-more-error">{t("pay.contact.searchFailed")}</p>}
+                <DashButton
+                  variant="tintedBlue"
+                  size="small"
+                  data-testid={moreFailed ? "contacts-network-more-retry" : "contacts-network-more"}
+                  onMouseDown={(e) => e.preventDefault()}
+                  aria-disabled={remote.isFetching || undefined}
+                  onClick={() => {
+                    if (remote.isFetching) return;
+                    rememberMoreButtonFocus();
+                    pointerArmUntil.current = performance.now() + ARM_MS;
+                    void (moreFailed ? remote.refetch() : loadMore());
+                  }}
+                >
+                  {remote.isFetching ? t("contacts.activity.loadingMore") : moreFailed ? t("pay.contact.retry") : t("contacts.network.more")}
+                </DashButton>
+              </>
             )}
             {showDashPayStatus && (identity === null ? (
               owner.kind === "starting" ? (
@@ -583,13 +669,13 @@ export function RecipientField({
               )
             ) : (
               <>
-                {(local.isError || (!browsing && remoteReady && remote.isError)) && (
-                  <p role="status" data-testid={local.isError ? "pay-picker-error" : "contacts-network-error"}>
+                {(local.isError || (!browsing && remoteReady && remote.isError && !showMore)) && (
+                  <p role={local.isError ? "status" : undefined} data-testid={local.isError ? "pay-picker-error" : "contacts-network-error"}>
                     {t("pay.contact.searchFailed")}{" "}
                     <DashButton size="small" variant="tintedBlue" onClick={() => void (local.isError ? local.refetch() : remote.refetch())}>{t("pay.contact.retry")}</DashButton>
                   </p>
                 )}
-                {!listing || (!browsing && !remoteReady) ? <p role="status">{t("pay.recipient.checking")}</p> : (
+                {!listing || (!browsing && !remoteReady) ? (!showMore && <p role="status">{t(remote.waits ? "dashpay.wait.network" : "pay.recipient.checking")}</p>) : (
                   <>
                     {browsingContacts && listing.updating && (
                       <p role="status" data-testid="pay-picker-updating">
@@ -638,7 +724,17 @@ export function RecipientField({
               </DashButton>
             </span>
           ) : (
-            checking ? <span className="pay-scan-hint">{t("pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
+            unpicked === "choose" ? <span className="field-hint" data-testid="pay-recipient-choose">{t("pay.recipient.choose")}</span>
+              : unpicked === "failed" ? (
+                <>
+                  <span className="field-hint" data-testid="pay-recipient-search-failed">{t("pay.contact.searchFailed")}</span>
+                  <DashButton size="small" variant="tintedBlue" data-testid="pay-recipient-search-again" onClick={() => {
+                    void (local.isError ? local.refetch() : remote.refetch());
+                    // The button goes while the names are looked up again: a window's field takes the focus, with its list.
+                    if (!phone) inputRef.current?.focus();
+                  }}>{t("pay.contact.retry")}</DashButton>
+                </>
+              ) : checking || unpicked ? <span className="pay-scan-hint">{waitsFor ?? t(unpicked === "starting" ? "pay.contact.starting" : (unpicked ? remote.waits : resolutionWaits) ? "dashpay.wait.network" : "pay.recipient.checking")}</span> : <span className="pay-scan-hint is-resting">{t(network === "mainnet" ? "pay.scan.hint" : "pay.scan.hintDashOnly")}</span>
           )
         )}
       </div>

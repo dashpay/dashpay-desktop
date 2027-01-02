@@ -257,6 +257,8 @@ commands! {
             source,
             note,
             confirm_unrecorded,
+            payee,
+            accept_earlier,
         } = payment;
         let dashpay = state.dashpay(&wallet_id).await?;
         let _in_flight = state.broadcasting();
@@ -269,6 +271,8 @@ commands! {
                 note,
                 grant,
                 confirm_unrecorded,
+                Some(payee.into()),
+                accept_earlier,
             )
             .await?;
         Ok(paid.into())

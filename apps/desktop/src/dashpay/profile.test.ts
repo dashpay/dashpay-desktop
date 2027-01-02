@@ -4,8 +4,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { ContestStatus, CostTable, DashPayEventInfo, IdentitySummary, PendingTopUp } from "../api/generated/types";
-import { creditBalance, creditsModel, estimateText, headerModel, holdsTopUp, outcomeRows, pageModel, PROFILE_COPY, requestModel, tallyRows, type CreditsInputs } from "./profile";
-import { homeCard, joinModel, type StatusInputs } from "./status";
+import { creditBalance, creditsModel, estimateText, headerModel, holdsTopUp, outcomeRows, pageModel, PROFILE_COPY, requestModel, stuckAsRead, tallyRows, type CreditsInputs } from "./profile";
+import { COPY, homeCard, joinModel, type StatusInputs } from "./status";
 import { outcomeText } from "./topup";
 import { INSTANT_COPY, registrationOffered, VOTE_COPY, type InstantInputs } from "./instantOffer";
 
@@ -172,14 +172,39 @@ describe("credits (IOS-069, AND-078)", () => {
   });
 
   it("C7 (D16): a stuck funding of the identity routes to Repair and holds Top up", () => {
-    const m = creditsModel(alice(), credits({ stuck: [{ step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "willBeSent" }] }));
+    const m = creditsModel(alice(), credits({ stuck: [{ step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "willBeSent", workedOn: null }] }));
     expect(m.stuck).toEqual([{ step: "topup/0-1/funding", title: PROFILE_COPY.stuck.willBeSent, text: PROFILE_COPY.stuck.text }]);
     expect(m.topUp).toMatchObject({ disabled: true, reason: PROFILE_COPY.stuck.willBeSent });
-    expect(creditsModel(alice(), credits({ stuck: [{ step: "topup/1-1/funding", identityIndex: 1, identity: "Other", state: "maybeSent" }] })).stuck).toEqual([]);
+    expect(creditsModel(alice(), credits({ stuck: [{ step: "topup/1-1/funding", identityIndex: 1, identity: "Other", state: "maybeSent", workedOn: null }] })).stuck).toEqual([]);
+  });
+
+  it("a top-up that still runs says once that it waits, and holds Top up as before", () => {
+    const step = { step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "willBeSent" as const, workedOn: "aa" };
+    const m = creditsModel(alice(), credits({ pending: [lock()], stuck: [step] }));
+    expect(m.pending.map((p) => p.line)).toEqual([PROFILE_COPY.pending.unproved]);
+    expect(m.stuck).toEqual([]);
+    expect(m.topUp).toMatchObject({ disabled: true, reason: PROFILE_COPY.stuck.willBeSent });
+  });
+
+  it("a step keeps its line where its top-up runs no more, or its lock doesn't show as waiting", () => {
+    const step = { step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "willBeSent" as const, workedOn: "aa" };
+    const lines = (pending: PendingTopUp[], workedOn: string | null) => creditsModel(alice(), credits({ pending, stuck: [{ ...step, workedOn }] })).stuck.map((s) => s.step);
+    expect(lines([lock()], null), "it runs no more").toEqual([step.step]);
+    expect(lines([], "aa"), "its lock isn't listed").toEqual([step.step]);
+    expect(lines([lock({ txid: "bb" })], "aa"), "another lock is").toEqual([step.step]);
+    expect(lines([lock({ proved: true })], "aa"), "it waits no more").toEqual([step.step]);
+    expect(lines([lock({ identity: "Other", identityIndex: 1 })], "aa"), "another identity's").toEqual([step.step]);
+  });
+
+  it("a list that could not be read again counts no top-up as still running", () => {
+    const step = { step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "willBeSent" as const, workedOn: "aa" };
+    expect(stuckAsRead({ data: [step], isError: false })).toEqual([step]);
+    expect(stuckAsRead({ data: [step], isError: true })).toEqual([{ ...step, workedOn: null }]);
+    expect(stuckAsRead({ data: undefined, isError: true })).toEqual([]);
   });
 
   it("D8: a pending or stuck top-up of the identity, not another's, holds Top up (Home's Top up too)", () => {
-    const stuck = { step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "maybeSent" as const };
+    const stuck = { step: "topup/0-1/funding", identityIndex: 0, identity: null, state: "maybeSent" as const, workedOn: null };
     expect(holdsTopUp(alice(), [], [])).toBe(false);
     expect(holdsTopUp(alice(), [lock()], [])).toBe(true);
     expect(holdsTopUp(alice(), [], [stuck])).toBe(true);
@@ -249,10 +274,11 @@ describe("the request card (IOS-068, AND-071)", () => {
   it("R1, R2: open, the end or a notice, and the temporary name or an instant one (D13)", () => {
     const open = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ mainName: "al2025", names: ["al2025"] }), date, ON);
     expect(open).toMatchObject({ state: "open", title: "Voting – @al", temporary: "al2025", instant: false, readFailed: false });
-    expect(open.lines).toEqual([PROFILE_COPY.request.deciding, "Results on day 1900000000.", "Until then you are @al2025."]);
+    expect(open.lines).toEqual([COPY.voting.deciding, "Results on day 1900000000.", "Until then you are @al2025."]);
     const noEnd = requestModel("al", null, undefined, false, alice({ mainName: null, names: [] }), date, ON);
     expect(noEnd).toMatchObject({ tally: null, temporary: null, instant: true });
-    expect(noEnd.lines).toEqual([PROFILE_COPY.request.deciding, PROFILE_COPY.request.notify]);
+    expect(noEnd.lines).toEqual([COPY.voting.deciding, COPY.voting.notify]);
+    expect(requestModel("al", 9_223_372_036_854_775, undefined, false, alice({ mainName: null, names: [] }), date).lines).toEqual(["Voting has ended without a result."]);
     // The contest reads the last temporary name registered, also one from an earlier vote: the main name goes first.
     const other = requestModel("al", 5, contest({ temporaryName: "al2025" }), false, alice({ names: ["al2025", "alice"] }), date, ON);
     expect(other).toMatchObject({ temporary: "alice", instant: false });

@@ -382,7 +382,7 @@ in `ios/`, the same methods on both).
 | `setShellTexts(texts)` (`app/shellTexts.ts`) | `device_set_texts` | `DevicePlugin.setShortcuts` (`ShortcutManagerCompat` dynamic shortcuts) | `DevicePlugin.setShortcuts` (`UIApplication.shortcutItems`) |
 | (secret shown) | `shell_sync` → `protect_secrets` | `DevicePlugin.setSecure`: `FLAG_SECURE` | `DevicePlugin.setSecure`: an opaque cover in the launch colour while inactive, in the background or captured, so the app switcher's snapshot shows no secret (iOS cannot block a screenshot) |
 | Paste (`PasteButton`) | `device_paste_button(place \| null)` → shell events `pasteBegan {id}` on the tap and `pasted {text, id}` with its text (the renderer counts the tap as a press and takes only its newest press's text); `device_paste_text`, `device_paste_hint` | `DevicePlugin.pasteText` reads the clipboard's text on the tap (an Android web view refuses `navigator.clipboard`; Android 12+ shows its "pasted" toast); an image or file reads as nothing. `pasteHint` reads only the clip's description. No system button (flag `pasteButton` absent): the renderer's own button | `UIPasteControl` over the renderer's button at `place` (iOS 16+): one tap, no prompt. `device_paste_text` reads `UIPasteboard` (iOS 16+ asks "Allow Paste" each time unless allowed in Settings; iOS 15 shows a banner); `device_paste_hint` says whether it holds text without reading it |
-| `copySecret(text)` (a masternode operator or Platform node key; a gift card's number, PIN, extra fields or redemption code: `CopyValue secret`) | `device_copy_secret` | `DevicePlugin.copySecret`: the clip is marked sensitive (`android.content.extra.IS_SENSITIVE`, the name `ClipDescription.EXTRA_IS_SENSITIVE` has from API 33 and Android 13+ honours; older versions ignore it), so the clipboard notice and keyboards' clipboard strips hide it; cleared after 60 s if the clipboard still holds it, known by its description's timestamp (no item read, so no "pasted" toast), at the app's next focus when it is away then (Android 10+ lets only the app in focus read the clipboard) | `DevicePlugin.copySecret` (`SecretCopy.swift`): `UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true, .expirationDate: clearAfterMs])`: off Universal Clipboard, and iOS clears it when due, also with the app away |
+| `copySecret(text)` (a masternode operator or Platform node key; a gift card's number, PIN, extra fields or redemption code: `CopyValue secret`) | `device_copy_secret` | `DevicePlugin.copySecret`: the clip is marked sensitive (`android.content.extra.IS_SENSITIVE`, the name `ClipDescription.EXTRA_IS_SENSITIVE` has from API 33 and Android 13+ honours; older versions ignore it), so the clipboard notice and keyboards' clipboard strips hide it; cleared after 60 s if the clipboard still holds it, known by its description's timestamp (no item read, so no "pasted" toast), at the app's next focus when it is away then (Android 10+ lets only the app in focus read the clipboard) | `DevicePlugin.copySecret` (`Presence.swift`): `UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true, .expirationDate: clearAfterMs])`: off Universal Clipboard, and iOS clears it when due, also with the app away |
 | `openAppSettings()`: Settings for a refused permission (the camera on Scan, notifications, Spend & buy's location button once the OS asks no more) | `device_open_app_settings` | `DevicePlugin.openAppSettings`: `ACTION_APPLICATION_DETAILS_SETTINGS` for the app | `UIApplication.openSettingsURLString` |
 | `screenBright(on)`: a gift card's code at a till (`RedeemCard`) | `device_set_screen_bright(on)` | `DevicePlugin.setScreenBright`: the window's `BRIGHTNESS_OVERRIDE_FULL` and `FLAG_KEEP_SCREEN_ON`; the user's brightness is back whenever the app leaves, and full again on return while the code shows | `UIScreen.brightness` 1.0 and `isIdleTimerDisabled`; the user's brightness returns on off and on `away`, and comes back on `front` |
 | `locate(fresh)` (`bridge.locate`), asked automatically once when Nearby opens on a phone without a place, and again on every press of "Use my location" | `device_locate(fresh)` → `Located` | `DevicePlugin.locate`: approximate and precise asked together (Android 12+ offers the choice); with only approximate granted each press asks again (the system's upgrade dialog, which Android stops showing after two declines) and approximate is used if that stays; "Only this time" gone: asked again; refused once: `dismissed` (the next press asks again), refused twice ("Don't ask again"): `denied`. The last known fix at once when at most 2 minutes old (`recent`), then a new one (`fresh`, `LocationManagerCompat.getCurrentLocation`) replaces it; with none, a new fix, after 10 s the last known one; location off for the whole phone: `off` (checked before any prompt), as on iOS | `CLLocationManager` when-in-use (`NSLocationWhenInUseUsageDescription` "To show stores near you."); Precise off: each press asks for it once (`requestTemporaryFullAccuracyAuthorization`, purpose key `StoresNearby` in `NSLocationTemporaryUsageDescriptionDictionary`, the same sentence), except right after the first prompt; declined, the approximate fix. The OS's last fix at once when at most 2 minutes old and good enough (`recent`: the place shows, then a `fresh` request replaces it with a fix newer than the press); with none, a fix newer than the press within 100 m (approximate: the first fix), after 10 s the best heard, else the last known. Refused or restricted: `denied`, and the button becomes "Allow location in Settings"; Location Services off for the whole phone: `off`, and the sheet says so in one line ("Location is off on this phone.") above the city or ZIP code field, with no Settings button: the app's own page cannot turn it on |
@@ -390,7 +390,10 @@ in `ios/`, the same methods on both).
 Adding a call: a method on `NativeDevice` (default `unsupported`), its
 implementation in `Phone`, a command in `api::device` with its `allow-` grant,
 `DW_UPDATE_BINDINGS=1 cargo test -p dw-app --lib bindings`, and a no-op-safe
-wrapper in `device.ts`. A capability flag is a field of `DeviceCapabilities`
+wrapper in `device.ts`. On iOS the command goes in a Swift file the plugin
+already refers to: the linker drops an extension in a file nothing refers to, and
+the call then always fails (`ci/github/ios-plugin-commands.py` checks the built
+app for every command). A capability flag is a field of `DeviceCapabilities`
 (Rust) and of the renderer's `DeviceCapabilities`; a flag the shell does not
 send reads `false`.
 
@@ -706,7 +709,10 @@ size by itself. It is read at start.
   refuse the renderer's own uncover before the plugin sent this return's
   `front` to the shell (`Privacy.kt` `fronted`, `Presence.swift` `deliver`), and neither
   takes a page reloading under the cover for a drawn one
-  (`data-dw-return-watch`). A page that
+  (`data-dw-return-watch`). The shell keeps its other events until the page
+  first takes links, which Welcome before a network is chosen and the screens
+  of a network that did not open never do; `presence` goes out at once (`Shell::send`), or the cover
+  would stay over them. A page that
   loads again after its `front` (the OS killed its web content process in
   the background) calls `device_page_loaded` once its shell-event listener
   is in place, and the shell sends that `front` again: only with the last
@@ -720,6 +726,10 @@ size by itself. It is read at start.
   slot.
 - Nothing waits for `RunEvent::Exit`, which Android rarely sends. The engine
   persists as it goes (SQLite).
+- Quit and Restart end the app; a phone app can't start itself again, so the
+  phone's texts say to open it again. iOS's event loop ignores an exit request
+  and never sends `RunEvent::Exit`: `shell::end` closes the engine and ends the
+  process there. Only a tapped button may call it.
 - SPV reconnects its peers by itself after a resume.
 - iOS suspends the process soon after `away`, so the background timer
   does not run there: the lock happens on return.
@@ -809,9 +819,13 @@ A phone that sleeps suspends the app, and a scan of the whole chain (about
 - **Auto-Lock** counts time away from the app, and a screen that never sleeps
   sends nobody away. The renderer hears `ShellEvent::Awake` and locks the wallet
   after the Auto-Lock time without a touch, 60 s at least
-  (`app/vaultLockGuard.ts`). The sync goes on behind the lock screen. The sync
-  sheet says "Keep DashPay open until this finishes." meanwhile
-  (`app/screenAwake.ts`).
+  (`app/vaultLockGuard.ts`). The sync goes on behind the lock screen.
+- **What the person is told.** Once a long catch-up has run for 5 s, Home (a notice under the
+  shortcuts, `KeepOnScreenNotice.tsx`) and the sync sheet say to keep DashPay on the screen, as
+  syncing stops when they leave the app. They say so to its end, on mobile data and with the
+  screen allowed to sleep too: the sync stops there all the same. Not while the sync is stuck
+  or there is no connection. The renderer decides by the blocks left (`longCatchUp`), without
+  the masternode list.
 - **The wallet's date.** A phone asks "When did you first use this wallet?" beside
   the recovery phrase; a date spares the blocks before it.
 

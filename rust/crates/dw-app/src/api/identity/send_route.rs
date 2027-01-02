@@ -76,14 +76,19 @@ pub struct SendRouteQuote {
     pub grant: GrantRequest,
 }
 
-/// Where a two-step payment stands. `cancelled.moved`: step 1 went out, or
-/// may have, so its funds are (or will be) in the Dash wallet.
+/// Where a two-step payment stands. `sent`: the network took it. `sending`:
+/// it is being handed over. `unknown`: it was asked for, and no answer says
+/// whether the network took it; `held`: the wallet still has the transaction
+/// and its coins, so `sendRouteResume` can hand it over again. `cancelled.moved`: step 1 went
+/// out, or may have, so its funds are (or will be) in the Dash wallet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SendRouteState {
     Moving,
     Ready,
     Sent { txid: String },
+    Sending { txid: String },
+    Unknown { txid: String, held: bool },
     NotMoved,
     Cancelled { moved: bool },
 }
@@ -94,6 +99,8 @@ impl From<RouteState> for SendRouteState {
             RouteState::Moving => SendRouteState::Moving,
             RouteState::Ready => SendRouteState::Ready,
             RouteState::Sent { txid } => SendRouteState::Sent { txid },
+            RouteState::Sending { txid } => SendRouteState::Sending { txid },
+            RouteState::Unknown { txid, held } => SendRouteState::Unknown { txid, held },
             RouteState::NotMoved => SendRouteState::NotMoved,
             RouteState::Cancelled { moved } => SendRouteState::Cancelled { moved },
         }
@@ -155,6 +162,10 @@ pub struct SendRouteView {
     pub step1_known: bool,
     /// Whether step 2 runs on its own.
     pub auto: SendRouteAuto,
+    /// The earlier payments to them that the user was warned of at Start.
+    pub accept_earlier: Vec<String>,
+    /// Cancel was chosen and waits until another payment is sent.
+    pub cancel_waits: bool,
 }
 
 impl From<RouteView> for SendRouteView {
@@ -175,6 +186,8 @@ impl From<RouteView> for SendRouteView {
             arrived_duffs: v.arrived_duffs,
             step1_known: v.step1_known,
             auto: v.auto.into(),
+            accept_earlier: v.accept_earlier,
+            cancel_waits: v.cancel_waits,
         }
     }
 }
@@ -402,7 +415,9 @@ pub(crate) async fn views(
 ) -> Result<Vec<SendRouteView>, AppError> {
     let evidence = evidence(session, dashpay, wallet).await?;
     let views = session.route_views(wallet, &evidence).await?;
-    if wakes_auto_finish_on_read(&views, std::time::Instant::now()) {
+    if !session.route_auto_runs()
+        && wakes_auto_finish_on_read(&views, std::time::Instant::now())
+    {
         tauri::async_runtime::spawn(auto_finish(Arc::clone(session)));
     }
     Ok(views.into_iter().map(Into::into).collect())
@@ -411,7 +426,15 @@ pub(crate) async fn views(
 /// The least time between two automatic passes that reads wake: a route
 /// that stays ready and armed while it waits (no signing window, no peer)
 /// is read as often as its card is.
-const READ_WAKE_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+const READ_WAKE_GAP: std::time::Duration = dw_engine::ROUTE_REST;
+
+/// When a read last woke an automatic pass, or one last ended that tried a
+/// payment: the read its end brings wakes no other.
+static LAST_PASS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn note_pass(now: std::time::Instant) {
+    *LAST_PASS.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
+}
 
 /// Whether a read of the routes at `now` wakes the automatic step 2: one is
 /// ready and armed, and no read woke it within [`READ_WAKE_GAP`]. Its funds
@@ -419,11 +442,10 @@ const READ_WAKE_GAP: std::time::Duration = std::time::Duration::from_secs(5);
 /// quorum that signed step 1's payout after the payout came), and a pass
 /// that finds nothing to send does nothing.
 fn wakes_auto_finish_on_read(views: &[RouteView], now: std::time::Instant) -> bool {
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if !(views.iter()).any(|v| v.state == RouteState::Ready && v.auto == RouteAuto::Armed) {
         return false;
     }
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let mut last = LAST_PASS.lock().unwrap_or_else(|p| p.into_inner());
     if last.is_some_and(|at| now.saturating_duration_since(at) < READ_WAKE_GAP) {
         return false;
     }
@@ -492,7 +514,13 @@ pub(crate) async fn start(
     session: &Arc<NetworkSession>,
     dashpay: &DashPay,
     wallet: WalletId,
-    (source, recipient, amount_duffs, step1_credits): (SendRouteSource, String, u64, u64),
+    (source, recipient, amount_duffs, step1_credits, accept_earlier): (
+        SendRouteSource,
+        String,
+        u64,
+        u64,
+        Vec<String>,
+    ),
     spend_grant: String,
     grant: String,
     confirm_unrecorded: bool,
@@ -523,6 +551,7 @@ pub(crate) async fn start(
         step1_expected_duffs: q.expected,
         auto: true,
         spend_grant: Some(spend_grant),
+        accept_earlier,
     };
     let (record, running) = session.route_begin(wallet, plan, &evidence).await?;
     let id = record.id.clone();
@@ -581,8 +610,20 @@ pub(crate) async fn finish(
     wallet: WalletId,
     id: &str,
     grant: String,
+    accept_earlier: Vec<String>,
 ) -> Result<SendRouteView, AppError> {
-    session.route_finish(wallet, id, grant).await?;
+    session.route_finish(wallet, id, grant, accept_earlier).await?;
+    view_of(session, dashpay, wallet, id).await
+}
+
+/// `sendRouteResume`.
+pub(crate) async fn resume(
+    session: &Arc<NetworkSession>,
+    dashpay: &DashPay,
+    wallet: WalletId,
+    id: &str,
+) -> Result<SendRouteView, AppError> {
+    session.route_resume(wallet, id).await?;
     view_of(session, dashpay, wallet, id).await
 }
 
@@ -592,10 +633,12 @@ pub(crate) async fn cancel(
     dashpay: &DashPay,
     wallet: WalletId,
     id: &str,
+    unanswered: Option<String>,
 ) -> Result<SendRouteView, AppError> {
+    let unanswered = unanswered.map(|txid| crate::dto::parse_txid(&txid)).transpose()?;
     let e = evidence(session, dashpay, wallet).await?;
     let e = e.get(id).copied().unwrap_or(Step1Evidence::Unknown);
-    session.route_cancel(wallet, id, e).await?;
+    session.route_cancel(wallet, id, e, unanswered).await?;
     view_of(session, dashpay, wallet, id).await
 }
 
@@ -613,18 +656,26 @@ pub(crate) async fn dismiss(
 
 /// The engine events after which a ready route's step 2 may run on its own:
 /// coins changed (the funds may have arrived or been InstantSend-locked), a
-/// wallet loaded, the first peer connected, or the vault was
+/// wallet loaded, a peer connected, a block came, or the vault was
 /// fully unlocked (which arms every open route whose Start consented, so a
 /// restart sends nothing before the user unlocks).
 pub(crate) fn wakes_auto_finish(event: &crate::bridge::AppEvent) -> bool {
     use crate::bridge::AppEvent as E;
     use crate::dto::LockStateName;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     static ONLINE: AtomicBool = AtomicBool::new(false);
+    static ARRIVALS: AtomicU64 = AtomicU64::new(0);
+    static TIP: AtomicU32 = AtomicU32::new(0);
     if let E::Sync { status, .. } = event {
         let online = status.connected_peers > 0;
         let was = ONLINE.swap(online, Ordering::SeqCst);
-        return online && !was;
+        let came = ARRIVALS.swap(status.peer_arrivals, Ordering::SeqCst) != status.peer_arrivals;
+        // While it catches up, what the blocks bring wakes it.
+        let block = match status.tip_height {
+            Some(tip) if status.caught_up => TIP.swap(tip, Ordering::SeqCst) != tip,
+            _ => false,
+        };
+        return online && (!was || came || block);
     }
     matches!(
         event,
@@ -641,7 +692,11 @@ pub(crate) fn wakes_auto_finish(event: &crate::bridge::AppEvent) -> bool {
 
 /// One automatic pass of the open session (`NetworkSession::route_auto_finish`).
 pub(crate) async fn auto_finish(session: Arc<NetworkSession>) {
-    for (_, id, outcome) in session.route_auto_finish().await {
+    let outcomes = session.route_auto_finish().await;
+    if !outcomes.is_empty() {
+        note_pass(std::time::Instant::now());
+    }
+    for (_, id, outcome) in outcomes {
         match outcome {
             Ok(_) => tracing::debug!(route = %id, "a two-step payment's step 2 ran on its own"),
             Err(e) => tracing::warn!(route = %id, error = %e, "a two-step payment's automatic step 2 was refused"),
@@ -654,11 +709,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn coins_history_a_wallet_load_a_first_peer_and_a_full_unlock_wake_the_automatic_step2() {
+    fn coins_history_a_wallet_load_a_peer_a_block_and_a_full_unlock_wake_the_automatic_step2() {
         use crate::bridge::AppEvent as E;
         use crate::dto::{LockStateName, SyncStatus};
         let network = || "regtest".to_owned();
         let wallet_id = || "00".repeat(32);
+        let arrived = std::cell::Cell::new(0);
+        let tip = std::cell::Cell::new((None, false));
         let sync = |connected_peers| E::Sync {
             network: network(),
             status: SyncStatus {
@@ -667,11 +724,12 @@ mod tests {
                 phases: Vec::new(),
                 scan: None,
                 active_phase: None,
-                tip_height: None,
+                tip_height: tip.get().0,
                 tip_time: None,
                 chainlock_height: None,
                 connected_peers,
-                caught_up: false,
+                peer_arrivals: arrived.get(),
+                caught_up: tip.get().1,
                 seconds_since_progress: None,
                 stuck: false,
             },
@@ -698,16 +756,38 @@ mod tests {
         ] {
             assert!(!wakes_auto_finish(&lock(state)));
         }
+        // An attempt tells the page so when it starts and ends: no next one by that.
+        assert!(!wakes_auto_finish(&E::Platform {
+            network: network(),
+            wallet_id: wallet_id(),
+            change: crate::bridge::PlatformChangeName::PlatformAddresses,
+        }));
         // No peers never wakes it; the first peer after none does, each time.
         for _ in 0..2 {
             assert!(!wakes_auto_finish(&sync(0)));
             assert!(wakes_auto_finish(&sync(2)));
+            assert!(!wakes_auto_finish(&sync(2)));
+        }
+        // Nor the last one's going; one that came in its place does, though none
+        // was ever seen to be missing.
+        assert!(!wakes_auto_finish(&sync(1)));
+        arrived.set(7);
+        assert!(wakes_auto_finish(&sync(1)));
+        assert!(!wakes_auto_finish(&sync(1)));
+        // A block does once, and none of the many it catches up with.
+        tip.set((Some(100), false));
+        assert!(!wakes_auto_finish(&sync(1)));
+        for height in [101, 102] {
+            tip.set((Some(height), true));
+            assert!(wakes_auto_finish(&sync(1)), "{height}");
+            assert!(!wakes_auto_finish(&sync(1)), "{height}, again");
         }
     }
 
     #[test]
     fn a_read_wakes_the_automatic_step2_only_for_a_ready_armed_route() {
         let view = |state: RouteState, auto: RouteAuto| RouteView {
+            accept_earlier: Vec::new(),
             record: dw_engine::RouteRecord {
                 id: "r".into(),
                 source: RouteSource::Shielded,
@@ -731,6 +811,7 @@ mod tests {
             auto,
             arrived_duffs: 0,
             step1_known: true,
+            cancel_waits: false,
         };
         let start = std::time::Instant::now();
         for quiet in [
@@ -750,6 +831,11 @@ mod tests {
         // Read again while it waits: one pass per gap, not one per read.
         assert!(!wakes_auto_finish_on_read(&waiting, start + READ_WAKE_GAP / 2));
         assert!(wakes_auto_finish_on_read(&waiting, start + READ_WAKE_GAP));
+        // Nor the read that the end of a pass brings, however it was woken.
+        let ended = start + READ_WAKE_GAP * 3;
+        note_pass(ended);
+        assert!(!wakes_auto_finish_on_read(&waiting, ended + READ_WAKE_GAP / 2));
+        assert!(wakes_auto_finish_on_read(&waiting, ended + READ_WAKE_GAP));
     }
 
     #[test]

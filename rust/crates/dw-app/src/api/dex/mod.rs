@@ -30,7 +30,7 @@ use self::providers::{
 };
 use self::store::DexStore;
 use super::send::{self, BroadcastOutcome};
-use crate::error::{AppError, ErrorData};
+use crate::error::{AppError, DexAddressRole, ErrorData};
 use crate::ipc::commands;
 use crate::state::{AppState, parse_wallet_id};
 
@@ -329,6 +329,23 @@ fn sell_quote_error(err: AppError) -> AppError {
     err
 }
 
+fn explain_quote_refusal(err: AppError, direction: DexDirection, chain: &str) -> AppError {
+    let err = explain_address_refusal(err, direction, chain);
+    let maya = err.message.starts_with("Maya Protocol declined the request");
+    if !maya && !err.message.starts_with("NEAR Intents declined the request") {
+        return err;
+    }
+    match provider_said(&err).trim().trim_end_matches('.').to_ascii_lowercase().as_str() {
+        "no route available" => fail("No swap route is currently available for this amount."),
+        "amount is too low" | "amount is too low for bridge" => fail("The amount is below the swap minimum."),
+        "amount is too high" | "amount is too high for bridge" => fail("Amount is too large."),
+        reason if maya && (reason.is_empty() || reason.contains("halted") || reason.contains("paused")) => fail(providers::MAYA_UNAVAILABLE),
+        _ if maya => fail("No swap route is currently available for this amount."),
+        "internal server error" | "deadline is not valid" => fail(providers::NEAR_UNAVAILABLE),
+        _ => fail("NEAR Intents can't quote this swap right now. Try another amount or coin."),
+    }
+}
+
 fn explain_near_quote_error(err: AppError, decimals: u8, symbol: &str) -> AppError {
     let said = provider_said(&err);
     let minimum = amount_after(said, "try at least ");
@@ -342,23 +359,28 @@ fn explain_near_quote_error(err: AppError, decimals: u8, symbol: &str) -> AppErr
             "The maximum for this swap is {} {symbol}.",
             base_units_to_human(digits, decimals)
         ))
-    } else if said.trim().trim_end_matches('.').eq_ignore_ascii_case("failed to get quote") {
-        fail("NEAR Intents could not quote this amount. Try a larger amount.")
     } else {
         err
     }
 }
 
-/// What NEAR Intents says about a destination it does not pay, in words. It
-/// answers an XRP account that requires a destination tag with a bare error.
+fn provider_address_refusal(role: DexAddressRole, message: impl Into<String>) -> AppError {
+    fail(message).with(ErrorData::DexAddressRefused { role, permanent: false })
+}
+
+fn check_swap_address(chain: &str, address: &str, role: DexAddressRole) -> Result<(), AppError> {
+    validate_external_address(chain, address).map_err(|message| fail(message).with(ErrorData::DexAddressRefused { role, permanent: true }))
+}
+
+/// A generic server error on XRP can mean the account requires a tag.
 fn explain_unpayable_destination(err: AppError, chain: &str, symbol: &str) -> AppError {
     let said = provider_said(&err).to_ascii_lowercase();
-    if chain == "XRP" && said.trim() == "internal server error" {
-        fail("No quote for this XRP address. It may need a destination tag, which swaps can't send.")
+    if chain == "XRP" && err.message == "NEAR Intents declined the request." && said.trim() == "internal server error" {
+        provider_address_refusal(DexAddressRole::Destination, "No quote for this XRP address. It may need a destination tag, which swaps can't send.")
     } else if chain == "STELLAR" && said.contains("withdraw to exchange") {
-        fail("Swaps can't send to an exchange's Stellar address.")
+        provider_address_refusal(DexAddressRole::Destination, "Swaps can't send to an exchange's Stellar address.")
     } else if chain == "STELLAR" && said.contains("does not have a trustline") {
-        fail(format!("This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first."))
+        provider_address_refusal(DexAddressRole::Destination, format!("This Stellar address can't receive {symbol} yet. Add {symbol} in its wallet first."))
     } else {
         err
     }
@@ -366,18 +388,14 @@ fn explain_unpayable_destination(err: AppError, chain: &str, symbol: &str) -> Ap
 
 fn explain_address_refusal(err: AppError, direction: DexDirection, chain: &str) -> AppError {
     let message = provider_said(&err).to_ascii_lowercase();
-    let (refused, role) = match direction {
-        DexDirection::Buy => (message.contains("refundto is not valid"), "refund"),
-        DexDirection::Sell => (
-            message.contains("recipient is not valid")
-                || message.contains("bad destination address"),
-            "destination",
-        ),
+    let (address_role, role) = match direction {
+        DexDirection::Buy if message.contains("refundto is not valid") => (DexAddressRole::Refund, "refund"),
+        DexDirection::Sell if message.contains("recipient is not valid") || message.contains("bad destination address") => {
+            (DexAddressRole::Destination, "destination")
+        }
+        _ => return err,
     };
-    if !refused {
-        return err;
-    }
-    fail(format!(
+    provider_address_refusal(address_role, format!(
         "That {role} address isn't a valid {} address. Check it and try again.",
         chain_display_name(chain)
     ))
@@ -673,7 +691,7 @@ async fn quote_swap(
                 .ok_or_else(|| fail("DASH is temporarily unavailable on NEAR Intents."))?;
             let refund_addr = match request.address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(addr) => {
-                    validate_external_address(&asset.chain, addr).map_err(fail)?;
+                    check_swap_address(&asset.chain, addr, DexAddressRole::Refund)?;
                     addr.to_owned()
                 }
                 None if request.dry => asset
@@ -702,7 +720,7 @@ async fn quote_swap(
                 .near_quote(&body)
                 .await
                 .map_err(|e| {
-                    explain_address_refusal(
+                    explain_quote_refusal(
                         explain_near_quote_error(e, asset.decimals, &asset.symbol),
                         DexDirection::Buy,
                         &asset.chain,
@@ -788,9 +806,10 @@ async fn quote_swap(
         }
 
         DexDirection::Sell => {
-            let dest_addr = match request.address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let destination = request.address.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let dest_addr = match destination {
                 Some(addr) => {
-                    validate_external_address(&asset.chain, addr).map_err(fail)?;
+                    check_swap_address(&asset.chain, addr, DexAddressRole::Destination)?;
                     addr.to_owned()
                 }
                 None if request.dry => asset
@@ -934,8 +953,8 @@ async fn quote_swap(
             }
 
             let explain = |e| {
-                let e = if request.address.is_some() { explain_unpayable_destination(e, &asset.chain, &asset.symbol) } else { e };
-                explain_address_refusal(e, DexDirection::Sell, &asset.chain)
+                let e = if destination.is_some() { explain_unpayable_destination(e, &asset.chain, &asset.symbol) } else { e };
+                explain_quote_refusal(e, DexDirection::Sell, &asset.chain)
             };
             let SellAmount::Dash(duffs) = amount else {
                 return Err(near_opt.and_then(Result::err).map(explain).unwrap_or_else(|| {
@@ -2542,6 +2561,10 @@ mod tests {
         declined("NEAR Intents declined the request.", said.into())
     }
 
+    fn maya(said: &str) -> AppError {
+        declined("Maya Protocol declined the request.", said.into())
+    }
+
     #[test]
     fn sell_quote_limits_are_reported_in_input_duffs() {
         assert_eq!(
@@ -2588,21 +2611,69 @@ mod tests {
     }
 
     #[test]
-    fn near_failed_quote_asks_for_a_larger_amount() {
-        assert_eq!(
-            explain_near_quote_error(near("Failed to get quote"), 8, "BTC").message,
-            "NEAR Intents could not quote this amount. Try a larger amount."
-        );
-        assert_eq!(
-            explain_near_quote_error(near(" failed to get quote. "), 8, "BTC").message,
-            "NEAR Intents could not quote this amount. Try a larger amount."
-        );
+    fn near_unusable_quote_reasons_say_to_try_another_amount_or_coin() {
+        for err in [
+            near("Failed to get quote"),
+            near("No liquidity available"),
+            near("Unknown quote error"),
+            fail("NEAR Intents declined the request (HTTP 400)."),
+        ] {
+            assert_eq!(
+                explain_quote_refusal(err, DexDirection::Buy, "BTC").message,
+                "NEAR Intents can't quote this swap right now. Try another amount or coin."
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_refusal_keeps_a_specific_reason_when_there_is_one() {
+        let explain = |said: &str| {
+            let err = explain_near_quote_error(near(said), 8, "BTC");
+            explain_quote_refusal(err, DexDirection::Buy, "BTC").message
+        };
+        assert_eq!(explain(" No route available. "), "No swap route is currently available for this amount.");
+        assert_eq!(explain("Amount is too low"), "The amount is below the swap minimum.");
+        assert_eq!(explain("Amount is too high for bridge"), "Amount is too large.");
+        assert_eq!(explain("Amount is too low, try at least 8300"), "The minimum for this swap is 0.000083 BTC.");
+        assert_eq!(explain("refundTo is not valid"), "That refund address isn't a valid Bitcoin address. Check it and try again.");
+    }
+
+    #[test]
+    fn maya_quote_refusals_keep_actionable_reasons_and_never_ask_to_check_missing_details() {
+        let explain = |err| explain_quote_refusal(sell_quote_error(err), DexDirection::Sell, "BTC");
+        for err in [
+            maya("trading is halted, can't process swap"),
+            maya("Trading PAUSED"),
+            maya(" "),
+            fail("Maya Protocol declined the request (HTTP 400)."),
+        ] {
+            assert_eq!(explain(err).message, providers::MAYA_UNAVAILABLE);
+        }
+        for err in [
+            maya("No liquidity available"),
+            maya("emit asset 104 less than price limit 120"),
+            maya("not enough asset to pay for fees"),
+            maya("generated memo too long for source chain"),
+        ] {
+            assert_eq!(explain(err).message, "No swap route is currently available for this amount.");
+        }
+        assert_eq!(explain(maya("try at least 20000")).message, "The minimum for this swap is 0.0002 DASH.");
+        for (reason, message, duffs, minimum) in [
+            ("try at least 150000", "The minimum for this swap is 0.0015 DASH.", 150_000, true),
+            ("try at most 125000000", "The maximum for this swap is 1.25 DASH.", 125_000_000, false),
+        ] {
+            let err = explain(maya(reason));
+            assert_eq!(err.message, message);
+            assert_eq!(err.data, Some(ErrorData::DexSellLimit { duffs, minimum }));
+        }
+        assert_eq!(explain(maya("bad destination address")).message, "That destination address isn't a valid Bitcoin address. Check it and try again.");
+        assert_eq!(explain(maya("No route available")).message, "No swap route is currently available for this amount.");
     }
 
     #[test]
     fn other_near_quote_errors_pass_through() {
         for raw in [
-            "NEAR Intents declined the request (HTTP 500).",
+            "NEAR Intents declined the request (HTTP 400).",
             "Could not reach NEAR Intents. Check your connection and try again.",
         ] {
             assert_eq!(explain_near_quote_error(fail(raw), 8, "BTC").message, raw);
@@ -3272,6 +3343,47 @@ mod tests {
         ]);
         let chains: Vec<&str> = folded.assets.values().map(|a| a.chain.as_str()).collect();
         assert_eq!(chains, ["PLASMA"]);
+    }
+
+    #[test]
+    fn quote_swap_blocks_a_checksum_typo_before_contacting_the_provider() {
+        let demo = crate::ipc_tests::Demo::new();
+        let state = demo.state();
+        let base = reqwest::Url::parse("http://127.0.0.1:1/").unwrap();
+        let _ = state.dex.clients.set(Ok(DexClients::with_near_base(base)));
+        state.dex.store_cache(btc_catalog(), Some("nep141:dash.omft.near".into()));
+        for (direction, role) in [(DexDirection::Buy, DexAddressRole::Refund), (DexDirection::Sell, DexAddressRole::Destination)] {
+            for dry in [false, true] {
+                let request = DexQuoteRequest {
+                    direction,
+                    dry,
+                    address: Some("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb".into()),
+                    ..sell_btc("0.001", false)
+                };
+                let err = tauri::async_runtime::block_on(quote_swap(&state, request, PREVIEW_RECEIVE_ADDRESS.to_owned(), None, None)).unwrap_err();
+                assert_eq!(err.message, "That Bitcoin address has a typo. Check it and try again.");
+                assert_eq!(err.data, Some(ErrorData::DexAddressRefused { role, permanent: true }));
+            }
+        }
+        assert!(state.dex.quotes().is_empty());
+    }
+
+    #[test]
+    fn provider_address_errors_allow_a_fresh_quote() {
+        for (direction, role, reason) in [
+            (DexDirection::Buy, DexAddressRole::Refund, "refundTo is not valid"),
+            (DexDirection::Sell, DexAddressRole::Destination, "recipient is not valid"),
+        ] {
+            assert_eq!(explain_address_refusal(near(reason), direction, "BTC").data, Some(ErrorData::DexAddressRefused { role, permanent: false }));
+        }
+        for (chain, reason) in [
+            ("XRP", "Internal server error"),
+            ("STELLAR", "Cant withdraw to exchange on stellar"),
+            ("STELLAR", "Destination address does not have a trustline for this asset."),
+        ] {
+            let err = explain_unpayable_destination(near(reason), chain, "USDC");
+            assert_eq!(err.data, Some(ErrorData::DexAddressRefused { role: DexAddressRole::Destination, permanent: false }));
+        }
     }
 
     #[test]

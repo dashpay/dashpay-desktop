@@ -118,6 +118,24 @@ test("a refused amount is said on the row alone, as for a Dash address", async (
   await expect(page.getByTestId("pay-amount")).toHaveValue(most);
 });
 
+test("an amount that waits for Shielded is not called too much: the reason stands over the action", async ({ page }, info) => {
+  await open(page, info.project.name, BTC, "1", false);
+  await page.evaluate(() => {
+    const { world, emit } = window.__dwFixture!;
+    const network = world.launch.network.dirName;
+    world.pending.shielded!.used = true;
+    world.pending.shielded!.ready = false;
+    emit({ kind: "platform", network, walletId: world.wallets[0].summary.walletId, change: { domain: "shielded" } });
+  });
+  await press(page, "0.2");
+  const reason = page.locator("#pay-external-reason");
+  await expect(reason).toHaveText("Your Shielded balance is still syncing. To pay without it, choose Dash wallet under From.");
+  await expect(reason).toBeInViewport({ ratio: 1 });
+  expect((await reason.boundingBox())!.width).toBeGreaterThan(200);
+  await expect(line(page)).toHaveCount(0);
+  await expect(page.getByTestId("pay-continue-dex")).toBeDisabled();
+});
+
 test("an amount still confirming says so on the row, and when under the card", async ({ page }, info) => {
   await open(page, info.project.name, BTC, "1", false);
   // More than the 30.19697079 DASH it can spend and the 1.25 in Shielded, less than those and the 0.2 pending.

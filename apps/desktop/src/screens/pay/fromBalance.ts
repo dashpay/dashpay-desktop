@@ -1,6 +1,7 @@
 // Pay ▸ To a contact ▸ From (C-funding D-C5, P13–P16): the Dash wallet, Mixed, the Shielded balance
 // or the Platform balance, each with its balance and, when it cannot pay, its one reason. The form
-// starts on a source that can pay (defaultSource.ts) and does not keep that choice (P16). A non-Core
+// starts on the wallet's own choice, Shielded first (sendFunds.ts), or where Shielded can't pay on a source
+// that can (defaultSource.ts), and does not keep a choice (P16). A non-Core
 // source is one engine call (`contactPayQuote`, then `contactPay` under a `platformOp` grant the quote sizes);
 // its flow is kept per contact while the app runs, so leaving Pay while it runs keeps its result.
 
@@ -10,7 +11,7 @@ import { isAppError } from "../../api/backend";
 import type { AppError, AuthGrant, CoinJoinStatus, ContactActivityItem, ContactPayOutcomeInfo, ContactPayQuoteInfo, LockResolutionName, NetworkInfo, PaymentLockInfo, PaymentSourceName, PlatformActivity, UiSettings } from "../../api/generated/types";
 import { ui } from "../../app/ui";
 import { isExperimentalEnabled } from "../../settings/experimental";
-import { SHIELDED_CODES } from "../../api/pending";
+import { SHIELDED_CODES, type RefusalMasks } from "../../api/pending";
 import type { ShieldedHold } from "../../api/queries";
 import type { PoolReading } from "../../format/homeBalance";
 import { t } from "../../i18n";
@@ -24,7 +25,7 @@ import type { StepSummary } from "../../components/stepSummary";
 import { platformHoldText } from "../../api/platformHold";
 import type { CoinChoice } from "./model";
 import { nextMove, pairNote, pairRoute, type SendDest } from "./sendMatrix";
-import { kindFrom, publishedKinds, type Published } from "../../dashpay/tips";
+import { kindFrom, knownContact, publishedKinds, type Published } from "../../dashpay/tips";
 import { routeOf } from "../../transfer/model";
 
 export type PaySource = PaymentSourceName | "mixed";
@@ -78,6 +79,8 @@ export interface FromInputs {
   /** What payments that may still go through hold of the Shielded balance. */
   shieldedHold?: ShieldedHold | null;
   live?: ReadonlySet<PaySource>;
+  /** Shielded hasn't answered yet, as during a restored wallet's first scan. */
+  shieldedSyncs?: boolean;
   /** This build cannot spend from Shielded (shielded/spends.ts). */
   shieldedSpendsOff?: boolean;
   /** What one payment from Shielded can take, in duffs, when it can't take every note; unset: all. */
@@ -99,10 +102,16 @@ export interface FromRow<S extends string = PaySource> {
   balance: string | null;
   /** The balance in duffs; `undefined` while unread. */
   duffs?: number;
-  /** Why this source cannot pay now; `null` when it can. Every row stays selectable: a picked row
-   * with a reason holds Review and says it. */
+  /** Said in the balance's place while it is unread. */
+  waits?: string;
+  /** Listed, but not to be picked yet. */
+  off?: boolean;
+  /** Why this source cannot pay now; `null` when it can. It stays selectable all the same: a
+   * picked row with a reason holds Review and says it. */
   reason: string | null;
   detail?: string;
+  /** A phone's row takes a second line for a long `detail` instead of cutting it. */
+  wraps?: boolean;
   /** What is in CoinJoin ("2.22 in CoinJoin"): the row offers the action that frees it beside it. */
   freeable?: string;
   /** The Transfer move that comes first when this source pays the recipient through another balance. */
@@ -178,8 +187,10 @@ export function fromRows(i: FromInputs): FromRow[] {
   const pool = (source: "shielded" | "platform", reading: PoolReading): FromRow => {
     const duffs = typeof reading === "number" ? reading : reading === "absent" ? 0 : undefined;
     const most = source === "shielded" && !i.discreet && duffs !== undefined ? (i.shieldedMost ?? null) : null;
-    const balance = most !== null && duffs !== undefined ? ofBalance(i.amount, most, duffs) : shown(duffs);
-    return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), next: routed(source).next };
+    // A figure read before the balance fell says nothing about it.
+    const balance = most !== null && duffs !== undefined && most < duffs ? ofBalance(i.amount, most, duffs) : shown(duffs);
+    const waits = source === "shielded" && i.shieldedSyncs ? t("shell.sync.items.syncing") : undefined;
+    return { source, label: LABEL[source], balance, duffs, reason: poolReason(source, duffs), waits, next: routed(source).next };
   };
   const coreRoute = routed("core");
   const mixedRoute = routed("mixed");
@@ -225,24 +236,26 @@ const heldShort = (e: AppError, hold: ShieldedHold | null): boolean =>
 
 /** A quote's or a payment's refusal, as the D-C5 Copy table says it. `credits` is what was asked;
  * `hold` what payments that may still go through hold of the Shielded balance. */
-export function fromErrorText(e: unknown, credits: string | null, amount: (credits: string) => string, hold: ShieldedHold | null = null): string {
+export function fromErrorText(e: unknown, credits: string | null, amount: (credits: string) => string, hold: ShieldedHold | null = null, masks?: RefusalMasks): string {
   const held = platformHoldText(e);
   if (held) return held;
   if (!isAppError(e)) return failureText(e);
   if (e.code === SHIELDED_CODES.insufficientFunds && heldShort(e, hold)) return t("pay.contact.from.shieldedHeld");
-  if (e.code.startsWith("shielded.")) return shieldedErrorText(e, amount, (d) => amount(String(BigInt(d) * 1000n)), "out");
+  if (e.code.startsWith("shielded.")) return shieldedErrorText(e, amount, (d) => amount(String(BigInt(d) * 1000n)), "out", false, false, false, false, masks);
   switch (e.code) {
     case "credits.withdrawal_out_of_range":
       if (e.data?.kind === "creditRange" && credits !== null && BigInt(credits) < BigInt(e.data.min)) return t("pay.contact.from.belowMinimum", { min: amount(e.data.min) });
-      return moveErrorText(e, amount);
+      return moveErrorText(e, amount, undefined, undefined, masks);
     case "credits.move_pending":
       return t("pay.contact.from.movePending");
     case "platform.feature_off":
       return t("pay.contact.from.notOffered");
     case "contact.payment_locked":
       return t("pay.contact.banner.paymentLock");
+    case "platform.grant_invalid":
+      return t("pay.error.grantInvalid");
     default:
-      return moveErrorText(e, amount);
+      return moveErrorText(e, amount, undefined, undefined, masks);
   }
 }
 
@@ -389,9 +402,9 @@ export class ContactPayFlow extends Model {
     this.changed();
   }
 
-  /** `confirmUnrecorded`: the user chose to send although a Shielded payment from before a restart may
-   * still go through. */
-  async pay(quote: ContactPayQuoteInfo, note: string | null, confirmUnrecorded = false, said?: StepSummary): Promise<void> {
+  /** `acceptEarlier`: the earlier payments to the contact that the user was warned of (txids). `confirmUnrecorded`: they
+   * chose to send although a Shielded payment from before a restart may still go through. */
+  async pay(quote: ContactPayQuoteInfo, note: string | null, acceptEarlier: string[], confirmUnrecorded = false, said?: StepSummary): Promise<void> {
     // What the press that starts this named (or the words its caller passed), taken before anything
     // else is awaited.
     const named = said ? namedElsewhere(said) : this.grants.pressed();
@@ -414,7 +427,7 @@ export class ContactPayFlow extends Model {
         this.changed();
         if (listed) known = await listed;
         ran = true;
-        const pay = () => this.api.contactPay(this.walletId, this.identity, this.contact, { credits: quote.credits, source: quote.source, note, confirmUnrecorded }, g.id);
+        const pay = () => this.api.contactPay(this.walletId, this.identity, this.contact, { credits: quote.credits, source: quote.source, note, confirmUnrecorded, payee: knownContact(this.contact), acceptEarlier }, g.id);
         return shielded ? outsideShieldedSpend(this.walletId, pay) : pay();
       }, undefined, undefined, named);
       if (got) {

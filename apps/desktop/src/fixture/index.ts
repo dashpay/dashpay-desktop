@@ -13,7 +13,7 @@ import { agreeToServices } from "../services/agreed";
 import { grantActivity } from "../tools/grant";
 import { emit } from "@tauri-apps/api/event";
 import { COMMANDS, ENGINE_EVENT, LOCKED_COMMANDS, SHELL_EVENT, type AppError, type AppEvent, type CommandName, type ShellEvent } from "../api/generated/commands";
-import type { ConnectStep, HeldTransaction, PaymentSyncName, ConnectStepStatus, LinkRoute, MoveProgressStatus, MoveStage, MoveToCoreOutcome, PlatformFundOutcome, ShieldOutcome, ShieldedMoveOutcome, ShieldedSpendOutcome, ShellCommand, ThemeName, NetworkKind, UpdatePhase } from "../api/generated/types";
+import type { ConnectStep, HeldTransaction, PaymentSyncName, ConnectStepStatus, LinkRoute, MoveProgressStatus, MoveStage, MoveToCoreOutcome, PlatformFundOutcome, ShieldOutcome, ShieldedMoveOutcome, ShieldedSpendOutcome, ShellCommand, ThemeName, NetworkKind, UpdatePhase, SendRouteView } from "../api/generated/types";
 import { NOT_PRIVATE_REASONS, type NotPrivateReason } from "../api/storeOpen";
 import { startingPhase, UPDATE_FAULTS, type UpdateFault, type UpdatesWorld } from "./updates";
 import {
@@ -39,7 +39,7 @@ import { buildWorld, DEFAULT_SCENARIO, FIXTURE_WALLET_ID, isScenario, type Scena
 import { withPrices } from "./rates";
 import { lockPayment, receivePayment, type PaymentSource } from "./send";
 import { moveAlias } from "./shielded";
-import { payRoute } from "./sendRoute";
+import { answerRoute, payRoute } from "./sendRoute";
 import { replaceWalletConnectProposals } from "./walletconnect";
 import { FIXTURE_NOW } from "./wallet";
 import { pageLanded } from "../app/shellBridge";
@@ -184,7 +184,7 @@ export interface FixtureHandle {
   /** The app's language as Settings ▸ General sets it, with no navigation: what is open stays open. */
   setLanguage(tag: string | null): Promise<void>;
   /** Makes `command` reject with a sample of `cls` from now on (`null` clears it). */
-  fail(command: CommandName, cls: ErrorClass | null): void;
+  fail(command: CommandName, cls: ErrorClass | AppError | null): void;
   /** Holds the next call of `command`: it answers from the world as it is when called, a result
    * or an error, but only once the returned function is called (a reply that arrives late).
    * `untilReleased`: every call until then, not the next alone. */
@@ -198,6 +198,8 @@ export interface FixtureHandle {
   /** The engine's automatic step 2 pays the two-step payment `id` (`sendRoute.ts`); `false` when
    * no such payment is armed and on its way. */
   payRoute(id: string, walletId?: string): boolean;
+  /** The hand-off of two-step payment `id` ends: it reads `state` and `auto`. */
+  answerRoute(id: string, state: SendRouteView["state"], auto?: SendRouteView["auto"], walletId?: string): void;
   /** Platform takes a held send after all (its row becomes `done`, the credits are debited), with
    * no signal to the app, as the engine settles it between two reads. */
   landPlatformSend(id: string): void;
@@ -394,7 +396,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
   if (!carried && (opts.trezorPin || opts.trezorPassphrase)) {
     world.settings.trezor = { pin: opts.trezorPin, passphrase: opts.trezorPassphrase !== undefined, account: opts.trezorPassphrase };
   }
-  const failures = new Map(Object.entries(opts.failures ?? {}) as [CommandName, ErrorClass][]);
+  const failures = new Map(Object.entries(opts.failures ?? {}) as [CommandName, ErrorClass | AppError][]);
   const calls: string[] = [];
   let heldSettlement: Promise<void> | null = null;
   const held = new Map<string, { promise: Promise<void>; atMoveStage?: MoveStage; untilReleased?: boolean }>();
@@ -468,7 +470,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         })
         : null;
       // A held call that is set to fail fails late, as it answers.
-      if (cls && !held.has(key) && !progress) throw sampleError(cls);
+      if (cls && !held.has(key) && !progress) throw typeof cls === "string" ? sampleError(cls) : cls;
       const handler = (HANDLERS[cmd as CommandName] ?? pendingHandlers()[cmd]) as ((args: unknown, ctx: Ctx) => unknown) | undefined;
       if (!handler) throw notImplemented(cmd);
       // The phone's system prompt comes first, as dw-app shows it before it reads the device secret.
@@ -485,10 +487,11 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
           else if (cmd === "platform_move_to_core") stages.push("buildPlatformWithdrawal", "platformSubmission");
           else stages.push("shieldedProof", "platformSubmission");
         }
-        if (cls) throw sampleError(cls);
+        if (cls) throw typeof cls === "string" ? sampleError(cls) : cls;
         const prompts = trezorPromptsFor(world, cmd, payload);
         if (prompts) await prompts;
-        answer = { result: handler(payload ?? {}, callContext) };
+        // A command that answers nothing answers `null` over the app's IPC.
+        answer = { result: handler(payload ?? {}, callContext) ?? null };
       } catch (error) {
         answer = { error };
       }
@@ -498,6 +501,8 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
         if (!release.untilReleased) held.delete(key);
         const pause = release.atMoveStage ? stages.indexOf(release.atMoveStage) : Math.min(1, stages.length - 1);
         for (const stage of stages.splice(0, Math.max(1, pause + 1))) progress?.(stage, { kind: "running" });
+        // A refusal that comes meanwhile is the caller's, once the answer is let go.
+        if ("result" in answer) Promise.resolve(answer.result).catch(() => null);
         await release.promise;
       }
       for (const then of answered) then();
@@ -589,6 +594,7 @@ export function installFixture(opts: FixtureOptions): FixtureHandle {
     deferArrivals: () => void (world.incoming = { defer: true, arrivals: world.incoming?.arrivals ?? [] }),
     landIncoming: () => landIncoming(ctx),
     payRoute: (id, walletId = FIXTURE_WALLET_ID) => payRoute(ctx, walletId, id),
+    answerRoute: (id, state, auto, walletId = FIXTURE_WALLET_ID) => answerRoute(ctx, walletId, id, state, auto),
     landPlatformSend: (id) => {
       if (world.pending.platform) landSend(world.pending.platform, id);
     },

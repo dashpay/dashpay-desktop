@@ -9,6 +9,7 @@ import type { AppError } from "../api/generated/commands";
 import type { CoinJoinLimits, CoinJoinProgress, CoinJoinSession, CoinJoinSettings, CoinJoinState, CoinJoinStatus, CoinJoinStatusCode, CoinJoinStopReason, GrantPurposeSpec, MixedCoinsChunk, MixedCoinsConsolidationPlan, MixedCoinsResend, MixedCoinsSweepResult, ThemeName, Utxo } from "../api/generated/types";
 import type { Ctx, Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
+import { LOCK_INPUT_FEE } from "./wallet";
 
 const DUFFS_PER_DASH = 100_000_000;
 
@@ -68,8 +69,8 @@ export interface CoinJoinWorld {
 /** The step of the fixture's drain left possibly sent. */
 export const DRAIN_STEP = "shield/0/funding";
 
-/** Repair's self-spend fee for `inputs` coins: the engine's size estimate at 1 duff per byte. */
-export const selfSpendFee = (inputs: number) => 10 + 148 * inputs + 34;
+/** Repair's self-spend fee for `inputs` coins: the engine's size estimate at 100 duffs per byte. */
+export const selfSpendFee = (inputs: number) => 100 * (10 + 148 * inputs + 34);
 
 const NO_PROGRESS: CoinJoinProgress = { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 0 };
 
@@ -176,7 +177,7 @@ const RANGES: [keyof CoinJoinSettings, string, number, (s: CoinJoinSettings) => 
 // CoinJoin-account coins are its coins with mixing rounds; a chunk takes at most 500 of them above
 // 1000 duffs, largest first, and pays 1 duff a byte (MIN_FEE_PER_KB).
 const SWEEP_MIN_COIN = 1_000;
-export const SWEEP_MAX_INPUTS = 500;
+const SWEEP_MAX_INPUTS = 500;
 const sweepSize = (inputs: number) => 8 + (inputs < 253 ? 1 : 3) + inputs * 148 + 1 + 34;
 
 /** A plan's chunks' coins, in order, as one key. */
@@ -201,6 +202,10 @@ const isHeldCoinJoinCoin = (world: World, u: Utxo) =>
 export const coinJoinAccount = (w: FixtureWallet, world?: World) =>
   w.coins.filter((u) => u.coinjoinRounds !== null && (!world || !isRestoredBip44(world, u)));
 
+/** The account's coins that a move to Shielded takes: one that dust protection locked, or that costs as much as it
+ * brings, stays without a word. */
+export const coinJoinMovable = (w: FixtureWallet, world?: World) => coinJoinAccount(w, world).filter((u) => !u.dustLocked && u.amount > LOCK_INPUT_FEE);
+
 /** The wallet mixes or winds a session down (`coinjoin.mixing_active`, `shielded.mixing_active`). */
 export const mixerBusy = (world: World, walletId: string) => (world.coinjoin.mixers[walletId]?.state ?? "idle") !== "idle";
 
@@ -210,6 +215,10 @@ export const SHIELD_LOCK_INPUTS = 50;
 /** Where a sweep's chunks go: a fresh wallet address ("Move mixed coins"), the CoinJoin account itself
  * (the consolidation round before a move to Shielded), or Return to Core for held coins. */
 type SweepTarget = "wallet" | "coinjoin" | "return";
+
+/** What a sweep of `coins` to the Dash wallet pays it, for each of its transactions whose output is worth spending in a
+ * lock (core_max.rs `swept_coins`). */
+export const sweptCoins = (coins: Utxo[]) => sweepChunks(coins, "wallet").map((c) => c.chunk.amount).filter((amount) => amount > LOCK_INPUT_FEE);
 
 function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk: MixedCoinsChunk }[] {
   const order = [...coins].sort((a, b) => b.amount - a.amount);
@@ -310,7 +319,7 @@ export function coinjoinHandlers({ wallet, grant, useGrant }: CoinJoinDeps): Han
       }
       // A consolidated output stays in the CoinJoin account (rounds 0: not a denomination).
       const inAccount = target === "coinjoin";
-      w.coins.push({ ...c.coins[0], outpoint: { txid, vout: 0 }, amount: c.chunk.amount, confirmations: 0, coinjoinDenominated: false, coinjoinRounds: inAccount ? 0 : null, label: null, reserved: false });
+      w.coins.push({ ...c.coins[0], outpoint: { txid, vout: 0 }, amount: c.chunk.amount, confirmations: 0, coinjoinAccount: inAccount, coinjoinDenominated: false, coinjoinRounds: inAccount ? 0 : null, label: null, reserved: false });
       const b = w.summary.balances;
       if (b) {
         const value = c.chunk.amount + c.chunk.fee;

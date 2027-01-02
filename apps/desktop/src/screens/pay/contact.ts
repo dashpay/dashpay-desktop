@@ -8,7 +8,7 @@ import { hasCode, type Backend } from "../../api/backend";
 import type { AppError, AuthGrant, ContactDetailInfo, ContactList, ContactSummaryInfo, CredentialSpec, EligibilityName, LockResolutionName, LockStateName, PaymentSourceName, PaymentTarget, UserHit, UserRelation } from "../../api/generated/types";
 import { actionError } from "../../contacts/actions";
 import { cardLine } from "../../contacts/add";
-import { avatarLetters, networkHits, shownName, subtitle, type ContactsOwner, type Named } from "../../contacts/model";
+import { avatarLetters, networkHits, NETWORK_SHOWN, shownName, subtitle, type ContactsOwner, type Named } from "../../contacts/model";
 import { payNote } from "../../contacts/pane";
 import { messageTable, t } from "../../i18n";
 import { en } from "../../i18n/en";
@@ -108,8 +108,8 @@ export function pickerView(i: {
  * text, whatever their relation. Matched against the filtered list the picker shows, not the
  * identity's whole list: the search folds homographs, the filter does not, so a contact the
  * filter missed is found here. */
-export function pickerHits(hits: UserHit[] | undefined, shown: ContactList): { shown: UserHit[]; more: boolean; count: number } {
-  return networkHits(hits, { ...shown, sections: shown.sections.filter((s) => s.section === "contacts" || s.section === "requests") }, true);
+export function pickerHits(hits: UserHit[] | undefined, shown: ContactList, shownLimit = NETWORK_SHOWN): { shown: UserHit[]; more: boolean; count: number } {
+  return networkHits(hits, { ...shown, sections: shown.sections.filter((s) => s.section === "contacts" || s.section === "requests") }, true, shownLimit);
 }
 
 /** The list the username search's hits are matched against: the picker's list for the text once

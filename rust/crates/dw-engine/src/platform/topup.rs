@@ -221,8 +221,8 @@ pub(crate) trait TopUpLib: Send + Sync {
     /// The wallet's tracked `IdentityTopUp` locks.
     fn top_up_locks(&self) -> impl Future<Output = Vec<LockInfo>> + Send;
     fn spendable(&self) -> impl Future<Output = Result<Spendable, PlatformError>> + Send;
-    /// E0-04's `fee_bound_worst`: the funding permit's fee quote.
-    fn fee_bound(&self) -> impl Future<Output = Result<u64, PlatformError>> + Send;
+    /// E0-04's `fee_bound_worst`: the funding permit's fee quote for `duffs`.
+    fn fee_bound(&self, duffs: u64) -> impl Future<Output = Result<u64, PlatformError>> + Send;
     /// What holds a funding back (SPV behind, the identities unknown), as
     /// for a registration.
     fn funding_hold(&self) -> Option<RegistrationWait>;
@@ -334,13 +334,15 @@ async fn check<L: TopUpLib>(
             txid: lock.outpoint.txid.to_string(),
         });
     }
-    let fee_duffs = lib.fee_bound().await?;
+    let fee_duffs = lib.fee_bound(duffs).await?;
     let spendable = lib.spendable().await?;
     let total_duffs = duffs.saturating_add(fee_duffs);
     if spendable.duffs < total_duffs {
         return Err(CreditsError::FundingInsufficient {
             needed: total_duffs,
             available: spendable.duffs,
+            held: Some(spendable.held_duffs),
+            held_reason: spendable.held_reason,
         });
     }
     if spendable.protected > 0 {
@@ -421,6 +423,7 @@ pub(crate) async fn quote<L: TopUpLib>(
 ) -> Result<TopUpQuote, CreditsError> {
     session.settle_unsent_fundings(wallet).await;
     let plan = check(session, wallet, lib, identity, duffs).await?;
+    refreshed_step(session, wallet, plan.index).await?;
     Ok(TopUpQuote {
         fee_duffs: plan.fee_duffs,
         total_duffs: plan.total_duffs,
@@ -498,6 +501,17 @@ pub(super) fn next_step(
     unreachable!("the steps are unbounded")
 }
 
+async fn refreshed_step(
+    session: &NetworkSession,
+    wallet: WalletId,
+    index: u32,
+) -> Result<String, PlatformError> {
+    if !session.leases.refresh_funding(wallet).await {
+        return Err(PlatformError::Unavailable);
+    }
+    next_step(session, wallet, index)
+}
+
 pub(crate) async fn top_up<L: TopUpLib>(
     session: &Arc<NetworkSession>,
     wallet: WalletId,
@@ -536,10 +550,7 @@ pub(crate) async fn top_up<L: TopUpLib>(
     // in between, and before the grant is redeemed, so a refusal keeps it.
     session.settle_unsent_fundings(wallet).await;
     let plan = check(session, wallet, lib, identity, duffs).await?;
-    if !session.leases.refresh_funding(wallet).await {
-        return Err(PlatformError::Unavailable.into());
-    }
-    let step = next_step(session, wallet, plan.index)?;
+    let step = refreshed_step(session, wallet, plan.index).await?;
     // The cap is read without redeeming the grant, so a grant too small
     // for the quote is left for a smaller top-up.
     let remaining = funding_cap(session, wallet, grant).await?;
@@ -584,7 +595,17 @@ pub(crate) async fn top_up<L: TopUpLib>(
             {
                 e.into()
             }
+            Err(FundError::Insufficient { needed, available }) if signed.is_empty() => {
+                let balance = lib.spendable().await.ok();
+                CreditsError::FundingInsufficient {
+                    needed,
+                    available,
+                    held: balance.map(|b| b.held_duffs),
+                    held_reason: balance.and_then(|b| b.held_reason),
+                }
+            }
             Err(FundError::CoinsLocked) => CreditsError::CoinsLocked,
+            Err(FundError::CoinsChanged) => CreditsError::CoinsChanged,
             // Signed and not tracked (or tracked and gone): its outcome is
             // the step's to tell.
             _ => PlatformError::BroadcastUnknown { artifact: step }.into(),
@@ -726,6 +747,7 @@ pub(crate) async fn stuck<L: TopUpLib>(
                     .and_then(|i| identity_at(&identities, i))
                     .cloned(),
                 identity_index: identity_index.unwrap_or(u32::MAX),
+                worked_on: (session.leases.lock_worked_on(wallet, &step)).map(|t| t.to_string()),
                 step,
                 state,
             }
@@ -987,8 +1009,13 @@ impl TopUpLib for PwLib {
         Reg::spendable(self).await
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet_id).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        // Refused here, before anything is approved.
+        let fee = self.session.lock_fee(self.wallet_id, duffs).await?;
+        match fee.too_many {
+            Some(n) => Err(super::lock_inputs::too_many(Some(n))),
+            None => Ok(fee.duffs),
+        }
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {

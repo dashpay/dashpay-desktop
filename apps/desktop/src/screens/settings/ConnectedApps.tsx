@@ -27,6 +27,7 @@ import { appClaim, appName } from "../../dashpay/connect";
 import { platformAmount } from "../../dashpay/profile";
 import { identityShortfall } from "../../dashpay/topup";
 import { useDisplay } from "../../format/display";
+import { useUi } from "../../app/ui";
 import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { GroupDetails } from "../dashpay/AppConnectSheet";
@@ -154,6 +155,9 @@ function AppRow({
 
 function DisconnectSheet({ model, username, amount, network }: { model: ConnectedAppsModel; username: string | null; amount: (duffs: number) => string; network: NetworkInfo }) {
   const t = useT();
+  const shown = useDisplay(network);
+  const discreet = useUi((s) => s.discreet);
+  const balance = discreet ? shown.masked : amount;
   const [dismissed, setDismissed] = useState<unknown>(null);
   const app = model.target;
   if (!app) return null;
@@ -246,7 +250,7 @@ function DisconnectSheet({ model, username, amount, network }: { model: Connecte
             <span hidden {...summaryMark(model.quote && !confirmationOnly ? t("components.pinStep.disconnectFee", { amount: platformAmount(model.quote.fee, amount) }) : t("components.pinStep.disconnect"), t("components.pinStep.tail.app", { who: appName(app) }))} />
             {error !== null && (
               <p className="form-problem" role="alert" data-testid="disconnect-error">
-                {disconnectErrorText(error, amount)}
+                {disconnectErrorText(error, balance)}
               </p>
             )}
             {!confirmationOnly && model.quote?.priorAttemptConflict && (

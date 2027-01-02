@@ -34,6 +34,27 @@ Path shorthands: `PW/` = `packages/rs-platform-wallet/src/`, `PWS/` = `packages/
 
 ---
 
+## Who it is for, and what it must do great
+
+1. **Dash holders who live on their computer.** They use DashPay on their phone, or want to, and want the same wallet
+   with the same recovery phrase on a big screen: pay people by username, see what came in, keep their savings private.
+2. **The Dash community, at a demo.** A merchant, a meetup or a conference booth: someone sends you Dash, it shows up at
+   once, you pay `@someone` back, and the app looks like it belongs next to the best wallets.
+3. **Masternode owners:** vote and keep an eye on their nodes without running dash-qt.
+
+Power users keep dash-qt. We add a Core feature only when an ordinary desktop user would miss it.
+
+- **Money in, money out, instantly and visibly.** A payment someone sends shows up within seconds, with its amount, who
+  sent it and a clear status, even while the wallet is catching up.
+- **People, not addresses.** Usernames, faces and names everywhere a transaction or a payment appears.
+- **Plain words.** No protocol jargon (asset lock, 0/unconfirmed, ProTx) and no developer leftovers (task IDs,
+  command-line flags) on any screen an ordinary user reaches.
+- **Calm privacy.** Mixing and the shielded balance work in the background and explain themselves in one sentence.
+- **Feels like a native, finished app** in light and dark: it opens fast, nothing overflows or misrenders, and empty
+  screens point to the next step.
+
+---
+
 ## 0. Decisions at a glance
 
 | # | Topic | Decision | Status |
@@ -1128,7 +1149,7 @@ library support and we build it.
 
 | # | Feature (parity) | Mobile reference | Desktop | Engine support | Release |
 |---|---|---|---|---|---|
-| F1 | Join DashPay entry and intro (IOS-065, 129) | iOS: banner with about 10 states, intro, FAQ. Android: Home row, More card, minimum-balance note, "mix first" tip | one banner state machine for the Home card, the chip and the Contacts empty state; disabled until sync completes; real costs from the quote; CoinJoin privacy tip | present + ours (quote) | 1.0 |
+| F1 | Join DashPay entry and intro (IOS-065, 129) | iOS: banner with about 10 states, intro, FAQ. Android: Home row, More card, minimum-balance note, "mix first" tip | one banner state machine for the Home card, the chip and the Contacts empty state; disabled until sync completes; real costs from the quote; explains when only unmixed Dash can pay and offers a transfer back to the Dash wallet when it will cover the price | present + ours (quote) | 1.0 |
 | F2 | Registration funded from Core, resumable (IOS-067, 033, 139) | iOS coordinator with pre-persisted keys and IS→CL fallback; Android foreground service with retry and reuse | wizard → progress that can be closed; persisted state machine; "Funds locked — finishing" rows; Tools ▸ Repair "Finish transfers" | present; ours: key policy, state machine | 1.0 |
 | F3 | Other funding: invitation, Platform addresses, shielded, faucet asset lock (developer builds) | iOS: all of them, shielded steered first. Android: Core and invitation | 1.0: Core and invitation; X1b: addresses; X2: shielded | present (shielded behind its feature) | 1.0 / 1.1 |
 | F4 | Choosing a username (IOS-066, 134) | 3–23 characters `[A-Za-z0-9-]`, no edge hyphen, 0.4 s debounce, contested detection, precheck | inline rule checklist, live availability, contested chip and explainer | present (`dash-platform-queries`) | 1.0 |

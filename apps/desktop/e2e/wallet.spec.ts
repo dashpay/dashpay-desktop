@@ -3,7 +3,7 @@ import type { Utxo } from "../src/api/generated/types";
 import { qrPath } from "../src/components/qr";
 import { qrMatrix } from "../src/fixture/send";
 import { seriousAxeViolations } from "./axe";
-import { fixtureUrl, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection } from "./helpers";
+import { fixtureUrl, selectWallet, FUNCTIONAL_THEMES, trackPageErrors, type Theme, openPaySection, sendFromDash } from "./helpers";
 import { PAYEE, WALLET_VIEWS, showWalletView } from "./wallet";
 
 // U-03: Home's shortcuts, Pay ▸ To an address (estimate, refusals, coin control, confirm with
@@ -23,6 +23,7 @@ const world = <T>(page: Page, fn: (w: NonNullable<Window["__dwFixture"]>["world"
 async function fillPayment(page: Page, address: string, amount: string) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(address);
+  await sendFromDash(page);
   await page.getByTestId("pay-amount").fill(amount);
 }
 
@@ -201,17 +202,21 @@ test.describe("Pay", () => {
     await expect(page.getByTestId("pay-fee-line")).toContainText(/0\.0002\s*tDASH/);
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.000001");
     await expect(page.locator(".field-error", { hasText: "below the dust threshold" })).toBeVisible();
     await expect(page.getByTestId("pay-problem")).toContainText("below the dust threshold");
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("500");
     await expect(page.locator(".field-error", { hasText: "The amount exceeds your balance." })).toBeVisible();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("1.2.3");
     await expect(page.getByText("Enter an amount in DASH")).toBeVisible();
 
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-address").fill("not an address");
     await expect(page.getByText("The recipient address is not valid. Please recheck.")).toBeVisible();
@@ -296,6 +301,7 @@ test.describe("Pay", () => {
     // The form starts over for the next payment, and the balance moved.
     await page.getByTestId("sidebar-pay").click();
     await expect(page.getByTestId("pay-address")).toHaveValue("");
+    await sendFromDash(page);
     await expect(page.getByTestId("pay-address-form")).toContainText(/Available: 29\.69(?!\d)/);
     expect(errors).toEqual([]);
   });
@@ -822,6 +828,7 @@ test.describe("Pay", () => {
     await page.getByTestId("coin-choice-mixed").check();
     await expect(page.getByTestId("pay-problem")).toHaveText("Not enough fully mixed funds: 0.100001 tDASH available.");
     // A refusal replaces the hint under the amount; within the funds it is back.
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.05");
     await expect(page.getByText("Available (fully mixed): 0.10 tDASH")).toBeVisible();
   });
@@ -1169,8 +1176,31 @@ test.describe("Activity", () => {
     await page.getByTestId("tx-label-save").click();
     await expect(page.getByTestId("tx-detail").getByText("Lunch").first()).toBeVisible();
 
-    await page.getByTestId("tx-resend").click();
-    await expect(page.getByTestId("tx-action-note")).toBeVisible();
+    const resend = page.getByTestId("tx-resend");
+    const note = page.getByTestId("tx-action-note");
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("resend_transaction"));
+    await resend.click();
+    await expect(resend).toHaveText("Sending…");
+    await expect(resend).toBeDisabled();
+    await expect(page.getByTestId("tx-abandon")).toBeDisabled();
+    await expect(note).toHaveCount(0);
+    await release.evaluate((answer) => answer());
+    await expect(note).toHaveText("The transaction was sent to the network again.");
+    await expect(resend).toHaveText("Resend");
+    for (const code of ["no_peers", "spv_not_running", "send.route_refused"] as const) {
+      await page.evaluate((code) => window.__dwFixture!.fail("resend_transaction", { code, message: "fixture", data: null }), code);
+      await resend.click();
+      await expect(note, code).toHaveText("Couldn't send the transaction again. Try again in a moment.");
+      await expect(resend).toBeEnabled();
+      await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", null));
+      await resend.click();
+      await expect(note).toHaveText("The transaction was sent to the network again.");
+    }
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", { code: "send.broadcast_unknown", message: "fixture", data: null }));
+    await resend.click();
+    await expect(note).toHaveText("Couldn't confirm it was sent.");
+    await expect(resend).toBeEnabled();
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", null));
     await page.getByTestId("tx-abandon").click();
     await expect(page.getByTestId("tx-detail-actions").locator(".tx-actions-question")).toHaveText(
       "Abandon this transaction? It may still go through. Before paying again, make sure it can no longer confirm, or you could pay twice.",
@@ -1201,6 +1231,11 @@ test.describe("Activity", () => {
     await expect(page.getByTestId("tx-sweep-resend-question")).toHaveText(
       "Send this move again? There's no new fee.",
     );
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", { code: "send.broadcast_unknown", message: "fixture", data: null }));
+    await page.getByTestId("tx-sweep-resend-confirm").click();
+    await expect(page.getByTestId("tx-action-note")).toHaveText("Couldn't confirm it was sent.");
+    await page.evaluate(() => window.__dwFixture!.fail("resend_transaction", null));
+    await page.getByTestId("tx-resend").click();
     await page.getByTestId("tx-sweep-resend-confirm").click();
     await expect(page.getByTestId("tx-action-note")).toHaveText("The transaction was sent to the network again.");
     await expect(page.getByTestId("tx-sweep-resend-hint")).toHaveCount(0);
@@ -1285,6 +1320,29 @@ test.describe("Activity", () => {
     await expect(page.getByTestId("tx-action-note")).toHaveText(
       "This can't be abandoned: it pays for a Platform transfer, top-up or username that hasn't finished. DashPay Desktop keeps sending it until it does.",
     );
+    await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
+    expect(errors).toEqual([]);
+  });
+
+  test("Abandon waits for the seller's answer, and says that the seller confirmed the payment", async ({ page }) => {
+    const errors = await open(page, "abandon-with-seller");
+    await page.getByTestId("sidebar-activity").click();
+    await page.locator(`.tx-row[data-txid="${"5b".repeat(32)}"]`).first().click();
+    await page.getByTestId("tx-abandon").click();
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("abandon_transaction", undefined, true));
+    const confirm = page.getByTestId("tx-abandon-confirm");
+    const size = async () => confirm.evaluate((el) => [el.clientWidth, el.clientHeight]);
+    const before = await size();
+    await confirm.click();
+    await expect(confirm).toHaveAttribute("aria-busy", "true");
+    await expect(confirm).toBeDisabled();
+    await expect(confirm.locator(".spinner")).toBeVisible();
+    expect(await size()).toEqual(before);
+    await expect(page.getByTestId("tx-action-note")).toHaveCount(0);
+    await release.evaluate((go) => go());
+    const note = page.getByTestId("tx-action-note");
+    await expect(note).toHaveText("The merchant confirmed the payment.");
+    await expect(note).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("tx-detail")).not.toContainText("Abandoned");
     expect(errors).toEqual([]);
   });

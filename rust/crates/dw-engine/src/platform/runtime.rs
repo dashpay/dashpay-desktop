@@ -170,6 +170,54 @@ pub(super) struct LockView {
     pub(super) locks: u64,
 }
 
+/// [`PlatformRuntime::close_preflight`]: a lock that tells whether a call holds it
+/// to read. To take it for that question would look like a call to whoever takes
+/// it, or asks, meanwhile.
+#[derive(Debug, Default)]
+pub(crate) struct ClosePreflight {
+    lock: tokio::sync::RwLock<()>,
+    calls: AtomicUsize,
+}
+
+/// A call that holds [`ClosePreflight`] to read. It lets go of the lock first:
+/// whoever hears that no call runs finds the lock free.
+#[derive(Debug)]
+pub(crate) struct PreflightCall<'a> {
+    _read: tokio::sync::RwLockReadGuard<'a, ()>,
+    _counted: CountedCall<'a>,
+}
+
+#[derive(Debug)]
+struct CountedCall<'a>(&'a AtomicUsize);
+
+impl Drop for CountedCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ClosePreflight {
+    pub(crate) async fn read(&self) -> PreflightCall<'_> {
+        let read = self.lock.read().await;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        PreflightCall {
+            _read: read,
+            _counted: CountedCall(&self.calls),
+        }
+    }
+
+    /// For a close: `Err` while a call runs.
+    pub(crate) fn try_write(
+        &self,
+    ) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, tokio::sync::TryLockError> {
+        self.lock.try_write()
+    }
+
+    fn call_runs(&self) -> bool {
+        self.calls.load(Ordering::SeqCst) > 0
+    }
+}
+
 /// The session's Platform state (DASHPAY §3.1 `PlatformRuntime`).
 pub(crate) struct PlatformRuntime {
     /// `false` for a chain without Platform (`SessionOptions::no_platform`):
@@ -210,7 +258,7 @@ pub(crate) struct PlatformRuntime {
     pub(super) tasks: Mutex<HashMap<WalletId, AbortHandle>>,
     /// The loops were started and not stopped since; read by passes that
     /// were scheduled earlier.
-    pub(super) loops_on: Arc<AtomicBool>,
+    pub(crate) loops_on: Arc<AtomicBool>,
     /// Held to read by each shielded pass from its admission to its end; to
     /// write by the drain of a lock, a revocation or the close
     /// (`shielded_pool::guarded_pass`, 0.1 E1), and by every change to the
@@ -236,6 +284,18 @@ pub(crate) struct PlatformRuntime {
     /// Unix seconds a periodic pass last proved the shielded pool unchanged
     /// and skipped its scan; `0` before one did.
     pub(crate) shielded_checked_at: AtomicU64,
+    /// The newest block time a proof of the shielded pool's size had, in Unix
+    /// seconds: the clock of Platform's chain, which this computer's own says
+    /// nothing of. `0` before one.
+    pub(crate) shielded_proved_at: AtomicU64,
+    /// [`Self::shielded_proved_at`] as the last scan of every bound wallet
+    /// began, or as the pool was last proved unchanged.
+    pub(crate) shielded_scan_began: AtomicU64,
+    /// When an operation that went through was first seen without its notes, by
+    /// wallet and activity, on the same clock.
+    pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
+    /// A pass has scanned a wallet.
+    pub(crate) shielded_scanned: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the
     /// sync reads say syncing from an ask on, before its pass starts.
     pub(crate) shielded_refreshes: ShieldedRefreshes,
@@ -295,6 +355,10 @@ pub(crate) struct PlatformRuntime {
     /// How many shielded passes reached the library's pass.
     #[cfg(test)]
     pub(crate) passes_run: std::sync::atomic::AtomicUsize,
+    /// The times the wallets' own notes were looked for
+    /// ([`super::shielded_pool::look_for_own_notes`]).
+    #[cfg(test)]
+    pub(crate) own_note_looks: std::sync::atomic::AtomicUsize,
     /// The phases of the last pass that reached the library's pass.
     #[cfg(test)]
     pub(crate) last_pass_phases: Mutex<Option<super::shielded_pool::PassPhases>>,
@@ -333,7 +397,7 @@ pub(crate) struct PlatformRuntime {
     /// to its commit (`Engine::close_network`, E1 r2 R2-3), which a call
     /// running refuses. So no spend starts between that check and the
     /// close.
-    pub(crate) close_preflight: tokio::sync::RwLock<()>,
+    pub(crate) close_preflight: ClosePreflight,
     /// Held to read by a wallet's load from before it enters the session
     /// to its end; to write by an in-app close, which waits (bounded) for
     /// the loads in flight rather than refusing, then holds it to its
@@ -367,12 +431,26 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_calls: std::sync::Mutex<
         std::collections::HashMap<WalletId, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
+    /// Whom each wallet's payments to a Shielded address that are being made are
+    /// to (`earlier_payment::Makes`).
+    pub(crate) shielding: std::sync::Mutex<
+        std::collections::HashMap<WalletId, Vec<(u64, super::earlier_payment::Shielding)>>,
+    >,
+    /// The payments from a wallet's Shielded balance that are being sent, and
+    /// to whom (`open_sends::Sends`).
+    pub(crate) sends: std::sync::Mutex<Vec<(WalletId, u64, super::abandoned_payment::To)>>,
+    /// Open payments, by activity id, that the last completed pass could not
+    /// settle and no later one can (`open_sends::note_stuck`).
+    pub(crate) stuck_sends: std::sync::Mutex<std::collections::HashSet<(WalletId, [u8; 32])>>,
     /// Each wallet's running moves out of Shielded, which hand transitions
     /// off (`shielded_move::Moving`).
     pub(crate) shielded_moving: std::sync::Mutex<std::collections::HashMap<WalletId, u32>>,
     /// The addresses each wallet's running fund applies hold
     /// (`platform_moves::FundHold`).
     pub(crate) fund_holds: super::platform_moves::FundHolds,
+    /// What this session knows of the applied funds
+    /// (`platform_moves::AppliedHere`).
+    pub(crate) funds_applied: super::platform_moves::FundsApplied,
     /// The activities of the Shielded spends the dispatch hook is answering
     /// now: a saved record of one has no artifact yet and is not held (#1716).
     pub(crate) shielded_dispatching: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
@@ -768,6 +846,10 @@ impl PlatformRuntime {
             shielded_drain: std::sync::OnceLock::new(),
             drained_held: Mutex::default(),
             shielded_checked_at: AtomicU64::new(0),
+            shielded_proved_at: AtomicU64::new(0),
+            shielded_scan_began: AtomicU64::new(0),
+            shielded_missed: Mutex::default(),
+            shielded_scanned: AtomicBool::new(false),
             shielded_refreshes: ShieldedRefreshes::default(),
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
@@ -801,6 +883,8 @@ impl PlatformRuntime {
             #[cfg(test)]
             passes_run: Default::default(),
             #[cfg(test)]
+            own_note_looks: Default::default(),
+            #[cfg(test)]
             last_pass_phases: Default::default(),
             #[cfg(test)]
             release_net: Mutex::new(None),
@@ -812,7 +896,7 @@ impl PlatformRuntime {
             scan_stopped: tokio::sync::Notify::new(),
             #[cfg(test)]
             pass_probes: Mutex::default(),
-            close_preflight: tokio::sync::RwLock::new(()),
+            close_preflight: ClosePreflight::default(),
             wallet_loads: tokio::sync::RwLock::new(()),
             #[cfg(test)]
             close_check_pause: Mutex::new(None),
@@ -825,8 +909,12 @@ impl PlatformRuntime {
             #[cfg(test)]
             hold_settle_retain: std::sync::Mutex::default(),
             shielded_calls: std::sync::Mutex::default(),
+            shielding: std::sync::Mutex::default(),
+            sends: std::sync::Mutex::default(),
+            stuck_sends: std::sync::Mutex::default(),
             shielded_moving: std::sync::Mutex::default(),
             fund_holds: Arc::default(),
+            funds_applied: Arc::default(),
             shielded_payees: std::sync::Mutex::default(),
             unshield_intents: std::sync::Mutex::default(),
             invoice_intents: std::sync::Mutex::default(),
@@ -1512,7 +1600,7 @@ impl NetworkSession {
     /// Whether a Shielded call that signs is running, a move into or out of
     /// the pool too (`close_preflight`).
     pub fn shielded_call_runs(&self) -> bool {
-        self.platform.close_preflight.try_write().is_err()
+        self.platform.close_preflight.call_runs()
     }
 
     /// Whether SPV is starting or running ([`Self::spv_state`] tells which).

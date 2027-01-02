@@ -36,6 +36,12 @@ rust/                     Cargo workspace (members = crates/*, bin/*)
   crates/dw-psbt          Dash Core PSBT subset (BIP174 v0): parse, analyze, sign, finalize
   crates/dw-console       local RPC console: dash-qt grammar, redaction, Core result shapes
   crates/dw-desktop       OS services (autostart, single instance, notifications, QR from images)
+  crates/dw-coinjoin, dw-governance, dw-protx, dw-p2p   mixing, governance and masternodes over SPV
+  crates/dw-hw, dw-bip70, dw-walletconnect, dw-explore   Trezor, payment requests, WalletConnect, Explore's directory
+  crates/dw-fs            owner-only files and folders
+  crates/dw-store-upgrade, dw-shielded-drain   what older releases wrote, moved to today's stores
+  crates/dw-update-manifest   the stable update manifest and its signature
+  crates/tauri-plugin-dw-device   the phones' native parts
   bin/dwcli               CLI over dw-engine (regtest L1/L2 driver)
 docs/                     design, contracts, ADRs, research; docs/release holds the release notes
 regtest/                  Dash Core regtest harness (docker compose, pytest, functional tests)
@@ -77,20 +83,18 @@ The engine reads and writes dash-qt's files (contract: [`docs/contracts/m2-engin
 | What | Status |
 |---|---|
 | Recovery phrase, 12–24 words, BIP39 passphrase, Core-compatibility check | works |
-| `wallet.dat`, SQLite descriptor wallet, encrypted or not | works when the wallet holds its mnemonic; descriptor wallets without one: `not_implemented` |
-| `wallet.dat`, legacy Berkeley DB | detected; `not_implemented` (M6), the app says what to do instead |
-| `dumpwallet` file | HD wallet rebuilt from the phrase or 64-byte seed, checked against the header xprv; loose keys are counted, not imported (sweep is M5) |
-| `listdescriptors true` JSON (with a phrase), raw 64-byte `hdseed` hex | works; xprv-only and shorter seeds: `not_implemented` |
+| `wallet.dat`, SQLite descriptor wallet or legacy Berkeley DB, encrypted or not | works when the wallet holds its mnemonic or a 64-byte seed |
+| `dumpwallet` file | HD wallet rebuilt from the phrase or 64-byte seed, checked against the header xprv; loose keys are counted, not imported |
+| `listdescriptors true` JSON (with a phrase), raw 64-byte `hdseed` hex | works; a seed of 16 to 63 bytes, or an xprv without a phrase: `compat.unsupported_hd_material` |
 | Watch-only wallet from a BIP44 account xpub | works; it cannot sign or send |
-| Export for dash-qt | phrase + passphrase (`upgradetohd`), `dumpwallet` file, `importdescriptors` JSON; written 0600, never over an existing file |
+| Export for dash-qt | phrase + passphrase (`upgradetohd`), `wallet.dat` (SQLite descriptor wallet), `dumpwallet` file, `importdescriptors` JSON; written 0600, never over an existing file |
 | Backup / restore | `.dwbackup` v1 ([`docs/contracts/dwbackup-v1.md`](contracts/dwbackup-v1.md)): one wallet, encrypted, network-bound |
-| Automatic backups | when a wallet is added or a session opens with the data key; `<wallet id>.YYYY-MM-DD-HH-MM.dwbackup`, keeps 0–10, 10 by default (Settings ▸ Backups ▸ Automatic backups); none on a phone whose PIN, biometric or lock protects the wallet |
+| Automatic backups | when a wallet is added or a session opens with the data key; `<wallet id>.YYYY-MM-DD-HH-MM.dwbackup` (`-2` to `-99` after the minute for more of one minute), keeps 0–10, 10 by default (Settings ▸ Backups ▸ Automatic backups); none on a phone whose PIN, biometric or lock protects the wallet |
 | PSBT | Create Unsigned (Pay ▸ Advanced, when paying an address), load (Tools ▸ PSBT) from a file (binary or base64, under 100 MiB) or the clipboard (base64), analyze, sign, broadcast, copy, save |
 
 The phrase, `wallet.dat`, `dumpwallet`, `listdescriptors`, export and PSBT paths are checked
 against dashd v24 in the regtest `restore` suite, watch-only in `l2-tools`; backups by
-`rust/crates/dw-engine/tests/r2_compat_offline.rs`. In demo mode these calls answer
-`not_implemented`, and the screens show that error.
+`rust/crates/dw-engine/tests/r2_compat_offline.rs`.
 
 ## Rust on a Linux host
 
@@ -159,11 +163,11 @@ history before the 0.1 rewrite (`git log -p -- README.md`).
 ## Parity
 
 [`docs/parity.md`](parity.md) lists every dash-qt (QT-xxx) and iOS (IOS-xxx) checklist item with its
-status, milestone and test reference. It is re-baselined on the Tauri app in 0.2.
+status, milestone and test reference.
 
 ## Checks
 
 - Generated bindings are never hand-edited: the Tauri bindings (`apps/desktop/src/api/generated`) come from
   `cd rust && DW_UPDATE_BINDINGS=1 cargo test -p dw-app`, and CI fails when they are stale.
-- GitHub Actions runs the Linux checks on pull requests, CI on Linux, macOS and Windows for `main` pushes and
-  nightly, a nightly regtest run and the UI-gate measurement runs ([`docs/ci.md`](ci.md)). Run screenshots are downloadable artifacts.
+- GitHub Actions runs the Linux checks on pull requests and on `main`, and macOS, Windows and the regtest suites
+  every night ([`docs/ci.md`](ci.md)).

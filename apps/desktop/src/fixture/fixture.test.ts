@@ -16,6 +16,7 @@ import { ERROR_CLASSES } from "./errors";
 import { IDENTITY } from "./dashpay";
 import { fixtureOptionsFromUrl, FIXTURE_SENTINEL, installFixture, type FixtureOptions } from "./index";
 import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID, SCENARIO_NAMES } from "./scenarios";
+import { FUNDRAISING_ADDRESS, FUNDRAISING_KEY } from "./shielded";
 
 const ALL: HistoryRequest = { categories: [], text: null, sort: "newestFirst", cursor: null, limit: 500 };
 
@@ -43,6 +44,7 @@ describe("fixture backend", () => {
       () => b.unshieldQuote(FIXTURE_WALLET_ID, "10000000000", null),
       () => b.unshieldToPlatformQuote(FIXTURE_WALLET_ID, "10000000000", null),
       () => b.shieldedReceiveAddress(FIXTURE_WALLET_ID),
+      () => b.shieldedFundraising(FIXTURE_WALLET_ID),
       () => b.shieldedNewAddress(FIXTURE_WALLET_ID),
       () => b.shieldedSend(FIXTURE_WALLET_ID, "tdash1zq0k8y", "10000000000", null, "g", false),
       () => b.unshieldToCore(FIXTURE_WALLET_ID, "10000000000", null, "g", false),
@@ -137,6 +139,7 @@ describe("fixture backend", () => {
       "shieldedNotes.test.ts",
       "shieldedSeam.ts",
       "sign.ts",
+      "takeover.ts",
       "tokens.test.ts",
       "tokens.ts",
       "tools.test.ts",
@@ -158,7 +161,7 @@ describe("fixture backend", () => {
     ]);
     // Only `*.test.ts` is a test (vite.config.ts `test.include`): a `*.test.mts` is a module.
     const modules = files.filter((f) => /\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".test.ts"));
-    expect(modules).toEqual(["avatarFixtures.ts", "coinjoin.ts", "connect.ts", "dashpay.ts", "dex.ts", "errors.ts", "explore.ts", "giftCards.ts", "governance.ts", "handlers.ts", "identities.ts", "incoming.ts", "index.ts", "links.ts", "marketplace.ts", "masternodes.ts", "names.ts", "paymentRequests.ts", "pending.ts", "phone.ts", "rates.ts", "recovery.ts", "registration.ts", "scan.ts", "scenarios.ts", "send.ts", "sendRoute.ts", "settings.ts", "shared.ts", "shielded.ts", "shieldedSeam.ts", "sign.ts", "tokens.ts", "tools.ts", "topup.ts", "transfer.ts", "trezor.ts", "updates.ts", "vault.ts", "wallet.ts", "walletconnect.ts"]);
+    expect(modules).toEqual(["avatarFixtures.ts", "coinjoin.ts", "connect.ts", "dashpay.ts", "dex.ts", "errors.ts", "explore.ts", "giftCards.ts", "governance.ts", "handlers.ts", "identities.ts", "incoming.ts", "index.ts", "links.ts", "marketplace.ts", "masternodes.ts", "names.ts", "paymentRequests.ts", "pending.ts", "phone.ts", "rates.ts", "recovery.ts", "registration.ts", "scan.ts", "scenarios.ts", "send.ts", "sendRoute.ts", "settings.ts", "shared.ts", "shielded.ts", "shieldedSeam.ts", "sign.ts", "takeover.ts", "tokens.ts", "tools.ts", "topup.ts", "transfer.ts", "trezor.ts", "updates.ts", "vault.ts", "wallet.ts", "walletconnect.ts"]);
     const { bySource } = await fixtureSentinels(fileURLToPath(new URL("../..", import.meta.url)));
     for (const f of modules) {
       expect(readFileSync(join(dir, f), "utf8").startsWith("// dw-fixture-module"), f).toBe(true);
@@ -245,6 +248,26 @@ describe("fixture backend", () => {
     expect((await cmd.dashpayStatus(FIXTURE_WALLET_ID)).kind).toBe("ready");
   });
 
+  it("gives the fundraising address with the payments received, and the viewing key only for an unused revealSecret grant", async () => {
+    const { b } = backend({ scenario: "funded" });
+    expect(await b.shieldedFundraising(FIXTURE_WALLET_ID)).toEqual({ address: FUNDRAISING_ADDRESS, account: 0, diversifierIndex: 1, receivedNotes: 3 });
+    const spend = await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: "1" }, FIXTURE_WALLET_ID, { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE });
+    const refused = await b.revealShieldedViewingKey(FIXTURE_WALLET_ID, spend.id).catch((x: unknown) => x);
+    expect(isAppError(refused) && refused.code).toBe("platform.grant_invalid");
+    const reveal = await cmd.authorize({ kind: "revealSecret" }, FIXTURE_WALLET_ID, { kind: "passphrase", passphrase: FIXTURE_PASSPHRASE });
+    expect(await b.revealShieldedViewingKey(FIXTURE_WALLET_ID, reveal.id)).toEqual({ key: FUNDRAISING_KEY });
+    const again = await b.revealShieldedViewingKey(FIXTURE_WALLET_ID, reveal.id).catch((x: unknown) => x);
+    expect(isAppError(again) && again.code).toBe("platform.grant_invalid");
+    clearMocks();
+    const locked = backend({ scenario: "shielded-locked" }).b;
+    const unbound = await locked.shieldedFundraising(FIXTURE_WALLET_ID).catch((x: unknown) => x);
+    expect(isAppError(unbound) && unbound.code).toBe("shielded.not_synced");
+    clearMocks();
+    // Bound, no scan completed yet: the address, and no count rather than 0.
+    const syncing = backend({ scenario: "shielded-syncing" }).b;
+    expect(await syncing.shieldedFundraising(FIXTURE_WALLET_ID)).toEqual({ address: FUNDRAISING_ADDRESS, account: 0, diversifierIndex: 1, receivedNotes: null });
+  });
+
   it("accepting a request moves it to contacts and signals the change", async () => {
     backend({ scenario: "dashpay-registered" });
     const seen: AppEvent[] = [];
@@ -274,7 +297,7 @@ describe("fixture backend", () => {
     backend({ scenario: "dashpay-no-identity" });
     const quote = (label: string, funding: RegistrationFunding = { kind: "coreBalance" }) =>
       cmd.registrationQuote(FIXTURE_WALLET_ID, { label, temporaryLabel: null, funding, initialProfile: null });
-    expect(await quote("dashpaydesktopquote2")).toMatchObject({ contested: false, lockDuffs: 3_000_000, totalDuffs: 3_002_260 });
+    expect(await quote("dashpaydesktopquote2")).toMatchObject({ contested: false, lockDuffs: 3_000_000, totalDuffs: 3_041_200 });
     expect(await quote("alice")).toMatchObject({ contested: true, lockDuffs: 25_000_000 });
     await expect(quote("-alice")).rejects.toMatchObject({ code: "name.invalid" });
     // DP5-03: a claim's quote reads the stash; a link not in it has expired.

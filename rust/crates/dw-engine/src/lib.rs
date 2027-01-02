@@ -48,6 +48,7 @@ mod fsutil;
 mod gate;
 mod gift_card_rows;
 pub mod governance;
+mod hand_over;
 #[cfg(test)]
 mod held_writes;
 pub mod history;
@@ -83,8 +84,10 @@ mod restore_order_tests;
 mod restore_tests;
 mod scanned_before;
 mod scanned_block;
+mod seller_posts;
 pub(crate) mod send;
 mod session;
+mod settled;
 mod spv_watch;
 mod standstill;
 #[cfg(test)]
@@ -165,10 +168,12 @@ pub use platform::{
 };
 pub use receive::{AddressFilter, AddressInfo, ReceivePool, ReceiveRequest};
 pub use restore_gate::{RestoreStatus, RestoreWait};
+pub use seller_posts::SellerPost;
 pub use send::psbt::{PsbtAnalysis, PsbtFailure, PsbtOutputInfo, PsbtSignability};
 pub use send::route::{
-    RouteAuto, RouteAutoRefusal, RoutePlan, RouteRecord, RouteSource, RouteState, RouteStep1,
-    RouteView, Step1Evidence, Step1Running, route_finish_cap, route_in_flight, route_step2_fee,
+    ROUTE_REST, RouteAuto, RouteAutoRefusal, RoutePlan, RouteRecord, RouteSource, RouteState,
+    RouteStep1, RouteView, Step1Evidence, Step1Running, route_finish_cap, route_in_flight,
+    route_step2_fee,
 };
 pub use send::{
     BroadcastOutcome, ChangePolicy, CoinSource, ContactRecipient, FeeMode, MAX_TX_FEE,

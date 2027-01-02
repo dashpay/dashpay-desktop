@@ -154,6 +154,8 @@ skipped_nightly; gate v1.0.0
 check "a nightly that skipped its suites passes on the full green one behind it" '[[ $rc -eq 0 ]]'
 skipped_nightly; nightly '(.workflow_runs[] | select(.id == 2)).conclusion = "failure"'; gate v1.0.0
 check "a nightly that skipped its suites does not hide a full one that a re-run turned red" 'refused "failure 2"'
+skipped_nightly; nightly '.workflow_runs |= map(select(.id == 9))'; gate v1.0.0
+check "a nightly that skipped its suites is not green by itself" 'refused "nightly.yml is not green on .* (newest run that counts: none)"'
 skipped_nightly; rm "$F/jobs-9.json"; gate v1.0.0
 check "a nightly whose jobs cannot be read is refused" 'refused "cannot list the jobs of nightly.yml run 9"'
 for c in cancelled timed_out; do

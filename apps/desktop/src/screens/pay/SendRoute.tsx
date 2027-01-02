@@ -9,10 +9,10 @@ import { tipName, type TipRecipient } from "../../dashpay/tips";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { NetworkInfo, SendRouteView } from "../../api/generated/types";
-import { keys, SEND_ROUTE_WATCH_MS, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
-import { SHIELDED_CODES } from "../../api/pending";
+import { keys, SEND_ROUTE_WATCH_MS, sendRoutesNow, useBackend, usePaymentSync, usePlatformAddresses, useSendRoutes, useShieldedStatus } from "../../api/queries";
+import { routeOpen, SHIELDED_CODES } from "../../api/pending";
 import { isCode, refusedForEarlier, SHIELDED_COPY } from "../../shielded/flow";
-import { ArrivalSeen } from "./ArrivalSeen";
+import { ArrivalSeen, arrivedAfterAll } from "./ArrivalSeen";
 import { device } from "../../app/device";
 import { useCompact } from "../../app/layout";
 import { leaveFinishedFlow } from "../../app/navigation";
@@ -24,10 +24,12 @@ import { useT } from "../../i18n";
 import { useModel } from "../../onboarding/model";
 import { useFormats } from "../ShieldedSheet";
 import { sourceLabel } from "./fromBalance";
-import { paymentTotal, refusesFigures, routeErrorText, routeOpen, routeProgress, routeWaitsForSync, sendRouteFor, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
+import { useCancelWaits } from "./cancelWaits";
+import { paymentTotal, refusalAdds, refusesFigures, resumeRefusalText, routeErrorText, routeProgress, routeWaitsForSync, sendRouteFor, withRoute, type PaymentQuote, type RouteProgress } from "./sendRouteFlow";
 import { syncOffOf } from "./paymentSync";
 import { useSendHold } from "./usePaymentSyncHold";
 import { type WalletPayee } from "./wallet";
+import { UnknownAsk } from "../RoutePending";
 import { ReviewedWalletPayee, walletPayeeSub } from "./WalletPayeeView";
 
 function Row({ label, testId, children, address, className }: { label: string; testId: string; children: ReactNode; address?: boolean; className?: string }) {
@@ -43,17 +45,29 @@ function Row({ label, testId, children, address, className }: { label: string; t
 
 /** A payment the sheet started, from Send to its result: on its way, paid, or stopped. Sending and
  * sent share one footprint, so nothing moves when the payment lands; a stopped one says more. */
-function RouteProgressView({ progress, amount, recipient, recipientName, refused, starting, resuming, onResume, onClose, onDone }: {
+function RouteProgressView({ progress, amount, recipient, recipientName, refused, seen, starting, resuming, busy, cancelling, cancelLast, cancelWaits, onResume, onCancel, onClose, onDone }: {
   progress: RouteProgress;
   amount: string;
   recipient: string;
   recipientName?: string;
   /** Why Resume did not send it. */
   refused: string | null;
+  /** At its end: notes that the user read it. */
+  seen: ReactNode;
   /** Start still runs: the payment can't be left yet. */
   starting: boolean;
   resuming: boolean;
+  /** Resume or Cancel runs. */
+  busy: boolean;
+  /** Cancel does, and goes on without the sheet. */
+  cancelling: boolean;
+  /** Cancel was chosen last, here: Close keeps the focus, also until the payment is read again. */
+  cancelLast: boolean;
+  /** Cancel waits until another payment is sent. */
+  cancelWaits: boolean;
   onResume: () => void;
+  /** Offered while no answer says whether it was sent. */
+  onCancel: () => void;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -65,6 +79,7 @@ function RouteProgressView({ progress, amount, recipient, recipientName, refused
     : compact ? <AddressLine address={recipient} /> : <bdi className="withdraw-to" dir="ltr">{recipient}</bdi>;
   const sent = progress.kind === "sent";
   const stopped = progress.kind === "stopped" ? progress : null;
+  const waits = useCancelWaits<HTMLParagraphElement>(cancelWaits);
   const look = sent ? "result-sent" : stopped?.ended ? "result-failed" : stopped ? "result-unknown" : "";
   return (
     <div className="form-stack">
@@ -75,8 +90,8 @@ function RouteProgressView({ progress, amount, recipient, recipientName, refused
         <p className="result-amount">
           <bdi dir="ltr">{amount}</bdi>
         </p>
-        <p className="result-text pay-route-progress-text" data-testid="pay-route-progress-text">
-          {stopped ? stopped.text : t.rich(sent ? "pay.route.sheet.sentTo" : "pay.route.sheet.sendingTo", { recipient: to })}
+        <p ref={waits.ref} className="result-text pay-route-progress-text" data-testid="pay-route-progress-text" style={{ minHeight: waits.minHeight }}>
+          {stopped && waits.says ? t("pay.route.card.cancelWaits") : stopped ? <>{stopped.text}{!refused && seen}</> : t.rich(sent ? "pay.route.sheet.sentTo" : "pay.route.sheet.sendingTo", { recipient: to })}
         </p>
         <p className="pay-route-progress-note" data-testid="pay-route-progress-note">
           {progress.kind === "sending" && !starting ? t("pay.route.sheet.keepsGoing") : null}
@@ -85,6 +100,7 @@ function RouteProgressView({ progress, amount, recipient, recipientName, refused
       {refused && (
         <p className="form-problem" role="alert" data-testid="pay-route-refused">
           {refused}
+          {seen}
         </p>
       )}
       <div className="sheet-actions">
@@ -94,11 +110,16 @@ function RouteProgressView({ progress, amount, recipient, recipientName, refused
           </DashButton>
         ) : (
           <>
-            <DashButton variant="tintedGray" size="large" data-testid="pay-route-close" data-autofocus={!stopped?.resume || undefined} disabled={starting || resuming} onClick={onClose}>
+            <DashButton variant="tintedGray" size="large" data-testid="pay-route-close" data-autofocus={!stopped?.resume || cancelLast || undefined} disabled={starting || (busy && !cancelling)} onClick={onClose}>
               {t("pay.result.close")}
             </DashButton>
+            {stopped?.unknown && stopped.resume && (
+              <DashButton variant="tintedGray" size="large" data-testid="pay-route-cancel" disabled={starting || busy} onClick={onCancel}>
+                {t("pay.route.card.cancel")}
+              </DashButton>
+            )}
             {stopped?.resume && (
-              <DashButton variant="filledBlue" size="large" data-testid="pay-route-resume" data-autofocus arm disabled={resuming} onClick={onResume}>
+              <DashButton variant="filledBlue" size="large" data-testid="pay-route-resume" data-autofocus arm disabled={busy} onClick={onResume}>
                 {resuming ? t("pay.route.card.finishing") : t("pay.route.card.finish")}
               </DashButton>
             )}
@@ -119,7 +140,8 @@ export function useRouteSourceBalance(walletId: string, source: PaymentQuote["so
   return undefined;
 }
 
-export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId, network, onClose, onReviewAgain, onLeave = leaveFinishedFlow }: {
+export function RouteConfirmSheet({ fromMax, tip, acceptEarlier, quote, wallet, walletId, network, onClose, onReviewAgain, onLeave = leaveFinishedFlow }: {
+  fromMax?: boolean;
   /** Leaves a payment shown as sent, after `onClose` (by default, back to where Send was opened from). */
   onLeave?: () => void;
   tip?: TipRecipient;
@@ -140,7 +162,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
   const flow = useModel(sendRouteFor(b, walletId));
   const fmt = useFormats(network);
   // What is paid, its fee and total: every duff, without a phone's padding zeros.
-  const pay = useFormats(network, "exact");
+  const pay = useFormats(network, "exact", true);
   const sourceBalance = useRouteSourceBalance(walletId, quote.source);
   const total = paymentTotal(quote, sourceBalance);
   const status = useShieldedStatus(walletId);
@@ -174,11 +196,15 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
   const format = { credits: fmt.credits, duffs: fmt.duffs, chain: fmt.shown.chain, unit: fmt.shown.amountUnit };
   // Read often only while it is on its way: not once it landed or stopped.
   const [watching, setWatching] = useState(false);
+  /** The payment whose Cancel asks, as it stood then. */
+  const [cancelling, setCancelling] = useState<SendRouteView | null>(null);
+  const [cancelLast, setCancelLast] = useState(false);
   const routes = useSendRoutes(walletId, watching ? SEND_ROUTE_WATCH_MS : undefined);
   const starting = quote.source !== "core" && launching && authorized.current;
   // Start answers only once its own records are settled, which can be well after the recipient
   // was paid: the payment's result is shown as soon as its route says so.
-  const paidIn = (all: SendRouteView[] | undefined) => known.current === null ? undefined : all?.find((r) => !known.current?.has(r.id) && r.state.kind === "sent" && r.recipient === quote.recipient.trim() && r.amountDuffs === quote.amountDuffs);
+  // `handed`: one that was handed over counts too, whatever is known of it.
+  const paidIn = (all: SendRouteView[] | undefined, handed = false) => known.current === null ? undefined : all?.find((r) => !known.current?.has(r.id) && (r.state.kind === "sent" || (handed && (r.state.kind === "sending" || r.state.kind === "unknown"))) && r.recipient === quote.recipient.trim() && r.amountDuffs === quote.amountDuffs);
   const paidEarly = starting && !started ? paidIn(routes.data) : undefined;
   const route = started ? (routes.data?.find((r) => r.id === started.id) ?? started) : (paidEarly ?? null);
   // Step 1 pays the Dash wallet: with the sync off, nothing sees it land and step 2 never runs.
@@ -208,15 +234,19 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
     return () => flow.watch(null);
   }, [flow, routeId]);
   const close = () => {
-    if (launching || flow.busy !== null) return;
-    flow.clearError();
+    // A Cancel goes on without this sheet: Activity has the payment, and what Cancel came to.
+    if (launching || (flow.busy !== null && flow.busy !== "cancel")) return;
+    // What another payment's Cancel came to is not this sheet's to drop.
+    if (flow.busy === null) flow.clearError();
     onClose(result !== null || started !== null);
   };
-  const refused = flow.error !== null && flow.error.id === null ? routeErrorText(flow.error.error, flow.error.call, format, quote.source, quote.source === "core" && quote.coins !== null) : null;
+  const refused = flow.error !== null && flow.error.id === null ? routeErrorText(flow.error.error, flow.error.call, { ...format, credits: pay.credits, duffs: pay.duffs, balance: fmt.mask, needed: fromMax ? fmt.mask : undefined }, quote.source, quote.source === "core" && quote.coins !== null) : null;
   // Refused while a payment is open (another one, or this one recorded before its move failed): its
   // sheet finishes or cancels it.
   const other = refused !== null ? (routes.data?.find(routeOpen) ?? null) : null;
-  const reviewsAgain = refusedForEarlier(flow.error?.error);
+  // The Dash wallet's approval is for the fee it was reviewed with. A coin that came since may change that, which reads
+  // the same as an approval that ran out: another press would be refused again, a new review helps with both.
+  const reviewsAgain = refusedForEarlier(flow.error?.error) || (quote.source === "core" && isCode(flow.error?.error, "platform.grant_invalid"));
   const after = () => void client.invalidateQueries({ queryKey: keys.sendRoutes(walletId) });
   // A paid route's Done (or Escape) forgets it: nothing of a finished payment stays on Send. A
   // refusal to forget it is left to its card, which shows it.
@@ -234,13 +264,17 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
     close();
     if (result === "sent") onLeave();
   };
-  // Resume's answer is the route as it stands: shown at once, so Resume can't be pressed again
+  // What Resume or Cancel answers is the route as it stands: shown at once, so neither can be pressed again
   // before the list is read.
-  const resume = async (v: SendRouteView) => {
-    // Its progress view is no review: its PIN step says what the payment does, as Home's row does.
-    const paid = await flow.finish(v, sendWords(pay.duffs(v.amountDuffs), v.recipient));
-    if (paid) client.setQueryData<SendRouteView[]>(keys.sendRoutes(walletId), (all) => all?.map((r) => (r.id === paid.id ? paid : r)));
+  const answered = (v: SendRouteView | null) => {
+    client.setQueryData<SendRouteView[]>(keys.sendRoutes(walletId), (all) => withRoute(all, v));
     after();
+  };
+  const resume = async (v: SendRouteView) => {
+    setCancelLast(false);
+    // Its progress view is no review: its PIN step says what the payment does, as Home's row does.
+    const paid = await flow.resume(v, sendWords(pay.duffs(v.amountDuffs), v.recipient));
+    answered(paid);
   };
   const start = async () => {
     if (asking.current || syncHeld) return;
@@ -250,8 +284,8 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
     authorized.current = false;
     known.current = null;
     setLaunching(true);
-    const before = await routes.refetch();
-    known.current = before.status === "success" ? new Set(before.data.map((r) => r.id)) : null;
+    const before = await sendRoutesNow(client, walletId, routes.refetch);
+    known.current = before && new Set(before.map((r) => r.id));
     const view = gone.current ? null : await flow.start(quote, warning, tip, acceptEarlier, named);
     asking.current = false;
     // The sheet is gone (Done on a payment that had already landed, or the screen left): what
@@ -259,7 +293,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
     if (gone.current) return flow.clearError();
     // Start failed: if the recipient was paid all the same, the payment's record stands, and the
     // sheet stays on it rather than offer the payment again.
-    const paid = view === null || view === "unknown" ? paidIn((await routes.refetch()).data) : undefined;
+    const paid = view === null || view === "unknown" ? paidIn((await routes.refetch()).data, true) : undefined;
     if (gone.current) return flow.clearError();
     after();
     setLaunching(false);
@@ -280,21 +314,37 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
   };
   if (progress) {
     const stopped = progress.kind === "stopped" ? progress : null;
-    const title = progress.kind === "sending" ? t("pay.result.sendingTitle") : progress.kind === "sent" ? t("pay.result.title.sent") : stopped?.ended ? t("pay.result.title.failed") : t("pay.route.pendingTitle");
+    const title = progress.kind === "sending" ? t("pay.result.sendingTitle") : progress.kind === "sent" ? t("pay.result.title.sent") : stopped?.unknown ? t("pay.result.title.unknown") : stopped?.ended ? t("pay.result.title.failed") : t("pay.route.pendingTitle");
     return (
-      <Sheet title={title} width="small" testId="pay-route-sheet" stepKey={`progress:${progress.kind}`} stepHolds={progress.kind === "sending"} grants={flow.grants} focusKey={route === null ? "starting" : progress.kind} onClose={progress.kind === "sent" ? done : close}>
+      <Sheet title={title} width="small" testId="pay-route-sheet" stepKey={`progress:${progress.kind}`} stepHolds={progress.kind === "sending"} grants={flow.grants} focusKey={route === null ? "starting" : flow.busy === "cancel" ? "cancels" : progress.kind} onClose={progress.kind === "sent" ? done : close}>
         <RouteProgressView
           progress={progress}
           amount={pay.duffs(quote.amountDuffs)}
           recipient={quote.recipient}
           recipientName={wallet?.name ?? (tip && tipName(tip))}
-          refused={route && flow.error?.id === route.id ? routeErrorText(flow.error.error, flow.error.call, format) : null}
+          refused={route && route.state.kind !== "sent" && flow.error?.id === route.id && refusalAdds(route, flow.error.error) ? routeErrorText(flow.error.error, flow.error.call, format) : route && resumeRefusalText(route, format)}
+          seen={<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error ? flow.error.error : route?.auto.kind === "refused" ? route.auto.error : null)} />}
           starting={route === null}
-          resuming={flow.busy === "finish"}
+          resuming={flow.busy === "finish" || flow.busy === "resume"}
+          busy={route !== null && flow.busy !== null && flow.busy !== "start"}
+          cancelling={flow.busy === "cancel"}
+          cancelLast={cancelLast}
+          cancelWaits={route?.state.kind === "unknown" && route.cancelWaits && flow.busy === "cancel"}
           onResume={() => route && void resume(route)}
+          onCancel={() => setCancelling(route)}
           onClose={close}
           onDone={done}
         />
+        {cancelling && (
+          <UnknownAsk
+            onClose={() => setCancelling(null)}
+            onConfirm={() => {
+              setCancelling(null);
+              setCancelLast(true);
+              void flow.cancel(cancelling).then(answered);
+            }}
+          />
+        )}
       </Sheet>
     );
   }
@@ -340,7 +390,7 @@ export function RouteConfirmSheet({ tip, acceptEarlier, quote, wallet, walletId,
         {refused && !(syncHold !== null && isCode(flow.error?.error, "platform.sync_not_ready")) && !isCode(flow.error?.error, SHIELDED_CODES.unrecordedSpend) && (
           <p className="form-problem" role="alert" data-testid="pay-route-refused">
             {refused}
-            <ArrivalSeen walletId={walletId} error={flow.error?.error} />
+            <ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error?.error)} />
           </p>
         )}
         {syncHold !== null && (

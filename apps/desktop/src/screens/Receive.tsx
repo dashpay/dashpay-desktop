@@ -15,7 +15,7 @@ import { withoutUsername } from "../api/username";
 import { useDebounced } from "../app/useDebounced";
 import { PoolIcon } from "../components/ReceivePoolIcon";
 import { device } from "../app/device";
-import { ActionOnPhone, FoldOnPhone, CompactOnly, RegularOnly, RowIcon, SwitchInput } from "../components/adaptive";
+import { ActionOnPhone, Chevron, FoldOnPhone, CompactOnly, RegularOnly, RowIcon, SwitchInput } from "../components/adaptive";
 import { InsetGroup } from "../components/InsetGroup";
 import { useCompact } from "../app/layout";
 import { AmountInput } from "../components/AmountInput";
@@ -24,8 +24,8 @@ import { CopyValue, DetailRow } from "../components/detail";
 import { MarkedQrCode, QrCode, QrPlaceholder } from "../components/qr";
 import { Sheet } from "../components/sheet";
 import { CopyDashButton, useCopy } from "../components/copy";
-import { useUi } from "../app/ui";
-import { ENTRY_TEXT, FiatSecondary, FiatToggle, useFiatEntry } from "../fiat/entry";
+import { ui, useUi } from "../app/ui";
+import { fiatErrorLine, FiatSecondary, FiatToggle, useFiatEntry } from "../fiat/entry";
 import { OneLineRefusal, phonePlaceholder } from "./pay/form";
 import { FiatLine, useFiat } from "../fiat/rates";
 import { useDisplay } from "../format/display";
@@ -41,6 +41,7 @@ import { shieldedAddressLength } from "../shielded/addressLength";
 import { parseDisplayUnitAmount } from "./pay/externalAmount";
 import { Page } from "./Routes";
 import { useShieldedReceiveContent } from "./ShieldedSheet";
+import { FundraisingSheet } from "./FundraisingSheet";
 import { useReceiveSwipe } from "./receiveSwipe";
 
 const QR_SIDE = 200;
@@ -578,7 +579,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
   else if (!reading) lastDuffs.current = parsed.data;
   const readDuffs = amt === "" ? undefined : !reading ? parsed.data : typed?.kind === "ok" ? typed.duffs : lastDuffs.current;
   // The amount may be typed in fiat (MP-01): the request keeps the duffs it converts to.
-  const fiat = useFiatEntry(shown, { text: amountText, setText: setAmountText, duffs: checked !== "" ? parsed.data : undefined });
+  const fiat = useFiatEntry(shown, { text: amountText, setText: setAmountText, duffs: checked !== "" ? parsed.data : undefined, settled: checked === amt });
   // A press the engine refused while the amount was being read is answered in the amount's own line at once.
   const [refused, setRefused] = useState<{ text: string; error: string } | null>(null);
   const amountError =
@@ -590,9 +591,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
     amountError === null
       ? null
       : fiat.error
-        ? fiat.error === ENTRY_TEXT.tooLarge
-          ? t("pay.amountLine.tooLargeToConvert")
-          : t("pay.amountLine.enterInCurrency", { currency: fiat.currency ?? "" })
+        ? fiatErrorLine(fiat)
         : refused?.text === amt
           ? refused.error
           : parsed.data === null
@@ -610,7 +609,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
 
   const clear = () => {
     setLabel("");
-    setAmountText("");
+    fiat.clear();
     setMessage("");
     setIncludeUsername(null);
     setProblem(null);
@@ -689,6 +688,7 @@ function RequestForm({ walletId, network, onCreated, pool, available, reading: a
               <>
                 <OneLineRefusal said={amountLine} hidden={amountLine !== amountError} />
                 {amountLine !== amountError && <VisuallyHidden>{amountError}</VisuallyHidden>}
+                {fiat.unpriced && <FiatToggle entry={fiat} shown={shown} testId="request-amount-toggle" />}
               </>
             ) : fiat.value.trim() === "" ? (
               <FiatToggle entry={fiat} shown={shown} testId="request-amount-toggle" />
@@ -1035,7 +1035,11 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
   const t = useT();
   const [shown, setShown] = useState<ReceiveRequest | null>(null);
   const trezor = useIsTrezor(walletId);
-  const [selection, setPool] = useState<ReceivePool>("dash");
+  const fundraiser = useUi((s) => s.fundraiser === "open");
+  const [selection, setPool] = useState<ReceivePool>(fundraiser ? "shielded" : "dash");
+  useEffect(() => {
+    if (fundraiser) setPool("shielded");
+  }, [fundraiser]);
   const pool = trezor ? "dash" : selection;
   const platform = usePlatformAddresses(walletId);
   const shielded = useShieldedSyncInfo(walletId);
@@ -1155,8 +1159,27 @@ export function ReceivePage({ walletId, network }: { walletId: string; network: 
         </div>
       </div>
       <RequestList walletId={walletId} network={network} onShow={setShown} />
+      {pool === "shielded" && shieldedAddress && <FundraiserRow />}
       {shown && <RequestSheet walletId={walletId} request={shown} network={network} onClose={() => setShown(null)} />}
+      {fundraiser && !trezor && <FundraisingSheet key={walletId} walletId={walletId} network={network} onClose={() => ui.set({ fundraiser: null })} />}
     </Page>
+  );
+}
+
+/** The way to a public fundraiser page, under everything else of the Shielded kind. */
+function FundraiserRow() {
+  const t = useT();
+  return (
+    <InsetGroup className="ph-group">
+      <button type="button" className="fold-row ph-item ph-row receive-fundraiser card-l1" data-testid="fundraising-open" aria-haspopup="dialog" onClick={() => ui.set({ fundraiser: "open" })}>
+        <RowIcon name="flag" />
+        <span className="fold-row-text ph-item-title ph-stack">
+          <span className="fold-row-title">{t("receive.fundraising.title")}</span>
+          <span className="fold-row-note ph-item-note">{t("receive.fundraising.note")}</span>
+        </span>
+        <Chevron className="fold-row-chevron ph-item-chevron" />
+      </button>
+    </InsetGroup>
   );
 }
 

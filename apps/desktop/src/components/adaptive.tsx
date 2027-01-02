@@ -9,7 +9,7 @@
 //     Only in the compact layout: an affordance it adds (Paste beside a field, Share). A regular
 //     window renders nothing of it, so its layout stays exactly as is.
 
-import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { device } from "../app/device";
 import { useCompact } from "../app/layout";
 import { formatLocale, useT } from "../i18n";
@@ -57,6 +57,33 @@ export function SwitchInput(input: Omit<ComponentProps<"input">, "type" | "role"
   return <input type="checkbox" {...input} {...(compact && { role: "switch", "aria-checked": Boolean(input.checked) })} />;
 }
 
+/** Calls `fit` when one of `boxes` changes size. Where the fit itself changes their sizes, they are watched again only from
+ * the next frame: resized while they are watched, they would be undelivered in this one, which the browser reports as a
+ * loop. Returns the stop. */
+function watchBoxes(boxes: readonly Element[], fit: () => void): () => void {
+  let frame = 0;
+  const sizes = () =>
+    boxes
+      .map((box) => {
+        const { width, height } = box.getBoundingClientRect();
+        return `${width} ${height}`;
+      })
+      .join();
+  const seen = new ResizeObserver(() => {
+    const before = sizes();
+    fit();
+    if (sizes() === before) return;
+    seen.disconnect();
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => boxes.forEach((box) => seen.observe(box)));
+  });
+  boxes.forEach((box) => seen.observe(box));
+  return () => {
+    cancelAnimationFrame(frame);
+    seen.disconnect();
+  };
+}
+
 /** The smallest a balance is drawn in Home's one-line strip, in px. */
 const STRIP_SMALLEST = 11;
 
@@ -86,9 +113,7 @@ export function useStripFit(strip: RefObject<HTMLElement | null>, drawn: boolean
       el.dataset.wraps = "";
     };
     fit();
-    const seen = new ResizeObserver(fit);
-    for (const box of [el, ...el.children]) seen.observe(box);
-    return () => seen.disconnect();
+    return watchBoxes([el, ...el.children], fit);
   });
 }
 
@@ -143,23 +168,53 @@ export function useTitleFit(row: RefObject<HTMLElement | null>, drawn: boolean) 
       } else if (two === null) el.dataset.wraps = "anywhere";
     };
     fit();
-    const seen = new ResizeObserver(fit);
-    for (const box of [el, ...titles]) seen.observe(box);
-    return () => seen.disconnect();
+    return watchBoxes([el, ...titles], fit);
   });
 }
 
-/** A phone row's text at large sizes (C2-32), from its title's and value's own text (so the choice
- * never flips back): a value that does not fit beside its title, or is wider than the 55% of the row
- * a value beside it may take (compact-list.css), goes under it, whole (`data-value-under`); a row
- * taller than one line keeps its glyph on the title's first line (`data-tall`). */
+/** How much smaller a row's name is drawn, at most, to keep its longest word whole. */
+const NAME_SMALLEST = 0.85;
+
+/** Nothing in a row gives way to its name: where the name's longest word is wider than the room beside the icon and the
+ * control or arrow, the name is drawn that much smaller (`data-long-name`, `--name-fit`); where that would be too small,
+ * its words may break, at a syllable where the system knows the language's (`data-breaks`). */
+function fitName(row: HTMLElement, name: HTMLElement) {
+  const width = (style: Partial<CSSStyleDeclaration>) => {
+    Object.assign(name.style, style);
+    const drawn = name.getBoundingClientRect().width;
+    name.removeAttribute("style");
+    return drawn;
+  };
+  const room = width({ flex: "1 1 0", minWidth: "0" });
+  // As wide as what no line can break: a word, or in a script without spaces a character.
+  const longest = () => width({ flex: "none", width: "min-content", overflowWrap: "normal" });
+  if (room <= 0) return;
+  // Letters do not shrink evenly (whole pixels on some screens), so each size is measured too.
+  let ratio = 1;
+  for (let word = longest(); word > room; word = longest()) {
+    row.setAttribute("data-long-name", "");
+    ratio = Math.floor(((ratio * (room - 0.5)) / word) * 1000) / 1000;
+    if (ratio < NAME_SMALLEST) {
+      row.style.removeProperty("--name-fit");
+      row.setAttribute("data-breaks", "");
+      return;
+    }
+    row.style.setProperty("--name-fit", String(ratio));
+  }
+}
+
 /** The share of a row's width a value beside its title may take: compact-list.css's `max-width: 55%`. */
 const VALUE_BESIDE = 0.55;
 
-export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
+/** A phone row's text at large sizes (C2-32), from its title's and value's own text (so the choice
+ * never flips back): a value that does not fit beside its title, or is wider than the 55% of the row
+ * a value beside it may take (compact-list.css), goes under it, whole (`data-value-under`); a name too
+ * long for its line is fitted (`fitName`); a row taller than one line keeps its glyph on the title's
+ * first line (`data-tall`). `most`: the share a value may take, where the row's list gives it another. */
+export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean, most = VALUE_BESIDE) {
   useLayoutEffect(() => {
     const el = row.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el || !drawn || typeof ResizeObserver === "undefined") return;
     const pen = document.createElement("canvas").getContext("2d");
     const textWidth = (node: Element) => {
       if (!pen) return 0;
@@ -168,8 +223,11 @@ export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
       return pen.measureText(node.textContent ?? "").width;
     };
     const check = () => {
-      const title = el.querySelector(":scope > .ph-item-title");
+      const title = el.querySelector<HTMLElement>(":scope > .ph-item-title");
       if (!title) return;
+      el.style.removeProperty("--name-fit");
+      el.removeAttribute("data-long-name");
+      el.removeAttribute("data-breaks");
       const value = el.querySelector(":scope > .ph-item-value");
       const s = getComputedStyle(el);
       const gap = parseFloat(s.columnGap) || 0;
@@ -177,24 +235,35 @@ export function useRowFit(row: RefObject<HTMLElement | null>, drawn: boolean) {
       if (value) {
         const others = [...el.children].filter((c) => c !== title && c !== value).reduce((w, c) => w + c.getBoundingClientRect().width + gap, 0);
         const content = el.clientWidth - parseFloat(s.paddingInlineStart) - parseFloat(s.paddingInlineEnd);
-        const wide = textWidth(value);
-        under = textWidth(title) + wide > content - others - gap + 0.5 || wide > content * VALUE_BESIDE + 0.5;
+        // An address gives way to the name, shortened in its middle, down to a third of the row.
+        const wide = value.querySelector(".address-line") ? content / 3 : textWidth(value);
+        under = textWidth(title) + wide > content - others - gap + 0.5 || wide > content * most + 0.5;
       }
       if (under !== el.hasAttribute("data-value-under")) el.toggleAttribute("data-value-under", under);
-      const tall = under || title.getBoundingClientRect().height > parseFloat(getComputedStyle(title).lineHeight) * 1.5;
+      if (under || !value) fitName(el, title);
+      const words = title.classList.contains("ph-stack") ? (title.firstElementChild ?? title) : title;
+      const tall = under || words.getBoundingClientRect().height > parseFloat(getComputedStyle(words).lineHeight) * 1.5;
       if (tall !== el.hasAttribute("data-tall")) el.toggleAttribute("data-tall", tall);
     };
-    check();
-    const watch = new ResizeObserver(check);
-    watch.observe(el);
+    let live = true;
+    // A script's letters load only once it is drawn, and its words are wider or narrower then.
+    const checkText = () => {
+      check();
+      const { fontWeight, fontSize, fontFamily } = getComputedStyle(el);
+      const letters = document.fonts?.load(`${fontWeight} ${fontSize} ${fontFamily}`, el.textContent ?? "");
+      letters?.then(() => live && check()).catch(() => undefined);
+    };
+    checkText();
+    const unwatch = watchBoxes([el], check);
     // A new value (another language, another choice) in a row of the same size.
-    const edits = new MutationObserver(check);
+    const edits = new MutationObserver(checkText);
     edits.observe(el, { childList: true, characterData: true, subtree: true });
     return () => {
-      watch.disconnect();
+      live = false;
+      unwatch();
       edits.disconnect();
     };
-  }, [row, drawn]);
+  }, [row, drawn, most]);
 }
 
 /** An on/off setting: a checkbox in a window, a switch on a phone, named by its row's words. */
@@ -253,12 +322,13 @@ export function ActionOnPhone({
 }) {
   const compact = useCompact();
   const row = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(button.ref, () => row.current as HTMLButtonElement);
   useRowFit(row, compact);
-  if (!compact) return <DashButton {...button} />;
+  if (!compact) return <DashButton {...button} ref={row} />;
   const { variant, size: _size, fill: _fill, why: _why, whyId: _whyId, className: _className, children, ...rest } = button;
   const destructive = variant === "plainRed";
   return (
-    <button ref={row} type="button" {...rest} className={`settings-row choice-row settings-action ph-item ph-row${destructive ? " is-destructive" : link ? " is-link" : ""}`}>
+    <button type="button" {...rest} ref={row} className={`settings-row choice-row settings-action ph-item ph-row${destructive ? " is-destructive" : link ? " is-link" : ""}`}>
       {icon && !destructive && <RowIcon name={icon} tone={tone} />}
       <span className="choice-row-title ph-item-title">{label ?? children}</span>
       {value !== undefined && value !== null && <span className="choice-row-value ph-item-value">{value}</span>}
@@ -434,17 +504,11 @@ export function SheetSearch({ value, onChange, testId }: { value: string; onChan
  * A whole number in a small range. In a window: its children (the text field), exactly as before.
  * On a phone: a row with its name, one line of `note`, and − value + buttons of at least 44 pt.
  */
-export function StepperOnPhone({
-  title,
-  note,
-  value,
-  min,
-  max,
-  onChange,
-  testId,
-  disabled = false,
-  children,
-}: {
+export function StepperOnPhone({ children, ...stepper }: StepperProps & { children: ReactNode }) {
+  return useCompact() ? <Stepper {...stepper} /> : <>{children}</>;
+}
+
+interface StepperProps {
   title: string;
   note?: string;
   value: number;
@@ -453,18 +517,20 @@ export function StepperOnPhone({
   onChange: (value: number) => void;
   testId: string;
   disabled?: boolean;
-  children: ReactNode;
-}) {
+}
+
+/** `StepperOnPhone`'s row, in a window too. */
+export function Stepper({ title, note, value, min, max, onChange, testId, disabled = false }: StepperProps) {
   const t = useT();
-  const compact = useCompact();
-  if (!compact) return <>{children}</>;
+  const row = useRef<HTMLDivElement>(null);
+  useRowFit(row, useCompact());
   const shown = Number.isFinite(value) ? value : min;
   const move = (by: number) => {
     device.haptic("selection");
     onChange(Math.min(max, Math.max(min, shown + by)));
   };
   return (
-    <div className="settings-row stepper-row ph-item ph-row" data-testid={testId} role="group" aria-label={title}>
+    <div ref={row} className="settings-row stepper-row ph-item ph-row" data-testid={testId} role="group" aria-label={title}>
       <span className="stepper-row-text ph-item-title ph-stack">
         <span className="stepper-row-title">{title}</span>
         {note && <span className="stepper-row-note ph-item-note">{note}</span>}

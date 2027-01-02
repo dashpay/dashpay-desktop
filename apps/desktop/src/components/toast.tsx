@@ -85,6 +85,27 @@ export function showShellToast(text: string, seconds: number = motion.toastDurat
   show({ text, shell: true }, seconds);
 }
 
+/** Whether a toast of the shell's own is up: a payment's waits for it to go. */
+export const shellToastUp = (): boolean => current?.shell === true;
+
+/** Calls `f` each time a toast of the shell's own has gone. Returns the undo. */
+export function onShellToastGone(f: () => void): () => void {
+  let up = shellToastUp();
+  return subscribe(() => {
+    const was = up;
+    up = shellToastUp();
+    if (was && !up) f();
+  });
+}
+
+/** Drops the shell's own toast when it says `text`, which no longer holds. */
+export function dropShellToast(text: string) {
+  if (!current?.shell || current.text !== text) return;
+  current = null;
+  ranOut = false;
+  notify();
+}
+
 /** While the wallet is locked (App), a page's or a flow's toast may name an amount, a wallet or a
  * contact: the one up goes, and none shows until the unlock. */
 export function holdWalletToasts(hold: boolean) {

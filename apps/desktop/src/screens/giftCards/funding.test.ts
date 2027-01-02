@@ -10,7 +10,7 @@ import { t } from "../../i18n";
 import { askAgainMs, estimateRefusal, PayFundingRefused, PayFundingUnread } from "../pay/model";
 import { ALONE, JOINT, movesOf } from "../pay/paymentMoves";
 import type { DraftSpec } from "../pay/useDraft";
-import { coinsPay, comingCovers, comingForBoth, coveredWith, estimateFunded, estimateWithShielded, FEE_ROOM, feeBeyondRoom, fundedEstimate, fundingWords, memoFee, paymentShortfall, resetFunding, runFunding, shieldedAdds, sizeMove, SMALL_CHANGE } from "./funding";
+import { coinsPay, comingCovers, comingForBoth, coveredWith, estimateFunded, estimateWithShielded, FEE_ROOM, feeBeyondRoom, feeOf, fundedEstimate, fundingWords, memoFee, paymentShortfall, resetFunding, runFunding, shieldedAdds, sizeMove, SMALL_CHANGE } from "./funding";
 
 const short = (needed: number, available: number) => ({ needed: BigInt(needed), available: BigInt(available), quoted: true });
 
@@ -27,6 +27,7 @@ const quoteOf = (credits: string, lost = 0): ShieldedSpendQuote => ({
 const INVOICE = 12_345_678;
 const spec = (over: Partial<DraftSpec["recipient"] & { subtractFeeFromAmount: boolean }> = {}): DraftSpec => ({
   recipient: { address: "yInvoice", amount: INVOICE, subtractFeeFromAmount: false, label: null, message: null, ...over },
+  payee: null,
   more: [],
   source: { kind: "any" },
   fee: { kind: "recommended", targetBlocks: 6 },
@@ -36,7 +37,7 @@ const ORDER: PurchaseIntent = { provider: "piggy", order: "42", duffs: INVOICE }
 const noCoins = appError("send.amount_exceeds_balance", { kind: "duffs", needed: null, available: 0 });
 const feeShort = (available: number) => appError("send.amount_with_fee_exceeds_balance", { kind: "fee", fee: 226, available });
 const status = (over: Partial<ShieldedStatus> = {}) => ({ active: true, ready: true, spendsAvailable: true, balance: "125000000000", ...over }) as ShieldedStatus;
-const paid: TxEstimate = { fee: 374, sizeBytes: 374, inputCount: 2, change: 1_600, totalSent: INVOICE, leftOver: 0, waitsForIncoming: false, spendsFullyMixed: false };
+const paid: TxEstimate = { fee: 374, sizeBytes: 374, inputCount: 2, change: 1_600, totalSent: INVOICE, leftOver: 0, earlier: [], waitsForIncoming: false, spendsFullyMixed: false };
 const mixing = (fullyMixed: number) => ({ state: "idle", balances: { fullyMixed } }) as unknown as CoinJoinStatus;
 /** `n` coins the Dash wallet can spend, `all` duffs together. */
 const coins = (n: number, all = 0) => Array.from({ length: n }, () => ({ spendable: true, amount: all / n })) as unknown as Utxo[];
@@ -191,6 +192,23 @@ describe("the review of a payment the Shielded balance funds", () => {
     expect(shown?.fee).toBe(275_001 + FEE_ROOM);
   });
 
+  it("funds a contact's payment as an address's", async () => {
+    const shown = await estimateFunded(api(), WALLET_A, { ...spec(), recipient: { contact: "c", identity: "i", amount: INVOICE, subtractFee: false, note: null } }, feeShort(5_000_000));
+    expect(shown?.totalSent).toBe(INVOICE);
+    expect(shown?.fundedBy?.credits).not.toBeNull();
+  });
+
+  it("whose change comes back shows the payment's own fee, not the room moved for it", async () => {
+    const kept = await estimateFunded(api(), WALLET_A, spec(), feeShort(5_000_000), [], true);
+    const given = await estimateFunded(api(), WALLET_A, spec(), feeShort(5_000_000));
+    // The same move; the room above the fee is the Dash wallet's again.
+    expect(kept?.fundedBy).toEqual(given?.fundedBy);
+    const own = kept!.fee - kept!.fundedBy!.cost;
+    expect(own).toBeGreaterThanOrEqual(feeOf(2, 1));
+    expect(own).toBeLessThan(feeOf(2, 1) + 10_000);
+    expect(given!.fee).toBeGreaterThan(kept!.fee + 100_000);
+  });
+
   it("is given where the Dash wallet is short and Shielded covers it, sized to what is missing", async () => {
     const shieldedMoveQuote = vi.fn(async (_w: string, _to: string, credits: string) => quoteOf(credits, 190));
     const shown = await estimateFunded(api({ shieldedMoveQuote }), WALLET_A, spec(), feeShort(5_000_000));
@@ -199,10 +217,10 @@ describe("the review of a payment the Shielded balance funds", () => {
     expect(shown?.totalSent).toBe(INVOICE);
   });
 
-  it("is none for another refusal, a contact, a fee taken from the amount, or a Shielded balance that can't pay", async () => {
+  it("is none for another refusal, a fee taken from the amount, or a Shielded balance that can't pay", async () => {
     const none = async (a: ReturnType<typeof api>, s: DraftSpec, refusal: unknown) => expect(await estimateFunded(a, WALLET_A, s, refusal)).toBeNull();
     await none(api(), spec(), appError("send.dust_amount"));
-    await none(api(), { ...spec(), recipient: { contact: "c", amount: INVOICE } as never }, noCoins);
+    await none(api(), { ...spec(), recipient: { contact: "c", identity: "i", amount: INVOICE, subtractFee: true, note: null } }, noCoins);
     await none(api(), spec({ subtractFeeFromAmount: true }), noCoins);
     await none(api({ shieldedStatus: vi.fn(async () => null) }), spec(), noCoins);
     await none(api({ shieldedStatus: vi.fn(async () => status({ active: false })) }), spec(), noCoins);
@@ -326,9 +344,9 @@ describe("a Dash wallet of many coins", () => {
     // Coins the engine would not pick are none of them: someone else's, or with the setting off its own, not final yet.
     const [one, ...rest] = coins(500, 10_000_000);
     const final = { ...one, confirmations: 1 };
-    const received = rest.map((c) => ({ ...c, receivedUnconfirmed: true }));
+    const received = rest.map((c) => ({ ...c, dustLocked: false, receivedUnconfirmed: true }));
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...received]) }), WALLET_A, spec(), held)).not.toBeNull();
-    const change = rest.map((c) => ({ ...c, confirmations: 0, instantLocked: false, chainLocked: false, receivedUnconfirmed: false }));
+    const change = rest.map((c) => ({ ...c, confirmations: 0, instantLocked: false, chainLocked: false, dustLocked: false, receivedUnconfirmed: false }));
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...change]), spendUnconfirmedChange: vi.fn(async () => false) }), WALLET_A, spec(), held)).not.toBeNull();
     expect(await estimateFunded(api({ utxos: vi.fn(async () => [final, ...change]) }), WALLET_A, spec(), held)).toBeNull();
   });
@@ -610,9 +628,19 @@ describe("funding a payment", () => {
     expect(estimate).toHaveBeenCalledTimes(2);
   });
 
+  it("words that refusal when it is shown, so hiding balances reaches it", async () => {
+    let words = "shown";
+    const estimate = vi.fn().mockRejectedValueOnce(noCoins).mockRejectedValue(appError("send.cancelled"));
+    const e = await runFunding(api(), WALLET_A, estimate, spec(), plan, "g", Date.now() + 600_000, () => words, noWait).catch((e: unknown) => e as PayFundingRefused);
+    const text = () => (e as PayFundingRefused).text;
+    expect(text()).toMatch(/^shown /);
+    words = "hidden";
+    expect(text()).toMatch(/^hidden /);
+  });
+
   it("says to check a gift card order that refused its payment once the Dash moved, not that nothing was paid", async () => {
     const shown = { chain: "main", amountUnit: "DASH" } as unknown as Parameters<typeof fundingWords>[0]["shown"];
-    const words = (giftOrder: boolean) => fundingWords({ shown, credits: String, duffs: String }, giftOrder);
+    const words = (giftOrder: boolean) => fundingWords({ shown, mask: undefined }, giftOrder);
     const refusedAs = (code: Parameters<typeof appError>[0], giftOrder: boolean) =>
       runFunding(api(), WALLET_A, vi.fn().mockRejectedValueOnce(noCoins).mockRejectedValue(appError(code)), spec(), plan, "g", Date.now() + 600_000, words(giftOrder), noWait);
     for (const code of ["invalid_argument", "uri.payment_request_changed", "uri.payment_request_expired"] as const) {

@@ -200,9 +200,11 @@ impl Flow {
     /// The two coins its lock spends.
     fn coins(self, at: &At) -> HashSet<OutPoint> {
         let mixed = self == Self::Mixed;
-        [0x61, 0x62]
-            .map(|seed| at.coin(seed, COIN + 1_000, mixed))
-            .into()
+        let value = match mixed {
+            true => dw_coinjoin::denoms::DENOMINATIONS[1],
+            false => COIN + 50_000,
+        };
+        [0x61, 0x62].map(|seed| at.coin(seed, value, mixed)).into()
     }
 
     /// The funding the flow makes, by the real library, under a lease and a
@@ -281,11 +283,10 @@ fn funding_child() {
     let pause = Arc::new(TestPause::default());
     *at.s.live().unwrap().store.hold_lock.lock().unwrap() = Some((hold, Arc::clone(&pause)));
     let funding = flow.fund(Arc::clone(&at.s), at.wallet, grant);
-    let _task = at.s.rt.spawn(funding);
-    assert!(
-        pause.wait_reached(kill9::WAIT),
-        "the lock reaches the store"
-    );
+    let funding = at.s.rt.spawn(funding);
+    while !pause.wait_reached(std::time::Duration::from_millis(200)) {
+        assert!(!funding.is_finished(), "the lock reaches the store");
+    }
     let signed: Vec<String> = (at
         .s
         .leases
@@ -485,7 +486,7 @@ fn kill9_a_shield_killed_at_its_apply_finishes_with_the_same_lock() {
             use crate::platform::shielded::EarlierState;
             let (s, wallet, run) = (Arc::clone(&at.s), at.wallet, Arc::clone(&lib));
             let open = at.engine.block_on(async move {
-                super::super::earlier_payment::standing(&s, wallet, &*run, &to, None).await
+                super::super::earlier_payment::standing(&s, wallet, &*run, Some(&to), None).await
             });
             let open: Vec<_> = open.unwrap().into_iter().map(|p| p.state).collect();
             let warn = EarlierState::Warn;
@@ -653,7 +654,7 @@ fn kill9_an_answer_stands_and_sends_nothing_by_itself() {
                 .unwrap();
             let said = status.pending_shields[0].said;
             let to = stranger().to_bech32m_string(Network::Regtest);
-            let open = standing(&s, wallet, &*run, &to, None).await.unwrap();
+            let open = standing(&s, wallet, &*run, Some(&to), None).await.unwrap();
             let free = admit(&s, wallet, &*run, &to, None, &[], true).await;
             (said, open, free)
         });

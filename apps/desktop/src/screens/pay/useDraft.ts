@@ -20,13 +20,22 @@ import { subscribeWalletGate, walletGateClosed } from "../../api/lockGate";
 import { ui } from "../../app/ui";
 import { useBackend } from "../../api/queries";
 import { showToast } from "../../components/toast";
-import type { Recipient } from "../../api/generated/types";
+import type { KnownPayee, Recipient } from "../../api/generated/types";
+import { knownContact } from "../../dashpay/tips";
 import { isContact, type DirectPayment, type PayFunding, type PayRecipient } from "./model";
 import type { RequestFacts } from "./paymentRequest";
 
 export interface DraftSpec {
   /** An address, or a DashPay contact (DP3-06 D8). */
   recipient: PayRecipient;
+  /** Whom `recipient` is, where it is known: an earlier payment to them may be in the way of this one. `null`: an
+   * address and no more. */
+  payee: KnownPayee | null;
+  /** The earlier payments to them that the user was warned of (txids). */
+  acceptEarlier?: string[];
+  /** The abandoned payments to them that this one can't go through beside, by its estimate (txids): for the check before it.
+   * The draft looks at its own coins. */
+  spared?: string[];
   /** Address recipients after the first (Add Recipient); always empty for a contact. */
   more: Recipient[];
   source: CoinSource;
@@ -65,6 +74,9 @@ export interface DraftApi {
   direct?(estimate: TxEstimate): DirectPayment | null;
   /** What pays `estimate`, in words, where the payment chose its balance (payFunds.ts); else the coins say it. */
   paidFrom?(estimate: TxEstimate): string;
+  /** The balances that pay `estimate`, for a review to name; `duffs`: each one's part, where both do. Unset where the user
+   * picked the Dash wallet, or it is the only one. */
+  paidParts?(estimate: TxEstimate): readonly { source: "shielded" | "core" | "mixed"; label: string; duffs: number | null }[];
   /** Holds the payment to exactly `coins`; `null` gives it any again. */
   spendOnly?(coins: OutPoint[] | null): Promise<void>;
   /** Writes `spec` into the draft and returns its handle: what the payment's approval names. */
@@ -104,6 +116,8 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
   const owners = useRef(0);
   /** A lock or another wallet came while a gone page's payment was under way: nothing more is written for it. */
   const voided = useRef(false);
+  /** The coins every write holds the payment to, whatever its own source says; `null`: that source. */
+  const only = useRef<OutPoint[] | null>(null);
   /** Ends the watch for a lock or another wallet kept while a gone page's payment settles. */
   const unwatch = useRef<(() => void) | null>(null);
   /** A locked vault signs nothing: no draft is made for it either. */
@@ -159,8 +173,10 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
         }
         try {
           const r = spec.recipient;
-          await (isContact(r) ? b.draftSetContactRecipient(d, r) : b.draftSetRecipients(d, [r, ...spec.more]));
-          await b.draftSetSource(d, spec.source);
+          // An order's address is its own.
+          const accept = spec.acceptEarlier ?? [];
+          await (isContact(r) ? b.draftSetContactRecipient(d, r, spec.payee ?? knownContact(r.contact), accept) : b.draftSetRecipients(d, [r, ...spec.more], spec.payee, giftOrderId === undefined ? accept : null));
+          await b.draftSetSource(d, only.current ? { kind: "outpoints", outpoints: only.current } : spec.source);
           await b.draftSetFee(d, spec.fee);
           await b.draftSetChange(d, spec.change);
           return await then(d);
@@ -242,6 +258,9 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
 
   const abandon = useCallback(async (d: number, prepared: number) => void (await b.draftAbandon(d, prepared).catch(() => null)), [b]);
 
+  const spendOnly = useCallback((coins: OutPoint[] | null) => serial(async () => void (only.current = coins)), [serial]);
+  const ended = useCallback(() => voided.current || lockedNow.current, []);
+
   const own = useCallback(() => {
     owners.current++;
     let released = false;
@@ -295,5 +314,5 @@ export function useDraft(walletId: string, locked: boolean, giftOrderId?: string
     if (locked) void close();
   }, [close, locked]);
 
-  return { giftOrderId, giftProvider, estimate, open, prepare, createUnsigned, broadcast, abandon, close, own };
+  return { giftOrderId, giftProvider, estimate, open, prepare, createUnsigned, broadcast, abandon, close, own, spendOnly, ended };
 }

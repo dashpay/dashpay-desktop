@@ -3,7 +3,7 @@
 // (`useDashPayShell`).
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, onlineManager, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { hasCode, type Backend } from "../api/backend";
 import type { DashPayStatus, NameAvailability, NetworkInfo, RegistrationQuote, RegistrationStatus, ShieldedReadiness } from "../api/generated/types";
 import { useDebounced } from "../app/useDebounced";
@@ -11,13 +11,15 @@ import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWalle
 import { creditsToDuffs, creditsToDuffsUp } from "../api/pending";
 import { keys, mainIdentityOf, mainSummaryOf, useBackend, useKeyless, useLockStatus, useShieldedStatus, useSyncStatus, useWallets } from "../api/queries";
 import { WAITS_FOR_NETWORK } from "../api/queryDefaults";
+import { usePlatformReach } from "../api/syncItems";
 import { useUi } from "../app/ui";
+import { marked, markedAs, useAskedAgain } from "../contacts/searchWait";
 import { useDisplay } from "../format/display";
 import { useModel } from "../onboarding/model";
 import { isSyncing, syncPercent } from "../format/sync";
 import { isPlatformRefusal, type PaySource, type PayWithInputs } from "./payWith";
 import { nameAnswers, type nameRefusal } from "./nameAnswers";
-import { AVAILABILITY_DEBOUNCE_MS, closedVoteLine, goneCode, isRunning, type GoneCode } from "./registration";
+import { AVAILABILITY_DEBOUNCE_MS, closedVoteLine, goneCode, isRunning, voteEntry, type GoneCode } from "./registration";
 import { AvailabilityChecker, needsAvailability, suggest } from "./instantName";
 import { canShowName, contestRow, voteLeft, needsTemporaryLookup, registrationOffered, rereadAfterSecond, rereadAtClose, rowSecond, shownName, temporaryOutcome, type AskedTemporary, type InstantInputs, type NamesRead } from "./instantOffer";
 import { namesState, QUOTE_REQUEST, READINESS_FAILED, SHIELDED_NOT_OFFERED, type StatusInputs } from "./status";
@@ -84,18 +86,32 @@ const availabilityRead = (b: Pick<Backend, "nameAvailability">, walletId: string
   queryKey: dashpayKeys.availability(walletId, label),
   queryFn: async (): Promise<NameAvailability> => {
     const asked = nameAnswers.ask();
-    const answer = await b.nameAvailability(walletId, label).catch((): NameAvailability => ({ kind: "unknown" }));
+    const answer = await b.nameAvailability(walletId, label).catch((e: unknown): NameAvailability => markedAs({ kind: "unknown" }, e));
     return nameAnswers.heard(nameKey(walletId, label, network), asked, answer);
   },
   staleTime: 0,
   gcTime: 0,
+  // Each lookup that couldn't be read is one of its own, though they read alike (`marked`).
+  structuralSharing: (last: unknown, next: unknown) => (unread(next as NameAvailability) ? next : replaceEqualDeep(last, next)),
 });
 
-/** `availabilityRead` while `enabled`, read once more when the vote it tells of closes. The last answer stays while the
+/** An answer to a name that failed in part: the engine says so in it, and refuses nothing. */
+const unread = (answer: NameAvailability) => voteEntry(answer, true) === "unchecked";
+
+/** The lookup of a name, whose failure is marked (`marked`), a failure in part too. */
+function useMarkedNames(walletId: string): Pick<Backend, "nameAvailability"> {
+  const b = useBackend();
+  const { now } = usePlatformReach(walletId);
+  return { nameAvailability: (...of) => marked(() => b.nameAvailability(...of), now, unread) };
+}
+
+/** `availabilityRead` while `enabled`, read once more when the vote it tells of closes, and where it failed once the app is
+ * ready or the network is back. The last answer stays while the
  * same name is read again. */
 function useAvailability(walletId: string, label: string, network: NetworkInfo, enabled: boolean): NameAvailability | undefined {
-  const b = useBackend();
-  const { data, refetch } = useQuery({ ...availabilityRead(b, walletId, label, network), enabled });
+  const { reach } = usePlatformReach(walletId);
+  const { data, isFetching, refetch } = useQuery({ ...availabilityRead(useMarkedNames(walletId), walletId, label, network), enabled });
+  useAskedAgain(enabled && !isFetching ? data : null, reach, () => refetch({ cancelRefetch: false }));
   const name = nameKey(walletId, label, network);
   const late = useRef(new Set<string>());
   useEffect(() => (enabled ? rereadAtClose(network.kind, name, data, () => void refetch(), late.current) : undefined), [enabled, network.kind, name, data, refetch]);
@@ -108,14 +124,14 @@ function useAvailability(walletId: string, label: string, network: NetworkInfo, 
  * typing settled and the label is valid. `pending` until the availability answers for the label
  * as typed now. `ask` reads it once more and answers when the step shows what it said. */
 export function useNameChecks(walletId: string, label: string, network: NetworkInfo) {
-  const b = useBackend();
   const client = useQueryClient();
   const settled = useDebounced(label, AVAILABILITY_DEBOUNCE_MS);
   const check = useUsernameCheck(label);
   const asks = settled === label && check.data?.valid === true;
   const availability = useAvailability(walletId, settled, network, asks);
+  const names = useMarkedNames(walletId);
   const ask = async (): Promise<NameAvailability> => {
-    const read = availabilityRead(b, walletId, label, network);
+    const read = availabilityRead(names, walletId, label, network);
     await client.cancelQueries({ queryKey: read.queryKey, exact: true });
     const answer = await read.queryFn();
     client.setQueryData(read.queryKey, answer);
@@ -145,8 +161,13 @@ export function useVote(walletId: string, label: string, network: NetworkInfo, i
 export function useInstantChecks(walletId: string, requested: string, candidate: string) {
   const b = useBackend();
   const check = useUsernameCheck(candidate).data;
-  const checker = useMemo(() => new AvailabilityChecker((label) => b.nameAvailability(walletId, label)), [b, walletId]);
+  const { reach } = usePlatformReach(walletId);
+  const names = useRef<Pick<Backend, "nameAvailability">>(b);
+  names.current = useMarkedNames(walletId);
+  const checker = useMemo(() => new AvailabilityChecker((label) => names.current.nameAvailability(walletId, label)), [walletId]);
   useModel(checker);
+  useAskedAgain(checker.availability, reach, () => checker.again());
+  useEffect(() => onlineManager.subscribe((online) => void (online && checker.availability !== undefined && unread(checker.availability) && checker.again())), [checker]);
   useEffect(() => () => checker.dispose(), [checker]);
   const eligible = needsAvailability(requested, check) ? candidate : null;
   useEffect(() => checker.set(eligible), [checker, eligible]);
@@ -473,9 +494,11 @@ export function useStatusInputs(walletId: string, network: NetworkInfo): { input
       registration,
       lock: lock?.state,
       deviceUnlocked: lock?.deviceUnlocked,
+      syncing,
       syncPercent: syncing ? syncPercent(sync) : null,
       networkStopped: !sync?.running,
       date: (secs) => new Date(secs * 1000).toLocaleDateString(b.locale, { year: "numeric", month: "short", day: "numeric" }),
+      display,
       amount: (duffs) => `${display.exact(duffs)} ${display.name}`,
       discreet,
       closedVote: nameless ? closedVoteLine(rows.data, main) : null,

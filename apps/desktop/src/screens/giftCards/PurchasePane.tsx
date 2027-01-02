@@ -7,6 +7,7 @@ import { useCompact } from "../../app/layout";
 import { useBackend, usePlainSpendable } from "../../api/queries";
 import { useBackHandler } from "../../app/navigation";
 import { ActionBar } from "../../components/ActionBar";
+import { Stepper } from "../../components/adaptive";
 import { DashButton } from "../../components/basics";
 import { LoadingState } from "../../components/history";
 import { useSheetDrag } from "../../components/sheetDrag";
@@ -24,11 +25,14 @@ import { MerchantLogo } from "./MerchantLogo";
 import { TextRow } from "./RedeemCard";
 import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow, useProviderName, WorksIn } from "./ProviderIdentity";
 import {
+  alsoAt,
+  asSeveralCards,
   amountProblem,
   cardCountry,
   CARDSRELAY_CURRENCY_CHANGED,
   CARDSRELAY_PRICE_CHANGED,
   cardsrelayBySaving,
+  cardsMoney,
   cardsrelayTexts,
   chipMoney,
   chooseOffer,
@@ -37,10 +41,13 @@ import {
   formatDiscountBps,
   formatMoney,
   formatPlainAmount,
+  mostCards,
+  offerForCards,
   parseCents,
   pickOffersForAmount,
   presetAmountsForRange,
   providerCatalogs,
+  PIGGY_FEWER_LEFT,
   quoteBlocker,
   quotedShortfall,
   resolveAmountOptions,
@@ -69,7 +76,8 @@ export interface CreatedOrder {
   initialCardsRelayOrder?: CardsRelayOrder;
 }
 
-/** Places the order with the provider of the offer the quote shows, and only that provider. */
+/** Places the order with the provider of the offer the quote shows, and only that provider: `quantity` cards of `cents`
+ * each where it sells several at once (`mostCards`). */
 export async function placeGiftOrder(
   b: Backend,
   walletId: string,
@@ -78,6 +86,7 @@ export async function placeGiftOrder(
   merchantName: string,
   guestEmail: string,
   network: CardsRelayNetwork = "core",
+  quantity = 1,
 ): Promise<CreatedOrder> {
   if (chosen.provider === "ctx") {
     const order = await b.ctxGiftCardPurchase(walletId, chosen.merchantId, cents);
@@ -106,8 +115,8 @@ export async function placeGiftOrder(
       initialBitrefillOrder: order,
     };
   }
-  const order = await b.giftCardCreateOrder(walletId, chosen.brandId, chosen.productId, cents);
-  return { provider: "piggy", id: order.id, preview: { merchantName, cents, currency: "USD" }, initialPiggyOrder: order };
+  const order = await b.giftCardCreateOrder(walletId, chosen.brandId, chosen.productId, cents, quantity);
+  return { provider: "piggy", id: order.id, preview: { merchantName, cents: cents * quantity, currency: "USD" }, initialPiggyOrder: order };
 }
 
 export function PurchasePane({
@@ -355,7 +364,7 @@ export function PurchasePane({
   const activeMode = hasFixed && hasRange ? mode : hasFixed ? "fixed" : "custom";
   const cents = activeMode === "fixed" ? fixedCents : parseCents(customInput);
 
-  const offers = useMemo(() => {
+  const offersForOne = useMemo(() => {
     if (cents === null || cents <= 0) return [];
     return pickOffersForAmount(
       cents,
@@ -375,6 +384,15 @@ export function PurchasePane({
     [ctxOffers, products, effectiveBitrefill, cardsrelayOffers],
   );
 
+  // How many cards of which value: another value starts at one again.
+  const [wanted, setWanted] = useState<{ cents: number; count: number } | null>(null);
+  useEffect(() => setWanted((w) => (w?.cents === cents ? w : null)), [cents]);
+  const maxCards = cents === null ? 1 : mostCards(chooseOffer(offersForOne, preferredProvider), cents);
+  const cards = wanted !== null && wanted.cents === cents ? Math.min(wanted.count, maxCards) : 1;
+  const offers = useMemo(
+    () => (cents === null ? offersForOne : offersForOne.map((o) => offerForCards(o, cards, cents, products))),
+    [offersForOne, cards, cents, products],
+  );
   const bestOffer = offers[0] ?? null;
   const chosen = chooseOffer(offers, preferredProvider);
   const pickedProvider =
@@ -416,11 +434,17 @@ export function PurchasePane({
   }, [authNeeded, ctxSignedIn, piggySignedIn, cardsrelaySignedIn, chosen?.provider]);
 
   const needsBitrefillGuestEmail = chosen?.provider === "bitrefill" && !chosen.accountSignedIn;
-  useEffect(() => setQuotedShort(null), [cents, chosen?.provider]);
+  const worthCents = (cents ?? 0) * cards;
+  const several = useMemo(
+    () => (cents === null || cents <= 0 || cards > 1 || !piggySignedIn || comparingRates ? null : asSeveralCards(cents, bestOffer, products, merchant.piggy?.brand.id ?? null)),
+    [cents, cards, piggySignedIn, comparingRates, bestOffer, products, merchant.piggy?.brand.id],
+  );
+  const paymentCents = chosen === null || chosen.paymentCents === null ? null : chosen.paymentCents * cards;
+  useEffect(() => setQuotedShort(null), [cents, cards, chosen?.provider]);
   const dashShort =
     chosen && !wallet.watchOnly
       ? shortfall(
-          estimateDuffs(chosen.paymentCents, chosen.provider === "bitrefill" || chosen.provider === "cardsrelay" ? chosen.currency : "USD", rates, Date.now()),
+          estimateDuffs(paymentCents, chosen.provider === "bitrefill" || chosen.provider === "cardsrelay" ? chosen.currency : "USD", rates, Date.now()),
           spendable.data,
           false,
         )
@@ -453,11 +477,12 @@ export function PurchasePane({
     setQuotedShort(null);
     try {
       const network = chosen.provider === "cardsrelay" && chosen.shielded && dashShort ? await cardsrelayNetwork(b, wallet.walletId, dashShort.needed) : "core";
-      onOrderCreated(await placeGiftOrder(b, wallet.walletId, chosen, cents, merchant.name, guestEmail, network));
+      onOrderCreated(await placeGiftOrder(b, wallet.walletId, chosen, cents, merchant.name, guestEmail, network, cards));
     } catch (err) {
       if (chosen.provider !== "bitrefill") refreshAccountOnRefusal(chosen.provider, err);
       if (chosen.provider === "cardsrelay" && isAppError(err) && err.message === CARDSRELAY_PRICE_CHANGED) void client.invalidateQueries({ queryKey: ["cardsrelayGiftCards", networkDir, "merchant", chosen.merchantId] });
       if (isAppError(err) && err.message === CARDSRELAY_CURRENCY_CHANGED) void client.invalidateQueries({ queryKey: ["cardsrelayGiftCards", networkDir, "merchants"] });
+      if (isAppError(err) && err.message === PIGGY_FEWER_LEFT) void client.invalidateQueries({ queryKey: ["giftCards", wallet.walletId, "products", merchant.piggy?.brand.id] });
       const lacking = quotedShortfall(err);
       if (lacking) {
         setQuotedShort(lacking);
@@ -525,6 +550,7 @@ export function PurchasePane({
     effectiveBitrefill !== null &&
     effectiveBitrefill.inStock &&
     !effectiveBitrefill.supportsDash;
+  const elsewhere = alsoAt(merchant);
   const noStock =
     !loading &&
     !loadError &&
@@ -576,6 +602,11 @@ export function PurchasePane({
         </button>
       </div>
 
+      {elsewhere.length > 0 && (
+        <p className="field-hint" data-testid="gift-also-at">
+          {t("giftCards.alsoAt", { stores: new Intl.ListFormat(t.language.tag, { type: "conjunction" }).format(elsewhere) })}
+        </p>
+      )}
       {loading && <LoadingState testId="gift-products-loading" text={t("giftCards.loadingProducts")} />}
       {loadError && <p className="form-problem" role="alert">{loadError}</p>}
       {dashUnavailable && <p className="field-hint">{t("giftCards.bitrefill.dashUnavailable")}</p>}
@@ -593,6 +624,7 @@ export function PurchasePane({
               offers={offers}
               selected={pickedProvider}
               cents={cents !== null && cents > 0 ? cents : null}
+              several={cards > 1}
               currency={currency}
               disabled={busy}
               onSelect={pickProvider}
@@ -753,30 +785,63 @@ export function PurchasePane({
             </FormField>
           )}
 
+          {several && !busy && (
+            <DashButton
+              variant="tintedBlue"
+              size="small"
+              className="gift-cta-full"
+              data-testid="gift-buy-several"
+              onClick={() => {
+                userPickedMode.current = true;
+                setMode("fixed");
+                setFixedCents(several.cents);
+                setWanted(several);
+                pickProvider("piggy");
+              }}
+            >
+              {t("giftCards.buySeveral", { cards: cardsMoney(several.count, several.cents, currency), total: formatMoney(several.paymentCents, currency) })}
+            </DashButton>
+          )}
+
           {chosen && cents !== null && (
             <>
+              {maxCards > 1 && (
+                <Stepper
+                  title={t("giftCards.numberOfCards")}
+                  note={t("giftCards.mostCards", { max: maxCards })}
+                  value={cards}
+                  min={1}
+                  max={maxCards}
+                  disabled={busy}
+                  onChange={(n) => {
+                    setWanted({ cents, count: n });
+                    setError(null);
+                  }}
+                  testId="gift-quantity"
+                />
+              )}
               <dl className="gift-summary" data-testid="gift-summary">
                 <div className="gift-summary-row">
                   <dt>{t("giftCards.cardValue")}</dt>
-                  <dd>{formatMoney(cents, currency)}</dd>
+                  <dd>{cardsMoney(cards, cents, currency)}</dd>
                 </div>
                 <QuoteProviderRow offer={chosen} />
                 {chosen.discountBps !== null && chosen.discountBps > 0 && (
                   <div className="gift-summary-row is-discount">
                     <dt>{t("giftCards.discountRow", { percent: formatDiscountBps(chosen.discountBps) })}</dt>
-                    <dd>{MINUS}{formatMoney(chosen.paymentCents !== null ? Math.max(0, cents - chosen.paymentCents) : savingsCents(cents, chosen.discountBps), currency)}</dd>
+                    <dd>{MINUS}{formatMoney(paymentCents !== null ? Math.max(0, worthCents - paymentCents) : savingsCents(worthCents, chosen.discountBps), currency)}</dd>
                   </div>
                 )}
-                {chosen.discountBps !== null && chosen.discountBps < 0 && chosen.paymentCents !== null && chosen.paymentCents > cents && (
+                {chosen.discountBps !== null && chosen.discountBps < 0 && paymentCents !== null && paymentCents > worthCents && (
                   <div className="gift-summary-row is-fee" data-testid="gift-fee-row">
                     <dt>{t("giftCards.feeRow", { percent: formatDiscountBps(chosen.discountBps) })}</dt>
-                    <dd>+{formatMoney(chosen.paymentCents - cents, currency)}</dd>
+                    <dd>+{formatMoney(paymentCents - worthCents, currency)}</dd>
                   </div>
                 )}
-                {chosen.paymentCents !== null ? (
+                {paymentCents !== null ? (
                   <div className="gift-summary-row is-total">
                     <dt>{t("giftCards.youPayApprox")}</dt>
-                    <dd>{formatMoney(chosen.paymentCents, currency)}</dd>
+                    <dd>{formatMoney(paymentCents, currency)}</dd>
                   </div>
                 ) : (
                   <div className="gift-summary-row" data-testid="gift-estimate-unavailable">

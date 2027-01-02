@@ -901,7 +901,7 @@ fn restored_row(transaction: &dashcore::Transaction, vout: u32) -> TrackedAssetL
 
 /// Closes the fixture's session and opens it again over the same
 /// `app.sqlite`, `wallet.sqlite` and journal (a restart).
-fn reopen(fx: &mut Fixture, lib: &Arc<FakeShielded>) {
+pub(super) fn reopen(fx: &mut Fixture, lib: &Arc<FakeShielded>) {
     (fx.engine)
         .block_on(fx.engine.close_network(DashNetwork::Regtest))
         .unwrap();
@@ -1973,8 +1973,11 @@ fn a_restore_reads_a_shield_platform_already_applied_as_finished() {
     });
     (lib.spent_reads.lock().unwrap()).insert(applied.outpoint, SpentRead::Consumed);
     assert!(pending_of(&fx, &lib).is_empty(), "no pending shield");
-    run(&fx, &lib, |s, lib| async move {
-        pool::shield_quote(&s, &*lib, 1_000_000).await.map(drop)
+    let wallet = fx.wallet;
+    run(&fx, &lib, move |s, lib| async move {
+        pool::shield_quote(&s, wallet, &*lib, 1_000_000)
+            .await
+            .map(drop)
     })
     .unwrap();
     assert_eq!(

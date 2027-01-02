@@ -26,18 +26,17 @@ import { SHIELDED_SPENDS_COPY, shieldedSpendsOff, spendsOffText } from "../shiel
 import { SHIELDED_SYNC_COPY, scanShare, shieldedReceiveGate, shieldedSyncing, shieldedWait, shieldedWaitText } from "../shielded/syncing";
 import { coreMaxNotes } from "../transfer/model";
 import { Qr } from "./Receive";
-import { ArrivalSeen } from "./pay/ArrivalSeen";
+import { ArrivalSeen, arrivedAfterAll } from "./pay/ArrivalSeen";
 import { FinishReview } from "./pay/FinishReview";
 import { GrantSheet } from "./tools/common";
 import { platformHoldText } from "../api/platformHold";
 
-/** Formats for the sheet: Dash in the display unit to the duff (UX-SPEC §5.2, as Pay's sheets), masked in
- * discreet mode. Home's lines pass `brief`. */
-export function useFormats(network: NetworkInfo, style: "exact" | "brief" = "exact") {
+/** Formats for transaction figures. Balance and pending callers use the masked default, while reviews pass clear. */
+export function useFormats(network: NetworkInfo, style: "exact" | "brief" = "exact", clear = false) {
   const shown = useDisplay(network);
   const discreet = useUi((s) => s.discreet);
-  const duffs = (d: number) => (discreet ? shown.masked() : `${shown[style](d)} ${shown.name}`);
-  return { shown, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
+  const duffs = (d: number) => (!clear && discreet ? shown.masked() : `${shown[style](d)} ${shown.name}`);
+  return { shown, mask: discreet ? shown.masked() : undefined, duffs, credits: (c: string) => duffs(creditsToDuffs(c)) };
 }
 
 function optimisticMoveOf(walletId: string, q: ShieldedQuoteView, status: ShieldedStatus | null): OptimisticShieldedMove {
@@ -144,13 +143,13 @@ export function slowText(steps: number): string {
   return secs <= 60 ? C.confirm.slow : translate("transfer.shielded.confirm.slowSteps", { count: Math.ceil(secs / 60) });
 }
 
-function ConfirmStep({ flow, walletId, status, fmt }: { flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats> }) {
+function ConfirmStep({ flow, walletId, status, fmt, network, hideNeeded }: { hideNeeded: boolean; flow: ShieldedFlow; walletId: string; status: ShieldedStatus | null; fmt: ReturnType<typeof useFormats>; network: NetworkInfo }) {
   const compact = useCompact();
-  const quote = useShieldedQuote(walletId, flow.request);
+  const quote = useShieldedQuote(walletId, flow.request, flow.running);
   const q = quote.data;
   const coreMax = flow.request?.kind === "add" && !!flow.request.all;
-  const { duffs, credits } = fmt;
-  const notes = q?.kind === "add" && coreMax ? coreMaxNotes(q.quote.max, duffs) : [];
+  const masked = useFormats(network);
+  const notes = q?.kind === "add" && coreMax ? coreMaxNotes(q.quote.max, masked.duffs) : [];
   const kind = flow.kind;
   const syncing = shieldedSyncing(status);
   const spendsOff = shieldedSpendsOff(status);
@@ -165,7 +164,7 @@ function ConfirmStep({ flow, walletId, status, fmt }: { flow: ShieldedFlow; wall
     <>
       {quote.isError ? (
         <p className="form-problem" role="alert" data-testid="shielded-quote-error">
-          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, credits, duffs, kind, shieldedWait(status), coreMax, spendsOff)}
+          {platformHoldText(quote.error, false) ?? shieldedErrorText(quote.error, fmt.credits, fmt.duffs, kind, shieldedWait(status), coreMax, spendsOff, false, { chain: masked.shown.chain, balance: masked.mask, needed: hideNeeded || coreMax ? masked.mask : undefined })}
         </p>
       ) : !q ? (
         <p className="sheet-text" role="status">
@@ -304,7 +303,7 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
   const phone = usePhoneAmount();
   const common = { kind: network.kind, prefix: "shielded", details: progress, fees: line && { line, duffs: fmt.duffs } };
   if (flow.request?.kind === "resume" && flow.request.recipient) {
-    const { recipientName, amountDuffs } = flow.request;
+    const { recipientName, amountDuffs, txid } = flow.request;
     const sent = result?.kind === "shield" && result.outcome.state.kind === "applied";
     // Its Dash had been used before: nothing was sent now, and this is what that showed.
     if (!running && amountDuffs !== undefined && result?.kind === "shield" && result.outcome.usedBefore) {
@@ -314,9 +313,10 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
         if (dash) return name ? t.rich("transfer.pending.unconfirmed.line", { name, amount: dash }) : t.rich("transfer.pending.unconfirmed.lineAddress", { amount: dash });
         return name ? t.rich("transfer.pending.unconfirmed.advice", { name }) : t("transfer.pending.unconfirmed.adviceAddress");
       };
+      const arrived = <>{dash ? t.rich("pay.earlier.shown", { amount: dash }) : t("pay.earlier.shownNoAmount")}<ArrivalSeen walletId={flow.walletId} txid={txid} /></>;
       return <TransferOutcome kind={network.kind} prefix="shielded" success={sent}
         title={sent ? t("pay.result.title.sent") : t("transfer.pending.unconfirmed.status")}
-        text={!sent ? unconfirmed() : dash ? t.rich("pay.earlier.shown", { amount: dash }) : t("pay.earlier.shownNoAmount")}
+        text={sent ? arrived : unconfirmed()}
         onDone={close} />;
     }
     return <TransferOutcome kind={network.kind} prefix="shielded" success={sent}
@@ -373,21 +373,24 @@ function ShieldedTransferOutcome({ flow, fmt, network }: {
 }
 
 /** The steps of a Shielded move: its form, confirmation, progress and outcome. */
-export function ShieldedBody({ flow, walletId, network, status }: { flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null }) {
+export function ShieldedBody({ flow, walletId, network, status, hideNeeded = false }: { hideNeeded?: boolean; flow: ShieldedFlow; walletId: string; network: NetworkInfo; status: ShieldedStatus | null }) {
   useModel(flow);
   const tr = useT();
   const fmt = useFormats(network);
+  const clearFmt = useFormats(network, "exact", true);
   const step = flow.displayStep;
   const steps = flow.moveSteps;
   const reviewAgain = useContext(ShieldedReviewAgain);
+  const coreMax = flow.request?.kind === "add" && !!flow.request.all;
   const refusal = step === "refused"
-    ? shieldedErrorText(flow.error, fmt.credits, fmt.duffs, flow.kind, shieldedWait(status), flow.request?.kind === "add" && !!flow.request.all, shieldedSpendsOff(status))
+    ? shieldedErrorText(flow.error, clearFmt.credits, clearFmt.duffs, flow.kind, shieldedWait(status), coreMax, shieldedSpendsOff(status), false, { chain: fmt.shown.chain, balance: fmt.mask, needed: hideNeeded || coreMax ? fmt.mask : undefined })
     : undefined;
+  const said = <>{refusal}<ArrivalSeen walletId={walletId} txid={arrivedAfterAll(flow.error)} /></>;
   return (
     <div className="move-body" data-testid="shielded-body" data-step={step} data-kind={flow.kind}>
       {step === "confirm" && flow.request?.kind === "resume" && <FinishReview flow={flow} network={network} />}
-      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep flow={flow} walletId={walletId} status={status} fmt={fmt} />}
-      {(step === "running" || step === "confirmedRefreshing" || step === "done") && <ShieldedTransferOutcome flow={flow} fmt={fmt} network={network} />}
+      {step === "confirm" && flow.request?.kind !== "resume" && <ConfirmStep hideNeeded={hideNeeded} flow={flow} walletId={walletId} status={status} fmt={clearFmt} network={network} />}
+      {(step === "running" || step === "confirmedRefreshing" || step === "done") && <ShieldedTransferOutcome flow={flow} fmt={clearFmt} network={network} />}
       {(step === "checkActivity" || step === "balanceUnavailable") && (
         <>
           <p role="status" className="sheet-text">{tr(step === "balanceUnavailable" ? "transfer.shielded.progress.balanceUnavailable" : "transfer.shielded.progress.checkActivity")}</p>
@@ -399,10 +402,9 @@ export function ShieldedBody({ flow, walletId, network, status }: { flow: Shield
       )}
       {step === "refused" && (
         <>
-          <ArrivalSeen walletId={walletId} error={flow.error} />
-          <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: refusal, testId: "shielded-refusal" }} />
+          <MoveSteps steps={steps} testId="shielded-progress" refusal={refusal === undefined ? undefined : { text: said, testId: "shielded-refusal" }} />
           {!steps.some((step) => step.state === "failed") && (
-            <p className="form-problem" role="alert" data-testid="shielded-refusal">{refusal}</p>
+            <p className="form-problem" role="alert" data-testid="shielded-refusal">{said}</p>
           )}
           <div className="sheet-actions">
             {shieldedCanChange(flow.error) && flow.request?.kind !== "resume" && (
@@ -445,7 +447,7 @@ export function ShieldedSheet({ flow, walletId, network, status, onSentDone, onR
       <Sheet title={t("pay.shielded.title")} width="small" testId="shielded-sheet" stepKey={flow.displayStep === "confirmedRefreshing" ? "done" : flow.displayStep} stepHolds={flow.displayStep === "running"} grants={flow.grants} onClose={leave}>
         <ShieldedLeave.Provider value={leave}>
           <ShieldedReviewAgain.Provider value={onReviewAgain ? () => (flow.close(), onReviewAgain()) : null}>
-            <ShieldedBody flow={flow} walletId={walletId} network={network} status={status} />
+            <ShieldedBody hideNeeded={flow.kind !== "send" || flow.fromMax} flow={flow} walletId={walletId} network={network} status={status} />
           </ShieldedReviewAgain.Provider>
         </ShieldedLeave.Provider>
       </Sheet>
@@ -582,7 +584,7 @@ export function useShieldedReceiveContent(walletId: string, network: NetworkInfo
 
 /** Why Pay can't send from Shielded now: syncing, a call running, another kind's result not yet seen
  * (a Transfer move), or nothing to send; `null` when it can. `estimating`: a confirmed move's change
- * or new note is not the engine's yet (`useShieldedEstimate`). */
-export function shieldedPayWhy(flow: ShieldedFlow, status: ShieldedStatus, estimating: boolean): string | null {
-  return shieldedWaitText(status) ?? (flow.running ? C.card.why.busy : flow.unseen && flow.kind !== "send" ? C.unseenSend : !shieldedDuffs(status) ? (estimating ? C.card.why.refreshing : C.card.why.empty) : null);
+ * or new note is not the engine's yet (`useShieldedEstimate`). `empty`: what an empty balance says. */
+export function shieldedPayWhy(flow: ShieldedFlow, status: ShieldedStatus, estimating: boolean, empty: string | null = C.card.why.empty): string | null {
+  return shieldedWaitText(status) ?? (flow.running ? C.card.why.busy : flow.unseen && flow.kind !== "send" ? C.unseenSend : !shieldedDuffs(status) ? (estimating ? C.card.why.refreshing : empty) : null);
 }

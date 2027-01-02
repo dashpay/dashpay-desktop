@@ -8,10 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DexAsset, WalletSummary } from "../../api/generated/types";
 import { BackendContext, keys } from "../../api/queries";
 import { IpcBackend } from "../../api/tauri";
+import { sellMaxError } from "../../dex/max";
 import { installFixture } from "../../fixture";
 import { FIXTURE_WALLET_ID as walletId } from "../../fixture/scenarios";
 import { t } from "../../i18n";
-import { AssetList, BuyFlow, SellFlow, sellSpec } from "./DexPage";
+import { AssetList, BuyFlow, dryDexAddress, addressRefusal, SellFlow, sellSpec } from "./DexPage";
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -31,6 +32,27 @@ it("a swap's payment names its memo, which costs a fee, and one without a memo n
   const deposit = { depositAddress: "XmaVault", amountDuffs: 50_000_000 };
   expect(sellSpec({ ...deposit, memo: "=:BTC.BTC:bc1qdest" })).toMatchObject({ recipient: { address: "XmaVault", amount: 50_000_000 }, memo: "=:BTC.BTC:bc1qdest" });
   expect(sellSpec({ ...deposit, memo: null })).not.toHaveProperty("memo");
+});
+
+it("keeps a provider-refused address out of the amount estimate", () => {
+  vi.stubGlobal("window", globalThis);
+  const address = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+  expect(dryDexAddress(address, null, address)).toBeNull();
+  expect(dryDexAddress(address, null, "different-address")).toBe(address);
+  expect(dryDexAddress(address, t("dex.address.typo", { chain: "Bitcoin" }), null)).toBeNull();
+});
+
+it("recognizes the engine's address typo refusal", () => {
+  vi.stubGlobal("window", globalThis);
+  const error = { code: "invalid_argument", message: "That Bitcoin address has a typo. Check it and try again.", data: null };
+  const destination = { ...error, data: { kind: "dexAddressRefused", role: "destination", permanent: true } };
+  expect(addressRefusal(destination, "destination", "btc")).toMatchObject({ address: "btc", permanent: true });
+  expect(addressRefusal(destination, "refund", "btc")).toBeNull();
+  expect(addressRefusal(error, "destination", "btc")).toBeNull();
+  expect(sellMaxError(destination, String)).toBe(error.message);
+  const refund = { ...error, data: { kind: "dexAddressRefused", role: "refund", permanent: false } };
+  expect(addressRefusal(refund, "refund", "btc")).toMatchObject({ address: "btc", permanent: false });
+  expect(addressRefusal({ ...error, message: "No liquidity available" }, "destination", "btc")).toBeNull();
 });
 
 async function setup() {
@@ -132,6 +154,25 @@ describe("Swap step 1", () => {
     expect(amount).toBeLessThan(max);
     expect(max).toBeLessThan(estimate);
     expect(estimate).toBeLessThan(next);
+  });
+
+  it("Sell: an asset without an example address reaches the destination step without a dry quote", async () => {
+    const { world, assets, render } = await setup();
+    const stellar = {
+      id: "STELLAR.USDC", symbol: "USDC", name: "USDC", chain: "STELLAR", chainName: "Stellar", decimals: 7,
+      priceUsd: 1, nearAssetId: "nep141:stellar-usdc.near", mayaAssetId: null, supportsBuy: false, supportsSell: true,
+      halted: false, exampleAddress: null,
+    } satisfies DexAsset;
+    const html = render(createElement(SellFlow, {
+      wallet: { walletId, watchOnly: false } as WalletSummary,
+      network: world.launch.network, assets: [...assets, stellar], catalogPending: false, nearError: null,
+      onRetryCatalog: noop, step: "amount", setStep: noop, assetId: stellar.id, setAssetId: noop,
+      amountText: "1.5", setAmountText: noop, destAddress: "", setDestAddress: noop, prefillBanner: null,
+      onBackToPortal: noop, onLeave: noop,
+    }));
+    expect(html).toContain('data-testid="dex-sell-quote-slot"');
+    expect(html).toContain(t("errors.swap.destinationNeeded"));
+    expect(html).not.toContain('data-testid="dex-sell-dry-quote"');
   });
 
   it.each([

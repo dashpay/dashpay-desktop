@@ -210,7 +210,10 @@ async function visibleFinish(pressed: PendingTransfer, { shielded, fund, finishe
     if (now !== "same") receives = now;
   }
   // As it is listed now: another payment to them may have been made meanwhile.
-  const p = finisher.transfers.find((x) => x.kind === kind && x.txid === txid) ?? pressed;
+  const listed = finisher.transfers.find((x) => x.kind === kind && x.txid === txid);
+  // Gone, for good or for a moment: nothing to ask about it, and nothing is sent unasked.
+  if (!listed && receives) return null;
+  const p = listed ?? pressed;
   // Whom it pays can't be read any more: its row says so.
   if (p.recipient !== pressed.recipient) return null;
   opens?.();
@@ -235,7 +238,7 @@ function useLookUpEnds(shielded: ShieldedFlow) {
 export function useFinishPayment(walletId: string, network: NetworkInfo) {
   const { shielded, fund, finisher, transfers } = usePending(walletId);
   useLookUpEnds(shielded);
-  const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const syncing = shieldedWaitText(useShieldedStatus(walletId).data);
   const keyless = useKeyless(walletId);
   const of = (txid: string) => transfers.find((p) => p.kind === "shielded" && p.txid === txid);
@@ -247,9 +250,20 @@ export function useFinishPayment(walletId: string, network: NetworkInfo) {
     /** `opens`: its sheet opens now. */
     run: (txid: string, opens?: () => void) => {
       const p = of(txid);
-      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs), opens));
+      if (p) void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs), opens));
     },
   };
+}
+
+/** One the user said arrived is listed no more, unless they correct that in its details. */
+const listedToFinish = (p: PendingTransfer) => !asksAttention(p) && !p.said?.arrived;
+
+/** Whether `PendingTransfersPart` lists something for each balance. */
+export function usePendingListed(walletId: string): Record<Pool, boolean> {
+  const { transfers, restored } = usePending(walletId);
+  const model = useModel(recoveryFor(useBackend(), walletId));
+  const listed = (pool: Pool) => transfers.some((p) => p.kind === pool && listedToFinish(p)) || pendingView(restored, model.state, pool, () => "") !== null;
+  return { shielded: listed("shielded"), platform: listed("platform") };
 }
 
 /** A balance's sheet: what is on its way to it, with Finish where only the user can finish it. */
@@ -262,19 +276,19 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
   useModel(model);
   useRecoveryWords(model, network);
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const status = useShieldedStatus(walletId);
-  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
+  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data), false, false, false, { chain: fmt.shown.chain, balance: fmt.mask });
   const syncing = shieldedWaitText(status.data);
   const keyless = useKeyless(walletId);
   const [details, setDetails] = useState(false);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
-  // One the user said arrived is listed no more, unless they correct that in its details.
-  const own = transfers.filter((p) => p.kind === pool && !asksAttention(p) && !p.said?.arrived);
+  const own = transfers.filter((p) => p.kind === pool && listedToFinish(p));
   const view = pendingView(restored, model.state, pool, errorText);
   if (own.length === 0 && !view) return null;
   // A restore's lock with a recovery plan pays its leftover to this wallet: the user confirms that first.
   const reviewed = (locks: UnfinishedLock[], go: () => void) => (locks.some((l) => l.recoveryPlan) ? setReview(locks) : go());
-  const finishOwn = (p: PendingTransfer) => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs), onFinishing));
+  const finishOwn = (p: PendingTransfer) => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs), onFinishing));
   const run: Partial<Record<CardAction, () => void>> = {
     finish: () => view?.lock && reviewed([view.lock], () => view.lock && void model.finish(view.lock).then(() => model.state.kind === "idle" && device.haptic("success"))),
     finishAll: () => {
@@ -314,7 +328,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
                 {pendingText(fmt.duffs(p.duffs))}
               </bdi>
             )}
-            {(p.state === "needsUser" || (p.recipient && p.state === "pending")) && !p.recipientUnavailable && (
+            {(p.state === "needsUser" || (p.recipient && p.state === "pending")) && !p.recipientUnavailable && !p.said && (
               <DashButton variant="tintedBlue" size="small" className="asks-network" data-testid="pending-finish" arm busy={busy} disabled={busy || why !== null} why={why} onClick={() => finishOwn(p)}>
                 <span>{p.recipient ? t("pay.route.card.finish") : S.card.finish}</span>
               </DashButton>
@@ -359,7 +373,7 @@ export function PendingTransfersPart({ walletId, network, pool, onFinishing }: {
         </div>
       )}
       {details && <PendingTransfersSheet model={model} walletId={walletId} network={network} onClose={() => setDetails(false)} />}
-      {review && <RestoreDestination locks={review} model={model} format={fmt.duffs} close={() => setReview(null)} />}
+      {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
     </div>
   );
 }
@@ -399,7 +413,7 @@ const lockDuffs = (l: UnfinishedLock) => (l.remainingCredits !== null ? creditsT
  * credits its question showed. One lock per request, so each PIN step names its own amount. */
 function useRecoveryWords(model: RecoveryModel, network: NetworkInfo) {
   const tr = useT();
-  const exact = useFormats(network);
+  const exact = useFormats(network, "exact", true);
   model.describe = (ask) =>
     ask.kind === "all"
       ? { head: tr("components.pinStep.finishTransfers", { amount: exact.duffs(Number(grantCapDuffs([{ kind: "platformOp", ...ask.cap }]))) }), tail: "" }
@@ -424,12 +438,13 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
   useRecoveryWords(model, network);
   const brief = useFormats(network, "brief");
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const [details, setDetails] = useState(false);
   const [, setHidden] = useState(0);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
   const reviewed = (locks: UnfinishedLock[], go: () => void) => (locks.some((l) => l.recoveryPlan) ? setReview(locks) : go());
   const status = useShieldedStatus(walletId);
-  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
+  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data), false, false, false, { chain: fmt.shown.chain, balance: fmt.mask });
   useEffect(() => model.settle(restored), [model, restored]);
   const move = moveFor(backend, walletId);
   const transfer = transferFor(backend, walletId);
@@ -478,9 +493,9 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
       text: named === undefined ? tr("transfer.shielded.unrecorded.title") : tr.rich(ATTENTION[p.state](p.kind), { amount: amountOf(named) }),
       action: p.state === "failed" ? t("transfer.pending.tryAgain") : p.state === "checking" ? S.card.checkAgain : S.card.finish,
       busy,
-      disabled: busy || why !== null || p.recipientUnavailable === true,
-      why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : why,
-      run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, fmt.duffs))),
+      disabled: busy || why !== null || p.recipientUnavailable === true || !!p.said,
+      why: p.recipientUnavailable ? t("pay.route.recipientUnavailable") : p.said ? t("pay.earlier.saidNotArrived") : why,
+      run: () => void finisher.byUser(p.kind, p.txid, () => visibleFinish(p, { shielded, fund, finisher }, (now) => pendingWords(now, clear.duffs))),
     });
   }
   const prefs = useUi((s) => s.prefs);
@@ -552,13 +567,14 @@ export function TransferAttention({ walletId, network }: { walletId: string; net
         </section>
       )}
       {details && <PendingTransfersSheet model={model} walletId={walletId} network={network} onClose={() => setDetails(false)} />}
-      {review && <RestoreDestination locks={review} model={model} format={fmt.duffs} close={() => setReview(null)} />}
-      <RecoverConfirmSheet model={model} format={fmt.duffs} />
+      {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
+      <RecoverConfirmSheet model={model} format={clear.duffs} />
     </>
   );
 }
 
 export function PendingTransfersSheet({ model, walletId, network, onClose }: { model: RecoveryModel; walletId: string; network: NetworkInfo; onClose: () => void }) {
+  const discreet = useUi((s) => s.discreet);
   const [review, setReview] = useState<UnfinishedLock[] | null>(null);
   const tr = useT();
   useModel(model);
@@ -566,8 +582,9 @@ export function PendingTransfersSheet({ model, walletId, network, onClose }: { m
   const query = useUnfinishedTransfers(walletId);
   const keyless = useKeyless(walletId);
   const fmt = useFormats(network);
+  const clear = useFormats(network, "exact", true);
   const status = useShieldedStatus(walletId);
-  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data));
+  const errorText = (e: unknown) => shieldedErrorText(e, fmt.credits, fmt.duffs, undefined, shieldedWait(status.data), false, false, false, { chain: fmt.shown.chain, balance: fmt.mask });
   const prefs = useUi((s) => s.prefs);
   const recoverOff = !isExperimentalEnabled(prefs, network, "shieldedRemainderRecover");
   const rows = sheetRows(query.isSuccess ? withoutPendingShields(query.data, status.data?.pendingShields) : null, model.results);
@@ -577,9 +594,10 @@ export function PendingTransfersSheet({ model, walletId, network, onClose }: { m
     recoverOff,
     network.kind === "mainnet",
   );
+  // With balances hidden the rows don't say their amounts: a request then opens as a sheet of its own, which does.
   return (
-    <Sheet title={C.sheet.title} width="medium" testId="unfinished-sheet" grants={model.grants} onClose={onClose}>
-      {review && <RestoreDestination locks={review} model={model} format={fmt.duffs} close={() => setReview(null)} />}
+    <Sheet title={C.sheet.title} width="medium" testId="unfinished-sheet" grants={discreet ? undefined : model.grants} onClose={onClose}>
+      {review && <RestoreDestination locks={review} model={model} format={clear.duffs} close={() => setReview(null)} />}
       {copy.intros.map((l) => (
         <p key={l.kind} className="sheet-text" data-testid="unfinished-intro-recover">
           {l.text}

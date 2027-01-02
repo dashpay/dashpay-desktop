@@ -618,6 +618,23 @@ fn a_session_reads_the_status_from_what_is_on_file() {
         no_identity(Some(NoIdentityReason::WaitingForSync))
     );
 
+    // A phrase generated here and imported may have a username from another
+    // app by now: only a search settles that (#3242).
+    let phrase = dw_vault::mnemonic::generate(12, dw_vault::mnemonic::Language::English).unwrap();
+    let generated = engine
+        .block_on(s.import_generated_wallet(
+            Zeroizing::new(phrase.to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    assert_eq!(
+        status(&s, generated),
+        DashPayStatus::StartupIncomplete {
+            startup: StartupStatus::NotRun
+        }
+    );
+
     // A restore before any bring-up has not settled whether it has one,
     // until Platform's proof of none is on file.
     let restored = engine
@@ -718,6 +735,11 @@ fn a_session_reads_the_status_from_what_is_on_file() {
         key(),
     ));
     assert_eq!(moved.unwrap_err().code(), "platform.signer_unavailable");
+    let checked = engine.block_on(seedless.takeover_check(key()));
+    assert_eq!(checked.unwrap_err().code(), "platform.signer_unavailable");
+    let taken = seedless.take_over_identity(alice.clone(), key(), "grant".into());
+    let taken = engine.block_on(taken);
+    assert_eq!(taken.unwrap_err().code(), "platform.signer_unavailable");
 
     // An unknown wallet.
     assert_eq!(

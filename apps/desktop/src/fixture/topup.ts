@@ -10,10 +10,10 @@
 import type { AppError } from "../api/generated/commands";
 import type { ContestStatus, CostTable, PendingTopUp, StuckTopUpFunding, TopUpOutcome, TopUpState, WithdrawAmount, Withdrawal, WithdrawOutcome } from "../api/generated/types";
 import { FIXTURE_NOW } from "./wallet";
-import { classifyAddress } from "./send";
+import { classifyAddress, fundingHeld, refusesFunding } from "./send";
 import { IDENTITY, type DashPayWorld } from "./dashpay";
 import type { Ctx, Handlers } from "./handlers";
-import { fundable } from "./registration";
+import { fundable, lockPaidBy } from "./registration";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
 import type { PlatformAddressRow, TopUpFromPlatformOutcome } from "../api/generated/types";
 import { nextRowAt, preCheck, type PlatformWorld } from "./pending";
@@ -67,9 +67,6 @@ export const withdrawPayout = (credits: bigint) => Number(credits / 1000n) - WIT
 
 /** A withdrawal document id (Base58, 44 characters). */
 export const withdrawalId = (n: number) => `Wd${String(n).padStart(4, "0")}`.padEnd(44, "x");
-
-/** The fee bound a top-up's funding pays (duffs), as the registration quote's. */
-export const TOP_UP_FEE_DUFFS = 2_260;
 
 /** A top-up funding step, as the engine names it (`topup/<index>-<k>/funding`). */
 export const topUpStep = (index: number, k: number) => `topup/${index}-${k}/funding`;
@@ -236,10 +233,15 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
     if (duffs < d.costs.topUpMinDuffs) throw fail("credits.below_minimum", "below the minimum", { kind: "limit", duffs: d.costs.topUpMinDuffs });
     const pending = c.pending.find((p) => p.identityIndex === me.index);
     if (pending) throw fail("credits.top_up_pending", "a top-up is pending", { kind: "txid", txid: pending.txid });
-    const totalDuffs = duffs + TOP_UP_FEE_DUFFS;
+    const { feeDuffs, totalDuffs, refusal } = lockPaidBy(d.wallet(world, walletId), duffs);
+    if (refusal) throw fail("invalid_argument", refusal);
     const available = fundable(d.wallet(world, walletId));
-    if (available < totalDuffs) throw fail("credits.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available });
-    return { dp, me, c, totalDuffs };
+    if (available < totalDuffs) {
+      const held = fundingHeld(world, d.wallet(world, walletId));
+      throw fail("credits.funding_insufficient", "funding insufficient", { kind: "duffs", needed: totalDuffs, available, ...held });
+    }
+    if (d.wallet(world, walletId).coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
+    return { dp, me, c, feeDuffs, totalDuffs };
   }
 
   /** A top-up from Platform's refusals before the grant, in the engine's order. */
@@ -266,8 +268,8 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       return set && set.label === label ? set : derivedContest(dp, identity, label);
     },
     credits_top_up_quote: ({ walletId, identity, duffs }, { world }) => {
-      const { totalDuffs } = check(world, walletId, identity, duffs);
-      return { feeDuffs: TOP_UP_FEE_DUFFS, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
+      const { feeDuffs, totalDuffs } = check(world, walletId, identity, duffs);
+      return { feeDuffs, totalDuffs, credits: String(creditsFor(duffs)), grant: { maxDuffs: totalDuffs, maxCredits: "0" } };
     },
     credits_top_up: ({ walletId, identity, duffs, grant }, ctx) => {
       const { world } = ctx;
@@ -282,7 +284,7 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
       if (c.next === "broadcastUnknown") {
         c.locks += 1;
         const step = topUpStep(me.index, c.locks);
-        c.stuck = [...c.stuck, { step, identityIndex: me.index, identity, state: "maybeSent" }];
+        c.stuck = [...c.stuck, { step, identityIndex: me.index, identity, state: "maybeSent", workedOn: null }];
         throw fail("platform.broadcast_unknown", "funding outcome unknown", { kind: "artifact", artifact: step });
       }
       c.locks += 1;

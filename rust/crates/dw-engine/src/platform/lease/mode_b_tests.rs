@@ -562,13 +562,14 @@ async fn a_row_matching_the_drafts_key_sets_funds_committed_with_no_marker() {
 // --- The funding gate (§2a.3) ---------------------------------------------
 
 /// The cap: `amount + fee_bound_worst` against the Funding budget, charged
-/// as the sum; a funding call needs a Funding quote.
+/// as the sum, and for a registration the duff its identity step needs, never
+/// charged; a funding call needs a Funding quote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_funding_cap_refuses_amount_plus_the_worst_fee_and_charges_the_sum() {
     let (t, _, _, _) = setup().await;
     let l = begin(&t, W, 1_000, 1_000, 0).await.unwrap();
     assert_eq!(
-        l.call_permit_step("funding", quote(900, 101), funding(REG, 7))
+        l.call_permit_step("funding", quote(900, 100), funding(REG, 7))
             .await
             .unwrap_err(),
         LeaseError::Exceeded {
@@ -600,12 +601,12 @@ async fn the_funding_cap_refuses_amount_plus_the_worst_fee_and_charges_the_sum()
         LeaseError::NeedsGrant(BudgetPurpose::Funding)
     );
     let p = l
-        .call_permit_step("funding", quote(900, 100), funding(REG, 7))
+        .call_permit_step("funding", quote(900, 99), funding(REG, 7))
         .await
         .unwrap();
-    assert_eq!(funding_spent(&l), 1_000, "the sum");
+    assert_eq!(funding_spent(&l), 999, "the sum");
     assert_eq!(p.finish(true), FlowOutcome::Sent);
-    assert_eq!(funding_spent(&l), 1_000);
+    assert_eq!(funding_spent(&l), 999);
 }
 
 /// No funding build over a possibly-sent row: any `Built` or `Broadcast`
@@ -1882,6 +1883,8 @@ async fn a_recorded_self_spend_resolves_only_once_chain_locked() {
         t.stuck_top_up_steps(W).unwrap(),
         vec![(TOPUP.to_owned(), MaybeSent)]
     );
+    // None of its locks is tracked.
+    assert_eq!(t.lock_worked_on(W, TOPUP), None);
 
     // Never confirmed: MaybeSent, refresh after refresh.
     t.refresh_funding(W).await;
@@ -1919,6 +1922,65 @@ async fn a_recorded_self_spend_resolves_only_once_chain_locked() {
             .await,
         Err(StuckFundingRefusal::NotStuck(Some(NotSent)))
     );
+}
+
+/// Reads on every `LeaseChanged` whether `TOPUP` is worked on, as the page does.
+#[derive(Default)]
+struct AtChange {
+    table: std::sync::OnceLock<std::sync::Weak<LeaseTable>>,
+    worked_on: Mutex<Vec<Option<Txid>>>,
+}
+
+impl crate::EventSink for AtChange {
+    fn emit(&self, e: crate::EngineEvent) {
+        if matches!(e, crate::EngineEvent::LeaseChanged { .. })
+            && let Some(t) = self.table.get().and_then(|t| t.upgrade())
+        {
+            let worked_on = t.lock_worked_on(W, TOPUP);
+            self.worked_on.lock().unwrap().push(worked_on);
+        }
+    }
+}
+
+/// However a top-up's funding call ends, its lease changes, and the top-up is
+/// no longer worked on by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lease_changes_once_its_ended_top_up_is_no_longer_worked_on() {
+    for end in ["finished", "failed", "dropped"] {
+        let sink = Arc::new(AtChange::default());
+        let t = LeaseTable::new(
+            crate::DashNetwork::Regtest,
+            sink.clone(),
+            tokio::runtime::Handle::current(),
+            LeaseConfig::default(),
+            0,
+        );
+        sink.table.set(Arc::downgrade(&t)).unwrap();
+        let _j = with_journal(&t);
+        let src = Arc::new(FakeTracked::default());
+        t.install_tracked(src.clone());
+        assert!(t.refresh_funding(W).await);
+        let l = begin(&t, W, 10_000, 0, 0).await.unwrap();
+        let p = (l.call_permit_step("funding", quote(10, 0), funding(TOPUP, 9)))
+            .await
+            .unwrap();
+        let lock = row(3, 9, R::Broadcast);
+        sign_lock(&t, &p, W, &lock);
+        src.set_rows(W, vec![lock.clone()]);
+        assert!(t.refresh_funding(W).await);
+        assert_eq!(t.lock_worked_on(W, TOPUP), Some(lock.txid), "{end}");
+        sink.worked_on.lock().unwrap().clear();
+        match end {
+            "finished" => assert_eq!(p.finish(true), FlowOutcome::Sent),
+            "failed" => assert_eq!(p.finish(false), FlowOutcome::MaybeSent),
+            _ => drop(p),
+        }
+        let seen = sink.worked_on.lock().unwrap().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(Option::is_none),
+            "{end}: {seen:?}"
+        );
+    }
 }
 
 /// A tracked `Built` row of the step (`WillBeSent`, no proof) is stuck too;

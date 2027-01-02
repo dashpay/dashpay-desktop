@@ -24,9 +24,9 @@ use crate::platform::{
 };
 
 /// One Dash in credits.
-const DASH: u64 = 100_000_000_000;
+pub(super) const DASH: u64 = 100_000_000_000;
 /// What a payout here pays.
-const PAY: u64 = DASH / 10;
+pub(super) const PAY: u64 = DASH / 10;
 
 fn estimate() -> u64 {
     Limits::at(PlatformVersion::latest()).unwrap().fee(1)
@@ -34,7 +34,7 @@ fn estimate() -> u64 {
 
 /// What a one-input payout of [`PAY`] may take: the amount and three fee
 /// estimates kept on its fee source.
-fn debit() -> u64 {
+pub(super) fn debit() -> u64 {
     PAY + 3 * estimate()
 }
 
@@ -58,7 +58,7 @@ impl Fixture {
         })
     }
 
-    fn op_grant(&self, credits: u64) -> String {
+    pub(super) fn op_grant(&self, credits: u64) -> String {
         self.grant(GrantPurpose::PlatformOp {
             max_duffs: 0,
             max_credits: credits,
@@ -103,6 +103,8 @@ impl Fixture {
             note: Some("lunch".into()),
             grant: grant.into(),
             confirm_unrecorded: false,
+            payee: None,
+            accept_earlier: Vec::new(),
         };
         let (net, id) = (Arc::clone(net), self.wallet);
         self.on_platform(
@@ -110,7 +112,7 @@ impl Fixture {
         )
     }
 
-    fn paid(
+    pub(super) fn paid(
         &self,
         net: &Arc<FakeMoves>,
         to: u8,
@@ -202,7 +204,7 @@ impl Fixture {
     }
 
     /// The wallet's payout rows, as (reference, state).
-    fn payout_states(&self) -> Vec<(String, String)> {
+    pub(super) fn payout_states(&self) -> Vec<(String, String)> {
         let w = self.wallet.to_string();
         let rows = (self.engine)
             .block_on(self.session.appdb_op(move |db| db.dp_contact_payouts(&w)))
@@ -215,6 +217,29 @@ impl Fixture {
         self.session.platform.payments.restart();
         self.engine
             .block_on(self.session.load_payment_locks(self.wallet));
+    }
+
+    /// The wallet restored from a `.dwbackup`: its payout rows come back, its
+    /// move records stay behind.
+    fn restore_without_move_records(&self) {
+        let w = self.wallet.to_string();
+        (self.engine)
+            .block_on(self.session.appdb_op(move |db| {
+                let rows = db.export_wallet_rows(&w)?;
+                db.delete_wallet(&w)?;
+                db.readmit_wallet(&w)?;
+                db.import_wallet_rows(&w, &rows)
+            }))
+            .unwrap();
+        self.reload_locks();
+        assert!(self.move_records().is_empty(), "the record stayed behind");
+    }
+
+    /// Reads that did not verify are possible from now on.
+    fn allow_unverified_reads(&self) {
+        (self.session.trust).set_mode(crate::platform::trust::TrustMode::Degraded);
+        let provenance = self.session.live().unwrap().provenance;
+        provenance.fallback_in_use().unwrap();
     }
 
     fn contact_refs(&self, to: u8) -> Vec<String> {
@@ -251,7 +276,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn funded(&self, credits: u64) -> (Arc<FakeMoves>, Vec<PlatformAddress>) {
+    pub(super) fn funded(&self, credits: u64) -> (Arc<FakeMoves>, Vec<PlatformAddress>) {
         let net = self.platform();
         let pool = self.pool();
         net.fund(pool[0], credits);
@@ -288,6 +313,8 @@ fn mainnet_refuses_a_payment_from_the_platform_balance() {
         note: None,
         grant: op.clone(),
         confirm_unrecorded: false,
+        payee: None,
+        accept_earlier: Vec::new(),
     };
     let facade = f.engine.block_on(f.session.contact_pay_of(f.wallet, call));
     let lease = f.engine.block_on(f.session.begin_flow(
@@ -398,6 +425,9 @@ fn a_payout_on_a_read_behind_a_done_payout_is_refused() {
     assert_eq!(net.sent()[0][&pool[0]].0, 1);
 
     net.lag(pool[0], true);
+    // The quote too (#643): Confirm never shows a plan the payout refuses.
+    let quoted = f.platform_quote(&net, PAY).unwrap_err();
+    assert_eq!(code(&quoted), "platform.unavailable");
     let grant = f.op_grant(debit());
     let stale = f.paid(&net, BOB, PAY, &grant).unwrap_err();
     assert_eq!(code(&stale), "platform.unavailable");
@@ -492,6 +522,8 @@ fn an_unknown_payout_locks_the_contact_until_its_document_is_proved() {
         None,
         again.clone(),
         false,
+        None,
+        Vec::new(),
     ));
     assert!(matches!(shielded, Err(ContactError::PaymentLocked { .. })));
     assert_eq!(net.sent().len(), 1, "signed once");
@@ -650,17 +682,7 @@ fn a_restored_payout_settles_sent_on_its_document() {
     net.then(Act::Lost);
     let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
     assert_eq!(out.state, PayoutState::Pending);
-    let w = f.wallet.to_string();
-    (f.engine)
-        .block_on(f.session.appdb_op(move |db| {
-            let rows = db.export_wallet_rows(&w)?;
-            db.delete_wallet(&w)?;
-            db.readmit_wallet(&w)?;
-            db.import_wallet_rows(&w, &rows)
-        }))
-        .unwrap();
-    f.reload_locks();
-    assert!(f.move_records().is_empty(), "the record stayed behind");
+    f.restore_without_move_records();
     assert!(f.lock(BOB).is_some());
     assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
     // The lost broadcast reached a node after all.
@@ -796,6 +818,107 @@ fn a_taken_nonce_with_no_document_is_not_sent_only_on_a_fresh_proof() {
     assert!(f.lock(BOB).is_none());
     assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
     assert!(f.reserved(BOB).is_none(), "the address stays consumed");
+}
+
+/// #577: a payment to a contact stays open until both reads that settle it
+/// verified: the nonce's and the document's.
+#[test]
+fn a_payout_stays_open_until_its_outcome_is_verified() {
+    let f = fixture(false);
+    let (net, pool) = f.funded(DASH);
+    net.then(Act::Lost);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    net.take_nonce(pool[0]);
+    f.allow_unverified_reads();
+
+    net.set_unverified(true);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some(), "neither read verified");
+
+    net.unverify_next_read();
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some(), "the nonce read did not verify");
+    assert_eq!(
+        f.payout_states(),
+        [(out.reference.clone(), "pending".into())]
+    );
+
+    assert_eq!(f.check_again(&net, BOB), LockResolution::NotSent);
+    assert!(f.lock(BOB).is_none());
+    assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
+}
+
+/// #577: a restored payout stays open until its document is verified.
+#[test]
+fn a_restored_payout_stays_open_until_its_document_is_verified() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    net.then(Act::Lost);
+    f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    f.restore_without_move_records();
+    assert!(net.execute_sent(0));
+    f.allow_unverified_reads();
+    net.set_unverified(true);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some());
+    net.set_unverified(false);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Sent);
+    assert!(f.lock(BOB).is_none());
+}
+
+/// #577: nor does a document read settle it that is the first one not to verify,
+/// beside a nonce read that did.
+#[test]
+fn a_payout_stays_open_when_only_its_document_read_did_not_verify() {
+    let f = fixture(false);
+    let (net, pool) = f.funded(DASH);
+    net.then(Act::Lost);
+    f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    net.take_nonce(pool[0]);
+    let session = Arc::clone(&f.session);
+    net.after_next_read(move |net| {
+        net.set_unverified(true);
+        (session.live().unwrap().provenance)
+            .fallback_in_use()
+            .unwrap();
+    });
+    assert_eq!(f.check_again(&net, BOB), LockResolution::Unknown);
+    assert!(f.lock(BOB).is_some());
+    net.set_unverified(false);
+    assert_eq!(f.check_again(&net, BOB), LockResolution::NotSent);
+}
+
+/// #577: a node's error after every signature of a held payout's exit proves
+/// nothing either. The exit keeps holding, and once its document is proved it
+/// is the one done, the payout not sent.
+#[test]
+fn a_held_payouts_exit_a_node_refused_settles_done_on_its_document() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    net.then(Act::Lost);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    f.platform_activity(&net);
+    net.tick();
+    f.platform_activity(&net);
+    net.then(Act::Invalid);
+    f.move_home(&net, &f.op_grant(DASH)).unwrap();
+    let held = |f: &Fixture| f.move_records().iter().all(MoveRecord::holds);
+    assert!(held(&f), "the node's error settles neither");
+    assert!(f.lock(BOB).is_some());
+
+    assert!(net.execute_sent(1), "the exit reached a node after all");
+    f.platform_activity(&net);
+    let records = f.move_records();
+    assert_eq!(
+        state_of(&records, MoveKind::ToCore),
+        (PlatformActivityState::Done, false)
+    );
+    assert_eq!(
+        state_of(&records, MoveKind::ToContact),
+        (PlatformActivityState::Failed, false)
+    );
+    assert_eq!(f.payout_states(), [(out.reference, "not_sent".into())]);
+    assert!(f.lock(BOB).is_none());
 }
 
 /// P8: the payout's fee input keeps three fee estimates. One credit short
@@ -952,6 +1075,8 @@ fn lock_order_contact_pay() {
         note: None,
         grant: f.op_grant(debit()),
         confirm_unrecorded: false,
+        payee: None,
+        accept_earlier: Vec::new(),
     };
     let (n, s) = (Arc::clone(&net), Arc::clone(&f.session));
     let paying = f.session.rt.spawn(async move {
@@ -968,6 +1093,38 @@ fn lock_order_contact_pay() {
     let (reading, paying) = done.expect("no deadlock");
     reading.unwrap().unwrap();
     assert_eq!(paying.unwrap().unwrap().state, PayoutState::Sent);
+}
+
+/// #3242: "Check again" settles a payment on the activity's read, so a
+/// close waits for that read even once the payment's record is settled.
+#[test]
+fn a_close_waits_for_the_check_of_a_payment() {
+    let f = fixture(false);
+    let (net, _) = f.funded(DASH);
+    let out = f.paid(&net, BOB, PAY, &f.op_grant(debit())).unwrap();
+    assert_eq!(out.state, PayoutState::Sent);
+    net.block_next_read();
+    let (n, id) = (Arc::clone(&net), f.wallet);
+    let (s, reference) = (Arc::clone(&f.session), out.reference.clone());
+    let checking = f.session.rt.spawn(async move {
+        let _op = s.enter().await.unwrap();
+        let w = s.wallet(&id).await.unwrap();
+        let pair = (super::id(ME), super::id(BOB));
+        contact_payout::resolve_with(&*n, &s, &w, id, pair, &reference).await
+    });
+    f.engine.block_on(net.read_entered.notified());
+    let s = Arc::clone(&f.session);
+    let mut closing = f.session.rt.spawn(async move { s.close().await });
+    let (early, checked, closed) = f.engine.block_on(async {
+        let early = tokio::time::timeout(Duration::from_secs(3), &mut closing).await;
+        net.read_release.notify_one();
+        let checked = checking.await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(30), closing).await;
+        (early, checked, closed)
+    });
+    assert!(early.is_err(), "the close ran past the read");
+    assert_eq!(checked.unwrap(), LockResolution::Sent);
+    closed.expect("the close ends once the check has").unwrap();
 }
 
 /// A double submit: two payouts to one contact at once sign once while
@@ -988,6 +1145,8 @@ fn two_payouts_at_once_sign_once() {
             note: None,
             grant: grant.clone(),
             confirm_unrecorded: false,
+            payee: None,
+            accept_earlier: Vec::new(),
         };
         let (n, s, id) = (Arc::clone(&net), Arc::clone(&f.session), f.wallet);
         f.session.rt.spawn(async move {

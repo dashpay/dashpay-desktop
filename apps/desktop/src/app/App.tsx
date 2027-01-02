@@ -8,7 +8,7 @@ import { errorMessage } from "../api/errorText";
 import type { TxRow, WalletSummary } from "../api/generated/types";
 import { useLaunch } from "./launch";
 import { askNotificationsOnce } from "./notifyPermission";
-import { closeWalletGate, forgetWalletContent, lockGeneration, lockUnconfirmed, useWalletGateClosed, walletGateClosed } from "../api/lockGate";
+import { closeWalletGate, forgetWalletContent, lockCount, lockGeneration, lockUnconfirmed, useWalletGateClosed, walletGateClosed } from "../api/lockGate";
 import { useTrezorPrompt } from "../api/trezorPrompt";
 import { isFirstRun, networkOpenAllowed, useBackend, useDashPayShell, useHistoryGapReads, useLockStatus, useNetworkChoice, useOpenNetwork, useRestoreStatus, useSyncStatus, useWalletDashPayInfoMap, useWallets } from "../api/queries";
 import { showSyncForWallet } from "../api/syncDisplay";
@@ -33,7 +33,7 @@ import { TrezorPromptHost } from "../components/TrezorPrompt";
 import { bootAgain, takeSwitchNote } from "../network/switch";
 import { LockScreen, UnlockSheet } from "../screens/LockScreen";
 import { Onboarding } from "../screens/Onboarding";
-import { StorageInUseScreen, StoreNotPrivateScreen, StoreRefusalScreen, StoreRestoreScreen, StoreRetryScreen } from "../screens/StoreRefusal";
+import { ClosingView, StorageInUseScreen, StoreNotPrivateScreen, StoreRefusalScreen, StoreRestoreScreen, StoreRetryScreen } from "../screens/StoreRefusal";
 import { walletConnectNetworkSupported, walletConnectPlatformSupported } from "../walletconnect/model";
 import { ReceivedToaster } from "../screens/notifications/Received";
 import { unreadReceived, useReceived } from "../payments/received";
@@ -103,7 +103,7 @@ import { LostPinSheet } from "../screens/settings/LostPinSheet";
 import { useCtxPaymentRetry } from "../screens/giftCards/useCtxPaymentRetry";
 
 const closeDialog = () => ui.set({ dialog: null, recoveryWallet: null, recoveryBackup: false, mnKeysRole: null });
-const closeOnboarding = () => ui.set({ onboarding: false });
+const closeOnboarding = () => ui.set({ onboarding: false, fundraiser: null });
 const closeForgot = () => ui.set({ forgotPassphrase: false });
 const closeStartOver = () => ui.set({ startOver: false });
 const closeConnect = () => {
@@ -619,9 +619,10 @@ function Shell() {
     }
     // Fallback when Shell renders without the root guard (for example in isolated tests).
     const since = lockGeneration();
+    const before = lockCount();
     backend.lock().then(
       () => closeWalletGate(client, since),
-      (e) => showShellToast(t("app.lockFailed", { error: errorMessage(e) })),
+      (e) => lockCount() === before && showShellToast(t("app.lockFailed", { error: errorMessage(e) })),
     );
   };
   useShellBridge(backend, network.dirName, launch.selftestLinkTrace, lockGuard ? null : lockNow);
@@ -652,7 +653,7 @@ function Shell() {
   useEffect(() => {
     // Onboarding takes the place of a start over that left no wallet: nothing is left to say after it.
     if (noWallet) ui.set({ onboarding: true, startOver: false });
-    else if (locked && addWallet) ui.set({ onboarding: false });
+    else if (locked && addWallet) closeOnboarding();
   }, [noWallet, locked, addWallet]);
   // A first run's Welcome action goes on only at Welcome: a network that has a wallet drops it.
   const walletListed = (wallets.data?.length ?? 0) > 0;
@@ -665,8 +666,11 @@ function Shell() {
   const finishOnboarding = async (id: string | null) => {
     const result = await wallets.refetch();
     if (!walletReadyToOpen(id, result.data)) return;
+    const opened = result.data?.find((w) => w.walletId === id);
+    const fundraiser = !!opened && !opened.watchOnly && ui.get().fundraiser === "adding";
     ui.set({ onboarding: false, ...(id ? { walletId: id } : {}) });
-    navigate("home");
+    if (fundraiser) navigate("receive", { fundraiser: "open" });
+    else navigate("home");
     savedLinks.trigger();
   };
 
@@ -955,6 +959,7 @@ export function App() {
   // or the switch is refused; what is under its card takes no input (row 74).
   const switching = useUi((s) => s.switching) !== null;
   const switchRefusal = useUi((s) => s.switchRefusal);
+  const leaving = useUi((s) => s.leaving);
   const trezorPrompt = useTrezorPrompt() !== null;
   // Onboarding and the error screens are the first frame worth showing; the lock screen and the
   // pages say so themselves.
@@ -965,7 +970,9 @@ export function App() {
   return (
     <div className="app" data-testid="app-shell">
       <div className="app-under-switch" inert={switching || restartRequired || trezorPrompt}>
-        {switchRefusal ? (
+        {leaving ? (
+          <ClosingView />
+        ) : switchRefusal ? (
           <StoreRefusalScreen refusal={switchRefusal.refusal} recoveryNetwork={switchRefusal.network} retrying={false}
             onReopen={() => void bootAgain()} onBack={() => void bootAgain()} />
         ) : firstRun ? (

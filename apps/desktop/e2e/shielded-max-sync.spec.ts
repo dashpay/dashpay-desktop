@@ -149,11 +149,14 @@ test.describe("Pay from Shielded: Max", () => {
   test("Max to a Dash address includes the withdrawal and payment fees", async ({ page }) => {
     await openPay(page, "funded");
     await page.getByTestId("pay-address").fill("yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf");
+    // What each balance can pay is read for the tiles; Max itself asks for no withdrawal by itself.
+    await expect(page.getByTestId("pay-from-auto-balance")).toHaveText(/\d/);
+    const read = await callsOf(page, "unshield_quote");
     await page.getByTestId("pay-max").click();
     await expect(page.getByTestId("pay-amount")).toHaveValue("1.24684808");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     expect(await callsOf(page, "shielded_send_quote")).toBe(0);
-    expect(await callsOf(page, "unshield_quote")).toBe(0);
+    expect(await callsOf(page, "unshield_quote")).toBe(read);
     expect(await callsOf(page, "send_route_quote")).toBeGreaterThanOrEqual(2);
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-route-total")).toContainText("1.25");

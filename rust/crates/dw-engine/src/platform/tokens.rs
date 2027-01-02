@@ -606,7 +606,8 @@ impl DashPay {
     /// the tokens and balances then within that for each `RESOLVE_AT_ONCE` tokens and
     /// once more, else `platform.timeout`. Each read's quorum waits share one
     /// deadline, [`INTERACTIVE_QUORUM_WAIT`](super::trust::INTERACTIVE_QUORUM_WAIT)
-    /// per round counted from that read's start.
+    /// per round counted from that read's start. A close ends the read of the
+    /// tokens and balances (`network_not_open`), not the pool's.
     pub async fn token_balances(
         &self,
         identity: Option<String>,
@@ -620,15 +621,18 @@ impl DashPay {
             .await?;
         let rounds = list.len().div_ceil(RESOLVE_AT_ONCE) + 1;
         let rows = self
-            .token_read(rounds, move |_session, manager, wallet| async move {
-                if let Some(id) = id {
-                    wallet_identity(&wallet, id).await?;
-                }
-                #[cfg(test)]
-                if let Some(net) = test_net(&_session) {
-                    return balances(&*net, id, &list).await;
-                }
-                balances(&SdkTokens(manager.sdk_arc()), id, &list).await
+            .token_read(rounds, move |session, manager, wallet| async move {
+                let read = async {
+                    if let Some(id) = id {
+                        wallet_identity(&wallet, id).await?;
+                    }
+                    #[cfg(test)]
+                    if let Some(net) = test_net(&session) {
+                        return balances(&*net, id, &list).await;
+                    }
+                    balances(&SdkTokens(manager.sdk_arc()), id, &list).await
+                };
+                session.unless_closed(read).await?
             })
             .await?;
         let watches = rows

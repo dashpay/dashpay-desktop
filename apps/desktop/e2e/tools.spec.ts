@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { CommandName } from "../src/api/generated/commands";
 import { seriousAxeViolations } from "./axe";
-import { authorize as answerGrant, createUnsignedFromDetails, fixtureUrl, fontsReady, openToolsTab as tools, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
+import { authorize as answerGrant, createUnsignedFromDetails, fixtureUrl, fontsReady, openToolsTab as tools, FUNCTIONAL_THEMES, trackPageErrors, type Theme, sendFromDash } from "./helpers";
 import { PAYEE } from "./wallet";
 
 // U-05: Tools ▸ Information, Console, Peers, Repair, Address Book, Sign/Verify, PSBT and Coin
@@ -474,6 +474,37 @@ test.describe("PSBT", () => {
     expect(await world(page, (w) => w.tools.broadcasts.length)).toBe(1);
   });
 
+  test("a PSBT whose coin is not free says why, and can be tried again", async ({ page }) => {
+    await open(page);
+    await tools(page, "psbt");
+    const refuse = (psbt: string, code: string | undefined) =>
+      page.evaluate(([p, c]) => { window.__dwFixture!.world.tools.psbts[p!]!.refused = c as never; }, [psbt, code]);
+    await page.getByTestId("psbt-paste").fill(UNSIGNED);
+    await page.getByTestId("psbt-load-text").click();
+    await refuse(UNSIGNED, "psbt.coin_held");
+    await page.getByTestId("psbt-sign").click();
+    await authorize(page);
+    await expect(page.getByTestId("psbt-error")).toHaveText("The wallet is holding one of this payment's coins, so it can't be signed now.");
+
+    await page.getByTestId("psbt-paste").fill(COMPLETE);
+    await page.getByTestId("psbt-load-text").click();
+    for (const [code, why] of [
+      ["psbt.coin_held", "The wallet is holding one of this payment's coins, so it can't be sent now. If this payment is pending in Activity, use Resend there."],
+      ["psbt.coin_spent", "Another payment already spent one of this payment's coins, so it can't be sent."],
+      ["psbt.coin_in_use", "Another payment that isn't confirmed yet uses one of this payment's coins, so only one of them can go through. To send this one instead, abandon the other one in Activity first."],
+      ["psbt.coin_in_use_no_abandon", "Another payment that isn't confirmed yet uses one of this payment's coins, so this one can't be sent now."],
+    ] as const) {
+      await refuse(COMPLETE, code);
+      await page.getByTestId("psbt-broadcast").click();
+      await expect(page.getByTestId("psbt-error")).toHaveText(`Transaction broadcast failed: ${why}`);
+      await expect(page.getByTestId("psbt-broadcast")).toBeEnabled();
+    }
+    expect(await world(page, (w) => w.tools.broadcasts.length)).toBe(0);
+    await refuse(COMPLETE, undefined);
+    await page.getByTestId("psbt-broadcast").click();
+    await expect(page.getByTestId("psbt-message")).toContainText("Transaction broadcast successfully!");
+  });
+
   test("D40: a broadcast in flight holds every tab, and the same payment with other PSBT fields is not broadcast again", async ({ page }) => {
     await open(page);
     // The same unsigned transaction and signatures with an extra PSBT field: another base64.
@@ -528,6 +559,7 @@ test.describe("PSBT", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await page.getByTestId("pay-continue").click();
@@ -545,6 +577,7 @@ test.describe("PSBT", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await expect(page.getByTestId("pay-continue")).toBeEnabled();
     await page.getByTestId("pay-continue").click();
@@ -570,6 +603,7 @@ test.describe("PSBT", () => {
     await open(page);
     await page.getByTestId("sidebar-pay").click();
     await page.getByTestId("pay-address").fill(PAYEE);
+    await sendFromDash(page);
     await page.getByTestId("pay-amount").fill("0.5");
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-confirm-send")).toBeEnabled();

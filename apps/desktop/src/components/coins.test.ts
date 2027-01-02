@@ -28,7 +28,7 @@ const coin = (vout: number, coinjoinRounds: number | null): Utxo => ({
   assetLockSpendable: true,
   excluded: null,
   pendingUnproven: false,
-  receivedUnconfirmed: false,
+  dustLocked: false, masternodeHeld: false, receivedUnconfirmed: false,
 });
 
 const rowsOf = (coins: Utxo[], why = notSelectable, selected: string[] = []) => {
@@ -73,7 +73,7 @@ describe("coin status (#1684)", () => {
     expect(listed.map((row) => row.includes("disabled"))).toEqual([true, false, true, true, false]);
     expect(listed[1]).toContain("4 mixing rounds");
     // Its row doesn't explain another status than the one it shows.
-    const waiting = [coin(0, 4), { ...coin(1, 4), pendingUnproven: true }].map((u) => ({ ...u, receivedUnconfirmed: true }));
+    const waiting = [coin(0, 4), { ...coin(1, 4), pendingUnproven: true }].map((u) => ({ ...u, dustLocked: false, receivedUnconfirmed: true }));
     for (const row of rowsOf(waiting, notPayable)) expect(row).not.toMatch(/waits for the payment|isn&#x27;t spendable/);
     expect(rowsOf(waiting)[0]).toContain("waits for the payment");
     expect(rowsOf(waiting)[1]).toContain("isn&#x27;t spendable");
@@ -90,19 +90,20 @@ describe("coin status (#1684)", () => {
     const restored = { ...coin(1, 4), coinjoinAccount: false, assetLockSpendable: false };
     const unknownRounds = { ...restored, outpoint: { ...plain.outpoint, vout: 2 }, coinjoinRounds: null };
     const change = { ...coin(3, null), confirmations: 0, isChange: true, assetLockSpendable: false };
-    const received = { ...coin(4, null), confirmations: 0, receivedUnconfirmed: true, assetLockSpendable: false };
+    const received = { ...coin(4, null), confirmations: 0, dustLocked: false, receivedUnconfirmed: true, assetLockSpendable: false };
     const locked = { ...coin(5, null), userLocked: true, spendable: false, assetLockSpendable: false };
-    const coins = [plain, restored, unknownRounds, change, received, locked];
+    const small = { ...coin(6, null), amount: 14_900, assetLockSpendable: false };
+    const coins = [plain, restored, unknownRounds, change, received, locked, small];
     const listed = rowsOf(coins, notShieldable);
-    const says = ["CoinJoin coin", "Not locked yet", "Locked"];
-    expect(listed.map((row) => says.find((s) => row.includes(s)))).toEqual([undefined, "CoinJoin coin", "CoinJoin coin", "Not locked yet", "Not locked yet", "Locked"]);
-    expect(listed.map((row) => row.includes("disabled"))).toEqual([false, true, true, true, true, true]);
+    const says = ["CoinJoin coin", "Not locked yet", "Locked", "Too small to cover the fee"];
+    expect(listed.map((row) => says.find((s) => row.includes(s)))).toEqual([undefined, "CoinJoin coin", "CoinJoin coin", "Not locked yet", "Not locked yet", "Locked", "Too small to cover the fee"]);
+    expect(listed.map((row) => row.includes("disabled"))).toEqual([false, true, true, true, true, true, true]);
     // The tooltip of a normal payment says that this coin pays, only later: not true here.
     expect(listed[4]).not.toContain("waits for the payment");
     // One ticked before the address was entered can still be unticked.
     expect(rowsOf(coins, notShieldable, coins.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`)).some((row) => row.includes("disabled"))).toBe(false);
     // A normal payment takes all but the locked one.
-    expect(rowsOf(coins, notPayable).map((row) => row.includes("disabled"))).toEqual([false, false, false, false, false, true]);
+    expect(rowsOf(coins, notPayable).map((row) => row.includes("disabled"))).toEqual([false, false, false, false, false, true, false]);
   });
 });
 
