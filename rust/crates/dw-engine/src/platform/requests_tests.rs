@@ -2881,9 +2881,9 @@ fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
         nonce,
         revision,
     };
-    let enable_beside = |all: &[HeldNonce]| {
+    let enable_at = |state: u64, all: &[HeldNonce]| {
         let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        f.net.nonces.lock().unwrap().insert(id(ME), (state, 9));
         let sign = &f.s.platform.app_sign;
         sign.keep(f.wallet, id(BOB), kept(1, 5, None));
         all.iter().for_each(|k| sign.keep(f.wallet, id(ME), *k));
@@ -2893,6 +2893,7 @@ fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
         assert_eq!(f.unused(&grant), done.is_err());
         done.map(|()| signed).map_err(|e| e.code())
     };
+    let enable_beside = |all: &[HeldNonce]| enable_at(4, all);
     let pending = Err("credits.move_pending");
     assert_eq!(enable_beside(&[kept(2, 5, None)]), pending);
     assert_eq!(enable_beside(&[kept(2, 5, Some(2))]), pending);
@@ -2904,6 +2905,10 @@ fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
     let elsewhere = [kept(2, 4, None), kept(3, 6, None), kept(4, 7, Some(1))];
     assert_eq!(enable_beside(&elsewhere), Ok(vec![5]));
     assert_eq!(enable_beside(&[kept(2, 5, Some(1))]), Ok(vec![5]));
+    // Another device's write left the kept change's nonce free below its own.
+    let left = taken(4, 6);
+    assert_eq!(enable_at(left, &[kept(2, 5, Some(1))]), Ok(vec![5]));
+    assert_eq!(enable_at(left, &[kept(2, 5, None)]), Ok(vec![7]));
 }
 
 /// A failed update whose keys are there proves nothing about its own nonce:
