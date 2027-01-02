@@ -1613,6 +1613,12 @@ impl MoveRecord {
             .max_by_key(|m| (m.at, m.id.clone()))
     }
 
+    /// Whether it was done on a test network before that was started over: it
+    /// says nothing of what happened on this one.
+    pub(crate) fn on_old_chain(&self) -> bool {
+        self.seen_at == Some(OLD_CHAIN)
+    }
+
     /// Its inputs at their signed nonces: two moves with one key cannot
     /// both execute.
     pub(crate) fn key(&self) -> Vec<(String, u32)> {
@@ -2151,7 +2157,7 @@ fn restarted(network: Network, last: u64, moves: &[MoveRecord], seen: &Seen) -> 
 /// planned on its successor was too.
 fn took_on_old_chain(moves: &[MoveRecord], address: &str, nonce: u32) -> bool {
     (moves.iter())
-        .filter(|m| m.seen_at == Some(OLD_CHAIN))
+        .filter(|m| m.on_old_chain())
         .flat_map(|m| &m.inputs)
         .any(|i| i.address == address && i.nonce == nonce)
 }
@@ -2163,16 +2169,19 @@ async fn started_over(
     net: &impl MoveNet,
     wallet: WalletId,
     (store, moves): (&Store, &[MoveRecord]),
-    (addresses, seen): (BTreeSet<PlatformAddress>, &Seen),
+    (pool, seen): (&BTreeMap<PlatformAddress, DerivationPath>, &Seen),
 ) -> Result<bool, PlatformError> {
+    let network = session.vault.network();
+    if network == Network::Mainnet {
+        return Ok(false);
+    }
     let Some(last) = store.baseline().await?.map(|b| b.height) else {
         return Ok(false);
     };
-    let network = session.vault.network();
     if !restarted(network, last, moves, seen) {
         return Ok(false);
     }
-    let again = read(session, net, wallet, addresses, None).await;
+    let again = read(session, net, wallet, covered(pool, moves), None).await;
     Ok(again.is_ok_and(|again| restarted(network, last, moves, &again)))
 }
 
@@ -2943,7 +2952,7 @@ fn exit_possible(
 /// of an [`OLD_CHAIN`] says nothing of this one's nonces.
 fn behind(moves: &[MoveRecord], seen: &Seen) -> Result<(), PlatformError> {
     let stale = (moves.iter())
-        .filter(|m| m.state == PlatformActivityState::Done && m.seen_at != Some(OLD_CHAIN))
+        .filter(|m| m.state == PlatformActivityState::Done && !m.on_old_chain())
         .flat_map(|m| &m.inputs)
         .any(|i| seen.nonce(&i.address).is_some_and(|n| n < i.nonce));
     if stale {
@@ -4113,14 +4122,16 @@ async fn observe(
     if over {
         baseline = None;
         for m in moves.iter_mut() {
+            // One made on the new chain already has its nonces used there.
+            let old = (m.inputs.iter()).any(|i| seen.nonce(&i.address).is_none_or(|n| n < i.nonce));
             let done = m.state == PlatformActivityState::Done;
-            if done {
+            if done && old {
                 m.seen_at = Some(OLD_CHAIN);
             }
             for input in &mut m.inputs {
-                if done {
+                if done && old {
                     input.unseen = 0;
-                } else {
+                } else if !done {
                     // What it held on the old chain says nothing of this one.
                     input.before = 0;
                 }
@@ -4477,7 +4488,11 @@ async fn activity_with(
     let completed = reconcile(&store, &mut funds, &ev, &held).await?;
     let (mut shielded, settled) = from_shielded(session, wallet_id, &store).await?;
     let pool = pool(wallet).await?;
-    let reading = read(session, net, wallet_id, covered(&pool, &moves), None);
+    let reading = async {
+        let seen = read(session, net, wallet_id, covered(&pool, &moves), None).await?;
+        let over = started_over(session, net, wallet_id, (&store, &moves), (&pool, &seen)).await;
+        Ok::<_, PlatformError>((seen, over))
+    };
     let ends_at_close = ends_at_close
         && !unsettled(&moves, &funds, &shielded)
         && !store
@@ -4495,9 +4510,8 @@ async fn activity_with(
         reading.await
     };
     let observed = match seen {
-        Ok(seen) => {
-            let read = (covered(&pool, &moves), &seen);
-            let over = started_over(session, net, wallet_id, (&store, &moves), read).await?;
+        Ok((seen, over)) => {
+            let over = over?;
             let exits = exits(session, net, &moves, &seen).await;
             let docs = documents(session, net, &moves, &seen).await;
             let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
@@ -5592,6 +5606,7 @@ fn retry_decision<'m>(
             (moves.iter())
                 .find(|m| {
                     m.state == PlatformActivityState::Done
+                        && !m.on_old_chain()
                         && m.key() == held.key()
                         && m.terms() == held.terms()
                 })
