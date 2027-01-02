@@ -418,6 +418,31 @@ function Show([string] $re, [int] $seconds = 30) {
     Start-Sleep -Milliseconds 400
     return (@(Texts $e | Where-Object { [regex]::IsMatch($_, $re) }) + @(Texts $e))[0]
 }
+# The copy must follow stable releases: on the candidate track it would be offered a newer candidate instead of $UpdateTo.
+# Only a release candidate's build has the switch; the line below it is always there and names the track in use.
+function StableTrack {
+    $line = WaitFor '^Checks GitHub (daily|every 6 hours)\.$' 30
+    if (Hit $line 'every 6 hours') { throw 'this copy follows release candidates ("Checks GitHub every 6 hours."): turn off "Get release candidates" before this test' }
+    $named = @(Elements | Where-Object { Hit $_ '^Get release candidates$' })
+    if (-not $named.Count) { return 'follows stable releases, no candidate switch in this build' }
+    $states = @(foreach ($e in $named) {
+        $o = $null
+        if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$o)) { "$($o.Current.ToggleState)" }
+    })
+    if (-not $states.Count) { throw 'the switch "Get release candidates" is there, but its state cannot be read' }
+    if (@($states | Where-Object { $_ -ne 'Off' }).Count) { throw "`"Get release candidates`" is $($states -join ', '), not Off: turn it off before this test" }
+    'follows stable releases, "Get release candidates" is off'
+}
+# Settings > About: asks for an update and takes no other offer than $UpdateTo.
+function CheckOffer {
+    Press '^Settings$' 30
+    Press '^About$' 30
+    [void](StableTrack)
+    Press '^Check for updates$' 60 'ControlType.Button'
+    $offer = Show '^DashPay Desktop (\S+ is available|is up to date)\.$' 120
+    if ($offer -cne "DashPay Desktop $UpdateTo is available.") { throw "the app says '$offer', not that $UpdateTo is available: nothing was installed" }
+    "$offer $(StableTrack)"
+}
 # Outgoing connections of the installed app only; the stand-in on this machine is not affected.
 function Block-Network {
     Set-NetFirewallProfile -All -Enabled True
@@ -463,10 +488,7 @@ if ($UpdateTo) {
         "$($script:before); $rows"
     }
     Step 'update-offer' {
-        Press '^Settings$' 30
-        Press '^About$' 30
-        Press '^Check for updates$' 60 'ControlType.Button'
-        Show "^DashPay Desktop $([regex]::Escape($UpdateTo)) is available\.$" 120
+        CheckOffer
     }
     # The served installer trickles while $SlowFile exists (ci/update-test/serve-as-latest.py).
     if ($SlowFile) {
@@ -492,10 +514,7 @@ if ($UpdateTo) {
             "ended at '$seen'; still $file; it shows $after, $($script:before) before; $(Write-Rows 'killed')"
         }
         Step 'update-offer-again' {
-            Press '^Settings$' 30
-            Press '^About$' 30
-            Press '^Check for updates$' 60 'ControlType.Button'
-            Show "^DashPay Desktop $([regex]::Escape($UpdateTo)) is available\.$" 120
+            CheckOffer
         }
     }
     Step 'update-install' {
