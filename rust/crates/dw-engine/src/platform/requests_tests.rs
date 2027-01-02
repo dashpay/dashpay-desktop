@@ -3055,38 +3055,59 @@ fn enabling_keys_beside_a_disconnect() {
     assert_eq!(signed(), [5]);
 }
 
-/// A retired Disconnect's nonce that another write left free is taken too, before
-/// the next one, unless a request kept in DashPay Sign holds it. Mutant: sign at
-/// the next one.
+/// The same with a retired Disconnect, by its nonce: it gives that up to the next
+/// one to a key change that shares no other's, and is in nobody's way where one
+/// does. Above the next one, which no record of it is, it counts for nothing.
+/// Mutants: sign at the next one; take one above it.
 #[test]
-fn enabling_keys_takes_a_retired_disconnects_nonce_left_free() {
+fn enabling_keys_beside_a_retired_disconnect_and_a_kept_request() {
     use super::super::app_sign::HeldNonce;
-    for held in [false, true] {
-        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-        let conflict = serde_json::json!({
-            "transition_hash": "", "nonce": 5, "observed_tip": 6, "observed_height": 9,
-        });
-        put_disconnect(&f, serde_json::Value::Null, conflict);
-        f.net
-            .nonces
-            .lock()
-            .unwrap()
-            .insert(id(ME), (taken(4, 6), 9));
-        if held {
-            let other = HeldNonce {
-                transition_hash: [2; 32],
-                nonce: 5,
-                revision: None,
-            };
-            f.s.platform.app_sign.keep(f.wallet, id(ME), other);
-        }
-        let grant = f.grant(KEY_UPDATE_CREDITS);
-        if held {
-            assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
-            assert!(f.unused(&grant));
-        } else {
-            f.enable_keys(&grant).unwrap();
-            assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5]);
+    // Platform took 4, 6 and 7, so 5 is free and 8 is next.
+    let state = taken(taken(4, 6), 7);
+    let wait = Err("credits.move_pending");
+    let (same, other) = (Some(1), None);
+    let kept = [
+        None,
+        Some((same, 5)),
+        Some((same, 8)),
+        Some((same, 9)),
+        Some((other, 5)),
+        Some((other, 8)),
+        Some((other, 9)),
+    ];
+    let table = [
+        (None, 5, [Ok(5), Ok(5), Ok(8), wait, wait, Ok(5), Ok(5)]),
+        (None, 8, [Ok(8), Ok(5), Ok(8), wait, Ok(8), wait, Ok(8)]),
+        (None, 9, [Ok(8), Ok(5), Ok(8), wait, Ok(8), wait, Ok(8)]),
+        (Some(8), 5, [Ok(8), Ok(8), Ok(8), Ok(8), Ok(8), wait, Ok(8)]),
+        (Some(5), 8, [Ok(5), Ok(5), Ok(5), Ok(5), wait, Ok(5), Ok(5)]),
+    ];
+    for (ours, disconnect, row) in table {
+        for (kept, want) in kept.into_iter().zip(row) {
+            let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+            f.net.nonces.lock().unwrap().insert(id(ME), (state, 9));
+            let conflict = serde_json::json!({
+                "transition_hash": "", "nonce": disconnect, "observed_tip": 7,
+                "observed_height": 9,
+            });
+            put_disconnect(&f, serde_json::Value::Null, conflict);
+            if let Some(k) = ours {
+                f.s.withdrawal_nonces.key_change_signed(id(ME), k);
+            }
+            if let Some((revision, nonce)) = kept {
+                let kept = HeldNonce {
+                    transition_hash: [2; 32],
+                    nonce,
+                    revision,
+                };
+                f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+            }
+            let grant = f.grant(KEY_UPDATE_CREDITS);
+            let done = f.enable_keys(&grant).map_err(|e| e.code());
+            let signed = f.net.add_keys_nonces.lock().unwrap().clone();
+            let case = format!("ours {ours:?}, Disconnect at {disconnect}, kept {kept:?}");
+            assert_eq!(done.map(|()| signed[0]), want, "{case}");
+            assert_eq!(f.unused(&grant), want.is_err(), "{case}");
         }
     }
 }

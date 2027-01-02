@@ -294,10 +294,13 @@ fn a_request_executes_once_in_any_order_of_writes() {
 
 /// Random orders of enabling keys, a key change an app asks for in DashPay Sign at
 /// the next nonce or a later one, kept there and sent at any time, a retired
-/// Disconnect and restarts, each write executing late, at any time or never: of one
-/// revision at most one key change is charged. Mutant: sign before a later one.
+/// Disconnect and restarts, each write executing late, at any time or never.
+/// Enabling adds no nonce beside a change of the same revision the session knows to
+/// be open, and no more changes of a revision are charged than nonces were approved
+/// for it. Mutant: sign before a later one.
 #[test]
-fn a_key_change_is_charged_once_in_any_order_of_writes() {
+fn enabling_keys_adds_no_charge_in_any_order_of_writes() {
+    type Nonces = BTreeMap<u64, BTreeSet<u64>>;
     for seed in 1..=8u64 {
         let mut sim = Sim::new();
         let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -308,8 +311,10 @@ fn a_key_change_is_charged_once_in_any_order_of_writes() {
             (random % n as u64) as usize
         };
         let mut kept: Option<HeldNonce> = None;
-        let mut charged = BTreeMap::<u64, u32>::new();
-        let mut execute = |sim: &mut Sim, n: usize| {
+        // By revision: the nonces approved, those this session knows, the charges.
+        let (mut approved, mut known) = (Nonces::new(), Nonces::new());
+        let mut charged = BTreeMap::<u64, usize>::new();
+        let mut execute = |sim: &mut Sim, n: usize, approved: &Nonces| {
             let revision = match &sim.flights[n] {
                 Flight::Keys((_, _, revision, _)) => Some(*revision),
                 _ => None,
@@ -322,24 +327,37 @@ fn a_key_change_is_charged_once_in_any_order_of_writes() {
             {
                 let times = charged.entry(revision).or_default();
                 *times += 1;
-                assert_eq!(*times, 1, "seed {seed}: revision {revision}");
+                let most = approved[&revision].len();
+                assert!(*times <= most, "seed {seed}: {times} of {most} charged");
             }
         };
         for _ in 0..60 {
-            let open = (sim.flights.iter()).any(|f| matches!(f, Flight::Keys(_)));
             match draw(9) {
                 0 | 1 => {
+                    let flights = sim.flights.len();
                     let _ = sim.enable();
+                    if let Some(Flight::Keys((_, nonce, revision, _))) = sim.flights.get(flights) {
+                        let state = sim.w.net.state();
+                        let open = known.entry(*revision).or_default();
+                        open.retain(|k| takes(state, *k, id(ME)));
+                        let adds = !open.is_empty() && !open.contains(nonce);
+                        assert!(!adds, "seed {seed}: {nonce} beside {open:?}");
+                        open.insert(*nonce);
+                        approved.entry(*revision).or_default().insert(*nonce);
+                    }
                 }
-                2 | 3 if kept.is_none() && !open => {
+                2 | 3 if kept.is_none() => {
                     sim.asked += 1;
+                    let revision = sim.w.f.net.revision(id(ME));
                     let change = HeldNonce {
                         transition_hash: [sim.asked; 32],
                         nonce: sim.next() + draw(3) as u64,
-                        revision: Some(sim.w.f.net.revision(id(ME)) + 1),
+                        revision: Some(revision + 1),
                     };
                     let sign = &sim.w.f.s.platform.app_sign;
                     sign.keep(sim.w.f.wallet, id(ME), change);
+                    approved.entry(revision).or_default().insert(change.nonce);
+                    known.entry(revision).or_default().insert(change.nonce);
                     kept = Some(change);
                 }
                 4 => {
@@ -349,22 +367,23 @@ fn a_key_change_is_charged_once_in_any_order_of_writes() {
                     let sent = (id(ME), change.nonce, revision, Vec::new());
                     sim.flights.push(Flight::Keys(sent));
                     let last = sim.flights.len() - 1;
-                    execute(&mut sim, last);
+                    execute(&mut sim, last, &approved);
                 }
                 5 => sim.disconnect(),
                 6 => {
                     sim.restart();
+                    known.clear();
                     kept = None;
                 }
                 _ if sim.flights.is_empty() => {}
                 _ => {
                     let n = draw(sim.flights.len());
-                    execute(&mut sim, n);
+                    execute(&mut sim, n, &approved);
                 }
             }
         }
         while !sim.flights.is_empty() {
-            execute(&mut sim, 0);
+            execute(&mut sim, 0, &approved);
         }
         assert!(!charged.is_empty(), "seed {seed} changed no key");
     }
