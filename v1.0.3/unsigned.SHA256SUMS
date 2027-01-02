@@ -1,0 +1,8 @@
+145667fdcf60d4ac5c244d7548724389b1f57dee37fdec0da628d3148c77c725  dashpay-desktop-1.0.3-linux-amd64.deb
+668810b6bc6b7539d8c7ca4242d26bda14ce9e3497866e055a1e4d678e9f79f2  dashpay-desktop-1.0.3-linux-x86_64.AppImage
+607f3e04e12768e7f19ac602a8b510dfe3730fd49ced8a392a4e600c818a7ef6  dashpay-desktop-1.0.3-linux-x86_64.flatpak
+a9da969f6630777143d53f74328139e14d17c3c70305fc41359d8003bdfedede  dashpay-desktop-1.0.3-macos-universal.dmg
+b277d5ce9f44725e350f8a257653043ebf7f0d613ad3b80022a0399573932101  dashpay-desktop-1.0.3-macos-unsigned.tar.gz
+ce83e11140cc599d557efb2ed4e59f2ff8d306af2dcb2b0fe4b788577dbc9d12  dashpay-desktop-1.0.3-sbom-npm.cdx.json
+dedb1cefd87df93ca4ef94933b16b9f94b5c5d289f203b9668988105cb62cacf  dashpay-desktop-1.0.3-sbom-rust.cdx.json
+9d3cf22c8bd5cdf6af9937394b5ac6ddf82517078b17303b77c0272e076f27ff  dashpay-desktop-1.0.3-windows-x64-setup.exe
