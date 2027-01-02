@@ -2068,6 +2068,7 @@ pub enum CreditsError {
 }
 impl From<ShieldedError> for CreditsError;
 impl CreditsError {
+    pub fn tells_of_an_earlier_one(&self) -> bool;
     pub fn code(&self) -> &'static str;
     pub fn platform(&self) -> Option<&PlatformError>;
 }
