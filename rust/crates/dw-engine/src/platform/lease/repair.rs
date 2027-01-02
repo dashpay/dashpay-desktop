@@ -498,7 +498,10 @@ impl NetworkSession {
 /// the step's locks `rows` (module doc, "Which coins"): one unmixed coin of
 /// each lock not already conflicted, and more unmixed coins while those don't
 /// pay the fee; or one denomination of each such lock; or every live input
-/// of a step whose locks are of both kinds. A lock none of whose inputs is
+/// of a step whose locks are of both kinds. The locks with the fewest coins to
+/// choose from come first, and a coin that conflicts with more of them is taken
+/// before another: whatever the order of `rows`, a coin the step can't do
+/// without is there before one it could. A lock none of whose inputs is
 /// left is refused. Of `paid_back`, the coins an earlier self-spend of the
 /// step took, a lock's is taken again: an abandoned one may still confirm,
 /// and then not both.
@@ -510,7 +513,19 @@ fn funding_repair_coins<'a>(
     let coin = |o: &OutPoint| send.iter().find(|c| c.utxo.outpoint == *o);
     let mut unmixed: Vec<&crate::coins::WalletCoin> = Vec::new();
     let mut denominations = HashSet::new();
-    for (txid, inputs) in rows {
+    let settles = |c: &crate::coins::WalletCoin| {
+        let of = |(_, inputs): &&(_, Vec<OutPoint>)| inputs.contains(&c.utxo.outpoint);
+        rows.iter().filter(of).count()
+    };
+    let mut rows: Vec<_> = rows.iter().collect();
+    rows.sort_by_key(|(txid, inputs)| {
+        let choices = (inputs.iter().filter_map(coin))
+            .filter(|c| usable(c))
+            .count();
+        let again = inputs.iter().any(|o| paid_back.contains(o));
+        (!again, choices, *txid)
+    });
+    for (txid, inputs) in &rows {
         let live: Vec<_> = inputs.iter().filter_map(coin).collect();
         let again: Vec<_> = (inputs.iter().filter(|o| paid_back.contains(o))).collect();
         if live.is_empty() || again.iter().any(|o| coin(o).is_none()) {
@@ -520,11 +535,15 @@ fn funding_repair_coins<'a>(
             match live.iter().any(|c| !c.counted_denomination) {
                 _ if !again.is_empty() => again.into_iter().filter_map(coin).copied().collect(),
                 true => (live.iter().filter(|c| !c.counted_denomination))
-                    .max_by_key(|c| (usable(c), c.utxo.value()))
+                    .max_by_key(|c| (usable(c), settles(c), c.utxo.value()))
                     .map(|c| **c)
                     .into_iter()
                     .collect(),
-                false => vec![*live[0]],
+                false => (live.iter().rev())
+                    .max_by_key(|c| (usable(c), settles(c)))
+                    .map(|c| **c)
+                    .into_iter()
+                    .collect(),
             };
         let conflicted = (unmixed.iter().map(|c| &c.utxo.outpoint))
             .chain(&denominations)
@@ -800,19 +819,75 @@ mod tests {
     }
 
     /// F-D: an older build's locks of both kinds are repaired through the
-    /// live inputs of the step's locks, in either row order.
+    /// live inputs of the step's locks.
     #[test]
     fn locks_of_both_kinds_take_their_inputs() {
-        for rows in [
-            [row(1, &[1, 4]), row(2, &[4])],
-            [row(1, &[1]), row(2, &[4])],
-            [row(2, &[4]), row(1, &[1])],
+        let rows = [row(1, &[1]), row(2, &[4])];
+        assert_eq!(picked(&wallet(), &rows).unwrap(), [1, 4]);
+    }
+
+    /// Where one coin conflicts with every lock it goes alone, whichever lock
+    /// comes first (#3396).
+    #[test]
+    fn a_coin_that_every_lock_spent_goes_alone() {
+        for (rows, only) in [
+            ([row(1, &[1, 4]), row(2, &[4])], 4),
+            ([row(1, &[1, 2]), row(2, &[1])], 1),
+            ([row(1, &[4, 5]), row(2, &[5])], 5),
+            // Neither has only one, and the larger coin settles one.
+            ([row(1, &[1, 2]), row(2, &[1, 3])], 1),
         ] {
-            assert_eq!(picked(&wallet(), &rows).unwrap(), [1, 4], "{rows:?}");
+            let mut coins = [wallet(), vec![coin(3, false)]].concat();
+            coins[1].utxo.txout.value += 1;
+            let turned = [rows[1].clone(), rows[0].clone()];
+            assert_eq!(picked(&coins, &rows).unwrap(), [only], "{rows:?}");
+            assert_eq!(picked(&coins, &turned).unwrap(), [only], "{turned:?}");
         }
-        // The first one's denomination conflicts with the other too.
-        let rows = [row(2, &[4]), row(1, &[1, 4])];
-        assert_eq!(picked(&wallet(), &rows).unwrap(), [4]);
+    }
+
+    /// Whatever the locks, their order changes nothing, and every one of them
+    /// loses a coin it can't confirm without, or the user locked all it has: the
+    /// caller refuses that.
+    #[test]
+    fn the_order_of_the_locks_changes_nothing() {
+        let mut seed = 5u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        for _ in 0..2_000 {
+            let coins: Vec<WalletCoin> = (1..=6)
+                .map(|n| {
+                    let mut coin = coin(n, next(2) == 0);
+                    coin.utxo.txout.value += next(50) * 1_000;
+                    coin.user_locked = next(6) == 0;
+                    coin
+                })
+                .collect();
+            let mut rows: Vec<_> = (1..=2 + next(3) as u8)
+                .map(|n| {
+                    let inputs: Vec<u8> = (1..=6).filter(|_| next(3) == 0).collect();
+                    row(n, if inputs.is_empty() { &[1] } else { &inputs })
+                })
+                .collect();
+            let sorted = |rows: &[(Txid, Vec<OutPoint>)]| {
+                let mut taken = picked(&coins, rows).unwrap();
+                taken.sort_unstable();
+                taken
+            };
+            let taken = sorted(&rows);
+            for (_, inputs) in &rows {
+                let locked = |o: &OutPoint| coins[usize::from(o.txid[0]) - 1].user_locked;
+                assert!(
+                    inputs.iter().any(|o| taken.contains(&o.txid[0])) || inputs.iter().all(locked),
+                    "{taken:?} leaves {inputs:?}"
+                );
+            }
+            rows.reverse();
+            assert_eq!(sorted(&rows), taken, "{rows:?}");
+            rows.rotate_left(1);
+            assert_eq!(sorted(&rows), taken, "{rows:?}");
+        }
     }
 
     /// F-D: the fallback takes no spent and no user-locked input.
