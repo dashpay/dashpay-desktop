@@ -260,6 +260,13 @@ Tauri's config does not reach:
 - **Text size.** `device_info.textScale` is the Dynamic Type scale; the phone
   layout follows it up to 1.5× (`MAX_TEXT_SCALE` in `app/device.ts`), past
   which its fixed bars and sheets no longer fit.
+- **Hardware keyboard.** A PIN can be typed on one (an iPad's, or the Mac's in
+  iPhone Mirroring). iOS hands its keys to the key window's first responder
+  only. After a launch tao's window is not key, and in the background the plugin
+  ends editing (`snapshotBackground`), so until a touch a lock screen got none.
+  `takeKeys` (`Keyboard.swift`) makes the window key and the web view first
+  responder as the launch screen goes and as the return's cover lifts, but not
+  while a field has the focus: the on-screen keyboard would come back up.
 - **Paste.** WKWebView answers `navigator.clipboard.readText()` with the
   system Paste bubble; `device_info.capabilities.pasteText` says so on iOS.
 - **Launch.** The launch screen, the web view and its parent are

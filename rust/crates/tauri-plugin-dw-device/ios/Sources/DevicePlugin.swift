@@ -166,6 +166,7 @@ class DevicePlugin: Plugin, UIGestureRecognizerDelegate, WKScriptMessageHandler 
     DispatchQueue.main.async {
       self.markCaptured()
       self.uncoverLaunch()
+      self.takeKeys()
       invoke.resolve()
     }
   }
