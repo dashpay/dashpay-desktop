@@ -61,23 +61,23 @@ describe("fixture settings engine", () => {
   it("removes a wallet only with its wipe grant", async () => {
     install("two-wallets");
     const reveal = await cmd.authorize({ kind: "revealSecret" }, W2, PASS);
-    await expect(cmd.removeWallet(W2, reveal.id)).rejects.toMatchObject({ code: "vault.grant_invalid" });
+    await expect(cmd.removeWallet(W2, reveal.id, [])).rejects.toMatchObject({ code: "vault.grant_invalid" });
     const wipeOfOther = await cmd.authorize({ kind: "wipe" }, W, PASS);
-    await expect(cmd.removeWallet(W2, wipeOfOther.id)).rejects.toMatchObject({ code: "vault.grant_invalid" });
+    await expect(cmd.removeWallet(W2, wipeOfOther.id, [])).rejects.toMatchObject({ code: "vault.grant_invalid" });
     const wipe = await cmd.authorize({ kind: "wipe" }, W2, PASS);
-    await cmd.removeWallet(W2, wipe.id);
+    await cmd.removeWallet(W2, wipe.id, []);
     expect((await cmd.walletLoadStates()).map((w) => w.walletId)).toEqual([W]);
     expect((await cmd.lockStatus()).walletsWithSecrets).toEqual([W]);
-    await expect(cmd.removeWallet(W2, wipe.id)).rejects.toMatchObject({ code: "wallet_not_found" });
+    await expect(cmd.removeWallet(W2, wipe.id, [])).rejects.toMatchObject({ code: "wallet_not_found" });
   });
 
   it("removes only a loaded wallet, as the engine's require_wallet", async () => {
     install("two-wallets");
     await cmd.unloadWallet(W2);
     const wipe = await cmd.authorize({ kind: "wipe" }, W2, PASS);
-    await expect(cmd.removeWallet(W2, wipe.id)).rejects.toMatchObject({ code: "wallet_not_found" });
+    await expect(cmd.removeWallet(W2, wipe.id, [])).rejects.toMatchObject({ code: "wallet_not_found" });
     await cmd.loadWallet(W2);
-    await cmd.removeWallet(W2, wipe.id);
+    await cmd.removeWallet(W2, wipe.id, []);
   });
 
   it("renames within 1 to 64 characters and clears on empty or whitespace", async () => {
@@ -145,7 +145,7 @@ describe("fixture settings engine", () => {
     await expect(cmd.restoreBackup(dest, "wrong")).rejects.toMatchObject({ code: "backup.wrong_passphrase" });
     await expect(cmd.restoreBackup(dest, FIXTURE_PASSPHRASE)).rejects.toMatchObject({ code: "backup.already_exists", data: { kind: "wallet", walletId: W } });
     const wipe = await cmd.authorize({ kind: "wipe" }, W, PASS);
-    await cmd.removeWallet(W, wipe.id);
+    await cmd.removeWallet(W, wipe.id, []);
     expect(await cmd.restoreBackup(dest, FIXTURE_PASSPHRASE)).toEqual([W]);
     expect((await cmd.lockStatus()).walletsWithSecrets).toEqual([W]);
   });
@@ -307,7 +307,7 @@ describe("fixture vault credential", () => {
   it("destroys the vault only once it holds no secrets, with its passphrase", async () => {
     await expect(cmd.destroyVault(PASS)).rejects.toMatchObject({ code: "vault.not_empty" });
     const wipe = await cmd.authorize({ kind: "wipe" }, W, PASS);
-    await cmd.removeWallet(W, wipe.id);
+    await cmd.removeWallet(W, wipe.id, []);
     await expect(cmd.destroyVault({ kind: "unencrypted" })).rejects.toMatchObject({ code: "vault.credential_required" });
     await expect(cmd.destroyVault({ kind: "passphrase", passphrase: "wrong" })).rejects.toMatchObject({ code: "vault.wrong_passphrase" });
     expect(await cmd.destroyVault(PASS)).toMatchObject({ state: "noVault", encrypted: false, walletsWithSecrets: [] });

@@ -305,7 +305,7 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
     if (world.wallets.some((x) => x.summary.walletId === walletId)) throw fail("wallet_already_exists", "wallet already exists");
     const w = emptyWallet(walletId, name ?? `Wallet ${world.wallets.length + 1}`, name);
     if (phrase === null) {
-      w.summary = { ...w.summary, watchOnly: true, trezor, hasMnemonic: false };
+      w.summary = { ...w.summary, watchOnly: true, trezor, hasMnemonic: false, canHaveAccounts: false };
       const account = noIdentity();
       account.status = { kind: "noIdentity", reason: "watchOnly" };
       account.startup = { ...account.startup, startup: "notRun", readOnly: true, finishedAt: null };
@@ -438,17 +438,18 @@ export function settingsHandlers({ wallet, grant, useGrant, dpnsOf }: SettingsDe
       const used = [...numbers].filter(([, w]) => w.rows.length > 0).map(([i]) => i);
       if (index > Math.max(0, ...used) + 3) throw fail("empty_accounts", "the wallet's last accounts are still empty");
       const added = emptyWallet(accountIdOf(walletId, index), custom ?? `Account ${index + 1}`, custom);
-      added.summary = { ...added.summary, account: { walletId, index, walletName: of.customName ?? of.name } };
+      added.summary = { ...added.summary, canHaveAccounts: false, account: { walletId, index, walletName: of.customName ?? of.name } };
       world.wallets.push(added);
       world.lock = { ...world.lock, walletsWithSecrets: [...world.lock.walletsWithSecrets, added.summary.walletId].sort() };
       ctx.emit({ kind: "walletCreated", network: network(world), walletId: added.summary.walletId });
       return added.summary.walletId;
     },
-    remove_wallet: ({ walletId, grantId }, ctx) => {
+    remove_wallet: ({ walletId, grantId, accounts: named }, ctx) => {
       const { world } = ctx;
       wallet(world, walletId);
       const accounts = world.wallets.map((x) => x.summary).filter((s) => s.account?.walletId === walletId);
       const closed = accounts.find((s) => world.settings.closed.includes(s.walletId));
+      if (accounts.map((s) => s.walletId).sort().join() !== [...named].sort().join()) throw fail("accounts_changed", "the wallet's accounts are not the ones that were named");
       if (closed) throw fail("account_closed", `account ${closed.walletId} is closed`);
       if (!grant(world, grantId, walletId, ["wipe"])) throw fail("vault.grant_invalid", "grant invalid");
       const held = world.settings.removeRefusal;

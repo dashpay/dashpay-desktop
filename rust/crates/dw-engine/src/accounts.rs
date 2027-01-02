@@ -83,6 +83,14 @@ pub(crate) fn accounts_from(network: &DashNetwork) -> u32 {
 }
 
 impl NetworkSession {
+    /// The wallet `id` is an account of, while that one's phrase is here:
+    /// without it the account is a wallet of its own. A failed read shows
+    /// none.
+    pub(crate) fn account_shown(&self, db: &AppDb, id: WalletId) -> Option<AccountOf> {
+        (account_of(db, id).ok().flatten())
+            .filter(|of| self.vault.has_wallet_mnemonic(&of.wallet_id.0))
+    }
+
     pub(crate) async fn store_account_of(
         &self,
         id: WalletId,
@@ -166,10 +174,9 @@ impl NetworkSession {
             }
             let ids = this.account_ids(wallet).await?;
             let registered = this.wallets_here()?;
-            let index = (1..)
+            let (index, id) = (1..)
                 .zip(&ids)
                 .find(|(_, id)| !registered.contains(id) || !this.vault.has_wallet_secret(&id.0))
-                .map(|(index, _)| index)
                 .ok_or(EngineError::AccountLimit)?;
             let mut used = 0;
             for (below, id) in (1..index).zip(&ids) {
@@ -185,7 +192,13 @@ impl NetworkSession {
                 }
                 return Err(EngineError::EmptyAccounts);
             }
-            this.add_account_at(&held, wallet, index, name, true).await
+            // One that is here without its keys gets them back.
+            let here = registered.contains(id);
+            if here && this.require_wallet(id).is_err() {
+                return Err(EngineError::AccountClosed(id.to_string()));
+            }
+            let link = !here || this.whole_from(*id).await?;
+            this.add_account_at(&held, wallet, index, name, link).await
         })
         .await
     }
@@ -255,7 +268,8 @@ impl NetworkSession {
     }
 
     /// Whether any later restore finds wallet `id` used, whatever happened
-    /// since: a transaction in a ChainLocked block it scans, or an identity.
+    /// since: a transaction in a ChainLocked block it scans, or an identity
+    /// at an index its search reaches.
     /// Not a Shielded note: that a first pass marks one that was spent before
     /// it isn't shown. Of a closed wallet, what was known when it closed.
     async fn permanently_used(&self, id: WalletId) -> Result<bool, EngineError> {
@@ -272,7 +286,9 @@ impl NetworkSession {
                     && tx.context.block_info().is_some_and(|b| b.height() >= from)
             })
         });
-        Ok(mined || (self.identity_summaries(id)).is_ok_and(|found| !found.is_empty()))
+        // Only one that the restore's search gets to from index 0.
+        let found = self.identity_summaries(id).unwrap_or_default();
+        Ok(mined || crate::platform::any_restorable(found.iter().map(|i| i.index)))
     }
 
     /// Whether all that [`Self::permanently_used`] goes by was read for
@@ -353,16 +369,35 @@ impl NetworkSession {
             if !others.contains(&account) {
                 continue;
             }
-            if !self.vault.has_wallet_secret(&account.0) {
-                let link = self.whole_from(account).await?;
-                Box::pin(self.add_account_at(held, id, index, None, link)).await?;
-            } else if account_of(&appdb, account)?.is_none() && self.whole_from(account).await? {
-                let of = AccountOf {
-                    wallet_id: id,
-                    index,
-                };
-                self.store_account_of(account, of).await?;
+            // One that fails, as a closed one without keys does, keeps none
+            // of the others from theirs.
+            if let Err(e) = self.link_account(held, id, index, account).await {
+                tracing::warn!(wallet_id = %account, error = %e, "could not link an account to its wallet");
             }
+        }
+        Ok(())
+    }
+
+    /// Links `account`, here as `wallet`'s number `index`, and gives it its
+    /// keys back if it has none.
+    async fn link_account(
+        self: &Arc<Self>,
+        held: &Lifecycle<'_>,
+        wallet: WalletId,
+        index: u32,
+        account: WalletId,
+    ) -> Result<(), EngineError> {
+        if !self.vault.has_wallet_secret(&account.0) {
+            let link = self.whole_from(account).await?;
+            Box::pin(self.add_account_at(held, wallet, index, None, link)).await?;
+        } else if account_of(&self.live()?.appdb, account)?.is_none()
+            && self.whole_from(account).await?
+        {
+            let of = AccountOf {
+                wallet_id: wallet,
+                index,
+            };
+            self.store_account_of(account, of).await?;
         }
         Ok(())
     }
@@ -387,7 +422,14 @@ pub(crate) fn read_to_now(
     status: Option<&DashPayStatus>,
 ) -> bool {
     tip.is_some_and(|tip| scanned.is_some_and(|height| height >= tip))
-        && matches!(status, Some(DashPayStatus::NoIdentity { reason: None }))
+        && matches!(
+            status,
+            Some(
+                DashPayStatus::NoIdentity { reason: None }
+                    | DashPayStatus::Ready { .. }
+                    | DashPayStatus::ContestPending { .. }
+            )
+        )
 }
 
 /// Tests: runs with the step a wallet's removal has just done ("wiped",

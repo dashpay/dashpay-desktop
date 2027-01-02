@@ -185,7 +185,8 @@ fn a_hold_on_the_wallet_or_one_account_keeps_them_all() {
         }
         store_redrive(&engine, &session, all[held]);
         let grant = wipe(&session, wallet);
-        let removed = engine.block_on(session.remove_wallet(wallet, grant));
+        let named = all[1..].to_vec();
+        let removed = engine.block_on(session.remove_wallet_and_accounts(wallet, grant, named));
         assert!(
             matches!(&removed, Err(EngineError::ShieldedSpendHeld(_))),
             "{held}: {removed:?}"

@@ -88,12 +88,13 @@ export interface WalletRow {
   hasMnemonic: boolean | null;
   /** Its phrase came from elsewhere: it may have had accounts that aren't here. */
   restored: boolean;
+  canHaveAccounts: boolean;
   legacyIssued: boolean | null;
   account: WalletAccount | null;
 }
 
-/** Whether `row` can have accounts: it is open, its recovery phrase is here, and it isn't an account itself. */
-export const canHaveAccounts = (row: Pick<WalletRow, "loaded" | "hasMnemonic" | "watchOnly" | "account">) => row.loaded && !row.watchOnly && row.hasMnemonic === true && row.account === null;
+/** Whether accounts can be added to `row` now: the engine says which wallets can have them, and it must be open. */
+export const canHaveAccounts = (row: Pick<WalletRow, "loaded" | "canHaveAccounts">) => row.loaded && row.canHaveAccounts;
 
 const MAX_NAME = 64;
 
@@ -144,9 +145,9 @@ export class WalletsModel extends Model {
       this.rows = states
         ? states.map((s) => {
             const summary = open.get(s.walletId);
-            return { ...s, hasMnemonic: summary?.hasMnemonic ?? null, legacyIssued: summary?.legacyIssued ?? null, restored: summary?.restored ?? false };
+            return { ...s, hasMnemonic: summary?.hasMnemonic ?? null, legacyIssued: summary?.legacyIssued ?? null, restored: summary?.restored ?? false, canHaveAccounts: summary?.canHaveAccounts ?? false };
           })
-        : summaries.map(({ walletId, name, customName, dpnsUsername, watchOnly, trezor, hasMnemonic, legacyIssued, account, restored }) => ({ walletId, name, customName, dpnsUsername, loaded: true, loadOnStartup: true, watchOnly, trezor, trezorPath: paths.get(walletId) ?? null, hasMnemonic, legacyIssued, account, restored }));
+        : summaries.map(({ walletId, name, customName, dpnsUsername, watchOnly, trezor, hasMnemonic, legacyIssued, account, restored, canHaveAccounts }) => ({ walletId, name, customName, dpnsUsername, loaded: true, loadOnStartup: true, watchOnly, trezor, trezorPath: paths.get(walletId) ?? null, hasMnemonic, legacyIssued, account, restored, canHaveAccounts }));
       if (this.#readFailed) this.error = null;
       this.#readFailed = false;
     } catch (e) {
@@ -365,8 +366,9 @@ export class RemoveWalletModel extends Model {
     this.step = "working";
     this.changed();
     try {
-      await this.api.removeWallet(this.walletId, grant);
-      for (const id of [this.walletId, ...this.accounts.map((a) => a.walletId)]) forgetWalletLocalState(id);
+      const accounts = this.accounts.map((a) => a.walletId);
+      await this.api.removeWallet(this.walletId, grant, accounts);
+      for (const id of [this.walletId, ...accounts]) forgetWalletLocalState(id);
       this.step = "done";
     } catch (e) {
       this.api.revokeGrant(grant).catch(() => {});
@@ -374,7 +376,7 @@ export class RemoveWalletModel extends Model {
         this.held = WalletsText.removeHeld(e.data?.kind === "shieldedHold" ? e.data.reason : null);
         this.step = "held";
       } else {
-        this.error = failureText(e);
+        this.error = hasCode(e, "accounts_changed") ? t("accounts.remove.changed") : failureText(e);
         this.step = "confirm";
       }
     }

@@ -397,6 +397,7 @@ function wallet(variant: HistoryVariant, plainWords: boolean): FixtureWallet {
       hasMnemonic: true,
       account: null,
       restored: false,
+      canHaveAccounts: true,
       legacyIssued: false,
       raisedLookahead: false,
       hd: true,
@@ -833,7 +834,7 @@ function withAccounts(w: World): World {
   main.summary = { ...main.summary, name: "Wallet 1", customName: null };
   const account = (index: number, name: string, customName: string | null): FixtureWallet => {
     const made = index === 1 ? wallet("default", false) : emptyWallet("", "");
-    return { ...made, summary: { ...made.summary, walletId: accountIdOf(FIXTURE_WALLET_ID, index), name, customName, account: { walletId: FIXTURE_WALLET_ID, index, walletName: "Wallet 1" } } };
+    return { ...made, summary: { ...made.summary, walletId: accountIdOf(FIXTURE_WALLET_ID, index), name, customName, canHaveAccounts: false, account: { walletId: FIXTURE_WALLET_ID, index, walletName: "Wallet 1" } } };
   };
   const work = account(1, "Work", "Work");
   work.summary.balances = { ...FUNDED_BALANCES, confirmed: 420_000_000, unconfirmed: 0, immature: 0, locked: 0, coinjoin: 0, total: 420_000_000 };
@@ -1145,7 +1146,7 @@ function trezorWallet(theme: ThemeName | null, paired: boolean): World {
   w.phrases = {};
   w.lock = { ...w.lock, walletsWithSecrets: [] };
   const walletId = paired ? FIXTURE_WALLET_ID : walletIdOf(`xpub ${fixtureTrezorXpub()}`);
-  w.wallets[0].summary = { ...w.wallets[0].summary, walletId, watchOnly: true, trezor: paired, hasMnemonic: false };
+  w.wallets[0].summary = { ...w.wallets[0].summary, walletId, watchOnly: true, trezor: paired, hasMnemonic: false, canHaveAccounts: false };
   return w;
 }
 

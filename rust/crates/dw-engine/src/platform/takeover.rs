@@ -469,6 +469,13 @@ fn restorable(index: u32, held: impl Iterator<Item = u32>) -> bool {
     })
 }
 
+/// Whether a restore finds one of the identities at `indexes`.
+pub(crate) fn any_restorable(indexes: impl Iterator<Item = u32>) -> bool {
+    indexes
+        .min()
+        .is_some_and(|first| restorable(first, std::iter::empty()))
+}
+
 /// Before an update is sent: a search that found the phrase unused is out of
 /// date from here on, also for the next start, as the app may end before the
 /// wallet has the identity.

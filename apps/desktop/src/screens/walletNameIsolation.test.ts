@@ -43,7 +43,7 @@ function render(element: ReactElement): string {
   return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(BackendContext.Provider, { value: backend }, element)));
 }
 
-const row = { walletId: "a".repeat(64), name: SPOOF, customName: SPOOF, dpnsUsername: null, loaded: true, loadOnStartup: true, watchOnly: false, trezor: false, trezorPath: null, hasMnemonic: true, account: null, restored: false, legacyIssued: false };
+const row = { walletId: "a".repeat(64), name: SPOOF, customName: SPOOF, dpnsUsername: null, loaded: true, loadOnStartup: true, watchOnly: false, trezor: false, trezorPath: null, hasMnemonic: true, account: null, restored: false, canHaveAccounts: true, legacyIssued: false };
 
 describe("a wallet name with bidi controls", () => {
   it("sits in an isolated element in the Remove wallet question", () => {

@@ -4,7 +4,7 @@ import { appError } from "../onboarding/testWorld";
 import { historyGapModel, HistoryGapModel, HistoryGapText, STUCK_SHEET, STUCK_SYNC } from "./historyGap";
 import { RepairText, resetChainAndResync } from "./repair";
 
-const wallet = (walletId: string, name: string): WalletSummary => ({ walletId, name, customName: name, dpnsUsername: null, watchOnly: false, trezor: false, hasMnemonic: true, account: null, restored: false, legacyIssued: false, raisedLookahead: false, hd: true, birthHeight: 900_000, createdAt: null, balances: null });
+const wallet = (walletId: string, name: string): WalletSummary => ({ walletId, name, customName: name, dpnsUsername: null, watchOnly: false, trezor: false, hasMnemonic: true, account: null, restored: false, canHaveAccounts: true, legacyIssued: false, raisedLookahead: false, hd: true, birthHeight: 900_000, createdAt: null, balances: null });
 
 function fakeApi(fails = false) {
   const calls: string[] = [];

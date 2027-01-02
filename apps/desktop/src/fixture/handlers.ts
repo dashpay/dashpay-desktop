@@ -794,7 +794,7 @@ function importWallet(ctx: Ctx, phrase: string, name: string | null): string {
   const existing = world.wallets.find((x) => x.summary.walletId === walletId);
   if (existing && !existing.summary.watchOnly) throw fail("wallet_already_exists", "wallet already exists");
   const network = world.launch.network.dirName;
-  if (existing) existing.summary = { ...existing.summary, watchOnly: false, hasMnemonic: true };
+  if (existing) existing.summary = { ...existing.summary, watchOnly: false, hasMnemonic: true, canHaveAccounts: true };
   else {
     const wallet = emptyWallet(walletId, trimmed ?? `Wallet ${world.wallets.length + 1}`, trimmed);
     world.wallets.push(wallet);
@@ -1232,7 +1232,7 @@ export const HANDLERS: Handlers = {
     recordPhraseBackup(world, walletId, "verified");
     const walletsWithoutSecrets = world.lock.walletsWithSecrets.filter((w) => w !== walletId);
     for (const w of world.wallets)
-      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false };
+      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false, canHaveAccounts: false };
     world.phrases = { [walletId]: world.phrases[walletId] };
     world.passphrase = newPassphrase;
     if (world.phone) {
@@ -1259,7 +1259,7 @@ export const HANDLERS: Handlers = {
     if (!isWellFormedPin(pin)) throw fail("app.pin_rejected", "fixture: a PIN is six or four digits");
     const walletsWithoutSecrets = world.lock.walletsWithSecrets;
     for (const w of world.wallets)
-      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false };
+      if (walletsWithoutSecrets.includes(w.summary.walletId)) w.summary = { ...w.summary, watchOnly: true, hasMnemonic: false, canHaveAccounts: false };
     world.sealedPhrases = { ...world.sealedPhrases, ...world.phrases };
     world.phrases = Object.fromEntries(Object.entries(world.phrases).filter(([id]) => !walletsWithoutSecrets.includes(id)));
     world.passphrase = pinCredential(pin);

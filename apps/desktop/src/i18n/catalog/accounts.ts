@@ -38,6 +38,8 @@ export const accounts = {
     all: "This removes all of its accounts:",
     /** In that list, for an account whose balance isn't known yet. */
     unknown: "Balance not known yet",
+    /** Refused: an account was added or went while the sheet was open. Nothing was removed. */
+    changed: "This wallet's accounts have changed, so nothing was removed. Close this and check them before you remove the wallet.",
   },
   /** In the recovery phrase sheet, for a wallet with several accounts. */
   phrase: "This recovery phrase restores every account of {wallet} in this app. After a restore, add them one by one with Add account.",

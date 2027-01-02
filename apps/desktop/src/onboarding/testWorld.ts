@@ -43,6 +43,7 @@ export const summary = (walletId: string, name: string, patch: Partial<WalletSum
   hasMnemonic: true,
   account: null,
   restored: false,
+  canHaveAccounts: true,
   legacyIssued: false,
   raisedLookahead: false,
   hd: true,

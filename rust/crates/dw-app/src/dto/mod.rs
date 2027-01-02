@@ -443,6 +443,8 @@ pub struct WalletSummary {
     pub has_mnemonic: bool,
     /// The wallet this one is a further account of.
     pub account: Option<WalletAccount>,
+    /// "Add account" works for it: its phrase is here, and it is not an account itself.
+    pub can_have_accounts: bool,
     /// Its recovery phrase was not made on this device, so it may have had accounts that aren't here.
     pub restored: bool,
     /// Imported from a Dash Core wallet that had gone further than a restore
@@ -526,6 +528,7 @@ impl From<WalletInfo> for WalletSummary {
             has_mnemonic,
             account,
             account_wallet_name,
+            can_have_accounts,
             restored,
             legacy_issued,
             raised_lookahead,
@@ -543,6 +546,7 @@ impl From<WalletInfo> for WalletSummary {
             trezor,
             has_mnemonic,
             account: WalletAccount::of(account, account_wallet_name),
+            can_have_accounts,
             restored,
             legacy_issued,
             raised_lookahead,

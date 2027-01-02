@@ -44,7 +44,11 @@ fn remove(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> Resul
             Credential::Passphrase(PASS),
         )
         .unwrap();
-    engine.block_on(session.remove_wallet(id, wipe.id))
+    let named = (session.wallet_infos().unwrap().iter())
+        .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
+        .map(|w| w.wallet_id)
+        .collect();
+    engine.block_on(session.remove_wallet_and_accounts(id, wipe.id, named))
 }
 
 /// The wallets listed, by account number (the wallet itself is 0).

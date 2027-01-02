@@ -38,6 +38,10 @@ use crate::state::{AppState, parse_wallet_id};
 
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (
+        "NetworkSession::remove_wallet",
+        "internal: `remove_wallet_and_accounts` for a wallet without accounts",
+    ),
+    (
         "NetworkSession::account_wallets",
         "internal: an account's phrase backup fact is its wallet's",
     ),

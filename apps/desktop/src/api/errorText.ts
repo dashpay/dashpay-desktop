@@ -74,6 +74,7 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   empty_accounts: null,
   accounts_not_synced: null,
   account_limit: null,
+  accounts_changed: null,
   account_closed: null,
   // `detailText` says it better where it can.
   invalid_argument: "errors.notAccepted",

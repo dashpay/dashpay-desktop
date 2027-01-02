@@ -100,6 +100,7 @@ mod profiles;
 mod takeover;
 mod tips;
 pub use takeover::TakeoverCheck;
+pub(crate) use takeover::any_restorable;
 pub use tips::{TipAddresses, TipBinding, TipChange, TipKind};
 pub(crate) mod protocol;
 pub(crate) mod provenance;

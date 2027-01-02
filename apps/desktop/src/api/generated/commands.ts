@@ -1335,9 +1335,12 @@ export function importWatchOnly(xpub: string, options: WatchOnlyOptions): Promis
  * Refused with `shielded_spend_unresolved` (data `shieldedHold`: why)
  * before anything changes while the wallet holds a shielded payment
  * whose result is not known.
+ *
+ * `accounts`: the accounts of the wallet the user was told go with it. Refused with
+ * `accounts_changed` before anything changes when it has others.
  */
-export function removeWallet(walletId: string, grantId: string): Promise<null> {
-  return invoke<null>("remove_wallet", { walletId, grantId });
+export function removeWallet(walletId: string, grantId: string, accounts: string[]): Promise<null> {
+  return invoke<null>("remove_wallet", { walletId, grantId, accounts });
 }
 
 /**
@@ -6086,7 +6089,7 @@ export type CommandArgs = {
   trezor_message_supported: { message: string };
   trezor_sign_message: { walletId: string; address: string; message: string; grantId: string; operationId: string };
   import_watch_only: { xpub: string; options: WatchOnlyOptions };
-  remove_wallet: { walletId: string; grantId: string };
+  remove_wallet: { walletId: string; grantId: string; accounts: string[] };
   rename_wallet: { walletId: string; name: string };
   wallet_load_states: {  };
   load_wallet: { walletId: string };
@@ -8079,6 +8082,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "empty_accounts",
   "accounts_not_synced",
   "account_limit",
+  "accounts_changed",
   "account_closed",
   "wallet",
   "sdk",

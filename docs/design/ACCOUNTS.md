@@ -48,12 +48,15 @@ account (not one backup).
 |---|---|
 | vault | the account's phrase, empty passphrase and seed, as any wallet's (no new record kind) |
 | `settings_kv`, the account's local scope, `account.of` | `1:<wallet id>:<i>`: version, the wallet, the number |
+| `settings_kv`, the account's local scope, `account.used` | `1`: it had evidence of use (§4) when it was closed |
+| `settings_kv`, the wallet's local scope, `account.birth_edited` | `1`: the user changed its birth height (§4) |
 
 A local scope is never in a backup. **The link is only ever derived, never read from a file:** `account.of` is written
 when this device has derived the account's id from the wallet's seed and found them equal, and at no other time. A
 backup that says "I am account 1 of that wallet" has nowhere to say it.
 
-**Linking** runs whenever a wallet's seed is stored: an import, a restore, "forgot passphrase", adding an account. The
+**Linking** runs whenever a wallet is added or gets its keys: an import, a restore, adding an account. ("Forgot
+passphrase" keeps the links there are, with the keys of the wallet's accounts; it makes none.) The
 ids of accounts 1 to 20 are derived for the wallet that came, and for each phrase wallet already there, and compared
 with the wallets registered:
 
@@ -61,13 +64,14 @@ with the wallets registered:
   by its own 12 words does too;
 - **not** one that the wallet's phrase would not bring back whole: one with accounts of its own, or with a transaction
   from before `ACCOUNTS_FROM` (§4). It stays a wallet of its own, with its own phrase, and its number is taken;
+- one that fails, such as a closed account without keys, keeps none of the others from theirs;
 - a match without keys gets them, so the accounts of a wallet that lost its keys to another wallet's recovery can pay
   again once the wallet's phrase is entered.
 
 Otherwise:
 
-- **No row, or the wallet or its phrase isn't here:** the account shows as a wallet of its own, fully usable, and its
-  phrase sheet shows its own 12 words.
+- **No row, or the wallet or its phrase isn't here:** the account shows as a wallet of its own, fully usable, its phrase
+  sheet shows its own 12 words, and it stays when that wallet is removed.
 - **1.0.3 and older** ignore the rows: each account is an ordinary wallet beside its wallet. Nothing is lost. Back in
   1.0.4 they nest again.
 
@@ -79,7 +83,9 @@ Otherwise:
   adding them one by one after a restore reaches every account. Evidence is only what a restore's own sync finds again,
   whatever happened since:
   - a transaction in a ChainLocked block from `ACCOUNTS_FROM` on: the restore scans those blocks;
-  - an identity: Platform keeps the lookup by a key's hash also once the key is disabled, and a search by it skips none.
+  - an identity at an index the restore's search reaches from 0 (`takeover.rs`, `restorable`), one taken over included:
+    it gets the key of slot 0 that the search asks for. Platform keeps the lookup by a key's hash also once the key is
+    disabled.
 
   Nothing else is: an unconfirmed payment can vanish, a Platform balance can be spent without a trace we could prove, and
   that a restore's first pass marks a Shielded note that was spent before it isn't shown.
@@ -96,9 +102,11 @@ Otherwise:
   balances are looked for as for a restored wallet, and its blocks are scanned from
   - `ACCOUNTS_FROM` on mainnet and testnet, the height at which this feature was made (2,598,000 and 1,621,000);
   - genesis elsewhere;
-  - the wallet's creation instead, when this device created it, that is later and the user didn't edit its birth height.
-    An account can't be older than its phrase, on any device. Never the birth of a restored wallet, which is the user's
-    guess, and never the time the account is added.
+  - the wallet's creation instead, when this device created it, that is later and the user didn't edit its birth
+    height. "Created here" includes a phrase generated here and then added (`account_birth`, `made_here`). Such a
+    phrase could have been used elsewhere between the two; the wallet's own scan has the same limit, and a rescan
+    finds it. Never the birth of a restored wallet, which is the user's guess, and never the time the account is
+    added.
 
   Not always the wallet's birth, as filters aren't kept: a wallet restored without a date would download all of them
   again for each account, gigabytes on a phone. What it gives up: money sent before 2027 to BIP-85 child 1 to 20 of
@@ -127,10 +135,15 @@ made on another one; "Add account" there brings it, with its history.
 
 - **An account:** as a wallet today: its balance named (or that it isn't known yet, never 0), under a `Wipe` grant for
   it. The text says that the wallet's phrase still holds it and that "Add account" brings it back.
-- **A wallet with accounts:** one question that names every account with its balance. Everything that can refuse a
-  removal is checked for all of them first. One `Wipe` grant for the wallet covers its accounts: the vault derives each
+- **A wallet with accounts:** one question that names every account with its balance. The caller hands over the accounts
+  it named, and the engine refuses (`AccountsChanged`), before anything changes, unless they are exactly the ones it
+  finds under the lifecycle lock: nobody's keys go unnamed, not by a screen that doesn't know accounts, nor an account
+  that appeared while the question was open. Everything else that can refuse a removal is checked for all of them next,
+  a hold on the wallet itself included. One `Wipe` grant for the wallet covers its accounts: the vault derives each
   account's id from the wallet's seed before it accepts that. Accounts go first, the wallet last, so that a stop in
-  between leaves the wallet, and with it the phrase, in place; removing it again goes on.
+  between leaves the wallet, and with it the phrase, in place; removing it again goes on. What the app keeps of an
+  account (WalletConnect sessions, the backup record) goes with each one that is gone, also when the rest failed.
+- **Delete All** removes a wallet after its accounts, whatever their order in the list.
 
 ## 7. Recovery and backups
 

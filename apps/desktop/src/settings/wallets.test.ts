@@ -426,8 +426,8 @@ describe("accounts", () => {
     const { wallet, accounts } = await nested();
     expect(canHaveAccounts(wallet)).toBe(true);
     for (const a of accounts) expect(canHaveAccounts(a)).toBe(false);
-    expect(canHaveAccounts({ ...wallet, hasMnemonic: false })).toBe(false);
-    expect(canHaveAccounts({ ...wallet, watchOnly: true })).toBe(false);
+    expect(canHaveAccounts({ ...wallet, loaded: false })).toBe(false);
+    expect(canHaveAccounts({ ...wallet, canHaveAccounts: false })).toBe(false);
   });
 
   it("adds the next one and says in words when the last ones are still empty", async () => {
@@ -471,6 +471,16 @@ describe("accounts", () => {
     await alone.remove(PASS);
     expect(alone.step).toBe("done");
     expect((await nested()).accounts).toHaveLength(one.accounts.length - 1);
+  });
+
+  it("removes nothing when an account appeared while the sheet was open", async () => {
+    const { wallet, accounts } = await nested();
+    const remove = new RemoveWalletModel(b, wallet.walletId, true, accounts.slice(1));
+    await remove.load();
+    await remove.remove(PASS);
+    expect(remove.step).toBe("confirm");
+    expect(remove.error).toBe(t("accounts.remove.changed"));
+    expect((await nested()).accounts).toHaveLength(accounts.length);
   });
 
   it("counts a wallet's accounts as gone with it when asking what stays open", async () => {

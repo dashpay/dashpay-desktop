@@ -740,19 +740,25 @@ commands! {
     /// Refused with `shielded_spend_unresolved` (data `shieldedHold`: why)
     /// before anything changes while the wallet holds a shielded payment
     /// whose result is not known.
-    #[facade("NetworkSession::remove_wallet")]
-    fn remove_wallet(state, wallet_id: String, grant_id: String) -> () {
+    ///
+    /// `accounts`: the accounts of the wallet the user was told go with it. Refused with
+    /// `accounts_changed` before anything changes when it has others.
+    #[facade("NetworkSession::remove_wallet_and_accounts")]
+    fn remove_wallet(state, wallet_id: String, grant_id: String, accounts: Vec<String>) -> () {
         let id = parse_wallet_id(&wallet_id)?;
+        let accounts = accounts.iter().map(|id| parse_wallet_id(id)).collect::<Result<Vec<_>, _>>()?;
         let session = state.session().await?;
-        // Its accounts go with it.
-        let mut ids: Vec<_> = (session.wallet_load_states()?.into_iter())
-            .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
-            .map(|w| w.wallet_id)
-            .collect();
+        let mut ids = accounts.clone();
         ids.push(id);
-        let result = session.remove_wallet(id, grant_id).await;
+        let result = session.remove_wallet_and_accounts(id, grant_id, accounts).await;
+        // One that went before a failure isn't named again: what is kept of it goes now.
+        let left = session.wallet_load_states().ok();
+        let gone = |id| match &left {
+            Some(left) => !left.iter().any(|w| w.wallet_id == id),
+            None => result.is_ok(),
+        };
         for id in ids {
-            if result.is_ok() {
+            if gone(id) {
                 state.walletconnect.wallet_removed(&session, id).await;
                 let limit = state.device.pin_limit().await;
                 if let Err(e) = phrase_backup::forget(session.data_dir(), &id.to_string(), &limit) {
