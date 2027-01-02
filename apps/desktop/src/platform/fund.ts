@@ -300,8 +300,8 @@ export class PlatformFundFlow extends Model {
   }
 
   get moveSteps() {
-    const applied = this.step === "done" && this.outcome?.state.kind === "applied";
-    return this.progress.steps(applied ? "done" : undefined);
+    const state = this.step === "done" ? this.outcome?.state.kind : undefined;
+    return this.progress.steps(state === "applied" || state === "alreadyAdded" ? "done" : undefined);
   }
 
   recordProgress(event: MoveProgressEvent) {

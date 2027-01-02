@@ -1937,6 +1937,8 @@ export const HANDLERS: Handlers = {
     const w = wallet(ctx.world, walletId);
     if (change.address && change.address !== previewTip({ walletId, identity, kind: change.kind }, ctx))
       throw fail("invalid_argument", "receive address changed");
+    // As the engine, before the approval is used.
+    if (change.address && change.kind === "platform" && ctx.world.pending.platform?.preCheck === "rulesUnsupported") throw fail("credits.rules_unsupported", "newer rules");
     writeLease(ctx, walletId, grant, ["profileEdit"], DOCUMENT_10K_CREDITS)();
     if (change.address && change.kind === "core") (w.receive.tipIndices ??= []).push(++w.receive.issued);
     if (change.address && change.kind === "platform") dp.platformTipIndex = (dp.platformTipIndex ?? 0) + 1;

@@ -1528,7 +1528,7 @@ impl ShieldedLib for FakeShielded {
         self.refreshed
     }
 
-    async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
+    async fn asked_protocol_version(&self) -> Result<u32, PlatformError> {
         match self.silent.load(Ordering::SeqCst) {
             true => Err(PlatformError::Unavailable),
             false => Ok(self.refresh_protocol_version().await),

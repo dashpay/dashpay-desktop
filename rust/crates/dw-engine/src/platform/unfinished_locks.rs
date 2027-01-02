@@ -303,6 +303,9 @@ pub(crate) enum Readiness {
     /// Held back for now (not synced, not bound, Platform unavailable):
     /// the refusal's code.
     Held(String),
+    /// As [`Self::Held`], of a kind that says of a lock that reads Checking
+    /// what Platform proves and nothing else: that was not read.
+    Unread(String),
     /// Platform takes no apply of the kind any more: the refusal's code. A
     /// lock that one took before is still settled ([`LockKind::used`]).
     Ended(String),
@@ -673,17 +676,18 @@ pub(crate) trait LockKind: Send + Sync {
         HashSet::new()
     }
     /// Waits, bounded ([`PROOF_WAIT`]), for the proof of the restored lock
-    /// at `outpoint`, which a restore read back with none; whether it came.
-    /// No wait by default.
-    fn wait_proof(&self, _outpoint: OutPoint) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    /// at `outpoint`, which a restore read back with none; how the finish
+    /// ends when it did not come. No wait by default.
+    fn wait_proof(&self, _outpoint: OutPoint) -> impl Future<Output = Option<LockFinish>> + Send {
+        std::future::ready(Some(LockFinish::ProofWaiting))
     }
-    /// Whether Platform proves the lock at `outpoint` used, read with no lease
-    /// and no signature while the kind reads [`Readiness::Ended`], its records
-    /// then kept as after an apply answered "already consumed". Never by
+    /// What Platform proves of the lock at `outpoint`, read with no lease and
+    /// no signature while the kind reads [`Readiness::Ended`], and after an
+    /// apply of a Checking one that signed nothing: one proved used has its
+    /// records kept as after an apply answered "already consumed". Unused by
     /// default.
-    fn used(&self, _outpoint: OutPoint) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    fn used(&self, _outpoint: OutPoint) -> impl Future<Output = SpentRead> + Send {
+        std::future::ready(SpentRead::Unspent)
     }
     /// The script of the credit output at `outpoint` (the lock's payload
     /// `credit_outputs[vout]`), as the library tracks the lock's
@@ -1127,15 +1131,25 @@ where
     }
     match readiness {
         Readiness::Ready => {}
-        Readiness::Ended(_) if kind.used(outpoint).await => {
-            return Ok(Some(LockFinish::ReportedUsed));
+        Readiness::Ended(code) => {
+            let spent = kind.used(outpoint).await;
+            return Ok(Some(not_applied(unfinished.state, spent, code)));
         }
-        Readiness::NotActive(code) | Readiness::Held(code) | Readiness::Ended(code) => {
+        Readiness::Unread(code) => {
+            return Ok(Some(not_applied(unfinished.state, SpentRead::Unread, code)));
+        }
+        Readiness::NotActive(code) | Readiness::Held(code) => {
             return Ok(Some(LockFinish::NotApplied { error: code }));
         }
     }
-    if !lock.proved() && !(wait_proof && kind.wait_proof(outpoint).await) {
-        return Ok(Some(LockFinish::ProofWaiting));
+    if !lock.proved() {
+        let waits = match wait_proof {
+            true => kind.wait_proof(outpoint).await,
+            false => Some(LockFinish::ProofWaiting),
+        };
+        if waits.is_some() {
+            return Ok(waits);
+        }
     }
     if let Some(result) = kind.before_apply(outpoint, &unfinished).await {
         return Ok(Some(result));
@@ -1188,11 +1202,28 @@ where
         }
         Err(e) => {
             tracing::warn!(%outpoint, error = %e, "a lock's apply was refused before its signature");
-            LockFinish::NotApplied {
-                error: e.code().into(),
+            let error = e.code().into();
+            match unfinished.state {
+                // An earlier one may have been taken.
+                UnfinishedState::Checking => {
+                    not_applied(unfinished.state, kind.used(outpoint).await, error)
+                }
+                _ => LockFinish::NotApplied { error },
             }
         }
     }))
+}
+
+/// How a finish that made no apply, for the refusal `error`, ends for a lock
+/// that stands at `state` and of which Platform proves `spent`. Without an
+/// answer the lock's own state decides: an earlier finish of a Checking one
+/// may have been taken.
+fn not_applied(state: UnfinishedState, spent: SpentRead, error: String) -> LockFinish {
+    match spent {
+        SpentRead::Consumed => LockFinish::ReportedUsed,
+        SpentRead::Unread if state == UnfinishedState::Checking => LockFinish::Checking,
+        _ => LockFinish::NotApplied { error },
+    }
 }
 
 /// Finishes every unfinished lock of `kind` under the bulk's `lease`, one

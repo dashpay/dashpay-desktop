@@ -1508,6 +1508,7 @@ fn tip_edits_check_ownership_and_the_verified_revision_and_keep_other_fields() {
             .address
     };
     assert_ne!(platform, receive());
+    f.platform_answers();
     change(TipKind::Platform, read().revision, Some(platform.clone())).unwrap();
     assert_ne!(platform, receive());
     assert_ne!(preview(TipKind::Platform), platform);
@@ -1595,6 +1596,71 @@ fn a_profile_address_platform_does_not_credit_is_refused_before_the_approval() {
     assert_eq!(f.net.writes(), 0);
     change(None, &grant).unwrap();
     assert_eq!(read().platform, None);
+}
+
+/// The version is asked for before a Platform address is published, and looked
+/// at once more right before the approval is used: under rules this build does
+/// not know none is published, nor is one while Platform does not answer. The
+/// approval stays unused, and taking an address off still works.
+#[test]
+fn a_profile_address_under_rules_this_build_does_not_know_is_refused() {
+    use super::protocol::tests::verified_fetch;
+    use super::{TipChange, TipKind};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Newer {
+        WhenAsked,
+        AfterTheAnswer,
+        NoAnswer,
+    }
+    let known = dpp::version::PlatformVersion::latest().protocol_version;
+    for newer in [Newer::WhenAsked, Newer::AfterTheAnswer, Newer::NoAnswer] {
+        let f = Fixture::with_platform_balance(u64::MAX / 2);
+        let dp = f.s.dashpay(f.wallet);
+        let address = (f.engine)
+            .block_on(dp.preview_tip_address(b58(&id(ME)), TipKind::Platform))
+            .unwrap();
+        let network = f.s.vault.network();
+        let read = || super::tips::addresses(f.document().as_ref(), network);
+        let change = |address: Option<String>, grant: &str| {
+            let (net, wallet_id, grant) = (Arc::clone(&f.net), f.wallet, grant.to_owned());
+            let revision = read().revision;
+            f.engine.block_on(dp.on_wallet(move |s, _, w| async move {
+                let change = TipChange {
+                    revision,
+                    kind: TipKind::Platform,
+                    address,
+                };
+                update(&*net, &s, &w, (wallet_id, &b58(&id(ME))), change, grant).await
+            }))
+        };
+        let protocol = Arc::clone(&f.s.platform.protocol);
+        *protocol.test_fetch.lock().unwrap() = Some(match newer {
+            Newer::WhenAsked => verified_fetch(known + 1),
+            Newer::AfterTheAnswer => verified_fetch(f.s.protocol_version().unwrap()),
+            Newer::NoAnswer => Arc::new(|| Err(PlatformError::Unavailable)),
+        });
+        if newer == Newer::AfterTheAnswer {
+            let rises = Arc::clone(&protocol);
+            *f.net.pricing.lock().unwrap() = Some(Box::new(move || rises.record(known + 1, true)));
+        }
+        let grant = f.grant(DOCUMENT_10K_CREDITS);
+        let refused = match newer {
+            Newer::NoAnswer => PlatformError::Unavailable,
+            _ => PlatformError::RulesUnsupported,
+        };
+        assert_eq!(
+            change(Some(address), &grant).unwrap_err(),
+            refused,
+            "{newer:?}"
+        );
+        assert!(f.unused(&grant), "{newer:?}");
+        assert_eq!(f.net.writes(), 0, "{newer:?}");
+
+        let old = dpp::address_funds::PlatformAddress::P2pkh([7; 20]).to_bech32m_string(network);
+        f.publish(published(&f, None, Some(&old), None), 3);
+        change(None, &grant).unwrap();
+        assert_eq!(read().platform, None);
+    }
 }
 
 const FAR: u32 = 700;
@@ -1861,6 +1927,7 @@ fn own_addresses_replace_others_in_one_update() {
         kind,
         address: Some(address),
     };
+    f.platform_answers();
     let refused = replace(vec![
         change(TipKind::Core, own(TipKind::Core)),
         change(TipKind::Platform, platform),

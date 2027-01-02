@@ -33,7 +33,7 @@ use crate::history::{
     WalletHistory, Winner, amounts, beaten_unrecorded, chain_locked, chainlock_beaten, depth_of,
     filtered, gone_parents, instant_locked, orphaned_unmined, records_of, rival_heights, status_of,
 };
-use crate::platform::errors::CreditsError;
+use crate::platform::errors::{CreditsError, PlatformError};
 use crate::platform::own_address_end;
 use crate::rescan_hold::{RescanHold, hold_marks};
 use crate::seller_posts::{Payment, Press};
@@ -76,6 +76,10 @@ pub enum TxActionRefusal {
     /// transfer, top-up or registration whose asset lock is still tracked
     /// and unsent or unproved: the catch-up resumes it, sending it again.
     PlatformFunding,
+    /// It locks Dash for an Add, which is not sent again while Platform runs
+    /// rules newer than any this build knows
+    /// (`PlatformError::RulesUnsupported`).
+    PlatformRules,
     /// The network's data was restored from its backup: funds actions wait
     /// for its first full sync (the money gate, `restore_gate`).
     Restored,
@@ -7216,6 +7220,9 @@ impl NetworkSession {
                     .map_err(|held| match held {
                         CreditsError::PreflightRefused => {
                             EngineError::TxActionRefused(TxActionRefusal::PlatformFunding)
+                        }
+                        CreditsError::Platform(PlatformError::RulesUnsupported) => {
+                            EngineError::TxActionRefused(TxActionRefusal::PlatformRules)
                         }
                         // Platform doesn't answer: not sent now, as without a peer.
                         _ => EngineError::NoPeers,

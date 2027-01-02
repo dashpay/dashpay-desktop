@@ -858,6 +858,9 @@ pub enum PlatformFundState {
     /// (`consumptionUnknown`, "Checking") until a proved apply; it blocks
     /// no new fund.
     ConsumptionUnknown,
+    /// Platform proves the lock used, by no proved apply of this call: it
+    /// pends no more.
+    AlreadyAdded,
 }
 
 impl From<engine::PlatformFundState> for PlatformFundState {
@@ -868,6 +871,7 @@ impl From<engine::PlatformFundState> for PlatformFundState {
             S::ProofWaiting => PlatformFundState::ProofWaiting,
             S::NotApplied { error } => PlatformFundState::NotApplied { error },
             S::ConsumptionUnknown => PlatformFundState::ConsumptionUnknown,
+            S::AlreadyAdded => PlatformFundState::AlreadyAdded,
         }
     }
 }

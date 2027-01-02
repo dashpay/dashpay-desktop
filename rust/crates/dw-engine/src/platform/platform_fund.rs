@@ -803,17 +803,17 @@ pub(crate) async fn resume(
     let confirming = pending.state == UnfinishedState::Confirming;
     if confirming {
         lib.may_send(outpoint).await?;
-    }
-    if confirming
-        && !session
-            .proved_unless_closed(lib.wait_proof(outpoint, RESUME_PROOF_WAIT))
-            .await
-    {
-        return Ok(PlatformFundOutcome {
-            txid: txid.to_string(),
-            state: PlatformFundState::ProofWaiting,
-            pending_dispatch: Some(super::flows::PendingDispatch::Queued),
-        });
+        match proof_wait(session, lib.wait_proof(outpoint, RESUME_PROOF_WAIT)).await {
+            Ok(()) => {}
+            Err(Some(held)) => return Err(held),
+            Err(None) => {
+                return Ok(PlatformFundOutcome {
+                    txid: txid.to_string(),
+                    state: PlatformFundState::ProofWaiting,
+                    pending_dispatch: Some(super::flows::PendingDispatch::Queued),
+                });
+            }
+        }
     }
     let lease_of = || authority(session, wallet, grant);
     let state = finish(session, wallet, lib, (outpoint, pending.duffs), lease_of).await?;
@@ -825,9 +825,24 @@ pub(crate) async fn resume(
     })
 }
 
+/// A lock's proof `wait`, which the session's close ends. Unproved, the
+/// error is why it was not waited for ([`FundError::Held`]), if it was not.
+pub(super) async fn proof_wait(
+    session: &NetworkSession,
+    wait: impl Future<Output = Result<(), FundError>>,
+) -> Result<(), Option<CreditsError>> {
+    match session.unless_closed(wait).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(FundError::Held(why))) => Err(Some(*why)),
+        Ok(Err(_)) | Err(_) => Err(None),
+    }
+}
+
 pub(super) fn progress_outcome(outcome: &PlatformFundOutcome) -> MoveProgressStatus {
     match &outcome.state {
-        PlatformFundState::Applied { .. } => MoveProgressStatus::Done,
+        PlatformFundState::Applied { .. } | PlatformFundState::AlreadyAdded => {
+            MoveProgressStatus::Done
+        }
         PlatformFundState::ProofWaiting | PlatformFundState::ConsumptionUnknown => {
             MoveProgressStatus::Pending
         }
@@ -859,8 +874,9 @@ where
             credits: (kind.credited()).unwrap_or_else(|| estimate(lib, duffs)),
         },
         LockFinish::ProofWaiting => PlatformFundState::ProofWaiting,
-        // Neither settles (SR1).
-        LockFinish::Checking | LockFinish::ReportedUsed => PlatformFundState::ConsumptionUnknown,
+        // Neither settles (SR1). A fund reads used only as Platform proves it.
+        LockFinish::ReportedUsed => PlatformFundState::AlreadyAdded,
+        LockFinish::Checking => PlatformFundState::ConsumptionUnknown,
         LockFinish::NotApplied { error } => PlatformFundState::NotApplied { error },
     })
 }

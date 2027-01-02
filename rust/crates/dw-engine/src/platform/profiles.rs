@@ -410,10 +410,13 @@ pub(super) async fn update(
     if matches!(edit, Change::Profile(_)) {
         check_contract(net.profile_schema().await?.as_ref())?;
     }
-    if let Change::Tips(changes) = &edit {
-        for change in changes {
-            change.open(session)?;
-        }
+    let open = |session: &NetworkSession| match &edit {
+        Change::Tips(changes) => changes.iter().try_for_each(|c| c.open(session)),
+        Change::Profile(_) => Ok(()),
+    };
+    open(session)?;
+    if matches!(&edit, Change::Tips(changes) if changes.iter().any(|c| c.sets_platform())) {
+        session.answered_protocol_version().await?;
     }
     let (lease, permit, signer) = prepare_signer(
         net,
@@ -425,7 +428,7 @@ pub(super) async fn update(
             DOCUMENT_10K_CREDITS,
             "put_profile",
         ),
-        || Ok(()),
+        || Ok(open(session)?),
     )
     .await
     .map_err(platform)?;

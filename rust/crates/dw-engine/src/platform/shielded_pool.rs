@@ -360,7 +360,7 @@ pub(crate) trait ShieldedLib: Send + Sync {
     /// the read fails).
     fn refresh_protocol_version(&self) -> impl Future<Output = u32> + Send;
     /// [`Self::refresh_protocol_version`], refused while Platform does not answer.
-    fn answered_protocol_version(&self) -> impl Future<Output = Result<u32, PlatformError>> + Send;
+    fn asked_protocol_version(&self) -> impl Future<Output = Result<u32, PlatformError>> + Send;
     /// Binds the account's viewing key when it is not bound (module doc):
     /// not [`ShieldedAccount::Bound`] while neither a persisted key nor a
     /// prompt-free vault has it, which says why.
@@ -856,7 +856,7 @@ pub(super) async fn priced_gate(
 pub(super) async fn drain_gate(
     lib: &impl ShieldedLib,
 ) -> Result<&'static PlatformVersion, ShieldedError> {
-    rules_at(active(lib.answered_protocol_version().await?)?)
+    rules_at(active(lib.asked_protocol_version().await?)?)
 }
 
 /// The pool's gates for a shield from the Platform addresses (C-routes
@@ -6843,8 +6843,8 @@ impl ShieldedLib for PwShielded {
             .unwrap_or_else(|_| self.protocol_version())
     }
 
-    async fn answered_protocol_version(&self) -> Result<u32, PlatformError> {
-        self.pw.session.answered_protocol_version().await
+    async fn asked_protocol_version(&self) -> Result<u32, PlatformError> {
+        self.pw.session.asked_protocol_version().await
     }
 
     async fn bind(&self) -> Result<ShieldedAccount, PlatformError> {

@@ -73,7 +73,9 @@ pub(crate) async fn for_sending(
     if !waits(session, wallet, &txid).await {
         return Ok(());
     }
-    // A network's version never goes down: what is known to end it does.
+    // A network's version never goes down: what is known to end it does. The
+    // SDK keeps the last version this build knows when Platform runs a newer.
+    session.rules_known()?;
     for_credits(
         session
             .manager()

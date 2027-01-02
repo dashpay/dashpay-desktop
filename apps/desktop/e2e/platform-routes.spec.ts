@@ -16,6 +16,8 @@ async function open(page: Page, scenario: string) {
   return errors;
 }
 
+const approvalUsed = (page: Page) => page.evaluate(() => window.__dwFixture!.world.grants.some((g) => g.used));
+
 async function payTo(page: Page, address: string) {
   await page.getByTestId("sidebar-pay").click();
   await page.getByTestId("pay-address").fill(address);
@@ -552,5 +554,36 @@ test.describe("Home", () => {
     await expect(page.getByTestId("platform-fund-outcome-title")).toHaveText(/^Topped Up$/);
     await page.getByTestId("platform-fund-done").click();
     await expect(page.getByTestId("pending-checking")).toHaveCount(0);
+  });
+
+  test("Check again says that an add Platform took before is there, and asks no more", async ({ page }) => {
+    await open(page, "paddr-fund-checking");
+    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.nextResume = "alreadyAdded"));
+    await authorize(page, page.getByTestId("pending-checking-action"));
+    await expect(page.getByTestId("platform-fund-outcome-title")).toHaveText(/^Topped Up$/);
+    await expect(page.getByTestId("platform-fund-outcome-text")).toHaveText("The network says this was already added. There's nothing left to finish.");
+    await page.getByTestId("platform-fund-done").click();
+    await expect(page.getByTestId("pending-checking")).toHaveCount(0);
+  });
+
+  test("Check again under rules this version doesn't know names the update, and the add still waits", async ({ page }) => {
+    await open(page, "paddr-fund-checking");
+    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.nextResume = "rulesUnsupported"));
+    await authorize(page, page.getByTestId("pending-checking-action"));
+    await expect(page.getByTestId("platform-fund-outcome-title")).toHaveText("Not added yet");
+    await expect(page.getByTestId("platform-fund-outcome-text")).toHaveText("Dash Platform has newer rules than this version knows. Update DashPay Desktop.");
+    expect(await approvalUsed(page)).toBe(false);
+    await page.getByTestId("platform-fund-done").click();
+    await expect(page.getByTestId("pending-checking")).toBeVisible();
+  });
+
+  test("Check again without an answer of Platform says that the add is still being checked", async ({ page }) => {
+    await open(page, "paddr-fund-checking");
+    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.nextResume = "unanswered"));
+    await authorize(page, page.getByTestId("pending-checking-action"));
+    await expect(page.getByTestId("platform-fund-outcome-title")).toHaveText(/^Checking/);
+    expect(await approvalUsed(page)).toBe(false);
+    await page.getByTestId("platform-fund-done").click();
+    await expect(page.getByTestId("pending-checking")).toBeVisible();
   });
 });

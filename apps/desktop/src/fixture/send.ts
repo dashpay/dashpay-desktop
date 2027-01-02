@@ -1278,6 +1278,7 @@ export function sendHandlers({ wallet, paymentGrant, useGrant, checkContact, cha
         if (refusal) throw refused(refusal);
         // A lock of an Add that Platform takes no more, offered before the version rose.
         if (world.pending.platform?.oldAddressesEnded && world.send.platformFundingHidden.includes(txid)) throw refused("platformFunding");
+        if (world.pending.platform?.preCheck === "rulesUnsupported" && world.send.platformFundingHidden.includes(txid)) throw refused("platformRules");
       }
       world.send.announced[txid] = secs(FIXTURE_NOW);
       return null;

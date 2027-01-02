@@ -1011,6 +1011,7 @@ pub enum TxActionRefusalName {
     /// It, or a later transaction that spends from it, funds a Platform
     /// transfer that hasn't finished, which DashPay Desktop sends again.
     PlatformFunding,
+    PlatformRules,
     /// The network's data was restored from its backup: Abandon, Resend
     /// and Remove Unconfirmed wait for its first full sync.
     Restored,
@@ -1037,6 +1038,7 @@ impl From<dw_engine::TxActionRefusal> for TxActionRefusalName {
             R::SettledDescendant => Self::SettledDescendant,
             R::RecordUnreadable(_) => Self::RecordUnreadable,
             R::PlatformFunding => Self::PlatformFunding,
+            R::PlatformRules => Self::PlatformRules,
             R::Restored => Self::Restored,
             R::WithSeller(_) => Self::WithSeller,
             R::Changed => Self::Changed,

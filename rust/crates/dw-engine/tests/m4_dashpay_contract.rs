@@ -1149,6 +1149,7 @@ fn error_codes_match_the_contract() {
                 listed: 3,
             },
             PlatformError::NotForSale,
+            PlatformError::RulesUnsupported,
             PlatformError::InvalidArgument { detail: s() },
             PlatformError::NetworkNotOpen,
             PlatformError::WalletNotFound,

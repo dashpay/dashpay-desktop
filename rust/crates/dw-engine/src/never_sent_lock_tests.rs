@@ -22,6 +22,7 @@ use super::super::{balances, instant_lock, rows};
 use super::*;
 use crate::DashNetwork;
 use crate::history::TxStatusKind;
+use crate::platform::lease::mode_b::ResumedOnce;
 
 /// A peer that takes whatever is sent to it, on every connection.
 pub(crate) struct Peer {
@@ -720,7 +721,7 @@ impl Fx {
     }
 
     /// What Finish of the move does before it has Platform apply it: the lock's proof.
-    fn finish(&self) -> Option<Result<(), platform_wallet::PlatformWalletError>> {
+    fn finish(&self) -> ResumedOnce {
         let (session, id) = (Arc::clone(&self.session), self.id);
         let lock = OutPoint::new(self.txid(), 0);
         let wait = std::time::Duration::from_secs(5);
@@ -1006,10 +1007,16 @@ fn a_stopped_transfer_that_is_final_can_be_finished() {
             Box::pin(async { None })
         });
         fx.session.hub.attach_headers(headers);
-        assert!(fx.finish().is_none(), "{kind:?}: without headers");
+        assert!(
+            matches!(fx.finish(), ResumedOnce::Stopped),
+            "{kind:?}: without headers"
+        );
         fx.headers(true);
         let finished = fx.finish();
-        assert!(matches!(finished, Some(Ok(()))), "{kind:?}: {finished:?}");
+        assert!(
+            matches!(finished, ResumedOnce::Ran(Ok(()))),
+            "{kind:?}: {finished:?}"
+        );
         assert_eq!(fx.peer.got(), [], "{kind:?}");
         fx.assert_reads_sent();
         fx.assert_counts_once("finished");
