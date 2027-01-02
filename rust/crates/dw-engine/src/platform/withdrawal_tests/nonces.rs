@@ -17,7 +17,7 @@ enum Request {
 
 /// A write on its way to Platform.
 enum Flight {
-    Withdrawal(StateTransition, Request),
+    Withdrawal(Box<StateTransition>, Request),
     Transfer(u64, Request),
     Keys(super::super::super::requests::tests::KeyChange),
     Disconnect(u64),
@@ -74,7 +74,9 @@ impl Sim {
         let part = WithdrawAmount::Credits { credits: DASH };
         let done = self.w.withdraw(part, &self.w.f.grant(2 * DASH));
         let sent = std::mem::take(&mut *self.w.net.pending.lock().unwrap());
-        let sent = sent.into_iter().map(|t| Flight::Withdrawal(t, request));
+        let sent = sent
+            .into_iter()
+            .map(|t| Flight::Withdrawal(Box::new(t), request));
         self.flights.extend(sent);
         done.map(drop).map_err(|e| e.code())
     }
@@ -265,7 +267,7 @@ fn a_request_executes_once_in_any_order_of_writes() {
             random ^= random << 17;
             (random % n as u64) as usize
         };
-        // A withdrawal goes past a retired Disconnect, so not in one run.
+        // Withdrawals and a retired Disconnect are not mixed here yet.
         let withdraws = seed % 2 == 0;
         for _ in 0..60 {
             match draw(8) {
