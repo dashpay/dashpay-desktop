@@ -522,7 +522,8 @@ impl NetworkSession {
 /// of a step whose locks are of both kinds. The locks with the fewest coins to
 /// choose from come first, and a coin that conflicts with more of them is taken
 /// before another: whatever the order of `rows`, a coin the step can't do
-/// without is there before one it could. A lock none of whose inputs is
+/// without is there before one it could. One that the others make superfluous
+/// goes again. A lock none of whose inputs is
 /// left is refused. Of `paid_back`, the coins an earlier self-spend of the
 /// step took, a lock's is taken again: an abandoned one may still confirm,
 /// and then not both.
@@ -581,6 +582,21 @@ fn funding_repair_coins<'a>(
             }
         }
     }
+    // A later choice can settle the locks an earlier one was taken for.
+    let mut picks: Vec<OutPoint> = unmixed.iter().map(|c| c.utxo.outpoint).collect();
+    picks.extend(denominations.iter().copied());
+    picks.sort_unstable_by_key(|o| (coin(o).map(|c| c.utxo.value()), *o));
+    for pick in picks.clone() {
+        let settled = |(_, inputs): &&(_, Vec<OutPoint>)| {
+            let another = |o: &&OutPoint| **o != pick && picks.contains(o);
+            (inputs.iter().filter(another)).any(|o| coin(o).is_some_and(|c| usable(c)))
+        };
+        if !paid_back.contains(&pick) && rows.iter().all(settled) {
+            picks.retain(|o| *o != pick);
+        }
+    }
+    unmixed.retain(|c| picks.contains(&c.utxo.outpoint));
+    denominations.retain(|o| picks.contains(o));
     if denominations.is_empty() {
         if !send.is_empty() && send.iter().all(|c| c.counted_denomination) {
             return Err(EngineError::InvalidArgument(
@@ -909,6 +925,28 @@ mod tests {
             rows.rotate_left(1);
             assert_eq!(sorted(&rows), taken, "{rows:?}");
         }
+    }
+
+    /// A coin taken for one lock goes again once the others settle it, unless
+    /// the user locked what would be left for it.
+    #[test]
+    fn a_coin_the_others_make_superfluous_is_not_taken() {
+        let mut coins: Vec<WalletCoin> = (1..=4).map(|n| coin(n, false)).collect();
+        coins[2].utxo.txout.value += 1;
+        let rows = [
+            row(1, &[1]),
+            row(2, &[1, 3]),
+            row(3, &[2, 3]),
+            row(4, &[2, 4]),
+        ];
+        let sorted = |coins: &[WalletCoin]| {
+            let mut taken = picked(coins, &rows).unwrap();
+            taken.sort_unstable();
+            taken
+        };
+        assert_eq!(sorted(&coins), [1, 2]);
+        coins[1].user_locked = true;
+        assert_eq!(sorted(&coins), [1, 3, 4]);
     }
 
     /// F-D: the fallback takes no spent and no user-locked input.
