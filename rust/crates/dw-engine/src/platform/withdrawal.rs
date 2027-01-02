@@ -495,7 +495,11 @@ pub(super) async fn key_change_nonce(
         return Err(KeyChangeWaits::For { id });
     }
     // One this session saw used is free only on a read from before that.
-    if !takes(state, nonce, id) || session.withdrawal_nonces.is_settled(wallet, id, nonce) {
+    let nonces = &session.withdrawal_nonces;
+    if !takes(state, nonce, id)
+        || nonces.is_settled(wallet, id, nonce)
+        || nonces.disconnect_nonce_spent(id, nonce)
+    {
         return Err(KeyChangeWaits::Behind);
     }
     Ok(nonce)
@@ -587,10 +591,10 @@ impl WithdrawalNonces {
     }
 
     /// Keeps that `nonce` is past where a read after a write at it, `state`, shows
-    /// it used, by that write or another.
+    /// it used, by that write or another. A retired Disconnect there is then spent.
     pub(super) fn note_used(&self, id: Identifier, nonce: u64, state: u64) {
         if nonce <= state & IDENTITY_NONCE_VALUE_FILTER && !takes(state, nonce, id) {
-            self.advance_floor(id, nonce);
+            self.note_disconnect_nonce_spent(id, nonce);
         }
     }
 

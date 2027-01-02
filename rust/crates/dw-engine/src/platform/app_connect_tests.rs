@@ -5743,7 +5743,7 @@ fn approve_refuses_while_a_transfer_holds_the_next_nonce() {
         .iter()
         .filter(|r| **r == "identity_nonce")
         .count();
-    assert_eq!(nonce_reads, 1);
+    assert_eq!(nonce_reads, 2, "one before it signs, one after");
 
     f.s.withdrawal_nonces.advance_floor(id(ME), 4);
     let l2 = devnet(second_app_request());
