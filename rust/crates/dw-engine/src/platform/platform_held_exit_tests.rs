@@ -1387,3 +1387,6 @@ fn held_withdrawal(w: &World) -> MoveRecord {
 
 #[path = "platform_held_cancel_exit_tests.rs"]
 mod cancel_exit;
+
+#[path = "platform_fall_tests.rs"]
+mod fall;

@@ -55,7 +55,10 @@ impl World {
         })
     }
 
-    fn top_up(&self, amount: WithdrawAmount) -> Result<TopUpFromPlatformOutcome, CreditsError> {
+    pub(super) fn top_up(
+        &self,
+        amount: WithdrawAmount,
+    ) -> Result<TopUpFromPlatformOutcome, CreditsError> {
         self.top_up_as(&me(), amount, &self.f.grant(100 * DASH))
     }
 

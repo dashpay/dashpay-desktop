@@ -1296,7 +1296,11 @@ impl World {
     /// [`Self::new`] with a wallet of a phrase the host generated and then
     /// imported, the way the app makes its wallets.
     fn generated() -> Self {
-        let mut f = Fixture::new(0);
+        Self::beside(Fixture::new(0))
+    }
+
+    /// [`Self::generated`] beside the wallet of `f`.
+    fn beside(mut f: Fixture) -> Self {
         let phrase =
             dw_vault::mnemonic::generate(12, dw_vault::mnemonic::Language::English).unwrap();
         let s = Arc::clone(&f.s);
@@ -1330,20 +1334,23 @@ impl World {
             pool: Vec::new(),
             to: String::new(),
         };
-        let (pool, to) = w
-            .call(|_, s, wallet, id| async move {
-                let to = s
-                    .current_receiving_address(id, &Default::default())
-                    .await
-                    .unwrap();
-                Ok((pool(&wallet).await?.into_keys().collect(), to.to_string()))
-            })
-            .unwrap();
-        (w.pool, w.to) = (pool, to);
+        (w.pool, w.to) = w.own_addresses();
         let live = w.f.s.live().unwrap();
         *w.net.store.lock().unwrap() =
             Some((live.appdb, dw_appdb::local_scope(&w.f.wallet.to_string())));
         w
+    }
+
+    /// The wallet's Platform addresses and its receiving address.
+    fn own_addresses(&self) -> (Vec<PlatformAddress>, String) {
+        self.call(|_, s, wallet, id| async move {
+            let to = s
+                .current_receiving_address(id, &Default::default())
+                .await
+                .unwrap();
+            Ok((pool(&wallet).await?.into_keys().collect(), to.to_string()))
+        })
+        .unwrap()
     }
 
     pub(crate) fn call<T: Send + 'static, Fut>(
@@ -1689,6 +1696,14 @@ fn beside_lock() -> (OutPoint, u64) {
     )
 }
 
+/// The lock of fund `n` of `credits`.
+fn numbered_lock(n: u8, credits: u64) -> (OutPoint, u64) {
+    (
+        OutPoint::new(format!("{n:02x}").repeat(32).parse().unwrap(), 0),
+        credits / CREDITS_PER_DUFF,
+    )
+}
+
 /// What the app estimates that fund to add, and what it adds: the lock less
 /// the least fee Platform asks, and less the smaller one it takes.
 fn beside_adds() -> (u64, u64) {
@@ -1696,8 +1711,8 @@ fn beside_adds() -> (u64, u64) {
     (2 * DASH - fee, 2 * DASH - fee / 2)
 }
 
-/// By how much that estimate is short: where no balance shows what the fund
-/// added, this much of it is listed with what was received.
+/// By how much a row is short where no balance shows what the fund added: it
+/// counts as all of the lock, and adds this much less.
 fn beside_short() -> u64 {
     let (estimate, adds) = beside_adds();
     adds - estimate
@@ -1779,6 +1794,54 @@ impl World {
             .unwrap();
     }
 
+    /// The wait for a read that shows a fund is over.
+    fn proof_wait_over(&self) {
+        let mut here = self.f.s.platform.funds_applied.lock().unwrap();
+        for fund in here.values_mut() {
+            fund.first.as_mut().unwrap().1 -= PROOF_WAIT_SECS;
+        }
+    }
+
+    /// Fund `n` of `credits` to `a`, being applied.
+    fn fund_of(&self, n: u8, a: PlatformAddress, credits: u64) -> FundHold {
+        self.fund_of_estimate(n, a, credits, credits)
+    }
+
+    /// The same, `estimate` of it estimated to be added.
+    fn fund_of_estimate(&self, n: u8, a: PlatformAddress, credits: u64, estimate: u64) -> FundHold {
+        let (s, id) = (Arc::clone(&self.f.s), self.f.wallet);
+        let (to, lock) = (bech32m(&a, Network::Regtest), numbered_lock(n, credits));
+        let hold = FundHold::new(&s.platform.fund_holds, id, to.clone());
+        (self.f.engine)
+            .block_on(async move {
+                record_fund(&s, id, lock, to.clone(), estimate, true).await?;
+                arm_fund(&s, id, lock, to, estimate, None).await
+            })
+            .unwrap();
+        hold
+    }
+
+    /// The apply of that fund is proved, and measured to add `gained`.
+    fn fund_adds(&self, n: u8, a: PlatformAddress, credits: u64, gained: u64) {
+        self.fund_ends(n, a, credits, (gained, false));
+    }
+
+    /// That fund is recorded applied, with what it `added` and whether that is
+    /// the estimate.
+    fn fund_ends(&self, n: u8, a: PlatformAddress, credits: u64, added: (u64, bool)) {
+        let (s, id) = (Arc::clone(&self.f.s), self.f.wallet);
+        let (to, lock) = (bech32m(&a, Network::Regtest), numbered_lock(n, credits));
+        (self.f.engine)
+            .block_on(async move { fund_applied(&s, id, lock, to, added).await })
+            .unwrap();
+    }
+
+    /// An address an "Add from Dash wallet" pays is held while that runs.
+    fn held_for_a_fund(&self, a: PlatformAddress) -> FundHold {
+        let to = bech32m(&a, Network::Regtest);
+        FundHold::new(&self.f.s.platform.fund_holds, self.f.wallet, to)
+    }
+
     /// Platform as it is now, for a node that stays there.
     fn platform(&self) -> (u64, BTreeMap<PlatformAddress, (u32, u64)>) {
         (self.height(), self.net.state.lock().unwrap().clone())
@@ -1844,7 +1907,7 @@ fn a_move_beside_a_fund_keeps_what_came_before_it() {
             drop(hold);
             w.waits_a_block(lands_first);
             let short = if lands_first { beside_short() } else { 0 };
-            let received: Vec<u64> = received.iter().map(|c| c + short).collect();
+            let received: Vec<u64> = received.iter().map(|c| c - short).collect();
             w.stays_received(a, &received, &case);
         }
     }
@@ -1885,7 +1948,7 @@ fn a_move_to_the_last_credit_beside_a_fund_is_added_back_once() {
             }
             w.waits_a_block(lands_first);
             let short = if lands_first { beside_short() } else { 0 };
-            let received: Vec<u64> = received.iter().map(|c| c + short).collect();
+            let received: Vec<u64> = received.iter().map(|c| c - short).collect();
             w.stays_received(a, &received, case);
         }
     }
@@ -1931,9 +1994,8 @@ fn a_later_payment_beside_a_fund_to_a_listed_address_is_listed() {
 }
 
 /// The fund lands between the move's plan and its execution, so the
-/// balances do not show the move's fee. What the fund added does: the row
-/// is exact. With a deposit there too nothing tells them apart, and the fee
-/// stays out of the row instead of the estimate coming in.
+/// balances do not show the move's fee, which stays out of the row, with a
+/// deposit there too or not, instead of the estimate coming in.
 #[test]
 fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
     for restart in [false, true] {
@@ -1948,7 +2010,8 @@ fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
         if restart {
             w.reopen();
         }
-        w.stays_received(a, &[3 * DASH], "the fund");
+        let short = w.net.fee() + beside_short();
+        w.stays_received(a, &[3 * DASH - short], "the fund");
     }
     let mut w = World::generated();
     let BesideAFund { a, hold } = w.beside_a_fund();
@@ -1962,7 +2025,7 @@ fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
     w.waits_a_block(true);
     w.stays_received(
         a,
-        &[4 * DASH - w.net.fee() + beside_short()],
+        &[4 * DASH - w.net.fee() - beside_short()],
         "a deposit too",
     );
 }
@@ -2104,7 +2167,12 @@ fn two_moves_beside_a_fund_are_both_added_back() {
         assert!(w.received().is_empty());
         w.fund_proved(a);
         drop(hold);
-        w.stays_received(a, &[3 * DASH], &format!("two moves, {during}"));
+        let short = if during {
+            w.net.fee() + beside_short()
+        } else {
+            0
+        };
+        w.stays_received(a, &[3 * DASH - short], &format!("two moves, {during}"));
     }
 }
 
@@ -2120,14 +2188,20 @@ fn a_move_from_two_addresses_beside_a_fund_lists_what_came_to_each() {
         }
         w.move_all(&w.f.grant(8 * DASH)).unwrap();
         assert_eq!(w.net.credits(a), 0);
-        assert_eq!(w.received(), [5 * DASH]);
+        // The other, listed, is compared at once: what came meanwhile is there
+        // less the fee, which no balance shows.
+        let meanwhile = during.saturating_sub(w.net.fee());
+        let mut listed = vec![meanwhile, 5 * DASH];
+        listed.retain(|credits| *credits > 0);
+        assert_eq!(w.received(), listed);
         w.fund_lands(a);
         w.fund_proved(a);
         drop(hold);
+        listed.insert(listed.len() - 1, 3 * DASH);
         for _ in 0..2 {
             let mut received = w.received();
             received.sort_unstable();
-            assert_eq!(received, [3 * DASH, 5 * DASH], "{during}");
+            assert_eq!(received, listed, "{during}");
             w.net.tick();
         }
     }
@@ -2237,7 +2311,7 @@ fn a_fund_proved_elsewhere_beside_a_move_waits_for_a_read_that_shows_it() {
 }
 
 /// A move recorded done that no read shows: its address is compared again a
-/// day after it.
+/// day after it, the fund counted as all of its lock.
 #[test]
 fn a_move_beside_a_fund_no_read_shows_is_waited_for_a_day_at_most() {
     let mut w = World::generated();
@@ -2251,7 +2325,7 @@ fn a_move_beside_a_fund_no_read_shows_is_waited_for_a_day_at_most() {
     w.answered_at(before.0, &before.1);
     assert!(w.received().is_empty());
     w.a_day_later();
-    assert_eq!(w.received(), [3 * DASH - beside_adds().0]);
+    assert_eq!(w.received(), [3 * DASH - 2 * DASH]);
 }
 
 /// Of two funds applied beside a move the node shows one: the address waits
@@ -2298,6 +2372,8 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
         at: 0,
         least: 900,
         most: 950,
+        planned: 950,
+        open: false,
     };
     let fund = |unseen: u64, estimated: bool| FundRecord {
         unseen,
@@ -2320,7 +2396,121 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
     ] {
         let funds: Vec<&FundRecord> = funds.iter().collect();
         assert_eq!(fall.doubts(is, &funds), doubts, "{is}: {funds:?}");
+        // An open one fits with too much to tell.
+        let open = Fall { open: true, ..fall };
+        assert_eq!(open.doubts(is, &funds), !funds.is_empty(), "open, {is}");
     }
+    // A fee above the planned one may be a fund the move was planned on.
+    let fall = Fall { most: 980, ..fall };
+    assert!(fall.doubts(530, &[&fund(500, false)]));
+    assert!(!fall.doubts(550, &[&fund(500, false)]));
+}
+
+/// Of two moves at an address one whose outcome no balance shows leaves the
+/// fall of both open.
+#[test]
+fn one_open_move_leaves_the_fall_open() {
+    let done = |id: &str, nonce, answered| {
+        let mut m = record(id, 1, &[("a", nonce)]);
+        (m.state, m.rule) = (PlatformActivityState::Done, FALL_RULE);
+        (m.answered, m.inputs[0].unseen) = (answered, 1);
+        m.inputs[0].before = 9;
+        m
+    };
+    for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+        let moves = [done("1", 4, first), done("2", 5, second)];
+        let falls = Fall::to_read(&moves, &seen(10, &[("a", Some(5))]), None);
+        assert_eq!(falls["a"].open, !(first && second), "{first}, {second}");
+    }
+}
+
+/// What one fund takes over of a pending one's rise comes off its oldest claims,
+/// which add up to what it absorbed.
+#[test]
+fn a_rise_taken_over_leaves_the_newest_claims() {
+    let fund = || FundRecord::pending(beside_lock(), String::new(), 196);
+    let claims = vec![
+        Claim { at: 1, credits: 98 },
+        Claim {
+            at: 2,
+            credits: 100,
+        },
+    ];
+    for (unseen, left) in [(96, [(1, 2), (2, 100)].as_slice()), (150, &[(2, 48)])] {
+        let mut pending = FundRecord {
+            absorbed: 198,
+            claims: claims.clone(),
+            ..fund()
+        };
+        let mut done = FundRecord {
+            unseen,
+            state: PlatformActivityState::Done,
+            ..fund()
+        };
+        done.read_as(&mut pending);
+        assert_eq!((done.unseen, done.absorbed), (0, unseen));
+        assert_eq!(pending.absorbed, 198 - unseen);
+        let claims: Vec<_> = pending.claims.iter().map(|c| (c.at, c.credits)).collect();
+        assert_eq!(claims, left);
+    }
+}
+
+/// What an address is taken to hold without its moves, of 1,000 they were planned
+/// on and 900 to 950 taken, 980 with a fee above the planned one.
+#[test]
+fn a_fall_is_added_back_by_what_the_balances_show() {
+    let fall = Fall {
+        first: (1, 1_000),
+        at: 0,
+        least: 900,
+        most: 980,
+        planned: 950,
+        open: false,
+    };
+    for ((is, had, arrived, off), undone, why) in [
+        ((60, 0, 0, 0), 1_000, "shown"),
+        ((25, 0, 0, 0), 1_000, "shown, its fee above the planned one"),
+        ((30, 0, 5, 0), 930, "beside a fund that fee is not shown"),
+        ((60, 0, 5, 0), 960, "nor one that fits with the fund"),
+        ((10, 0, 0, 0), 990, "more fell than they took"),
+        ((10, 0, 500, 0), 910, "a fund may explain it"),
+        ((200, 0, 0, 20), 1_080, "the least, short"),
+        ((200, 1_095, 0, 20), 1_096, "short, still a rise"),
+        ((20, 400, 560, 0), 960, "what was listed, and the fund"),
+        ((20, 400, 700, 0), 1_000, "at most what they took"),
+    ] {
+        let undoes = fall.undone(is, had, (arrived, off, true));
+        assert_eq!(undoes, undone, "{why}");
+    }
+    let proved = Fall {
+        most: 900,
+        planned: 900,
+        ..fall
+    };
+    for ((is, arrived, apart), undone, why) in [
+        ((600, 500, true), 1_500, "a fund on top"),
+        (
+            (120, 30, false),
+            1_000,
+            "a fund that small may be counted twice",
+        ),
+    ] {
+        let undoes = proved.undone(is, 0, (arrived, 20, apart));
+        assert_eq!(undoes, undone, "{why}");
+    }
+    let open = Fall {
+        least: 0,
+        open: true,
+        ..fall
+    };
+    for (is, undone) in [(10, 990), (300, 1_000), (1_100, 1_100)] {
+        assert_eq!(open.undone(is, 0, (0, 0, true)), undone, "open, {is}");
+    }
+    let beside = open.undone(300, 0, (500, 20, true));
+    assert_eq!(
+        beside, 980,
+        "open, what it was planned on shows more than a fund"
+    );
 }
 
 /// The app is closed after a fund that landed before the move was proved and
@@ -2350,18 +2540,282 @@ fn a_move_beside_a_fund_that_stays_in_doubt_is_listed_once() {
         if day {
             w.a_day_later();
         } else {
-            let mut here = w.f.s.platform.funds_applied.lock().unwrap();
-            for fund in here.values_mut() {
-                fund.first.as_mut().unwrap().1 -= PROOF_WAIT_SECS;
-            }
+            w.proof_wait_over();
         }
         w.net.tick();
         w.stays_received(
             a,
-            &[3 * DASH + deposit + beside_short()],
+            &[3 * DASH + deposit - beside_short()],
             &format!("{deposit}, a day: {day}"),
         );
     }
+}
+
+/// What came to an address beside a fund of 2 DASH, read at `first` and later.
+struct Beside {
+    wallet: &'static str,
+    came: u64,
+    /// The sum received as read before the fund shows, and after.
+    received: [u64; 2],
+}
+
+/// An address that rose by less than what funds added waits for a read that
+/// shows them, so what came beside them is listed as it came, once; a rise
+/// that covers them waits for nothing. Of a restored wallet never read, what
+/// was there before can't be told from the fund once it is as much.
+#[test]
+fn what_comes_beside_a_fund_is_listed_with_it() {
+    let cases = [
+        ("new", 0, [0, 0]),
+        ("new", 1, [0, 1]),
+        ("new", 2, [0, 2]),
+        ("new", 3, [1, 3]),
+        ("read", 0, [3, 3]),
+        ("read", 1, [3, 4]),
+        ("read", 2, [3, 5]),
+        ("read", 3, [4, 6]),
+        ("restored", 0, [0, 0]),
+        ("restored", 1, [0, 0]),
+        ("restored", 2, [0, 2]),
+        ("restored", 3, [0, 2]),
+    ];
+    for (wallet, came, received) in cases {
+        let case = Beside {
+            wallet,
+            came,
+            received,
+        };
+        for reads in [1, 2] {
+            beside_a_fund_comes(&case, reads);
+        }
+    }
+}
+
+fn beside_a_fund_comes(case: &Beside, reads: usize) {
+    let mut w = World::made(case.wallet != "restored");
+    let (a, b) = (w.address(0), w.address(1));
+    let name = format!("{}, {}, {reads}", case.wallet, case.came);
+    if case.wallet == "read" {
+        w.net.fund(a, 3 * DASH);
+        assert_eq!(w.received(), [3 * DASH]);
+        w.net.tick();
+    }
+    let hold = w.fund_of(1, a, 2 * DASH);
+    w.net.fund(a, case.came * DASH);
+    let first = w.platform();
+    w.net.tick();
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    drop(hold);
+    let now = w.platform();
+    w.answered_at(first.0, &first.1);
+    let total = |w: &World| incoming_total(&w.activity()) / DASH;
+    for _ in 0..reads {
+        w.reopen();
+        assert_eq!(total(&w), case.received[0], "{name}");
+    }
+    w.answered_at(now.0, &now.1);
+    for _ in 0..2 {
+        assert_eq!(total(&w), case.received[1], "{name}");
+        w.reopen();
+        w.net.tick();
+    }
+    w.net.fund(b, 5 * DASH);
+    w.net.fund(a, DASH);
+    assert_eq!(total(&w), case.received[1] + 6, "{name}, later");
+}
+
+/// While one address waits, what comes to another is listed, and all of both
+/// can be moved. The wait ends after a while, and each row is written once.
+#[test]
+fn an_address_that_waits_for_a_fund_holds_nothing_else_back() {
+    let mut w = World::generated();
+    let (a, b) = (w.address(0), w.address(1));
+    let hold = w.fund_of(1, a, 2 * DASH);
+    w.net.fund(a, DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    drop(hold);
+    w.reopen();
+    w.net.fund(b, 5 * DASH);
+    for _ in 0..3 {
+        assert_eq!(w.received(), [5 * DASH]);
+        w.net.tick();
+    }
+    assert_eq!(w.quote(WithdrawAmount::All).unwrap().credits, 6 * DASH);
+    w.proof_wait_over();
+    for _ in 0..2 {
+        assert_eq!(w.received(), [5 * DASH]);
+        w.net.tick();
+        w.reopen();
+    }
+    w.net.fund(a, 4 * DASH);
+    let mut received = w.received();
+    received.sort_unstable();
+    assert_eq!(received, [4 * DASH, 5 * DASH]);
+}
+
+/// Of two funds to one address a read shows one: it waits for the other.
+#[test]
+fn an_address_waits_for_each_of_its_funds() {
+    let mut w = World::generated();
+    let a = w.address(0);
+    let holds = (w.fund_of(1, a, 2 * DASH), w.fund_of(2, a, DASH));
+    w.net.fund(a, DASH / 2);
+    w.net.fund(a, 2 * DASH);
+    w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+    let first = w.platform();
+    w.net.tick();
+    w.net.fund(a, DASH);
+    w.fund_adds(2, a, DASH, DASH);
+    drop(holds);
+    let now = w.platform();
+    w.reopen();
+    w.answered_at(first.0, &first.1);
+    assert!(w.received().is_empty());
+    w.answered_at(now.0, &now.1);
+    w.stays_received(a, &[DASH / 2], "both");
+}
+
+/// All moved away from an address Activity has listed, while a fund is applied
+/// to it: what came there since is listed once as it came, whether the fund
+/// lands before or after the move and whether what it was measured to add is
+/// less the move or not.
+#[test]
+fn a_move_beside_a_fund_keeps_what_came_to_a_listed_address() {
+    for (lands_first, less_the_move) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        listed_then_moved(3, lands_first, less_the_move);
+    }
+}
+
+/// The same where nothing came since: nothing is listed for it, and what comes
+/// after the move is listed as it came, not short by what the fund added.
+#[test]
+fn what_comes_after_a_move_beside_a_fund_to_a_listed_address_is_listed_whole() {
+    for (lands_first, less_the_move) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        listed_then_moved(0, lands_first, less_the_move);
+    }
+}
+
+fn listed_then_moved(came: u64, lands_first: bool, less_the_move: bool) {
+    let case = format!("{came}, lands first: {lands_first}, less the move: {less_the_move}");
+    let mut w = World::generated();
+    let (a, (estimate, adds)) = (w.address(0), beside_adds());
+    w.net.fund(a, 10 * DASH);
+    assert_eq!(w.received(), [10 * DASH]);
+    w.net.tick();
+    let hold = w.fund_of_estimate(1, a, 2 * DASH, estimate);
+    if came > 0 {
+        w.net.fund(a, came * DASH);
+    }
+    if lands_first {
+        w.net.fund(a, adds);
+    }
+    let out = w.move_all(&w.f.grant(20 * DASH)).unwrap();
+    assert_eq!(out.state, PlatformActivityState::Done);
+    if !lands_first {
+        w.net.fund(a, adds);
+    }
+    let gained = match less_the_move {
+        true => w.net.credits(a).saturating_sub((10 + came) * DASH),
+        false => adds,
+    };
+    w.fund_adds(1, a, 2 * DASH, gained);
+    drop(hold);
+    for _ in 0..2 {
+        w.activity();
+        w.net.tick();
+    }
+    let here = w.f.s.platform.funds_applied.lock().unwrap().len();
+    assert_eq!(here, 0, "{case}: no fund is left to be read");
+    let sum = |w: &World| w.received().iter().sum::<u64>();
+    let short = if came > 0 && (lands_first && less_the_move) {
+        beside_short()
+    } else {
+        0
+    };
+    let listed = (10 + came) * DASH - short;
+    for _ in 0..2 {
+        assert_eq!(sum(&w), listed, "{case}");
+        w.reopen();
+        w.net.tick();
+    }
+    w.net.fund(a, DASH);
+    assert_eq!(sum(&w), listed + DASH, "{case}, later");
+    let rows = w.activity();
+    assert!(
+        (rows.iter()).all(|r| r.kind != PlatformActivityKind::Outgoing),
+        "{case}: {rows:?}"
+    );
+}
+
+/// The same where the fund was refused and added nothing.
+#[test]
+fn a_move_beside_a_refused_fund_keeps_what_came_to_a_listed_address() {
+    let mut w = World::generated();
+    let a = w.address(0);
+    w.net.fund(a, 10 * DASH);
+    assert_eq!(w.received(), [10 * DASH]);
+    w.net.tick();
+    let hold = w.held_for_a_fund(a);
+    w.net.fund(a, 3 * DASH);
+    w.move_all(&w.f.grant(13 * DASH)).unwrap();
+    drop(hold);
+    w.net.tick();
+    w.stays_received(a, &[3 * DASH, 10 * DASH], "refused");
+}
+
+/// What comes after a move and before the next read is listed whole, also when
+/// the move's answer was lost (its call reads the balances itself), and nothing
+/// of the move is left to be read with a later fund.
+#[test]
+fn what_comes_between_a_move_and_the_next_read_is_listed() {
+    for act in [Act::Executes, Act::ExecutesUnanswered] {
+        for amount in [
+            WithdrawAmount::All,
+            WithdrawAmount::Credits { credits: DASH },
+        ] {
+            let case = format!("{act:?}, {amount:?}");
+            let mut w = World::generated();
+            let a = w.address(0);
+            w.net.fund(a, 10 * DASH);
+            assert_eq!(w.received(), [10 * DASH]);
+            w.net.tick();
+            w.net.then(act);
+            w.move_to(amount, &w.to, &w.f.grant(10 * DASH)).unwrap();
+            w.net.fund(a, 3 * DASH);
+            w.net.tick();
+            w.stays_received(a, &[3 * DASH, 10 * DASH], &case);
+            let sum = |w: &World| w.received().iter().sum::<u64>();
+            let before = sum(&w);
+            let hold = w.fund_of(1, a, 2 * DASH);
+            w.net.fund(a, 2 * DASH);
+            w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+            drop(hold);
+            assert_eq!(sum(&w), before, "{case}, a later fund");
+            w.net.tick();
+            w.net.fund(a, DASH);
+            assert_eq!(sum(&w), before + DASH, "{case}, after the fund");
+        }
+    }
+}
+
+/// A fund recorded with its estimate that added a little less is shown in
+/// full: nothing waits for it, a restored wallet's first read either.
+#[test]
+fn a_fund_that_added_less_than_estimated_is_not_waited_for() {
+    let w = World::new();
+    let (a, b, estimate) = (w.address(0), w.address(1), beside_adds().0);
+    w.net.fund(b, 5 * DASH);
+    let hold = w.fund_of_estimate(1, a, 2 * DASH, estimate);
+    w.net.fund(a, estimate - beside_short());
+    w.fund_ends(1, a, 2 * DASH, (estimate, true));
+    drop(hold);
+    assert!(w.received().is_empty());
+    w.net.tick();
+    w.net.fund(b, DASH);
+    assert_eq!(w.received(), [DASH]);
 }
 
 /// A restored wallet whose first read runs while a funded address is held
@@ -2605,10 +3059,10 @@ fn a_move_record_keeps_its_outcome_rule() {
     assert_eq!(w.moves()[0].rule, HOLD_RULE, "written and read back");
 }
 
-/// #471: the rule is set when a record is made, never later. A record
-/// stored before the field existed keeps rule 0 through the move that
-/// rewrites every record and through a restart; the new move's record
-/// carries [`HOLD_RULE`].
+/// #471: the rule is set when a record is made, and once more when it is
+/// settled done. A record stored before the field existed keeps rule 0 through
+/// the move that rewrites every record and through a restart; the new move's
+/// record, settled, carries [`FALL_RULE`].
 #[test]
 fn a_record_stored_before_the_rule_keeps_rule_0() {
     let mut w = World::new();
@@ -2633,7 +3087,7 @@ fn a_record_stored_before_the_rule_keeps_rule_0() {
     let moves = w.moves();
     let rule = |id: &str| moves.iter().find(|m| m.id == id).unwrap().rule;
     assert_eq!(rule(&first.id), 0, "stored before the rule");
-    assert_eq!(rule(&second.id), HOLD_RULE, "made now");
+    assert_eq!(rule(&second.id), FALL_RULE, "settled now");
 }
 
 /// #471: once proof shows the refused move's nonces taken (it executed

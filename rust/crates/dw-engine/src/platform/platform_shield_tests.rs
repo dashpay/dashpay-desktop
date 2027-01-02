@@ -22,7 +22,7 @@ fn reserve() -> u64 {
     platform_wallet::shield_fee_reserve_credits(PlatformVersion::latest()).unwrap()
 }
 
-fn pool_fee() -> u64 {
+pub(super) fn pool_fee() -> u64 {
     shielded_pool::platform_shield_fee(PlatformVersion::latest()).unwrap()
 }
 
@@ -209,7 +209,10 @@ impl World {
         })
     }
 
-    fn shield_now(&self, amount: WithdrawAmount) -> Result<PlatformShieldOutcome, CreditsError> {
+    pub(super) fn shield_now(
+        &self,
+        amount: WithdrawAmount,
+    ) -> Result<PlatformShieldOutcome, CreditsError> {
         self.shield_as(amount, &self.f.grant(100 * DASH))
     }
 
