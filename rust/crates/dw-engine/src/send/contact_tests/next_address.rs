@@ -800,8 +800,8 @@ enum Added {
 
 /// A wallet that was added in this session has loaded no history yet, unless the
 /// app had payments of it: its payments go out at once all the same, each to an
-/// address of its own. After
-/// the next start one that was only taken is offered again.
+/// address of its own.
+/// After the next start one that was only taken is offered again.
 #[test]
 fn a_wallet_added_now_pays_each_address_once() {
     for added in [

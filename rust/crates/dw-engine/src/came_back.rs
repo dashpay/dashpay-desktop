@@ -24,9 +24,8 @@ pub(crate) struct Left {
 
 impl NetworkSession {
     /// What the app has of the payments of wallet `id`, before it is registered.
-    /// `None` where it has nothing, as of any wallet that is new here. As an
-    /// open reads them, and fails where they don't read: their coins would be
-    /// offered again.
+    /// `None` where it has nothing, as of any wallet that is new here. Read as an
+    /// open reads them, and an error where they don't read.
     pub(crate) async fn payments_left(&self, id: WalletId) -> Result<Option<Left>, EngineError> {
         use crate::tx_actions as marks;
         let wallet = id.to_string();

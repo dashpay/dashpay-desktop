@@ -1636,6 +1636,9 @@ impl NetworkSession {
             self.platform.forget(&wallet_id);
             if let Err(removal) = self.remove_registered(wallet_id).await {
                 tracing::warn!(%wallet_id, error = %removal, "could not take out a wallet whose range was not applied");
+                if any_left {
+                    self.end_wait_for_payments(&manager, wallet_id).await;
+                }
             }
             if let Ok(live) = self.live() {
                 live.tap.forget(&wallet_id);

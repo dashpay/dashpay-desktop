@@ -1900,6 +1900,7 @@ fn a_beaten_payment_goes_once_another_wallet_has_come_back() {
     pause.release.notify_one();
     t.engine.block_on(coming).unwrap().unwrap();
     assert!(t.session.hub.deferred_drop_wallets().is_empty());
+    t.assert_back_gone(&t.session, "once the other wallet is back");
 }
 
 /// #818 gap 2, the negative baseline: a block scanned under a ChainLock

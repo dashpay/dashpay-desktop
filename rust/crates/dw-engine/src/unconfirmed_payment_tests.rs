@@ -340,8 +340,8 @@ fn an_abandoned_payment_stays_so_when_its_wallet_comes_back() {
     }
 }
 
-/// While the payments the app has of a wallet can't be read, it doesn't come back:
-/// it would offer their coins. It does once they can.
+/// While the payments the app has of a wallet can't be read, it doesn't come back.
+/// It does once they can.
 #[test]
 fn a_wallet_whose_payments_can_not_be_read_does_not_come_back() {
     for back in [Back::File, Back::Phrase] {
@@ -459,9 +459,9 @@ fn a_payment_is_known_at_once_when_a_wallet_without_keys_comes_back() {
     let add = || {
         let session = wallet.session();
         let added = session.import_watch_only(key.clone(), Default::default());
-        engine.block_on(added).unwrap()
+        engine.block_on(added)
     };
-    let id = add();
+    let id = add().unwrap();
     let (funded, tx) = paid_from(engine, &wallet.session(), id);
 
     let session = wallet.session.take().unwrap();
@@ -469,8 +469,16 @@ fn a_payment_is_known_at_once_when_a_wallet_without_keys_comes_back() {
     persister.delete_wallet(id.0).unwrap();
     drop(persister);
     *wallet.session.borrow_mut() = Some(reopen(engine, session));
-    assert_eq!(add(), id);
     let session = wallet.session();
+    let db = session.data_dir().join(dw_appdb::APP_DB_FILE);
+    let stage = dw_appdb::fault::Stage::Before;
+    dw_appdb::fault::arm_after(&db, "settings.read_sent:", stage, 0);
+    assert_eq!(add().unwrap_err().code(), "storage", "not read");
+    let fails = &crate::keys::FAIL_REGISTRATION_IN;
+    (fails.lock().unwrap()).push(session.data_dir().to_path_buf());
+    add().unwrap_err();
+    assert!(session.hub.wallet_state(&id).is_none(), "not registered");
+    assert_eq!(add().unwrap(), id);
     let listed = || {
         let listed = rows(engine, &session, id);
         listed.iter().any(|row| row.0 == tx.txid().to_string())
