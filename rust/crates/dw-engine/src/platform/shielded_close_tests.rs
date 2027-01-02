@@ -1275,8 +1275,15 @@ fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
     )
     .to_string();
     let me = "4".repeat(44);
-    let all = WithdrawAmount::All;
+    let all = WithdrawAmount::QuotedAll {
+        credits: PAY,
+        max_credits: 2 * PAY,
+    };
     let some = WithdrawAmount::Credits { credits: PAY };
+    let other_quote = WithdrawAmount::QuotedAll {
+        credits: PAY,
+        max_credits: 2 * PAY + 1,
+    };
     let grant = || {
         let purpose = dw_vault::GrantPurpose::PlatformOp {
             max_duffs: 0,
@@ -1329,6 +1336,8 @@ fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
         PlatformPayment::core(&core, PAY + 1),
         withdrawal("other", all),
         withdrawal(&core, some),
+        withdrawal(&core, WithdrawAmount::All),
+        withdrawal(&core, other_quote),
     ];
     for (spend, own) in &spends {
         let unnamed = grant();
@@ -1452,7 +1461,10 @@ fn a_wallet_without_keys_here_is_refused_under_its_own_named_grant() {
             session.bind_platform_grant(wallet, &id, payment);
             id
         };
-        let all = WithdrawAmount::All;
+        let all = WithdrawAmount::QuotedAll {
+            credits: PAY,
+            max_credits: 2 * PAY,
+        };
         let grants = [
             grant(PlatformPayment::shielded(&to, PAY)),
             grant(PlatformPayment::core(&core, PAY)),
