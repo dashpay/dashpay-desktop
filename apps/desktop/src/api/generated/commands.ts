@@ -1331,7 +1331,7 @@ export function importWatchOnly(xpub: string, options: WatchOnlyOptions): Promis
  * `accounts`: the accounts of the wallet the user was told go with it. Refused with
  * `accounts_changed` before anything changes when it has others.
  */
-export function removeWallet(walletId: string, grantId: string, accounts: string[]): Promise<null> {
+export function removeWallet(walletId: string, grantId: string, accounts: Array<string>): Promise<null> {
   return invoke<null>("remove_wallet", { walletId, grantId, accounts });
 }
 
@@ -6091,7 +6091,7 @@ export type CommandArgs = {
   trezor_message_supported: { message: string };
   trezor_sign_message: { walletId: string; address: string; message: string; grantId: string; operationId: string };
   import_watch_only: { xpub: string; options: WatchOnlyOptions };
-  remove_wallet: { walletId: string; grantId: string; accounts: string[] };
+  remove_wallet: { walletId: string; grantId: string; accounts: Array<string> };
   rename_wallet: { walletId: string; name: string };
   wallet_load_states: {  };
   load_wallet: { walletId: string };

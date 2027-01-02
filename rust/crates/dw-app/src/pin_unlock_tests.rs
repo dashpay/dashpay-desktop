@@ -6097,12 +6097,11 @@ fn a_removal_that_stops_half_way_forgets_the_account_that_went() {
         "authorize",
         json!({ "purpose": { "kind": "wipe" }, "walletId": wallet, "credential": { "kind": "pin", "pin": PIN } }),
     );
-    // The account's wipe takes the first one and tries again; the wallet's fails.
+    // The first three are the account's wipe, whose file is there after the first. None of the wallet's three lands.
     let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
-    fail_vault_writes(
-        &vault,
-        &[Fault::DirSync, Fault::Move, Fault::Move, Fault::Move],
-    );
+    let mut faults = [Fault::Move; 6];
+    faults[0] = Fault::DirSync;
+    fail_vault_writes(&vault, &faults);
     let failed = demo.caller()(
         "remove_wallet",
         json!({ "walletId": wallet, "grantId": wipe["id"], "accounts": [account] }),
