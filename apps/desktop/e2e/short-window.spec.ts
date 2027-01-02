@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import jsQR from "jsqr";
 import qrcode from "qrcode-generator";
 import { SHIPPED_LOCALES } from "../src/i18n/locales";
-import { fixtureUrl, openTransfer, sendFromDash } from "./helpers";
+import { fixtureUrl, openTransfer, sendFromDash, type Theme } from "./helpers";
 import { askToSign, KEY_LIMITS_SHEET, TOKEN_NOTE_SHEET } from "./signSheets";
 import { STATES } from "./sweepStates";
 
@@ -18,8 +18,8 @@ const SMALLEST = { width: 920, height: 600 };
 const ADDRESS = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
 const LANGUAGES = ["en", ...SHIPPED_LOCALES.map((l) => l.tag)];
 
-async function pay(page: Page, from: "any" | "dash", lang: string) {
-  await page.goto(fixtureUrl("funded", "light", `&lang=${lang}`));
+async function pay(page: Page, from: "any" | "dash", lang: string, theme: Theme = "light") {
+  await page.goto(fixtureUrl("funded", theme, `&lang=${lang}`));
   await page.getByTestId("hero").waitFor();
   await page.keyboard.press("Control+2");
   if (from === "dash") await sendFromDash(page);
@@ -54,13 +54,21 @@ const read = (page: Page, ids: readonly string[]) =>
   }, ids);
 
 for (const from of ["any", "dash"] as const) {
-  for (const lang of LANGUAGES)
-    test(`an ordinary payment from ${from === "any" ? "any balance" : "the Dash wallet"} is in view whole at 700 × 450, ${lang}`, async ({ page }) => {
+  // Dark draws lines around its cards.
+  for (const [lang, theme] of [...LANGUAGES.map((lang) => [lang, "light"] as const), ["en", "dark"] as const])
+    test(`an ordinary payment from ${from === "any" ? "any balance" : "the Dash wallet"} is in view whole at 700 × 450, ${lang} ${theme}`, async ({ page }) => {
       await page.setViewportSize(LOW);
-      await pay(page, from, lang);
+      await pay(page, from, lang, theme);
       await expect.poll(async () => (await read(page, PARTS[from])).filter((p) => !p.seen).map((p) => p.id)).toEqual([]);
       const field = page.getByTestId(PARTS[from][4]);
       await expect(field).toBeFocused();
+      // Nothing to scroll: the fade that says so would cover the amount or the address.
+      const body = page.locator(".sheet-body").last();
+      expect(await body.evaluate((b) => b.scrollHeight - b.clientHeight)).toBeLessThanOrEqual(0);
+      // With some pixels to spare, for a system that draws its text a little higher.
+      await page.setViewportSize({ width: LOW.width, height: LOW.height - 5 });
+      await expect.poll(() => body.evaluate((b) => b.scrollHeight - b.clientHeight)).toBeLessThanOrEqual(0);
+      await expect(page.locator(".sheet-body[data-above]")).toHaveCount(0);
     });
 
   test(`a low window makes no text of the payment from ${from} smaller and no button lower, and today's smallest none narrower`, async ({ page }) => {

@@ -5721,7 +5721,16 @@ select.verbatim,
 @media (max-height: 500px) {
   :root:not([data-layout="compact"], [data-os="ios"], [data-os="android"]) {
     .sheet-scrim {
-      padding-block: var(--dw-space-s);
+      padding-block: var(--dw-space-xs);
+    }
+
+    .sheet-header {
+      min-height: 44px;
+    }
+
+    .sheet-body {
+      --sheet-end: var(--dw-space-s);
+      padding-top: var(--dw-space-xs);
     }
 
     .confirm {
