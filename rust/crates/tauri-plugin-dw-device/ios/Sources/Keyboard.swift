@@ -40,3 +40,27 @@ enum FormAccessory {
     return made
   }
 }
+
+extension DevicePlugin {
+  /// Whether a field has the page's focus.
+  private static let fieldFocused =
+    "document.activeElement?.matches('input, textarea, select, [contenteditable]') ?? false"
+
+  /// A hardware keyboard's keys (a Mac's in iPhone Mirroring too) go to the page. iOS sends them
+  /// to the key window's first responder only. tao's window is not key after a launch, and the web
+  /// view stops being first responder in the background (`snapshotBackground`); a touch made them
+  /// both, so a lock screen just opened took no PIN from a keyboard. With a field focused it stays
+  /// as it was: the on-screen keyboard, put away in the background, would come back up. Under a
+  /// sheet of the system's or the in-app browser the keys stay there, and under the return's cover
+  /// they wait for the page to be seen.
+  func takeKeys() {
+    hostWebView?.evaluateJavaScript(Self.fieldFocused) { [weak self] focused, _ in
+      guard let self, focused as? Bool == false, self.snapshotCover == nil,
+        let webview = self.hostWebView, let window = webview.window,
+        window.rootViewController?.presentedViewController == nil
+      else { return }
+      window.makeKey()
+      webview.becomeFirstResponder()
+    }
+  }
+}

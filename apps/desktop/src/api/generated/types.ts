@@ -6820,6 +6820,11 @@ decimalDigits: number,
  */
 autohideBalance: boolean,
 /**
+ * A phone's PIN pad draws no pressed key, so a recording of the screen
+ * does not show which digits are typed.
+ */
+hidePinPresses: boolean,
+/**
  * Seconds without input before the vault locks itself; `null`: never
  * (IOS-015). 1..=86400.
  */
