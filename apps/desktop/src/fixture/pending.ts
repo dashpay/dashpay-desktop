@@ -9,7 +9,7 @@ import type { CommandArgs } from "../api/generated/commands";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import { heldExitOp, isHeldCancel, isHeldOp, isHeldSend } from "../platform/move";
-import { classifyAddress, fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
+import { classifyAddress, fundingHeld, moveCoreBalance, paysALock, refusesFunding } from "./send";
 import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
@@ -17,7 +17,7 @@ import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPaye
 import { SEND_ROUTE_HANDLERS } from "./sendRoute";
 import { restarted } from "./registration";
 import { buildWorld, startOverInNewFolder, type World } from "./scenarios";
-import { FIXTURE_NOW } from "./wallet";
+import { FIXTURE_NOW, LOCK_FEE_DUFFS } from "./wallet";
 import { restoreFailure, STORE_SCREENS, storeRefusedError, storeRestoreError } from "./errors";
 import { FIXTURE_DATA_DIR } from "./settings";
 import { arriveLater, incomingOf } from "./incoming";
@@ -61,9 +61,6 @@ export type ResumeResult = "done" | "needsGrant";
 
 /** The step of the add `fundUnknown` leaves possibly sent. */
 export const FUND_STEP = "paddr/0/funding";
-
-/** The Core fee bound of the lock, in duffs. */
-const FUND_LOCK_FEE_DUFFS = 1_000;
 
 /** What the next `platform_send` comes to: proved, unanswered (`pending`), failed by height (it may
  * still land), or refused by Platform. */
@@ -748,16 +745,16 @@ function fundQuote(ctx: Ctx, walletId: string, duffs: number, call: string): Pla
   // As the engine: a lock that is checking, too small or unsupported blocks no new add.
   const blocking = p.funds.find((f) => !NOT_BLOCKING.includes(f.state));
   if (blocking) throw fail("credits.fund_pending", "an earlier add is pending", { kind: "txid", txid: blocking.txid });
-  const totalDuffs = duffs + FUND_LOCK_FEE_DUFFS;
-  const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
+  const totalDuffs = duffs + LOCK_FEE_DUFFS;
+  const available = w.coins.filter(paysALock).reduce((n, c) => n + c.amount, 0);
   if (totalDuffs > available) {
     const held = fundingHeld(ctx.world, w);
     throw fail("credits.funding_insufficient", "insufficient funds", { kind: "duffs", needed: totalDuffs, available, ...held });
   }
   if (w.coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
-  const inputs = lockInputs(w, totalDuffs);
+  const inputs = lockInputs(w, duffs);
   if (inputs > SHIELD_LOCK_INPUTS) throw fail("credits.too_many_inputs", "too many inputs", { kind: "number", value: inputs });
-  return { duffs, feeDuffs: FUND_LOCK_FEE_DUFFS, totalDuffs, feeCredits: String(FUND_FEE_CREDITS), credits: String(fundCredits(duffs)), to: p.receive.address, grant: { maxDuffs: totalDuffs, maxCredits: "0" }, max: null };
+  return { duffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs, feeCredits: String(FUND_FEE_CREDITS), credits: String(fundCredits(duffs)), to: p.receive.address, grant: { maxDuffs: totalDuffs, maxCredits: "0" }, max: null };
 }
 
 /** A fund's quote of `amount`: an amount with the fee on top, or a Core Max (`core_max.rs`). */

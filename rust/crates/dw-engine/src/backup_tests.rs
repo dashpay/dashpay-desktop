@@ -559,6 +559,84 @@ fn a_damaged_row_a_rolled_back_restore_leaves_does_not_break_a_backup() {
     assert!(std::fs::read(&again).unwrap().starts_with(b"DWBACKUP 2\n"));
 }
 
+/// A session with an encrypted vault that holds `OTHER_PHRASE`'s wallet, and a
+/// backup whose restore there stores `PHRASE`'s and then fails.
+fn a_restore_about_to_fail(
+    dir: &Path,
+) -> (
+    Engine,
+    Arc<NetworkSession>,
+    WalletId,
+    impl FnOnce(&Engine, &Arc<NetworkSession>),
+) {
+    let (engine, session) = open(dir.join("a"), Arc::new(Notices::default()));
+    let a = import(&engine, &session, PHRASE);
+    let b = import(&engine, &session, OTHER_PHRASE);
+    let file = dir.join("two.dwbackup");
+    write_two_wallet_backup(&session, a, b, &file);
+    engine.block_on(engine.shutdown()).unwrap();
+
+    let (engine, session) = launch(
+        dir.join("b"),
+        Arc::new(Notices::default()),
+        &Arc::new(MemoryOsStore::new()),
+    );
+    engine
+        .block_on(session.vault_op(|v| v.create(Some(VAULT_PASSPHRASE))))
+        .unwrap();
+    assert_eq!(import(&engine, &session, OTHER_PHRASE), b);
+    let restore = move |engine: &Engine, session: &Arc<NetworkSession>| {
+        let passphrase = Some(Zeroizing::new(b"bk".to_vec()));
+        let restored = engine.block_on(session.restore_backup(file, passphrase));
+        assert!(
+            matches!(restored, Err(EngineError::Backup(BackupFailure::AlreadyExists(id))) if id == b),
+            "{restored:?}"
+        );
+    };
+    (engine, session, a, restore)
+}
+
+#[test]
+fn a_restore_that_fails_leaves_what_the_vault_held_before() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, a, restore) = a_restore_about_to_fail(dir.path());
+    let secret = dw_vault::mnemonic::derive_secret(PHRASE, b"", false).unwrap();
+    session.vault().store_wallet_secret(&a.0, &secret).unwrap();
+
+    restore(&engine, &session);
+
+    session.vault().lock();
+    unlock(&engine, &session);
+    let held = session.vault().reveal_open_mnemonic(&a.0).unwrap();
+    assert_eq!(&held.phrase[..], PHRASE);
+    assert!(engine.block_on(session.wallet(&a)).is_err(), "rolled back");
+    assert_eq!(import(&engine, &session, PHRASE), a);
+}
+
+#[test]
+fn a_restore_that_fails_takes_what_it_stored_out_of_the_vault() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, a, restore) = a_restore_about_to_fail(dir.path());
+
+    restore(&engine, &session);
+
+    assert!(!session.vault().has_wallet_secret(&a.0));
+    assert!(engine.block_on(session.wallet(&a)).is_err(), "rolled back");
+}
+
+#[test]
+fn a_restore_that_fails_leaves_a_watch_only_wallet_watch_only() {
+    let dir = dw_testutil::private_tempdir();
+    let (engine, session, a, restore) = a_restore_about_to_fail(dir.path());
+    assert_eq!(import(&engine, &session, PHRASE), a);
+    assert!(session.vault().delete_wallet_secret(&a.0).unwrap());
+
+    restore(&engine, &session);
+
+    assert!(!session.vault().has_wallet_secret(&a.0));
+    assert!(engine.block_on(session.wallet(&a)).is_ok(), "still there");
+}
+
 /// The automatic backups of the v0.3.0 release (encrypted vault, `DWBACKUP
 /// 1`, written at import: the wallet's name and fingerprint) restore with
 /// its vault passphrase into a new data folder.

@@ -20,7 +20,7 @@ grep -o 'source = "git+[^"]*"' rust/Cargo.lock | sort -u   # incl. transitive
 
 | Dependency | Pin | Upstream it contains | Fork-only work | Drop plan |
 |---|---|---|---|---|
-| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2-5`, rev `224c87c5cb` | `v5.2-dev` at `e94e455829` (2026-12-31) | 14 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
+| 8 crates of `dashpay/platform` | `PastaPastaPasta/platform` branch `desktop/v5.2-8`, rev `c588f970bd` | `v5.2-dev` at `e94e455829` (2026-12-31) | 16 topics, plus the rust-dashcore pin (§1) | File or merge each topic, then pin `v5.2-dev` or its release |
 | 5 crates of `dashpay/rust-dashcore` (+ repeats in 3 crates) | `PastaPastaPasta/rust-dashcore` branch `desktop/0.48`, rev `5bfa4d7479` | `dev` at `608b3a395e` (version `0.48.0`, not tagged) | 6 topics (§2) | Merge #1602 and #1768, settle the other four |
 | `grovedb-commitment-tree` (dev-dependency) | `dashpay/grovedb` tag `v7.1.0` | The tag Platform pins too | None, not a fork | Follow Platform's grovedb pin (§3) |
 | `tools/drive-disconnect-fee-probe` | The app's Platform pin | Same as the app | None of its own | Manual tool with a CI pin check (§4) |
@@ -34,9 +34,9 @@ There are no Cargo `[patch]` sections and no pnpm patches in the tree.
 `rust/Cargo.toml` takes `platform-wallet`, `platform-wallet-storage`,
 `dash-sdk`, `dpp`, `dash-context-provider`, `drive`,
 `rs-sdk-trusted-context-provider` and `platform-encryption` at rev
-`224c87c5cb34aa077ec2de44113647ae0bcf70e0`. None of them is published on
+`c588f970bdf96d9ecff3c88f9ee6fdd043d1f4f2`. None of them is published on
 crates.io in this form. The branch is `v5.2-dev` with the
-topics on top, so `git log e94e455829..224c87c5cb` is the whole difference:
+topics on top, so `git log e94e455829..c588f970bd` is the whole difference:
 
 | Topic | Commit | Upstream status |
 |---|---|---|
@@ -54,6 +54,8 @@ topics on top, so `git log e94e455829..224c87c5cb` is the whole difference:
 | Bind the seed of a regtest or devnet wallet read back from the store | `cd90ae707d` | Not filed |
 | Let a host resume the asset locks an earlier process left without a proof | `07c5a70e1f` | To be filed. The app has rules of its own for what may be sent again |
 | Let a host decide when a Platform operation of this run is sent again | `224c87c5cb` | To be filed with the topic above, for the same reason |
+| Record the P2PQKH addresses a host derived | `70f765f8a6` | To be filed |
+| Say which asset locks give their funding key back | `e8f2a629ee`, `894ef4848e`, `c588f970bd` | To be filed |
 | Take rust-dashcore from the desktop branch | `440e078759`, `f53ba8ab8f`, `30c3af8bfe` | Integration only |
 
 The storage topics keep three tables of their own: `core_block_spends`,

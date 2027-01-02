@@ -87,7 +87,7 @@ fn a_drain_quote_takes_every_coin_and_names_the_fully_mixed_part() {
     let fx = Fixture::new(0);
     let lib = drainer(&fx, coins());
     let quote = quote_of(&fx, &lib).unwrap();
-    let fee = crate::fees::asset_lock_fee_bound(3);
+    let fee = crate::fees::asset_lock_drain_fee(3);
     assert_eq!(
         quote,
         MixedShieldQuote {
@@ -148,7 +148,7 @@ fn a_drain_plan_refuses_a_held_or_unconfirmed_coin_too_many_coins_or_too_little(
     );
     drain::plan_of(&many[..50], fee).unwrap();
     let min = fee / CREDITS_PER_DUFF + 1;
-    let at = |v: u64| vec![coin(0, v + crate::fees::asset_lock_fee_bound(1), true)];
+    let at = |v: u64| vec![coin(0, v + crate::fees::asset_lock_drain_fee(1), true)];
     assert_eq!(
         drain::plan_of(&at(min - 1), fee).unwrap_err(),
         ShieldedError::BelowMinimum { min, max: None }
@@ -680,7 +680,7 @@ fn the_repair_listing_holds_only_the_possibly_sent_moves() {
     );
     let cost = listed.repair.unwrap();
     assert_eq!((cost.mixed, cost.inputs, cost.total_duffs), (true, 2, sum));
-    assert!(cost.fee_duffs > 0 && cost.fee_duffs < 10_000, "{cost:?}");
+    assert!(cost.fee_duffs > 0 && cost.fee_duffs < 100_000, "{cost:?}");
     let tx = f.repair(Box::leak(listed.step.into_boxed_str()));
     let spent: std::collections::HashSet<OutPoint> =
         tx.input.iter().map(|i| i.previous_output).collect();

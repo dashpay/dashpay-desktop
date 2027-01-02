@@ -387,7 +387,8 @@ fn found(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId) -> (u
 /// The app started again after [`launch_that_ends_in_a_scan_child`] ended
 /// by `mode`: nothing of the scan is shown, as after a whole one (the
 /// library keeps the notes for its process only), and the next pass finds
-/// both payments, once.
+/// both payments, once. Only a whole one counts as a look through the
+/// account.
 #[cfg(unix)]
 fn start_again_after(mode: &str) {
     use std::os::unix::process::ExitStatusExt;
@@ -431,6 +432,13 @@ fn start_again_after(mode: &str) {
         .block_on(session.vault_op(|v| v.unlock(PASS, UnlockScope::Full)))
         .unwrap();
     assert!(bind(&engine, &session, wallet));
+    let looked = || {
+        let info = engine.block_on(session.dashpay(wallet).shielded_sync_info());
+        let info = info.unwrap();
+        (info.looked_before, info.used)
+    };
+    let whole = Some(mode == "whole");
+    assert_eq!(looked(), (whole, whole), "{mode}: a cut scan is no look");
     let status = (engine.block_on(session.dashpay(wallet).shielded_status())).unwrap();
     assert_eq!(
         (status.ready, status.synced_index, status.balance),
@@ -440,6 +448,7 @@ fn start_again_after(mode: &str) {
     for _ in 0..2 {
         assert!(engine.block_on(pass(&session, true)).unwrap());
         assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2), "{mode}");
+        assert_eq!(looked(), (Some(true), Some(true)), "{mode}");
     }
     engine.block_on(engine.shutdown()).unwrap();
 }

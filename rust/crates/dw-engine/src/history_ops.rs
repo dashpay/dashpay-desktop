@@ -579,6 +579,45 @@ pub(crate) fn txids_with_outputs_and_locks(
     Ok((with_outputs, locked))
 }
 
+/// Whether `wallet` has an InstantSend lock of `txid` stored: the library stores only
+/// verified ones. One that does not decode, or that names another transaction, is an
+/// error: it says nothing.
+pub(crate) fn verified_lock(
+    db_path: &Path,
+    wallet: WalletId,
+    txid: &Txid,
+) -> Result<bool, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let blob: Option<Option<Vec<u8>>> = conn
+        .query_row(
+            "SELECT CASE WHEN length(islock_blob) <= ?3 THEN islock_blob END \
+             FROM core_instant_locks WHERE wallet_id = ?1 AND txid = ?2",
+            rusqlite::params![
+                wallet.0.as_slice(),
+                AsRef::<[u8]>::as_ref(txid),
+                lock_size_limit()
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(blob) = blob else {
+        return Ok(false);
+    };
+    match blob.as_deref().and_then(decode_lock) {
+        Some(lock) if lock.txid == *txid => Ok(true),
+        _ => Err(rusqlite::Error::InvalidColumnType(
+            0,
+            "islock_blob".to_owned(),
+            rusqlite::types::Type::Blob,
+        )),
+    }
+}
+
 /// The parts of a [`ChainView`] read from the library's state.
 pub(crate) struct ViewParts {
     pub owned: HashMap<ScriptBuf, Owned>,

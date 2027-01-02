@@ -4650,7 +4650,7 @@ impl NetworkSession {
     /// chain holds its block, and the block `(height, hash)` at or below it
     /// (Q89a C1), with the height of the applied ChainLock the proof read;
     /// read apart from the manager's lock.
-    async fn block_proven_final(
+    pub(crate) async fn block_proven_final(
         &self,
         manager: &Manager,
         wallet: WalletId,

@@ -957,6 +957,9 @@ export const pay = {
       /** The sync stopped once the first step was in, before the payment itself was sent; `pay.sync.restart` follows. */
       readySyncOff: "Not paid yet. The Dash for this payment is in your Dash wallet. The payment goes on by itself once the sync runs, or when you choose {resume}.",
       ready: "Resume this payment to send it to the recipient.",
+      /** Cancel was chosen for a payment that may have been sent, and waits until another one is: in place of what is
+       * said of this one, its buttons off. */
+      cancelWaits: "Waiting for another payment to finish sending.",
       awaitingPassphrase: "Quick unlock didn’t send this payment. Choose {resume} to send now, or unlock with your wallet passphrase to let it send automatically.",
       readyAuto: "Sending… Keep your wallet unlocked and connected.",
       readyAutoOpen: "Sending… Waiting for a network connection.",
@@ -1016,6 +1019,9 @@ export const pay = {
       changed: "The fees changed. Check the amounts and start again.",
       cancelled: "This payment was cancelled.",
       retry: "Payment unavailable. Try again in a moment.",
+      /** Cancel was chosen for a payment that may have been sent, and gave up, as another one took too long to send. Under
+       * that payment until it is cancelled or resumed, so it can be read much later. */
+      cancelGaveUp: "Not cancelled: another payment was still being sent. Try again.",
       short: "Add funds to your Dash wallet to resume this payment, or cancel it.",
       failed: "Payment failed. Try again or cancel the payment.",
       passphrase: "Enter your passphrase to resume this payment.",

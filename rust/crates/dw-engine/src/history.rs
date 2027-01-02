@@ -3453,7 +3453,8 @@ impl HistoryStore {
 
     /// Marks `txid` InstantSend-locked in each loaded history but those of
     /// `skip` that holds it out of a block without a known lock: key-wallet
-    /// tells only the wallets holding its record or coins (#828).
+    /// tells only the wallets holding its record or coins (#828). An abandoned
+    /// payment is marked in a new wallet's history too.
     /// Returns the wallets whose history or balances changed. Only a
     /// verified network lock supplies inputs for the reorg fallback, even
     /// if no load currently needs a claim rerun. Each history that holds
@@ -3477,11 +3478,12 @@ impl HistoryStore {
         };
         let wants_lock = |id: &WalletId, h: &WalletHistory| {
             !skip(id)
-                && h.loaded
                 && !h.held_defeat(txid)
-                && h.txs
-                    .get(txid)
-                    .is_some_and(|e| e.context.block_info().is_none() && !instant_locked(e))
+                && (h.txs.get(txid)).is_some_and(|e| {
+                    (h.loaded || e.abandoned)
+                        && e.context.block_info().is_none()
+                        && !instant_locked(e)
+                })
         };
         let holds_fork = |id: &WalletId, h: &WalletHistory, inputs: &[OutPoint]| {
             !fork_skip(id)
@@ -8908,5 +8910,47 @@ mod tests {
             |_| false,
         );
         store.read_wallet(&a, |h| assert!(h.fork_kept_ancestor_inputs.is_empty()));
+    }
+
+    #[test]
+    fn an_abandoned_payment_of_a_new_wallet_is_marked_as_in_any_other() {
+        let held = tx(
+            vec![input(Txid::all_zeros(), 1)],
+            vec![out(900, &hash_addr(2))],
+        );
+        let other = tx(
+            vec![input(Txid::all_zeros(), 2)],
+            vec![out(800, &hash_addr(3))],
+        );
+        let id = WalletId([1; 32]);
+        for (loaded, abandoned, marks) in [
+            (false, true, true),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            let store = HistoryStore::default();
+            store.with_wallet(id, |h| {
+                h.loaded = loaded;
+                let mut e = entry(held.clone(), TransactionContext::Mempool);
+                e.abandoned = abandoned;
+                h.txs.insert(held.txid(), e);
+            });
+            let lock = |txid: Txid, loading: bool| {
+                store
+                    .note_instant_lock(&txid, None, |_| loading, |_| false)
+                    .0
+            };
+            assert!(lock(other.txid(), false).is_empty(), "not its payment");
+            assert!(lock(held.txid(), true).is_empty(), "the load applies it");
+            let marked = lock(held.txid(), false);
+            assert_eq!(
+                marked == vec![id],
+                marks,
+                "loaded {loaded}, abandoned {abandoned}"
+            );
+            store.read_wallet(&id, |h| {
+                assert_eq!(instant_locked(&h.txs[&held.txid()]), marks)
+            });
+        }
     }
 }

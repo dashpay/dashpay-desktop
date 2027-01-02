@@ -12,10 +12,11 @@ use platform_wallet_storage::{
 };
 
 use crate::adopters::Adopters;
-use crate::classify::{Classification, ForkState, Stage, classify};
+use crate::classify::{Classification, ForkState, REFINERY, Stage, classify};
 use crate::error::{Result, StoreUpgradeError};
+use crate::fork::DROPPED_SPENDS;
 use crate::snapshot::{STORE_FILES, damaged};
-use crate::sql::{map_sqlite, open_existing, open_immutable};
+use crate::sql::{has_table, integrity_report, map_sqlite, open_existing, open_immutable};
 
 /// What a network directory's `wallet.sqlite` is to this build.
 #[derive(Debug)]
@@ -146,13 +147,16 @@ fn check(
     if let Some(early) = refuse_early(network_dir, adopters)? {
         return Ok(early);
     }
+    let first = crate::token::first_look(network_dir);
     if non_empty(&side(network_dir, "-wal")) || non_empty(&side(network_dir, "-journal")) {
         return Ok(Precheck::NeedsLockedCheck);
     }
+    let file = wallet_path(network_dir);
     let found = classify_file(
         "open wallet.sqlite read-only",
-        open_immutable(&wallet_path(network_dir)),
+        open_immutable(&file),
         adopters,
+        first.then_some(&*file),
     )?;
     match found {
         Classification::Fork(state) if state.stage != Stage::Migrated => {
@@ -178,6 +182,7 @@ fn check_locked(
         "open the wallet.sqlite copy",
         open_existing(&copy.wallet),
         adopters,
+        None,
     )?;
     match found {
         Classification::Fork(state) if state.stage != Stage::Migrated => {
@@ -192,24 +197,137 @@ fn check_locked(
 
 /// [`classify`] on `wallet.sqlite`, or on its copy with the log applied. A
 /// file SQLite reads as corrupt or as no database is refused as damaged: a
-/// retry reads it the same way. Any other error stays an error.
+/// retry reads it the same way. Any other error stays an error. `cold`: the
+/// file, at this process's [first look](crate::token::first_look) at it
+/// ([`read_in_order`]).
 pub(crate) fn classify_file(
     context: &'static str,
     opened: rusqlite::Result<rusqlite::Connection>,
     adopters: &Adopters,
+    cold: Option<&Path>,
 ) -> Result<Classification> {
-    match opened
-        .map_err(map_sqlite(context))
-        .and_then(|conn| classify(&conn, adopters))
-    {
-        Err(StoreUpgradeError::Sqlite { source, .. }) if damaged(&source) => Ok(
-            Classification::Refuse(StoreUpgradeError::SnapshotSourceDamaged {
-                store: STORE_FILES[0].into(),
-                detail: source.to_string(),
-            }),
-        ),
-        found => found,
+    let refuse = |detail: String| {
+        Classification::Refuse(StoreUpgradeError::SnapshotSourceDamaged {
+            store: STORE_FILES[0].into(),
+            detail,
+        })
+    };
+    let conn = opened.map_err(map_sqlite(context));
+    match conn.and_then(|conn| Ok((classify(&conn, adopters)?, conn))) {
+        Ok((Classification::Refuse(reason), _)) => Ok(Classification::Refuse(reason)),
+        Ok((found, conn)) => {
+            let upgrades = matches!(found, Classification::Fork(_));
+            Ok(damage_inside(&conn, upgrades, cold).map_or(found, refuse))
+        }
+        Err(StoreUpgradeError::Sqlite { source, .. }) if damaged(&source) => {
+            Ok(refuse(source.to_string()))
+        }
+        Err(e) => Err(e),
     }
+}
+
+/// The tables of `wallet.sqlite` with links to others that the engine's store
+/// repair writes between this check and upstream's open. That open refuses a
+/// broken link, but one of these tables can be whole again by then.
+pub const REPAIRED_TABLES: [&str; 5] = [
+    "core_transactions",
+    "core_transaction_inputs",
+    "core_instant_locks",
+    "core_utxos",
+    DROPPED_SPENDS,
+];
+
+/// What SQLite finds damaged in a file whose schema reads. Upstream's open
+/// asks this too, of a file with a schema history only, and refuses every answer
+/// but "ok"; by then a log beside the file has been applied to it. What is no
+/// finding, and what else upstream refuses, is left to that open. So are the
+/// links of a file this build `upgrades`, which its rehearsal opens.
+fn damage_inside(
+    conn: &rusqlite::Connection,
+    upgrades: bool,
+    cold: Option<&Path>,
+) -> Option<String> {
+    if !has_table(conn, REFINERY).ok()? {
+        return None;
+    }
+    if let Some(file) = cold {
+        read_in_order(file);
+    }
+    match integrity_report(conn) {
+        Ok(rows) if rows == ["ok"] => (!upgrades).then(|| broken_link(conn).ok()?).flatten(),
+        report => finding(report),
+    }
+}
+
+/// A row that names one of another table that isn't there, between two tables
+/// that stay as they are until upstream's open ([`REPAIRED_TABLES`]). One
+/// reported without its row, or for a table the file doesn't have, is left to
+/// that open.
+fn broken_link(conn: &rusqlite::Connection) -> rusqlite::Result<Option<String>> {
+    let stays = |table: &str| {
+        !REPAIRED_TABLES
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(table))
+    };
+    let mut links = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut links = links.query([])?;
+    let mut found = None;
+    while let Some(link) = links.next()? {
+        let (table, row, parent) = (
+            link.get::<_, String>(0)?,
+            link.get::<_, Option<i64>>(1)?,
+            link.get::<_, String>(2)?,
+        );
+        if let Some(row) = row
+            && stays(&table)
+            && stays(&parent)
+            && has_table(conn, &parent)?
+        {
+            found = Some(format!(
+                "foreign_key_check: {table} row {row} has no {parent}"
+            ));
+            break;
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READ_IN_ORDER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// SQLite and upstream's open after it read all of the file in the order of its
+/// trees, which takes long from a disk. Read once from start to end, piece by
+/// piece, most of it is still in the system's memory for them. An error says
+/// nothing here: they meet it themselves. Closing the file ends the locks this
+/// process has on it, so no connection that needs one may be open.
+fn read_in_order(file: &Path) {
+    let _read =
+        dw_fs::open_regular_read(file).and_then(|mut file| io::copy(&mut file, &mut io::sink()));
+    #[cfg(test)]
+    READ_IN_ORDER.set(READ_IN_ORDER.get() + u32::from(_read.is_ok()));
+}
+
+/// The damage `report` names. One of its rows can hold many lines.
+pub(crate) fn finding(report: rusqlite::Result<Vec<String>>) -> Option<String> {
+    match report {
+        Ok(rows) if rows == ["ok"] || rows.iter().flat_map(|r| r.lines()).any(unread_page) => None,
+        Ok(rows) => Some(format!("integrity_check: {}", rows.join("\n"))),
+        Err(e) => damaged(&e).then(|| e.to_string()),
+    }
+}
+
+/// Whether `line` of SQLite's report names a page the machine could not read:
+/// "Tree 8 page 9: unable to get the page. error code=266", or, without the
+/// code, "Freelist: failed to get page 7".
+fn unread_page(line: &str) -> bool {
+    use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_NOTADB};
+    line.contains("failed to get page ")
+        || line
+            .rsplit_once("error code=")
+            .and_then(|(_, code)| code.trim().parse::<i32>().ok())
+            .is_some_and(|code| ![SQLITE_CORRUPT, SQLITE_NOTADB].contains(&(code & 0xff)))
 }
 
 /// What the rehearsal's copy can't show: upstream's real open refuses a

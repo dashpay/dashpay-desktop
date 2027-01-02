@@ -126,8 +126,8 @@ pub(crate) trait FundLib: Send + Sync {
     /// [`Spendable::duffs`] counts).
     fn coin_values(&self) -> impl Future<Output = Result<Vec<u64>, PlatformError>> + Send;
     fn spendable(&self) -> impl Future<Output = Result<Spendable, PlatformError>> + Send;
-    /// E0-04's `fee_bound_worst`: the lock's fee quote.
-    fn fee_bound(&self) -> impl Future<Output = Result<u64, PlatformError>> + Send;
+    /// E0-04's `fee_bound_worst`: the fee quote of a lock of `duffs`.
+    fn fee_bound(&self, duffs: u64) -> impl Future<Output = Result<u64, PlatformError>> + Send;
     /// What holds a funding back (SPV behind, the bring-up not answered).
     fn funding_hold(&self) -> Option<RegistrationWait>;
     /// No peer is connected (`RegistrationLib::no_peers`).
@@ -295,22 +295,6 @@ pub(crate) fn minimum_duffs(rules: &PlatformVersion) -> u64 {
     fee_credits(rules) / CREDITS_PER_DUFF + 1
 }
 
-/// The fewest of `coins` that cover `duffs`, largest first: the fewest
-/// inputs a lock of `duffs` can have (the library's selection may take
-/// more).
-fn fewest_inputs(coins: &[u64], duffs: u64) -> usize {
-    let mut coins = coins.to_vec();
-    coins.sort_unstable_by(|a, b| b.cmp(a));
-    let mut sum = 0u64;
-    for (n, value) in coins.iter().enumerate() {
-        if sum >= duffs {
-            return n;
-        }
-        sum = sum.saturating_add(*value);
-    }
-    coins.len()
-}
-
 // MARK: the locks
 
 /// This install's fund locks not applied yet, as the recovery lists them
@@ -360,7 +344,7 @@ async fn plan(
         return Err(CreditsError::BelowMinimum { min, max: None });
     }
     no_open_fund(session, wallet, lib).await?;
-    let fee_duffs = lib.fee_bound().await?;
+    let fee_duffs = lib.fee_bound(duffs).await?;
     let spendable = lib.spendable().await?;
     let total_duffs = duffs.saturating_add(fee_duffs);
     if spendable.duffs < total_duffs {
@@ -374,7 +358,7 @@ async fn plan(
     if spendable.protected > 0 {
         return Err(CreditsError::CoinsLocked);
     }
-    let inputs = fewest_inputs(&lib.coin_values().await?, total_duffs);
+    let inputs = crate::fees::asset_lock_count(&lib.coin_values().await?, duffs);
     if inputs > MAX_LOCK_INPUTS {
         return Err(CreditsError::TooManyInputs {
             inputs: inputs as u64,
@@ -435,7 +419,7 @@ async fn max_gate(
 /// accounts read under `fence` (`core_max.rs`). A mixed leg goes to the
 /// Dash wallet first (a sweep, one output per batch of inputs), and the
 /// next Max spends those outputs beside the core leg: they count against
-/// the lock's input cap now.
+/// the lock's input cap now, and the fee is the sweep's and that one lock's.
 async fn max_plan(
     lib: &impl FundLib,
     (rules, to): (&'static PlatformVersion, PlatformAddress),
@@ -444,23 +428,11 @@ async fn max_plan(
     include_mixed: bool,
 ) -> Result<(PlatformFundQuote, MaxPlan), CreditsError> {
     let fee = fee_credits(rules);
-    let plan = core_max::plan(
-        lib.core_coins(fence, include_mixed).await?,
-        minimum_duffs(rules),
-        expected,
-    )?;
-    let mixed = plan.coins.iter().filter(|c| c.fully_mixed).count();
-    if mixed > 0 {
-        let swept = mixed.div_ceil(dw_coinjoin::recovery::SWEEP_MAX_INPUTS);
-        let inputs = plan.coins.len() - mixed + swept;
-        if inputs > super::shielded_pool::MAX_LOCK_INPUTS {
-            return Err(core_max::MaxRefusal::TooManyInputs {
-                inputs: inputs as u64,
-                max: super::shielded_pool::MAX_LOCK_INPUTS as u64,
-            }
-            .into());
-        }
-    }
+    let read = CoreCoins {
+        swept: true,
+        ..lib.core_coins(fence, include_mixed).await?
+    };
+    let plan = core_max::plan(read, minimum_duffs(rules), expected)?;
     let quote = PlatformFundQuote {
         duffs: plan.duffs,
         fee_duffs: plan.fee_duffs,
@@ -1032,15 +1004,16 @@ impl FundLib for PwFund {
         let session = &self.pw.session;
         let fence = session.coin_fence(self.pw.wallet_id).await?;
         let snapshot = session.fenced_coins(&fence).await?;
-        Ok(snapshot.funding_policy().values)
+        Ok(snapshot.funding_policy().free_values())
     }
 
     async fn spendable(&self) -> Result<Spendable, PlatformError> {
         Reg::spendable(&self.pw).await
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.pw.session.fee_bound_worst(self.pw.wallet_id).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        let pw = &self.pw;
+        pw.session.fee_bound_worst(pw.wallet_id, duffs).await
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {

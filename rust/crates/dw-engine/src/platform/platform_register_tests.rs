@@ -38,6 +38,19 @@ fn the_register_quote_signs_at_platforms_nonces_and_refuses_beside_a_hold() {
     assert_eq!(p.inputs, [(w.address(0), (2, FUNDING))].into());
 }
 
+/// #643: the quote refuses a read behind a done move, as the registration does,
+/// after one more read.
+#[test]
+fn the_register_quote_refuses_a_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    let refused = w.register_quote(FUNDING).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    let p = w.register_quote(FUNDING).unwrap();
+    assert_eq!(p.inputs, [(a, (2, FUNDING))].into());
+}
+
 /// A move whose outcome is unknown refuses the plan.
 #[test]
 fn the_register_quote_refuses_beside_a_pending_move() {
@@ -605,6 +618,63 @@ fn the_way_out_and_a_paid_failure_settle_by_their_documents() {
     // An identity read that fails decides nothing.
     w.net.documents_down.store(true, Ordering::SeqCst);
     assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+}
+
+/// A create that failed in its block took its fee alone: beside a fund
+/// being applied, its funding is not added back to what came before it.
+#[test]
+fn a_paid_failure_beside_a_fund_does_not_add_its_funding_back() {
+    let mut w = World::generated();
+    let BesideAFund { a, hold } = w.beside_a_fund();
+    w.net.create_fails.store(true, Ordering::SeqCst);
+    let mut row = w.row(1);
+    row.funding = DASH;
+    w.net.then(Act::ExecutesUnanswered);
+    assert_eq!(w.pass(&mut row, true).unwrap(), RegisterOutcome::Unknown);
+    assert_eq!(
+        w.pass(&mut row, true).unwrap(),
+        RegisterOutcome::PaidFailure
+    );
+    let left = w.net.credits(a);
+    assert_eq!(left, 3 * DASH - w.net.fee());
+    w.fund_lands(a);
+    w.fund_proved(a);
+    drop(hold);
+    // What a create took whose identity wasn't proved doesn't fit either.
+    w.waits_a_block(true);
+    w.stays_received(a, &[left + beside_short()], "a failed create");
+}
+
+/// A create that succeeded took its funding and its fee: both are added back
+/// to what came before it, also when the fund lands while it runs and the
+/// balances show its fee only together with what the fund added.
+#[test]
+fn a_create_beside_a_fund_adds_its_funding_back() {
+    for during in [false, true] {
+        for restart in [false, true] {
+            let mut w = World::generated();
+            let BesideAFund { a, hold } = w.beside_a_fund();
+            let mut row = w.row(1);
+            row.funding = DASH;
+            if during {
+                w.net
+                    .then(Act::FeeSourceFundedThenExecutes(beside_adds().1));
+            }
+            let out = w.pass(&mut row, true).unwrap();
+            assert!(matches!(out, RegisterOutcome::Registered(_)), "{out:?}");
+            assert_eq!(w.registers()[0].fee_taken.is_none(), during);
+            if !during {
+                w.fund_lands(a);
+            }
+            w.fund_proved(a);
+            drop(hold);
+            if restart {
+                w.reopen();
+            }
+            let case = format!("lands during it: {during}, restart: {restart}");
+            w.stays_received(a, &[3 * DASH], &case);
+        }
+    }
 }
 
 /// F22: beside a held create and another funded address, "Move to Dash

@@ -119,6 +119,11 @@ fn a_first_scan_failing_mid_stream_holds_neither_read_and_establishes_nothing() 
     let failed = info(&engine, &session, wallet);
     assert!(failed.last_pass_failed);
     assert!(!failed.established);
+    assert_eq!(
+        failed.looked_before,
+        Some(false),
+        "a failed pass is no look"
+    );
     assert!(!failed.syncing);
     assert_eq!(failed.scan, None);
     assert_eq!(address(&engine, &session, wallet), expected);
@@ -225,6 +230,181 @@ fn a_note_a_pass_found_says_that_shielded_is_used() {
         .execute_batch("ALTER TABLE settings_kv RENAME TO gone")
         .unwrap();
     assert_eq!(used(), None);
+}
+
+/// Whether a pass ever scanned all of the account on this device: not one that
+/// failed or was skipped, nor another wallet's. It holds over a restart, goes
+/// with the wallet, and can be unreadable.
+#[test]
+fn a_pass_that_scanned_the_account_is_remembered() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    let looked = || info(&engine, &session, wallet).looked_before;
+    let pass = |scanned: bool| {
+        engine.block_on(async {
+            let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+            pool::observe_rest(&lib, scanned, crate::events::unix_now())
+                .await
+                .unwrap();
+        });
+    };
+    assert_eq!(looked(), Some(false), "restored or new");
+    pass(false);
+    assert_eq!(looked(), Some(false), "not all of it");
+    pass(true);
+    assert_eq!(looked(), Some(true));
+    assert_eq!(info(&engine, &session, wallet).used, Some(false));
+    pass(false);
+    assert_eq!(looked(), Some(true), "a later one that was cut short");
+    let appdb = session.live().unwrap().appdb;
+    let file = session.data_dir().join("app.sqlite");
+    let reopened = dw_appdb::AppDb::open(&file).unwrap();
+    assert!(pool::had_first_scan(&reopened, wallet).unwrap(), "on disk");
+    assert!(!pool::had_first_scan(&appdb, WalletId([9; 32])).unwrap());
+    appdb.delete_wallet(&wallet.to_string()).unwrap();
+    assert_eq!(looked(), Some(false), "removed");
+    rusqlite::Connection::open(file)
+        .unwrap()
+        .execute_batch("ALTER TABLE settings_kv RENAME TO gone")
+        .unwrap();
+    assert_eq!(looked(), None);
+}
+
+/// Keeps a note of `wallet` in the store, as a pass that found it.
+fn found_note(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId) {
+    let note = platform_wallet::wallet::shielded::ShieldedNote {
+        position: 1,
+        cmx: [7; 32],
+        nullifier: [8; 32],
+        block_height: 9,
+        is_spent: false,
+        value: 5_000_000_000,
+        note_data: vec![0; 115],
+    };
+    (hold_store(engine, session).save_note(subwallet(wallet), &note)).unwrap();
+}
+
+/// A first pass that finds a note and ends while the two are read: it may look
+/// as if it still ran, never as if it had found nothing.
+#[test]
+fn a_first_pass_that_ends_between_the_reads_never_looks_empty() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    found_note(&engine, &session, wallet);
+    let read = engine.block_on(async {
+        let ends = async {
+            let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+            pool::observe_rest(&lib, true, crate::events::unix_now())
+                .await
+                .unwrap();
+        };
+        pool::looked_and_used(&session, wallet, ends).await
+    });
+    assert_eq!(read, (Some(false), Some(true)));
+    let after = info(&engine, &session, wallet);
+    assert_eq!((after.looked_before, after.used), (Some(true), Some(true)));
+}
+
+/// What a payment to a person asks where Shielded was never used here, all of
+/// it while a scan holds the store. A spend of this wallet's makes it `used`
+/// from the moment it is journaled, whatever became of it; a journal that
+/// doesn't read says neither. A payment of the Dash wallet to their Shielded
+/// address, signed and not known to be handed over, doesn't: that one the
+/// check of the payee asks about.
+#[test]
+fn each_earlier_payment_is_known_while_a_scan_holds_the_store() {
+    use super::super::earlier_payment::{KnownPayee, asks};
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    engine.block_on(async {
+        let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+        pool::observe_rest(&lib, true, crate::events::unix_now())
+            .await
+            .unwrap();
+    });
+    let _guard = hold_store(&engine, &session);
+    let read = || {
+        let info = info(&engine, &session, wallet);
+        assert!(info.active);
+        (info.looked_before, info.used)
+    };
+    let bob = super::super::registration_flow::b58(&[7; 32].into());
+    let asked = |identity: &str| {
+        let payee = KnownPayee::of(identity).parse(&session, &[]).unwrap();
+        engine
+            .block_on(async { tokio::time::timeout(BOUND, asks(&session, wallet, &payee)).await })
+            .expect("the check waited for the store a pass holds")
+            .unwrap()
+    };
+    assert_eq!(read(), (Some(true), Some(false)));
+    assert!(!asked(&bob));
+
+    let (step, txid) = (
+        "shield/pay-ab/funding",
+        dashcore::Txid::from_byte_array([0xab; 32]),
+    );
+    session.leases.signed_here(wallet, step, txid);
+    let payee = serde_json::json!({ "identity": bob, "username": null, "dash": null });
+    let scope = dw_appdb::dispatch_scope(&wallet.to_string());
+    (session.live().unwrap().appdb)
+        .set_setting_durable(&scope, &pool::payee_key(step), Some(&payee.to_string()))
+        .unwrap();
+    assert_eq!(
+        read(),
+        (Some(true), Some(false)),
+        "it spends no note of ours"
+    );
+    assert!(asked(&bob));
+
+    let sent = NewShieldedArtifact {
+        source_account: 0,
+        activity: [1; 32],
+        origin: ArtifactOrigin::Dispatched,
+        st_hash: Some([2; 32]),
+        kind: Some(ArtifactKind::Transfer),
+        anchor: Some([3; 32]),
+        identity_id: None,
+        selected: vec![[4; 32]],
+        published: vec![[4; 32]],
+    };
+    let recorded = session.leases.record_shielded_artifact(wallet, sent);
+    assert!(engine.block_on(recorded).unwrap());
+    assert_eq!(read(), (Some(true), Some(true)));
+
+    let journal = (session.data_dir()).join(dw_appdb::dispatch::DISPATCH_DB_FILE);
+    rusqlite::Connection::open(journal)
+        .unwrap()
+        .execute_batch("ALTER TABLE shielded_artifact RENAME TO gone")
+        .unwrap();
+    assert_eq!(read(), (Some(true), None));
+}
+
+/// A backup file carries neither what a pass found nor that one looked: a
+/// wallet restored from it is looked through anew.
+#[test]
+fn a_backup_says_nothing_of_a_look() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    found_note(&engine, &session, wallet);
+    engine.block_on(async {
+        let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+        pool::observe_rest(&lib, true, crate::events::unix_now())
+            .await
+            .unwrap();
+    });
+    let id = wallet.to_string();
+    let appdb = session.live().unwrap().appdb;
+    assert!(pool::had_first_scan(&appdb, wallet).unwrap());
+    assert!(pool::had_notes(&appdb, wallet).unwrap());
+    let rows = appdb.export_wallet_rows(&id).unwrap();
+    appdb.delete_wallet(&id).unwrap();
+    appdb.import_wallet_rows(&id, &rows).unwrap();
+    assert!(!pool::had_first_scan(&appdb, wallet).unwrap());
+    assert!(!pool::had_notes(&appdb, wallet).unwrap());
 }
 
 /// A balance is never shown before the note behind it is marked: a close

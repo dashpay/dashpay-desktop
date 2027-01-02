@@ -33,19 +33,11 @@
 //! and passes the gate of [`super::mode_b`] first. Its signer is
 //! [`CallPermit::funding_signer`], which counts like the identity signer.
 //!
-//! Mode B residual (D5, design Q8): the cap is not re-checked against the
-//! call's own coin selection. key-wallet shows the signer the selected
-//! inputs before the first signature (`Signer::approve_inputs`, since the
-//! rust-dashcore pin 8e7ad2c1), but the funding signer checks only the
-//! input bound and a shield's plan there (`lock_inputs::Capped`,
-//! `CountingFundingSigner`), not the debit, so the exact debit is checked
-//! only in Mode A (at `register`).
-//! `fee_bound_worst` is an upper bound instead: the fee of spending every
-//! coin of the funding accounts, at most key-wallet's 500 inputs (it
-//! refuses a larger selection). It counts the coins when the permit is
-//! taken: a coin received before the build that the selection then picks
-//! is not in it, so below 500 coins the bound can fall short by that
-//! coin's input (149 duffs each).
+//! `fee_bound_worst` is the most a lock of the amount costs from the coins
+//! read when the permit is taken, by the number of them the library's builder
+//! takes. The builder shows the signer its build before the first signature
+//! (`Signer::approve_inputs`), and one that takes more than the quote from the
+//! wallet, as coins that came or went since can make it, is refused there.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -728,7 +720,9 @@ impl Lease {
 
     /// A funding call's checks (§2a.3), before its charge: the lease signs,
     /// the quote is a Funding quote ([`FundingQuote`]), and the Mode B gate
-    /// passes. The budget check itself is the charge's.
+    /// passes. The budget check itself is the charge's, but for what a
+    /// registration's charge must leave to its identity step
+    /// ([`PROOF_AUTHORITY_DUFFS`](crate::platform::registration_flow::PROOF_AUTHORITY_DUFFS)).
     fn check_funding(
         &self,
         i: &Inner,
@@ -738,13 +732,25 @@ impl Lease {
         if let Some(refused) = self.refusal(i, BudgetPurpose::Funding) {
             return Err(refused);
         }
-        if quote.map(|q| q.purpose) != Some(BudgetPurpose::Funding) {
+        let Some(quote) = quote.filter(|q| q.purpose == BudgetPurpose::Funding) else {
             return Err(LeaseError::NeedsGrant(BudgetPurpose::Funding));
+        };
+        if let Some(block) = funding_gate(i, self.wallet, step) {
+            return Err(LeaseError::FundingBlocked(block));
         }
-        match funding_gate(i, self.wallet, step) {
-            Some(block) => Err(LeaseError::FundingBlocked(block)),
-            None => Ok(()),
+        if step.starts_with("registration/") {
+            let needed = (quote.amount)
+                .saturating_add(crate::platform::registration_flow::PROOF_AUTHORITY_DUFFS);
+            let remaining = (i.leases.get(&self.id)).map_or(0, |e| e.funding.available());
+            if needed > remaining {
+                return Err(LeaseError::Exceeded {
+                    purpose: BudgetPurpose::Funding,
+                    needed,
+                    remaining,
+                });
+            }
         }
+        Ok(())
     }
 
     /// Why the lease would not sign a call now, if it would not.
@@ -954,7 +960,8 @@ impl CallPermit {
             self.lease.call_funding_signer()?,
             self.signatures(),
             release,
-        );
+        )
+        .with_debit_cap(self.funding_charge());
         Ok(match &self.checked {
             Some(free) => signer.with_checked_inputs(Arc::clone(free)),
             None => signer,

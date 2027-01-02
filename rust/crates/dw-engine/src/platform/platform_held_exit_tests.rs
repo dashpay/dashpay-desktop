@@ -523,6 +523,19 @@ fn a_cancel_runs_under_the_moves_own_flow() {
     assert_eq!(w.sent_count(), 1);
 }
 
+/// #643: a cancel's quote refuses a read behind a done move, as the cancel does.
+#[test]
+fn a_cancel_quote_on_a_read_behind_a_done_move_is_refused() {
+    let (w, a) = moved_before();
+    w.net.fund(w.address(1), 20 * DASH);
+    let held = w.held_move(WithdrawAmount::Credits { credits: 12 * DASH });
+    w.net.lag(a, true);
+    let refused = w.cancel_quote_of(&held.id).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    w.net.lag(a, false);
+    w.cancel_quote_of(&held.id).unwrap();
+}
+
 /// A node's error to the cancel settles nothing: the move and its cancel
 /// hold through three reads, and only the proof of one settles them.
 #[test]

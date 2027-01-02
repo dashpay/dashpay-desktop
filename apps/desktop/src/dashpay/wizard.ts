@@ -13,7 +13,7 @@ import { GrantModel, namedElsewhere, type NamedRequest } from "../tools/grant";
 import type { StepSummary } from "../components/stepSummary";
 import { CLAIM_KEPT, claimFoundIdentity } from "./claim";
 import { LIVE_SOURCES, type PaySource } from "./payWith";
-import { continuesUnsigned, isExistingNamePair, mayHavePaid } from "./registration";
+import { continuesUnsigned, isExistingNamePair, mayHavePaid, TOO_MANY_COINS } from "./registration";
 import { QUOTE_REQUEST } from "./status";
 import { outsideShieldedSpend, shieldedRegistrationStarted } from "../shielded/flow";
 
@@ -387,7 +387,7 @@ export class RegistrationWizard extends Model {
         if (draft !== null) this.#started(draft);
       } catch (e) {
         // The refused quote is never paid again: Pay waits for one read since.
-        if (hasCode(e, "registration.quote_changed")) this.requoteAt = Date.now();
+        if (hasCode(e, "registration.quote_changed") || hasCode(e, "platform.grant_exceeded")) this.requoteAt = Date.now();
         throw e;
       }
     });
@@ -419,9 +419,11 @@ export class RegistrationWizard extends Model {
       // A claim row's grant is the row's (D20): its invitation's quote refuses a claim that landed.
       // A Platform-funded row's too: a quote of its addresses refuses while its payment
       // holds them, and a Core quote's grant carries duffs; a Shielded-funded row's lease takes none.
-      const grant = row.invitation || row.fromPlatform || row.fromShielded || isExistingNamePair(row)
-        ? await this.api.registrationResumeGrant(this.walletId, row.draft)
-        : (await this.api.registrationQuote(this.walletId, row.identityOnly ? identityRequest("core") : coreRequest(row.label, row.temporaryLabel))).grant;
+      const own = row.invitation || row.fromPlatform || row.fromShielded || isExistingNamePair(row);
+      const quote = own ? null : await this.api.registrationQuote(this.walletId, row.identityOnly ? identityRequest("core") : coreRequest(row.label, row.temporaryLabel));
+      // Of a row already paid only the grant counts: it spends no more coins.
+      if (quote?.tooManyCoins && !row.fundsCommitted) throw TOO_MANY_COINS;
+      const grant = quote?.grant ?? (await this.api.registrationResumeGrant(this.walletId, row.draft));
       const said = this.describe.resume?.(row, grant);
       const done = await this.#withGrant(grant, (g) => spend(() => this.api.resumeRegistration(this.walletId, row.draft, g.id)).then(() => true), said && namedElsewhere(said));
       if (done) this.draft = row.draft;

@@ -121,9 +121,9 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
           const network = f.world.launch.network.dirName;
           const { walletId, balances } = wallet.summary;
           if (core) {
-            wallet.coins.find((c) => c.spendable && c.amount > 100_000_000)!.amount -= 600;
-            balances!.confirmed -= 600;
-            balances!.total -= 600;
+            wallet.coins.find((c) => c.spendable && c.amount > 100_000_000)!.amount -= 30_000;
+            balances!.confirmed -= 30_000;
+            balances!.total -= 30_000;
             f.emit({ kind: "balances", network, walletId, balances: balances! });
           } else {
             const address = f.world.pending.platform!.addresses.find((a) => BigInt(a.credits) > 0n)!;
@@ -141,8 +141,8 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         }
         await page.getByTestId("transfer-continue").click();
         const words = (n: string, a: string) => `Not enough ${core ? "Dash in your wallet" : "on Platform"}: ${n} needed with the fee, ${a} available.`;
-        const need = core ? "30.19697695" : "0.40";
-        const has = core ? "30.19697687" : "0.39999";
+        const need = core ? "30.19671787" : "0.40";
+        const has = core ? "30.19668287" : "0.39999";
         const held = (amount: string) => core ? ` Another ${amount} isn't available yet. Try again later.` : "";
         await check(page.getByTestId(core ? "platform-fund-quote-error" : "platform-shield-quote-error"),
           words(mask, mask) + held(mask), words(need + " tDASH", has + " tDASH") + held("0.20 tDASH"), has);
@@ -177,7 +177,7 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
     });
     test("paused registration", async ({ page }) => {
       await open(page, "dashpay-registering-paused");
-      const cost = "Not enough Dash to pay for the username: 0.0300226 tDASH needed";
+      const cost = "Not enough Dash to pay for the username: 0.030412 tDASH needed";
       const at = page.getByTestId("dashpay-card-lines").getByText(/^Not enough Dash/);
       await check(at, cost + ".", cost + ", 0.01 tDASH available.", "0.01");
     });
@@ -218,10 +218,10 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
         const shield = route === "coreToShielded";
         if (shield) await expect(page.getByTestId("transfer-fee")).toContainText(/0\.0/);
         await fail(page, shield ? "shield_quote" : "platform_fund_quote", shield ? "shielded.funding_insufficient" : "credits.funding_insufficient", {
-          kind: "duffs", needed: 10_001_000, available: 5_000_000, held: 12_345_678, heldReason: "userLocked",
+          kind: "duffs", needed: 10_041_200, available: 5_000_000, held: 12_345_678, heldReason: "userLocked",
         });
         await page.getByTestId("transfer-continue").click();
-        const words = (has: string) => `Not enough Dash in your wallet: 0.10001 tDASH needed with the fee, ${has} available.`;
+        const words = (has: string) => `Not enough Dash in your wallet: 0.100412 tDASH needed with the fee, ${has} available.`;
         await check(page.getByTestId(shield ? "shielded-quote-error" : "platform-fund-quote-error"),
           words(mask) + ` Another ${mask} is locked or held. You can unlock coins in Coin selection.`,
           words("0.05 tDASH") + " Another 0.12345678 tDASH is locked or held. You can unlock coins in Coin selection.", "0.12345678");
@@ -232,8 +232,8 @@ export function hiddenRefusals(test: typeof Test, phone: boolean) {
       ["shieldedToCore", "1.249", "1.25175191", "1.25"],
       ["shieldedToPlatform", "1.2499", "1.25158934", "1.25"],
       ["platformToShielded", "0.39999999", "0.40003999", "0.40"],
-      ["coreToShielded", "30.19698287", "30.19699287", "30.19698287"],
-      ["coreToPlatform", "30.19698287", "30.19699287", "30.19698287"],
+      ["coreToShielded", "30.19698287", "30.19739487", "30.19698287"],
+      ["coreToPlatform", "30.19698287", "30.19739487", "30.19698287"],
     ] as const) {
       test(`typed ${route}`, async ({ page }) => {
         await open(page);

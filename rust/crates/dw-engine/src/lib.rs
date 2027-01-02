@@ -88,6 +88,7 @@ mod scanned_block;
 mod seller_posts;
 pub(crate) mod send;
 mod session;
+mod settled;
 mod spv_watch;
 mod standstill;
 #[cfg(test)]
@@ -171,8 +172,9 @@ pub use restore_gate::{RestoreStatus, RestoreWait};
 pub use seller_posts::SellerPost;
 pub use send::psbt::{PsbtAnalysis, PsbtFailure, PsbtOutputInfo, PsbtSignability};
 pub use send::route::{
-    RouteAuto, RouteAutoRefusal, RoutePlan, RouteRecord, RouteSource, RouteState, RouteStep1,
-    RouteView, Step1Evidence, Step1Running, route_finish_cap, route_in_flight, route_step2_fee,
+    ROUTE_REST, RouteAuto, RouteAutoRefusal, RoutePlan, RouteRecord, RouteSource, RouteState,
+    RouteStep1, RouteView, Step1Evidence, Step1Running, route_finish_cap, route_in_flight,
+    route_step2_fee,
 };
 pub use send::{
     BroadcastOutcome, ChangePolicy, CoinSource, ContactRecipient, FeeMode, MAX_TX_FEE,

@@ -448,6 +448,9 @@ pub(crate) struct PlatformRuntime {
     /// The addresses each wallet's running fund applies hold
     /// (`platform_moves::FundHold`).
     pub(crate) fund_holds: super::platform_moves::FundHolds,
+    /// What this session knows of the applied funds
+    /// (`platform_moves::AppliedHere`).
+    pub(crate) funds_applied: super::platform_moves::FundsApplied,
     /// The activities of the Shielded spends the dispatch hook is answering
     /// now: a saved record of one has no artifact yet and is not held (#1716).
     pub(crate) shielded_dispatching: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
@@ -917,6 +920,7 @@ impl PlatformRuntime {
             stuck_sends: std::sync::Mutex::default(),
             shielded_moving: std::sync::Mutex::default(),
             fund_holds: Arc::default(),
+            funds_applied: Arc::default(),
             shielded_payees: std::sync::Mutex::default(),
             unshield_intents: std::sync::Mutex::default(),
             invoice_intents: std::sync::Mutex::default(),

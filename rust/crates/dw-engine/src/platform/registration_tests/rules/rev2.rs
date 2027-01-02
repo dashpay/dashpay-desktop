@@ -68,7 +68,7 @@ async fn repair_on(s: &Arc<NetworkSession>, wallet_id: WalletId, draft: i64) {
     *spend.broadcaster.lock().unwrap() = Some(seam.clone());
     let grant = (s.vault())
         .authorize(
-            GrantPurpose::Spend { max_duffs: 10_000 },
+            GrantPurpose::Spend { max_duffs: 100_000 },
             Some(&wallet_id.0),
             Credential::None,
         )

@@ -360,6 +360,8 @@ const HANDOFF_PREFIX: &str = "coinjoin.handoff.";
 pub(crate) const TRACKED_WALLET_KEY: &str = "coinjoin.handoff_tracked";
 const TRACKED_ORIGIN_PREFIX: &str = "coinjoin.handoff_origin.";
 pub(crate) const RETURN_PREFIX: &str = "coinjoin.return.";
+/// The rate a sweep of mixed coins pays.
+pub(crate) const SWEEP_FEE_PER_KB: u64 = crate::send::MIN_FEE_PER_KB;
 
 fn handoff_key(outpoint: OutPoint) -> String {
     format!("{HANDOFF_PREFIX}{outpoint}")
@@ -3492,7 +3494,7 @@ impl NetworkSession {
             .collect();
         let values: Vec<u64> = coins.iter().map(MixViewCoin::value).collect();
         let max_inputs = sweep_max_inputs(self);
-        let fee = crate::send::MIN_FEE_PER_KB;
+        let fee = SWEEP_FEE_PER_KB;
         let mut chunks = match target {
             SweepTarget::Bip44 | SweepTarget::ReturnToCore => {
                 dw_coinjoin::recovery::plan_sweep_chunked(&values, fee, max_inputs)

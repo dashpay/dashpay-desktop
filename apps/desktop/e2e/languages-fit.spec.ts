@@ -1,4 +1,5 @@
 import { FIXTURE_FILES } from "../src/fixture/settings";
+import { places } from "./alsoInCore";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test, type Page } from "@playwright/test";
@@ -62,6 +63,9 @@ const openSync = async (page: Page) => (await page.getByTestId("status-sync").cl
 const STATES: Record<string, State> = {
   ...SWEPT,
   ...JOIN_STATES,
+  ...Object.fromEntries(
+    Object.entries(places(async (page, tab) => (await navigate(page, "settings"), await page.getByTestId(`settings-tabs-${tab}`).click()))).map(([name, { scenario, go }]): [string, State] => [`also-in-core-${name}`, { scenario, go: async (page) => void (await go(page)) }]),
+  ),
   "settings-about-candidates": {
     scenario: "funded",
     extra: "&updates=available&updateCandidate=1.2.3-rc.2&updateTrack=candidate",

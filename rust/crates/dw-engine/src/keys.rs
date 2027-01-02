@@ -450,6 +450,13 @@ impl Checked {
     }
 }
 
+/// A wallet an import added.
+pub(crate) struct Added {
+    pub(crate) wallet_id: WalletId,
+    /// The vault already held its seed.
+    pub(crate) had_secret: bool,
+}
+
 /// What the first, read-only part of an import found.
 struct Stored {
     wallet_id: WalletId,
@@ -1089,23 +1096,36 @@ impl NetworkSession {
         bip39_passphrase: Zeroizing<Vec<u8>>,
         options: ImportOptions,
     ) -> Result<WalletId, EngineError> {
-        let core_compat = options.core_compat;
-        self.import_secret_with(options, move || {
-            mnemonic::derive_secret(&phrase, &bip39_passphrase, core_compat).map_err(mnemonic_error)
-        })
-        .await
+        self.import_phrase(phrase, bip39_passphrase, options, Origin::Imported)
+            .await
     }
 
     /// [`Self::import_wallet`] for a phrase this host generated and adds for
     /// the first time: nothing was paid to the wallet before, so what the
     /// first read of its Platform addresses finds came since (#3242). It
     /// steers nothing else: the user has seen the phrase and may have used it
-    /// in another app, so an identity is searched as for any import.
+    /// in another app, so an identity is searched as for any import. With a
+    /// birth height it is that import: a phrase just generated has none.
     pub async fn import_generated_wallet(
         self: &Arc<Self>,
         phrase: Zeroizing<Vec<u8>>,
         bip39_passphrase: Zeroizing<Vec<u8>>,
         options: ImportOptions,
+    ) -> Result<WalletId, EngineError> {
+        let origin = match options.birth_height {
+            None => Origin::Generated,
+            Some(_) => Origin::Imported,
+        };
+        self.import_phrase(phrase, bip39_passphrase, options, origin)
+            .await
+    }
+
+    async fn import_phrase(
+        self: &Arc<Self>,
+        phrase: Zeroizing<Vec<u8>>,
+        bip39_passphrase: Zeroizing<Vec<u8>>,
+        options: ImportOptions,
+        origin: Origin,
     ) -> Result<WalletId, EngineError> {
         let core_compat = options.core_compat;
         self.import_secret_inner(
@@ -1115,31 +1135,18 @@ impl NetworkSession {
                     .map_err(mnemonic_error)
             },
             AutoBackup::Schedule,
-            Origin::Generated,
+            origin,
             ImportedState::default(),
         )
         .await
     }
 
     /// [`Self::import_wallet`] for a secret built by `make_secret` (a phrase,
-    /// a raw seed from a Dash Core file, a restored backup). `make_secret`
-    /// runs on the blocking pool; everything after it follows the same
-    /// seed-safety order and the same rules for registered wallets.
-    pub(crate) async fn import_secret_with<F>(
-        self: &Arc<Self>,
-        options: ImportOptions,
-        make_secret: F,
-    ) -> Result<WalletId, EngineError>
-    where
-        F: FnOnce() -> Result<WalletSecret, EngineError> + Send + 'static,
-    {
-        self.import_secret_with_state(options, make_secret, ImportedState::default())
-            .await
-    }
-
-    /// [`Self::import_secret_with`] for a wallet that comes with `state`
-    /// from a Dash Core file: stored before the wallet is registered, and
-    /// its range applied before anyone hears of the wallet.
+    /// a raw seed from a Dash Core file, a restored backup), of a wallet that
+    /// comes with `state` from a Dash Core file: stored before the wallet is
+    /// registered, and its range applied before anyone hears of the wallet.
+    /// `make_secret` runs on the blocking pool; everything after it follows
+    /// the same seed-safety order and the same rules for registered wallets.
     pub(crate) async fn import_secret_with_state<F>(
         self: &Arc<Self>,
         options: ImportOptions,
@@ -1159,7 +1166,7 @@ impl NetworkSession {
         .await
     }
 
-    /// [`Self::import_secret_with`] with the automatic backup left to the
+    /// [`Self::import_secret_with_state`] with the automatic backup left to the
     /// caller when `auto_backup` is [`AutoBackup::Caller`] (a restore
     /// schedules it only once every bundle has succeeded), for a seed of
     /// `origin`.
@@ -1184,6 +1191,7 @@ impl NetworkSession {
             let held = this.wallet_lifecycle.hold().await;
             this.import_secret_locked(&held, checked, secret, auto_backup, origin, state)
                 .await
+                .map(|added| added.wallet_id)
         })
         .await
     }
@@ -1199,7 +1207,7 @@ impl NetworkSession {
         auto_backup: AutoBackup,
         origin: Origin,
         state: ImportedState,
-    ) -> Result<WalletId, EngineError> {
+    ) -> Result<Added, EngineError> {
         if origin != Origin::CreatedHere {
             self.require_journal()?;
         }
@@ -1469,7 +1477,10 @@ impl NetworkSession {
                 self.leases.wallet_opened(wallet_id);
                 self.schedule_automatic_backup(wallet_id);
             }
-            return Ok(wallet_id);
+            return Ok(Added {
+                wallet_id,
+                had_secret,
+            });
         }
 
         let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
@@ -1650,7 +1661,10 @@ impl NetworkSession {
             self.leases.wallet_opened(wallet_id);
             self.schedule_automatic_backup(wallet_id);
         }
-        Ok(wallet_id)
+        Ok(Added {
+            wallet_id,
+            had_secret,
+        })
     }
 
     /// Tests: stores wallet `id`'s lookahead, a failure logged.

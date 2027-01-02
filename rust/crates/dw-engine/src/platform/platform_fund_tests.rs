@@ -407,8 +407,8 @@ impl FundLib for FakeFund {
         Ok(self.spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session.fee_bound_worst(self.wallet, duffs).await
     }
 
     fn no_peers(&self) -> bool {
@@ -725,7 +725,7 @@ fn exact_grant(fx: &Fixture, duffs: u64) -> u64 {
     let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
     duffs
         + fx.engine
-            .block_on(async move { s.fee_bound_worst(wallet).await })
+            .block_on(async move { s.fee_bound_worst(wallet, duffs).await })
             .unwrap()
 }
 
@@ -967,9 +967,9 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
         "credits.coins_locked"
     );
     assert_eq!(
-        with(|l| l.coins = vec![20_700; 60]).unwrap_err(),
+        with(|l| l.coins = vec![34_000; 60]).unwrap_err(),
         CreditsError::TooManyInputs {
-            inputs: 51,
+            inputs: 52,
             max: 50
         }
     );
@@ -2094,6 +2094,32 @@ fn counted_once(w: &World, credits: u64, estimated: bool) {
     let rows = w.activity();
     assert_eq!(fund_rows(&rows), done, "{rows:?}");
     assert_eq!(incoming(&rows), [7 * 100_000_000_000], "{rows:?}");
+}
+
+/// A move from the address while the fund is applied lowers what the apply
+/// shows it gained: the reply says what the activity says, not that.
+#[test]
+fn a_fund_beside_a_move_answers_with_what_its_record_says() {
+    let (w, lib) = fund_world();
+    let held = 3 * 100_000_000_000;
+    w.net.fund(w.address(0), held);
+    w.net.then(platform_moves::tests::Act::Lost);
+    let to = platform_moves::bech32m(&w.address(0), Network::Regtest);
+    let hold = platform_moves::hold_fund(&w.f.s, w.f.wallet, to);
+    let hold = w.f.engine.block_on(hold);
+    let moved = w.move_all(&w.f.grant(held)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Pending);
+    drop(hold);
+    lib.answer(Answer::Done(Some(0)));
+    let credits = estimate();
+    assert_eq!(
+        fund_of(&w.f, &lib).unwrap().state,
+        PlatformFundState::Applied { credits }
+    );
+    assert_eq!(
+        fund_rows(&w.activity()),
+        [(PlatformActivityState::Done, credits, true)]
+    );
 }
 
 /// Restarted after the library marked the lock consumed (the apply
@@ -3699,7 +3725,11 @@ fn finish_all_with_only_a_shielded_lock_does_not_wait_on_the_bring_up() {
     let at = restored_lock(&engine, &s, wallet, shielded, grant(1));
     engine.block_on(async {
         let lease = s
-            .begin_lease(wallet, FlowKind::Shield, &[grant(1_100_000)])
+            .begin_lease(
+                wallet,
+                FlowKind::Shield,
+                &[grant(1_000_000 + crate::fees::asset_lock_fee_bound(1))],
+            )
             .await
             .unwrap();
         super::shielded_tests::record_deposit(&s, wallet, &lease, at).await;

@@ -369,6 +369,23 @@ describe("the top-up from Platform (C-routes D-C3, C3-8)", () => {
     flow.back();
     expect([flow.step, flow.error]).toEqual(["amount", null]);
   });
+
+  it("a top-up whose fee or coins changed since its review offers Back to a new one", async () => {
+    for (const [code, text] of [
+      ["credits.coins_changed", "Your Dash wallet changed since this was worked out. Review the amount again."],
+      ["platform.grant_exceeded", "The fee went above what you approved."],
+    ] as const) {
+      const { flow, api } = setup();
+      api.creditsTopUp.mockRejectedValueOnce(appError(code));
+      flow.begin("A");
+      flow.next(5_000_000);
+      await flow.pay({ maxDuffs: 5_041_200, maxCredits: "0" });
+      expect([flow.step, amountCanChange(flow.error)], code).toEqual(["refused", true]);
+      expect(topUpErrorText(flow.error, (d) => `${d}`)).toBe(text);
+      flow.back();
+      expect([flow.step, flow.error]).toEqual(["amount", null]);
+    }
+  });
 });
 
 describe("the top-up from Shielded (#735)", () => {

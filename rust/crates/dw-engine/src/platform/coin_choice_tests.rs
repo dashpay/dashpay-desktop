@@ -41,18 +41,20 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
     assert_eq!(plan.total_duffs, 1_000_000 + fee(2));
     assert_eq!(plan.coins, [coin(0), coin(1)]);
 
-    // One duff short of the lock and its fee bound.
-    let short = chosen(&[1_000_000 + fee(1) - 1]);
+    // One duff short of the lock and its fee without change.
+    let least = crate::fees::asset_lock_least_fee(1);
+    let short = chosen(&[1_000_000 + least - 1]);
     assert_eq!(
         coin_choice::plan(&short, 1_000_000),
         Err(ShieldedError::FundingInsufficient {
             needed: 1_000_000 + fee(1),
-            available: 1_000_000 + fee(1) - 1,
+            available: 1_000_000 + least - 1,
             held: None,
             held_reason: None,
         })
     );
-    assert!(coin_choice::plan(&chosen(&[1_000_000 + fee(1)]), 1_000_000).is_ok());
+    let exact = coin_choice::plan(&chosen(&[1_000_000 + least]), 1_000_000).unwrap();
+    assert_eq!(exact.fee_duffs, least);
     assert_eq!(
         coin_choice::plan(&chosen(&[]), 1_000_000),
         Err(ShieldedError::FundingInsufficient {
@@ -76,15 +78,15 @@ fn a_plan_needs_every_chosen_coin_usable_and_their_sum_to_cover_the_lock() {
 
     // The lock and its fee bound need more of the coins than one lock
     // spends.
-    let many = chosen(&[1_000_000; 60]);
+    let many = chosen(&[100_000; 60]);
     assert_eq!(
-        coin_choice::plan(&many, 55_000_000),
+        coin_choice::plan(&many, 5_000_000),
         Err(ShieldedError::TooManyInputs {
-            inputs: (55_000_000 + fee(60)).div_ceil(1_000_000),
+            inputs: 58,
             max: 50,
         })
     );
-    assert!(coin_choice::plan(&many, 40_000_000).is_ok());
+    assert_eq!(coin_choice::plan(&many, 4_000_000).unwrap().coins.len(), 48);
 }
 
 #[test]
@@ -182,7 +184,7 @@ fn a_chosen_payment_is_quoted_from_its_coins_and_bound_to_them() {
     let duffs = AMOUNT + pool_fee.div_ceil(1000);
     assert_eq!(two.duffs, duffs);
     assert_eq!(two.credits / 1000, AMOUNT);
-    assert_eq!(two.fee_duffs, crate::fees::asset_lock_fee_bound(2));
+    assert_eq!(two.fee_duffs, crate::fees::asset_lock_fee_bound(1));
     assert_eq!(two.total_duffs, duffs + two.fee_duffs);
     assert_eq!(two.grant.max_duffs, two.total_duffs);
     assert_eq!(
@@ -215,7 +217,8 @@ fn a_chosen_payment_funds_from_its_coins_under_its_own_grant() {
     );
     assert_eq!(
         lib.chosen_funded.lock().unwrap().clone(),
-        [(coins.clone(), quote.duffs)]
+        [(vec![coin(0)], quote.duffs)],
+        "one of them pays it"
     );
     assert_eq!(
         lib.chosen_reads.lock().unwrap().last().unwrap(),
@@ -365,6 +368,18 @@ fn fund(
     hold: bool,
 ) -> (Result<OutPoint, FundError>, u64, FlowOutcome, [u64; 3]) {
     let fee = crate::fees::asset_lock_fee_bound(coin_choice::distinct(coins).len());
+    fund_quoted(w, coins, duffs, hold, fee)
+}
+
+/// [`fund`] with `quoted` as the fee the person confirmed.
+fn fund_quoted(
+    w: &Wallet,
+    coins: &[OutPoint],
+    duffs: u64,
+    hold: bool,
+    quoted: u64,
+) -> (Result<OutPoint, FundError>, u64, FlowOutcome, [u64; 3]) {
+    let fee = crate::fees::asset_lock_fee_bound(coin_choice::distinct(coins).len());
     let grant = (w.session.vault())
         .authorize(
             dw_vault::GrantPurpose::PlatformOp {
@@ -391,7 +406,8 @@ fn fund(
             .chosen_call_permit(
                 &lease,
                 step.clone(),
-                (duffs, plan.fee_duffs),
+                (duffs, quoted),
+                hold.then_some(&plan.coins[..]),
                 step,
                 pool::SHIELD_KEY,
                 fence,
@@ -436,6 +452,25 @@ fn the_library_locks_from_the_chosen_coins_alone() {
     assert_eq!(signatures, 2, "one signature per chosen coin");
     assert_eq!(outcome, FlowOutcome::Cancelled, "not sent: no peer");
     assert_eq!(before, after, "the charge refunded");
+}
+
+/// A lock that came out a single duff dearer than the fee the person
+/// confirmed is refused unsigned, `CoinsChanged`, its charge refunded; at
+/// that fee it is signed.
+#[test]
+fn a_lock_dearer_than_its_quote_is_refused_unsigned() {
+    const FEE: u64 = 8_100 + 2 * 14_800 + 3_400;
+    let (w, [a, b, _]) = wallet_with_a_larger_coin();
+    let duffs = COIN + COIN / 4;
+    let (result, signatures, outcome, [before, _, after]) =
+        fund_quoted(&w, &[a, b], duffs, true, FEE - 1);
+    assert_eq!(result, Err(FundError::CoinsChanged));
+    assert_eq!(signatures, 0);
+    assert_eq!(outcome, FlowOutcome::Cancelled);
+    assert_eq!(before, after, "the charge refunded");
+    let (result, signatures, ..) = fund_quoted(&w, &[a, b], duffs, true, FEE);
+    assert!(matches!(result, Err(FundError::Rejected(_))), "{result:?}");
+    assert_eq!(signatures, 2);
 }
 
 /// The same lock with the other coins left in the library's sight: it

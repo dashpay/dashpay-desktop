@@ -8,14 +8,14 @@ import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierSta
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
-import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, SWEEP_MAX_INPUTS } from "./coinjoin";
+import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixerBusy, SHIELD_LOCK_INPUTS, sweptCoins } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
 import type { FixtureWallet, World } from "./scenarios";
-import { fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
+import { fundingHeld, moveCoreBalance, paysALock, refusesFunding } from "./send";
 import { arriveLater } from "./incoming";
-import { FIXTURE_NOW } from "./wallet";
+import { drainFee, FIXTURE_NOW, LOCK_FEE_DUFFS, LOCK_INPUT_FEE, lockCoins } from "./wallet";
 
 const CREDITS_PER_DUFF = 1000n;
 /** Platform's flat fee for a shield, in credits. */
@@ -34,8 +34,6 @@ export const UNSHIELD_ADDRESS_FEE_CREDITS = 222n * STORAGE_CREDIT_PER_BYTE;
 /** A withdrawal to Core's flat cost on top of the spend's fee (`compute_shielded_withdrawal_fee`): the
  * withdrawal document it writes, 4,100 bytes at 27,000 + 400 credits a byte. */
 export const WITHDRAWAL_DOCUMENT_FEE_CREDITS = 4_100n * STORAGE_CREDIT_PER_BYTE;
-/** The lock's fee bound, in duffs. */
-const LOCK_FEE_DUFFS = 1_000;
 /** The smallest lock whose credits clear the pool fee. */
 const MIN_SHIELD_DUFFS = 20_000;
 const NOW = Math.floor(FIXTURE_NOW.getTime() / 1000);
@@ -66,6 +64,9 @@ export interface ShieldedWorld {
   /** Whether this device found Dash in the balance or recorded an operation of it; `null`: that can't be read. Unset: it
    * didn't, as just after a restore from the recovery phrase. */
   used?: boolean | null;
+  /** A pass looked through all of it on this device, at this start or an earlier one; `null`: that can't be read. Unset:
+   * none did, as just after a restore from the recovery phrase. */
+  lookedBefore?: boolean | null;
   /** Where the viewing key stands; unset: bound. Not bound, nothing scans and no address reads. */
   account?: ShieldedAccount;
   /** The running first scan's progress through the pool's tree. */
@@ -343,16 +344,8 @@ function linkPurchase(s: ShieldedWorld, purchase: PurchaseIntent | null | undefi
 const grantFor = (credits: bigint) => ({ maxDuffs: 0, maxCredits: String(credits) });
 
 /** How many of the main balance's coins a lock of `duffs` takes, largest first (the engine's
- * `fewest_inputs`): a lock takes at most `SHIELD_LOCK_INPUTS`. */
-export function lockInputs(w: FixtureWallet, duffs: number): number {
-  const values = w.coins.filter(isAssetLockSpendable).map((u) => u.amount).sort((a, b) => b - a);
-  let sum = 0;
-  for (let n = 0; n < values.length; n++) {
-    if (sum >= duffs) return n;
-    sum += values[n];
-  }
-  return values.length;
-}
+ * `asset_lock_count`): a lock takes at most `SHIELD_LOCK_INPUTS`. */
+export const lockInputs = (w: FixtureWallet, duffs: number) => lockCoins(w.coins.filter(paysALock).map((u) => u.amount), duffs).inputs;
 
 function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   const s = shieldedOf(ctx, walletId, "shield_quote");
@@ -366,19 +359,16 @@ function shieldQuote(ctx: Ctx, walletId: string, duffs: number): ShieldQuote {
   const total = duffs + feeDuffs;
   // As the engine: the main balance must cover the lock and its fee bound, in at most 50 coins.
   const w = wallet(ctx.world, walletId);
-  const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
+  const available = w.coins.filter(paysALock).reduce((n, c) => n + c.amount, 0);
   if (total > available) {
     const held = fundingHeld(ctx.world, w);
     raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available, ...held });
   }
   if (w.coins.some(refusesFunding)) raise(SHIELDED_CODES.coinsLocked, "coins locked");
-  const inputs = lockInputs(w, total);
+  const inputs = lockInputs(w, duffs);
   if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
   return { duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null };
 }
-
-/** A drain lock's fee bound (`asset_lock_fee_bound`), in duffs. */
-const drainFee = (inputs: number) => 1_000 + 148 * Math.min(inputs, SHIELD_LOCK_INPUTS);
 
 /** A Core Max's plan (`core_max.rs`): one lock of every final coin of the funding accounts (BIP44, BIP32,
  * DashPay receiving: not a CoinJoin coin), the fee out of it. A locked or held coin stays (`heldDuffs`, without a small one
@@ -400,14 +390,18 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const said = [...stays].filter((u) => !u.dustLocked);
   const heldDuffs = said.reduce((n, u) => n + u.amount, 0);
   const heldReason = (["userLocked", "masternode", "reserved"] as const).find((reason) => said.some((u) => (u.masternodeHeld ? "masternode" : u.reserved ? "reserved" : "userLocked") === reason));
-  const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u));
+  const main = funding.filter((u) => !u.coinjoinDenominated && !stays.has(u) && u.amount > LOCK_INPUT_FEE);
   const coreFinal = main.filter(isFinal);
   if (world.maxHeldReason) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: world.maxHeldReason });
   // With mixed coins included, the coins "Move mixed coins" takes plan beside the funding accounts' as their own leg
   // (`mixedDuffs`), no longer left: to Platform the sweep's (From's `coinjoinAccount`), to Shielded the drain's, refused
-  // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move,
-  // so the input cap is the core leg's (to Platform with the outputs the sweep returns) and each leg bounds its own fee.
-  const sweep = () => w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
+  // as `drainQuote` refuses them but for too many coins, which that move combines first. That leg goes as its own move:
+  // to Shielded each leg bounds its own fee and the input cap is the core leg's; to Platform one lock follows the sweep,
+  // of its outputs and the core coins, unless it brings nothing worth a lock.
+  const sweep = () => {
+    const coins = w.coins.filter((u) => isCoinJoinCoin(world, u) && u.confirmations > 0 && !u.userLocked);
+    return sweptCoins(coins).length > 0 ? coins : [];
+  };
   const drain = () => {
     const coins = coinJoinMovable(w, world);
     if (coins.some((u) => u.userLocked && !u.reserved)) raise(`${domain}.coins_locked`, "coins locked", { kind: "reason", reason: "userLocked" });
@@ -421,11 +415,15 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const final = [...coreFinal, ...mixedFinal];
   const coinSet = final.map((u) => `${u.outpoint.txid}:${u.outpoint.vout}`).sort().join(",");
   const mixedDuffs = mixedFinal.reduce((n, u) => n + u.amount, 0);
-  const capped = coreFinal.length + (domain === "credits" ? Math.ceil(mixedFinal.length / SWEEP_MAX_INPUTS) : 0);
+  const swept = domain === "credits" ? sweptCoins(mixedFinal) : [];
+  const capped = coreFinal.length + swept.length;
   if (capped > SHIELD_LOCK_INPUTS) raise(`${domain}.too_many_inputs`, "too many inputs", { kind: "number", value: capped });
   const totalDuffs = final.reduce((n, u) => n + u.amount, 0);
   const batched = (n: number) => Array.from({ length: Math.ceil(n / SHIELD_LOCK_INPUTS) }, (_, i) => drainFee(Math.min(SHIELD_LOCK_INPUTS, n - i * SHIELD_LOCK_INPUTS))).reduce((a, b) => a + b, 0);
-  const feeOf = (core: number) => (mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core));
+  const feeOf = (core: number) => {
+    if (domain === "credits") return mixedDuffs - swept.reduce((a, b) => a + b, 0) + drainFee(core + swept.length);
+    return mixedFinal.length ? batched(mixedFinal.length) + batched(core) : drainFee(core);
+  };
   const feeDuffs = feeOf(coreFinal.length);
   const duffs = Math.max(0, totalDuffs - feeDuffs);
   const leftDuffs = w.coins.filter((u) => !funding.includes(u) && !mixedFinal.includes(u) && u.spendable && !u.reserved).reduce((n, u) => n + u.amount, 0);
@@ -940,7 +938,7 @@ function paymentQuote(ctx: Ctx, walletId: string, to: string, amountDuffs: numbe
 }
 
 /** Coin control (`coin_choice.rs`): a shield of `duffs` from `coins` alone. A chosen coin an asset lock
- * cannot spend refuses it; the fee bound is that of a lock spending them all; the others' holds don't count. */
+ * cannot spend refuses it; the lock takes the fewest of them that pay it; the others' holds don't count. */
 function chosenShieldQuote(ctx: Ctx, walletId: string, duffs: number, coins: OutPoint[]): [ShieldQuote, string[]] {
   const s = shieldedOf(ctx, walletId, "shield_quote");
   if (!s.ready) raise("platform.unavailable", "the fixture account is not established yet");
@@ -949,12 +947,13 @@ function chosenShieldQuote(ctx: Ctx, walletId: string, duffs: number, coins: Out
   if (blocking) raise(SHIELDED_CODES.shieldPending, "an earlier shield is pending", { kind: "txid", txid: blocking.txid });
   const chosen = [...new Set(coins.map((o) => `${o.txid}:${o.vout}`))].sort();
   const w = wallet(ctx.world, walletId);
-  const held = chosen.map((key) => w.coins.find((c) => `${c.outpoint.txid}:${c.outpoint.vout}` === key && isAssetLockSpendable(c)));
+  const held = chosen.map((key) => w.coins.find((c) => `${c.outpoint.txid}:${c.outpoint.vout}` === key && paysALock(c)));
   if (held.some((c) => !c)) raise(SHIELDED_CODES.coinsLocked, "a chosen coin cannot fund an asset lock");
-  const feeDuffs = drainFee(chosen.length);
+  const { inputs, feeDuffs } = lockCoins(held.map((c) => c!.amount), duffs);
   const total = duffs + feeDuffs;
   const available = held.reduce((n, c) => n + c!.amount, 0);
   if (total > available) raise(SHIELDED_CODES.fundingInsufficient, "insufficient funds", { kind: "duffs", needed: total, available });
+  if (inputs > SHIELD_LOCK_INPUTS) raise(SHIELDED_CODES.tooManyInputs, "too many inputs", { kind: "number", value: inputs });
   return [{ duffs, feeDuffs, totalDuffs: total, poolFeeCredits: String(POOL_FEE_CREDITS), credits: String(BigInt(duffs) * CREDITS_PER_DUFF - POOL_FEE_CREDITS), grant: { maxDuffs: total, maxCredits: "0" }, max: null }, chosen];
 }
 
@@ -1330,7 +1329,7 @@ export const SHIELDED_HANDLERS: Record<string, (args: never, ctx: Ctx) => unknow
     const s = shieldedOf(ctx, walletId, "shielded_sync_info", false);
     if (s.syncInfoFails) raise("storage", "the fixture's sync read failed");
     const st = status(ctx.world, s);
-    return { active: st.active, account: st.account, established: st.ready, used: s.used === undefined ? false : s.used, syncing: st.syncing, scan: st.scan, lastPassFailed: st.lastPassFailed, spendsAvailable: st.spendsAvailable };
+    return { active: st.active, account: st.account, established: st.ready, used: s.used === undefined ? false : s.used, ...(s.lookedBefore !== null && { lookedBefore: s.lookedBefore ?? false }), syncing: st.syncing, scan: st.scan, lastPassFailed: st.lastPassFailed, spendsAvailable: st.spendsAvailable };
   },
   shielded_receive_address: ({ walletId }: { walletId: string }, ctx: Ctx): ShieldedAddress => {
     // No address while this build cannot spend from Shielded: the engine refuses it first.

@@ -3,7 +3,7 @@
 //! SQLite descriptor `wallet.dat`, HD seed, `listdescriptors`) and writing
 //! files dash-qt imports (dumpwallet, `importdescriptors` JSON).
 //!
-//! Every import goes through [`NetworkSession::import_secret_with`], so the
+//! Every import goes through [`NetworkSession::import_secret_with_state`], so the
 //! seed is in the vault and read back before the wallet is registered. A
 //! phrase from a Dash Core file is always derived with Core's BIP39 rules
 //! (weak checksum, no NFKD, salt cut at 256 bytes) and checked against the

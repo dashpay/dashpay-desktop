@@ -144,7 +144,7 @@ test("IOS-065 the card's lines: a running step, a paused registration's reason, 
 
   await open(page, "dashpay-registering-paused");
   await expect(card(page).getByRole("status")).toContainText("Registration paused");
-  await expect(card(page).getByRole("status")).toContainText("Not enough Dash to pay for the username: 0.0300226 tDASH needed, 0.01 tDASH available.");
+  await expect(card(page).getByRole("status")).toContainText("Not enough Dash to pay for the username: 0.030412 tDASH needed, 0.01 tDASH available.");
 
   await open(page, "dashpay-contest-pending");
   await expect(card(page).getByRole("status")).toContainText("Results on Mar 17, 2030.");

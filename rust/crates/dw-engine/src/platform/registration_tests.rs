@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::errors::{NameError, PlatformError, RegistrationError};
 use super::flows::{BudgetPurpose, FlowKind};
-use super::lease::mode_b::{TrackedRow, TrackedStatus, index_trusted};
+use super::lease::mode_b::{LockFee, TrackedRow, TrackedStatus, index_trusted};
 use super::lease::{CallPermit, FundingKey, Lease, StoredLock};
 use super::names::{self, Lookup, NameAvailability, NameOutcome, UsernameCheck};
 use super::recovery::{BoxedFuture, MockPlatform};
@@ -410,10 +410,15 @@ impl Fixture {
     }
 }
 
-fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
+fn eventually(what: &str, ok: impl FnMut() -> bool) {
+    eventually_or(|| what.to_string(), ok);
+}
+
+/// [`eventually`] whose failure says `what` as it is then.
+fn eventually_or(what: impl Fn() -> String, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !ok() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
+        assert!(Instant::now() < deadline, "timed out: {}", what());
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -625,6 +630,10 @@ struct World {
     lock_input: Option<OutPoint>,
     profile_updates: u32,
     spendable: Spendable,
+    /// The coins a lock needs, when those are too many.
+    too_many: Option<usize>,
+    /// The quoted fee, when not that of `spendable.inputs`.
+    fee: Option<u64>,
     funds: u32,
     identity_creates: u32,
     fund_script: Option<FundScript>,
@@ -931,6 +940,15 @@ impl RegistrationLib for Fake {
             }
         }
         Ok(self.w().spendable)
+    }
+
+    /// Of a lock that takes every coin.
+    async fn fee_bound(&self, _duffs: u64) -> Result<LockFee, PlatformError> {
+        let w = self.w();
+        Ok(LockFee {
+            duffs: (w.fee).unwrap_or_else(|| crate::fees::asset_lock_fee_bound(w.spendable.inputs)),
+            too_many: w.too_many,
+        })
     }
 
     async fn replay_refusal(&self) -> Option<PlatformError> {
@@ -1908,19 +1926,18 @@ fn a_kill_at_any_transition_resumes_to_one_registration() {
 /// D29/D30: a grant of exactly what the quote asks for funds and finishes,
 /// never `grant_exceeded`: the quote counts the permit's inputs (the fake
 /// counts the wallet's real coins, none) with the permit's own fee bound,
-/// and asks one duff more for the identity step's proof signer.
+/// and asks one duff more for the identity step's proof signer. Without that
+/// duff nothing starts.
 #[test]
 fn a_grant_of_the_quote_runs_to_done() {
     for (headroom, done) in [(flow::PROOF_AUTHORITY_DUFFS, true), (0, false)] {
         let f = fixture(false);
         let lib = f.fake();
         lib.w().spendable.inputs = 0;
-        let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
+        let real = (f.session).fee_bound_worst(f.wallet, flow::LOCK_DUFFS);
         assert_eq!(
-            f.engine
-                .block_on(crate::coins::funding_coin_count(&wallet))
-                .unwrap(),
-            0,
+            f.engine.block_on(real).unwrap(),
+            crate::fees::asset_lock_fee_bound(0),
             "the permit counts the fixture wallet's real coins"
         );
         let quote = f
@@ -1939,16 +1956,19 @@ fn a_grant_of_the_quote_runs_to_done() {
             quote.grant.max_credits,
             Credential::None,
         );
-        let draft = f
-            .engine
-            .block_on(registration::start(
-                &f.session,
-                f.wallet,
-                Arc::clone(&lib),
-                request(PLAIN),
-                grant,
-            ))
-            .unwrap();
+        let started = f.engine.block_on(registration::start(
+            &f.session,
+            f.wallet,
+            Arc::clone(&lib),
+            request(PLAIN),
+            grant,
+        ));
+        if !done {
+            assert_eq!(started.unwrap_err().code(), "platform.grant_exceeded");
+            assert!(f.rows().is_empty());
+            continue;
+        }
+        let draft = started.unwrap();
         let draft: i64 = draft.parse().unwrap();
         f.settle(draft);
         let status = f.status(&lib, draft);
@@ -1965,20 +1985,7 @@ fn a_grant_of_the_quote_runs_to_done() {
             .map(|b| (b.ceiling, b.spent))
             .collect();
         assert_eq!(funding, [(quote.total_duffs + headroom, quote.total_duffs)]);
-        if done {
-            assert_eq!(got, (RegistrationPhase::Done, None, None));
-        } else {
-            // The funding emptied the budget: the proof signer is refused
-            // and the paid row waits for a grant.
-            assert_eq!(
-                got,
-                (
-                    RegistrationPhase::FundingSent,
-                    Some(RegistrationWait::Authorize),
-                    None
-                )
-            );
-        }
+        assert_eq!(got, (RegistrationPhase::Done, None, None));
     }
 }
 
@@ -2201,7 +2208,7 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
         .unwrap();
     assert!(!quote.contested);
     assert_eq!(quote.lock_duffs, flow::LOCK_DUFFS);
-    assert_eq!(quote.fee_duffs, flow::fee_bound_worst(2));
+    assert_eq!(quote.fee_duffs, crate::fees::asset_lock_fee_bound(2));
     assert_eq!(quote.total_duffs, quote.lock_duffs + quote.fee_duffs);
     assert_eq!(
         quote.grant.max_duffs,
@@ -2228,12 +2235,8 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
     assert_eq!(cheaper.fee_duffs, contested.fee_duffs);
     lib.w().protocol_version = None;
 
-    // One duff short of the cap.
-    let g = f.grant(
-        quote.total_duffs - 1,
-        quote.grant.max_credits,
-        Credential::None,
-    );
+    // One duff short of the cap: the total leaves the identity step none.
+    let g = f.grant(quote.total_duffs, quote.grant.max_credits, Credential::None);
     let err = f
         .engine
         .block_on(registration::start(
@@ -2246,7 +2249,11 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
         .unwrap_err();
     assert_eq!(err.code(), "platform.grant_exceeded");
     lib.w().spendable.duffs = quote.total_duffs - 1;
-    let g = f.grant(quote.total_duffs, quote.grant.max_credits, Credential::None);
+    let super::flows::GrantRequest {
+        max_duffs,
+        max_credits,
+    } = quote.grant;
+    let g = f.grant(max_duffs, max_credits, Credential::None);
     let err = f
         .engine
         .block_on(registration::start(
@@ -2289,6 +2296,52 @@ fn the_funding_cap_and_balance_are_checked_before_a_row_exists() {
         .block_on(registration::quote(&*lib, &req))
         .unwrap_err();
     assert_eq!(err.code(), "platform.feature_off");
+}
+
+/// A coin one duff larger than the reviewed one arrives before the payment: the
+/// lock would leave no change and cost that duff more, which is the one the
+/// identity step needs. Refused with nothing signed or marked, by the step's
+/// own check or, when it read the coins before, by the permit; a new approval
+/// pays.
+#[test]
+fn a_fee_one_duff_past_the_review_pays_nothing() {
+    for seen_by_the_step in [true, false] {
+        let f = fixture(false);
+        let lib = f.fake();
+        a_coin(&f, 1, flow::LOCK_DUFFS + 30_000);
+        lib.w().fee = Some(30_000);
+        let quote = || {
+            f.engine
+                .block_on(registration::quote(&*lib, &request(PLAIN)))
+                .unwrap()
+        };
+        let approve = |grant: &super::flows::GrantRequest| {
+            f.grant(grant.max_duffs, grant.max_credits, Credential::None)
+        };
+        let reviewed = quote();
+        assert_eq!(reviewed.total_duffs, flow::LOCK_DUFFS + 30_000);
+
+        a_coin(&f, 2, flow::LOCK_DUFFS + 30_001);
+        if seen_by_the_step {
+            lib.w().fee = Some(30_001);
+        }
+        let draft = f.insert(core_row(PLAIN));
+        resume(&f, &lib, draft, Some(approve(&reviewed.grant)));
+        f.settle(draft);
+        let row = f.row(draft);
+        assert_eq!(
+            (phase(&row), row.error.as_deref(), row.retryable),
+            (Phase::KeysPrepared, Some("platform.grant_exceeded"), true)
+        );
+        assert_eq!(lib.w().funds, 0);
+        let step = flow::funding_step(draft);
+        assert_eq!(f.session.leases.funding_status(f.wallet, &step), None);
+
+        lib.w().fee = Some(30_001);
+        resume(&f, &lib, draft, Some(approve(&quote().grant)));
+        f.settle(draft);
+        assert_eq!((phase(&f.row(draft)), lib.w().funds), (Phase::Done, 1));
+    }
 }
 
 #[test]
@@ -2373,7 +2426,7 @@ fn a_late_shortfall_reports_the_held_coin_on_the_registration() {
     assert_eq!(failure.code, "registration.funding_insufficient");
     assert_eq!(
         failure.needed,
-        Some(flow::LOCK_DUFFS + flow::fee_bound_worst(1))
+        Some(flow::LOCK_DUFFS + crate::fees::asset_lock_fee_bound(1))
     );
     assert_eq!(failure.available, Some(0));
     assert_eq!(failure.held, Some(COIN));
@@ -4317,6 +4370,109 @@ fn a_coin_lock_waits_for_the_funding_it_did_not_precede() {
     assert_eq!(refused, Ok(()));
 }
 
+/// How a funding's fence ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FenceEnd {
+    /// The lock is signed and tracked, its call still running.
+    Signed,
+    BuildFails,
+    /// The call is dropped before it built anything.
+    Dropped,
+    /// The app locks during the build.
+    AppLocked,
+}
+
+/// A lock keeps the coins it doesn't take locked while it is built. The shown
+/// balance stays whole meanwhile; what arrived counts as soon as the fence
+/// ends, however it does, with no further event.
+#[test]
+fn a_payment_heard_during_a_build_counts_once_the_fence_ends() {
+    use FenceEnd::{AppLocked, BuildFails, Dropped, Signed};
+    for end in [Signed, BuildFails, Dropped, AppLocked] {
+        heard_during_a_build(end);
+    }
+}
+
+fn heard_during_a_build(end: FenceEnd) {
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    use platform_wallet::key_wallet_manager::WalletInterface;
+    const ARRIVES: u64 = 10_000_000;
+    const KIND: platform_wallet::AssetLockFundingType =
+        platform_wallet::AssetLockFundingType::IdentityRegistration;
+    let f = fixture(true);
+    let (wallet, _) = f.coin();
+    f.coin_at(1);
+    f.coin_at(2);
+    let lib = f.pw_lib(&wallet);
+    let lease = f.lease();
+    let draft = prepared(&f, 1);
+    let shown = || {
+        let b = f.session.hub.wallet_state(&f.wallet).unwrap().balances();
+        (b.confirmed, b.unconfirmed, b.locked)
+    };
+    f.engine.block_on(async {
+        let wm = f.session.manager().unwrap().wallet_manager_arc();
+        (wm.write().await.get_wallet_info_mut(&f.wallet.0).unwrap())
+            .core_wallet
+            .update_balance();
+        f.session.reread_balances(f.wallet).await;
+        assert_eq!(shown(), (3 * COIN, 0, 0));
+        let to = (wallet.core().next_receive_address_for_account(0).await).unwrap();
+        let arrival = dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![dashcore::TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([0xed; 32]), 0),
+                ..Default::default()
+            }],
+            output: vec![dashcore::TxOut {
+                value: ARRIVES,
+                script_pubkey: to.script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        let mut events = wm.read().await.subscribe_events();
+
+        let call = permit(&lib, &lease, draft, 1).await.unwrap();
+        (wm.write().await)
+            .process_mempool_transaction(&arrival, None)
+            .await;
+        {
+            let wm = wm.read().await;
+            let core = &wm.get_wallet_info(&f.wallet.0).unwrap().core_wallet;
+            assert_eq!(core.balance().locked(), 2 * COIN, "{end:?}");
+        }
+        (f.session.hub).apply_wallet_event(&events.try_recv().unwrap());
+        f.session.reread_balances(f.wallet).await;
+        assert_eq!(shown(), (3 * COIN, 0, 0), "{end:?}: held");
+
+        let mut running = None;
+        match end {
+            FenceEnd::Signed => {
+                build_and_track(&f, &wallet, 1, &call).await;
+                running = Some(call);
+            }
+            FenceEnd::BuildFails => {
+                let refused = lib.fund_lock(KIND, 2 * COIN, 1, &call).await;
+                let insufficient = matches!(refused, Err(FundError::Insufficient { .. }));
+                assert!(insufficient, "{refused:?}");
+                call.finish(false);
+            }
+            FenceEnd::Dropped => drop(call),
+            FenceEnd::AppLocked => {
+                f.session.vault().lock();
+                let refused = lib.fund_lock(KIND, flow::LOCK_DUFFS, 1, &call).await;
+                assert!(refused.is_err());
+                assert_eq!(call.signatures().released(), 0);
+                call.finish(false);
+            }
+        }
+        until(|| shown().1 == ARRIVES).await;
+        assert_eq!(shown(), (3 * COIN, ARRIVES, 0), "{end:?}");
+        drop(running);
+    });
+}
+
 /// DEC-173 (3) on E0-04 §2a.6's coin view: a built lock's inputs read
 /// reserved while the library tracks the lock, so no engine build spends
 /// them. The funding fence leaves these inputs out of selection.
@@ -5499,6 +5655,28 @@ fn a_lock_needing_more_than_fifty_coins_is_refused_before_signing() {
     );
 }
 
+/// A confirmed coin of `value` in the fixture wallet's main account.
+fn a_coin(f: &Fixture, n: u8, value: u64) {
+    f.engine.block_on(async {
+        let wallet = f.session.wallet(&f.wallet).await.unwrap();
+        let address = (wallet.core().next_receive_address_for_account(0).await).unwrap();
+        let txout = dashcore::TxOut {
+            value,
+            script_pubkey: address.script_pubkey(),
+        };
+        let outpoint = OutPoint::new(Txid::from_byte_array([n; 32]), 0);
+        let mut utxo = key_wallet::Utxo::new(outpoint, txout, address, 1, false);
+        utxo.is_confirmed = true;
+        let mut state = wallet.state_mut().await;
+        let accounts = &mut state.core_wallet.accounts.standard_bip44_accounts;
+        (accounts
+            .get_mut(&key_wallet::ChildIndex::ZERO)
+            .unwrap()
+            .utxos)
+            .insert(outpoint, utxo);
+    });
+}
+
 /// 51 confirmed coins of `value` at txid 0xec…, on the wallet's BIP44 account.
 fn small_coins(f: &Fixture, wallet: &platform_wallet::PlatformWallet, value: u64) -> Vec<OutPoint> {
     f.engine.block_on(async {
@@ -5532,12 +5710,83 @@ fn small_coins(f: &Fixture, wallet: &platform_wallet::PlatformWallet, value: u64
     })
 }
 
-/// 0.1.x row 62: 51 coins of 74,500 duffs. The fewest that reach the
-/// 3,000,000-duff lock are 41, so the early check passes; the fee needs
-/// every one. Through the real build, the capped signer refuses the
-/// selection when the builder shows it, before any signature: nothing is
-/// released, so the call ends `Cancelled` with its Funding charge
-/// refunded, the fence keeps no ended call of it, no lock is tracked, no
+/// A registration that needs more coins than a lock may spend says so at its
+/// quote. The quote still has its grant, which finishes one already paid.
+#[test]
+fn a_quote_says_that_a_registration_needs_51_coins() {
+    let f = fixture(false);
+    let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
+    let quote = || {
+        let lib = f.pw_lib(&wallet);
+        (f.engine
+            .block_on(registration::quote(&lib, &request(PLAIN))))
+        .unwrap()
+    };
+    small_coins(&f, &wallet, 74_000);
+    let many = quote();
+    assert!(many.too_many_coins);
+    assert!(many.grant.max_credits > 0);
+    assert!(many.available_duffs >= many.total_duffs);
+    f.coin();
+    assert!(!quote().too_many_coins, "one coin pays it");
+}
+
+/// Its start is refused with the way to combine them, and pays nothing.
+#[test]
+fn a_start_of_too_many_coins_is_refused() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().too_many = Some(51);
+    let grant = f.grant(COIN, 10 * COIN * 1000, f.credential());
+    let refused = f.engine.block_on(registration::start(
+        &f.session,
+        f.wallet,
+        Arc::clone(&lib),
+        request(PLAIN),
+        grant.clone(),
+    ));
+    match refused {
+        Err(RegistrationError::Platform(PlatformError::InvalidArgument { detail })) => {
+            assert!(
+                detail.contains("51 coins") && detail.contains("combine them"),
+                "{detail}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(lib.w().funds, 0);
+}
+
+/// A registration that waits unpaid while the wallet's coins change is
+/// refused at its funding step too, and its Continue pays once they are
+/// combined.
+#[test]
+fn a_funding_step_of_too_many_coins_pays_nothing() {
+    let f = fixture(false);
+    let lib = f.fake();
+    lib.w().too_many = Some(51);
+    let draft = f.insert(core_row(PLAIN));
+    f.drive(&lib, draft, Some(f.lease()), false);
+    let status = f.status(&lib, draft);
+    assert!(!status.funds_committed);
+    let failure = status.failure.unwrap();
+    assert_eq!(
+        (failure.code.as_str(), failure.retryable),
+        ("invalid_argument", true)
+    );
+    assert_eq!(lib.w().funds, 0);
+    lib.w().too_many = None;
+    let grant = f.grant(COIN, 10 * COIN * 1000, Credential::None);
+    resume(&f, &lib, draft, Some(grant));
+    f.settle(draft);
+    assert_eq!((phase(&f.row(draft)), lib.w().funds), (Phase::Done, 1));
+}
+
+/// 0.1.x row 62: 51 coins of 74,000 duffs. 41 reach the 3,000,000-duff lock,
+/// so the early check passes; with its fee it needs the 51st. Through the real
+/// build, the capped signer refuses the selection when the builder shows it,
+/// before any signature: nothing is released, so the call ends `Cancelled`
+/// with its Funding charge refunded, the fence keeps no ended call of it, no lock is tracked, no
 /// coin stays reserved, the step reads `NotSent` with no release (nothing
 /// for Repair), and once the coins are consolidated the same draft funds
 /// again at once.
@@ -5547,7 +5796,7 @@ fn a_lock_of_51_needed_coins_is_refused_before_its_first_signature() {
     use super::lease::FlowOutcome;
     let f = fixture(false);
     let wallet = f.engine.block_on(f.session.wallet(&f.wallet)).unwrap();
-    let coins = small_coins(&f, &wallet, 74_500);
+    let coins = small_coins(&f, &wallet, 74_000);
     let lib = f.pw_lib(&wallet);
     let lease = f.lease();
     let draft = prepared(&f, 1);

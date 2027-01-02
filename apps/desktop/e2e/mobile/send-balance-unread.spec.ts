@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "./base";
 import { MALLORY } from "../earlierPicks";
 import { dashWalletHolds } from "../sendFunds";
-import { horizontalOverflow, openPhone, settle } from "./phone";
+import { horizontalOverflow, openPhone, settle, tab } from "./phone";
 
 // On a phone, where the Shielded balance can't be checked, Send asks which balance pays a username, whole and in reach.
 
@@ -39,6 +39,44 @@ for (const closed of [false, true])
     await expect(page.getByTestId("pay-recipient-note")).toContainText("at a public Dash address");
     await page.getByTestId("pay-continue").and(page.locator(":enabled")).tap();
     await expect(page.getByTestId("pay-confirm")).toBeVisible();
+  });
+
+for (const by of ["a press", "itself"] as const)
+  test(`the balance read after all by ${by}: ${by === "itself" ? "the number pad stays closed, and a tap meant for Review is one" : "the amount is next"}`, async ({ page }, info) => {
+    await openPhone(page, "dashpay-registered", "light", "&fail=shielded_status:feature", os(info.project.name));
+    await page.getByTestId("hero").waitFor();
+    await tab(page, "contacts");
+    await page.getByTestId("contacts-group-contacts").getByTestId("contact-row").filter({ hasText: "Bob Builder" }).first().tap();
+    await page.getByTestId("contact-more").tap();
+    await page.getByTestId("contact-more-tip").tap();
+    const again = page.getByTestId("shielded-missing-again");
+    const pad = page.getByTestId("amount-keypad");
+    await expect(again).toBeEnabled();
+    if (!(await pad.isVisible())) await page.getByTestId("pay-amount").tap();
+    for (const k of ["0", "point", "0", "1"]) await page.getByTestId(`amount-key-${k}`).tap();
+    await again.tap();
+    await expect(again).toBeEnabled();
+    await expect(again).toBeFocused();
+    await expect(pad).toBeHidden();
+    await settle(page);
+    const review = page.getByTestId("pay-continue");
+    const before = (await review.boundingBox())!;
+    // Held, so that no read of the app's own takes the button away before it is pressed.
+    const release = by === "a press" ? await page.evaluateHandle(() => window.__dwFixture!.hold("shielded_status", undefined, true)) : null;
+    await page.evaluate(() => window.__dwFixture!.fail("shielded_status", null));
+    if (release) {
+      await again.tap();
+      await expect(again).toBeDisabled();
+      await release.evaluate((go) => go());
+    }
+    await expect(page.getByTestId("shielded-missing")).toHaveCount(0, { timeout: 20_000 });
+    await expect(review).toBeEnabled();
+    if (by === "a press") return void (await expect(pad).toBeVisible());
+    await page.waitForTimeout(700);
+    await expect(pad).toBeHidden();
+    await page.touchscreen.tap(before.x + before.width / 2, before.y + before.height / 2);
+    await expect(page.getByRole("dialog", { name: "Send from Shielded" })).toBeVisible();
+    await expect(page.getByTestId("pay-amount")).toHaveValue("0.01");
   });
 
 for (const lang of ["en", "de", "fr", "ru", "ar"])

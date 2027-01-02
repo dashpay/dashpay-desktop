@@ -1,4 +1,4 @@
-//! Upgrade path (PLAN-1.0 H-08): a data root that a released app wrote opens
+//! Upgrade path (docs/qa/H-08-macos-windows.md): a data root that a released app wrote opens
 //! on this build with the same wallets, balances, history, labels, settings
 //! and keys.
 //!

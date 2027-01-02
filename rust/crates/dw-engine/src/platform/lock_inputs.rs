@@ -36,8 +36,13 @@ use platform_wallet::PlatformWallet;
 
 use super::errors::PlatformError;
 
-/// The most coins one asset lock spends.
-pub(crate) const MAX_INPUTS: usize = super::shielded_pool::MAX_LOCK_INPUTS;
+/// The most coins an asset lock may spend. Its InstantSend proof
+/// carries the whole transaction, which stops fitting a transition from
+/// about 65 inputs, and a fresh lock's first apply carries its InstantSend
+/// proof (a ChainLock one only once the lock is chain-locked locally, its
+/// InstantSend wait timed out, or Platform refused the InstantSend
+/// signature), so a bigger lock would stall (0.2 design review X1b-2).
+pub(crate) const MAX_INPUTS: usize = 50;
 
 /// The refusal: `needs` coins, or more than the bound when unknown.
 pub(crate) fn too_many(needs: Option<usize>) -> PlatformError {

@@ -221,8 +221,8 @@ pub(crate) trait TopUpLib: Send + Sync {
     /// The wallet's tracked `IdentityTopUp` locks.
     fn top_up_locks(&self) -> impl Future<Output = Vec<LockInfo>> + Send;
     fn spendable(&self) -> impl Future<Output = Result<Spendable, PlatformError>> + Send;
-    /// E0-04's `fee_bound_worst`: the funding permit's fee quote.
-    fn fee_bound(&self) -> impl Future<Output = Result<u64, PlatformError>> + Send;
+    /// E0-04's `fee_bound_worst`: the funding permit's fee quote for `duffs`.
+    fn fee_bound(&self, duffs: u64) -> impl Future<Output = Result<u64, PlatformError>> + Send;
     /// What holds a funding back (SPV behind, the identities unknown), as
     /// for a registration.
     fn funding_hold(&self) -> Option<RegistrationWait>;
@@ -334,7 +334,7 @@ async fn check<L: TopUpLib>(
             txid: lock.outpoint.txid.to_string(),
         });
     }
-    let fee_duffs = lib.fee_bound().await?;
+    let fee_duffs = lib.fee_bound(duffs).await?;
     let spendable = lib.spendable().await?;
     let total_duffs = duffs.saturating_add(fee_duffs);
     if spendable.duffs < total_duffs {
@@ -1009,8 +1009,13 @@ impl TopUpLib for PwLib {
         Reg::spendable(self).await
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet_id).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        // Refused here, before anything is approved.
+        let fee = self.session.lock_fee(self.wallet_id, duffs).await?;
+        match fee.too_many {
+            Some(n) => Err(super::lock_inputs::too_many(Some(n))),
+            None => Ok(fee.duffs),
+        }
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {

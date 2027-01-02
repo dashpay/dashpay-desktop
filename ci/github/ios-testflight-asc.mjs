@@ -58,12 +58,19 @@ const token = () => {
 };
 
 class ApiError extends Error {
-  constructor(message, status, codes) {
+  constructor(message, status, codes, detail) {
     super(message);
     this.status = status;
     this.codes = codes;
+    this.detail = detail;
   }
 }
+// What Apple said about a read that may fail, on one line. The log is public: no address and no denylisted name.
+const reason = (error) => {
+  const text = [error.status ?? error.name, error.codes?.join(', '), error.detail].filter(Boolean).join(': ')
+    .replace(/\S+@\S+/g, '(address withheld)').replace(/[\s`]+/g, ' ');
+  return denied(text) ? `${error.status}: the reason contains a denylisted name` : text.slice(0, 300);
+};
 async function request(method, path, body) {
   const response = await fetch(`${API}${path}`, {
     method,
@@ -85,7 +92,7 @@ async function request(method, path, body) {
       const inner = Object.values(error.meta?.associatedErrors ?? {}).flat();
       return (inner.length > 0 ? inner : [error]).map((reason) => String(reason.code));
     });
-    throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status, codes);
+    throw new ApiError(`${method} ${path.split('?')[0]} -> ${response.status} ${detail}`.trim(), response.status, codes, detail);
   }
   return text ? JSON.parse(text) : {};
 }
@@ -140,9 +147,12 @@ async function preflight() {
     const group = await publicGroup(app.id);
     field('Group behind the public link', group ? `found, link ${group.attributes.publicLinkEnabled ? 'on' : 'off'}` : 'not found');
     await listBuilds('In review', app.id, IN_REVIEW);
-    if (group) await listUsage(await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`));
+    if (group) {
+      await listUsage(await listBuilds('In the group', app.id, `&filter[betaGroups]=${group.id}`));
+      await listPublicUse(group);
+    }
   } catch (error) {
-    field('State', `not readable (${error.status ?? error.name})`);
+    field('State', `not readable (${reason(error)})`);
   }
 }
 
@@ -170,19 +180,47 @@ async function listBuilds(label, appId, filters) {
   field(label, found.map((build) => `${build.marketing} (${build.attributes.version}): ${build.external}`).join(', ') || 'no build');
   return found;
 }
+// The counts below are only information, and an upload comes after them. So each is asked for once, and none fails the run.
+const count = (label, value) => output(`- ${label}: \`${denied(value) ? 'contains a denylisted name (value withheld)' : value}\``);
+const total = (items, name) => items.flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
 // Counts only, of the internal and the public testers together: nothing here says who they are.
 async function listUsage(found) {
   const counts = [];
   for (const build of found) {
     try {
-      const { data } = await api('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages?limit=200`);
-      const sum = (name) => (data ?? []).flatMap((item) => item.dataPoints ?? []).reduce((all, point) => all + (point.values?.[name] ?? 0), 0);
-      counts.push(`${build.attributes.version}: ${sum('installCount')} installs, ${sum('sessionCount')} sessions`);
+      // Apple refuses `limit` here, because these numbers can't be grouped or filtered.
+      const { data } = await request('GET', `/v1/builds/${build.id}/metrics/betaBuildUsages`);
+      counts.push(`${build.attributes.version}: ${total(data ?? [], 'installCount')} installs, ${total(data ?? [], 'sessionCount')} sessions`);
     } catch (error) {
-      counts.push(`${build.attributes.version}: not readable (${error.status ?? error.name})`);
+      counts.push(`${build.attributes.version}: not readable (${reason(error)})`);
     }
   }
-  field('Used', counts.join('; ') || 'no build');
+  count('Used, internal testers included', counts.join('; ') || 'no build');
+}
+// Counts only, of the testers behind the public link. It asks for no name or address.
+async function listPublicUse(group) {
+  const read = async (label, get) => count(label, await get().catch((error) => `not readable (${reason(error)})`));
+  await read('Public testers so far', async () => {
+    const { data, links } = await request('GET', `/v1/betaGroups/${group.id}/betaTesters?fields[betaTesters]=state,appDevices&limit=200`);
+    const installed = data.filter((tester) => tester.attributes.state === 'INSTALLED');
+    const kinds = new Map();
+    for (const { attributes } of installed) {
+      // A model is "iPhone14_7": only the kind of device is printed.
+      for (const device of attributes.appDevices?.length ? attributes.appDevices : [undefined]) {
+        const kind = device ? `${device.model?.match(/^[A-Za-z]+/)?.[0] ?? 'unknown device'} with ${device.appBuildVersion ?? 'an unknown build'}` : 'no device given';
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      }
+    }
+    const devices = [...kinds].sort(([a], [b]) => b.localeCompare(a)).map(([kind, times]) => `${kind}: ${times}`).join(', ');
+    return `${links?.next ? 'of the first ' : ''}${data.length} testers, ${installed.length} installed it; devices: ${devices || 'none'}`;
+  });
+  await read('Public testers in the last 90 days', async () => {
+    // Apple refuses this one without a group, though its specification doesn't say so. One item is one tester.
+    const { data, links } = await request('GET', `/v1/betaGroups/${group.id}/metrics/betaTesterUsages?groupBy=betaTesters&period=P90D&limit=200`);
+    if (!data.some((tester) => tester.dataPoints?.length)) return 'Apple gave no numbers';
+    const opened = data.filter((tester) => total([tester], 'sessionCount') > 0);
+    return `${links?.next ? 'of the first 200: ' : ''}${opened.length} testers opened it, ${total(data, 'sessionCount')} sessions, ${total(data, 'crashCount')} crashes`;
+  });
 }
 
 const findBuild = async (appId, version, buildNumber) =>

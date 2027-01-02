@@ -87,7 +87,8 @@ pub(crate) async fn for_sending(
 
 async fn waits(session: &NetworkSession, wallet: &PlatformWallet, txid: &Txid) -> bool {
     // After a restart an InstantSend lock can be in the history alone.
-    if session.network_has(WalletId(wallet.wallet_id()), txid) {
+    let id = WalletId(wallet.wallet_id());
+    if session.network_settled(id, *txid).await {
         return false;
     }
     let wallets = wallet.wallet_manager().read().await;

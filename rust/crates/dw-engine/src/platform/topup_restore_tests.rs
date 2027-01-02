@@ -1089,8 +1089,61 @@ fn a_whole_pass(leases: &Arc<LeaseTable>, wallet: WalletId, done: impl Fn() -> b
     assert!(eventually("its end", || leases.passes_ended() || done()));
 }
 
+/// Runs `stop` when the library has listed a lock of a wallet of `leases` and is
+/// about to hand it over. It lists one only once its record is on disk.
+fn stop_at_the_hand_over(
+    leases: &Arc<LeaseTable>,
+    wallet: WalletId,
+    stop: impl Fn() + Send + 'static,
+) {
+    use std::sync::{LazyLock, Mutex};
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+
+    type Stop = (std::sync::Weak<LeaseTable>, WalletId, Box<dyn Fn() + Send>);
+    static STOPS: LazyLock<Mutex<Vec<Stop>>> = LazyLock::new(|| {
+        tracing::subscriber::set_global_default(Said).unwrap();
+        Mutex::default()
+    });
+    struct Said;
+    #[derive(Default)]
+    struct Message(String);
+    impl Visit for Message {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+    impl tracing::Subscriber for Said {
+        fn enabled(&self, at: &tracing::Metadata<'_>) -> bool {
+            at.target() == "platform_wallet::wallet::asset_lock::build"
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut said = Message::default();
+            event.record(&mut said);
+            if !said.0.starts_with("Asset lock tracked as Built") {
+                return;
+            }
+            let signed = |(leases, wallet, _): &mut Stop| {
+                (leases.upgrade()).is_some_and(|l| !l.unresolved_lock_inputs(*wallet).is_empty())
+            };
+            let due: Vec<Stop> = guard(&STOPS).extract_if(.., signed).collect();
+            tokio::task::block_in_place(|| due.iter().for_each(|(_, _, stop)| stop()));
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+    guard(&STOPS).push((Arc::downgrade(leases), wallet, Box::new(stop)));
+}
+
 /// The signature of a top-up's lock is not on disk yet: a pass that runs then
-/// leaves the lock alone. Refused for want of a peer, the top-up reads not sent,
+/// does not see the lock. Refused for want of a peer, the top-up reads not sent,
 /// and its coin is free.
 #[test]
 fn a_pass_leaves_a_top_up_alone_before_its_record_is_on_disk() {
@@ -1111,8 +1164,7 @@ fn a_pass_leaves_a_top_up_alone_before_its_record_is_on_disk() {
         let go = go;
         let top_up = t.spawn(|| f.tops_up());
         reached.recv_timeout(Duration::from_secs(120)).unwrap();
-        let built: Vec<_> = f.tracked().into_iter().map(|l| l.status).collect();
-        assert_eq!(built, [AssetLockStatus::Built]);
+        assert!(f.tracked().is_empty(), "listed before its record");
         a_whole_pass(leases, f.wallet, || !taken().is_empty());
         let (seen, may_be_sent) = (taken(), f.may_be_sent());
         // Whatever pass runs from here on comes after the top-up.
@@ -1149,14 +1201,11 @@ fn a_top_up_whose_lock_a_pass_takes_up_waits_and_is_sent_once() {
     });
     let stops = Arc::clone(&f.session.leases.stops);
     let (table, wallet) = (Arc::downgrade(&f.session.leases), f.wallet);
-    stops.stop_at_record(move |durable| {
+    stop_at_the_hand_over(&f.session.leases, wallet, move || {
         let leases = table.upgrade().unwrap();
+        leases.request_resume(Some(wallet));
         let held = || !leases.stops.held.lock().unwrap().is_empty();
-        match durable {
-            // It leaves the lock alone, and is asked for again by the record.
-            false => a_whole_pass(&leases, wallet, held),
-            true => assert!(eventually("a pass holds the lock", held)),
-        }
+        assert!(eventually("a pass holds the lock", held));
     });
     let ended = f.tops_up().unwrap();
     assert_eq!(ended.state, TopUpState::ProofWaiting);
@@ -1228,25 +1277,21 @@ fn a_top_up_is_worked_on_only_while_it_runs() {
     let stops = Arc::clone(&f.session.leases.stops);
     let ((there, reached), (go, goes)) = (mpsc::channel(), mpsc::channel::<()>());
     let goes = Mutex::new(goes);
-    stops.stop_at_record(move |durable| {
-        there.send(durable).unwrap();
+    stop_at_the_hand_over(&f.session.leases, f.wallet, move || {
+        there.send(()).unwrap();
         goes.lock().unwrap().recv().unwrap();
     });
     let ended = std::thread::scope(|t| {
         let go = go;
         let top_up = t.spawn(|| f.tops_up());
-        for durable in [false, true] {
-            assert_eq!(reached.recv_timeout(Duration::from_secs(120)), Ok(durable));
-            // A pass holds the lock, so it is kept without a peer.
-            if durable {
-                f.session.leases.request_resume(Some(f.wallet));
-                let held = || !stops.held.lock().unwrap().is_empty();
-                assert!(eventually("a pass holds the lock", held));
-            }
-            let running: Vec<_> = f.waiting().into_iter().map(Some).collect();
-            assert_eq!((running.len(), f.worked_on()), (1, running), "{durable}");
-            go.send(()).unwrap();
-        }
+        reached.recv_timeout(Duration::from_secs(120)).unwrap();
+        // A pass holds the lock, so it is kept without a peer.
+        f.session.leases.request_resume(Some(f.wallet));
+        let held = || !stops.held.lock().unwrap().is_empty();
+        assert!(eventually("a pass holds the lock", held));
+        let running: Vec<_> = f.waiting().into_iter().map(Some).collect();
+        assert_eq!((running.len(), f.worked_on()), (1, running));
+        go.send(()).unwrap();
         top_up.join().unwrap().unwrap()
     });
     assert_eq!(f.waiting(), [ended.txid.as_str()]);
