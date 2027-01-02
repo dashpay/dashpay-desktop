@@ -186,6 +186,7 @@ mod topup_tests;
 pub(crate) mod trust;
 #[cfg(test)]
 mod trust_tests;
+mod unconfirmed;
 mod unfinished;
 pub(crate) mod unfinished_auto;
 #[cfg(test)]
@@ -301,6 +302,7 @@ pub use tokens::{
     TokenBalance, TokenDirection, TokenHistory, TokenInfo, TokenSource, TokenTransfer,
     TokenUnreadable,
 };
+pub use unconfirmed::Undelivered;
 pub use unfinished::{
     LockFinish, LockKindId, LockOrigin, RecoverQuote, TransfersReport, UnfinishedLock,
     UnfinishedState, UnfinishedTransfers,

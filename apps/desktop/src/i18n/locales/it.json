@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Questo codice è scaduto. Chiedine uno nuovo.",
   "errors.contact.scan_unverified": "Impossibile verificare questo codice. Chiedine uno nuovo.",
   "errors.contact.self": "Sei tu.",
+  "errors.credits.earlier_unknown": "Ora non è stato inviato nulla. Un prelievo o un trasferimento precedente potrebbe essere andato a buon fine. Controlla i saldi, poi riprova.",
+  "errors.credits.earlier_withdrawal_unknown": "Ora non è stato inviato nulla. Un prelievo precedente potrebbe essere andato a buon fine. Controlla i prelievi in «Il mio profilo», poi riprova.",
   "errors.credits.fund_pending": "Uno spostamento precedente su Platform è ancora in sospeso.",
   "errors.credits.move_pending": "Un altro trasferimento Platform è ancora in attesa di conferma.",
   "errors.credits.out_of_range": "Platform non accetta questo importo.",

@@ -2545,11 +2545,14 @@ fn hold_nonce(f: &Fixture, k: u64) {
     let effect = Effect {
         to: dpp::address_funds::PlatformAddress::P2pkh([1; 20]),
         credits: 100_000,
+        to_nonce: 0,
         to_before: 0,
         identity_before: 10 * KEY_UPDATE_CREDITS,
     };
     let st_hash = [0x42; 32];
-    (f.s.withdrawal_nonces).signed(id(ME), k, Signed::Transfer { st_hash, effect });
+    let transfer = Signed::Transfer { st_hash, effect };
+    let store = super::super::unconfirmed::store(&f.s, f.wallet, id(ME), k, transfer);
+    f.engine.block_on(store).unwrap();
 }
 
 /// #1066: enabling keys never takes the nonce a transfer may still execute at,
@@ -2565,9 +2568,8 @@ fn enabling_keys_never_takes_a_pending_transfers_nonce() {
     hold_nonce(&f, 1);
     let grant = f.grant(KEY_UPDATE_CREDITS);
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
-    assert!(f.s.withdrawal_nonces.unconfirmed(id(ME)).is_some());
 
-    f.s.withdrawal_nonces.executed(id(ME), 1);
+    f.s.withdrawal_nonces.executed(f.wallet, id(ME), 1);
     assert_eq!(
         Fixture::code(f.enable_keys(&grant)),
         "platform.unavailable",
@@ -2724,7 +2726,7 @@ fn confirmed_keys_that_cannot_be_stored_are_said_so() {
     let grant = f.grant(KEY_UPDATE_CREDITS);
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "storage");
     assert_eq!(f.me().revision(), 0, "the copy matches the disk");
-    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 2);
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 0, "no read shows it");
 
     *store.fail_store.lock().unwrap() = None;
     f.net.lagging.lock().unwrap().clear();
@@ -2927,6 +2929,29 @@ fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
     let left = taken(4, 6);
     assert_eq!(enable_at(left, &[kept(2, 5, Some(1))]), Ok(vec![5]));
     assert_eq!(enable_at(left, &[kept(2, 5, None)]), Ok(vec![7]));
+}
+
+/// A key change kept for a later nonce is waited for also where the update would
+/// take the nonce of a transfer signed long ago. Mutant: count that one as shared.
+#[test]
+fn enabling_keys_waits_for_a_later_key_change_beside_an_old_transfer() {
+    use super::super::app_sign::HeldNonce;
+    let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+    hold_nonce(&f, 5);
+    super::super::withdrawal::tests::age(&f.s, f.wallet, 10 * 60);
+    let later = HeldNonce {
+        transition_hash: [2; 32],
+        nonce: 6,
+        revision: Some(1),
+    };
+    f.s.platform.app_sign.keep(f.wallet, id(ME), later);
+    let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "credits.move_pending");
+    assert!(f.unused(&grant));
+    f.s.platform.app_sign.clear_wallet(f.wallet);
+    f.enable_keys(&grant).unwrap();
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5]);
 }
 
 /// What enabling does beside one request kept in DashPay Sign, by what it is (a key

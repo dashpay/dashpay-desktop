@@ -2,9 +2,11 @@
 // amount in credits, the form → confirm → running → done path under the quote's grant, refusals,
 // and My Profile's recent withdrawals with their status and polling.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Backend } from "../api/backend";
 import type { Withdrawal, WithdrawOutcome } from "../api/generated/types";
-import { appError, WALLET_A } from "../onboarding/testWorld";
+import { guardWhileLocked, resetWalletGate } from "../api/lockGate";
+import { appError, WALLET_A, WALLET_B } from "../onboarding/testWorld";
 import { fakeVault } from "../tools/testApi";
 import {
   amountCanChange,
@@ -43,12 +45,13 @@ function setup(lock = { encrypted: false }) {
           answer = resolve;
         }),
     ),
+    creditsWithdrawalReceived: vi.fn(async (_walletId: string, receipt: string): Promise<null> => (calls.push(`received ${receipt}`), null)),
   };
   const flow = new WithdrawFlow(api, WALLET_A);
   return { flow, api, vault, calls, answer: (o: WithdrawOutcome) => answer!(o) };
 }
 
-const OUTCOME: WithdrawOutcome = { credits: "184099000000", expectedDuffs: 184_098_810, remainingCredits: "1000000", withdrawal: "Wd" };
+const OUTCOME: WithdrawOutcome = { credits: "184099000000", expectedDuffs: 184_098_810, remainingCredits: "1000000", withdrawal: "Wd", receipt: "me/5/Wd" };
 const QUOTE = { credits: "184099000000", grant: { maxDuffs: 0, maxCredits: "184499000000" } };
 
 const doc = (id: string, status: Withdrawal["status"], patch: Partial<Withdrawal> = {}): Withdrawal => ({
@@ -62,6 +65,7 @@ const doc = (id: string, status: Withdrawal["status"], patch: Partial<Withdrawal
   ...patch,
 });
 
+beforeEach(() => resetWalletGate(false));
 afterEach(() => resetWithdrawals());
 
 describe("the withdraw sheet (DP6-02)", () => {
@@ -109,6 +113,95 @@ describe("the withdraw sheet (DP6-02)", () => {
     flow.begin("A");
     expect([flow.step, flow.max, flow.destination]).toEqual(["form", true, null]);
     stop();
+  });
+
+  const asked = (flow: WithdrawFlow) => {
+    flow.begin("A");
+    flow.next({ kind: "all" }, TO);
+    return flow.withdraw(QUOTE);
+  };
+
+  it("tells the engine that a success arrived, by its receipt, once it is kept here", async () => {
+    const { flow, api, answer, calls } = setup();
+    api.creditsWithdrawalReceived.mockImplementationOnce(async (_w, receipt) => {
+      calls.push(`${flow.step} ${flow.outcome?.withdrawal} ${receipt}`);
+      return null;
+    });
+    const run = asked(flow);
+    await vi.waitFor(() => expect(api.creditsWithdraw).toHaveBeenCalledOnce());
+    expect(api.creditsWithdrawalReceived).not.toHaveBeenCalled();
+    answer(OUTCOME);
+    await run;
+    expect(api.creditsWithdrawalReceived.mock.calls).toEqual([[WALLET_A, "me/5/Wd"]]);
+    expect(calls.at(-1)).toBe("done Wd me/5/Wd");
+  });
+
+  /** A withdrawal through the page's own backend and its wallet's flow, as far as the engine's answer. */
+  async function underWay() {
+    const world = setup();
+    const api = guardWhileLocked(world.api as unknown as Backend);
+    const flow = withdrawFor(api, WALLET_A);
+    const run = asked(flow);
+    await vi.waitFor(() => expect(world.api.creditsWithdraw).toHaveBeenCalledOnce());
+    return { ...world, api, flow, received: world.api.creditsWithdrawalReceived, end: async () => (world.answer(OUTCOME), await run) };
+  }
+
+  /** The success is sent its receipt once, and the page offers it, then shows it. */
+  function expectOffered(flow: WithdrawFlow, received: { mock: { calls: unknown[][] } }) {
+    expect(received.mock.calls).toEqual([[WALLET_A, "me/5/Wd"]]);
+    expect(flow.unseenFor("A")).toBe(true);
+    flow.begin("A");
+    expect([flow.open, flow.step, flow.outcome]).toEqual([true, "done", OUTCOME]);
+  }
+
+  it("sends the receipt of a success that came after the sheet was closed: the page offers it", async () => {
+    const { flow, received, end } = await underWay();
+    flow.close();
+    expect(flow.unseenFor("A")).toBe(false);
+    await end();
+    expectOffered(flow, received);
+  });
+
+  it("sends it behind the lock screen too: the page offers the success after the unlock", async () => {
+    const { api, flow, received, end } = await underWay();
+    flow.close();
+    resetWalletGate(true);
+    await end();
+    expect(received).toHaveBeenCalledOnce();
+    resetWalletGate(false);
+    expect(withdrawFor(api, WALLET_A)).toBe(flow);
+    expectOffered(flow, received);
+  });
+
+  it("sends it while another wallet is shown, for its own wallet, whose page offers the success", async () => {
+    const { api, flow, received, end } = await underWay();
+    flow.close();
+    const other = withdrawFor(api, WALLET_B);
+    other.begin("you");
+    await end();
+    expect([other.step, other.outcome, other.unseenFor("you")]).toEqual(["form", null, false]);
+    expect(withdrawFor(api, WALLET_A)).toBe(flow);
+    expectOffered(flow, received);
+  });
+
+  it.each(["fails", "never answers"])("shows the success as ever where that call %s", async (how) => {
+    const { flow, api, answer } = setup();
+    api.creditsWithdrawalReceived.mockImplementationOnce(() => (how === "fails" ? Promise.reject(appError("storage")) : new Promise<null>(() => {})));
+    const run = asked(flow);
+    await vi.waitFor(() => expect(api.creditsWithdraw).toHaveBeenCalledOnce());
+    answer(OUTCOME);
+    await run;
+    expect([flow.step, flow.outcome, flow.error, flow.running]).toEqual(["done", OUTCOME, null, false]);
+  });
+
+  it("sends none for one that was refused or whose result isn't known", async () => {
+    for (const code of ["platform.broadcast_unknown", "credits.withdrawal_landed", "platform.unavailable"] as const) {
+      const { flow, api } = setup();
+      api.creditsWithdraw.mockRejectedValueOnce(appError(code));
+      await asked(flow);
+      expect(flow.step).toBe("refused");
+      expect(api.creditsWithdrawalReceived).not.toHaveBeenCalled();
+    }
   });
 
   it("N5: a withdrawal that goes through clears its identity's unconfirmed one", async () => {
@@ -168,6 +261,21 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect([flow.step, refusalDocument(flow.error), unknownDocument(flow.error), flow.unconfirmedFor("A")]).toEqual(["refused", "Wd", null, null]);
     expect(amountCanChange(flow.error)).toBe(false);
     expect(refusalDocument(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wu" }))).toBe("Wu");
+    // One that can't be told can't go through any more either.
+    for (const code of ["credits.earlier_withdrawal_unknown", "credits.earlier_unknown"] as const) {
+      flow.close();
+      flow.begin("A");
+      api.creditsWithdraw.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wx" }));
+      flow.next({ kind: "credits", credits: "5000000000" }, TO);
+      await flow.withdraw(QUOTE);
+      expect(flow.unconfirmedFor("A")).toBe("Wx");
+      flow.close();
+      flow.begin("A");
+      api.creditsWithdraw.mockRejectedValueOnce(appError(code));
+      flow.next({ kind: "credits", credits: "5000000000" }, TO);
+      await flow.withdraw(QUOTE);
+      expect([flow.step, refusalDocument(flow.error), flow.unconfirmedFor("A")]).toEqual(["refused", null, null]);
+    }
     stop();
   });
 
@@ -202,6 +310,12 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(withdrawErrorText(appError("platform.broadcast_unknown"), credits)).toBe("It may have been sent. Check your withdrawals in My profile before trying again.");
     expect(withdrawErrorText(appError("credits.withdrawal_landed"), credits)).toBe(
       "Your last withdrawal went through after all, so this one didn't. Withdraw again only if you want a second one.",
+    );
+    expect(withdrawErrorText(appError("credits.earlier_withdrawal_unknown"), credits)).toBe(
+      "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again.",
+    );
+    expect(withdrawErrorText(appError("credits.earlier_unknown"), credits)).toBe(
+      "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again.",
     );
     expect(withdrawErrorText(appError("platform.trust_mismatch"), credits)).toBe("Couldn't verify with the network. Nothing was withdrawn.");
     expect(withdrawErrorText(appError("invalid_argument"), credits)).toBe("Enter a Dash address of this network.");

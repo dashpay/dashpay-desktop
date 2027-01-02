@@ -102,6 +102,8 @@ export const errors = {
     top_up_pending: "Finish the pending top-up first.",
     out_of_range: "Platform doesn't take this amount.",
     withdrawal_landed: "Your last withdrawal went through after all, so this one didn't.",
+    earlier_withdrawal_unknown: "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again.",
+    earlier_unknown: "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again.",
     move_pending: "Another Platform transfer is still being confirmed.",
     recipient_invalid: "This isn't a Platform address that can be paid.",
     tip_changed: "Could not confirm where this username receives payments. Choose the recipient again.",
