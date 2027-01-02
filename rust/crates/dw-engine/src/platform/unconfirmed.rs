@@ -11,7 +11,7 @@
 //! nothing and goes with the next [`store`] at the latest. One that went through is
 //! marked so before its call is answered ([`done`]) and goes once that answer is
 //! delivered ([`Undelivered::delivered`]): one still there after a restart was maybe
-//! never seen, and is told once.
+//! never seen, and is told once in each start until a later one is stored.
 
 use std::sync::Arc;
 
