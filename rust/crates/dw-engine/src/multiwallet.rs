@@ -972,11 +972,13 @@ impl NetworkSession {
                 let previous = this.wide_scan(id).await?;
                 this.mark_pending(id, crate::keys::WideScan::Birth).await?;
                 let previous_gap = this.lookahead_row(id).await?;
+                // A hardware wallet's payments, if the app has any of it.
+                let left = this.payments_left(id).await?;
                 this.write_lookahead(id, lookahead).await?;
-                Ok::<_, EngineError>((previous, previous_gap))
+                Ok::<_, EngineError>((previous, previous_gap, left))
             }
             .await;
-            let (previous, previous_gap) = match pending {
+            let (previous, previous_gap, left) = match pending {
                 Ok(previous) => previous,
                 Err(e) => {
                     if readmitted {
@@ -1030,6 +1032,10 @@ impl NetworkSession {
             };
             #[cfg(test)]
             this.hub.run_on_published(id);
+            let any_left = left.is_some();
+            if let Some(left) = left {
+                this.hold_payments_left(&live.manager, id, left).await;
+            }
             let mut raised = true;
             if let Err(e) = crate::keys::apply_lookahead(&wallet, lookahead, false).await {
                 raised = false;
@@ -1061,6 +1067,9 @@ impl NetworkSession {
                 tracing::warn!(wallet_id = %id, error = %e, "could not store the watch-only xpub");
             }
             this.list_on_startup(&held, id, true).await;
+            if any_left {
+                this.load_payments_left(&live.manager, id).await;
+            }
             this.load_added_wallet(id).await;
             this.sink.emit(EngineEvent::WalletCreated {
                 network: this.network.clone(),

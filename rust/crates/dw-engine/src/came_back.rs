@@ -1,7 +1,7 @@
 //! The payments of a wallet that comes back while the app runs: restored from a
-//! backup, or from its phrase while the app still has its rows. One of them may
-//! not have been mined yet. The wallet knows them at once, as an open wallet does,
-//! not only once the app starts again.
+//! backup, or from its phrase or its key while the app still has its rows. One of
+//! them may not have been mined yet. The wallet knows them at once, as an open
+//! wallet does, not only once the app starts again.
 
 use std::sync::Arc;
 
@@ -55,7 +55,7 @@ impl NetworkSession {
             marks::finish_marked_abandons(&persister, &appdb, &store, &[id])
         })
         .await??;
-        let spends = self.stored_spends(id).await?;
+        let spends = self.spends_without_store(id).await?;
         Ok(Some(Left { spends, holds }))
     }
 

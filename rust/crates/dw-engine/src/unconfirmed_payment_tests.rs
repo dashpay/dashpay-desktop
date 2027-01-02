@@ -339,24 +339,103 @@ fn an_abandoned_payment_stays_so_when_its_wallet_comes_back() {
     }
 }
 
-/// While the payments the app has of a wallet don't read, it doesn't come back:
-/// it would offer their coins.
+/// While the payments the app has of a wallet can't be read, it doesn't come back:
+/// it would offer their coins. It does once they can.
 #[test]
-fn a_wallet_whose_payments_do_not_read_does_not_come_back() {
+fn a_wallet_whose_payments_can_not_be_read_does_not_come_back() {
     for back in [Back::File, Back::Phrase] {
-        let wallet = Wallet::new();
-        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
-        wallet.is_gone(back);
-        let session = wallet.session();
-        let db = session.data_dir().join(dw_appdb::APP_DB_FILE);
-        let before = dw_appdb::fault::Stage::Before;
-        dw_appdb::fault::arm(&db, "settings.read_sent:", before);
-        assert!(wallet.is_back(back).is_err(), "{back:?}");
-        assert!(session.wallet_infos().unwrap().is_empty(), "{back:?}");
-        wallet.is_back(back).unwrap();
-        wallet.scan();
-        wallet.assert_waits(&tx, &format!("{back:?}, tried again"));
+        // Each read of them before the wallet is registered.
+        for (read, before) in [
+            ("sent:", 0),
+            ("sent:", 1),
+            ("senttx:", 0),
+            ("abandoned:", 0),
+            ("abandoned:", 1),
+            ("dropped:", 0),
+            ("drop_holds:", 0),
+        ] {
+            let case = format!("{back:?}, {read} after {before}");
+            let wallet = Wallet::new();
+            let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+            wallet.is_gone(back);
+            let session = wallet.session();
+            let db = session.data_dir().join(dw_appdb::APP_DB_FILE);
+            let stage = dw_appdb::fault::Stage::Before;
+            dw_appdb::fault::arm_after(&db, &format!("settings.read_{read}"), stage, before);
+            let refused = wallet.is_back(back).map_err(|e| e.code());
+            assert_eq!(refused, Err("storage"), "{case}");
+            assert!(session.wallet_infos().unwrap().is_empty(), "{case}");
+            wallet.is_back(back).unwrap();
+            wallet.scan();
+            wallet.assert_waits(&tx, &format!("{case}, tried again"));
+        }
     }
+}
+
+/// A damaged row keeps no wallet away. The coins are known by another one, as
+/// after a start.
+#[test]
+fn a_wallet_with_a_damaged_payment_row_comes_back() {
+    for back in [Back::File, Back::Phrase] {
+        for row in ["sent:", "senttx:", "sentin:"] {
+            let case = format!("{back:?}, {row}");
+            let wallet = Wallet::new();
+            let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+            let appdb = Arc::clone(&wallet.session().live().unwrap().appdb);
+            let (scope, key) = (wallet.id.to_string(), format!("{row}{}", tx.txid()));
+            assert!(appdb.setting(&scope, &key).unwrap().is_some(), "{case}");
+            appdb.set_setting(&scope, &key, Some("damaged")).unwrap();
+            drop(appdb);
+            wallet.comes(back);
+            wallet.scan();
+            for coin in wallet.coins {
+                let offered = spendable(&wallet.engine, &wallet.session(), wallet.id, coin);
+                assert_eq!(offered, !wallet.uses(&tx, coin), "{case}: {coin}");
+            }
+        }
+    }
+}
+
+/// So it is for an account of a hardware wallet, which has no keys here: its key is
+/// added again while the app has a payment of it.
+#[test]
+fn a_payment_is_known_at_once_when_a_wallet_without_keys_comes_back() {
+    use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+    let wallet = Wallet::new();
+    let engine = &wallet.engine;
+    let master = ExtendedPrivKey::new_master(dashcore::Network::Regtest, &[15; 64]).unwrap();
+    let path: DerivationPath = "m/44'/1'/0'".parse().unwrap();
+    let key = ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap()).to_string();
+    let add = || {
+        let added = (wallet.session()).import_watch_only(key.clone(), Default::default());
+        engine.block_on(added).unwrap()
+    };
+    let id = add();
+    let address = super::super::own_spend_disk_tests::fresh_address(engine, &wallet.session(), id);
+    let funded = super::super::own_spend_disk_tests::funding(9, &[address.clone()], COIN);
+    let coin = OutPoint::new(funded.txid(), 0);
+    let paid = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+    let tx = super::super::spend_of(coin, vec![(paid.script_pubkey(), COIN / 2)]);
+    let own = vec![(coin, Some((COIN, address.to_string())))];
+    let sent = engine.block_on(wallet.session().store_sent(id, tx.clone(), own, false));
+    sent.unwrap().2.unwrap();
+
+    let session = wallet.session.take().unwrap();
+    let persister = Arc::clone(&session.live().unwrap().persister);
+    persister.delete_wallet(id.0).unwrap();
+    drop(persister);
+    *wallet.session.borrow_mut() = Some(reopen(engine, session));
+    assert_eq!(add(), id);
+    let session = wallet.session();
+    let listed = || {
+        let listed = rows(engine, &session, id);
+        listed.iter().any(|row| row.0 == tx.txid().to_string())
+    };
+    assert!(listed(), "at once");
+    mined(engine, &session, id, FUNDED_AT, vec![funded]);
+    session.hub.settle_rereads();
+    assert!(listed(), "scanned");
+    assert_eq!(balances(&session, id).total, 0, "its coin is spent");
 }
 
 /// Its coin is held from the registration on, before its history is read.

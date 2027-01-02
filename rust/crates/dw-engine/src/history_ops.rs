@@ -2532,6 +2532,31 @@ impl NetworkSession {
         &self,
         wallet: WalletId,
     ) -> Result<StoredSpends, EngineError> {
+        Ok(self.read_spends(wallet, true).await?.0)
+    }
+
+    /// [`Self::stored_spends`] of a wallet that isn't registered: the store has
+    /// none of its records, and nothing else would hold the coins of payments
+    /// whose marks could not be read, so that is an error. A mark that reads but
+    /// says nothing is left out, as an open does.
+    pub(crate) async fn spends_without_store(
+        &self,
+        wallet: WalletId,
+    ) -> Result<StoredSpends, EngineError> {
+        match self.read_spends(wallet, false).await? {
+            (spends, true) => Ok(spends),
+            _ => Err(EngineError::Storage(format!(
+                "the payments of {wallet} could not be read"
+            ))),
+        }
+    }
+
+    /// With whether all of it was read. `listed`: the store lists the wallet.
+    async fn read_spends(
+        &self,
+        wallet: WalletId,
+        listed: bool,
+    ) -> Result<(StoredSpends, bool), EngineError> {
         let live = self.live()?;
         let db_path = self.data_dir().join(WALLET_DB_FILE);
         let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
@@ -2543,26 +2568,31 @@ impl NetworkSession {
             let (mut sent, sent_read) = crate::tx_actions::read_sent(&appdb, wallet);
             if sent_read == crate::tx_actions::SentRead::Failed {
                 tracing::warn!(%wallet, "stored spends incomplete: none claimed before the history load");
-                return (history, crate::tx_actions::Sent::new());
+                return ((history, crate::tx_actions::Sent::new()), false);
             }
+            let whole = sent_read == crate::tx_actions::SentRead::Complete;
             if sent.is_empty() {
-                return (history, sent);
+                return ((history, sent), whole);
             }
-            let mut listing = match persisted_txids(&db_path) {
+            let listing = match listed {
+                true => persisted_txids(&db_path),
+                false => Ok(Default::default()),
+            };
+            let mut listing = match listing {
                 Ok(listing) => listing,
                 Err(e) => {
                     tracing::warn!(%wallet, error = %e, "could not list stored transactions for spend claims");
-                    return (history, crate::tx_actions::Sent::new());
+                    return ((history, crate::tx_actions::Sent::new()), false);
                 }
             };
             if listing.wallets_unread {
                 tracing::warn!(%wallet, "stored spends incomplete: a transaction key did not read");
-                return (history, crate::tx_actions::Sent::new());
+                return ((history, crate::tx_actions::Sent::new()), false);
             }
             let mut persisted = listing.wallets.remove(&wallet.0).unwrap_or_default();
             if persisted.listing_incomplete {
                 tracing::warn!(%wallet, "stored spends incomplete: a transaction key did not read");
-                return (history, crate::tx_actions::Sent::new());
+                return ((history, crate::tx_actions::Sent::new()), false);
             }
             // Read and marked abandoned as the history load does.
             let (records, _read, unreadable, missing) = read_records(wallet, &persisted.records, |t| {
@@ -2605,7 +2635,7 @@ impl NetworkSession {
                 || !(marks_read && dropped_read && store_read)
             {
                 tracing::warn!(%wallet, "stored spends incomplete: none claimed before the history load");
-                return (history, crate::tx_actions::Sent::new());
+                return ((history, crate::tx_actions::Sent::new()), false);
             }
             history.unreadable_records = unreadable;
             let stored: HashSet<Txid> = (persisted.records.iter())
@@ -2614,7 +2644,7 @@ impl NetworkSession {
                 .copied()
                 .collect();
             history.add_unrecorded_sends(&sent, &stored, network);
-            (history, sent)
+            ((history, sent), whole)
         })
         .await?;
         Ok(stored)
