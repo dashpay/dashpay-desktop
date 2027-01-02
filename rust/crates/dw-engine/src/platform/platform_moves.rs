@@ -4692,7 +4692,7 @@ struct SendOp {
 /// a quoted send, kept on when that is sent or no longer kept: none pays anything
 /// else.
 #[derive(Debug, Default)]
-pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<Vec<String>>);
+pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<HashSet<String>>);
 
 const OPS_KEPT: usize = 256;
 
@@ -4707,7 +4707,7 @@ impl SendOps {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn bound(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+    fn bound(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -4749,7 +4749,7 @@ impl SendOps {
         grant: &str,
     ) -> Result<Option<String>, PlatformError> {
         self.with(id, wallet, |ops, at| {
-            self.bound().push(grant.to_owned());
+            self.bound().insert(grant.to_owned());
             Ok(ops[at].1.grant.replace(grant.to_owned()))
         })
     }
@@ -4757,7 +4757,11 @@ impl SendOps {
     /// Whether `flow` may redeem `grants`: none pays a quoted send it does not
     /// make.
     pub(crate) fn admit(&self, flow: FlowKind, grants: &[String]) -> bool {
-        flow == FlowKind::PlatformAddressSend || !self.bound().iter().any(|g| grants.contains(g))
+        if flow == FlowKind::PlatformAddressSend {
+            return true;
+        }
+        let bound = self.bound();
+        !grants.iter().any(|g| bound.contains(g))
     }
 
     /// Whether the quoted send `id` of `wallet` is a held send's retry;
@@ -4781,10 +4785,11 @@ impl SendOps {
         })
     }
 
-    /// A new process's registry: nothing quoted.
+    /// A new process's registry: nothing quoted, no grant issued for one.
     #[cfg(test)]
     pub(crate) fn reset(&self) {
         self.ops().clear();
+        self.bound().clear();
     }
 }
 
@@ -5347,14 +5352,10 @@ pub(crate) const PLATFORM_ADDRESS_SENDS: &str = "platform_address_sends";
 pub(crate) const ADDRESS_SENDS_ON_MAINNET: bool = true;
 
 /// A transfer of an identity's credits to the Platform addresses. Off on
-/// mainnet by default until #1068 is fixed (can be overridden from Settings
-/// via [`crate::ExperimentalFeature::IdentityToPlatformAddresses`]): an App
-/// Connect approval that ends `NotConfirmed` keeps no reservation of the nonce
-/// it signed at, so a transfer from the same identity can sign at that nonce
-/// and be reported landed when the approval took it (`withdrawal::executed`).
-/// The App Connect test
-/// `mainnet_transfer_after_an_unconfirmed_approval_stays_off_until_1068`
-/// checks that the default stays off on mainnet.
+/// mainnet by default until #3443 (can be overridden from Settings via
+/// [`crate::ExperimentalFeature::IdentityToPlatformAddresses`]). The App Connect
+/// test `mainnet_transfer_after_an_unconfirmed_approval_stays_off` checks that the
+/// default stays off on mainnet.
 pub(crate) const IDENTITY_TO_PLATFORM_ADDRESSES: &str = "identity_to_platform_addresses";
 
 /// Refused on mainnet while [`PLATFORM_ADDRESS_SENDS`] is off, or when

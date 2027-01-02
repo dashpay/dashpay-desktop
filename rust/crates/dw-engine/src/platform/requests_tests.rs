@@ -148,6 +148,8 @@ pub(crate) struct FakeRequests {
     pub(crate) nonces: Mutex<HashMap<Identifier, (u64, u64)>>,
     /// What a nonce is once it was read.
     nonces_after: Mutex<Option<(u64, u64)>>,
+    /// Another device's update that lands just before the next one of ours.
+    lands_first: Mutex<Option<KeyChange>>,
     /// The heights the next [`RequestNet::refresh`]es answer at; the newest
     /// once none is left.
     pub(crate) identity_heights: Mutex<VecDeque<u64>>,
@@ -436,13 +438,16 @@ impl RequestNet for FakeRequests {
         keys: Vec<IdentityPublicKey>,
         nonce: u64,
         signer: &VaultIdentitySigner,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<(), UpdateFailed> {
         let id = identity.id();
-        self.sign(id, signer).await?;
+        (self.sign(id, signer).await).map_err(UpdateFailed::NotSent)?;
         self.add_keys_nonces.lock().unwrap().push(nonce);
         (self.add_keys_revisions.lock().unwrap()).push(identity.revision());
         let answer = self.write();
         let change = (id, nonce, identity.revision(), keys);
+        if let Some(theirs) = self.lands_first.lock().unwrap().take() {
+            assert!(self.land(theirs));
+        }
         let landed = if self.late.load(Ordering::SeqCst) {
             self.in_flight.lock().unwrap().push(change);
             true
@@ -455,11 +460,11 @@ impl RequestNet for FakeRequests {
             self.down.store(true, Ordering::SeqCst);
         }
         if !landed {
-            return Err(PlatformError::Internal {
+            return Err(UpdateFailed::PossiblySent(PlatformError::Internal {
                 detail: "refused by Platform".into(),
-            });
+            }));
         }
-        answer
+        answer.map_err(UpdateFailed::PossiblySent)
     }
 
     /// As platform-wallet: the details saved with the contact first, the
@@ -3071,16 +3076,47 @@ fn enabling_keys_takes_no_nonce_at_the_end_of_the_window() {
     }
 }
 
-/// A failed update whose keys are there proves nothing about its own nonce:
-/// the next write on the same read still gets it.
+/// A failed update whose keys are there is past its nonce only where the read after
+/// it shows that used: with the keys from another device's update, the next write on
+/// the same read still gets it.
 #[test]
 fn a_failed_update_with_its_keys_there_leaves_its_nonce() {
+    for ours in [true, false] {
+        let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+        f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
+        f.net.landed.store(ours, Ordering::SeqCst);
+        if !ours {
+            let keys = keys(true).into_values();
+            let added =
+                keys.filter(|k| matches!(k.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION));
+            let theirs = (id(ME), 6, 0, added.collect());
+            *f.net.lands_first.lock().unwrap() = Some(theirs);
+        }
+        *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+        f.enable_keys(&f.grant(KEY_UPDATE_CREDITS)).unwrap();
+        let past = if ours { 6 } else { 0 };
+        assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), past, "{ours}");
+    }
+}
+
+/// A failed update whose nonce another write used is past: a later read behind
+/// that one signs nothing and leaves the grant unused. Mutant: forget what the
+/// read after it showed.
+#[test]
+fn a_failed_update_at_a_nonce_used_by_another_write_is_past_it() {
     let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
-    f.net.landed.store(true, Ordering::SeqCst);
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     *f.net.fails.lock().unwrap() = Some(PlatformError::Timeout);
+    *f.net.lands_first.lock().unwrap() = Some((id(ME), 5, 0, Vec::new()));
+    f.enable_keys(&f.grant(KEY_UPDATE_CREDITS)).unwrap_err();
+    *f.net.fails.lock().unwrap() = None;
+    f.net.nonces.lock().unwrap().insert(id(ME), (4, 9));
     let grant = f.grant(KEY_UPDATE_CREDITS);
+    assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");
+    assert!(f.unused(&grant));
+    f.net.nonces.lock().unwrap().insert(id(ME), (5, 9));
     f.enable_keys(&grant).unwrap();
-    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 0);
+    assert_eq!(*f.net.add_keys_nonces.lock().unwrap(), [5, 6]);
 }
 
 /// A connected app's record with a Disconnect of it, `pending` or retired with a

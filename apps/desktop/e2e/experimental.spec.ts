@@ -12,7 +12,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("settings-experimental-mainnet-warning")).toBeVisible();
     await expect(page.getByTestId("settings-experimental-active-warning")).toHaveCount(0);
     await expect(page.getByTestId("settings-experimental-note-coinjoinConversions")).toContainText("link");
-    await expect(page.getByTestId("settings-experimental-note-identityToPlatformAddresses")).toContainText("issue 1068");
+    await expect(page.getByTestId("settings-experimental-note-identityToPlatformAddresses")).toHaveText("Not yet reviewed for mainnet.");
 
     const protx = page.getByTestId("settings-experimental-protxSending");
     const shared = page.getByTestId("settings-experimental-sharedMasternodeSends");

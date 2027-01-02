@@ -3,6 +3,7 @@
 
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ERROR_CODES } from "../api/generated/commands";
 import type { AppError, LockStatus } from "../api/generated/types";
 import { IpcBackend } from "../api/tauri";
 import { installFixture } from "../fixture/index";
@@ -56,6 +57,9 @@ describe("signErrorText", () => {
       ),
     ).toContain("Savings");
     expect(signErrorText(err("sign.credits", { kind: "credits", needed: "1500000000", available: "500000000" }), "testnet")).toContain("Top up");
+    // Only an outcome that isn't known is told so, never one Platform refused.
+    const unclear = ERROR_CODES.filter((code) => signErrorText(err(code), "testnet").includes("can't tell"));
+    expect(unclear).toEqual(["sign.broadcast_failed"]);
   });
 
   it("renders every warning kind with plain language", () => {
@@ -380,6 +384,7 @@ describe("SignFlow over fixture IPC", () => {
     await approving;
     expect(first.phase).toBe("broadcastFailed");
 
+    const dismiss = vi.spyOn(backend, "appSignDismiss");
     // Simulate unmount (wallet lock) and remount (wallet unlock): signFlowFor
     // returns the exact live flow and ensureLoaded does NOT re-call app_sign_sheet.
     const resumed = signFlowFor(backend, FIXTURE_WALLET_ID, SIGN_LINKS.broadcastFailed, SIGN_HOST, () => {
@@ -389,7 +394,12 @@ describe("SignFlow over fixture IPC", () => {
     expect(resumed).toBe(first);
     expect(resumed.phase).toBe("broadcastFailed");
 
-    await resumed.retryBroadcast();
+    expect(dismiss).not.toHaveBeenCalled();
+    const retrying = resumed.retryBroadcast();
+    expect([resumed.phase, resumed.closable]).toEqual(["retrying", false]);
+    resumed.close();
+    expect([closed, dismiss.mock.calls.length]).toEqual([false, 0]);
+    await retrying;
     expect(resumed.phase).toBe("done");
     expect(resumed.done?.transactionId).toBe(SIGN_TX_ID);
 
@@ -402,6 +412,40 @@ describe("SignFlow over fixture IPC", () => {
 
     await afterDone.returnToApp();
     expect(closed).toBe(true);
+    expect(dismiss.mock.calls).toEqual([[FIXTURE_WALLET_ID, SIGN_LINKS.broadcastFailed]]);
+  });
+
+  it("retries and closes a request under the wallet that approved it, whichever is open by then", async () => {
+    const { flow } = await open("broadcastFailed");
+    const approving = flow.approve();
+    await new Promise((r) => setTimeout(r, 0));
+    await flow.grants.submit(FIXTURE_PASSPHRASE);
+    await approving;
+    const retry = vi.spyOn(backend, "appSignRetryBroadcast").mockRejectedValue(err("sign.broadcast_failed"));
+    const dismiss = vi.spyOn(backend, "appSignDismiss").mockResolvedValue(null);
+    flow.rebind(backend, "b2".repeat(32), vi.fn());
+    await flow.retryBroadcast();
+    flow.close();
+    for (const call of [retry, dismiss]) expect(call.mock.calls).toEqual([[FIXTURE_WALLET_ID, SIGN_LINKS.broadcastFailed]]);
+  });
+
+  it("keeps a request that could not be sent while a lock keeps its signed bytes, and for no other error", async () => {
+    const { flow, isClosed } = await open("broadcastFailed");
+    const approving = flow.approve();
+    await new Promise((r) => setTimeout(r, 0));
+    await flow.grants.submit(FIXTURE_PASSPHRASE);
+    await approving;
+    const dismiss = vi.spyOn(backend, "appSignDismiss").mockRejectedValueOnce(err("vault.locked")).mockRejectedValue(err("platform.unavailable"));
+    flow.close();
+    flow.close();
+    expect([flow.busy, flow.closing]).toEqual([true, true]);
+    await vi.waitFor(() => expect(flow.busy).toBe(false));
+    expect(flow.closing).toBe(false);
+    expect([flow.closed, flow.phase, flow.actionError]).toEqual([false, "broadcastFailed", null]);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(isClosed()).toBe(false);
+    flow.close();
+    await vi.waitFor(() => expect(isClosed()).toBe(true));
   });
 
   it("queues incoming appConnect while appSign is active instead of preempting it", () => {

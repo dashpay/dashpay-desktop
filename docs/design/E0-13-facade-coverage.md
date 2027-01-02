@@ -18,6 +18,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::app_connect_retry_send` | dw-engine/src/platform/app_connect.rs | `app_connect_retry_send` |
 | `DashPay::app_connect_sheet` | dw-engine/src/platform/app_connect.rs | `app_connect_sheet` |
 | `DashPay::app_sign_approve` | dw-engine/src/platform/app_sign.rs | `app_sign_approve` |
+| `DashPay::app_sign_forget` | dw-engine/src/platform/app_sign.rs | `app_sign_dismiss` |
 | `DashPay::app_sign_retry_broadcast` | dw-engine/src/platform/app_sign.rs | `app_sign_retry_broadcast` |
 | `DashPay::app_sign_sheet` | dw-engine/src/platform/app_sign.rs | `app_sign_sheet` |
 | `DashPay::avatar` | dw-engine/src/platform/profile.rs | `dashpay_avatar` |

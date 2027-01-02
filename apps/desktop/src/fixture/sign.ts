@@ -346,9 +346,10 @@ export function signHandlers({ wallet, dashpay, grant, useGrant }: SignDeps): Ha
       l.returned = true;
       return null;
     },
-    app_sign_dismiss: ({ linkId }, { world }) => {
+    app_sign_dismiss: ({ walletId, linkId }, { world }) => {
+      wallet(world, walletId);
       const l = signOf(world)[linkId];
-      if (l) l.dismissed = true;
+      if (l) Object.assign(l, { dismissed: true, parked: false });
       return null;
     },
   };

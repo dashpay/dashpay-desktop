@@ -63,7 +63,7 @@ test("WalletConnect is off by default on mainnet and can be enabled in Settings"
   await wcToggle(page).click();
   const wcConfirm = page.getByTestId("settings-walletconnect-confirm");
   await expect(wcConfirm).toBeVisible();
-  await expect(wcConfirm).toContainText("issue 1068");
+  await expect(wcConfirm).toContainText("has not completed a mainnet funds review");
   await page.getByTestId("settings-walletconnect-confirm-cancel").click();
   await expect(wcConfirm).toHaveCount(0);
   await expect(wcToggle(page)).not.toBeChecked();

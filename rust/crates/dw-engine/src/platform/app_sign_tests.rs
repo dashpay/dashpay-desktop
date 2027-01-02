@@ -655,6 +655,123 @@ fn a_kept_transition_holds_its_identity_nonce() {
 
     let update = HeldNonce::of(&identity_update_st(id(ME)), [0; 32]).unwrap();
     assert!(update.revision.is_some());
+    // One Platform never takes holds nothing back.
+    for (nonce, holds) in [
+        (0, false),
+        (1, true),
+        ((1 << 40) - 1, true),
+        (1 << 40, false),
+    ] {
+        let mut st = identity_update_st(id(ME));
+        let StateTransition::IdentityUpdate(t) = &mut st else {
+            unreachable!()
+        };
+        t.set_nonce(nonce);
+        assert_eq!(HeldNonce::of(&st, [0; 32]).is_some(), holds, "{nonce}");
+    }
+}
+
+impl SignFixture {
+    /// A request whose sending failed with an unknown outcome, and its sheet.
+    fn unclear(&self, link: &SignUri) -> SignSheet {
+        let sheet = self.sheet(link).unwrap();
+        let timeout = SignBroadcastError::Retryable(PlatformError::Timeout);
+        self.net.queue_broadcast(Err(timeout));
+        let refused = self.approve(link, self.grant_for(&sheet)).unwrap_err();
+        assert_eq!(refused, SignError::BroadcastFailed);
+        sheet
+    }
+
+    fn held(&self) -> usize {
+        let sign = &self.s.platform.app_sign;
+        sign.held_nonces(self.wallet, id(ME)).len()
+    }
+
+    fn forget(&self, link: &SignUri) {
+        (self.engine)
+            .block_on(forget(&self.s, self.wallet, link))
+            .unwrap();
+    }
+
+    /// Where a change of the keys would sign after Platform's nonce `state`.
+    fn key_change(&self, state: u64) -> Result<u64, String> {
+        use super::super::withdrawal::{KeyChangeWaits, key_change_nonce};
+        let at = (state, 1);
+        let chosen = key_change_nonce(&self.s, self.wallet, id(ME), 0, at, (Vec::new(), None));
+        self.engine.block_on(chosen).map_err(|e| match e {
+            KeyChangeWaits::For { id } => id,
+            other => panic!("{other:?}"),
+        })
+    }
+}
+
+/// Closing the sheet of a request that could not be sent drops its signed bytes:
+/// they are sent no more, and the next write signs at the next nonce, never past
+/// it. A lock drops nothing. Mutants: keep the bytes; drop them at a lock.
+#[test]
+fn closing_the_sheet_gives_its_nonce_to_the_next_write() {
+    let f = SignFixture::new();
+    let st = credit_transfer_st(id(ME), 250_000_000, 0);
+    let link = f.sign_uri(&st, NOW_SECS + 600, NetworkSel::Devnet);
+    let sheet = f.unclear(&link);
+    f.engine.block_on(f.s.lock_vault()).unwrap();
+    assert_eq!(f.held(), 1, "a lock leaves it");
+    let waits = f.key_change(6).unwrap_err();
+    assert_eq!(waits, hex::encode(sheet.transition_hash_bytes));
+
+    f.forget(&link);
+    assert_eq!(f.held(), 0);
+    assert_eq!(f.key_change(6), Ok(7), "the next one, which was its own");
+    assert_eq!(f.retry(&link).unwrap_err(), SignError::NothingToRetry);
+    assert_eq!(f.net.broadcasts().len(), 1);
+}
+
+/// Closing waits for the answer of a send that runs. Mutant: drop at once.
+#[test]
+fn closing_the_sheet_waits_for_a_retry_that_runs() {
+    let f = SignFixture::new();
+    let st = credit_transfer_st(id(ME), 250_000_000, 0);
+    let link = f.sign_uri(&st, NOW_SECS + 600, NetworkSel::Devnet);
+    f.unclear(&link);
+    f.engine.block_on(async {
+        let locks = identity_locks(f.wallet, id(ME));
+        let retry = locks.write.lock().await;
+        let mut close = std::pin::pin!(forget(&f.s, f.wallet, &link));
+        assert!(futures_util::poll!(close.as_mut()).is_pending());
+        assert_eq!(f.held(), 1);
+        drop(retry);
+        close.await.unwrap();
+    });
+    assert_eq!(f.held(), 0);
+}
+
+/// The same request once more after its sheet was closed is a new approval: its
+/// old grant approves nothing, nothing is sent before a new one, and it is never
+/// told as expired. Mutants: forget that its outcome isn't known; send the old
+/// bytes when it comes back.
+#[test]
+fn a_request_closed_and_asked_again_needs_a_new_approval() {
+    let f = SignFixture::new();
+    let st = credit_transfer_st(id(ME), 250_000_000, 0);
+    let link = f.sign_uri(&st, NOW_SECS + 600, NetworkSel::Devnet);
+    let sheet = f.sheet(&link).unwrap();
+    let first = f.grant_for(&sheet);
+    f.net
+        .queue_broadcast(Err(SignBroadcastError::Retryable(PlatformError::Timeout)));
+    f.approve(&link, first.clone()).unwrap_err();
+    f.forget(&link);
+
+    let again = f.sheet(&link).unwrap();
+    assert_eq!(again, sheet, "the whole review once more");
+    let used = f.approve(&link, first).unwrap_err();
+    assert_eq!(used, SignError::Platform(PlatformError::GrantInvalid));
+    assert_eq!(f.net.broadcasts().len(), 1);
+    f.net.queue_broadcast(Err(SignBroadcastError::Stale));
+    f.net
+        .queue_wait(Err(SignBroadcastError::Retryable(PlatformError::Timeout)));
+    let refused = f.approve(&link, f.grant_for(&again)).unwrap_err();
+    assert_eq!(refused, SignError::OutcomeUnknown, "the first may have run");
+    assert_eq!(f.net.broadcasts().len(), 2);
 }
 
 #[test]

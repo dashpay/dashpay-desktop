@@ -8,7 +8,7 @@ use dw_engine::platform as engine;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::error::{AppCode, AppError, ErrorData};
+use crate::error::{AppCode, AppError, EngineCode, ErrorCode, ErrorData};
 use crate::ipc::commands;
 use crate::shell::links::{ConnectLink, SignLink};
 
@@ -1140,10 +1140,21 @@ commands! {
         Ok(())
     }
 
-    /// Forgets the `dashpay://sign` request when its sheet closes.
-    #[facade()]
-    fn app_sign_dismiss(state, link_id: String) -> () {
-        state.shell.inbox.sign.forget(&link_id);
+    /// Forgets the `dashpay://sign` request whose sheet the person closed, and
+    /// first the signed bytes of one that could not be sent: while those are
+    /// kept, so is the request. They are the session's, and gone without one.
+    #[facade("DashPay::app_sign_forget")]
+    fn app_sign_dismiss(state, wallet_id: String, link_id: String) -> () {
+        let links = &state.shell.inbox.sign;
+        let link = links.get(&link_id).filter(|l| l.started);
+        if let Some(link) = link {
+            match state.dashpay(&wallet_id).await {
+                Ok(dashpay) => dashpay.app_sign_forget(link.uri).await?,
+                Err(e) if e.code == ErrorCode::Engine(EngineCode::NetworkNotOpen) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        links.forget(&link_id);
         Ok(())
     }
 }

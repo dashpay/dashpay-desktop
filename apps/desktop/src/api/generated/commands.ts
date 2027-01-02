@@ -3983,10 +3983,12 @@ export function appSignReturn(linkId: string): Promise<null> {
 }
 
 /**
- * Forgets the `dashpay://sign` request when its sheet closes.
+ * Forgets the `dashpay://sign` request whose sheet the person closed, and
+ * first the signed bytes of one that could not be sent: while those are
+ * kept, so is the request. They are the session's, and gone without one.
  */
-export function appSignDismiss(linkId: string): Promise<null> {
-  return invoke<null>("app_sign_dismiss", { linkId });
+export function appSignDismiss(walletId: string, linkId: string): Promise<null> {
+  return invoke<null>("app_sign_dismiss", { walletId, linkId });
 }
 
 /**
@@ -6422,7 +6424,7 @@ export type CommandArgs = {
   app_sign_retry_broadcast: { walletId: string; linkId: string };
   app_sign_deny: { linkId: string };
   app_sign_return: { linkId: string };
-  app_sign_dismiss: { linkId: string };
+  app_sign_dismiss: { walletId: string; linkId: string };
   console_commands: {  };
   console_redact: { line: string };
   console_execute: { walletId: string | null; line: string; grantId: string | null };

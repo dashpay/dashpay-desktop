@@ -204,6 +204,25 @@ describe("the withdraw sheet (DP6-02)", () => {
     }
   });
 
+  it("sends nothing by itself once the wait for another change is over: the next try asks for an approval of its own", async () => {
+    vi.useFakeTimers();
+    try {
+      const { flow, api, vault } = setup();
+      const asks = () => [api.creditsWithdraw.mock.calls.length, vault.calls.authorize.length];
+      api.creditsWithdraw.mockRejectedValueOnce(appError("credits.move_pending"));
+      await asked(flow);
+      expect(flow.step).toBe("refused");
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect([flow.step, ...asks()]).toEqual(["refused", 1, 1]);
+      api.creditsWithdraw.mockResolvedValueOnce(OUTCOME);
+      flow.close();
+      await asked(flow);
+      expect([flow.step, ...asks()]).toEqual(["done", 2, 2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("N5: a withdrawal that goes through clears its identity's unconfirmed one", async () => {
     const { flow, api } = setup();
     api.creditsWithdraw.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "Wd" }));
@@ -314,6 +333,7 @@ describe("the withdraw sheet (DP6-02)", () => {
     expect(withdrawErrorText(appError("credits.earlier_withdrawal_unknown"), credits)).toBe(
       "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again.",
     );
+    expect(withdrawErrorText(appError("credits.move_pending"), credits)).toBe("Another change hasn't finished yet. Wait for it, then try again.");
     expect(withdrawErrorText(appError("credits.earlier_unknown"), credits)).toBe(
       "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again.",
     );

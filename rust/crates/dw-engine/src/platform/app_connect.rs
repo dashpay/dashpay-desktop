@@ -50,8 +50,9 @@ use super::identity_writes::identity_locks;
 use super::keys_policy::{key_paths, missing_dashpay_purposes};
 use super::lease::session::HeldKey;
 use super::lease::{Lease, SignatureCount};
-use super::requests::{leased, write_permit};
+use super::requests::{UpdateFailed, leased, write_permit};
 use super::signers::VaultIdentitySigner;
+use super::withdrawal::{KeyChangeWaits, key_change_nonce, takes};
 use crate::{
     ConnectStep, ConnectStepStatus, DashNetwork, EngineError, EngineEvent, NetworkSession, WalletId,
 };
@@ -1362,6 +1363,18 @@ async fn earlier_approval(
     Ok(found)
 }
 
+impl From<KeyChangeWaits> for ConnectError {
+    fn from(e: KeyChangeWaits) -> Self {
+        match e {
+            KeyChangeWaits::For { .. } => Self::Failed {
+                failure: ConnectFailure::PendingWrite,
+            },
+            KeyChangeWaits::Behind => PlatformError::Unavailable.into(),
+            KeyChangeWaits::Unread(e) => e.into(),
+        }
+    }
+}
+
 /// An update error that proves nothing was sent. Any other, the library's
 /// flattened broadcast failures included, may follow an accepted update,
 /// so its keys may still land.
@@ -1847,6 +1860,9 @@ pub(crate) enum DisconnectNonceKind {
     },
 }
 
+/// A Disconnect's nonce, its transition's hash and what it still can do.
+pub(crate) type HeldDisconnect = (u64, String, DisconnectNonceKind);
+
 /// All unresolved Disconnect nonces (both active `pending_disconnect` and
 /// retired-conflict `last_conflict.nonce` reservations) and transition hashes
 /// persisted for `(wallet, identity)`, used by cross-flow nonce ownership
@@ -1856,7 +1872,7 @@ pub(crate) async fn pending_disconnects_for_identity(
     session: &NetworkSession,
     wallet: WalletId,
     identity: Identifier,
-) -> Result<Vec<(u64, String, DisconnectNonceKind)>, PlatformError> {
+) -> Result<Vec<HeldDisconnect>, PlatformError> {
     let owner = b58(&identity);
     Ok(records(session, wallet)
         .await?
@@ -2164,96 +2180,30 @@ pub(crate) async fn approve(
         ConnectStep::Keys,
         ConnectStepStatus::Active,
     );
-    // The update signs at `tip + 1` of this one read, so every check below
-    // decides the nonce it signs at. It never takes a nonce a live pending
-    // Disconnect holds, or an ahead-of-tip conflict reservation holds
-    // (r4712173000 / G1), nor one of a transfer or withdrawal that may still
-    // arrive: after ten minutes it may, and that one then never executes.
-    let (nonce_state, nonce_height) = net.identity_nonce(id).await?;
-    let tip = nonce_state & IDENTITY_NONCE_VALUE_FILTER;
-    match super::withdrawal::ownership(session, wallet_id, id, nonce_state).await? {
-        super::withdrawal::NonceOwner::Free | super::withdrawal::NonceOwner::Open(_) => {}
-        super::withdrawal::NonceOwner::Pending { .. } => {
-            return Err(ConnectError::Failed {
-                failure: ConnectFailure::PendingWrite,
-            });
-        }
-        super::withdrawal::NonceOwner::Behind => {
-            return Err(PlatformError::Unavailable.into());
-        }
-    }
-    let mut nonce = tip + 1;
-    let mut other_live_pendings: Vec<u64> = Vec::new();
-    let mut other_reserved_nonces: Vec<(u64, Option<u64>, Option<u64>, bool)> = Vec::new();
-    for r in all_records
-        .iter()
-        .filter(|r| r.identity == owner_b58 && r.request != req_hex)
-    {
-        let pending_nonce = r.pending_disconnect.as_ref().map(|p| p.nonce);
-        if let Some(n) = pending_nonce {
-            other_live_pendings.push(n);
-        }
-        if let Some(c) = r.last_conflict.as_ref()
-            && let Some(n) = c.nonce
-            && pending_nonce != Some(n)
-            && !session.withdrawal_nonces.disconnect_nonce_spent(id, n)
-        {
-            other_reserved_nonces.push((
-                n,
-                c.observed_tip,
-                c.observed_height,
-                r.state == RecordState::Disconnected,
-            ));
-        }
-    }
-    if !other_live_pendings.is_empty() || !other_reserved_nonces.is_empty() {
-        for d_nonce in other_live_pendings {
-            if super::withdrawal::takes(nonce_state, d_nonce, id) {
-                return Err(ConnectError::Failed {
-                    failure: ConnectFailure::PendingWrite,
-                });
-            }
-            if d_nonce > tip {
-                return Err(PlatformError::Unavailable.into());
-            }
-        }
-        let mut had_spent_reservation = false;
-        for (reserved_k, observed_tip, observed_height, disconnected) in other_reserved_nonces {
-            if reserved_k > tip && !disconnected {
-                if super::withdrawal::takes(nonce_state, reserved_k, id) {
-                    return Err(ConnectError::Failed {
-                        failure: ConnectFailure::PendingWrite,
-                    });
-                }
-                return Err(PlatformError::Unavailable.into());
-            }
-            if super::withdrawal::takes(nonce_state, reserved_k, id) {
-                if observed_tip.is_none_or(|obs| tip < obs)
-                    || observed_height.is_none_or(|obs_h| nonce_height < obs_h)
-                {
-                    return Err(PlatformError::Unavailable.into());
-                }
-                nonce = nonce.max(reserved_k.saturating_add(1));
-            } else if reserved_k <= tip {
-                had_spent_reservation = true;
-            } else {
-                return Err(PlatformError::Unavailable.into());
-            }
-        }
-        if had_spent_reservation {
-            clear_spent_conflict_nonces(session, wallet_id, id, nonce_state).await;
-        }
-    }
-    if !super::withdrawal::takes(nonce_state, nonce, id) {
-        return Err(PlatformError::Unavailable.into());
-    }
     let p = prepare(net, session, wallet_id, link, choice).await?;
     check_legacy_renewal(&all_records, &p.identity, request)?;
     check_grant(session, wallet_id, &grant, request_hash, p.digest).await?;
     // Mandatory refresh before redeeming the grant (r4712172979): the update
     // signs at the refreshed identity's next revision, and a failed refresh
-    // refuses with nothing signed and the grant unused.
-    let current = net.refresh_cache(wallet, id).await?;
+    // refuses with nothing signed and the grant unused. Its nonce is from a read
+    // no later than that identity, and never one another write may still take.
+    let read = net.identity_nonce(id).await?;
+    let (nonce_state, nonce_height) = read;
+    let disconnects = pending_disconnects_for_identity(session, wallet_id, id).await?;
+    let tip = nonce_state & IDENTITY_NONCE_VALUE_FILTER;
+    if (disconnects.iter()).any(|(k, ..)| *k <= tip && !takes(nonce_state, *k, id)) {
+        clear_spent_conflict_nonces(session, wallet_id, id, nonce_state).await;
+    }
+    let prepared = p.identity.revision();
+    let current = read_since(net, wallet, id, (prepared, nonce_height)).await?;
+    let revision = current.revision();
+    // What is signed was made from the identity read before: another device has changed
+    // its keys since.
+    if prepared != revision {
+        return Err(ConnectError::PlanChanged);
+    }
+    let held = (disconnects, None);
+    let nonce = key_change_nonce(session, wallet_id, id, revision, read, held).await?;
     let master = master_key(&p.identity).ok_or(PlatformError::from(
         super::errors::IdentityError::KeysMissing {
             purpose: super::identity::KeyPurpose::Authentication,
@@ -2343,6 +2293,8 @@ pub(crate) async fn approve(
             app_eph_pub: request.app_eph_pub,
             added: plan.proofs.clone(),
         };
+        let nonces = &session.withdrawal_nonces;
+        let earlier = nonces.key_change_signed(id, nonce);
         let written = leased(
             &lease,
             net.update_identity(
@@ -2358,6 +2310,11 @@ pub(crate) async fn approve(
         .await;
         drop(signer);
         update.finish(written.is_ok());
+        let unsent = written.as_ref().is_err_and(UpdateFailed::unsent);
+        if unsent {
+            nonces.key_change_unsent(id, earlier);
+        }
+        let written = written.map_err(UpdateFailed::error);
         if let Err(e) = &written {
             tracing::info!("app connect update: {}", e.code());
         }
@@ -2375,9 +2332,14 @@ pub(crate) async fn approve(
             ConnectStep::Confirm,
             ConnectStepStatus::Active,
         );
-        if !confirm(net, wallet, id, &plan.add, &disable).await {
+        let landed = confirm(net, wallet, id, &plan.add, &disable).await;
+        // Also where it was accepted: another device can have added the same keys.
+        if !unsent && let Ok((state, _)) = net.identity_nonce(id).await {
+            nonces.note_used(id, nonce, state);
+        }
+        if !landed {
             return Err(match written {
-                Err(e) if refused_unsent(&e) => e.into(),
+                Err(e) if unsent => e.into(),
                 _ => ConnectError::Failed {
                     failure: ConnectFailure::NotConfirmed,
                 },
@@ -2913,6 +2875,27 @@ async fn select_disconnect_batch(
     })
 }
 
+/// The wallet's own copy of the identity, refreshed, once a read of Platform
+/// no older than `height` is at its revision, and that is at least `revision`, which an
+/// earlier read showed: an update signs at the next one, with a nonce read at `height`.
+/// `platform.unavailable` when none is.
+async fn read_since(
+    net: &impl ConnectNet,
+    wallet: &PlatformWallet,
+    id: Identifier,
+    (revision, height): (u64, u64),
+) -> Result<Identity, PlatformError> {
+    for _ in 0..=CONSISTENT_READ_RETRIES {
+        let current = net.refresh_cache(wallet, id).await?;
+        let (read, at) = net.refresh(wallet, id).await?;
+        let newest = current.revision();
+        if at >= height && read.revision() == newest && newest >= revision {
+            return Ok(current);
+        }
+    }
+    Err(PlatformError::Unavailable)
+}
+
 /// Reads the identity nonce (with proved height) and refreshes the identity
 /// (with proved height), retrying the identity read up to
 /// `CONSISTENT_READ_RETRIES` times until `id_height >= nonce_height`.
@@ -3321,24 +3304,6 @@ pub(crate) async fn disconnect(
         });
     }
     let _refresh = session.after_spend(wallet_id, id);
-    let mut other_live_pendings: Vec<u64> = Vec::new();
-    let mut other_reserved_nonces: Vec<(u64, Option<u64>, Option<u64>)> = Vec::new();
-    for r in all_records
-        .iter()
-        .filter(|r| r.identity == owner && r.request != request)
-    {
-        let pending_nonce = r.pending_disconnect.as_ref().map(|p| p.nonce);
-        if let Some(n) = pending_nonce {
-            other_live_pendings.push(n);
-        }
-        if let Some(c) = r.last_conflict.as_ref()
-            && let Some(n) = c.nonce
-            && pending_nonce != Some(n)
-            && !session.withdrawal_nonces.disconnect_nonce_spent(id, n)
-        {
-            other_reserved_nonces.push((n, c.observed_tip, c.observed_height));
-        }
-    }
     // Hold (do not cancel yet) any parked login response for THIS identity
     // under its write lock once Disconnect is authorized: any automatic retry
     // is blocked immediately, while a refused Disconnect keeps the response
@@ -3666,92 +3631,18 @@ pub(crate) async fn disconnect(
     // One nonce owner per identity across Disconnect, transfers, withdrawals,
     // and any other app's live pending Disconnect: never sign a nonce held
     // unresolved by another flow. A transfer or withdrawal holds its own for ten
-    // minutes; it stays stored, so the next one is never signed beside it.
-    match super::withdrawal::ownership(session, wallet_id, id, nonce_state).await? {
-        super::withdrawal::NonceOwner::Free | super::withdrawal::NonceOwner::Open(_) => {}
-        super::withdrawal::NonceOwner::Pending { .. } => {
-            return Err(ConnectError::Failed {
-                failure: ConnectFailure::PendingWrite,
-            });
-        }
-        super::withdrawal::NonceOwner::Behind => {
-            return Err(PlatformError::Unavailable.into());
-        }
-    }
-    let nonce_tip = nonce_state & IDENTITY_NONCE_VALUE_FILTER;
-    for other_nonce in other_live_pendings {
-        if super::withdrawal::takes(nonce_state, other_nonce, id) {
-            return Err(ConnectError::Failed {
-                failure: ConnectFailure::PendingWrite,
-            });
-        }
-        if other_nonce > nonce_tip {
-            return Err(PlatformError::Unavailable.into());
-        }
-    }
-    // Retired conflict reservations from other apps forbid signing AT `other_k`
-    // only (their dead bytes carry a stale revision and can only consume
-    // `other_k` via a paid bump, never changing keys or revision). Skip past
-    // admissible reservations by computing a local floor (`max(tip+1, k+1)`)
-    // without raising `withdrawal_nonces.floor` (which would wedge the owning
-    // record's own re-quote at `other_k`). Still refuse `Unavailable` on a
-    // read below the tip or height at which the conflict was observed.
-    let mut other_reserved_floor = 0u64;
-    for (other_k, observed_tip, observed_height) in other_reserved_nonces {
-        if super::withdrawal::takes(nonce_state, other_k, id) {
-            if observed_tip.is_none_or(|obs| nonce_tip < obs)
-                || observed_height.is_none_or(|obs_h| nonce_height < obs_h)
-            {
-                return Err(PlatformError::Unavailable.into());
-            }
-            other_reserved_floor =
-                other_reserved_floor.max(other_k.checked_add(1).ok_or_else(|| {
-                    PlatformError::Internal {
-                        detail: "identity nonce overflow".into(),
-                    }
-                })?);
-        } else if other_k > nonce_tip {
-            return Err(PlatformError::Unavailable.into());
-        }
-    }
-    let session_floor = session.withdrawal_nonces.floor(id);
-    let fallback_nonce = nonce_tip
-        .checked_add(1)
-        .ok_or_else(|| PlatformError::Internal {
-            detail: "identity nonce overflow".into(),
-        })?
-        .max(session_floor)
-        .max(other_reserved_floor);
-    // If this record retired an earlier revision-conflicted transition whose
-    // nonce `k` is not proven spent yet, sign at `k` while `takes(nonce_state, k)`
-    // so the only competitors for `k` are our own dead bytes, and a transfer or
-    // withdrawal that took it. Refuse `Unavailable` on a stale read (`k > tip`). Clear the
-    // reservation only when `k` itself is proved spent (`k <= tip && !takes`).
-    let next_nonce = if let Some(conflict) = record.last_conflict.as_ref()
-        && let Some(reserved_k) = conflict.nonce
+    // minutes; it stays stored, so the next one is never signed beside it. Dead
+    // bytes of a retired Disconnect carry a stale revision and can only consume
+    // their nonce, so this takes it.
+    let disconnects = pending_disconnects_for_identity(session, wallet_id, id).await?;
+    let (revision, read) = (fresh.revision(), (nonce_state, nonce_height));
+    let own = record.last_conflict.as_ref().and_then(|c| c.nonce);
+    let held = (disconnects, own);
+    let next_nonce = key_change_nonce(session, wallet_id, id, revision, read, held).await?;
+    if let Some(c) = &mut record.last_conflict
+        && (c.nonce).is_some_and(|k| !takes(nonce_state, k, id))
     {
-        if super::withdrawal::takes(nonce_state, reserved_k, id) {
-            if conflict.observed_tip.is_none_or(|tip| nonce_tip < tip)
-                || conflict
-                    .observed_height
-                    .is_none_or(|height| nonce_height < height)
-            {
-                return Err(PlatformError::Unavailable.into());
-            }
-            reserved_k
-        } else if reserved_k > nonce_tip {
-            return Err(PlatformError::Unavailable.into());
-        } else {
-            if let Some(c) = &mut record.last_conflict {
-                c.clear_nonce();
-            }
-            fallback_nonce
-        }
-    } else {
-        fallback_nonce
-    };
-    if !super::withdrawal::takes(nonce_state, next_nonce, id) {
-        return Err(PlatformError::Unavailable.into());
+        c.clear_nonce();
     }
     let (disable, fee) = select_disconnect_batch(net, &fresh, &verified.to_disable).await?;
     if fee > granted_max_credits {

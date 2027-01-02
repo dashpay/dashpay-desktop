@@ -162,7 +162,11 @@ export class SignFlow extends Model {
   /** Opening the return link failed. */
   returnFailed = false;
   busy = false;
+  /** Close waits for the signed bytes to be dropped, which another change of the identity can hold up. */
+  closing = false;
   readonly grants: GrantModel;
+  /** The wallet whose approval was sent, and whose signed bytes are kept. */
+  #sentBy: string | null = null;
   #loads = 0;
   #startedLoad = false;
   #closed = false;
@@ -283,6 +287,7 @@ export class SignFlow extends Model {
     try {
       const got = await this.grants.withGrant(sheet.grant, this.walletId, (g) => {
         this.phase = "signing";
+        this.#sentBy = this.walletId;
         this.changed();
         return this.api.appSignApprove(this.walletId, this.linkId, g.id);
       });
@@ -330,7 +335,7 @@ export class SignFlow extends Model {
     this.retryFailed = false;
     this.changed();
     try {
-      const done = await this.api.appSignRetryBroadcast(this.walletId, this.linkId);
+      const done = await this.api.appSignRetryBroadcast(this.#sentBy ?? this.walletId, this.linkId);
       if (this.#closed) return;
       this.done = done;
       this.phase = "done";
@@ -396,12 +401,38 @@ export class SignFlow extends Model {
 
   close() {
     if (this.#closed || !this.closable) return;
+    if (this.phase === "broadcastFailed") return void this.#closeUnsent();
+    void this.#dismiss().catch(() => null);
+    this.#end();
+  }
+
+  /**
+   * The signed bytes are kept until they are dropped, and hold up later changes. Only a lock can refuse that
+   * (without a network they are gone): the sheet is then still there, as it was, once the app is unlocked.
+   */
+  async #closeUnsent(): Promise<void> {
+    if (this.busy) return;
+    this.busy = this.closing = true;
+    this.changed();
+    let locked = false;
+    await this.#dismiss().catch((e) => {
+      locked = hasCode(e, "vault.locked");
+    });
+    this.busy = this.closing = false;
+    if (!locked) this.#end();
+    this.changed();
+  }
+
+  #dismiss() {
+    return this.api.appSignDismiss(this.#sentBy ?? this.walletId, this.linkId);
+  }
+
+  #end() {
     this.#closed = true;
     this.#loads++;
     this.#wait.clear();
     this.grants.cancel();
     signFlows.delete(this.linkId);
-    void this.api.appSignDismiss(this.linkId).catch(() => null);
     this.onClose();
   }
 }

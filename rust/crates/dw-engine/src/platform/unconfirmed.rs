@@ -30,9 +30,8 @@ const PREFIX: &str = dw_appdb::UNCONFIRMED_PREFIX;
 /// The version of [`StoredRow`].
 const UNCONFIRMED_VERSION: u8 = 1;
 
-/// How long another change of the identity waits for a write to arrive before it
-/// takes its nonce.
-const WAIT_SECS: u64 = 10 * 60;
+/// How long another change of the identity waits for a write to arrive.
+pub(super) const WAIT_SECS: u64 = 10 * 60;
 
 /// How old an answer of Platform can be at most.
 const PROOF_SECS: u64 = 60 * 60;
@@ -59,7 +58,7 @@ impl Row {
     /// Whether one of its writes was signed so lately that it may still arrive. A
     /// time in the future, after a change of the clock, is over.
     pub(super) fn waits(&self) -> bool {
-        self.writes.iter().any(|w| within(w.at, WAIT_SECS))
+        self.writes.iter().any(|w| waits_since(w.at))
     }
 
     /// Whether all of it was signed longer ago than any answer of Platform can
@@ -88,6 +87,11 @@ impl Row {
             .filter(|w| within(w.at, WAIT_SECS))
             .map(|w| w.signed)
     }
+}
+
+/// Whether another change of the identity still waits for a write signed at `at`.
+pub(super) fn waits_since(at: u64) -> bool {
+    within(at, WAIT_SECS)
 }
 
 fn within(at: u64, secs: u64) -> bool {
