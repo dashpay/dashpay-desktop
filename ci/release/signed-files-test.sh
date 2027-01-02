@@ -499,6 +499,15 @@ stand_in() {
   check "stand-in: refuses when nothing answers" 'refused "does not answer"'
   run env RUNNER_TEMP="$work" "$root/ci/update-test/stop.sh"
   check "stand-in: its end changes nothing where it never started" '[[ $rc -eq 0 && ! -s "$work/out" ]]'
+  printf '#!/bin/sh\necho Darwin\n' > "$work/tools/uname"
+  printf '#!/bin/sh\nexit 0\n' > "$work/tools/pkill"
+  printf '#!/bin/sh\nexec /bin/sleep 60\n' > "$work/tools/dscacheutil"
+  printf '#!/bin/sh\necho "$1" >> "%s"\n' "$work/asked" > "$work/tools/security"
+  chmod +x "$work/tools"/*
+  mkdir -p "$work/temp/update-test"; SECONDS=0
+  run env PATH="$work/tools:$PATH" RUNNER_TEMP="$work/temp" DW_STOP_SECONDS=1 "$root/ci/update-test/stop.sh"
+  check "stand-in: its end goes on when a command waits" '[[ $rc -eq 0 && $SECONDS -lt 30 && ! -e "$work/temp/update-test" ]] &&
+    grep -q "not done: dscacheutil -flushcache" "$work/out" && [[ "$(cat "$work/asked")" == delete-certificate ]]'
 }
 
 group() { # group NAME: its cases in a copy of the repository
