@@ -990,7 +990,7 @@ impl NetworkSession {
             let was_unloaded = this.hub.admit(id);
             let any_left = left.is_some();
             if any_left {
-                this.wait_for_payments(id, true);
+                this.wait_for_payments(id);
             }
             let in_flight = live.manager.platform_address_sync_arc().is_syncing();
             this.hub.restore.forget_wallet_checks(id, in_flight);
@@ -1031,7 +1031,9 @@ impl NetworkSession {
                 Ok(wallet) => wallet,
                 Err(e) => {
                     this.unadmit(&live.manager, id, was_unloaded).await;
-                    this.wait_for_payments(id, false);
+                    if any_left {
+                        this.end_wait_for_payments(&live.manager, id).await;
+                    }
                     return Err(e);
                 }
             };

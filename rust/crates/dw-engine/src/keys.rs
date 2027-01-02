@@ -1542,7 +1542,7 @@ impl NetworkSession {
         let was_unloaded = self.hub.admit(wallet_id);
         let any_left = left.is_some();
         if any_left {
-            self.wait_for_payments(wallet_id, true);
+            self.wait_for_payments(wallet_id);
         }
         let in_flight = manager.platform_address_sync_arc().is_syncing();
         self.hub.restore.forget_wallet_checks(wallet_id, in_flight);
@@ -1577,7 +1577,9 @@ impl NetworkSession {
             Ok(wallet) if wallet.wallet_id() == wallet_id.0 => wallet,
             Ok(wallet) => {
                 self.unadmit(&manager, wallet_id, was_unloaded).await;
-                self.wait_for_payments(wallet_id, false);
+                if any_left {
+                    self.end_wait_for_payments(&manager, wallet_id).await;
+                }
                 unmark().await;
                 if readmitted || !had_secret {
                     self.record_removed_again(held, wallet_id).await;
@@ -1589,7 +1591,9 @@ impl NetworkSession {
             }
             Err(e) => {
                 self.unadmit(&manager, wallet_id, was_unloaded).await;
-                self.wait_for_payments(wallet_id, false);
+                if any_left {
+                    self.end_wait_for_payments(&manager, wallet_id).await;
+                }
                 unmark().await;
                 // A registration that exists keeps the stored seed: only
                 // our own failure is rolled back.

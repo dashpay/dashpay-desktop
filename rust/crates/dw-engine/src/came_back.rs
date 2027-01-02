@@ -59,12 +59,24 @@ impl NetworkSession {
         Ok(Some(Left { spends, holds }))
     }
 
-    /// Around the registration of wallet `id`, with whether the app has any payment
-    /// of it: no spend of it starts until they are loaded, as in an open.
-    pub(crate) fn wait_for_payments(&self, id: WalletId, any: bool) {
-        if any || self.hub.wallet_state(&id).is_some() {
-            self.hub.update_wallet_state(id, |s| s.loading = any);
+    /// Before wallet `id`, which the app has payments of, is registered: no spend of
+    /// it starts until they are loaded, as in an open.
+    pub(crate) fn wait_for_payments(&self, id: WalletId) {
+        self.hub.update_wallet_state(id, |s| s.loading = true);
+    }
+
+    /// It was not registered: ends that wait.
+    pub(crate) async fn end_wait_for_payments(
+        &self,
+        manager: &crate::session::Manager,
+        id: WalletId,
+    ) {
+        if manager.get_wallet(&id.0).await.is_some() {
+            self.hub.note_opened(id);
+        } else {
+            self.hub.drop_wallet_state(&id);
         }
+        self.drain_deferred_drops(manager).await;
     }
 
     /// Once wallet `id` is registered: holds the coins of those payments, before a
@@ -109,5 +121,6 @@ impl NetworkSession {
         self.load_identity_choices(id).await;
         self.load_payment_locks(id).await;
         self.hub.note_opened(id);
+        self.drain_deferred_drops(manager).await;
     }
 }

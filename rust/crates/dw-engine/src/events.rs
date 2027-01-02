@@ -2674,6 +2674,11 @@ impl SessionHub {
         f(map.entry(id).or_default())
     }
 
+    /// Of a wallet that was not registered after all.
+    pub(crate) fn drop_wallet_state(&self, id: &WalletId) {
+        (self.wallets.write().unwrap_or_else(|p| p.into_inner())).remove(id);
+    }
+
     pub(crate) fn name_of(&self, id: &WalletId) -> Option<WalletName> {
         self.names
             .read()

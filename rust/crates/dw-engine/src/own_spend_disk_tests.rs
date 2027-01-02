@@ -1864,6 +1864,44 @@ fn a_beaten_payment_goes_when_another_wallets_open_ends_after_a_chainlock_forgot
     t.assert_spend_kept_final(a);
 }
 
+/// So it does while another wallet is restored that has a payment of its own.
+#[test]
+fn a_beaten_payment_goes_once_another_wallet_has_come_back() {
+    let t = beaten_payment_with_a_child();
+    let other = second_wallet(&t.engine, &t.session);
+    let coin = OutPoint::new(Txid::from_byte_array([9; 32]), 0);
+    let tx = super::spend_of(coin, vec![(dashcore::ScriptBuf::new(), 1_000)]);
+    let sent = (t.session).store_sent(other, tx, vec![(coin, None)], false);
+    t.engine.block_on(sent).unwrap().2.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("w.dwbackup");
+    let secret = || Some(zeroize::Zeroizing::new(b"bk".to_vec()));
+    let saved = t.session.backup_wallet(other, file.clone(), secret());
+    t.engine.block_on(saved).unwrap();
+    let wipe = (t.session.vault())
+        .authorize(GrantPurpose::Wipe, Some(&other.0), Credential::None)
+        .unwrap();
+    (t.engine)
+        .block_on(t.session.remove_wallet(other, wipe.id))
+        .unwrap();
+    let pause = Arc::new(crate::coins::TestPause::default());
+    *t.session.hub.pause_claims.lock().unwrap() = Some(Arc::clone(&pause));
+    let session = Arc::clone(&t.session);
+    let coming = (t.session.rt).spawn(async move { session.restore_backup(file, secret()).await });
+    eventually("the registration", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    let block = [t.winner.clone(), t.elsewhere_spend.clone()];
+    header_chain(&t.session, &[(TIP + 1, block_hash(&block))]);
+    mined(&t.engine, &t.session, t.id, TIP + 1, block.to_vec());
+    eventually("the drop waits for the other wallet", || {
+        t.session.hub.deferred_drop_wallets().contains(&t.id)
+    });
+    pause.release.notify_one();
+    t.engine.block_on(coming).unwrap().unwrap();
+    assert!(t.session.hub.deferred_drop_wallets().is_empty());
+}
+
 /// #818 gap 2, the negative baseline: a block scanned under a ChainLock
 /// already applied at its height, as a rescan below the ChainLock or a
 /// catch-up after a restart scans it, spends A by a transaction the

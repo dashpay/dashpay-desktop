@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use zeroize::Zeroizing;
 
+use super::super::own_spend_disk_tests::{Accept, prepare};
 use super::super::{BIRTH, PHRASE};
 use super::abandoned_payment_tests::new;
 use super::*;
@@ -456,7 +457,8 @@ fn a_payment_is_known_at_once_when_a_wallet_without_keys_comes_back() {
     let path: DerivationPath = "m/44'/1'/0'".parse().unwrap();
     let key = ExtendedPubKey::from_priv(&master.derive_priv(&path).unwrap()).to_string();
     let add = || {
-        let added = (wallet.session()).import_watch_only(key.clone(), Default::default());
+        let session = wallet.session();
+        let added = session.import_watch_only(key.clone(), Default::default());
         engine.block_on(added).unwrap()
     };
     let id = add();
@@ -511,19 +513,35 @@ fn nothing_is_sent_before_the_payments_of_a_wallet_that_came_back_are_known() {
             pause.reached.load(std::sync::atomic::Ordering::SeqCst)
         });
         wallet.scan();
-        for coin in wallet.coins {
-            assert!(!spendable(&wallet.engine, &session, id, coin), "{back:?}");
-        }
-        for source in [
-            CoinSource::Any,
-            CoinSource::Outpoints(wallet.coins.to_vec()),
+        let guard = wallet.engine.block_on(session.replay_guard(id, 0));
+        assert!(
+            matches!(guard, Err(crate::EngineError::RescanInProgress)),
+            "{back:?}: {guard:?}"
+        );
+        let most = session.max_spendable(id, CoinSource::Any, FeeMode::PerKb(1_000));
+        let most = wallet.engine.block_on(most).unwrap();
+        for (source, amount, whole) in [
+            (CoinSource::Any, most, true),
+            (CoinSource::Any, COIN / 2, false),
+            (CoinSource::Outpoints(wallet.coins.to_vec()), COIN, false),
+            (
+                CoinSource::Outpoints(vec![tx.input[0].previous_output]),
+                COIN / 2,
+                false,
+            ),
         ] {
-            let most = session.max_spendable(id, source, FeeMode::PerKb(1_000));
-            let most = wallet.engine.block_on(most);
-            assert!(most.is_err(), "{back:?}: {most:?}");
+            let handed = Arc::new(Accept::default());
+            let (_, paid) = prepare(&wallet.engine, &session, id, source, amount, whole, &handed);
+            assert!(
+                matches!(paid, Err(crate::EngineError::RescanInProgress)),
+                "{back:?}, {amount}: {:?}",
+                paid.err()
+            );
         }
         pause.release.notify_one();
         wallet.engine.block_on(coming).unwrap().unwrap();
+        // Its registration goes over those blocks again.
+        wallet.scan();
         wallet.assert_waits(&tx, &format!("{back:?}, once they are known"));
     }
 }
@@ -569,6 +587,25 @@ fn the_change_of_a_payment_is_pending_when_its_wallet_comes_back() {
         assert_eq!(figures(&wallet), expected, "{back:?}: heard");
         wallet.start_again();
         assert_eq!(figures(&wallet), expected, "{back:?}: started again");
+    }
+}
+
+/// A registration that fails leaves nothing of the wallet open, and the wallet can
+/// come back after that.
+#[test]
+fn a_wallet_with_a_payment_comes_back_after_a_failed_registration() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.is_gone(back);
+        let session = wallet.session();
+        let fails = &crate::keys::FAIL_REGISTRATION_IN;
+        (fails.lock().unwrap()).push(session.data_dir().to_path_buf());
+        wallet.is_back(back).unwrap_err();
+        assert!(session.hub.wallet_state(&wallet.id).is_none(), "{back:?}");
+        wallet.is_back(back).unwrap();
+        wallet.scan();
+        wallet.assert_waits(&tx, &format!("{back:?}"));
     }
 }
 
