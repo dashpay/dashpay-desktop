@@ -6921,6 +6921,8 @@
   "settings.security.pin.change": "PIN’i değiştir",
   "settings.security.pin.changed": "PIN değiştirildi",
   "settings.security.pin.confirmEvery": "Her ödemeyi onayla",
+  "settings.security.pin.hidePresses": "PIN tuş basışlarını gizle",
+  "settings.security.pin.hidePressesNote": "PIN tuşları bastığınızda yanmaz. Ekran kaydında fare imleci yine de görünebilir.",
   "settings.security.pin.isSet": "PIN belirlendi",
   "settings.security.pin.next": "İleri",
   "settings.security.pin.passphraseSet": "Cüzdan parolası belirlendi",

@@ -6921,6 +6921,8 @@
   "settings.security.pin.change": "PIN ändern",
   "settings.security.pin.changed": "PIN geändert",
   "settings.security.pin.confirmEvery": "Jede Zahlung bestätigen",
+  "settings.security.pin.hidePresses": "PIN-Tastendruck verbergen",
+  "settings.security.pin.hidePressesNote": "PIN-Tasten leuchten beim Drücken nicht auf. Eine Bildschirmaufnahme kann trotzdem den Mauszeiger zeigen.",
   "settings.security.pin.isSet": "PIN festgelegt",
   "settings.security.pin.next": "Weiter",
   "settings.security.pin.passphraseSet": "Passphrase festgelegt",

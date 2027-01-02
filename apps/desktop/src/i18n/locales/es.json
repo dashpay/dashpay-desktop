@@ -6921,6 +6921,8 @@
   "settings.security.pin.change": "Cambiar PIN",
   "settings.security.pin.changed": "PIN cambiado",
   "settings.security.pin.confirmEvery": "Confirmar cada pago",
+  "settings.security.pin.hidePresses": "Ocultar pulsaciones del PIN",
+  "settings.security.pin.hidePressesNote": "Las teclas del PIN no se iluminan al pulsarlas. Una grabación de pantalla aún puede mostrar el puntero del ratón.",
   "settings.security.pin.isSet": "PIN configurado",
   "settings.security.pin.next": "Siguiente",
   "settings.security.pin.passphraseSet": "Contraseña configurada",
