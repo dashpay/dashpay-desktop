@@ -32,8 +32,9 @@ pub enum EngineError {
     #[error("this wallet file was written by a newer build: {0}")]
     StorageTooNew(String),
     /// The open's store-upgrade check refused the network's wallet data
-    /// (dw-store-upgrade): nothing in the folder was changed. Carries the
-    /// cause and the way out the folder's proved state allows.
+    /// (dw-store-upgrade): nothing in the folder was changed. Or a stored
+    /// value does not read, which a start finds only after it wrote there.
+    /// Carries the cause and the way out the folder's proved state allows.
     #[error("this build can't safely open the wallet data in {}: {}", .0.folder.display(), .0.detail)]
     StoreRefused(Box<crate::store_upgrade::StoreRefusal>),
     /// The data root, a directory above it, or one on a symlinked network

@@ -97,6 +97,7 @@ mod status_recheck;
 mod store;
 mod store_repair;
 pub mod store_upgrade;
+mod stored_value;
 pub mod sync;
 mod trezor;
 // Present only with the `test-support` feature, which the dev-dependencies

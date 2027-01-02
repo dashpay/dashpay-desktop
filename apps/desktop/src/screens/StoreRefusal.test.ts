@@ -136,7 +136,9 @@ describe("the store refusal screen", () => {
         const html = renderRefusal(refusal);
         expect(html).toContain('role="alertdialog"');
         expect(html).toContain(`>${escaped(screen.title)}</h1>`);
-        expect(html).toContain(`data-testid="store-refused-text">${escaped(screen.text)}</p>`);
+        const [text, second] = screen.text.split("\n\n");
+        expect(html).toContain(`data-testid="store-refused-text">${escaped(text)}</p>`);
+        if (second) expect(html).toContain(`data-testid="store-refused-second">${escaped(second)}</p>`);
         expect(html).toContain(FOLDER);
         expect(html).not.toContain("{folder}");
         for (const b of screen.buttons) expect(button(html, `store-refused-button-${b.key}`)?.label).toBe(escaped(b.label));
@@ -159,6 +161,8 @@ describe("the store refusal screen", () => {
       "storeUpgrade.refused.wayOut.restore",
       "storeUpgrade.refused.wayOut.damaged",
       "storeUpgrade.refused.wayOut.retired",
+      "storeUpgrade.refused.wayOut.damaged",
+      "storeUpgrade.refused.wayOut.newer",
     ]);
   });
 
@@ -1294,11 +1298,13 @@ describe("Set up from recovery phrase (Q107 C1)", () => {
   const buttonKeys = (html: string) => [...html.matchAll(/data-testid="store-refused-button-([^"]+)"/g)].map((m) => m[1]);
   const CONFIRM_TEXT = "DashPay Desktop restarts with a new, empty data folder. Reconnect your hardware wallet or restore a software wallet from its recovery phrase. Never type your device’s recovery words here. Nothing in {folder} will change.";
 
-  it("shows recovery on the damaged and retired-backup screens when the engine offers it", () => {
+  it("shows recovery on the screens whose refusal offers it", () => {
     for (const [name, refusal] of FIXTURES) expect(button(renderRefusal(refusal), recoverButton) !== null, name).toBe(refusal.screen.buttons.some((b) => b.key === RECOVER));
     expect(FIXTURES.filter(([, r]) => r.screen.buttons.some((b) => b.key === RECOVER)).map(([, r]) => r.screen.textKey)).toEqual([
       "storeUpgrade.refused.wayOut.damaged",
       "storeUpgrade.refused.wayOut.retired",
+      "storeUpgrade.refused.wayOut.damaged",
+      "storeUpgrade.refused.wayOut.newer",
     ]);
     for (const cause of ["Unexpected", "SchemaHistoryMismatch", "RetiredPoolWithoutAdopter"])
       expect(button(renderRefusal({ ...damaged, cause, screen: { ...damaged.screen, buttons: damaged.screen.buttons.filter((b) => b.key !== RECOVER) } }), recoverButton), cause).toBeNull();
@@ -1323,11 +1329,27 @@ describe("Set up from recovery phrase (Q107 C1)", () => {
       expectStyledClasses(html);
     });
 
+  it("gives both ways out, in the language, where nobody can tell which version opens the data", () => {
+    const either = STORE_SCREENS.eitherWayOut(FOLDER);
+    const { refused } = en.storeUpgrade;
+    const ways = [`${refused.keep} ${refused.wayOut.newer}`, `${refused.startAgain} ${refused.wayOut.damaged}`].map((w) => w.replaceAll("{folder}", FOLDER));
+    const html = renderRefusal(either);
+    expect(html).toContain(`${escaped(`: ${refused.detail.maybeNewer} ${ways[0]}`)}</p>`);
+    expect(html).toContain(`data-testid="store-refused-second">${escaped(ways[1])}</p>`);
+    for (const [name, refusal] of FIXTURES) if (name !== "eitherWayOut") expect(renderRefusal(refusal), name).not.toContain("store-refused-second");
+    for (const name of ["unreadValue", "eitherWayOut"] as const) expect(renderRefusal(STORE_SCREENS[name](FOLDER)), `${name}: the start had written to it`).not.toContain("didn&#x27;t change anything in it");
+    expect(buttonKeys(html)).toEqual([RECOVER, "storeUpgrade.refused.report", "storeUpgrade.refused.quit"]);
+    ui.set({ prefs: { ...DEFAULT_PREFS, language: "en-XA" } });
+    for (const way of ways) expect(renderRefusal(either)).not.toContain(escaped(way));
+  });
+
   it("carries the crate's damaged-store lines word for word", () => {
     const keyed = (key: string, text: string) => new RegExp(`"${key.replace(/\./g, "\\.")}",\\s*"${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`);
     expect(COPY_RS).toMatch(keyed("storeUpgrade.refused.detail.damaged", en.storeUpgrade.refused.detail.damaged));
     expect(COPY_RS).toMatch(keyed("storeUpgrade.refused.wayOut.damaged", en.storeUpgrade.refused.wayOut.damaged));
     expect(COPY_RS).toMatch(keyed("storeUpgrade.refused.recover", en.storeUpgrade.refused.recover));
+    expect(COPY_RS).toMatch(keyed("storeUpgrade.refused.detail.maybeNewer", en.storeUpgrade.refused.detail.maybeNewer));
+    expect(COPY_RS).toMatch(keyed("storeUpgrade.refused.startAgain", en.storeUpgrade.refused.startAgain));
   });
 
   it("names the refused folder's real path wherever the copy says {folder}, never the placeholder", () => {

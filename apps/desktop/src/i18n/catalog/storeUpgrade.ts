@@ -68,6 +68,10 @@ export const storeUpgrade = {
     report: "Report a problem",
     restore: "Restore earlier data",
     recover: "Set up from recovery phrase",
+    /** Where nobody can tell which version opens the data: it begins a paragraph of its own after
+     * `wayOut.newer`, and `wayOut.damaged` follows it. */
+    startAgain: "If the newer version can't open it either, set DashPay Desktop up again as follows.",
+    "startAgain@mobile": "If you still see this after the update, set DashPay Desktop up again as follows.",
     detail: {
       forkUnsupported: "it was written by a version of DashPay Desktop that this one can't upgrade from.",
       shapeMismatch:
@@ -75,6 +79,8 @@ export const storeUpgrade = {
       rehearsalFailed: "a trial upgrade on a copy of it failed, so DashPay Desktop left the real data as it was.",
       devBuild: "it was written by a development build of DashPay Desktop.",
       tooNew: "it was written by a newer version of DashPay Desktop.",
+      /** Where nobody can tell which version wrote it. */
+      maybeNewer: "it may have been written by a newer version of DashPay Desktop.",
       historyMismatch:
         "its upgrade history doesn't match any released version of DashPay Desktop, so this version can't tell what it contains.",
       contactsTable: "it holds contact data that this version can't read yet.",
