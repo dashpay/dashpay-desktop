@@ -914,6 +914,7 @@ fn platform_params(e: &PlatformError) -> Value {
         | P::GapLimit
         | P::RescanInterrupted
         | P::NotForSale
+        | P::RulesUnsupported
         | P::Identity(IdentityError::NotFound)
         | P::Profile(ProfileError::Empty | ProfileError::UnsupportedContract) => json!({}),
         P::InsufficientCredits { needed, available } => {

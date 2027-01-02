@@ -48,6 +48,23 @@ describe("the Add from Dash wallet flow", () => {
     expect(fundErrorText(refused, credits, duffs, { request: { kind: "add", duffs: 1 } })).not.toBe(repair);
   });
 
+  it("names the update for an add under rules this version doesn't know", () => {
+    const newer = appError("credits.rules_unsupported");
+    const update = "Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.";
+    for (const request of [{ kind: "add", duffs: 1 }, { kind: "resume", txid: "aa" }] as const) expect(fundErrorText(newer, credits, duffs, { request })).toBe(update);
+  });
+
+  it("an add Platform took before ends as one it took now", async () => {
+    const { flow, api } = setup();
+    api.resumePlatformFund.mockImplementationOnce(async (...[, txid, , progressId]: unknown[]) => {
+      flow.recordProgress({ kind: "moveProgress", network: "testnet", walletId: WALLET_A, progressId: progressId as number, stage: "confirmCoreLock", status: { kind: "running" } });
+      return { txid: txid as string, state: { kind: "alreadyAdded" } };
+    });
+    await flow.resume("lockA");
+    expect([flow.step, flow.moveSteps.length > 0]).toEqual(["done", true]);
+    expect(flow.moveSteps.every((s) => s.state === "done")).toBe(true);
+  });
+
   it("says it is preparing once an add's call has been pending for a second, and only then", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

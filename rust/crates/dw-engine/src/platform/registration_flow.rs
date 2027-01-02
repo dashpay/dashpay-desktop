@@ -67,7 +67,7 @@ use super::flows::{BudgetPurpose, LeaseStateView};
 use super::identity_writes::identity_locks;
 use super::invitation_check::Voucher;
 use super::invitations::{InvitationInvalidReason, InvitationStatus};
-use super::lease::mode_b::TrackedRow;
+use super::lease::mode_b::{ResumedOnce, TrackedRow};
 use super::lease::{CallPermit, CallStep, CallStepStatus, DraftKey, FundingKey, Lease, LeaseTable};
 use super::names::{self, Lookup, NameOutcome, UsernameCheck};
 use super::platform_moves::{PlanFund, PlanWrite, PlanWriter, RegisterAsk, RegisterOutcome};
@@ -267,6 +267,9 @@ pub(crate) enum FundError {
     /// of this call was signed, so nothing of it can be out. An earlier
     /// call of the step may be.
     Refused(PlatformError),
+    /// A proof wait that did not start: it would send an Add's lock again
+    /// that Platform doesn't credit, or doesn't answer for. Nothing was sent.
+    Held(Box<CreditsError>),
     /// A held coin of a collateral's size without its own lock refuses the funding.
     CoinsLocked,
     /// The proof wait ended without a proof (the 300 s InstantSend wait,
@@ -3623,7 +3626,9 @@ impl<'a, L: RegistrationLib> Driver<'a, L> {
                 e @ (FundError::Insufficient { .. }
                 | FundError::TooManyInputs { .. }
                 | FundError::CoinsChanged
-                | FundError::BelowMinimum { .. }),
+                | FundError::BelowMinimum { .. }
+                // An Add's alone.
+                | FundError::Held(_)),
             ) => self.failed(&PlatformError::Internal {
                 detail: format!("{e:?}"),
             }),
@@ -4738,23 +4743,27 @@ impl RegistrationLib for PwLib {
     }
 
     async fn wait_proof(&self, outpoint: OutPoint, timeout: Duration) -> Result<(), FundError> {
-        self.session
+        let resumed = (self.session)
             .resume_asset_lock_once(Arc::clone(&self.wallet), outpoint, timeout)
             .await
-            .map_err(|e| FundError::Failed(e.into()))?
-            .ok_or(FundError::Failed(PlatformError::Unavailable))?
-            .map_err(|e| match e {
-                // A `Built` lock's re-broadcast that reached no peer: the
-                // lock stays tracked; the network is waited for.
-                platform_wallet::PlatformWalletError::TransactionBroadcastUnconfirmed(_) => {
-                    FundError::Failed(PlatformError::Unavailable)
-                }
-                // Says nothing of the lock's earlier sends.
-                e @ platform_wallet::PlatformWalletError::RefusedBeforeDispatch { .. } => {
-                    FundError::Failed(e.into())
-                }
-                e => fund_error(e),
-            })
+            .map_err(|e| FundError::Failed(e.into()))?;
+        let ran = match resumed {
+            ResumedOnce::Ran(ran) => ran,
+            ResumedOnce::Stopped => return Err(FundError::Failed(PlatformError::Unavailable)),
+            ResumedOnce::Held(why) => return Err(FundError::Held(Box::new(why))),
+        };
+        ran.map_err(|e| match *e {
+            // A `Built` lock's re-broadcast that reached no peer: the
+            // lock stays tracked; the network is waited for.
+            platform_wallet::PlatformWalletError::TransactionBroadcastUnconfirmed(_) => {
+                FundError::Failed(PlatformError::Unavailable)
+            }
+            // Says nothing of the lock's earlier sends.
+            e @ platform_wallet::PlatformWalletError::RefusedBeforeDispatch { .. } => {
+                FundError::Failed(e.into())
+            }
+            e => fund_error(e),
+        })
     }
 
     async fn tracked_row(&self, outpoint: OutPoint) -> Option<TrackedRow> {

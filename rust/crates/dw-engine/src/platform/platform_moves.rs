@@ -1234,6 +1234,21 @@ pub(crate) async fn fund_record(
     store.fund(txid).await
 }
 
+/// The fund locks an apply released a signature for and no apply of this
+/// session holds: their records are pending and armed.
+pub(crate) async fn signed_funds(
+    session: &NetworkSession,
+    wallet: WalletId,
+) -> Result<Vec<OutPoint>, PlatformError> {
+    let funds = Store::of(session, wallet)?.funds().await?;
+    let running = fund_holds(session, wallet);
+    Ok((funds.iter())
+        .filter(|r| r.state == PlatformActivityState::Pending && r.armed)
+        .filter(|r| !running.contains(&r.address))
+        .filter_map(|r| Some(OutPoint::new(r.txid.parse().ok()?, r.vout)))
+        .collect())
+}
+
 /// What [`arm_fund`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arming {
@@ -6093,6 +6108,7 @@ pub(super) fn tip_address_open(session: &NetworkSession) -> Result<(), PlatformE
         });
     }
     address_sends_open_for(session, session.vault.network())?;
+    session.rules_known()?;
     super::own_address_end::for_receiving(session.manager()?.sdk_arc().version())
 }
 

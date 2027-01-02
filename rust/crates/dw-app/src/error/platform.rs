@@ -377,6 +377,7 @@ impl From<PlatformError> for AppError {
             P::Restored => (PlatformCode::Restored.into(), None),
             P::PriceChanged { .. } => (PlatformCode::PriceChanged.into(), None),
             P::NotForSale => (PlatformCode::NotForSale.into(), None),
+            P::RulesUnsupported => (CreditsCode::RulesUnsupported.into(), None),
             P::NeedsGrant { purpose } => (
                 PlatformCode::NeedsGrant.into(),
                 Some(ErrorData::NeedsGrant {
@@ -916,6 +917,7 @@ mod tests {
                 listed: 3,
             },
             PlatformError::NotForSale,
+            PlatformError::RulesUnsupported,
             PlatformError::Identity(IdentityError::NotFound),
             PlatformError::Identity(IdentityError::KeysMissing {
                 purpose: KeyPurpose::Encryption,

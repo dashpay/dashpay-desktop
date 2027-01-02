@@ -144,6 +144,19 @@ for (const theme of themes) {
     expect(errors).toEqual([]);
   });
 
+  test(`Resend under rules this version doesn't know names the update (${theme})`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await page.goto(fixtureUrl("abandon-platform-funding-hidden", theme));
+    await page.getByTestId("sidebar-activity").click();
+    await page.locator(`.tx-row[data-txid="${"57".repeat(32)}"]`).first().click();
+    await expect(page.getByTestId("tx-resend")).toBeVisible();
+    await page.evaluate(() => (window.__dwFixture!.world.pending.platform!.preCheck = "rulesUnsupported"));
+    await page.getByTestId("tx-resend").click();
+    await expect(page.getByTestId("tx-action-note")).toHaveText("Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.");
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
   test(`Resend opened before the change is refused after it, and names Repair (${theme})`, async ({ page }) => {
     const errors = trackPageErrors(page);
     await page.goto(fixtureUrl("abandon-platform-funding-hidden", theme));

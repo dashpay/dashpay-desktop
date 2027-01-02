@@ -4065,7 +4065,7 @@ fn a_press_refused_after_the_wait_leaves_its_grant_unused() {
 
 /// #585 (Q63): the session closing mid-wait ends the wait. A Finish waits
 /// as a press does, holding the session's gate and close preflight; close
-/// cancels the wait first, so the Finish ends promptly, refused
+/// cancels the wait first, so the Finish ends promptly, with nothing known,
 /// before it takes a lease from its grant.
 #[test]
 fn a_finish_waiting_on_a_rerun_ends_when_the_session_closes() {
@@ -4112,18 +4112,12 @@ fn a_finish_waiting_on_a_rerun_ends_when_the_session_closes() {
     // offline address, each up to its request deadline (10 s).
     let released = finished_at.saturating_duration_since(closing_at);
     assert!(released < Duration::from_secs(10), "{released:?}");
-    // Refused at readiness, before the lease is taken from the grant (close
+    // Ended at readiness, before the lease is taken from the grant (close
     // then revokes every grant, so the vault can't be asked after): held
     // on the bring-up, or, once the close has gone further, by the
-    // protocol gate.
-    assert!(
-        matches!(
-            &finished,
-            Ok(super::LockFinish::NotApplied { error })
-                if error == "platform.unavailable" || error == "platform.context_unavailable"
-        ),
-        "{finished:?}"
-    );
+    // protocol gate. Nothing was read of the lock, which came back from the
+    // chain and may be used already.
+    assert_eq!(finished, Ok(super::LockFinish::Checking));
     pause.release.notify_one();
     engine.block_on(engine.shutdown()).unwrap();
 }

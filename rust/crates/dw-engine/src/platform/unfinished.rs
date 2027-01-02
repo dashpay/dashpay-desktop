@@ -121,11 +121,12 @@ impl UnfinishedLock {
 pub enum LockFinish {
     /// Platform's proved execution: the lock is settled.
     Applied,
-    /// Platform answered "already consumed" for this lock's outpoint,
-    /// unproved, and its kind takes that as finished elsewhere (type 4, and a
-    /// restored type-5 lock): the lock leaves the lists, and nothing is
-    /// settled or counted as this wallet's but an own fund that had signed.
-    /// This device's own shield locks read `Checking` instead.
+    /// The lock was used before: Platform proves it (type 4), or answered
+    /// "already consumed" for its outpoint, unproved, and its kind takes that
+    /// as finished elsewhere (a restored type-5 lock). It leaves the lists,
+    /// and nothing is settled or counted as this wallet's but an own fund
+    /// that had signed. This device's own shield locks read `Checking`
+    /// instead.
     ReportedUsed,
     /// The apply may have executed, unproved.
     Checking,
@@ -159,7 +160,7 @@ pub enum RecoverQuote {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransfersReport {
     pub kind: LockKindId,
-    /// Applies tried.
+    /// Locks tried: applied, used before, or left checking.
     pub resumed: u32,
     /// Proved applied.
     pub completed: u32,
