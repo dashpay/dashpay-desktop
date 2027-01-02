@@ -498,7 +498,9 @@ pub enum IdentityCmd {
     /// Withdraw credits to a Core address. What came of an earlier withdrawal whose
     /// result wasn't known comes first: each start ends with it until a later one is
     /// stored. Within one `dashpay session` it is told once, and asked again the
-    /// withdrawal goes on.
+    /// withdrawal goes on: after `credits.withdrawal_landed`,
+    /// `credits.earlier_withdrawal_unknown` or `credits.earlier_unknown` a script
+    /// must not just repeat the request, which then is a second withdrawal.
     Withdraw {
         #[command(flatten)]
         who: Who,
