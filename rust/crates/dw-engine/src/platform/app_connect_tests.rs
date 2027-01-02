@@ -10208,6 +10208,88 @@ fn of_an_approval_and_a_transfer_at_one_nonce_one_runs_and_the_other_is_told() {
     }
 }
 
+/// A Disconnect quoted again keeps its own nonce, 31 after 29, beside a transfer of unknown
+/// outcome at 30, which may still run before it, after it or never. The app is disconnected
+/// each time. The next transfer is told that the earlier one went through, where it did, and
+/// goes at 32 when asked again; where it didn't, it takes 30, so only one of them ran.
+/// Mutants: sign the Disconnect at 30; send the next transfer past an open 30.
+#[test]
+fn a_disconnect_past_a_transfer_that_may_still_run_ends_rightly_in_any_order() {
+    use crate::platform::withdrawal::WithdrawNet;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Runs {
+        Before,
+        After,
+        Never,
+    }
+    for runs in [Runs::Before, Runs::After, Runs::Never] {
+        let f = Fixture::new();
+        let me = b58(&id(ME));
+        let (link, choice) = (devnet(request()), Fixture::choice());
+        let grant = f.quoted_grant(&link, &choice);
+        f.approve(&link, &choice, &grant).unwrap();
+        let app = hex::encode(link.request.request_hash());
+        f.net.nonces.lock().unwrap().insert(id(ME), 29);
+        let amount = 100_000_000;
+        let quote = f.transfer_quote(&me, amount).unwrap();
+        let transfer = || {
+            let grant = f.withdraw_grant(amount + quote.fee_credits);
+            f.transfer_to_platform(&me, &quote.to, amount, &grant)
+        };
+        f.net.transfer_timeout.store(true, Ordering::SeqCst);
+        let unknown = transfer().unwrap_err();
+        assert_eq!(unknown.code(), "platform.broadcast_unknown");
+        f.net.transfer_timeout.store(false, Ordering::SeqCst);
+        let all = f.engine.block_on(records(&f.s, f.wallet)).unwrap();
+        let mut record = all.into_iter().find(|r| r.request == app).unwrap();
+        record.last_conflict = Some(DisconnectConflictInfo {
+            transition_hash: "retired".into(),
+            observed_debit: None,
+            nonce: Some(31),
+            observed_tip: Some(29),
+            observed_height: Some(1),
+        });
+        f.put_record(record);
+        let disconnect = || {
+            let q = f.disconnect_quote(&me, &app).unwrap();
+            let grant = f.disconnect_grant(q.request, q.max_credits);
+            f.disconnect(&me, &app, &grant).map(drop)
+        };
+        assert_eq!(disconnect(), Err(PENDING), "{runs:?}");
+        crate::platform::withdrawal::tests::age(&f.s, f.wallet, 10 * 60);
+
+        let arrives = || {
+            let sent = f.net.transfers_sent.lock().unwrap()[0].clone();
+            f.engine.block_on(f.net.broadcast(sent)).unwrap();
+            f.net.transfers_sent.lock().unwrap().pop();
+        };
+        if runs == Runs::Before {
+            arrives();
+        }
+        disconnect().unwrap();
+        assert!(!f.taken_by_platform(31), "{runs:?}");
+        assert_eq!(f.taken_by_platform(30), runs != Runs::Before);
+        if runs == Runs::After {
+            arrives();
+        }
+        assert!(f.list_apps(&me).unwrap().apps.is_empty());
+
+        let (nonces, moved) = if runs == Runs::Never {
+            transfer().unwrap();
+            ([30, 30], amount)
+        } else {
+            let told = transfer().unwrap_err();
+            assert_eq!(told.code(), "credits.withdrawal_landed", "{runs:?}");
+            assert_eq!(f.transfer_nonces(), [30]);
+            transfer().unwrap();
+            ([30, 32], 2 * amount)
+        };
+        assert_eq!(f.transfer_nonces(), nonces, "{runs:?}");
+        let paid: u64 = f.net.address_credits.lock().unwrap().values().sum();
+        assert_eq!(paid, moved, "{runs:?}");
+    }
+}
+
 /// The keys an approval adds are made from the identity as it was first read. Where another
 /// device added one since, nothing is signed and the approval is unused: asked again, it is
 /// made from the identity as it is. Mutant: sign at the newer revision all the same.
