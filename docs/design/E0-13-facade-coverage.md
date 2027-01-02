@@ -169,10 +169,10 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::verify_scanned` | dw-engine/src/platform/contacts.rs | `dashpay_verify_scanned` |
 | `DashPay::wallet_id` | dw-engine/src/platform/dashpay.rs | excluded (identity): internal: the renderer passes the wallet id it already holds |
 | `DashPay::withdraw` | dw-engine/src/platform/credits.rs | `credits_withdraw` |
-| `DashPay::withdraw_told` | dw-engine/src/platform/credits.rs | excluded (identity): dwcli only: one withdrawal per start; an app session remembers what it told |
 | `DashPay::withdraw_quote` | dw-engine/src/platform/credits.rs | `credits_withdraw_quote` |
 | `DashPay::withdraw_to_platform` | dw-engine/src/platform/credits.rs | `credits_withdraw_to_platform` |
 | `DashPay::withdraw_to_platform_quote` | dw-engine/src/platform/credits.rs | `credits_withdraw_to_platform_quote` |
+| `DashPay::withdraw_told` | dw-engine/src/platform/credits.rs | excluded (identity): dwcli only: one withdrawal per start; an app session remembers what it told |
 | `DashPay::withdrawals` | dw-engine/src/platform/credits.rs | `credits_withdrawals` |
 | `Engine::block_on` | dw-engine/src/engine.rs | excluded (network): internal: for synchronous hosts |
 | `Engine::cancel_restore` | dw-engine/src/engine.rs | `cancel_restore` |
