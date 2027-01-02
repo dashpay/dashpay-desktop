@@ -122,6 +122,7 @@ export const SHIELDED_CODES = {
   belowMinimum: "shielded.below_minimum",
   coinsLocked: "shielded.coins_locked",
   shieldPending: "shielded.shield_pending",
+  earlierStep: "shielded.earlier_step",
   poolTooSmall: "shielded.pool_too_small",
   tooManyInputs: "shielded.too_many_inputs",
   tooManyNotes: "shielded.too_many_notes",

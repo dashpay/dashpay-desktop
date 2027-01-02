@@ -1109,6 +1109,9 @@ fn shielded_params(e: &ShieldedError) -> Value {
         | ShieldedError::EarlierArrived { txid }
         | ShieldedError::EarlierUnchecked { txid }
         | ShieldedError::PaidSinceUnread { txid } => json!({"txid": txid}),
+        ShieldedError::EarlierStep { artifact, sending } => {
+            json!({"artifact": artifact, "sending": sending})
+        }
         ShieldedError::PaidSince(review) => json!({"txid": review.txid}),
         ShieldedError::PoolTooSmall { notes, required } => {
             json!({"notes": notes, "required": required})
