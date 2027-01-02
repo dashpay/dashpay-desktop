@@ -233,6 +233,7 @@ const IMPLEMENTED: &[&str] = &[
     // DIP pasta-app-connect: dashpay://sign transition signing.
     "DashPay.app_sign_sheet",
     "DashPay.app_sign_approve",
+    "DashPay.app_sign_forget",
     "DashPay.app_sign_retry_broadcast",
     // #1386: marketplace browse.
     "DashPay.refresh_usernames",

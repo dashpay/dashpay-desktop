@@ -186,6 +186,14 @@ pub(crate) struct FakeConnect {
 }
 
 impl FakeConnect {
+    /// From the first update on, every identity read answers as before it.
+    fn lag_once_updated(&self) {
+        let before = self.me();
+        *self.after_update.lock().unwrap() = Some(Box::new(move |net: &FakeConnect| {
+            *net.stale.lock().unwrap() = Some(before);
+        }));
+    }
+
     fn new(me: Identity) -> Self {
         let mut contracts = HashMap::new();
         contracts.insert(
@@ -458,7 +466,7 @@ impl ConnectNet for FakeConnect {
         disable: Vec<KeyID>,
         nonce: u64,
         signer: &ConnectUpdateSigner,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<(), UpdateFailed> {
         let id = identity.id();
         let master = identity.public_keys()[&master_key_id].clone();
         assert_eq!(master.security_level(), SecurityLevel::MASTER);
@@ -470,26 +478,31 @@ impl ConnectNet for FakeConnect {
             signer
                 .sign(k, b"update")
                 .await
-                .map_err(|_| PlatformError::SignerUnavailable)?;
+                .map_err(|_| UpdateFailed::NotSent(PlatformError::SignerUnavailable))?;
             self.signed.lock().unwrap().push(k.id());
         }
         signer
             .sign(&master, b"update")
             .await
-            .map_err(|_| PlatformError::SignerUnavailable)?;
+            .map_err(|_| UpdateFailed::NotSent(PlatformError::SignerUnavailable))?;
         self.signed.lock().unwrap().push(master.id());
         self.update_nonces.lock().unwrap().push(nonce);
         if !self.refreshed.swap(false, Ordering::SeqCst) {
             return Err(PlatformError::Internal {
                 detail: "Failed to broadcast identity update".into(),
-            });
+            }
+            .into());
         }
         if let Some(e) = self.refuse_update.lock().unwrap().take() {
-            return Err(e);
+            return Err(e.into());
         }
         if !self.lose_updates.load(Ordering::SeqCst) {
+            let mut nonces = self.nonces.lock().unwrap();
+            let state = nonces.entry(id).or_insert(0);
+            *state = merge_fake_nonce(*state, nonce);
             let mut all = self.identities.lock().unwrap();
             let me = all.get_mut(&id).unwrap();
+            me.set_revision(me.revision() + 1);
             for k in &add {
                 me.public_keys_mut().insert(k.id(), k.clone());
                 if k.purpose() == Purpose::ENCRYPTION {
@@ -512,6 +525,10 @@ impl ConnectNet for FakeConnect {
         self.updates.lock().unwrap().push((add, disable));
         if let Some(after) = self.after_update.lock().unwrap().take() {
             after(self);
+        }
+        // Success is Platform's proof, which a lost update has not.
+        if self.lose_updates.load(Ordering::SeqCst) {
+            return Err(PlatformError::Timeout.into());
         }
         Ok(())
     }
@@ -2276,8 +2293,7 @@ fn a_contract_binding_says_whether_tokens_can_move() {
 fn approving_again_after_not_confirmed_reuses_keys_that_landed_late() {
     let f = Fixture::new();
     let l = devnet(request());
-    let before = f.net.me();
-    *f.net.stale.lock().unwrap() = Some(before.clone());
+    f.net.lag_once_updated();
     let grant = f.quoted_grant(&l, &Fixture::choice());
     let failed = f.approve(&l, &Fixture::choice(), &grant).unwrap_err();
     assert_eq!(
@@ -2323,7 +2339,7 @@ fn a_reopened_sheet_offers_the_earlier_choice() {
         b.expires_at_ms = None;
     }
     let l = devnet(r);
-    *f.net.stale.lock().unwrap() = Some(f.net.me());
+    f.net.lag_once_updated();
     let first = f.sheet(&l).unwrap().terms;
     let earlier = ConnectChoice {
         terms: first,
@@ -4172,6 +4188,7 @@ fn disconnect_refuses_lagging_pre_approval_snapshot_with_absent_keys() {
     // Case 2: Post-write confirm receives a lagging pre-approval snapshot
     // (absent keys) when the update was actually lost: must return NotConfirmed,
     // NEVER Ok.
+    let g_disc = f.disconnect_grant(q.request, q.max_credits);
     f.net.lose_updates.store(true, Ordering::SeqCst);
     *f.net.after_update.lock().unwrap() = Some(Box::new(move |net| {
         *net.stale.lock().unwrap() = Some(pre_approval);
@@ -5564,13 +5581,11 @@ fn disconnect_disables_present_verified_keys_when_predicted_reapproval_key_never
     assert!(f.list_apps(&me_b58).unwrap().apps.is_empty());
 }
 
-/// #1068: an approval that ends `NotConfirmed` leaves its nonce unreserved, so
-/// a credit transfer signed after it could be reported landed on the
-/// approval's nonce. Until that is fixed, the transfer keeps its own mainnet
-/// flag, off whatever the Platform addresses' sends are: on mainnet the
-/// transfer and its quote are refused before anything is read or signed.
+/// The transfer keeps its own mainnet flag until #3443, off whatever the Platform
+/// addresses' sends are: on mainnet the transfer and its quote are refused before
+/// anything is read or signed.
 #[test]
-fn mainnet_transfer_after_an_unconfirmed_approval_stays_off_until_1068() {
+fn mainnet_transfer_after_an_unconfirmed_approval_stays_off() {
     use crate::platform::errors::CreditsError;
     use crate::platform::platform_moves::IDENTITY_TO_PLATFORM_ADDRESSES;
 
@@ -5589,7 +5604,7 @@ fn mainnet_transfer_after_an_unconfirmed_approval_stays_off_until_1068() {
     let off = |r: Result<(), CreditsError>| match r {
         Err(CreditsError::Platform(PlatformError::FeatureOff { feature }))
             if feature == IDENTITY_TO_PLATFORM_ADDRESSES => {}
-        other => panic!("a mainnet transfer must stay off until #1068 is fixed, got {other:?}"),
+        other => panic!("a mainnet transfer must stay off, got {other:?}"),
     };
     let amount = 100_000_000;
     off(f.transfer_quote(&me, amount).map(drop));
@@ -5612,8 +5627,8 @@ fn e1_transfer_timeout_blocks_disconnect_from_stealing_nonce_and_never_falsely_r
     f.approve(&l, &c, &g).unwrap();
     let req_hex = hex::encode(l.request.request_hash());
 
-    // 1. Credit transfer times out without reaching Platform (nonce tip stays 0,
-    //    session.withdrawal_nonces holds unresolved nonce 1).
+    // 1. Credit transfer times out without reaching Platform (nonce tip stays 1,
+    //    session.withdrawal_nonces holds unresolved nonce 2).
     let amount = 100_000_000;
     let tq = f.transfer_quote(&me_b58, amount).unwrap();
     let w_grant1 = f.withdraw_grant(amount + tq.fee_credits);
@@ -5626,10 +5641,10 @@ fn e1_transfer_timeout_blocks_disconnect_from_stealing_nonce_and_never_falsely_r
         other => panic!("expected BroadcastUnknown, got {other:?}"),
     };
     f.net.transfer_timeout.store(false, Ordering::SeqCst);
-    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 0);
+    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 1);
 
     // 2. Disconnect on the SAME identity MUST refuse (PendingWrite), MUST NOT
-    //    sign or consume nonce 1, and MUST leave the disconnect grant unused.
+    //    sign or consume nonce 2, and MUST leave the disconnect grant unused.
     let dq = f.disconnect_quote(&me_b58, &req_hex).unwrap();
     let g_disc = f.disconnect_grant(dq.request, dq.max_credits);
     assert_eq!(
@@ -5640,7 +5655,7 @@ fn e1_transfer_timeout_blocks_disconnect_from_stealing_nonce_and_never_falsely_r
     );
     assert!(f.net.signed_disables.lock().unwrap().is_empty());
     assert!(f.disconnect_grant_unused(&g_disc));
-    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 0);
+    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 1);
 
     // 3. Next transfer MUST see the first transfer as MovePending — NEVER
     //    falsely reporting WithdrawalLanded for a transfer that never landed!
@@ -5652,14 +5667,14 @@ fn e1_transfer_timeout_blocks_disconnect_from_stealing_nonce_and_never_falsely_r
         })
     );
 
-    // 4. Once the timed-out transfer genuinely lands on Platform (nonce 1 used),
-    //    Disconnect proceeds cleanly at nonce 2 without clobbering withdrawal_nonces,
+    // 4. Once the timed-out transfer genuinely lands on Platform (nonce 2 used),
+    //    Disconnect proceeds cleanly at nonce 3 without clobbering withdrawal_nonces,
     //    and the next transfer accurately reports WithdrawalLanded ONCE.
     f.net.land_first_transfer();
     f.net.refreshed.store(false, Ordering::SeqCst);
     let done = f.disconnect(&me_b58, &req_hex, &g_disc).unwrap();
     assert_eq!(done.keys_disabled, dq.keys);
-    assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 2);
+    assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 3);
     assert_eq!(
         f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2),
         Err(CreditsError::WithdrawalLanded { artifact: t1_hash })
@@ -5795,23 +5810,23 @@ fn e1_disconnect_timeout_blocks_transfer_from_stranding_pending_disconnect() {
     );
     assert!(
         f.net.transfers_sent.lock().unwrap().is_empty(),
-        "transfer must not sign or broadcast while Disconnect holds nonce 1"
+        "transfer must not sign or broadcast while Disconnect holds nonce 2"
     );
 
     // 3. Pending Disconnect is NOT stranded or wedged: retry rebroadcasts the
-    //    exact same signed bytes at nonce 1 and confirms cleanly (no second sign).
+    //    exact same signed bytes at nonce 2 and confirms cleanly (no second sign).
     let g_disc2 = f.disconnect_grant(dq.request, dq.max_credits);
     let done = f.disconnect(&me_b58, &req_hex, &g_disc2).unwrap();
     assert_eq!(done.keys_disabled, dq.keys);
     assert_eq!(f.net.signed_disables.lock().unwrap().len(), 1);
     assert!(f.disconnect_grant_unused(&g_disc2));
 
-    // 4. Now that Disconnect resolved, transfer succeeds cleanly at nonce 2.
+    // 4. Now that Disconnect resolved, transfer succeeds cleanly at nonce 3.
     let out = f
         .transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
         .unwrap();
     assert!(!out.transition.is_empty());
-    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 2);
+    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 3);
 }
 
 #[test]
@@ -6225,8 +6240,7 @@ fn disconnect_post_fresh_broadcast_stale_nonce_read_keeps_pending_and_returns_no
 /// Post-rebroadcast revision conflict with `k` still admissible returns
 /// `DisconnectConflict`, invalidates the pre-conflict grant, keeps `k` reserved
 /// (`last_conflict.nonce == Some(k)`), refuses `Unavailable` on lagging reads
-/// (`k > tip`), lets other apps' Disconnects and transfers skip past `k`
-/// (`>= k + 1`, never signing at `k`), never rebroadcasts dead bytes, then
+/// (`k > tip`), gives `k` to the next write, never rebroadcasts dead bytes, then
 /// drops the reservation once the dead bytes consume `k` as a paid bump so a
 /// timed-out transfer never falsely reports `WithdrawalLanded`.
 #[test]
@@ -6326,17 +6340,18 @@ fn disconnect_post_rebroadcast_revision_conflict_reserves_nonce_until_spent_and_
     assert!(f.net.transfers_sent.lock().unwrap().is_empty());
     assert_eq!(f.net.signed_disables.lock().unwrap().len(), 1);
 
-    // On a fresh read (`tip = 29`, `k = 30` reserved), App B's Disconnect skips
-    // `k = 30` and signs at `>= 31` (`31`), disabling App B's keys cleanly while
-    // never rebroadcasting App A's dead bytes!
+    // On a fresh one App B's Disconnect takes `k = 30`; it never goes out here.
+    *f.net.refuse_update.lock().unwrap() = Some(PlatformError::SignerUnavailable);
     f.net.refreshed.store(false, Ordering::SeqCst);
-    let done2 = f.disconnect(&me_b58, &req2, &g2).unwrap();
-    assert_eq!(done2.keys_disabled, q2.keys);
-    assert_eq!(f.net.signed_disables.lock().unwrap()[1].1, 31);
+    f.disconnect(&me_b58, &req2, &g2).unwrap_err();
+    assert_eq!(f.net.signed_disables.lock().unwrap()[1].1, 30);
+    // Another device's write lands at 31 and leaves `k = 30` free.
+    let past = merge_fake_nonce(29, 31);
+    f.net.nonces.lock().unwrap().insert(id(ME), past);
     let broadcasts = f.net.broadcast_disables.lock().unwrap();
-    assert_eq!(broadcasts.len(), broadcasts_after_retire + 1);
-    assert_ne!(
-        broadcasts[broadcasts_after_retire], dead_bytes,
+    assert_eq!(
+        broadcasts.len(),
+        broadcasts_after_retire + 1,
         "dead bytes must never be rebroadcast"
     );
     drop(broadcasts);
@@ -6740,13 +6755,6 @@ fn approve_and_disconnect_go_on_ten_minutes_after_a_transfer() {
                 let grant = f.disconnect_grant(q.request, q.max_credits);
                 f.disconnect(&me, &request, &grant).map(drop)
             } else {
-                // Platform counts the nonce the update was signed at.
-                *f.net.after_update.lock().unwrap() = Some(Box::new(|net| {
-                    let signed = *net.update_nonces.lock().unwrap().last().unwrap();
-                    let mut nonces = net.nonces.lock().unwrap();
-                    let state = nonces.get_mut(&id(ME)).unwrap();
-                    *state = merge_fake_nonce(*state, signed);
-                }));
                 let grant = f.quoted_grant(&other, &other_choice);
                 f.approve(&other, &other_choice, &grant).map(drop)
             }
@@ -6760,12 +6768,11 @@ fn approve_and_disconnect_go_on_ten_minutes_after_a_transfer() {
         change(&f).unwrap();
         let state = *f.net.nonces.lock().unwrap().get(&id(ME)).unwrap();
         let takes = crate::platform::withdrawal::takes;
-        assert_eq!(takes(state, 30, id(ME)), gap, "{gap} {disconnects}");
-        assert!(!takes(state, if gap { 32 } else { 30 }, id(ME)));
+        assert!(!takes(state, 30, id(ME)), "{gap} {disconnects}");
 
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
         transfer(&f).unwrap();
-        assert_eq!(f.transfer_nonces(), [30, if gap { 30 } else { 31 }]);
+        assert_eq!(f.transfer_nonces(), [30, if gap { 32 } else { 31 }]);
     }
 }
 
@@ -7666,7 +7673,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         assert_eq!(rec_a.last_conflict.and_then(|c| c.nonce), None);
     }
 
-    // --- Arm 2: App B's Disconnect in the same state signs at >= 32 and lands ---
+    // --- Arm 2: App B's Disconnect in the same state signs at k = 30 and lands ---
     {
         let (f, me_b58, _req1, req2, _dead_bytes) = setup_nothing_to_disable();
         let q2 = f.disconnect_quote(&me_b58, &req2).unwrap();
@@ -7677,8 +7684,8 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         let signed = f.net.signed_disables.lock().unwrap();
         assert_eq!(signed.len(), 2);
         assert_eq!(
-            signed[1].1, 32,
-            "app B Disconnect in nothing-to-disable state (tip 31, k=30) must sign at exact nonce 32"
+            signed[1].1, 30,
+            "app B Disconnect in nothing-to-disable state (tip 31, k=30) must take nonce 30"
         );
         assert!(f.list_apps(&me_b58).unwrap().apps.is_empty());
     }
@@ -7730,7 +7737,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         ));
         assert_eq!(
             f.s.withdrawal_nonces.floor(id(ME)),
-            0,
+            2,
             "skipping reserved k must compute max locally, never calling advance_floor(k)"
         );
         // App A's own re-quote still signs AT k = 30.
@@ -7912,13 +7919,11 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
 /// Bot r4712173000 / G1 fail-first test:
 /// Approving a DIFFERENT app on the same identity MUST refuse with
 /// `PendingWrite` (leaving nothing signed and the grant unused) while another
-/// app's live `pending_disconnect` holds an admissible nonce OR a retired
-/// conflict reservation sits ahead of `tip` (`k > tip`, where the SDK's
-/// `tip + 1` writer would collide with `k`), and `Unavailable` on a stale read
-/// (`k > tip && !takes`). Once `k` is spent (or sits below `tip` as a missing
-/// bit under a retired reservation), approving the other app succeeds cleanly.
+/// app's live `pending_disconnect` holds an admissible nonce, and `Unavailable`
+/// on a stale read (`k > tip && !takes`). Once that one is retired, approving the
+/// other app takes its nonce. Mutant: sign past it.
 #[test]
-fn approve_different_app_refuses_while_disconnect_or_ahead_reservation_owns_nonce() {
+fn approve_different_app_waits_for_a_disconnect_and_takes_a_retired_ones_nonce() {
     let f = Fixture::new();
     let me_b58 = b58(&id(ME));
     let l1 = devnet(request());
@@ -7981,14 +7986,7 @@ fn approve_different_app_refuses_while_disconnect_or_ahead_reservation_owns_nonc
         })
     );
 
-    // While reserved k = 30 is ahead of tip = 29, approving App 2 MUST still
-    // refuse PendingWrite (and Unavailable on a stale read tip = 5).
-    assert_eq!(
-        f.approve(&l2, &c2, &g2),
-        Err(ConnectError::Failed {
-            failure: ConnectFailure::PendingWrite,
-        })
-    );
+    // On a stale read (tip = 5) approving App 2 is refused.
     *f.net.stale_nonce.lock().unwrap() = Some(5);
     assert_eq!(
         f.approve(&l2, &c2, &g2),
@@ -7999,18 +7997,20 @@ fn approve_different_app_refuses_while_disconnect_or_ahead_reservation_owns_nonc
     assert_eq!(f.net.updates.lock().unwrap().len(), updates_before);
     assert!(f.unused(&g2));
 
-    // 3. Once tip moves to 31 with missing bit 30 (k = 30 <= tip and
-    //    tip >= observed_tip 29), approving App 2 succeeds cleanly.
+    // 3. On a fresh one it takes k = 30, also with tip at 31: only one of the two
+    //    can execute.
     let state_with_missing_30 = merge_fake_nonce(29, 31);
-    f.net
-        .nonces
-        .lock()
-        .unwrap()
-        .insert(id(ME), state_with_missing_30);
+    for state in [29, state_with_missing_30] {
+        f.net.nonces.lock().unwrap().insert(id(ME), state);
+        *f.net.refuse_update.lock().unwrap() = Some(PlatformError::SignerUnavailable);
+        let g2_fresh = f.quoted_grant(&l2, &c2);
+        f.approve(&l2, &c2, &g2_fresh).unwrap_err();
+        assert_eq!(f.net.update_nonces.lock().unwrap().last(), Some(&30));
+    }
+    *f.net.refuse_update.lock().unwrap() = None;
     let g2_fresh = f.quoted_grant(&l2, &c2);
     f.approve(&l2, &c2, &g2_fresh).unwrap();
-    assert_eq!(f.net.updates.lock().unwrap().len(), updates_before + 1);
-    assert_eq!(f.net.update_nonces.lock().unwrap().last(), Some(&32));
+    assert_eq!(f.net.update_nonces.lock().unwrap().last(), Some(&30));
 }
 
 /// Reviewer F / thepastaclaw r4717147458 fail-first test:
@@ -8421,7 +8421,7 @@ fn foreign_disable_leaves_an_admissible_nonce_reserved_without_raising_the_floor
     let grant = f.disconnect_grant(quote.request, quote.max_credits);
     f.disconnect(&me, &request, &grant).unwrap();
     let record = first_record(&f);
-    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 0);
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), 2);
     assert_eq!(record.state, RecordState::Disconnected);
     assert_eq!(record.last_conflict.unwrap().nonce, Some(30));
 
@@ -9708,4 +9708,254 @@ fn chosen_expiry_is_bound_to_grant_stored_on_keys_and_listed() {
     f_max.approve(&l_max, &max_choice, &max_grant).unwrap();
     let max_listed = f_max.list_apps(&b58(&id(ME))).unwrap();
     assert_eq!(max_listed.apps[0].expires_at_ms, Some(max_expiry));
+}
+
+/// A request kept in DashPay Sign, holding `nonce`.
+fn kept(n: u8, nonce: u64, revision: Option<u64>) -> super::super::app_sign::HeldNonce {
+    super::super::app_sign::HeldNonce {
+        transition_hash: [n; 32],
+        nonce,
+        revision,
+    }
+}
+
+impl Fixture {
+    fn keep(&self, held: super::super::app_sign::HeldNonce) {
+        self.s.platform.app_sign.keep(self.wallet, id(ME), held);
+    }
+
+    /// Whether Platform takes `nonce` of our identity now.
+    fn taken_by_platform(&self, nonce: u64) -> bool {
+        let state = *(self.net.nonces.lock().unwrap().get(&id(ME))).unwrap_or(&0);
+        super::super::withdrawal::takes(state, nonce, id(ME))
+    }
+}
+
+const PENDING: ConnectError = ConnectError::Failed {
+    failure: ConnectFailure::PendingWrite,
+};
+
+/// While a request kept in DashPay Sign holds the nonce a connection or a
+/// disconnection would take, each is refused with nothing signed and its
+/// approval unused, never signed past it. A transfer takes that nonce: only one
+/// of the two can execute. Mutants: leave the request out; sign past it.
+#[test]
+fn a_connection_and_a_disconnection_wait_for_a_kept_request_at_their_nonce() {
+    let f = Fixture::new();
+    let me_b58 = b58(&id(ME));
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let sent = || f.s.platform.app_sign.clear_wallet(f.wallet);
+    f.keep(kept(1, 1, None));
+    let g = f.quoted_grant(&l, &c);
+    assert_eq!(f.approve(&l, &c, &g), Err(PENDING));
+    assert!(f.unused(&g) && f.net.update_nonces.lock().unwrap().is_empty());
+    sent();
+    f.approve(&l, &c, &g).unwrap();
+    assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
+
+    f.keep(kept(2, 2, None));
+    let req_hex = hex::encode(l.request.request_hash());
+    let q = f.disconnect_quote(&me_b58, &req_hex).unwrap();
+    let g = f.disconnect_grant(q.request, q.max_credits);
+    assert_eq!(f.disconnect(&me_b58, &req_hex, &g), Err(PENDING));
+    assert!(f.disconnect_grant_unused(&g));
+    assert!(f.net.signed_disables.lock().unwrap().is_empty());
+    sent();
+    f.disconnect(&me_b58, &req_hex, &g).unwrap();
+    assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 2);
+
+    f.keep(kept(3, 3, None));
+    let amount = 100_000_000;
+    let q = f.transfer_quote(&me_b58, amount).unwrap();
+    let g = f.withdraw_grant(amount + q.fee_credits);
+    f.transfer_to_platform(&me_b58, &q.to, amount, &g).unwrap();
+    assert!(!f.taken_by_platform(3));
+}
+
+/// A kept change of the keys takes the same revision as a connection or a
+/// disconnection, so each shares its nonce: only one of the two can execute.
+/// Mutant: wait for it.
+#[test]
+fn a_connection_and_a_disconnection_share_the_nonce_of_a_kept_key_change() {
+    let f = Fixture::new();
+    let me_b58 = b58(&id(ME));
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let revision = || f.net.identities.lock().unwrap()[&id(ME)].revision();
+    f.keep(kept(1, 1, Some(revision() + 1)));
+    let g = f.quoted_grant(&l, &c);
+    f.approve(&l, &c, &g).unwrap();
+    assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
+
+    f.keep(kept(2, 2, Some(revision() + 1)));
+    let req_hex = hex::encode(l.request.request_hash());
+    let q = f.disconnect_quote(&me_b58, &req_hex).unwrap();
+    let g = f.disconnect_grant(q.request, q.max_credits);
+    f.disconnect(&me_b58, &req_hex, &g).unwrap();
+    assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 2);
+}
+
+impl Fixture {
+    /// An app whose Disconnect was retired at nonce 30, with Platform's newest at 29,
+    /// and a second app to connect: its link and choice.
+    fn retired_at_30() -> (Self, String, ConnectUri, ConnectChoice) {
+        let f = Self::new();
+        let me = b58(&id(ME));
+        let (link, choice) = (devnet(request()), Self::choice());
+        let grant = f.quoted_grant(&link, &choice);
+        f.approve(&link, &choice, &grant).unwrap();
+        let request = hex::encode(link.request.request_hash());
+        f.net.nonces.lock().unwrap().insert(id(ME), 29);
+        let q = f.disconnect_quote(&me, &request).unwrap();
+        f.net.lose_updates.store(true, Ordering::SeqCst);
+        f.net.refreshed.store(false, Ordering::SeqCst);
+        let grant = f.disconnect_grant(q.request, q.max_credits);
+        f.disconnect(&me, &request, &grant).unwrap_err();
+        f.net.lose_updates.store(false, Ordering::SeqCst);
+        {
+            let mut all = f.net.identities.lock().unwrap();
+            let me = all.get_mut(&id(ME)).unwrap();
+            me.set_revision(me.revision() + 1);
+        }
+        let grant = f.disconnect_grant(q.request, q.max_credits);
+        let refused = f.disconnect(&me, &request, &grant).unwrap_err();
+        let conflict = ConnectFailure::DisconnectConflict;
+        assert_eq!(refused, ConnectError::Failed { failure: conflict });
+        let terms = ConnectTerms {
+            funding_limit: 5_000_000_000,
+            expires_at_ms: NOW + 30 * DAY_MS,
+        };
+        let other = ConnectChoice {
+            identity: me,
+            selection: vec![0],
+            terms,
+        };
+        (f, request, devnet(second_app_request()), other)
+    }
+
+    fn nonce_is(&self, state: u64) {
+        self.net.nonces.lock().unwrap().insert(id(ME), state);
+    }
+}
+
+/// A Disconnect asked again signs at its own retired nonce, also while a key change
+/// for the same revision is kept at another: its record holds one nonce. Mutant:
+/// share the kept one's.
+#[test]
+fn a_disconnect_keeps_to_its_own_retired_nonce() {
+    let (f, request, _, _) = Fixture::retired_at_30();
+    let me = b58(&id(ME));
+    f.nonce_is(merge_fake_nonce(29, 31));
+    let revision = f.net.identities.lock().unwrap()[&id(ME)].revision();
+    f.keep(kept(1, 32, Some(revision + 1)));
+    let q = f.disconnect_quote(&me, &request).unwrap();
+    let grant = f.disconnect_grant(q.request, q.max_credits);
+    f.disconnect(&me, &request, &grant).unwrap();
+    let signed = f.net.signed_disables.lock().unwrap();
+    assert_eq!(signed.iter().map(|s| s.1).collect::<Vec<_>>(), [30, 30]);
+}
+
+/// A retired Disconnect's nonce that another app's connection used is not taken once
+/// more on a read from before that: refused with the approval unused. Mutant: take
+/// it, as that read shows it free.
+#[test]
+fn a_nonce_seen_used_is_not_taken_on_a_late_read() {
+    let (f, request, link, choice) = Fixture::retired_at_30();
+    let me = b58(&id(ME));
+    let before = merge_fake_nonce(29, 31);
+    f.nonce_is(before);
+    let grant = f.quoted_grant(&link, &choice);
+    f.approve(&link, &choice, &grant).unwrap();
+    assert_eq!(f.net.update_nonces.lock().unwrap().last(), Some(&30));
+    let q = f.disconnect_quote(&me, &request).unwrap();
+    let grant = f.disconnect_grant(q.request, q.max_credits);
+    *f.net.stale_nonce.lock().unwrap() = Some(before);
+    let late = Err(ConnectError::Platform(PlatformError::Unavailable));
+    assert_eq!(f.disconnect(&me, &request, &grant), late);
+    assert!(f.disconnect_grant_unused(&grant));
+    *f.net.stale_nonce.lock().unwrap() = None;
+    f.disconnect(&me, &request, &grant).unwrap();
+    assert_eq!(f.net.signed_disables.lock().unwrap().last().unwrap().1, 32);
+}
+
+/// A connection that failed while another device's write used its nonce is past that
+/// one: on a read from before, the next is refused with its approval unused. Mutant:
+/// forget what the read after it showed.
+#[test]
+fn a_failed_connection_keeps_that_its_nonce_was_used() {
+    let f = Fixture::new();
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let grant = f.quoted_grant(&l, &c);
+    f.net.lose_updates.store(true, Ordering::SeqCst);
+    *f.net.after_update.lock().unwrap() = Some(Box::new(|net: &FakeConnect| {
+        net.nonces.lock().unwrap().insert(id(ME), 1);
+    }));
+    f.approve(&l, &c, &grant).unwrap_err();
+    f.net.lose_updates.store(false, Ordering::SeqCst);
+    let grant = f.quoted_grant(&l, &c);
+    *f.net.stale_nonce.lock().unwrap() = Some(0);
+    let late = Err(ConnectError::Platform(PlatformError::Unavailable));
+    assert_eq!(f.approve(&l, &c, &grant), late);
+    assert!(f.unused(&grant));
+    *f.net.stale_nonce.lock().unwrap() = None;
+    f.approve(&l, &c, &grant).unwrap();
+    assert_eq!(*f.net.update_nonces.lock().unwrap(), [1, 2]);
+}
+
+/// A connection whose outcome is not known is asked again at its own nonce, also
+/// once another device used a later one; of one that was never sent nothing is
+/// remembered. Mutants: forget the first; remember the second.
+#[test]
+fn a_connection_of_unknown_outcome_is_asked_again_at_its_own_nonce() {
+    for (failure, second) in [
+        (PlatformError::Timeout, 1),
+        (PlatformError::SignerUnavailable, 3),
+    ] {
+        let f = Fixture::new();
+        let (l, c) = (devnet(request()), Fixture::choice());
+        let g = f.quoted_grant(&l, &c);
+        *f.net.refuse_update.lock().unwrap() = Some(failure);
+        f.approve(&l, &c, &g).unwrap_err();
+        let later = merge_fake_nonce(0, 2);
+        f.net.nonces.lock().unwrap().insert(id(ME), later);
+        let g = f.quoted_grant(&l, &c);
+        f.approve(&l, &c, &g).unwrap();
+        assert_eq!(*f.net.update_nonces.lock().unwrap(), [1, second]);
+    }
+}
+
+/// A transfer right after a confirmed connection never takes its nonce, also
+/// when a read behind it still shows it free. Mutant: leave the floor.
+#[test]
+fn a_transfer_after_a_connection_is_past_its_nonce_on_a_late_read() {
+    let f = Fixture::new();
+    let me_b58 = b58(&id(ME));
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let g = f.quoted_grant(&l, &c);
+    f.approve(&l, &c, &g).unwrap();
+    *f.net.stale_nonce.lock().unwrap() = Some(0);
+    let amount = 100_000_000;
+    let q = f.transfer_quote(&me_b58, amount).unwrap();
+    let g = f.withdraw_grant(amount + q.fee_credits);
+    let _ = f.transfer_to_platform(&me_b58, &q.to, amount, &g);
+    assert!(!f.taken_by_platform(2), "signed past the connection's");
+}
+
+/// A connection signs on an identity no older than its nonce: while every read
+/// is older, nothing is signed and the approval stays unused. Mutant: sign on
+/// what the wallet's copy has.
+#[test]
+fn a_connection_signs_on_an_identity_as_recent_as_its_nonce() {
+    let f = Fixture::new();
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let g = f.quoted_grant(&l, &c);
+    *f.net.nonce_height.lock().unwrap() = 101;
+    assert_eq!(
+        f.approve(&l, &c, &g),
+        Err(ConnectError::Platform(PlatformError::Unavailable))
+    );
+    assert!(f.net.update_nonces.lock().unwrap().is_empty());
+    assert!(f.unused(&g));
+    *f.net.identity_height.lock().unwrap() = 101;
+    f.approve(&l, &c, &g).unwrap();
+    assert_eq!(*f.net.update_nonces.lock().unwrap(), [1]);
 }

@@ -163,6 +163,8 @@ export class SignFlow extends Model {
   returnFailed = false;
   busy = false;
   readonly grants: GrantModel;
+  /** The wallet whose approval was sent, and whose signed bytes are kept. */
+  #sentBy: string | null = null;
   #loads = 0;
   #startedLoad = false;
   #closed = false;
@@ -283,6 +285,7 @@ export class SignFlow extends Model {
     try {
       const got = await this.grants.withGrant(sheet.grant, this.walletId, (g) => {
         this.phase = "signing";
+        this.#sentBy = this.walletId;
         this.changed();
         return this.api.appSignApprove(this.walletId, this.linkId, g.id);
       });
@@ -330,7 +333,7 @@ export class SignFlow extends Model {
     this.retryFailed = false;
     this.changed();
     try {
-      const done = await this.api.appSignRetryBroadcast(this.walletId, this.linkId);
+      const done = await this.api.appSignRetryBroadcast(this.#sentBy ?? this.walletId, this.linkId);
       if (this.#closed) return;
       this.done = done;
       this.phase = "done";
@@ -401,7 +404,7 @@ export class SignFlow extends Model {
     this.#wait.clear();
     this.grants.cancel();
     signFlows.delete(this.linkId);
-    void this.api.appSignDismiss(this.linkId).catch(() => null);
+    void this.api.appSignDismiss(this.#sentBy ?? this.walletId, this.linkId).catch(() => null);
     this.onClose();
   }
 }

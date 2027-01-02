@@ -817,19 +817,19 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     disabledShort: "Disabled in Settings",
     notes: {
       coinjoinConversions: "Privacy risk: a coordinator can link mixed inputs.",
-      identityToPlatformAddresses: "Known defect (issue 1068): nonce race after an unconfirmed App Connect approval.",
+      identityToPlatformAddresses: "Not yet reviewed for mainnet.",
     },
     risks: {
       default: "This feature is experimental and has not completed a mainnet funds review. Real Dash on mainnet may be at risk.",
       protxSending: "Not yet cleared for mainnet (issue 438): ProRegTx and ProUpRegTx sends lock and spend masternode collateral (1,000+ DASH) and have not completed mainnet safety checks.",
       sharedMasternodeSends: "Not yet cleared for mainnet (issue 438): shared masternode sends lock collateral across participants and have not completed mainnet safety checks.",
       coinjoinConversions: "Known privacy risk: CoinJoin promotion checks denomination cover from counts rather than foreign prevout values, so a coordinator can link your mixed inputs on mainnet.",
-      identityToPlatformAddresses: "Known defect (issue 1068): after an unconfirmed App Connect approval, an identity transfer can reuse its nonce and be falsely reported as landed.",
+      identityToPlatformAddresses: "Not yet reviewed for mainnet: moving an identity's balance to a Platform address has not completed a mainnet funds review.",
       platformRegistration: "Not yet reviewed for mainnet: funding DashPay registration from Platform balance has not completed a mainnet funds review.",
       platformContactPayment: "Not yet reviewed for mainnet: paying contacts from Platform balance has not completed a mainnet funds review.",
       shieldedRemainderRecover: "Not yet reviewed for mainnet: recovering remaining funds from refused Shielded transfers has not completed a mainnet funds review.",
       ctxRequestPay: "Not yet reviewed for mainnet: CTX payment requests have not completed a mainnet funds review.",
-      walletConnect: "Experimental on mainnet: WalletConnect opens another path for App Connect approvals, which can interact with open issue 1068 and has not completed a mainnet funds review.",
+      walletConnect: "Experimental on mainnet: WalletConnect opens another path for App Connect approvals and has not completed a mainnet funds review.",
     },
     features: {
       protxSending: "Masternode registration and key-change sends",

@@ -14,17 +14,21 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, INITIAL_REVISION};
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::platform_value;
 use dpp::prelude::Identifier;
+use dpp::state_transition::StateTransition;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::system_data_contracts::dashpay_contract::ID as DASHPAY_ID;
+use dpp::version::PlatformVersion;
 use platform_wallet::{
     AutoAcceptProofSource, ContactInfoPublishOutcome, ContactRequest, PlatformWallet,
 };
 
+use super::super::app_connect::refused_unsent;
 use super::super::contacts::PrivateDetails;
 use super::super::errors::IdentityError;
 use super::super::profiles::{
@@ -95,7 +99,7 @@ pub(crate) trait RequestNet: Send + Sync {
         keys: Vec<IdentityPublicKey>,
         nonce: u64,
         signer: &VaultIdentitySigner,
-    ) -> impl Future<Output = Result<(), PlatformError>> + Send;
+    ) -> impl Future<Output = Result<(), UpdateFailed>> + Send;
     /// Publishes `owner`'s private details of `contact` as its
     /// `contactInfo` (DP2-04). platform-wallet saves them with the contact
     /// first, whatever the publish does, and defers it while the identity
@@ -131,6 +135,90 @@ pub(crate) trait RequestNet: Send + Sync {
         key: &IdentityPublicKey,
         signer: &VaultIdentitySigner,
     ) -> impl Future<Output = Result<(), PlatformError>> + Send;
+}
+
+/// Why an identity update did not come back confirmed.
+#[derive(Debug, Clone)]
+pub(crate) enum UpdateFailed {
+    /// It could not be made or signed, so none was sent.
+    NotSent(PlatformError),
+    /// Sending it or waiting for it failed: it may still execute, unless the
+    /// error says that Platform refused it ([`Self::unsent`]).
+    PossiblySent(PlatformError),
+}
+
+impl UpdateFailed {
+    /// Whether it can't execute: nothing was sent, or it was refused.
+    pub(crate) fn unsent(&self) -> bool {
+        match self {
+            Self::NotSent(_) => true,
+            Self::PossiblySent(e) => refused_unsent(e),
+        }
+    }
+
+    pub(crate) fn error(self) -> PlatformError {
+        match self {
+            Self::NotSent(e) | Self::PossiblySent(e) => e,
+        }
+    }
+}
+
+impl From<PlatformError> for UpdateFailed {
+    fn from(e: PlatformError) -> Self {
+        Self::PossiblySent(e)
+    }
+}
+
+/// An IdentityUpdate of `identity` at its next revision and exactly `nonce`,
+/// signed: the keys it adds and the ones it disables.
+async fn signed_update<S: Signer<IdentityPublicKey>>(
+    version: &PlatformVersion,
+    identity: &Identity,
+    master_key_id: KeyID,
+    (add, disable): (Vec<IdentityPublicKey>, Vec<KeyID>),
+    nonce: u64,
+    signer: &S,
+) -> Result<StateTransition, UpdateFailed> {
+    let internal = |detail| UpdateFailed::NotSent(PlatformError::Internal { detail });
+    let mut updated = identity.clone();
+    let revision = (identity.revision().checked_add(1))
+        .ok_or_else(|| internal("identity is at the last revision".into()))?;
+    updated.set_revision(revision);
+    IdentityUpdateTransition::try_from_identity_with_signer(
+        &updated,
+        &master_key_id,
+        add,
+        disable,
+        nonce,
+        0,
+        signer,
+        version,
+        None,
+    )
+    .await
+    .map_err(|e| internal(format!("sign identity update: {e}")))
+}
+
+/// Signs and sends an IdentityUpdate ([`signed_update`]) and waits for it. The
+/// wallet's own copy is left as it is.
+pub(crate) async fn update_identity<S: Signer<IdentityPublicKey>>(
+    sdk: &dash_sdk::Sdk,
+    identity: &Identity,
+    master_key_id: KeyID,
+    keys: (Vec<IdentityPublicKey>, Vec<KeyID>),
+    nonce: u64,
+    signer: &S,
+) -> Result<(), UpdateFailed> {
+    let version = sdk.version();
+    let transition = signed_update(version, identity, master_key_id, keys, nonce, signer).await?;
+    let result = transition
+        .broadcast_and_wait::<StateTransitionProofResult>(sdk, None)
+        .await;
+    let id = identity.id();
+    sdk.refresh_identity_nonce(&id).await;
+    let _ = sdk.get_identity_nonce(id, false, None).await;
+    result.map_err(PlatformError::from)?;
+    Ok(())
 }
 
 pub(crate) struct SdkRequests(pub(crate) Arc<dash_sdk::Sdk>);
@@ -218,38 +306,9 @@ impl RequestNet for SdkRequests {
         keys: Vec<IdentityPublicKey>,
         nonce: u64,
         signer: &VaultIdentitySigner,
-    ) -> Result<(), PlatformError> {
-        let id = identity.id();
-        let mut updated = identity.clone();
-        let revision =
-            identity
-                .revision()
-                .checked_add(1)
-                .ok_or_else(|| PlatformError::Internal {
-                    detail: "identity is at the last revision".into(),
-                })?;
-        updated.set_revision(revision);
-        let transition = IdentityUpdateTransition::try_from_identity_with_signer(
-            &updated,
-            &master_key_id,
-            keys,
-            Vec::new(),
-            nonce,
-            0,
-            signer,
-            self.0.version(),
-            None,
-        )
-        .await
-        .map_err(|e| PlatformError::Internal {
-            detail: format!("sign identity update: {e}"),
-        })?;
-        let result = transition
-            .broadcast_and_wait::<StateTransitionProofResult>(&self.0, None)
-            .await;
-        self.0.refresh_identity_nonce(&id).await;
-        let _ = self.0.get_identity_nonce(id, false, None).await;
-        result.map(|_| ()).map_err(PlatformError::from)
+    ) -> Result<(), UpdateFailed> {
+        let keys = (keys, Vec::new());
+        update_identity(&self.0, identity, master_key_id, keys, nonce, signer).await
     }
 
     async fn set_contact_info(
@@ -346,5 +405,52 @@ impl RequestNet for SdkRequests {
             )
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dpp::ProtocolError;
+    use dpp::address_funds::AddressWitness;
+    use dpp::platform_value::BinaryData;
+
+    use super::super::tests::{identity, keys};
+    use super::*;
+
+    /// A signer that refuses, as a locked vault's does.
+    #[derive(Debug)]
+    struct Refuses;
+
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for Refuses {
+        async fn sign(&self, _: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+            Err(ProtocolError::Generic("locked".into()))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            Err(ProtocolError::Generic("locked".into()))
+        }
+
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// An update whose signature was refused was never sent, whatever its error;
+    /// one whose sending failed may have been. Mutant: take every failure for
+    /// possibly sent.
+    #[tokio::test]
+    async fn an_update_that_could_not_be_signed_was_not_sent() {
+        let me = identity(1, keys(false), 0);
+        let version = PlatformVersion::latest();
+        let signed = signed_update(version, &me, 0, (Vec::new(), vec![3]), 1, &Refuses).await;
+        let failed = signed.unwrap_err();
+        assert!(matches!(failed, UpdateFailed::NotSent(_)), "{failed:?}");
+        assert!(failed.unsent());
+        assert!(!UpdateFailed::from(failed.error()).unsent());
     }
 }

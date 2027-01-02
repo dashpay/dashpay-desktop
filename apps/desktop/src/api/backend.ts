@@ -682,7 +682,7 @@ export interface Backend {
   appSignRetryBroadcast(walletId: string, linkId: string): Promise<SignDone>;
   appSignDeny(linkId: string): Promise<null>;
   appSignReturn(linkId: string): Promise<null>;
-  appSignDismiss(linkId: string): Promise<null>;
+  appSignDismiss(walletId: string, linkId: string): Promise<null>;
   /** What the native menus and the tray mirror. */
   shellSync(sync: ShellSync): Promise<null>;
   // Tools (U-05); `nodeInfo` above.

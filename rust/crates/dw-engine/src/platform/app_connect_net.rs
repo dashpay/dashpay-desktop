@@ -37,6 +37,7 @@ use super::app_connect_plan::{
     contract_facts_from_data_contract,
 };
 use super::errors::PlatformError;
+use super::requests::{self, UpdateFailed};
 use super::signers::VaultIdentitySigner;
 
 /// The response document's three values.
@@ -135,7 +136,7 @@ pub(crate) trait ConnectNet: Send + Sync {
         disable: Vec<KeyID>,
         nonce: u64,
         signer: &ConnectUpdateSigner,
-    ) -> impl Future<Output = Result<(), PlatformError>> + Send;
+    ) -> impl Future<Output = Result<(), UpdateFailed>> + Send;
     /// The identity's proved nonce state (low 40 bits: tip; upper 24 bits:
     /// past-window bitset; `0` if none stored yet) and the proved block height
     /// at which it was read.
@@ -381,41 +382,14 @@ impl ConnectNet for SdkConnect {
         disable: Vec<KeyID>,
         nonce: u64,
         signer: &ConnectUpdateSigner,
-    ) -> Result<(), PlatformError> {
-        let id = identity.id();
-        let mut updated = identity.clone();
-        let revision =
-            identity
-                .revision()
-                .checked_add(1)
-                .ok_or_else(|| PlatformError::Internal {
-                    detail: "identity is at the last revision".into(),
-                })?;
-        updated.set_revision(revision);
-        let transition = IdentityUpdateTransition::try_from_identity_with_signer(
-            &updated,
-            &master_key_id,
-            add,
-            disable,
-            nonce,
-            0,
-            signer,
-            self.0.version(),
-            None,
-        )
-        .await
-        .map_err(|e| PlatformError::Internal {
-            detail: format!("sign identity update: {e}"),
-        })?;
-        let result = transition
-            .broadcast_and_wait::<StateTransitionProofResult>(&self.0, None)
-            .await;
-        self.0.refresh_identity_nonce(&id).await;
-        let _ = self.0.get_identity_nonce(id, false, None).await;
-        if result.is_ok() {
-            let _ = wallet.identity().refresh_identity(&id).await;
+    ) -> Result<(), UpdateFailed> {
+        let keys = (add, disable);
+        let sent =
+            requests::update_identity(&self.0, identity, master_key_id, keys, nonce, signer).await;
+        if sent.is_ok() {
+            let _ = wallet.identity().refresh_identity(&identity.id()).await;
         }
-        result.map(|_| ()).map_err(PlatformError::from)
+        sent
     }
 
     async fn identity_nonce(&self, id: Identifier) -> Result<(u64, u64), PlatformError> {

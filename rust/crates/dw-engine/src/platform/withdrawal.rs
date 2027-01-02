@@ -85,6 +85,8 @@ use dpp::version::PlatformVersion;
 use dpp::withdrawal::{Pooling, min_withdrawal_amount_with_core_fee};
 use platform_wallet::PlatformWallet;
 
+use super::app_connect::{DisconnectNonceKind, HeldDisconnect};
+use super::app_sign::HeldNonce;
 use super::credit_costs::withdrawal_metered_bound;
 use super::credits::{
     WithdrawAmount, WithdrawOutcome, WithdrawQuote, Withdrawal, WithdrawalStatus,
@@ -387,6 +389,117 @@ pub(super) async fn ownership(
     Ok(owner)
 }
 
+/// Why a change of an identity's keys is not signed now ([`key_change_nonce`]).
+#[derive(Debug)]
+pub(super) enum KeyChangeWaits {
+    /// The write named `id` comes first: it may still arrive, or a person can
+    /// still send it.
+    For { id: String },
+    /// The nonce read lags behind what the wallet already signed or saw.
+    Behind,
+    /// What the wallet stores could not be read.
+    Unread(PlatformError),
+}
+
+impl From<PlatformError> for KeyChangeWaits {
+    fn from(e: PlatformError) -> Self {
+        Self::Unread(e)
+    }
+}
+
+/// The nonce a change of `id`'s keys from `revision` is signed at, for every flow
+/// that makes one: Platform's next one at the `state` it proved at `height`, or
+/// one below it, or the same, that another write of the wallet leaves open. Only
+/// one of the two can execute then, and Platform charges nothing for the other.
+/// In this order:
+/// - that of this record's own retired Disconnect, `own`, which it then replaces;
+/// - that of an earlier change of this session whose outcome isn't known;
+/// - that of a change kept in DashPay Sign for the same revision;
+/// - that of a withdrawal or transfer signed a while ago ([`NonceOwner::Open`]);
+/// - that of a retired Disconnect among `disconnects`.
+///
+/// It waits while a withdrawal, a transfer or a Disconnect may still arrive, while
+/// another request kept in DashPay Sign holds the nonce, and beside a change kept
+/// there for a later one. Nothing is signed or redeemed yet.
+pub(super) async fn key_change_nonce(
+    session: &NetworkSession,
+    wallet: WalletId,
+    id: Identifier,
+    revision: u64,
+    (state, height): (u64, u64),
+    (disconnects, own): (Vec<HeldDisconnect>, Option<u64>),
+) -> Result<u64, KeyChangeWaits> {
+    let mut own_free: Option<u64> = None;
+    let mut retired: Option<u64> = None;
+    let open = match ownership(session, wallet, id, state).await? {
+        NonceOwner::Free => None,
+        NonceOwner::Open(nonce) => Some(nonce),
+        NonceOwner::Pending { id } => return Err(KeyChangeWaits::For { id }),
+        NonceOwner::Behind => return Err(KeyChangeWaits::Behind),
+    };
+    let tip = state & IDENTITY_NONCE_VALUE_FILTER;
+    let next = tip.saturating_add(1);
+    for (held, name, kind) in disconnects {
+        match kind {
+            _ if !takes(state, held, id) => {
+                if held > tip {
+                    return Err(KeyChangeWaits::Behind);
+                }
+            }
+            DisconnectNonceKind::Pending => return Err(KeyChangeWaits::For { id: name }),
+            // A retired Disconnect can only use its nonce up, so the change may
+            // take it. On a read as recent as the one that retired it.
+            DisconnectNonceKind::Reserved {
+                observed_tip,
+                observed_height,
+            } => {
+                if observed_tip.is_none_or(|seen| tip < seen)
+                    || observed_height.is_none_or(|seen| height < seen)
+                {
+                    return Err(KeyChangeWaits::Behind);
+                }
+                if held <= next {
+                    own_free = own_free.or(own.filter(|k| *k == held));
+                    retired = Some(retired.map_or(held, |k| k.min(held)));
+                }
+            }
+        }
+    }
+    let earlier =
+        (session.withdrawal_nonces.key_change(id)).filter(|k| *k > tip || takes(state, *k, id));
+    if earlier.is_some_and(|k| !takes(state, k, id)) {
+        // A read from before it was signed.
+        return Err(KeyChangeWaits::Behind);
+    }
+    let mut kept = session.platform.app_sign.held_nonces(wallet, id);
+    // One past the window is taken once Platform's nonce has come closer.
+    kept.retain(|k| k.nonce > tip || takes(state, k.nonce, id));
+    let same_change = |k: &HeldNonce| k.revision.is_some() && k.revision == revision.checked_add(1);
+    let shared = own_free.or(earlier).or_else(|| {
+        let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= next);
+        changes.map(|k| k.nonce).min()
+    });
+    let nonce = shared.or(open).or(retired).unwrap_or(next);
+    // A new change beside one kept for a later nonce could be charged as well as
+    // that one. One that shares its nonce adds none to those approved already.
+    let waits = |k: &HeldNonce| {
+        if same_change(k) {
+            shared.is_none()
+        } else {
+            k.nonce == nonce
+        }
+    };
+    if let Some(k) = kept.iter().find(|k| waits(k)) {
+        let id = hex::encode(k.transition_hash);
+        return Err(KeyChangeWaits::For { id });
+    }
+    // One this session saw used is free only on a read from before that.
+    if !takes(state, nonce, id) || session.withdrawal_nonces.is_settled(wallet, id, nonce) {
+        return Err(KeyChangeWaits::Behind);
+    }
+    Ok(nonce)
+}
+
 /// Whether `row`, at a nonce too far past Platform's to be taken, is of a test
 /// network before it was started over: no answer about the one it was signed for
 /// is this old.
@@ -419,7 +532,12 @@ impl WithdrawalNonces {
         };
     }
 
-    /// The nonce of `id`'s last key change, used by now or not.
+    /// `id`'s last key change executed: nothing of it is open.
+    pub(super) fn key_change_done(&self, id: Identifier) {
+        self.key_change_unsent(id, None);
+    }
+
+    /// The nonce of `id`'s last key change that is not known to have executed.
     pub(super) fn key_change(&self, id: Identifier) -> Option<u64> {
         let all = (self.key_changes.lock()).unwrap_or_else(PoisonError::into_inner);
         all.get(&id).copied()
@@ -457,6 +575,14 @@ impl WithdrawalNonces {
     pub(super) fn unsettle(&self, wallet: WalletId, id: Identifier, nonce: u64) {
         let mut settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
         settled.remove(&(wallet, id, nonce));
+    }
+
+    /// Keeps that `nonce` is past where a read after a write at it, `state`, shows
+    /// it used, by that write or another.
+    pub(super) fn note_used(&self, id: Identifier, nonce: u64, state: u64) {
+        if nonce <= state & IDENTITY_NONCE_VALUE_FILTER && !takes(state, nonce, id) {
+            self.advance_floor(id, nonce);
+        }
     }
 
     pub(super) fn is_settled(&self, wallet: WalletId, id: Identifier, nonce: u64) -> bool {
@@ -688,12 +814,12 @@ pub(super) async fn nonce_for(
     {
         if takes(state, d_nonce, id) {
             match kind {
-                super::app_connect::DisconnectNonceKind::Pending => {
+                DisconnectNonceKind::Pending => {
                     return Err(CreditsError::MovePending {
                         id: transition_hash,
                     });
                 }
-                super::app_connect::DisconnectNonceKind::Reserved {
+                DisconnectNonceKind::Reserved {
                     observed_tip,
                     observed_height,
                 } => {

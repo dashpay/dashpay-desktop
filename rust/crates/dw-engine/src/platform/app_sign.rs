@@ -15,6 +15,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::Document;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
@@ -144,7 +145,8 @@ pub(super) struct HeldNonce {
 
 impl HeldNonce {
     /// `None` for a transition without an identity nonce (a batch and the
-    /// changes of a contract take one of the contract's).
+    /// changes of a contract take one of the contract's), or with one that Platform
+    /// never takes, whatever its newest.
     fn of(st: &StateTransition, transition_hash: [u8; 32]) -> Option<Self> {
         let nonce = match st {
             StateTransition::IdentityCreditTransfer(t) => t.nonce(),
@@ -157,14 +159,16 @@ impl HeldNonce {
             StateTransition::MasternodeVote(t) => t.nonce(),
             _ => return None,
         };
-        Some(Self {
-            transition_hash,
-            nonce,
-            revision: match st {
-                StateTransition::IdentityUpdate(t) => Some(t.revision()),
-                _ => None,
-            },
-        })
+        (1..=IDENTITY_NONCE_VALUE_FILTER)
+            .contains(&nonce)
+            .then(|| Self {
+                transition_hash,
+                nonce,
+                revision: match st {
+                    StateTransition::IdentityUpdate(t) => Some(t.revision()),
+                    _ => None,
+                },
+            })
     }
 }
 
@@ -932,15 +936,32 @@ pub(crate) async fn retry_broadcast_with_net(
     // re-broadcasting exact bytes the user already approved.
     let (_st, owner_id, transition_hash) =
         decode_unsigned_identity_transition(&link.transition_bytes)?;
+    let _refresh = session.after_spend(wallet_id, owner_id);
+    let locks = identity_locks(wallet_id, owner_id);
+    let _write_guard = locks.write.lock().await;
     let pending = session
         .platform
         .app_sign
         .get(wallet_id, transition_hash)
         .ok_or(SignError::NothingToRetry)?;
-    let _refresh = session.after_spend(wallet_id, owner_id);
+    broadcast_or_park(net, session, pending).await
+}
+
+/// The person closed the sheet of `link`: its signed bytes are sent no more, and
+/// its nonce is the next write's again. Waits for a send or a retry that runs. A
+/// request whose outcome isn't known stays marked so: asked again, it is approved
+/// anew and never answered `ac=stale`.
+pub(crate) async fn forget(
+    session: &NetworkSession,
+    wallet_id: WalletId,
+    link: &SignUri,
+) -> Result<(), SignError> {
+    let (_st, owner_id, transition_hash) =
+        decode_unsigned_identity_transition(&link.transition_bytes)?;
     let locks = identity_locks(wallet_id, owner_id);
     let _write_guard = locks.write.lock().await;
-    broadcast_or_park(net, session, pending).await
+    session.platform.app_sign.take(wallet_id, transition_hash);
+    Ok(())
 }
 
 async fn broadcast_or_park(
@@ -1073,6 +1094,12 @@ impl DashPay {
             retry_broadcast_with_net(&SdkSign(manager.sdk_arc()), &session, wallet_id, &link).await
         })
         .await
+    }
+
+    /// Drops the signed bytes of a `dashpay://sign` request whose sheet the person
+    /// closed ([`forget`]).
+    pub async fn app_sign_forget(&self, link: SignUri) -> Result<(), SignError> {
+        forget(&self.session, self.wallet_id, &link).await
     }
 }
 

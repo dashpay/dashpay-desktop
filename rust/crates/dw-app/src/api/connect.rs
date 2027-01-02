@@ -1140,10 +1140,16 @@ commands! {
         Ok(())
     }
 
-    /// Forgets the `dashpay://sign` request when its sheet closes.
-    #[facade()]
-    fn app_sign_dismiss(state, link_id: String) -> () {
-        state.shell.inbox.sign.forget(&link_id);
+    /// Forgets the `dashpay://sign` request whose sheet the person closed, and
+    /// the signed bytes of one that could not be sent.
+    #[facade("DashPay::app_sign_forget")]
+    fn app_sign_dismiss(state, wallet_id: String, link_id: String) -> () {
+        let links = &state.shell.inbox.sign;
+        let link = links.get(&link_id).filter(|l| l.started);
+        links.forget(&link_id);
+        if let Some(link) = link {
+            state.dashpay(&wallet_id).await?.app_sign_forget(link.uri).await?;
+        }
         Ok(())
     }
 }

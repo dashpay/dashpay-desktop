@@ -1483,6 +1483,26 @@ fn recent_withdrawals_of_a_wallet_gone_from_the_manager_do_not_panic() {
     );
 }
 
+/// A withdrawal takes the nonce after Platform's newest whatever a request kept
+/// in DashPay Sign or a change of the keys of unknown outcome holds: only one
+/// write at a nonce can execute. Mutant: sign past them.
+#[test]
+fn a_withdrawal_signs_at_the_next_nonce_beside_what_may_still_execute() {
+    use super::super::app_sign::HeldNonce;
+    let w = World::new(5 * DASH);
+    let next = (w.net.state() & IDENTITY_NONCE_VALUE_FILTER) + 1;
+    let kept = HeldNonce {
+        transition_hash: [1; 32],
+        nonce: next,
+        revision: None,
+    };
+    w.f.s.platform.app_sign.keep(w.f.wallet, id(ME), kept);
+    w.f.s.withdrawal_nonces.key_change_signed(id(ME), next);
+    let part = WithdrawAmount::Credits { credits: DASH };
+    w.withdraw(part, &w.f.grant(2 * DASH)).unwrap();
+    assert_eq!(nonce_of(&w.net.sent()[0]), next);
+}
+
 #[cfg(unix)]
 #[path = "withdrawal_tests/kill9.rs"]
 mod kill9;

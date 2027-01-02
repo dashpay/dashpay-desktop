@@ -22,7 +22,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
-use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
@@ -34,7 +33,6 @@ use dpp::system_data_contracts::dashpay_contract;
 use platform_wallet::changeset::KeyWithBreadcrumb;
 use platform_wallet::{AutoAcceptProofSource, ContactRequest, PlatformWallet, PlatformWalletError};
 
-use super::app_connect::refused_unsent;
 use super::balances::now_ms;
 use super::contacts::{Eligibility, RequestOutcome};
 use super::contacts_model::identifier;
@@ -58,7 +56,7 @@ use crate::{NetworkSession, WalletId};
 
 #[path = "requests_net.rs"]
 mod net;
-pub(super) use net::{RequestNet, SdkRequests};
+pub(super) use net::{RequestNet, SdkRequests, UpdateFailed, update_identity};
 
 /// One call's sides: one of the wallet's identities and another user.
 #[derive(Debug, Clone, Copy)]
@@ -810,105 +808,30 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
     }
 }
 
-/// The nonce an update of `identity`'s keys signs at, from its proved nonce
-/// `state` read at `height` (#1066): the next one, and never one another write
-/// of this wallet may still take. `credits.move_pending` while a transfer, a
-/// withdrawal or a Disconnect holds it; `platform.unavailable` on a read behind
-/// what this session signed or saw used. `credits.move_pending` also while a
-/// request approved in DashPay Sign that can still be sent again holds it: the
-/// update waits for it, as for the wallet's own transfer, and never signs past it.
+/// The nonce an update of `identity`'s keys signs at ([`key_change_nonce`]), from
+/// its proved nonce state and height `read` (#1066). `credits.move_pending` while
+/// another write comes first, `platform.unavailable` on a read behind what this
+/// session signed or saw used.
 ///
-/// An earlier key change of this session that may still execute shares its
-/// nonce, whatever revision it was made for, and so does one kept in DashPay Sign
-/// for the revision after `revision`: of those at one nonce only one can execute
-/// and be charged, so no more changes can be charged than the person had approved
-/// already. One kept there for a later nonce than the next is waited for, unless
-/// the update shares another's nonce. Else it takes the nonce of a withdrawal or
-/// transfer signed a while ago that is still open, or a retired Disconnect's that is
-/// still free, before the next one. Nothing is signed or redeemed yet.
+/// [`key_change_nonce`]: super::withdrawal::key_change_nonce
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
     identity: Identifier,
     revision: u64,
-    (state, height): (u64, u64),
+    read: (u64, u64),
 ) -> Result<u64, ContactError> {
-    use super::app_connect::{DisconnectNonceKind, pending_disconnects_for_identity};
-    use super::app_sign::HeldNonce;
-    use super::withdrawal::{NonceOwner, ownership, takes};
-    let nonces = &session.withdrawal_nonces;
-    let mut retired: Option<u64> = None;
-    let open = match ownership(session, wallet_id, identity, state).await? {
-        NonceOwner::Free => None,
-        NonceOwner::Open(nonce) => Some(nonce),
-        NonceOwner::Pending { id } => return Err(CreditsError::MovePending { id }.into()),
-        NonceOwner::Behind => return Err(PlatformError::Unavailable.into()),
-    };
-    let tip = state & IDENTITY_NONCE_VALUE_FILTER;
-    let nonce = tip.saturating_add(1);
-    for (held, id, kind) in pending_disconnects_for_identity(session, wallet_id, identity).await? {
-        match kind {
-            _ if !takes(state, held, identity) => {
-                if held > tip {
-                    return Err(PlatformError::Unavailable.into());
-                }
-            }
-            DisconnectNonceKind::Pending => {
-                return Err(CreditsError::MovePending { id }.into());
-            }
-            // A retired Disconnect can only use its nonce up, so the update may
-            // take it: only one of the two can execute. On a read as recent as
-            // the one that retired it.
-            DisconnectNonceKind::Reserved {
-                observed_tip,
-                observed_height,
-            } => {
-                if observed_tip.is_none_or(|seen| tip < seen)
-                    || observed_height.is_none_or(|seen| height < seen)
-                {
-                    return Err(PlatformError::Unavailable.into());
-                }
-                if held <= nonce {
-                    retired = Some(retired.map_or(held, |k| k.min(held)));
-                }
-            }
-        }
-    }
-    let earlier = nonces
-        .key_change(identity)
-        .filter(|k| *k > tip || takes(state, *k, identity));
-    if earlier.is_some_and(|k| !takes(state, k, identity)) {
-        // A read from before it was signed.
-        return Err(PlatformError::Unavailable.into());
-    }
-    let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
-    // One past the window is taken once Platform's nonce has come closer.
-    kept.retain(|k| k.nonce > tip || takes(state, k.nonce, identity));
-    let same_change = |k: &HeldNonce| k.revision.is_some() && k.revision == revision.checked_add(1);
-    let shared = earlier.or_else(|| {
-        let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= nonce);
-        changes.map(|k| k.nonce).min()
-    });
-    let nonce = shared.or(open).or(retired).unwrap_or(nonce);
-    // A new change beside one kept for a later nonce could be charged as well as
-    // that one. One that shares its nonce adds none to those approved already.
-    let waits = |k: &HeldNonce| {
-        if same_change(k) {
-            shared.is_none()
-        } else {
-            k.nonce == nonce
-        }
-    };
-    if let Some(k) = kept.iter().find(|k| waits(k)) {
-        return Err(CreditsError::MovePending {
-            id: hex::encode(k.transition_hash),
-        }
-        .into());
-    }
-    if !takes(state, nonce, identity) {
-        return Err(PlatformError::Unavailable.into());
-    }
-    Ok(nonce)
+    use super::withdrawal::{KeyChangeWaits, key_change_nonce};
+    let disconnects =
+        super::app_connect::pending_disconnects_for_identity(session, wallet_id, identity).await?;
+    let held = (disconnects, None);
+    key_change_nonce(session, wallet_id, identity, revision, read, held)
+        .await
+        .map_err(|e| match e {
+            KeyChangeWaits::For { id } => CreditsError::MovePending { id }.into(),
+            KeyChangeWaits::Behind => PlatformError::Unavailable.into(),
+            KeyChangeWaits::Unread(e) => e.into(),
+        })
 }
 
 /// The identity and its nonce from Platform as of one state: read at the same
@@ -1044,15 +967,17 @@ pub(super) async fn enable_keys(
     drop(signer);
     permit.finish(written.is_ok());
     drop(lease);
-    if let Err(e) = written {
-        if refused_unsent(&e) {
+    if let Err(failed) = written {
+        if failed.unsent() {
             nonces.key_change_unsent(identity, earlier);
         }
+        let e = failed.error();
         // Whether it landed despite that: Platform's word on the keys.
-        let (after, _) = match read_together(net, wallet, &pair).await {
+        let (after, (state, _)) = match read_together(net, wallet, &pair).await {
             Ok(read) => read,
             Err(_) => return Err(e.into()),
         };
+        nonces.note_used(identity, nonce, state);
         if !missing_dashpay_purposes(after.public_keys().values()).is_empty() {
             return Err(e.into());
         }
@@ -1063,6 +988,7 @@ pub(super) async fn enable_keys(
         return Ok(());
     }
     // Nothing else signed at it can execute any more.
+    nonces.key_change_done(identity);
     nonces.executed(wallet_id, identity, nonce);
     super::unconfirmed::forget(session, wallet_id, identity, nonce).await;
     keep_keys(wallet, &pair, index, current.revision() + 1, keys).await?;

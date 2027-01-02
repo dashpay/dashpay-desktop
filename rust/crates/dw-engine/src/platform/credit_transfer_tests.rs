@@ -618,7 +618,7 @@ fn a_deposit_beside_another_write_is_not_this_transfer() {
     assert_eq!(w.executed(), 0);
 }
 
-/// Its own mainnet flag (`identity_to_platform_addresses`, until #1068):
+/// Its own mainnet flag (`identity_to_platform_addresses`, until #3443):
 /// on mainnet, at a protocol with address funds, the quote and the
 /// transfer are refused before the identity, a read, a nonce or the grant,
 /// though the Platform addresses' sends are on there; a test network moves
