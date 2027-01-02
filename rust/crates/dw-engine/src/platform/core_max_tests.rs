@@ -1025,9 +1025,9 @@ fn mixed_max_plan_names_both_legs() {
 }
 
 /// The lock's input cap is the core leg's: a mixed leg of many
-/// denominations to Shielded goes as a move of mixed coins, which batches its own
-/// inputs, and its fee is bounded in lock-sized batches. A core leg past
-/// the cap still refuses, however few mixed coins ride along.
+/// denominations to Shielded goes as a move of mixed coins, which combines its
+/// own first. A core leg past the cap still refuses, however few mixed coins ride
+/// along.
 #[test]
 fn mixed_max_plan_caps_only_the_core_leg() {
     let bound = crate::fees::asset_lock_drain_fee;
@@ -1045,7 +1045,8 @@ fn mixed_max_plan_caps_only_the_core_leg() {
     )
     .unwrap();
     assert_eq!(plan.max.inputs as usize, cap + 11);
-    assert_eq!(plan.fee_duffs, bound(1) + bound(cap) + bound(10));
+    let combined = 100 * dw_coinjoin::recovery::sweep_size(cap + 10) as u64;
+    assert_eq!(plan.fee_duffs, bound(1) + combined + bound(1));
 
     let core: Vec<DrainCoin> = (0..cap as u32 + 1).map(|i| bip44(i, 1_000_000)).collect();
     let refused = core_max::plan(
@@ -1063,6 +1064,48 @@ fn mixed_max_plan_caps_only_the_core_leg() {
         ),
         "{refused:?}"
     );
+}
+
+/// A Max to Shielded promises what its steps bring: the mixed coins combined
+/// where they are more than one lock takes, then the move of what that left, each
+/// as it is planned when its turn comes, and the core coins' own lock.
+#[test]
+fn a_mixed_max_to_shielded_is_what_its_steps_bring() {
+    let cap = crate::platform::shielded_pool::MAX_LOCK_INPUTS;
+    let drained = |values: &[u64]| {
+        let coins: Vec<DrainCoin> = (0..)
+            .zip(values)
+            .map(|(i, value)| mixed_coin(i, *value))
+            .collect();
+        (crate::platform::shield_drain::plan_of_max(&coins, 0).unwrap()).duffs
+    };
+    for count in [1, 50, 51, 101, 120, 500, 501, 1_203] {
+        for value in [100_001, 1_000_010] {
+            let mixed = vec![value; count];
+            let rounds = dw_coinjoin::recovery::plan_consolidation(
+                &mixed,
+                crate::coinjoin::FEE_PER_KB,
+                dw_coinjoin::recovery::SWEEP_MAX_INPUTS,
+            );
+            let combined: Vec<u64> = rounds.iter().map(|c| c.amount).collect();
+            let arrives = match count <= cap {
+                true => drained(&mixed),
+                false => drained(&combined),
+            };
+            for core in [None, Some(300_000_000)] {
+                let coins = (core.iter().map(|value| bip44(0, *value)))
+                    .chain((0..).zip(&mixed).map(|(i, value)| mixed_coin(i, *value)))
+                    .collect();
+                let read = CoreCoins {
+                    coins,
+                    ..CoreCoins::default()
+                };
+                let plan = core_max::plan(read, 1, None).unwrap();
+                let own = core.map_or(0, |v| v - crate::fees::asset_lock_drain_fee(1));
+                assert_eq!(plan.duffs, arrives + own, "{count} coins of {value}");
+            }
+        }
+    }
 }
 
 /// A Max to Platform of `core` coins and `mixed` ones, swept first.

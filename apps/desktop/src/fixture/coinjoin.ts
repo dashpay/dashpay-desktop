@@ -9,7 +9,7 @@ import type { AppError } from "../api/generated/commands";
 import type { CoinJoinLimits, CoinJoinProgress, CoinJoinSession, CoinJoinSettings, CoinJoinState, CoinJoinStatus, CoinJoinStatusCode, CoinJoinStopReason, GrantPurposeSpec, MixedCoinsChunk, MixedCoinsConsolidationPlan, MixedCoinsResend, MixedCoinsSweepResult, ThemeName, Utxo } from "../api/generated/types";
 import type { Ctx, Handlers } from "./handlers";
 import type { FixtureGrant, FixtureWallet, World } from "./scenarios";
-import { LOCK_INPUT_FEE } from "./wallet";
+import { drainFee, LOCK_INPUT_FEE } from "./wallet";
 
 const DUFFS_PER_DASH = 100_000_000;
 
@@ -126,7 +126,6 @@ export function coinjoinStatusOf(world: World, w: FixtureWallet): CoinJoinStatus
   const confirmed = w.coins.filter((u) => u.confirmations > 0);
   const free = (least?: number) => confirmed.filter((u) => isCoinJoinCoin(world, u, least) && !u.userLocked);
   const held = (least?: number) => confirmed.filter((u) => isHeldCoinJoinCoin(world, u, least));
-  const coinsSum = (coins: Utxo[]) => coins.reduce((n, u) => n + u.amount, 0);
   /** Nothing where too little would arrive. */
   const movedSum = (coins: Utxo[]) => coinsSum(sweepChunks(coins, "wallet").flatMap((c) => c.coins));
   return {
@@ -245,7 +244,7 @@ function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk
     let fee = sweepFee(part.length);
     if (total > fee + SWEEP_MIN_COIN) {
       let amount = total - fee;
-      if (target === "return" && COINJOIN_LIMITS.denominations.includes(amount)) {
+      if (target !== "coinjoin" && COINJOIN_LIMITS.denominations.includes(amount)) {
         amount -= 1;
         fee += 1;
       }
@@ -253,6 +252,16 @@ function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk
     }
   }
   return out;
+}
+
+const coinsSum = (coins: Utxo[]) => coins.reduce((n, u) => n + u.amount, 0);
+
+/** What a move of `coins` to Shielded costs (core_max.rs `mixed_move_fee`): more than one lock takes are combined first. */
+export function mixedMoveFee(coins: Utxo[]): number {
+  if (coins.length === 0) return 0;
+  if (coins.length <= SHIELD_LOCK_INPUTS) return drainFee(coins.length);
+  const combined = sweepChunks(coins, "coinjoin").map((c) => ({ ...c.coins[0], amount: c.chunk.amount }));
+  return coinsSum(coins) - coinsSum(combined) + mixedMoveFee(combined);
 }
 
 interface CoinJoinDeps {

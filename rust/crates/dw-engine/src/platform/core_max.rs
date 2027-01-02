@@ -199,6 +199,25 @@ fn sweep(read: &mut CoreCoins) -> Sweep {
     Sweep { to_lock, stays }
 }
 
+/// What a move of the mixed coins `values` to Shielded costs: more than one lock
+/// takes are combined first, in as many rounds as that needs
+/// (`mixed_coins_consolidation_plan`).
+fn mixed_move_fee(values: &[u64]) -> u64 {
+    match values.len() {
+        0 => return 0,
+        n if n <= MAX_LOCK_INPUTS => return crate::fees::asset_lock_drain_fee(n),
+        _ => {}
+    }
+    let rounds = dw_coinjoin::recovery::plan_consolidation(
+        values,
+        crate::coinjoin::FEE_PER_KB,
+        dw_coinjoin::recovery::SWEEP_MAX_INPUTS,
+    );
+    let combined: Vec<u64> = rounds.iter().map(|c| c.amount).collect();
+    let arrives: u64 = combined.iter().sum();
+    values.iter().sum::<u64>() - arrives + mixed_move_fee(&combined)
+}
+
 /// The drain of `read` into a lock of at least `floor` duffs. Below the
 /// floor, `arriving_clears` is this plan of the final and arriving coins
 /// together, as if every arriving coin were final.
@@ -226,8 +245,8 @@ pub(crate) fn plan(
         false => Sweep::default(),
     };
     // The cap is the lock's, on the core leg and what the sweep returns to it.
-    // A mixed leg to Shielded goes as a move of mixed coins, which batches its
-    // own inputs: the fee bounds each leg apart, that one in lock-sized batches.
+    // A mixed leg to Shielded goes as a move of mixed coins, which combines its
+    // own first when they are more than a lock takes: each leg has its own fee.
     let (mixed_coins, core_coins): (Vec<&DrainCoin>, Vec<&DrainCoin>) =
         read.coins.iter().partition(|c| c.fully_mixed);
     let lock_inputs = core_coins.len() + sweep.to_lock.len();
@@ -246,13 +265,12 @@ pub(crate) fn plan(
     } else if mixed_coins.is_empty() {
         crate::fees::asset_lock_drain_fee(inputs)
     } else {
-        let batched = |n: usize| -> u64 {
-            (0..n)
-                .step_by(MAX_LOCK_INPUTS)
-                .map(|i| crate::fees::asset_lock_drain_fee((n - i).min(MAX_LOCK_INPUTS)))
-                .sum()
+        let core = match core_coins.len() {
+            0 => 0,
+            n => crate::fees::asset_lock_drain_fee(n),
         };
-        batched(mixed_coins.len()) + batched(core_coins.len())
+        let mixed: Vec<u64> = mixed_coins.iter().map(|c| c.value).collect();
+        core + mixed_move_fee(&mixed)
     };
     let duffs = total_duffs.saturating_sub(fee_duffs);
     if duffs < floor {

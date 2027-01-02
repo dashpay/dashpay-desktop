@@ -10,6 +10,7 @@
 //! more coins than one lock takes is first swept onto fresh addresses of its
 //! own CoinJoin account ([`plan_consolidation`]).
 
+use crate::denoms::is_denominated;
 use crate::planner::{P2PKH_INPUT_SIZE, P2PKH_OUTPUT_SIZE, compact_size_len, fee_for_size};
 
 /// Coins at or below this value are left behind: spending one costs as much.
@@ -40,10 +41,19 @@ pub fn plan_sweep(values: &[u64], fee_per_kb: u64) -> Vec<SweepChunk> {
     plan_sweep_chunked(values, fee_per_kb, SWEEP_MAX_INPUTS)
 }
 
-/// [`plan_sweep`] with at most `max_inputs` inputs per chunk.
+/// [`plan_sweep`] with at most `max_inputs` inputs per chunk. An output that would
+/// be a denomination, which the wallet then keeps for mixing, pays one duff more
+/// of fee instead.
 pub fn plan_sweep_chunked(values: &[u64], fee_per_kb: u64, max_inputs: usize) -> Vec<SweepChunk> {
     let order = largest_first(values, fee_per_kb);
-    priced(values, order.chunks(max_inputs.max(1)), fee_per_kb)
+    let mut chunks = priced(values, order.chunks(max_inputs.max(1)), fee_per_kb);
+    for chunk in &mut chunks {
+        if is_denominated(chunk.amount) {
+            chunk.amount -= 1;
+            chunk.fee += 1;
+        }
+    }
+    chunks
 }
 
 /// The consolidation round of a move to Shielded: every coin of `values`
@@ -111,6 +121,20 @@ mod tests {
         assert!(plan_sweep(&[14_800, 500], FEE).is_empty());
         // 3 bytes of compact size from 253 inputs on.
         assert_eq!(sweep_size(253) - sweep_size(252), P2PKH_INPUT_SIZE + 2);
+    }
+
+    /// What a sweep pays the Dash wallet is never a denomination, which no
+    /// ordinary payment would take. A consolidation stays in the CoinJoin account.
+    #[test]
+    fn a_sweep_pays_no_denomination() {
+        let fee = fee_for_size(FEE, sweep_size(2));
+        for denomination in crate::denoms::DENOMINATIONS {
+            let values = [denomination, fee];
+            let swept = &plan_sweep(&values, FEE)[0];
+            assert_eq!((swept.amount, swept.fee), (denomination - 1, fee + 1));
+            let combined = &plan_consolidation(&values, FEE, 500)[0];
+            assert_eq!((combined.amount, combined.fee), (denomination, fee));
+        }
     }
 
     /// The fewest chunks under the cap, balanced, every coin above the
