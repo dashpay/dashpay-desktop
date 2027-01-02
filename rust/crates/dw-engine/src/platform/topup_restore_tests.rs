@@ -30,7 +30,7 @@ use platform_wallet::{
     AssetLockFundingType, AssetLockStatus, PlatformWalletError, TrackedAssetLock,
 };
 
-use super::credits::{TopUpOutcome, TopUpState};
+use super::credits::{StuckTopUpFunding, TopUpOutcome, TopUpState};
 use super::errors::{CreditsError, PlatformError};
 use super::flows::{DispatchState, FlowKind};
 use super::lease::table::LeaseTable;
@@ -1006,6 +1006,11 @@ impl Fixture {
     /// The user's top-up. The peer it sees at its own look is gone before its
     /// lock is handed over.
     fn tops_up(&self) -> Result<TopUpOutcome, CreditsError> {
+        self.tops_up_with(&self.grant(DUFFS + COIN))
+    }
+
+    /// [`Self::tops_up`] under the approval `grant`.
+    fn tops_up_with(&self, grant: &str) -> Result<TopUpOutcome, CreditsError> {
         use dash_spv::EventHandler as _;
         let mut headers = dash_spv::BlockHeadersProgress::default();
         headers.update_target_height(COIN_AT);
@@ -1017,14 +1022,13 @@ impl Fixture {
         self.session.trust.note_masternodes_synced();
         let peer = "127.0.0.1:9".parse().unwrap();
         (self.session.hub).on_network_event(&dash_spv::network::NetworkEvent::PeerConnected(peer));
-        let grant = self.grant(DUFFS + COIN);
         let identity = dpp::prelude::Identifier::new(IDENTITY)
             .to_string(dpp::platform_value::string_encoding::Encoding::Base58);
         self.engine.block_on(async {
             let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
             assert_eq!(TopUpLib::funding_hold(&lib), None);
             assert!(!TopUpLib::no_peers(&lib));
-            topup::top_up(&self.session, self.wallet, &lib, &identity, DUFFS, &grant).await
+            topup::top_up(&self.session, self.wallet, &lib, &identity, DUFFS, grant).await
         })
     }
 
@@ -1039,10 +1043,15 @@ impl Fixture {
 
     /// Whether a top-up is listed as one that may have been sent.
     fn may_be_sent(&self) -> bool {
+        (self.listed().iter()).any(|t| t.state == DispatchState::MaybeSent && !t.running)
+    }
+
+    /// The top-ups whose outcome is open.
+    fn listed(&self) -> Vec<StuckTopUpFunding> {
         self.engine.block_on(async {
             let (_, lib) = PwLib::open(&self.session, self.wallet).await.unwrap();
             let listed = topup::stuck(&self.session, self.wallet, &lib).await;
-            (listed.unwrap().iter()).any(|t| t.state == DispatchState::MaybeSent)
+            listed.unwrap()
         })
     }
 
@@ -1110,6 +1119,44 @@ fn a_pass_leaves_a_top_up_alone_before_its_record_is_on_disk() {
     assert!(f.tracked().is_empty());
     assert_eq!((f.waiting(), f.free()), (Vec::new(), COIN));
     assert!(!f.may_be_sent());
+    f.stopped();
+}
+
+/// A top-up pressed again while one is still being prepared waits for it. It pays nothing
+/// under the approval of the first, and runs under one of its own.
+#[test]
+fn a_second_top_up_needs_an_approval_of_its_own() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, mpsc};
+    let f = ready_to_top_up(options());
+    let ((at, reached), (go, goes)) = (mpsc::channel(), mpsc::channel::<()>());
+    let (goes, first) = (Mutex::new(goes), AtomicBool::new(true));
+    (f.session.leases.stops).stop_at_record(move |durable| {
+        if !durable && first.swap(false, Ordering::SeqCst) {
+            at.send(()).unwrap();
+            goes.lock().unwrap().recv().unwrap();
+        }
+    });
+    let (approval, another) = (f.grant(DUFFS + COIN), f.grant(DUFFS + COIN));
+    let [one, same, other] = std::thread::scope(|t| {
+        let go = go;
+        let one = t.spawn(|| f.tops_up_with(&approval));
+        reached.recv_timeout(Duration::from_secs(120)).unwrap();
+        let listed = f.listed();
+        assert!(matches!(&listed[..], [t] if t.running), "{listed:?}");
+        let same = t.spawn(|| f.tops_up_with(&approval));
+        let other = t.spawn(|| f.tops_up_with(&another));
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!same.is_finished() && !other.is_finished(), "they wait");
+        go.send(()).unwrap();
+        [one, same, other].map(|run| run.join().unwrap().unwrap_err())
+    });
+    // Both had a lock signed, and no peer took it.
+    assert_eq!(one.code(), "platform.context_unavailable");
+    assert_eq!(other.code(), "platform.context_unavailable");
+    assert_eq!(same.code(), "platform.grant_invalid");
+    assert_eq!(f.listed(), []);
+    assert_eq!((f.waiting(), f.free()), (Vec::new(), COIN));
     f.stopped();
 }
 

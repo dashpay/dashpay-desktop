@@ -1700,6 +1700,7 @@ pub struct StuckTopUpFunding {
     pub identity: Option<String>,
     pub state: DispatchState,
     pub worked_on: Option<String>,
+    pub running: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -4424,7 +4425,9 @@ The shapes are in §3. What they mean, where the name does not say:
   top-up of this wallet funded is final and Platform's consumption of it unknown (`resolve_top_up`).
   **`StuckTopUpFunding`**: a step `stuck_top_up_fundings` lists; `identity_index` is `u32::MAX` for a step name it
   cannot parse and `identity` is `None` when the wallet holds no identity at that index; `worked_on` is its lock's
-  txid while the top-up that signed it runs. **`WithdrawQuote`**:
+  txid while the top-up that signed it runs; `running` is true from before it has a lock until it ended and wrote
+  down whether it sent nothing, and while `worked_on` is `None` too, `state` tells nothing of the outcome.
+  **`WithdrawQuote`**:
   the credits taken, the fee reserve in credits and the duffs expected (§2.8). **`WithdrawOutcome`**: `withdrawal` is
   the withdrawal document's id, as `withdrawals` lists it. **`Withdrawal`**: one withdrawal document; `to` is `None`
   when its script is no address of the network, `expected_duffs` when Platform's conversion refuses it.

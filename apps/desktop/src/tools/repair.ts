@@ -13,6 +13,7 @@ import { messageTable, t } from "../i18n";
 import { birthHeightFor, checkpointTime, SAFETY_MARGIN_SECS } from "../onboarding/birthHeight";
 import { askDownload, type DownloadApi } from "../app/downloadAnswer";
 import { failureText, Model } from "../onboarding/model";
+import { isPreparing } from "../dashpay/profile";
 import { REG_COPY } from "../dashpay/registration";
 import { forgetTopUp } from "../dashpay/topup";
 import { recordUnreadableText, unreadableWallet } from "../history/recordUnreadable";
@@ -641,8 +642,9 @@ export class RepairModel extends Model {
 
   /** The stuck top-ups with their identities' names; `null` when the read fails. */
   async #stuckTopUps(): Promise<StuckTopUp[] | null> {
-    const fundings = await this.api.creditsStuckTopUpFundings(this.walletId).catch(() => null);
-    if (fundings === null) return null;
+    const listed = await this.api.creditsStuckTopUpFundings(this.walletId).catch(() => null);
+    if (listed === null) return null;
+    const fundings = listed.filter((f) => !isPreparing(f));
     if (fundings.length === 0) return [];
     const identities = await this.api.identities(this.walletId).catch(() => []);
     return fundings.map((funding) => ({

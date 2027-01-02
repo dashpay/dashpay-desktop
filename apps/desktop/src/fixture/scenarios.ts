@@ -3077,7 +3077,7 @@ const SCENARIOS = {
   "dashpay-top-up-unused": (t) => withCredits(base(t), { pending: [topUpLock({ proved: true, consumptionUnknown: true })], proves: "unused" }),
   /** A top-up funding whose outcome is unknown: Repair resolves it (C7, D16). */
   "dashpay-top-up-stuck": (t) =>
-    withCredits(base(t), { stuck: [{ step: topUpStep(0, 1), identityIndex: 0, identity: IDENTITY.alice, state: "maybeSent", workedOn: null }] }),
+    withCredits(base(t), { stuck: [{ step: topUpStep(0, 1), identityIndex: 0, identity: IDENTITY.alice, state: "maybeSent", workedOn: null, running: false }] }),
   /** The next top-up's funding outcome is unknown: the sheet routes to Repair (T8, D16, D22). */
   "dashpay-top-up-lost": (t) => withCredits(base(t), { next: "broadcastUnknown" }),
   // DP6-02: withdrawals. Refusals the fixture does not model come from `&fail=credits_withdraw:<class>`.

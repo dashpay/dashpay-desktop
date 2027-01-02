@@ -736,20 +736,20 @@ pub(crate) async fn stuck<L: TopUpLib>(
     if !session.leases.journal_ready() || !session.leases.refresh_funding(wallet).await {
         return Err(PlatformError::Unavailable);
     }
-    let steps =
-        (session.leases.stuck_top_up_steps(wallet)).map_err(|_| PlatformError::Unavailable)?;
+    let steps = (session.leases.stuck_top_ups(wallet)).map_err(|_| PlatformError::Unavailable)?;
     let identities = lib.identities().await?;
     Ok((steps.into_iter())
-        .map(|(step, state)| {
-            let identity_index = step_index(&step);
+        .map(|s| {
+            let identity_index = step_index(&s.step);
             StuckTopUpFunding {
                 identity: identity_index
                     .and_then(|i| identity_at(&identities, i))
                     .cloned(),
                 identity_index: identity_index.unwrap_or(u32::MAX),
-                worked_on: (session.leases.lock_worked_on(wallet, &step)).map(|t| t.to_string()),
-                step,
-                state,
+                worked_on: s.worked_on.map(|t| t.to_string()),
+                running: s.running,
+                step: s.step,
+                state: s.state,
             }
         })
         .collect())
