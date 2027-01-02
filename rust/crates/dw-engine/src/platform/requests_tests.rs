@@ -173,23 +173,30 @@ pub(crate) struct FakeRequests {
 /// the keys.
 pub(crate) type KeyChange = (Identifier, u64, u64, Vec<IdentityPublicKey>);
 
-/// Drive's nonce state once `k` is taken at `state`: the newest, and above it
-/// a bit for each older one still missing.
-fn taken(state: u64, k: u64) -> u64 {
-    use dpp::identity::identity_nonce::{
-        IDENTITY_NONCE_VALUE_FILTER, IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES,
-    };
-    let (tip, missing) = (
-        state & IDENTITY_NONCE_VALUE_FILTER,
-        state >> IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES,
-    );
+/// Drive's nonce state once `k` is stored at `state` (0: none stored), by its own
+/// rule, or `None` where it refuses `k`: the newest, and above it a bit for each
+/// older one still missing. Written out here, not taken from what it tests.
+pub(crate) fn nonce_after(state: u64, k: u64) -> Option<u64> {
+    const WINDOW: u64 = 24;
+    let (tip, missing) = (state & 0xff_ffff_ffff, state >> 40);
     let (tip, missing) = if k > tip {
         let ahead = k - tip;
+        if ahead > WINDOW || (state == 0 && k >= WINDOW) {
+            return None;
+        }
         (k, (missing << ahead) | ((1 << (ahead - 1)) - 1))
     } else {
-        (tip, missing & !(1 << (tip - k - 1)))
+        let below = tip - k;
+        if k == 0 || below == 0 || below >= WINDOW || missing & (1 << (below - 1)) == 0 {
+            return None;
+        }
+        (tip, missing & !(1 << (below - 1)))
     };
-    tip | ((missing & 0xff_ffff) << IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)
+    Some(tip | ((missing & 0xff_ffff) << 40))
+}
+
+fn taken(state: u64, k: u64) -> u64 {
+    nonce_after(state, k).unwrap()
 }
 
 impl FakeRequests {
@@ -199,10 +206,10 @@ impl FakeRequests {
     pub(crate) fn land(&self, (id, nonce, revision, keys): KeyChange) -> bool {
         let mut nonces = self.nonces.lock().unwrap();
         let (state, height) = nonces.entry(id).or_insert((0, 1));
-        if !super::super::withdrawal::takes(*state, nonce, id) {
+        let Some(after) = nonce_after(*state, nonce) else {
             return false;
-        }
-        *state = taken(*state, nonce);
+        };
+        *state = after;
         *height += 1;
         self.charged.fetch_add(1, Ordering::SeqCst);
         let mut platform = self.platform.lock().unwrap();
@@ -2926,15 +2933,17 @@ fn enabling_keys_waits_for_a_kept_sign_request_at_its_nonce() {
 /// change for the same revision, or anything else), by its nonce (below, at or
 /// above the next one) and by an earlier key change of ours whose outcome is not
 /// known. Trying that one again takes its nonce; else a key change for the same
-/// revision is shared up to the next nonce and waited for above it. Anything else is
+/// revision is shared up to the next nonce and waited for above it, also where
+/// Platform would not take it yet: once the update is there, it does. Anything else is
 /// waited for at the nonce taken. Mutants: sign before the one above; wait for it
-/// where one of ours is tried again.
+/// where one of ours is tried again; sign before the one Platform does not take yet.
 #[test]
 fn enabling_keys_beside_each_kept_request() {
     use super::super::app_sign::HeldNonce;
     // Platform took 4, 6 and 7, so 5 is free and 8 is next.
     let state = taken(taken(4, 6), 7);
     let (below, next, above) = (5, 8, 9);
+    let (last, far) = (7 + 24, 7 + 25);
     let wait = Err("credits.move_pending");
     let table = [
         (None, Some(1), below, Ok(5)),
@@ -2943,6 +2952,14 @@ fn enabling_keys_beside_each_kept_request() {
         (None, None, below, Ok(8)),
         (None, None, next, wait),
         (None, None, above, Ok(8)),
+        (None, Some(1), last, wait),
+        (None, Some(1), far, wait),
+        (None, None, last, Ok(8)),
+        (None, None, far, Ok(8)),
+        (Some(8), Some(1), last, Ok(8)),
+        (Some(8), Some(1), far, Ok(8)),
+        (Some(5), Some(1), last, Ok(5)),
+        (Some(5), Some(1), far, Ok(5)),
         (Some(8), Some(1), below, Ok(8)),
         (Some(8), Some(1), next, Ok(8)),
         (Some(8), Some(1), above, Ok(8)),
@@ -2989,6 +3006,44 @@ fn enabling_keys_refuses_a_read_far_behind_an_earlier_try() {
     assert_eq!(Fixture::code(f.enable_keys(&grant)), "platform.unavailable");
     assert!(f.net.add_keys_nonces.lock().unwrap().is_empty());
     assert!(f.unused(&grant));
+}
+
+/// A free nonce 24 below Platform's newest is past use: it would be refused when
+/// Platform stores it. Whoever holds one, enabling signs at the next; at 23 it takes
+/// that one. Mutant: take it at 24.
+#[test]
+fn enabling_keys_takes_no_nonce_at_the_end_of_the_window() {
+    use super::super::app_sign::HeldNonce;
+    let at_23 = taken(4, 28);
+    let at_24 = taken(at_23, 29);
+    for (state, want) in [(at_23, 5), (at_24, 30)] {
+        for holder in ["ours", "kept", "Disconnect"] {
+            let f = Fixture::with_keys(keys(false), 10 * KEY_UPDATE_CREDITS);
+            f.net.nonces.lock().unwrap().insert(id(ME), (state, 9));
+            match holder {
+                "ours" => drop(f.s.withdrawal_nonces.key_change_signed(id(ME), 5)),
+                "kept" => {
+                    let kept = HeldNonce {
+                        transition_hash: [2; 32],
+                        nonce: 5,
+                        revision: Some(1),
+                    };
+                    f.s.platform.app_sign.keep(f.wallet, id(ME), kept);
+                }
+                _ => put_disconnect(
+                    &f,
+                    serde_json::Value::Null,
+                    serde_json::json!({
+                        "transition_hash": "", "nonce": 5, "observed_tip": 4,
+                        "observed_height": 9,
+                    }),
+                ),
+            }
+            f.enable_keys(&f.grant(KEY_UPDATE_CREDITS)).unwrap();
+            let signed = f.net.add_keys_nonces.lock().unwrap().clone();
+            assert_eq!(signed, [want], "{holder}");
+        }
+    }
 }
 
 /// A failed update whose keys are there proves nothing about its own nonce:
@@ -3071,16 +3126,38 @@ fn enabling_keys_beside_a_retired_disconnect_and_a_kept_request() {
         Some((same, 5)),
         Some((same, 8)),
         Some((same, 9)),
+        Some((same, 7 + 24)),
+        Some((same, 7 + 25)),
         Some((other, 5)),
         Some((other, 8)),
         Some((other, 9)),
     ];
     let table = [
-        (None, 5, [Ok(5), Ok(5), Ok(8), wait, wait, Ok(5), Ok(5)]),
-        (None, 8, [Ok(8), Ok(5), Ok(8), wait, Ok(8), wait, Ok(8)]),
-        (None, 9, [Ok(8), Ok(5), Ok(8), wait, Ok(8), wait, Ok(8)]),
-        (Some(8), 5, [Ok(8), Ok(8), Ok(8), Ok(8), Ok(8), wait, Ok(8)]),
-        (Some(5), 8, [Ok(5), Ok(5), Ok(5), Ok(5), wait, Ok(5), Ok(5)]),
+        (
+            None,
+            5,
+            [Ok(5), Ok(5), Ok(8), wait, wait, wait, wait, Ok(5), Ok(5)],
+        ),
+        (
+            None,
+            8,
+            [Ok(8), Ok(5), Ok(8), wait, wait, wait, Ok(8), wait, Ok(8)],
+        ),
+        (
+            None,
+            9,
+            [Ok(8), Ok(5), Ok(8), wait, wait, wait, Ok(8), wait, Ok(8)],
+        ),
+        (
+            Some(8),
+            5,
+            [Ok(8), Ok(8), Ok(8), Ok(8), Ok(8), Ok(8), Ok(8), wait, Ok(8)],
+        ),
+        (
+            Some(5),
+            8,
+            [Ok(5), Ok(5), Ok(5), Ok(5), Ok(5), Ok(5), wait, Ok(5), Ok(5)],
+        ),
     ];
     for (ours, disconnect, row) in table {
         for (kept, want) in kept.into_iter().zip(row) {

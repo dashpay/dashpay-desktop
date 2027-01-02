@@ -23,7 +23,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use super::super::flows::FlowKind;
 use super::super::journal_tests::id;
 use super::super::money_gate_tests::{FakePlatform, Proof, gate_session};
-use super::super::requests::tests::{Fixture, keys};
+use super::super::requests::tests::{Fixture, keys, nonce_after};
 use super::super::trust::TrustMode;
 use super::*;
 
@@ -409,7 +409,7 @@ impl FakeWithdrawals {
     }
 
     /// The nonce as Drive stores it: the newest, and a bit for each of the
-    /// 24 below it not yet used (`validate_identity_nonce_update`).
+    /// 24 below it not yet used ([`nonce_after`]).
     fn state(&self) -> u64 {
         let used = self.used.lock().unwrap();
         let tip = used.last().copied().unwrap_or(0);
@@ -422,7 +422,7 @@ impl FakeWithdrawals {
 
     /// Another identity-nonce write (a key update) executes at `nonce`.
     pub(crate) fn other_write(&self, nonce: u64) {
-        assert!(validate_identity_nonce_update(self.state(), nonce, id(ME)).is_valid());
+        assert!(nonce_after(self.state(), nonce).is_some());
         self.used.lock().unwrap().insert(nonce);
     }
 
@@ -457,8 +457,7 @@ impl FakeWithdrawals {
     /// refuses it.
     fn execute(&self, transition: &StateTransition, fee: u64) -> bool {
         if let StateTransition::IdentityCreditTransferToAddresses(t) = transition {
-            if !validate_identity_nonce_update(self.state(), t.nonce(), t.identity_id()).is_valid()
-            {
+            if nonce_after(self.state(), t.nonce()).is_none() {
                 return false;
             }
             let credits: u64 = t.recipient_addresses().values().sum();
@@ -477,7 +476,7 @@ impl FakeWithdrawals {
             return true;
         }
         let w = withdrawal_of(transition);
-        if !validate_identity_nonce_update(self.state(), w.nonce(), w.identity_id()).is_valid() {
+        if nonce_after(self.state(), w.nonce()).is_none() {
             return false;
         }
         self.used.lock().unwrap().insert(w.nonce());
