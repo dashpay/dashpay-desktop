@@ -177,6 +177,39 @@ fn a_first_scan_leaves_readable_whether_shielded_was_used() {
     assert_eq!(used(), Some(true));
 }
 
+/// What lets the next account be added on one device is found by a restore on
+/// another (docs/design/ACCOUNTS.md §4): a note that was already spent when
+/// the first pass found it marks the wallet as used.
+#[test]
+fn a_note_already_spent_at_the_first_pass_says_that_shielded_was_used() {
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let (session, wallet) = first_launch(&engine);
+    let note = platform_wallet::wallet::shielded::ShieldedNote {
+        position: 1,
+        cmx: [7; 32],
+        nullifier: [8; 32],
+        block_height: 9,
+        is_spent: false,
+        value: 5_000_000_000,
+        note_data: vec![0; 115],
+    };
+    let id = subwallet(wallet);
+    {
+        let mut store = hold_store(&engine, &session);
+        store.save_note(id, &note).unwrap();
+        assert!(store.mark_spent(id, &note.nullifier).unwrap());
+    }
+    engine.block_on(async {
+        let lib = pool::PwShielded::open(&session, wallet).await.unwrap();
+        pool::observe_rest(&lib, true, crate::events::unix_now())
+            .await
+            .unwrap();
+    });
+    let appdb = session.live().unwrap().appdb;
+    assert!(pool::had_notes(&appdb, wallet).unwrap());
+}
+
 /// A wallet that only ever received to its Shielded balance, or was restored
 /// here with Dash in it, has no operation of its own: the note a pass found
 /// says that it is used, at once and also once it is spent. That a pass found

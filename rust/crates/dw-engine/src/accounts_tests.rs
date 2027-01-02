@@ -66,6 +66,11 @@ impl Fx {
         self.engine.block_on(self.s.remove_wallet(id, wipe.id))
     }
 
+    /// Only `ids` count as read through from now on.
+    fn read_through(&self, ids: &[WalletId]) {
+        *self.s.accounts_read.lock().unwrap() = ids.iter().copied().collect();
+    }
+
     fn link(&self, id: WalletId) -> Option<(WalletId, u32)> {
         (self.s.wallet_info(&id).unwrap().account).map(|of| (of.wallet_id, of.index))
     }
@@ -191,6 +196,7 @@ fn an_account_past_a_restores_reach_is_refused() {
     let fx = Fx::new();
     let wallet = fx.import(ABANDON).unwrap();
     let accounts: Vec<_> = (0..3).map(|_| fx.add(wallet).unwrap()).collect();
+    fx.read_through(&accounts);
     assert!(matches!(fx.add(wallet), Err(EngineError::EmptyAccounts)));
     for context in [
         TransactionContext::Mempool,
@@ -200,8 +206,98 @@ fn an_account_past_a_restores_reach_is_refused() {
         assert!(matches!(fx.add(wallet), Err(EngineError::EmptyAccounts)));
     }
     fx.transaction(accounts[0], chain_locked());
-    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 4));
+    let fourth = fx.add(wallet).unwrap();
+    assert_eq!(fourth, fx.id_at(wallet, 4));
+    fx.read_through(&[fourth]);
     assert!(matches!(fx.add(wallet), Err(EngineError::EmptyAccounts)));
+}
+
+/// An account that isn't read through may have been used, so it is never the
+/// reason to call the last ones empty; offline none is.
+#[test]
+fn the_last_accounts_are_not_called_empty_before_each_is_read_through() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let accounts: Vec<_> = (0..3).map(|_| fx.add(wallet).unwrap()).collect();
+    assert!(matches!(
+        fx.add(wallet),
+        Err(EngineError::AccountsNotSynced)
+    ));
+    for missing in 0..3 {
+        let read: Vec<_> = (0..3)
+            .filter(|i| *i != missing)
+            .map(|i| accounts[i])
+            .collect();
+        fx.read_through(&read);
+        assert!(matches!(
+            fx.add(wallet),
+            Err(EngineError::AccountsNotSynced)
+        ));
+    }
+    // One before the last used doesn't matter.
+    fx.transaction(accounts[1], chain_locked());
+    let (fourth, fifth) = (fx.add(wallet).unwrap(), fx.add(wallet).unwrap());
+    fx.read_through(&[accounts[2], fourth, fifth]);
+    assert!(matches!(fx.add(wallet), Err(EngineError::EmptyAccounts)));
+}
+
+/// On a restored wallet they come back in order: two empty ones don't keep
+/// the used one after them, nor those after it, out of reach.
+#[test]
+fn a_used_account_after_empty_ones_is_reached() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let accounts: Vec<_> = (0..3).map(|_| fx.add(wallet).unwrap()).collect();
+    assert_eq!(accounts[2], fx.id_at(wallet, 3), "the screens' Account 4");
+    fx.transaction(accounts[2], chain_locked());
+    for index in 4..=6 {
+        assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, index));
+    }
+}
+
+/// The next account takes the lowest number that isn't here, so a number a
+/// removal left is filled first, whatever was used after it, and what comes
+/// after it stays in reach.
+#[test]
+fn a_gap_a_removal_left_is_filled_first_and_keeps_no_account_out_of_reach() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let mut accounts: Vec<_> = (0..3).map(|_| fx.add(wallet).unwrap()).collect();
+    fx.transaction(accounts[2], chain_locked());
+    accounts.extend((0..3).map(|_| fx.add(wallet).unwrap()));
+    fx.transaction(accounts[5], chain_locked());
+    for gone in [0, 2, 4] {
+        fx.remove(accounts[gone]).unwrap();
+    }
+    for back in [0, 2, 4] {
+        assert_eq!(fx.add(wallet).unwrap(), accounts[back]);
+    }
+    assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 7));
+}
+
+#[test]
+fn an_account_is_read_through_only_with_every_answer() {
+    use crate::accounts::read_to_now;
+    use crate::platform::{DashPayStatus, NoIdentityReason};
+    let none = |reason| DashPayStatus::NoIdentity { reason };
+    let absent = none(None);
+    assert!(read_to_now(Some(9), Some(9), true, Some(&absent)));
+    assert!(!read_to_now(None, Some(9), true, Some(&absent)), "offline");
+    assert!(!read_to_now(Some(9), None, true, Some(&absent)));
+    assert!(!read_to_now(Some(9), Some(8), true, Some(&absent)));
+    assert!(!read_to_now(Some(9), Some(9), false, Some(&absent)));
+    assert!(!read_to_now(Some(9), Some(9), true, None));
+    for reason in [
+        NoIdentityReason::WatchOnly,
+        NoIdentityReason::WaitingForSync,
+    ] {
+        assert!(!read_to_now(
+            Some(9),
+            Some(9),
+            true,
+            Some(&none(Some(reason)))
+        ));
+    }
 }
 
 /// What was known of an account when it closed still counts.
@@ -407,4 +503,12 @@ fn an_account_is_scanned_from_when_accounts_began() {
     let birth = |id| fx.s.wallet_info(&id).unwrap().birth_height;
     assert_eq!(birth(restored), Some(500));
     assert_eq!(birth(account), Some(0));
+    let undated = (fx.engine)
+        .block_on(fx.s.import_wallet(
+            Zeroizing::new(LEGAL.as_bytes().to_vec()),
+            Zeroizing::new(Vec::new()),
+            ImportOptions::default(),
+        ))
+        .unwrap();
+    assert_eq!(birth(fx.add(undated).unwrap()), Some(0), "never from now");
 }

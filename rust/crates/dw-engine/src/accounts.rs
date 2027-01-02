@@ -15,7 +15,8 @@ use dw_vault::accounts::MAX_ACCOUNT_INDEX;
 use crate::compat::ImportedState;
 use crate::gate::Lifecycle;
 use crate::keys::{AutoBackup, Checked, Origin};
-use crate::platform::shielded_pool::had_notes;
+use crate::platform::DashPayStatus;
+use crate::platform::shielded_pool::{had_first_scan, had_notes};
 use crate::{DashNetwork, EngineError, ImportOptions, NetworkSession, WalletId};
 
 /// dw-appdb setting (the account's local scope): `1:<wallet id>:<index>`.
@@ -145,7 +146,8 @@ impl NetworkSession {
     /// new: another device with the phrase may have used it.
     ///
     /// Errors: `NoAccounts` for a wallet that is an account, or whose phrase
-    /// isn't here; `EmptyAccounts` while it would be out of a restore's reach;
+    /// isn't here; `EmptyAccounts` while it would be out of a restore's reach,
+    /// or `AccountsNotSynced` while that may only seem so;
     /// `AccountLimit`; those of [`Self::import_wallet`].
     pub async fn add_account(
         self: &Arc<Self>,
@@ -177,6 +179,11 @@ impl NetworkSession {
                 }
             }
             if index > used + ACCOUNT_GAP {
+                for (_, id) in (1..index).zip(&ids).skip(used as usize) {
+                    if !this.read_through(*id).await? {
+                        return Err(EngineError::AccountsNotSynced);
+                    }
+                }
                 return Err(EngineError::EmptyAccounts);
             }
             this.add_account_at(&held, wallet, index, name, true).await
@@ -276,6 +283,27 @@ impl NetworkSession {
         Ok(mined || (self.identity_summaries(id)).is_ok_and(|found| !found.is_empty()))
     }
 
+    /// Whether all that [`Self::permanently_used`] goes by was read for
+    /// wallet `id` up to now, so that finding nothing says something. Only
+    /// for what a refusal says: nothing is taken for unused on its account.
+    async fn read_through(&self, id: WalletId) -> Result<bool, EngineError> {
+        #[cfg(test)]
+        if self.accounts_read.lock().unwrap().contains(&id) {
+            return Ok(true);
+        }
+        let tip = {
+            let tracker = self.hub.tracker();
+            (tracker.scanned_to()).filter(|_| !tracker.peers().is_empty())
+        };
+        let notes = self.appdb_op(move |db| had_first_scan(db, id)).await?;
+        Ok(read_to_now(
+            tip,
+            self.wallet_scan_height(&id),
+            notes,
+            self.dashpay_status_of(id).ok().as_ref(),
+        ))
+    }
+
     /// Before account `id` closes: what [`Self::permanently_used`] knows of
     /// it. A failure leaves it counted as unused, which only refuses more.
     pub(crate) async fn note_account_used(&self, id: WalletId) {
@@ -359,6 +387,20 @@ impl NetworkSession {
         });
         Ok(!older && self.accounts_of(id)?.is_empty())
     }
+}
+
+/// [`NetworkSession::read_through`] of the network's `tip` while connected and
+/// caught up, a wallet's `scanned` height, whether a pass read all of its
+/// Shielded notes, and its `status`.
+pub(crate) fn read_to_now(
+    tip: Option<u32>,
+    scanned: Option<u32>,
+    notes: bool,
+    status: Option<&DashPayStatus>,
+) -> bool {
+    tip.is_some_and(|tip| scanned.is_some_and(|height| height >= tip))
+        && notes
+        && matches!(status, Some(DashPayStatus::NoIdentity { reason: None }))
 }
 
 /// Tests: runs with the step a wallet's removal has just done ("wiped",

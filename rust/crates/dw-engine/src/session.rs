@@ -615,6 +615,9 @@ pub struct NetworkSession {
     /// Orders every write of "ask for my passphrase for every payment"
     /// with what the vault is told of it (`keys.rs`).
     pub(crate) payment_auth: tokio::sync::Mutex<()>,
+    /// Tests: the accounts that count as read through (`accounts.rs`).
+    #[cfg(test)]
+    pub(crate) accounts_read: std::sync::Mutex<std::collections::HashSet<WalletId>>,
     /// Per wallet, orders an Abandon's marks with a masternode operation's
     /// resend (MG-10 §1.10): an abandon holds it for writing from its plan
     /// through its marks, a resend for reading from its last mark check
@@ -1328,6 +1331,8 @@ impl NetworkSession {
             relock: Mutex::new(None),
             backups: Default::default(),
             payment_auth: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            accounts_read: std::sync::Mutex::default(),
             abandon_gates: Mutex::default(),
             seller_posts: Default::default(),
             pay_gates: Mutex::default(),

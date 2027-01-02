@@ -810,6 +810,37 @@ fn shown(
         .collect()
 }
 
+/// An added account is never taken for new: its identity is looked for as a
+/// restored wallet's is, and once found it counts as used for good, which
+/// lets the next account be added (docs/design/ACCOUNTS.md §4).
+#[test]
+fn an_accounts_identity_is_found_and_lets_the_next_be_added() {
+    for (identities, used) in [(vec![(ALICE, 0)], true), (vec![], false)] {
+        let dir = dw_testutil::private_tempdir();
+        let platform = Arc::new(Platform {
+            identities,
+            ..Platform::default()
+        });
+        let (engine, s) = session(dir.path(), platform);
+        let id = restore(&engine, &s);
+        start(&engine, &s);
+        let add = || engine.block_on(s.add_account(id, None));
+        let accounts: Vec<_> = (0..3).map(|_| add().unwrap()).collect();
+        wait_until("the last account's bring-up", || {
+            matches!(
+                s.dashpay_startup(&accounts[2]).unwrap().startup,
+                StartupStatus::Ready | StartupStatus::NoIdentity
+            )
+        });
+        assert_eq!(!shown(&s, accounts[2]).is_empty(), used);
+        let next = add();
+        match used {
+            true => assert!(next.is_ok(), "{next:?}"),
+            false => assert!(matches!(next, Err(EngineError::AccountsNotSynced))),
+        }
+    }
+}
+
 /// ROADMAP DP1-05: a restore into a fresh datadir shows the identity after
 /// the bring-up (pass 1) and its names and main name after the names pass
 /// (pass 2), which follows at once; nothing else runs.

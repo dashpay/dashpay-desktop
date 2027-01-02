@@ -8065,6 +8065,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "wallet_already_exists",
   "no_accounts",
   "empty_accounts",
+  "accounts_not_synced",
   "account_limit",
   "account_closed",
   "wallet",
