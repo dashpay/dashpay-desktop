@@ -22,8 +22,8 @@ export const accounts = {
     submit: "Add account",
     /** After it was added; `name` is "Account 2" or the user's name for it. */
     added: "{name} was added",
-    /** Refused: three accounts in a row were never used. */
-    empty: "Your last three accounts in this wallet are empty. Use one of them before you add another.",
+    /** Refused. They may still hold a Shielded or Platform balance, so they aren't called empty. */
+    empty: "None of your last three accounts in this wallet has a confirmed payment or a username yet. Use one of them before you add another.",
     /** Refused: the same, but they aren't all synced (or the app is offline), so it isn't known yet whether they were used. */
     notSynced: "Your last three accounts in this wallet aren't all synced yet, so one of them may have been used before. Keep them open and the app online until they are synced, then try again.",
     limit: "This wallet has all the accounts it can have.",

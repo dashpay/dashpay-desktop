@@ -63,7 +63,7 @@ test("a fourth empty account is refused in words", async ({ page }) => {
   }
   await page.getByTestId("settings-add-account").click();
   await page.getByTestId("settings-account-add").click();
-  await expect(page.getByTestId("settings-account-error")).toContainText("last three accounts in this wallet are empty");
+  await expect(page.getByTestId("settings-account-error")).toContainText("has a confirmed payment or a username yet");
 });
 
 test("a restored wallet says how its earlier accounts come back", async ({ page }) => {
