@@ -562,6 +562,9 @@ pub struct NetworkSession {
     /// load (`test_support::hold_close_fence`).
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) close_load_wait: std::sync::Mutex<Option<std::time::Duration>>,
+    /// Tests: how long a look at earlier payments may take.
+    #[cfg(test)]
+    pub(crate) look_limit: std::sync::Mutex<Option<std::time::Duration>>,
     /// Tests: the library cannot spend from the pool's key set
     /// (`shielded_pool::keyset_spends`).
     #[cfg(test)]
@@ -1294,6 +1297,8 @@ impl NetworkSession {
             gate: OpGate::default(),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             close_load_wait: Default::default(),
+            #[cfg(test)]
+            look_limit: Default::default(),
             #[cfg(test)]
             keyset_spends_off: Default::default(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
