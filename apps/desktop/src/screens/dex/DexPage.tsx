@@ -1178,7 +1178,7 @@ export function SellFlow({
   // Typed and parsed in DASH to the duff (`dash`); the captions under the field in the short form.
   const decimalDigits = useUi((s) => s.prefs.decimalDigits);
   const caption = useMemo(() => display({ unit: "dash", decimalDigits }, network), [decimalDigits, network]);
-  const units = useExternalUnits({ unit, shown: dash, caption, pricing, assetReady, available: funds.available, pending, held: funds.choice === "shielded" ? 0 : coreHeld, discreet, catalogPending, isMainnet: true });
+  const units = useExternalUnits({ unit, shown: dash, caption, pricing, assetReady, available: funds.available, pending, held: funds.choice === "shielded" ? 0 : (coreHeld ?? 0), discreet, catalogPending, isMainnet: true });
   /** A balance as From shows it: nothing while balances are hidden. */
   const held = (balance: number) => (discreet ? null : shown.briefWithUnit(balance));
   const duffs = exactOutput ? null : dashStringToDuffs(amountText);

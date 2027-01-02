@@ -1,6 +1,6 @@
 import { sendFromDash } from "../helpers";
 import { LANGS } from "../languageFit";
-import { HELD, placesOf, pressAsHeldChanges, setCore, shot, takesPresses } from "../sendHeld";
+import { HELD, placesOf, pressAsHeldChanges, pressesThroughChanges, pressWithoutFinger, setCore, shot, takesPresses } from "../sendHeld";
 import { expect, test, type Page } from "./base";
 import { PAYEE } from "../wallet";
 import { horizontalOverflow, openPhone, settle } from "./phone";
@@ -129,4 +129,33 @@ test("on Transfer what the held part moves takes no press just then", async ({ p
     expect(press.reached).toEqual([]);
   } else expect(press, "the iPhone's sheet grows upwards: Max stays, and its press counts").toEqual({ moved: 0, reached: ["transfer-max"] });
   await takesPresses(page, "transfer-max");
+});
+
+test("the first tap while Send opens counts", async ({ page }, info) => {
+  await openPhone(page, "pending-unproven", "light", "", info.project.name.startsWith("android") ? "android" : "ios");
+  await page.getByTestId("tab-money").tap();
+  await page.getByTestId("money-send").tap();
+  await page.getByTestId("pay-from-fold").tap();
+  await expect(page.getByTestId("pay-from-fold-sheet")).toBeVisible();
+});
+
+const tooMuchFromDash = async (page: Page, project: string) => {
+  await open(page, project);
+  await sendFromDash(page);
+  await type(page, "99");
+  await expect(notice(page)).toContainText("7499");
+};
+
+test("changes in a row hold a moved button back for a moment at most", async ({ page }, info) => {
+  await tooMuchFromDash(page, info.project.name);
+  const presses = await pressesThroughChanges(page, "pay-from-use-any", 4_000);
+  expect(presses.moves, "it moves each time").toBeGreaterThan(5);
+  expect(presses.swallowed).toBeLessThan(1_500);
+  expect(presses.counted).toBeGreaterThan(5);
+});
+
+test("a screen reader presses a moved button at once", async ({ page }, info) => {
+  await tooMuchFromDash(page, info.project.name);
+  expect(await pressWithoutFinger(page, "pay-from-use-any", 0)).toBeGreaterThan(0);
+  await expect(page.getByTestId("pay-from")).toHaveAttribute("data-source", "auto");
 });

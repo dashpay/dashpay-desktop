@@ -1,17 +1,22 @@
 // A figure that comes or goes late can move what is under it: a press aimed at where a button was lands on another one,
 // or on nothing it was meant for. For a moment what moved takes no press. What stays where it is takes every press as
-// before, and so does the keyboard, which goes by the focus.
+// before. So does a control that a key or a screen reader presses: they go by the control, not by where it is.
 
 import { Component } from "react";
 import { ARM_MS } from "./arm";
 
 /** What a press does something at once on; a text field takes one wherever it is. */
 const CONTROLS = "button, a, label, summary, [role='button'], input[type='checkbox'], input[type='radio']";
+/** The longest that changes in a row hold a control back, from the first of them (ms). The next ones do so again once
+ * `ARM_MS` passed without any. */
+export const LONGEST_MS = 1_200;
+/** A finger's click comes this soon after it lifts (ms), or not at all. */
+const CLICK_MS = 700;
 /** Less than this (px) moves nothing out from under a finger. */
 const STILL = 2;
 
 type Place = Pick<DOMRect, "top" | "left">;
-type Press = { control: Element | null; dropped: boolean; /** The changes there had been as it began. */ changes: number };
+type Press = { control: Element | null; dropped: boolean; /** The changes there had been as it began. */ changes: number; liftedAt?: number };
 
 const controlOf = (target: EventTarget | null): Element | null => (target as Element | null)?.closest?.(CONTROLS) ?? null;
 const placeOf = (e: Element): Place => e.getBoundingClientRect();
@@ -24,6 +29,8 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
   const presses = new Map<number, Press>();
   let lifted: number | null = null;
   let until = -Infinity;
+  let began = -Infinity;
+  let last = -Infinity;
   let changes = 0;
 
   const moved = (control: Element): boolean => {
@@ -42,7 +49,11 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
     presses.set(e.pointerId, { control, dropped, changes });
     if (dropped) drop(e);
   };
-  const up = (e: PointerEvent) => void (lifted = e.pointerId);
+  const up = (e: PointerEvent) => {
+    lifted = e.pointerId;
+    const press = presses.get(e.pointerId);
+    if (press) press.liftedAt = now();
+  };
   const cancel = (e: PointerEvent) => void presses.delete(e.pointerId);
   const click = (e: MouseEvent) => {
     if (e.detail === 0) return;
@@ -50,11 +61,16 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
     const press = id === null ? undefined : presses.get(id);
     if (!press) return;
     presses.delete(id!);
+    // A finger's click that never came (a drag): this one is no finger's.
+    if (press.liftedAt !== undefined && now() - press.liftedAt > CLICK_MS) return;
     // It began before the change and ends on another control: the one that came under it.
     if (press.dropped || (press.changes !== changes && controlOf(e.target) !== press.control)) drop(e);
   };
   // Who scrolls sees where things are.
-  const scrolls = () => void (until = -Infinity);
+  const scrolls = () => {
+    until = -Infinity;
+    was.clear();
+  };
 
   doc.addEventListener("pointerdown", down, true);
   doc.addEventListener("pointerup", up, true);
@@ -68,10 +84,15 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
     },
     changed(before: Map<Element, Place>) {
       // A change soon after another one goes on from where things were before the first.
-      if (now() >= until) was.clear();
+      const at = now();
+      if (at - last >= ARM_MS) {
+        began = at;
+        was.clear();
+      }
+      last = at;
       for (const [e, place] of before) if (!was.has(e)) was.set(e, place);
       for (const e of allOf(doc)) if (!was.has(e)) was.set(e, null);
-      until = now() + ARM_MS;
+      until = Math.min(at + ARM_MS, began + LONGEST_MS);
       changes += 1;
     },
     end() {
@@ -85,16 +106,35 @@ export function movedGuard(doc: Document, now = () => performance.now()) {
   };
 }
 
-/** Guards what moves as `said` changes: the words that came or went, `null` while the user's own choice decides them.
- * Drawn with those words, as it reads where everything is just before they are drawn: only a class is told then. */
-export class MovedGuard extends Component<{ said: string | null }> {
+/** What a change brings comes from more than one read: the words can change again this soon after it. */
+const FOLLOWS_MS = 5_000;
+
+interface Said {
+  /** The figure that comes and goes; `null` until it is read: what is drawn with its first reading is the screen opening. */
+  figure: number | null;
+  /** The words it is in; `null` while the user's own choice decides them. */
+  words: string | null;
+}
+
+/** Whether `next` is a change to guard: of the figure, or of the words soon after one (`since`, ms). */
+export function guards(last: Said, next: Said, since: number): "figure" | "words" | null {
+  if (last.figure === null || next.figure === null) return null;
+  if (last.figure !== next.figure) return "figure";
+  return last.words !== next.words && last.words !== null && next.words !== null && since < FOLLOWS_MS ? "words" : null;
+}
+
+/** Guards what moves as a figure that comes late changes. Drawn with the words it is in, as it reads where everything is just
+ * before they are drawn: only a class is told then. */
+export class MovedGuard extends Component<Said> {
   private guard: ReturnType<typeof movedGuard> | null = null;
+  private at = -Infinity;
   override componentDidMount() {
     this.guard = movedGuard(document);
   }
-  override getSnapshotBeforeUpdate(last: Readonly<{ said: string | null }>) {
-    const { said } = this.props;
-    return last.said === said || last.said === null || said === null ? null : (this.guard?.before() ?? null);
+  override getSnapshotBeforeUpdate(last: Readonly<Said>) {
+    const change = guards(last, this.props, performance.now() - this.at);
+    if (change === "figure") this.at = performance.now();
+    return change === null ? null : (this.guard?.before() ?? null);
   }
   override componentDidUpdate(_props: unknown, _state: unknown, before: Map<Element, Place> | null) {
     if (before) this.guard?.changed(before);

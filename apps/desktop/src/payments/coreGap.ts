@@ -14,10 +14,10 @@ import { COIN_FEE_DUFFS, type DashElsewhere } from "../dashpay/status";
 import { coinJoinMoney, inCoinJoinText } from "./coinJoinMoney";
 import { t } from "../i18n";
 
-/** What Home says is held in the Dash wallet; 0 while the balance is unread. */
-export function useCoreHeld(walletId: string): number {
+/** What Home says is held in the Dash wallet; `null` while the balance is unread. */
+export function useCoreHeld(walletId: string): number | null {
   const balance = useBalance(walletId).data;
-  return balance ? homeCoreExcludedPending(balance) : 0;
+  return balance ? homeCoreExcludedPending(balance) : null;
 }
 
 /** `duffs` as Home says it ("0.75 held"), or `null` where there is nothing to say. */

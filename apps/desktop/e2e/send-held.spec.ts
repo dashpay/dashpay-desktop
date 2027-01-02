@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { fixtureUrl, FUNCTIONAL_THEMES, sendFromDash, trackPageErrors } from "./helpers";
 import { dashWalletHolds } from "./sendFunds";
-import { HELD, holdsMore, placesOf, pressAsHeldChanges, setCore, shot, takesPresses } from "./sendHeld";
+import { HELD, holdsMore, placesOf, pressAsHeldChanges, pressesThroughChanges, pressWithoutFinger, setCore, shot, takesPresses } from "./sendHeld";
 import { PAYEE } from "./wallet";
 
 // Part of the Dash wallet is held until its payment confirms: Send names it where it names what is pending, with
@@ -196,4 +196,31 @@ test("on Transfer Max goes by the lower amount once it takes presses again", asy
   await expect(page.getByTestId("transfer-from")).toContainText("25.19");
   await takesPresses(page, "transfer-max");
   await expect(page.getByTestId("transfer-amount")).toHaveValue(/^25[.]1/);
+});
+
+const openTransfer = async (page: Page) => {
+  await page.goto(fixtureUrl("pending-unproven", "light"));
+  await page.getByTestId("hero").waitFor();
+  await page.getByTestId("shortcut-transfer").click();
+  await expect(page.getByTestId("transfer-from-gap")).toContainText("held");
+};
+
+test("the first press while Send opens counts", async ({ page }) => {
+  await page.goto(fixtureUrl("pending-unproven", "light"));
+  await page.getByTestId("sidebar-pay").click();
+  await page.getByTestId("pay-contacts").click();
+  await expect(page.getByTestId("pay-contacts")).toHaveAttribute("aria-expanded", "true");
+});
+
+test("changes in a row hold a moved button back for a moment at most", async ({ page }) => {
+  await openTransfer(page);
+  const presses = await pressesThroughChanges(page, "transfer-max", 4_000);
+  expect(presses.moves, "it moves each time").toBeGreaterThan(5);
+  expect(presses.swallowed).toBeLessThan(1_500);
+  expect(presses.counted).toBeGreaterThan(5);
+});
+
+test("a key and a screen reader press a moved button at once", async ({ page }) => {
+  await openTransfer(page);
+  expect(await pressWithoutFinger(page, "transfer-max", 0)).toBe(2);
 });

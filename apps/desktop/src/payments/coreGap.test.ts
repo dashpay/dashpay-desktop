@@ -125,7 +125,7 @@ describe("what Home says is held in the Dash wallet", () => {
     expect(heldText(0, () => "••••")).toBeNull();
     expect(heldText(1, () => "••••")).toBe("•••• held");
     set({ withheld: COIN, unread: true });
-    expect(useCoreHeld("w")).toBe(0);
+    expect(useCoreHeld("w")).toBeNull();
     expect(texts(5 * COIN, "send")).toBeNull();
     set({ withheld: COIN });
     expect(texts(null, "send")).toBeNull();

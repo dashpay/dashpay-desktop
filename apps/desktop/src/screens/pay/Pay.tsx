@@ -1545,7 +1545,7 @@ export function Pay({
     waits: !!externalFunds.waiting && externalFunds.choice !== "core",
     address: external?.address ?? null,
     pending: pendingCore,
-    held: externalFunds.choice === "shielded" ? 0 : heldCore,
+    held: externalFunds.choice === "shielded" ? 0 : (heldCore ?? 0),
   });
   const externalHold = !external ? null
     : network.kind !== "mainnet" ? t("pay.external.mainnetOnly")
@@ -1808,7 +1808,7 @@ export function Pay({
                 error: fieldError("amount"),
                 available: shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn,
                 pending: choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0,
-                held: choice !== "shielded" && advanced.coins === "any" ? heldCore : 0,
+                held: choice !== "shielded" && advanced.coins === "any" ? (heldCore ?? 0) : 0,
                 coins: shared ? "any" : advanced.coins,
                 subtractFee,
                 onSubtractFee: setSubtractFee,
@@ -1826,7 +1826,7 @@ export function Pay({
   return (
     <div ref={pageKeep}>
       <NotKept when={sheets.inFlight || shieldedSending || platformSendMayLand(walletId)} />
-      <MovedGuard said={advanced.coins === "any" ? `${heldCore} ${coreGapWords ?? ""}` : null} />
+      <MovedGuard figure={heldCore} words={advanced.coins === "any" ? (coreGapWords ?? "") : null} />
       <form ref={form} className="pay-form pay-panel card-l1" data-testid={contact === null ? "pay-address-form" : "pay-contact-form"} aria-label={t("pay.recipient.form")} onPointerDown={(e) => (setScanReview(false), changesAt(e))} onKeyDown={changesByKey} onInput={changes} onSubmit={(e) => {
         e.preventDefault();
         if (sheets.held || lookingAgain || waitsForShielded || asksBalance) return;

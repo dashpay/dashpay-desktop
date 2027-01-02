@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ARM_MS } from "./arm";
-import { movedGuard } from "./movedGuard";
+import { guards, LONGEST_MS, movedGuard } from "./movedGuard";
 
 class Control {
   constructor(public top: number, public left = 0) {}
@@ -149,9 +149,55 @@ describe("a press as something late moves the screen", () => {
     expect(s.fire("click", max, { pointerId: undefined })).toBe(false);
   });
 
+  it("is held back for a moment at most by changes in a row, and again by a later one", () => {
+    const max = new Control(100);
+    const s = screen(max);
+    let swallowed = 0;
+    for (let at = 0; at < 5_000; at += 100) {
+      s.change(() => (max.top += 18));
+      if (!s.press(max)) swallowed = at;
+      s.wait(100);
+    }
+    expect(swallowed).toBeLessThan(LONGEST_MS);
+    s.wait(ARM_MS);
+    s.change(() => (max.top += 18));
+    expect(s.press(max)).toBe(false);
+  });
+
+  it("by a screen reader counts, also after a finger's that was dropped and made no click", () => {
+    const max = new Control(100);
+    const s = screen(max);
+    s.change(() => (max.top += 18));
+    expect(s.fire("click", max, { pointerId: undefined }), "it comes without a finger").toBe(true);
+    s.down(max);
+    s.fire("pointerup", max);
+    s.wait(1_000);
+    s.change(() => (max.top += 18));
+    expect(s.fire("click", max, { pointerId: undefined })).toBe(true);
+  });
+
   it("is heard no more once it ends", () => {
     const s = screen(new Control(100));
     s.guard.end();
     expect(s.heard.size).toBe(0);
+  });
+});
+
+describe("what is guarded", () => {
+  const at = (figure: number | null, words: string | null = "") => ({ figure, words });
+  it("is a change of the figure, and not its first reading", () => {
+    expect(guards(at(null), at(0), Infinity)).toBeNull();
+    expect(guards(at(null), at(75, "0.75 held"), Infinity)).toBeNull();
+    expect(guards(at(75, "0.75 held"), at(null), Infinity)).toBeNull();
+    expect(guards(at(0), at(75, "0.75 held"), Infinity)).toBe("figure");
+    expect(guards(at(75, "0.75 held"), at(0), Infinity)).toBe("figure");
+  });
+
+  it("is a change of the words soon after it, and none that comes by itself or from the user's choice", () => {
+    expect(guards(at(0, "0.75 not available now"), at(0, ""), 1_000)).toBe("words");
+    expect(guards(at(0, "0.20 pending"), at(0, ""), 60_000)).toBeNull();
+    expect(guards(at(0, "0.20 pending"), at(0, null), 1_000)).toBeNull();
+    expect(guards(at(0, null), at(0, "0.20 pending"), 1_000)).toBeNull();
+    expect(guards(at(0), at(0), 1_000)).toBeNull();
   });
 });
