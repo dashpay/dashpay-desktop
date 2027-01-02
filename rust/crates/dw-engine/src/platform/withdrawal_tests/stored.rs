@@ -924,6 +924,33 @@ fn a_saved_success_wins_over_an_answer_from_before_it() {
     }
 }
 
+/// A key change waits for that no longer than an answer can be old: where Platform still
+/// shows the number open after an hour, it takes it. Mutant: wait for good.
+#[test]
+fn a_saved_success_holds_a_key_change_an_hour_at_most() {
+    for network in [crate::DashNetwork::Mainnet, crate::DashNetwork::Testnet] {
+        for (secs, waits) in [(HOUR - 60, true), (HOUR, false)] {
+            let w = World::on(network.clone(), 20 * DASH);
+            let before = w.net.snapshot();
+            drop(w.undelivered(false));
+            let k = nonce_of(&w.net.sent()[0]);
+            w.age(secs);
+            restart(&w);
+            let owner = ownership(&w.f.s, w.f.wallet, id(ME), before.0);
+            let want = if waits {
+                NonceOwner::Behind
+            } else {
+                NonceOwner::Open(k)
+            };
+            assert_eq!(
+                w.f.engine.block_on(owner).unwrap(),
+                want,
+                "{network:?} {secs}"
+            );
+        }
+    }
+}
+
 /// One that went through on a test network that was started over since is forgotten, and
 /// nothing is told of it; on mainnet, and where it may only be an old answer, it is told.
 /// Mutant: tell it always.
@@ -1084,18 +1111,26 @@ fn a_receipt_removes_no_open_record() {
     assert_eq!(w.done(), [false]);
 }
 
-/// The page's answer late or never: a second one of the session goes through as ever, and
-/// the record of the first waits for the next start.
+/// The page's answer late or never: a second one of the session goes through as ever, past
+/// the first one's number, also on an answer that shows that one open still, and the record
+/// of the first waits for the next start. Mutants: tell the first one again in its own
+/// session; sign where the answer shows room.
 #[test]
 fn a_late_or_lost_receipt_stops_no_second_one() {
-    for late in [false, true] {
+    for (late, older) in [(false, false), (true, false), (false, true), (true, true)] {
         let w = World::new(20 * DASH);
+        let before = w.net.snapshot();
         let Out::Withdrawal(first) = w.undelivered(false) else {
             unreachable!()
         };
         let (_, receipt) = first.with_receipt();
+        if older {
+            w.net.lag_for(before, 1);
+        }
         w.ask().unwrap();
         w.ask().unwrap();
+        let at: Vec<_> = w.net.sent().iter().map(nonce_of).collect();
+        assert_eq!(at, [at[0], at[0] + 1, at[0] + 2]);
         assert_eq!(w.done(), [true]);
         if late {
             let dp = w.f.s.dashpay(w.f.wallet);

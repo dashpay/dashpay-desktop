@@ -172,6 +172,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `DashPay::withdraw_quote` | dw-engine/src/platform/credits.rs | `credits_withdraw_quote` |
 | `DashPay::withdraw_to_platform` | dw-engine/src/platform/credits.rs | `credits_withdraw_to_platform` |
 | `DashPay::withdraw_to_platform_quote` | dw-engine/src/platform/credits.rs | `credits_withdraw_to_platform_quote` |
+| `DashPay::withdrawal_delivered` | dw-engine/src/platform/credits.rs | `credits_withdrawal_received` |
 | `DashPay::withdrawals` | dw-engine/src/platform/credits.rs | `credits_withdrawals` |
 | `Engine::block_on` | dw-engine/src/engine.rs | excluded (network): internal: for synchronous hosts |
 | `Engine::cancel_restore` | dw-engine/src/engine.rs | `cancel_restore` |
