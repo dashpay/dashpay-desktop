@@ -6,6 +6,20 @@ import { armed, authorize, openTransfer, transferSourceNotOffered, type Transfer
 // Max, confirm, in progress, done, failed and its pending lock or answer, and the sheet's own rows.
 // transfer.spec.ts runs each with its checks; a state ends where its screenshot is taken.
 
+/** Nothing that chooses Transfer's first route answers, not even whether Shielded is there. */
+export const UNREAD_BALANCES = "&hold=shielded_status&hold=shielded_sync_info&hold=platform_addresses";
+
+/** Opens Transfer before its balances are read and keeps it on the loading line: the 2 s after which it opens without
+ * them never end. */
+export async function openLoading(page: Page) {
+  await page.evaluate(() => {
+    const set = window.setTimeout.bind(window);
+    window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) => set(run, ms === 2_000 ? 2 ** 30 : ms, ...rest)) as typeof window.setTimeout;
+  });
+  await page.getByTestId("shortcut-transfer").click();
+  await expect(page.getByTestId("transfer-loading")).toBeVisible();
+}
+
 export interface TransferState {
   /** `<route>-<state>`: the screenshot's name without the theme. */
   id: string;
@@ -362,7 +376,7 @@ export const TRANSFER_STATES: TransferState[] = [
     go: async (page) => {
       await openTransfer(page, "coreToShielded");
       await expect(page.getByTestId("transfer-unavailable")).toHaveText(SYNCING);
-      await expect(page.getByTestId("transfer-amount")).toBeDisabled();
+      await expect(page.getByTestId("transfer-amount")).toBeEnabled();
       await expect(page.getByTestId("transfer-max")).toBeDisabled();
       await expect(page.getByTestId("transfer-continue")).toBeDisabled();
       expect(await callsOf(page, "shield_quote")).toBe(0);
@@ -972,9 +986,9 @@ export const TRANSFER_STATES: TransferState[] = [
     // The shortcut before Shielded and the Platform addresses are read: a loading line, no route yet.
     id: "loading",
     scenario: "funded",
-    extra: "&hold=shielded_status&hold=platform_addresses",
+    extra: UNREAD_BALANCES,
     go: async (page) => {
-      await page.getByTestId("shortcut-transfer").click();
+      await openLoading(page);
       await expect(page.getByTestId("transfer-loading")).toHaveText("Reading your balances…");
       await expect(page.getByTestId("transfer-unavailable")).toHaveCount(0);
     },

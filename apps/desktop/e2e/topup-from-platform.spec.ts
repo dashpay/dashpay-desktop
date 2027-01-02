@@ -3,6 +3,9 @@ import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 import { seriousAxeViolations } from "./axe";
 import { authorize, fixtureUrl, fontsReady, openTransfer, FUNCTIONAL_THEMES, trackPageErrors, type Theme } from "./helpers";
 
+/** Back on the form of a move of everything whose figures changed before it was signed. */
+const MOVE_CHANGED = "Your balance or the fee changed. Nothing was sent. Check the new figures, then continue.";
+
 // C-routes D-C3 (C3-8): the top-up sheet's "Pay with" on the fixture backend. Dash wallet is
 // chosen every time; Platform pays from the wallet's Platform addresses with Max, its confirm
 // copy and outcomes, a held top-up offering "Move to Dash wallet"; Shielded is listed and not
@@ -261,14 +264,13 @@ for (const theme of FUNCTIONAL_THEMES) {
     await moveConfirm(page);
     await topUpLands(page);
     await authorize(page, page.getByTestId("platform-move-go"));
-    await expect(page.getByTestId("platform-move-refusal")).toHaveText("What you can move changed. Review it again.");
-    await expect(page.getByTestId("platform-move-refused-back")).toBeVisible();
+    await expect(page.getByTestId("transfer-changed")).toHaveText(MOVE_CHANGED);
     expect(await page.evaluate(() => window.__dwFixture!.world.pending.platform!.activity.some((a) => a.kind === "moveToCore"))).toBe(false);
     await moveShot(page, theme, "exit-quote-changed");
     expect(await seriousAxeViolations(page)).toEqual([]);
-    // Back: a new quote, no longer the exit of anything.
-    await page.getByTestId("platform-move-refused-back").click();
-    await expect(page.getByTestId("platform-move-quote")).toBeVisible();
+    // Continue: a new quote, no longer the exit of anything, for an approval of its own.
+    await moveConfirm(page);
+    await expect(page.getByTestId("platform-move-go")).toBeEnabled();
     expect(errors).toEqual([]);
   });
 
@@ -280,7 +282,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await moveConfirm(page);
     await topUpLands(page);
     await authorize(page, page.getByTestId("platform-move-go"));
-    await expect(page.getByTestId("platform-move-refusal")).toHaveText("What you can move changed. Review it again.");
+    await expect(page.getByTestId("transfer-changed")).toHaveText(MOVE_CHANGED);
     expect(errors).toEqual([]);
   });
 
@@ -308,7 +310,7 @@ for (const theme of FUNCTIONAL_THEMES) {
       p.addresses = p.addresses.map((a) => (inputs.includes(a.address) ? { ...a, credits: String(BigInt(a.credits) / 2n) } : a));
     });
     await authorize(page, page.getByTestId("platform-move-go"));
-    await expect(page.getByTestId("platform-move-refusal")).toHaveText("What you can move changed. Review it again.");
+    await expect(page.getByTestId("transfer-changed")).toHaveText(MOVE_CHANGED);
     expect(errors).toEqual([]);
   });
 

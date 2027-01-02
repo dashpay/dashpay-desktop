@@ -295,12 +295,23 @@ impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
     rename_all_fields = "camelCase"
 )]
 pub enum WithdrawAmount {
-    /// The balance less the fee reserve.
+    /// The balance less the fee reserve; for quotes only.
     All,
     Credits {
         #[ts(type = "string")]
         #[serde(with = "crate::dto::credits")]
         credits: u64,
+    },
+    /// Everything as its quote showed it, to sign: what moves, and the cap
+    /// of the quote's grant. Anything else by then is
+    /// `credits.quote_changed`.
+    QuotedAll {
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        max_credits: u64,
     },
 }
 
@@ -309,6 +320,13 @@ impl From<WithdrawAmount> for engine::WithdrawAmount {
         match a {
             WithdrawAmount::All => engine::WithdrawAmount::All,
             WithdrawAmount::Credits { credits } => engine::WithdrawAmount::Credits { credits },
+            WithdrawAmount::QuotedAll {
+                credits,
+                max_credits,
+            } => engine::WithdrawAmount::QuotedAll {
+                credits,
+                max_credits,
+            },
         }
     }
 }
@@ -612,6 +630,15 @@ mod tests {
         );
         let a: WithdrawAmount = serde_json::from_str(r#"{"kind":"all"}"#).unwrap();
         assert_eq!(engine::WithdrawAmount::from(a), engine::WithdrawAmount::All);
+        let a: WithdrawAmount =
+            serde_json::from_str(r#"{"kind":"quotedAll","credits":"5","maxCredits":"6"}"#).unwrap();
+        assert_eq!(
+            engine::WithdrawAmount::from(a),
+            engine::WithdrawAmount::QuotedAll {
+                credits: 5,
+                max_credits: 6
+            }
+        );
         assert!(
             serde_json::from_str::<WithdrawAmount>(r#"{"kind":"credits","credits":5}"#).is_err()
         );

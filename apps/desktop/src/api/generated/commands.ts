@@ -273,6 +273,7 @@ import type {
   RestoreStatus,
   RevealedMasternodeKey,
   RevealedMnemonic,
+  ReviewedMove,
   RowKind,
   ScannedContactInfo,
   ScannerStart,
@@ -2960,9 +2961,10 @@ export function platformShieldQuote(walletId: string, amount: WithdrawAmount): P
 /**
  * Moves `amount` of the Platform addresses' credits into the wallet's
  * own shielded account in one step under `grant` (the quote's).
+ * `progress_id`: what `cancel_move_check` names it by.
  */
-export function platformShield(walletId: string, amount: WithdrawAmount, grant: string): Promise<PlatformShieldOutcome> {
-  return invoke<PlatformShieldOutcome>("platform_shield", { walletId, amount, grant });
+export function platformShield(walletId: string, amount: WithdrawAmount, grant: string, progressId: number | null): Promise<PlatformShieldOutcome> {
+  return invoke<PlatformShieldOutcome>("platform_shield", { walletId, amount, grant, progressId });
 }
 
 /**
@@ -3490,10 +3492,12 @@ export function shieldedMost(walletId: string, kind: ShieldedSpendKind): Promise
  * `purchase`: the payment a move to the Dash wallet is for.
  * `purpose` of any other: what is not said is a payment, refused while
  * the sync is not running (`platform.sync_not_ready`) before `grant` is
- * used, as a gift card's is.
+ * used, as a gift card's is. `reviewed`: what the user's own move showed,
+ * needed for one; a move that comes to anything else by now is
+ * `shielded.coins_changed`, its `grant` not used.
  */
-export function shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId: number | null, purchase: PurchaseIntent | null, purpose: MovePurposeName | null): Promise<ShieldedMoveOutcome> {
-  return invoke<ShieldedMoveOutcome>("shielded_move", { walletId, to, credits, grant, confirmUnrecorded, progressId, purchase, purpose });
+export function shieldedMove(walletId: string, to: ShieldedMoveTo, credits: string, grant: string, confirmUnrecorded: boolean, progressId: number | null, purchase: PurchaseIntent | null, purpose: MovePurposeName | null, reviewed: ReviewedMove | null): Promise<ShieldedMoveOutcome> {
+  return invoke<ShieldedMoveOutcome>("shielded_move", { walletId, to, credits, grant, confirmUnrecorded, progressId, purchase, purpose, reviewed });
 }
 
 /**
@@ -3501,6 +3505,14 @@ export function shieldedMove(walletId: string, to: ShieldedMoveTo, credits: stri
  */
 export function shieldedMoveFinish(walletId: string, id: string, grant: string, progressId: number | null): Promise<ShieldedMoveOutcome> {
   return invoke<ShieldedMoveOutcome>("shielded_move_finish", { walletId, id, grant, progressId });
+}
+
+/**
+ * Ends the move between balances `progress_id` names while it is still
+ * checked: `true` when nothing of it was signed, and nothing will be.
+ */
+export function cancelMoveCheck(walletId: string, progressId: number): Promise<boolean> {
+  return invoke<boolean>("cancel_move_check", { walletId, progressId });
 }
 
 /**
@@ -6277,7 +6289,7 @@ export type CommandArgs = {
   platform_addresses_sync: { walletId: string };
   platform_move_to_core_quote: { walletId: string; amount: WithdrawAmount };
   platform_shield_quote: { walletId: string; amount: WithdrawAmount };
-  platform_shield: { walletId: string; amount: WithdrawAmount; grant: string };
+  platform_shield: { walletId: string; amount: WithdrawAmount; grant: string; progressId: number | null };
   platform_move_to_core: { walletId: string; amount: WithdrawAmount; to: string; exitOf: string | null; grant: string; progressId: number | null; purpose: MovePurposeName | null };
   send_route_quote: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number };
   send_route_start: { walletId: string; source: SendRouteSource; recipient: string; amountDuffs: number; step1Credits: string; spendGrant: string; grant: string; confirmUnrecorded: boolean; acceptEarlier: Array<string> };
@@ -6340,8 +6352,9 @@ export type CommandArgs = {
   unshield_to_platform: { walletId: string; credits: string; to: string | null; grant: string; confirmUnrecorded: boolean; progressId: number | null; topUp: TopUpIntent | null };
   shielded_move_quote: { walletId: string; to: ShieldedMoveTo; credits: string };
   shielded_most: { walletId: string; kind: ShieldedSpendKind };
-  shielded_move: { walletId: string; to: ShieldedMoveTo; credits: string; grant: string; confirmUnrecorded: boolean; progressId: number | null; purchase: PurchaseIntent | null; purpose: MovePurposeName | null };
+  shielded_move: { walletId: string; to: ShieldedMoveTo; credits: string; grant: string; confirmUnrecorded: boolean; progressId: number | null; purchase: PurchaseIntent | null; purpose: MovePurposeName | null; reviewed: ReviewedMove | null };
   shielded_move_finish: { walletId: string; id: string; grant: string; progressId: number | null };
+  cancel_move_check: { walletId: string; progressId: number };
   shielded_move_dismiss: { walletId: string; id: string };
   stop_purchase_moves: { walletId: string; provider: string; order: string };
   shielded_moves: { walletId: string };
@@ -7011,6 +7024,7 @@ export type CommandResults = {
   shielded_most: ShieldedMost;
   shielded_move: ShieldedMoveOutcome;
   shielded_move_finish: ShieldedMoveOutcome;
+  cancel_move_check: boolean;
   shielded_move_dismiss: ShieldedMoveView;
   stop_purchase_moves: null;
   shielded_moves: Array<ShieldedMoveView>;
@@ -7682,6 +7696,7 @@ export const COMMANDS: Record<CommandName, string> = {
   shielded_most: "identity",
   shielded_move: "identity",
   shielded_move_finish: "identity",
+  cancel_move_check: "identity",
   shielded_move_dismiss: "identity",
   stop_purchase_moves: "identity",
   shielded_moves: "identity",

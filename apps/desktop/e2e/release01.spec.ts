@@ -1388,7 +1388,7 @@ test.describe("Shielded", () => {
       for (const route of ["coreToShielded", "shieldedToCore"] as const) {
         await openTransfer(page, route);
         await expect(page.getByTestId("transfer-unavailable")).toHaveText("Shielded is still syncing. Try again when it finishes.");
-        await expect(page.getByTestId("transfer-amount")).toBeDisabled();
+        await expect(page.getByTestId("transfer-amount")).toBeEnabled();
         await waits(["transfer-max", "transfer-continue"]);
         if (route === "shieldedToCore") await shot(page, `${theme}-shielded-syncing-disabled`);
         await page.getByTestId("transfer-cancel").click();

@@ -169,7 +169,12 @@ live: Array<boolean>,
 /**
  * The batch's size.
  */
-count: number, catchUp: boolean, } | { "kind": "walletLoadChanged", network: string, walletId: string, loaded: boolean, } | { "kind": "coinJoin", network: string, walletId: string, } | { "kind": "platform", network: string, walletId: string, change: PlatformChangeName, } | { "kind": "masternodes", network: string, } | { "kind": "leaseChanged", network: string, lease: Lease, } | { "kind": "lockProgress", network: string, progress: LockProgress, } | { "kind": "moveProgress", network: string, walletId: string, progressId: number, stage: MoveStage, status: MoveProgressStatus, } | { "kind": "appConnectProgress", network: string, walletId: string, request: string, step: ConnectStep, status: ConnectStepStatus, } | { "kind": "dispatchResolved", network: string, settled: DispatchSettled, } | { "kind": "dashPayNews", network: string, walletId: string, identity: string, events: Array<DashPayEventInfo>, more: number, } | { "kind": "governance", network: string, } | { "kind": "rates" } | { "kind": "backups", network: string, } | { "kind": "receiveAddressChanged", network: string, } | { "kind": "lockReconcileChanged", network: string, } | { "kind": "heldTransactionsReady", network: string, } | { "kind": "walletsChanged", network: string, };
+count: number, catchUp: boolean, } | { "kind": "walletLoadChanged", network: string, walletId: string, loaded: boolean, } | { "kind": "coinJoin", network: string, walletId: string, } | { "kind": "platform", network: string, walletId: string, change: PlatformChangeName, } | { "kind": "masternodes", network: string, } | { "kind": "leaseChanged", network: string, lease: Lease, } | { "kind": "lockProgress", network: string, progress: LockProgress, } | { "kind": "moveProgress", network: string, walletId: string, progressId: number, stage: MoveStage, status: MoveProgressStatus,
+/**
+ * Whether `cancelMoveCheck` may still end it: nothing of it is
+ * signed yet.
+ */
+canCancel: boolean, } | { "kind": "appConnectProgress", network: string, walletId: string, request: string, step: ConnectStep, status: ConnectStepStatus, } | { "kind": "dispatchResolved", network: string, settled: DispatchSettled, } | { "kind": "dashPayNews", network: string, walletId: string, identity: string, events: Array<DashPayEventInfo>, more: number, } | { "kind": "governance", network: string, } | { "kind": "rates" } | { "kind": "backups", network: string, } | { "kind": "receiveAddressChanged", network: string, } | { "kind": "lockReconcileChanged", network: string, } | { "kind": "heldTransactionsReady", network: string, } | { "kind": "walletsChanged", network: string, };
 
 export type ArtifactOutcome = { artifact: string, outcome: FlowOutcomeName, };
 
@@ -5032,6 +5037,12 @@ bip39Passphrase: string,
  */
 check: PhraseCheck, };
 
+/**
+ * What the review of the user's own move out of Shielded showed: the quote's
+ * `totalCredits`, `expectedDuffs` and `transitions`.
+ */
+export type ReviewedMove = { totalCredits: string, expectedDuffs: number | null, transitions: number, };
+
 export type RevokeCauseName = "lock" | "close" | "passphraseChange" | "walletRemoved" | "walletClosed";
 
 /**
@@ -7471,7 +7482,7 @@ export type WeightRange = { min: number, max: number, estimate: number, };
 
 export type WifiAnswer = "wait" | "downloadNow";
 
-export type WithdrawAmount = { "kind": "all" } | { "kind": "credits", credits: string, };
+export type WithdrawAmount = { "kind": "all" } | { "kind": "credits", credits: string, } | { "kind": "quotedAll", credits: string, maxCredits: string, };
 
 export type WithdrawOutcome = { credits: string, expectedDuffs: number | null,
 /**
