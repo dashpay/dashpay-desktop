@@ -6940,7 +6940,36 @@ fn an_abandoned_payment_a_chainlock_beat_stays_abandoned_when_redelivered() {
 #[test]
 fn an_abandoned_payment_a_chainlock_beat_stays_abandoned_after_a_restart_when_an_older_build_swept_it()
  {
-    let (_dir, engine, session, id, paid) = wallet_funded_unmined();
+    let (_dir, engine, session, id, (payment, change), total) = beaten_and_held_again();
+    let session = reopen(&engine, session);
+    assert!(abandoned(&engine, &session, id, payment.txid()));
+    change_stays_out_after_a_restart(&engine, &session, id, (change, total), "a restart after");
+}
+
+/// It is swept also while the library's own write does not end.
+#[test]
+fn a_beaten_payment_is_swept_again_while_the_store_is_behind() {
+    let (_dir, engine, session, id, (payment, change), _) = beaten_and_held_again();
+    let manager = session.manager().unwrap();
+    *session.hub.writes_wait.lock().unwrap() = Some(std::time::Duration::from_millis(300));
+    let writes = engine.block_on(manager.hold_event_writes());
+    let swept = session.resweep_chainlock_defeat(id, payment.txid());
+    engine.block_on(async { tokio::time::timeout(ONE_MINUTE, swept).await.unwrap() });
+    assert!(!held(&engine, &session, id).contains(&change));
+    drop(writes);
+}
+
+/// A payment a ChainLock beat and the user abandoned, which key-wallet holds again with its
+/// change and no mark that it was swept, and the total without that change.
+fn beaten_and_held_again() -> (
+    tempfile::TempDir,
+    Engine,
+    Arc<NetworkSession>,
+    WalletId,
+    (Transaction, OutPoint),
+    u64,
+) {
+    let (dir, engine, session, id, paid) = wallet_funded_unmined();
     let (a, b) = (OutPoint::new(paid.txid(), 0), OutPoint::new(paid.txid(), 1));
     let payment = send(
         &engine,
@@ -6996,10 +7025,7 @@ fn an_abandoned_payment_a_chainlock_beat_stays_abandoned_after_a_restart_when_an
         "key-wallet holds the change again"
     );
     unmark(&session);
-
-    let session = reopen(&engine, session);
-    assert!(abandoned(&engine, &session, id, payment.txid()));
-    change_stays_out_after_a_restart(&engine, &session, id, (change, total), "a restart after");
+    (dir, engine, session, id, (payment, change), total)
 }
 
 /// What an older build's sweep of a ChainLock-beaten, abandoned payment
@@ -8796,6 +8822,42 @@ fn a_chainlock_applied_before_the_claims_are_installed_beats_a_locked_payment() 
     engine.block_on(load).unwrap().unwrap();
     mined(&engine, &session, id, TIP, vec![paid]);
     assert!(held(&engine, &session, id).contains(&a), "A is credited");
+}
+
+const ONE_MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A wallet that the library has loaded opens while a write does not end, and the coin its unmined
+/// payment spends is not offered when the funding block is scanned.
+#[test]
+fn a_wallet_opens_with_its_claims_while_the_store_is_behind() {
+    let (_dir, engine, session, id, paid) = wallet_funded_unmined();
+    let a = OutPoint::new(paid.txid(), 0);
+    let coins = CoinSource::Outpoints(vec![a]);
+    let payment = send(&engine, &session, id, coins, COIN / 2, false);
+    mempool(&engine, &session, id, &payment);
+    wait_stored(&session, id, &[payment.txid()]);
+    let session = reopen(&engine, session);
+    engine.block_on(session.unload_wallet(id)).unwrap();
+    let manager = session.manager().unwrap();
+    *session.hub.writes_wait.lock().unwrap() = Some(std::time::Duration::from_millis(300));
+    let pause = Arc::new(crate::coins::TestPause::default());
+    let _release = crate::held_writes::ReleaseOnDrop(Arc::clone(&pause));
+    *session.hub.pause_spend_claims.lock().unwrap() = Some(Arc::clone(&pause));
+    let load = {
+        let s = Arc::clone(&session);
+        session.rt.spawn(async move { s.load_wallet(id).await })
+    };
+    eventually("the claims' pause", || {
+        pause.reached.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    let writes = engine.block_on(manager.hold_event_writes());
+    pause.release.notify_one();
+    let load = engine.block_on(async { tokio::time::timeout(ONE_MINUTE, load).await });
+    load.unwrap().unwrap().unwrap();
+    drop(writes);
+    mined(&engine, &session, id, TIP, vec![paid]);
+    assert!(!held(&engine, &session, id).contains(&a));
+    assert!(!spendable(&engine, &session, id, a));
 }
 
 /// A ChainLock of the winner's block applied while the wallet was closed,

@@ -1584,6 +1584,38 @@ fn a_stop_gives_up_on_news_that_is_never_stored() {
     assert!(listed());
 }
 
+/// The network is closed while a stop waits for that news: the stop ends at once, having
+/// changed nothing, and the close goes on.
+#[test]
+fn a_close_ends_a_stops_wait_for_the_news() {
+    let fx = Fx::new(Kind::Shield);
+    start_spv(&fx.engine, &fx.session);
+    let manager = fx.session.manager().unwrap();
+    let held = fx.engine.block_on(manager.hold_event_writes());
+    let (session, id, txid) = (Arc::clone(&fx.session), fx.id, fx.txid());
+    let own = BTreeSet::from([txid]);
+    let stop = fx.session.rt.spawn(async move {
+        let _guard = session.enter().await?;
+        let manager = session.manager()?;
+        (session.abandon_inner_funding(&manager, id, txid, &own, None, None)).await
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!stop.is_finished());
+    let session = Arc::clone(&fx.session);
+    let close = (fx.session.rt).spawn(async move { session.close().await });
+    let began = std::time::Instant::now();
+    let said = fx.engine.block_on(stop).unwrap();
+    assert!(
+        matches!(said, Err(crate::EngineError::NetworkNotOpen(_))),
+        "{said:?}"
+    );
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    let listed = fx.session.hub.history.get(&id, &txid).unwrap();
+    assert!(!listed.is_abandoned());
+    drop((manager, held));
+    fx.engine.block_on(close).unwrap();
+}
+
 /// The ChainLock names another block at the height of a stopped lock's own: it stays
 /// stopped, and Repair lists it. `stored`: its record is stored as ChainLocked, and the
 /// app is opened again.

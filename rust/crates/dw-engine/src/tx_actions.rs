@@ -4081,7 +4081,8 @@ impl NetworkSession {
     /// Waits until the library has no news of a block on its way into the store, and keeps
     /// the next ones out while this lives. That is one write of at most 512 events, also in a
     /// long rescan. The caller holds the wallet's guards, as it does for its own write to the
-    /// same file, so the wait has an end: after [`WRITES_WAIT`] nothing is changed.
+    /// same file, so the wait has an end: after [`WRITES_WAIT`], or once the session closes,
+    /// nothing is changed.
     pub(crate) async fn event_writes(
         &self,
         manager: &Manager,
@@ -4090,9 +4091,24 @@ impl NetworkSession {
         let wait = self.hub.writes_wait.lock().unwrap().unwrap_or(WRITES_WAIT);
         #[cfg(not(test))]
         let wait = WRITES_WAIT;
-        tokio::time::timeout(wait, manager.hold_event_writes())
-            .await
+        (self.while_open(tokio::time::timeout(wait, manager.hold_event_writes())))
+            .await?
             .map_err(|_| EngineError::StoreBehind)
+    }
+
+    /// [`Self::event_writes`] for a change that keeps spent coins from being offered: it is
+    /// made also when the wait ends. News stored after it can put a coin back into the file;
+    /// the next load makes the change again.
+    pub(crate) async fn event_writes_or_none(
+        &self,
+        manager: &Manager,
+        wallet: WalletId,
+    ) -> Option<impl Send + use<>> {
+        let writes = self.event_writes(manager).await;
+        if let Err(e) = &writes {
+            tracing::warn!(%wallet, error = %e, "a change of the wallet's coins does not wait for the library's writes");
+        }
+        writes.ok()
     }
 
     /// [`Self::abandon_inner`] up to the rescan: the rewind is recorded,
@@ -6992,7 +7008,7 @@ impl NetworkSession {
         let Ok(manager) = self.manager() else {
             return;
         };
-        let _writes = manager.hold_event_writes().await;
+        let _writes = self.event_writes_or_none(&manager, wallet).await;
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         let Some(info) = wm.get_wallet_info_mut(&wallet.0) else {

@@ -1021,6 +1021,12 @@ fn overtaken(with_change: bool, stopped: bool) {
     let signing = engine.block_on(session.coin_fence(id)).unwrap();
     assert_eq!(settled(), open, "another payment may be signed now");
     drop(signing);
+    let manager = session.manager().unwrap();
+    *session.hub.writes_wait.lock().unwrap() = Some(std::time::Duration::from_millis(300));
+    let writes = engine.block_on(manager.hold_event_writes());
+    assert_eq!(settled(), open, "the library still writes");
+    assert!(tracked(&engine, &session, id, lock.txid()));
+    drop(writes);
     assert_eq!(settled(), Some(DispatchState::NotSent));
     assert!(!tracked(&engine, &session, id, lock.txid()));
 }

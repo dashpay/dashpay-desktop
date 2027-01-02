@@ -885,6 +885,57 @@ fn a_locked_payment_stays_sent_and_waits_for_its_lock_again_after_the_upgrade() 
     engine.block_on(engine.shutdown()).unwrap();
 }
 
+/// The change of a payment that waits for its lock again after the upgrade, kept or given up
+/// before, is out of the total until that lock is heard.
+#[test]
+fn the_change_of_a_payment_that_waits_for_its_lock_is_pending_after_the_upgrade() {
+    use platform_wallet::key_wallet_manager::WalletEvent;
+
+    let wallet: crate::WalletId = LOCKED_IN.parse().unwrap();
+    for given_up in [false, true] {
+        let (_tmp, root, sent, lock) = folder_with_a_locked_payment(true);
+        if given_up {
+            let app = rusqlite::Connection::open(root.join("regtest").join("app.sqlite")).unwrap();
+            app.execute(
+                "INSERT INTO settings_kv (scope, key, value) VALUES (?1, ?2, ?3)",
+                [
+                    wallet.to_string(),
+                    format!("abandoned:{}", sent.txid()),
+                    dashcore::consensus::encode::serialize_hex(&sent),
+                ],
+            )
+            .unwrap();
+        }
+        let engine = engine(&root);
+        let session = open(&engine).expect("the 1.0 folder upgrades and opens");
+        let shown = || {
+            session.hub.settle_rereads();
+            let b = session.balances(&wallet).unwrap().unwrap();
+            (b.total, b.withheld)
+        };
+        let (rest, change) = (200_000_000, 59_977_400);
+        assert_eq!(shown(), (rest, change), "given up: {given_up}");
+        let manager = session.manager().unwrap();
+        let (balance, account_balances) = engine.block_on(async move {
+            use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+            let wm = manager.wallet_manager_arc();
+            let wm = wm.read().await;
+            let info = &wm.get_wallet_info(&wallet.0).unwrap().core_wallet;
+            (info.balance(), info.account_balances())
+        });
+        (session.hub).apply_wallet_event(&WalletEvent::TransactionInstantLocked {
+            wallet_id: wallet.0,
+            txid: sent.txid(),
+            instant_lock: lock,
+            balance,
+            account_balances,
+        });
+        assert_eq!(shown(), (rest + change, 0), "given up: {given_up}");
+        drop(session);
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
 /// Whether the settings still name [`LOCKED`] as waiting for its lock.
 fn waits_for_its_lock(session: &crate::session::NetworkSession, wallet: crate::WalletId) -> bool {
     let db = Arc::clone(&session.live().unwrap().appdb);
