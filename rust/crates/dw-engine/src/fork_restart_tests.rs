@@ -1095,6 +1095,24 @@ impl Fx {
         .unwrap();
     }
 
+    /// Whether the next payment to its recipient asks about it.
+    fn is_asked_about(&self) -> bool {
+        let own = own_scripts(&self.engine, &self.session, self.id);
+        let theirs = (self.p.output.iter()).find(|o| !own.contains(&o.script_pubkey));
+        let regtest = dashcore::Network::Regtest;
+        let to = dashcore::Address::from_script(&theirs.unwrap().script_pubkey, regtest).unwrap();
+        let to = crate::platform::abandoned_payment::To {
+            addresses: vec![to],
+            ..Default::default()
+        };
+        let (session, wallet) = (Arc::clone(&self.session), self.id);
+        let asked = self.engine.block_on(async move {
+            let none = Default::default();
+            crate::platform::abandoned_payment::standing(&session, wallet, &to, &none).await
+        });
+        (asked.unwrap().iter()).any(|a| a.txid == self.p.txid().to_string())
+    }
+
     /// Whether Activity lists the payment InstantSend-locked.
     fn listed_locked(&self) -> bool {
         let txid = self.p.txid().to_string();
@@ -1154,6 +1172,23 @@ fn a_payment_a_fork_took_out_with_only_an_unverified_lock_can_be_abandoned() {
     assert_eq!(fx.total(), COIN, "a restart: only the coin counts");
     assert!(!fx.offered(), "a restart: the change is offered");
     assert!(!fx.listed_locked(), "a restart: listed InstantSend-locked");
+}
+
+/// The next payment to the same address asks about one that only such a lock holds,
+/// and not about one that a verified lock does.
+#[test]
+fn a_payment_with_only_an_unverified_lock_is_asked_about() {
+    for verified in [false, true] {
+        let fx = forked_out();
+        fx.truncate(TIP);
+        eventually("the payment is marked", || fx.marked());
+        fx.store_lock_row(verified);
+        let key = crate::platform::abandoned_payment::answered_key(fx.p.txid());
+        let forgets = fx.session.write_settings(fx.id, vec![(key, None)]);
+        fx.engine.block_on(forgets).unwrap();
+        let fx = fx.reopen();
+        assert_eq!(fx.is_asked_about(), !verified, "verified {verified}");
+    }
 }
 
 /// A verified lock row still keeps the payment locked: Abandon is refused

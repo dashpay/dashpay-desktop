@@ -38,7 +38,7 @@ impl Wallet {
     }
 
     /// The app locks the contact for `tx`, a payment to [`FOREIGN`].
-    fn lock_contact(&self, tx: &Transaction) {
+    pub(super) fn lock_contact(&self, tx: &Transaction) {
         let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
         self.lock_contact_at(tx, Some(to));
     }

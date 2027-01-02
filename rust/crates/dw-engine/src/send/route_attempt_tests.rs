@@ -632,3 +632,5 @@ fn the_page_hears_of_a_hand_overs_start_and_end() {
 
 #[path = "route_rest_tests.rs"]
 mod rest;
+#[path = "route_awaits_tests.rs"]
+mod route_awaits;
