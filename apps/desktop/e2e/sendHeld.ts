@@ -31,36 +31,53 @@ export const placesOf = (page: Page, ids: readonly string[]) =>
   })), ids);
 
 /** What is held becomes `withheld`, and `id` is pressed as soon as that is drawn and has moved it, where it is then: a
- * finger that was on its way to something else there. Returns how far it moved, and what the press reached. */
+ * finger that was on its way to something else there. Returns how far it moved, and what the press reached. A machine that
+ * stalls in between would press after the moment that is guarded: then it changes back and begins again. */
 export async function pressAsHeldChanges(page: Page, id: string, withheld: number) {
   return page.evaluate(async ({ id, withheld }) => {
     const f = window.__dwFixture!;
     const w = f.world.wallets[0];
     const box = () => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
     const frame = () => new Promise(requestAnimationFrame);
-    const before = box().top;
     const drawn = () => document.body.innerText.match(/held/g)?.length ?? 0;
-    const was = drawn();
-    w.summary = { ...w.summary, balances: { ...w.summary.balances!, withheld } };
-    f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
-    const until = performance.now() + 10_000;
-    while (drawn() === was && performance.now() < until) await frame();
-    // A phone's sheet fits itself to the words a frame or two later.
-    const settles = performance.now() + 200;
-    while (Math.abs(box().top - before) < 2 && performance.now() < settles) await frame();
-    const at = box();
-    // Where it was not before: at the edge it moved towards.
-    const [x, y] = [at.left + at.width / 2, at.top > before ? at.bottom - 2 : at.top + 2];
-    const target = document.elementFromPoint(x, y)!;
-    const reached: string[] = [];
-    const heard = (e: Event) => void reached.push((e.target as Element).closest("[data-testid]")?.getAttribute("data-testid") ?? "");
-    document.addEventListener("click", heard);
-    const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y };
-    target.dispatchEvent(new PointerEvent("pointerdown", init));
-    target.dispatchEvent(new PointerEvent("pointerup", init));
-    target.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
-    document.removeEventListener("click", heard);
-    return { moved: Math.round(at.top - before), reached };
+    const set = (duffs: number) => {
+      w.summary = { ...w.summary, balances: { ...w.summary.balances!, withheld: duffs } };
+      f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
+    };
+    const was = w.summary.balances!.withheld;
+    for (let tries = 1; ; tries++) {
+      // A sheet that still slides in moves by itself.
+      await Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => undefined)));
+      const [before, said] = [box().top, drawn()];
+      // Told before the browser draws again.
+      const changed = new Promise<void>((done) => {
+        const watch = new MutationObserver(() => void (drawn() !== said && (watch.disconnect(), done())));
+        watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+      set(withheld);
+      await Promise.race([changed, new Promise((done) => setTimeout(done, 10_000))]);
+      const since = performance.now();
+      // A phone's sheet fits itself to the words a frame or two later.
+      while (Math.abs(box().top - before) < 2 && performance.now() - since < 200) await frame();
+      if (performance.now() - since > 400 && tries < 5) {
+        set(was);
+        await new Promise((done) => setTimeout(done, 1_500));
+        continue;
+      }
+      const at = box();
+      // Where it was not before: at the edge it moved towards.
+      const [x, y] = [at.left + at.width / 2, at.top > before ? at.bottom - 2 : at.top + 2];
+      const target = document.elementFromPoint(x, y)!;
+      const reached: string[] = [];
+      const heard = (e: Event) => void reached.push((e.target as Element).closest("[data-testid]")?.getAttribute("data-testid") ?? "");
+      document.addEventListener("click", heard);
+      const init = { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y };
+      target.dispatchEvent(new PointerEvent("pointerdown", init));
+      target.dispatchEvent(new PointerEvent("pointerup", init));
+      target.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
+      document.removeEventListener("click", heard);
+      return { moved: Math.round(at.top - before), reached };
+    }
   }, { id, withheld });
 }
 
@@ -203,10 +220,14 @@ export const tapsAsFromGrows = (page: Page, withheld: number) =>
     const w = f.world.wallets[0];
     const from = () => document.querySelector(`[data-testid="pay-from-fold"]`)!.getBoundingClientRect();
     const before = from();
+    // Told before the browser draws again: a machine that stalls then would tap after the moment that is guarded.
+    const grown = new Promise<void>((done) => {
+      const watch = new MutationObserver(() => void (from().bottom - before.bottom >= 2 && (watch.disconnect(), done())));
+      watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
     w.summary = { ...w.summary, balances: { ...w.summary.balances!, withheld } };
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: w.summary.walletId, balances: w.summary.balances });
-    const until = performance.now() + 10_000;
-    while (from().bottom - before.bottom < 2 && performance.now() < until) await new Promise(requestAnimationFrame);
+    await Promise.race([grown, new Promise((done) => setTimeout(done, 10_000))]);
     const tap = (y: number) => {
       const x = before.left + before.width / 2;
       const target = document.elementFromPoint(x, y)!;
