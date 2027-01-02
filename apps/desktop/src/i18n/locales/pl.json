@@ -1,6 +1,6 @@
 {
   "accounts.add.added": "Dodano: {name}",
-  "accounts.add.back": "Jeśli ten portfel miał wcześniej więcej kont, przycisk „Dodaj konto” przywraca je po jednym, każde z jego saldem.",
+  "accounts.add.back": "Jeśli ten portfel miał wcześniej więcej kont, przycisk „Dodaj konto” przywraca je po jednym, każde ze swoim saldem.",
   "accounts.add.body": "Konto ma własne adresy, nazwę użytkownika, kontakty i saldo. Korzysta z tej samej frazy odzyskiwania co jego portfel, więc nie trzeba tworzyć nowej kopii zapasowej.",
   "accounts.add.empty": "Twoje trzy ostatnie konta w tym portfelu są puste lub nadal się synchronizują. Najpierw użyj jednego z nich albo poczekaj, aż się zsynchronizują.",
   "accounts.add.limit": "Ten portfel ma już maksymalną liczbę kont.",
@@ -9,7 +9,7 @@
   "accounts.add.submit": "Dodaj konto",
   "accounts.add.title": "Dodaj konto",
   "accounts.add.wallet": "Portfel",
-  "accounts.afterRestore": "Czy ten portfel miał więcej kont? Przycisk „Dodaj konto” w Ustawienia ▸ Portfele przywraca je po jednym, każde z jego saldem.",
+  "accounts.afterRestore": "Czy ten portfel miał więcej kont? Przycisk „Dodaj konto” w Ustawienia ▸ Portfele przywraca je po jednym, każde ze swoim saldem.",
   "accounts.linked": "Oba konta należą do Ciebie. Jeśli nie wysyłasz z salda osłoniętego, każdy może zobaczyć tę płatność, a ona łączy oba konta ze sobą.",
   "accounts.numbered": "Konto {number}",
   "accounts.phrase": "Ta fraza odzyskiwania przywraca w tej aplikacji wszystkie konta portfela {wallet}. Po przywróceniu przycisk „Dodaj konto” przywraca je po jednym.",
