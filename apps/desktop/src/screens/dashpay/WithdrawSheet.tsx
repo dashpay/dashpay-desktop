@@ -193,7 +193,7 @@ function ConfirmStep({ flow, walletId, balanceCredits, amount, balance }: { flow
         <DashButton variant="tintedGray" size="large" data-testid="withdraw-back" disabled={flow.running} onClick={() => flow.back()}>
           {C.confirm.back}
         </DashButton>
-        <DashButton variant="filledBlue" size="large" data-testid="withdraw-go" arm disabled={!q || quote.isError || quote.isFetching || flow.running} onClick={() => q && void flow.withdraw(q.grant)}>
+        <DashButton variant="filledBlue" size="large" data-testid="withdraw-go" arm disabled={!q || quote.isError || quote.isFetching || flow.running} onClick={() => q && void flow.withdraw(q)}>
           {C.confirm.go}
         </DashButton>
       </div>

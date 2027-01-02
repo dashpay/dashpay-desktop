@@ -792,6 +792,43 @@ fn a_stored_plan_of_a_network_started_over_is_made_again() {
     assert_eq!(out, RegisterOutcome::Registered(new.identity));
 }
 
+/// #643: the registration made again executes and its answer is lost: what the old
+/// chain's move did with the same nonce says nothing of it.
+#[test]
+fn a_registration_after_a_restart_is_not_taken_for_an_old_move() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    w.activity();
+    let again = w.pass(&mut row, true).unwrap();
+    assert_eq!(again, RegisterOutcome::Replan(None));
+    w.net.then(Act::ExecutesUnanswered);
+    let first = w.pass(&mut row, true).unwrap();
+    let identity = row.plan.clone().unwrap().identity;
+    let out = match first {
+        RegisterOutcome::Unknown => w.pass(&mut row, true).unwrap(),
+        first => first,
+    };
+    assert_eq!(out, RegisterOutcome::Registered(identity));
+}
+
+/// #643: a plan of two addresses is made again too while only the one that shows
+/// the restart is funded again.
+#[test]
+fn a_plan_with_an_address_the_new_network_does_not_know_is_made_again() {
+    let (w, mut row) = stored_plan_started_over(crate::DashNetwork::Regtest);
+    let b = bech32m(&w.address(1), w.network());
+    let plan = row.plan.as_mut().unwrap();
+    plan.inputs[0].2 -= 1;
+    plan.inputs.push((b, 1, 1));
+    let before = w.pass(&mut row, true);
+    assert_ne!(before.ok(), Some(RegisterOutcome::Replan(None)));
+    w.activity();
+    assert_eq!(
+        w.pass(&mut row, true).unwrap(),
+        RegisterOutcome::Replan(None)
+    );
+    assert!(w.registers().is_empty());
+}
+
 /// A payout of two inputs that executed unseen, the nonce of its first, `a`,
 /// one behind: the next read settles the payout by its document, and shows the
 /// nonce it used on `a` free.

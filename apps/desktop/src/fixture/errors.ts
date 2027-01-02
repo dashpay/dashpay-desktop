@@ -143,6 +143,7 @@ const SAMPLES: Samples = {
   revoked: { code: "platform.lease_revoked", data: { kind: "revoked", cause: "lock" } },
   link: { code: "app.browser_open", data: { kind: "link", url: "https://www.dash.org" } },
   artifact: { code: "platform.broadcast_unknown", data: { kind: "artifact", artifact: "3f9a1c27".repeat(8) } },
+  earlierStep: { code: "shielded.earlier_step", data: { kind: "earlierStep", artifact: "shield/0/funding", sending: false } },
   txid: { code: "contact.payment_locked", data: { kind: "txid", txid: TXID } },
   draft: { code: "registration.in_progress", data: { kind: "draft", draft: "reg-1" } },
   draftWait: { code: "registration.funding_unknown_recent", data: { kind: "draftWait", draft: "reg-1", waitSecs: 600 } },

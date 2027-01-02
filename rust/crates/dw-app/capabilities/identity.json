@@ -116,6 +116,7 @@
     "allow-shielded-most",
     "allow-shielded-move",
     "allow-shielded-move-finish",
+    "allow-cancel-move-check",
     "allow-shielded-move-dismiss",
     "allow-stop-purchase-moves",
     "allow-shielded-moves",

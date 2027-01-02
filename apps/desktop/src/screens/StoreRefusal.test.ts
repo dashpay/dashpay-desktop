@@ -192,6 +192,12 @@ describe("the store refusal screen", () => {
     for (const [key, english] of named) expect(ENGLISH.get(key), key).toBe(english);
   });
 
+  it("names payments wherever it lists what may still be in progress", () => {
+    const lists = [...ENGLISH].filter(([key, text]) => key.startsWith("storeUpgrade.") && /If a .* was in progress/.test(String(text)));
+    expect(lists).toHaveLength(8);
+    for (const [key, text] of lists) expect(text, key).toContain("If a payment, ");
+  });
+
   describe("on a phone, where removing the app deletes the wallet data", () => {
     const back = /reinstall|install (?:that|the latest) version|(?:an|any) earlier version|earlier versions|version you used before/i;
     const phone = (os: "ios" | "android") => installDeviceBridge({ info: webDeviceInfo("", `?device=${os}`) });

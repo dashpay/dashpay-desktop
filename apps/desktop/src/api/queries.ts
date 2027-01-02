@@ -5,11 +5,11 @@ import { mark } from "../app/startup";
 import { effectiveDashPayStatus, settleCreatedWallet } from "../app/createdWallet";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type UseQueryResult, onlineManager, queryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey, hashKey, partialMatchKey } from "@tanstack/react-query";
-import type { KnownPayee, GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
-import type { Backend } from "./backend";
+import type { AppError, PlatformFundQuote, KnownPayee, GiftCardPayment, ShieldedMost, ShieldedSpendKind, SendRouteSource, SendRouteView, FundAmount, RestoreStatus, Balances, ShieldedActivity, ShieldedSpendQuote, ShieldPayee, ShieldedStatus, ShieldedSyncInfo, SyncStatus, Utxo, ShieldQuote, StoreLine, WithdrawAmount, DashPayStatus, HistoryRequest, IdentitySummary, PlatformActivity, LockOutcome, NetworkChoiceView, LockProgress, IncomingTransfer } from "./generated/types";
+import { isAppError, type Backend } from "./backend";
 import type { GrantPurposeSpec, OutPoint, SyncWait } from "./generated/types";
 import { freshLockStatus, lockGeneration, seedLockStatus } from "./lockGate";
-import { creditsToDuffs, earlierPaymentsInTime, fundAmount } from "./pending";
+import { creditsToDuffs, earlierPaymentsInTime, fundAmount, SHIELDED_CODES } from "./pending";
 import { withShieldedMoves } from "../history/shieldedMoves";
 import { isRestored } from "./storeOpen";
 import { askScanned } from "./walletScanned";
@@ -458,6 +458,23 @@ export function usePlatformMoveQuote(walletId: string, enabled: boolean) {
   });
 }
 
+let returns = 0;
+const returnListeners = new Set<() => void>();
+const onReturn = (f: () => void) => (returnListeners.add(f), () => void returnListeners.delete(f));
+
+/** How often the user came back from another app: what a flow keeps of its own is read again with each. */
+export const useReturns = (): number => useSyncExternalStore(onReturn, () => returns, () => 0);
+
+/** What stands for the wallet's money as it was: read again once the user is back from another app, where time has passed
+ * and another device may have paid. A read under way goes on. */
+export function readMoneyAgain(client: QueryClient) {
+  returns++;
+  for (const f of returnListeners) f();
+  const roots: ReadonlySet<unknown> = new Set(["balance", "coins", "shieldedQuote", "platformFundQuote", "platformMoveQuote"]);
+  const pools = [keys.shieldedStatusAll, ["dashpay", "platformAddresses"]] as const;
+  void client.invalidateQueries({ predicate: ({ queryKey }) => roots.has(queryKey[0]) || pools.some((pool) => partialMatchKey(queryKey, pool)) });
+}
+
 /** The wallet's Platform receive address, read while Receive's "Receive on Platform" card is open.
  * Under "dashpay": a Platform sync event reads it again (it changes once the address is funded). */
 export function usePlatformReceiveAddress(walletId: string, enabled: boolean) {
@@ -469,7 +486,7 @@ export function usePlatformReceiveAddress(walletId: string, enabled: boolean) {
 export function usePlatformSendQuote(walletId: string, to: string, amount: WithdrawAmount | null, recipientRevision: string) {
   const b = useBackend();
   return useQuery({
-    queryKey: [...keys.platformSendQuote(walletId, to, amount === null ? "" : amount.kind === "all" ? "all" : amount.credits), recipientRevision],
+    queryKey: [...keys.platformSendQuote(walletId, to, amount === null ? "" : amount.kind === "credits" ? amount.credits : "all"), recipientRevision],
     queryFn: () => b.platformSendQuote(walletId, to, amount!, null),
     enabled: amount !== null && to !== "",
     retry: false,
@@ -478,10 +495,18 @@ export function usePlatformSendQuote(walletId: string, to: string, amount: Withd
 }
 
 /** What "Add from Dash wallet" of `amount` costs and adds; `null`: no quote yet. */
-export function usePlatformFundQuote(walletId: string, amount: FundAmount | null) {
+export function usePlatformFundQuote(walletId: string, amount: FundAmount | null, runs = false) {
   const b = useBackend();
+  // An answer is of the coins it was asked for: once what can be moved of them has changed it is asked again, unless the
+  // add `runs`.
+  const coins = useUtxos(walletId, amount !== null).data;
+  const of = useRef<number | null>(null);
+  if (!runs) of.current = assetLockBalance(coins) ?? null;
+  const asked = keys.platformFundQuote(walletId, amount ?? { kind: "duffs", duffs: 0 });
+  const key = of.current === null ? asked : [...asked, of.current];
   return useQuery({
-    queryKey: keys.platformFundQuote(walletId, amount ?? { kind: "duffs", duffs: 0 }),
+    queryKey: key,
+    placeholderData: (last: PlatformFundQuote | undefined, was) => (was && hashKey(was.queryKey.slice(0, asked.length)) === hashKey(asked) ? last : undefined),
     queryFn: () => b.platformFundQuote(walletId, amount!),
     enabled: amount !== null,
     retry: false,
@@ -493,6 +518,47 @@ export function usePlatformFundQuote(walletId: string, amount: FundAmount | null
 export function usePendingPlatformFunds(walletId: string, enabled = true) {
   const b = useBackend();
   return useQuery({ ...useSoftwareWalletRead(walletId, keys.pendingPlatformFunds(walletId), enabled), queryFn: () => b.pendingPlatformFunds(walletId), retry: false });
+}
+
+/** The refusals of a payment for an earlier step: one that is not settled, and one whose Dash is locked and waits to be
+ * finished, which the first can turn into. */
+const EARLIER_STEP: readonly string[] = [SHIELDED_CODES.earlierStep, SHIELDED_CODES.shieldPending];
+/** The answers of a payment's quote that an ended earlier step can leave. Any other (the network, the sync) says
+ * nothing of that step. */
+const STEP_ENDED: readonly string[] = [SHIELDED_CODES.fundingInsufficient, SHIELDED_CODES.coinsLocked, SHIELDED_CODES.belowMinimum, SHIELDED_CODES.tooManyInputs];
+const forEarlierStep = (e: unknown): e is AppError => isAppError(e) && EARLIER_STEP.includes(e.code);
+
+/** While `refused` is a payment's from the Dash wallet to a Shielded address, refused for an earlier step: quotes `pay`
+ * again and again, and tells `changed` each time the quote answers otherwise, with its refusal (`now`: another step, that
+ * step's new state, or, `ended`, the coins it left), or `null` where the payment can go. No event says that a step was
+ * settled. */
+export function useEarlierStep(walletId: string, pay: { recipient: string | null; duffs: number | null; coins: OutPoint[] | null }, refused: unknown, changed: (now: AppError | null, ended: boolean) => void) {
+  const b = useBackend();
+  const { recipient, duffs, coins } = pay;
+  const said = forEarlierStep(refused) && recipient !== null && duffs !== null ? JSON.stringify([refused.code, refused.data]) : null;
+  const { data, dataUpdatedAt } = useQuery({
+    queryKey: ["earlierStep", walletId, recipient, duffs, coins, said],
+    queryFn: () => b.shieldPaymentQuote(walletId, recipient!, duffs!, coins).then(
+      () => ({ changed: true, now: null }),
+      (e: unknown) => {
+        if (forEarlierStep(e)) return { changed: JSON.stringify([e.code, e.data]) !== said, now: e };
+        return isAppError(e) && STEP_ENDED.includes(e.code) ? { changed: true, now: e } : { changed: false, now: null };
+      },
+    ),
+    enabled: said !== null,
+    // Also past a change that was told: the payment can be refused for the same step again.
+    refetchInterval: SEND_ROUTE_POLL_MS,
+    retry: false,
+    gcTime: 0,
+  });
+  const answer = said !== null && data?.changed ? data : null;
+  const tell = useRef(changed);
+  useEffect(() => {
+    tell.current = changed;
+  });
+  useEffect(() => {
+    if (answer) tell.current(answer.now, !forEarlierStep(answer.now));
+  }, [answer, dataUpdatedAt]);
 }
 
 /** A two-step payment's quote for `duffs` to `recipient` from `source`; `null` arguments: none yet.
@@ -511,7 +577,8 @@ export function useSendRouteQuote(walletId: string, source: SendRouteSource | "c
     const state = (u: Utxo) => (u.assetLockSpendable ? "pays" : (u.userLocked || u.reserved) && u.excluded === null ? "held" : "waits");
     return utxos.data.filter((u) => (among ? among.has(key(u.outpoint)) : !u.coinjoinAccount)).map((u) => `${key(u.outpoint)} ${state(u)}`).join();
   }, [source, coins, utxos.data]);
-  return useQuery({
+  const client = useQueryClient();
+  const quoted = useQuery({
     queryKey: [...keys.sendRouteQuote(walletId, source ?? "", recipient ?? "", duffs ?? 0, chosen?.map((o) => `${o.txid}:${o.vout}`).sort() ?? null, funding), lessFee],
     queryFn: async () => {
       if (source !== "core") {
@@ -526,6 +593,8 @@ export function useSendRouteQuote(walletId: string, source: SendRouteSource | "c
     retry: false,
     gcTime: 0,
   });
+  useEarlierStep(walletId, { recipient, duffs, coins: chosen }, hold || source !== "core" ? null : quoted.error, () => void client.invalidateQueries({ queryKey: ["sendRouteQuote", walletId] }));
+  return quoted;
 }
 
 /** How often the two-step payments are read again while one waits for step 1's funds: their arrival
@@ -827,8 +896,10 @@ export function useShieldedQuote(walletId: string, request: ShieldedRequest | nu
   const b = useBackend();
   const fromShielded = request !== null && request.kind !== "add" && request.kind !== "resume";
   const status = useShieldedStatus(walletId, false, fromShielded).data;
+  // An add is of the Dash wallet's coins: once what can be moved of them has changed, it is asked again too.
+  const coins = useUtxos(walletId, request?.kind === "add");
   const held = useRef<string | null>(null);
-  if (!runs) held.current = fromShielded && status ? `${status.ready} ${status.balance} ${status.unseen}` : null;
+  if (!runs) held.current = fromShielded && status ? `${status.ready} ${status.balance} ${status.unseen}` : request?.kind === "add" && coins.data ? `core ${assetLockBalance(coins.data)}` : null;
   // The earlier payments a send was warned of change nothing it costs: its review shares the form's quote.
   const key = keys.shieldedQuote(walletId, JSON.stringify(request?.kind === "send" ? { ...request, acceptEarlier: undefined } : request), held.current);
   return useQuery({

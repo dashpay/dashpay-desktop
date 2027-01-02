@@ -263,6 +263,11 @@
   min-block-size: 36px;
 }
 
+.transfer-outcome-actions > .field-hint {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
 .sheet:has(> .sheet-body [data-result-success="true"]) > .sheet-header .sheet-close,
 .transfer:has([data-result-success="true"]) > .transfer-route {
   display: none;

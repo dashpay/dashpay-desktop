@@ -588,10 +588,20 @@ impl DashPay {
                     sdk: manager.sdk_arc(),
                     wallet: Arc::clone(&wallet),
                 };
-                let ask = (amount, (to.as_str(), purpose), exit_of.as_deref());
+                let ask = (
+                    amount.to_sign()?,
+                    (to.as_str(), purpose),
+                    exit_of.as_deref(),
+                );
                 platform_moves::move_to_core(&net, &session, &wallet, wallet_id, ask, &grant).await
             })
             .await
+        };
+        let call = async {
+            match purpose {
+                super::MovePurpose::Own => move_progress::limited(&self.session, call).await,
+                super::MovePurpose::Payment => call.await,
+            }
         };
         let moved =
             move_progress::report_credits(&self.session, wallet_id, progress_id, call, |outcome| {
@@ -808,14 +818,16 @@ impl DashPay {
     /// `PlatformAddressMove` lease begun from `grant`: the pool's gates
     /// first (by protocol version only, on every network), then the move's
     /// read, hold, plan, record before signing and settlement by the
-    /// inputs' proved nonces.
+    /// inputs' proved nonces. `progress_id` names the move for
+    /// [`DashPay::cancel_move_check`].
     pub async fn platform_shield(
         &self,
         amount: WithdrawAmount,
         grant: String,
+        progress_id: Option<u32>,
     ) -> Result<PlatformShieldOutcome, CreditsError> {
         let wallet_id = self.wallet_id;
-        self.on_wallet(move |session, manager, wallet| async move {
+        let call = self.on_wallet(move |session, manager, wallet| async move {
             shielded_pool::session_keyset_closed(&session)?;
             let lib = shielded_pool::PwShielded::open(&session, wallet_id).await?;
             shielded_pool::platform_shield_gate(&lib).await?;
@@ -824,8 +836,16 @@ impl DashPay {
                 sdk: manager.sdk_arc(),
                 wallet: Arc::clone(&wallet),
             };
-            let ask = (amount, to);
+            let ask = (amount.to_sign()?, to);
             platform_moves::shield(&net, &session, &wallet, wallet_id, ask, &grant).await
+        });
+        let call = move_progress::limited(&self.session, call);
+        move_progress::report_credits(&self.session, wallet_id, progress_id, call, |outcome| {
+            if outcome.state == PlatformActivityState::Done {
+                MoveProgressStatus::Done
+            } else {
+                MoveProgressStatus::Pending
+            }
         })
         .await
     }
@@ -867,6 +887,7 @@ impl DashPay {
                 platform_fund::fund(&session, wallet, &lib, amount, &grant).await
             },
         );
+        let call = move_progress::limited(&self.session, call);
         move_progress::report_credits(
             &self.session,
             wallet,

@@ -42,7 +42,7 @@ import { ExternalAmountFields, ExternalPayRows, ExternalPhoneAmount, useExternal
 import { ContactOffer, FoundUser } from "./FoundUser";
 import { MoreRecipient, type MoreRow } from "./MoreRecipients";
 import { PayBanner } from "./PayBanner";
-import { BalanceAmount, BalancePaySheet, FromStep, UseAny, useBalancePay } from "./PayFromBalance";
+import { BalancePaySheet, FromStep, SendAmount, UseAny, useBalancePay } from "./PayFromBalance";
 import { HeldPlatformSend, PayFromPlatform, platformSendMayLand } from "./PayFromPlatform";
 import { ShieldedMemo, useShieldedPay } from "./PayFromShielded";
 import { fundsRefusal, fundsRows, paidByText, paidParts, payerNames, useChosenFunds, usePayFunds, type FundsChoice, type PaidFrom } from "./payFunds";
@@ -58,7 +58,7 @@ import { UnsignedPsbt } from "./UnsignedPsbt";
 import { acceptsToo, blocks, payBanner, payeeOf, resolveText, type Banner, type Payee } from "./contact";
 import { useResolveLock } from "./contactQueries";
 import { useNameStillTheirs, useReviewedPayee } from "./payeeName";
-import { AmountFields, amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, useMaxOrigin, usePayAmount, usePaySheets } from "./form";
+import { amountLineOf, draftSpec, FormField, PayFooter, payFormKey, useAvailable, useAvailableRead, useEstimate, useMax, useMaxOrigin, usePayAmount, usePaySheets } from "./form";
 import { defaultSource, type SourceChoice } from "./defaultSource";
 import { chosenReason, coreRowDuffs, fromErrorText, fromRows, liveSources, plainOffer, shieldedMostKind, sourceLabel, type FromRow, type PaySource } from "./fromBalance";
 import { useCoreGap } from "../../payments/coreGap";
@@ -74,7 +74,7 @@ import { paymentTotal, routeErrorText, type PaymentQuote } from "./sendRouteFlow
 import { pairRoute } from "./sendMatrix";
 import { shieldedRoute as routeOfMove, transferFor } from "../../transfer/model";
 import { TransferSheet } from "../TransferSheet";
-import { shieldedMostShort, useSendRouteQuote, useSendRoutes, useShieldedMost } from "../../api/queries";
+import { shieldedMostShort, useEarlierStep, useSendRouteQuote, useSendRoutes, useShieldedMost } from "../../api/queries";
 import { NotKept } from "../../app/KeptPage";
 import { SelectMenu } from "../../components/SelectMenu";
 import { useServiceAgreed } from "../../services/agreed";
@@ -1291,6 +1291,7 @@ export function Pay({
   const maxProblem = maxRefusal === null || maxRefusal.of !== ("waits" in maxRefusal ? maxWaitsOf : maxOf) ? null : "waits" in maxRefusal ? (maxRefusal.waits === "move" ? shielded.why : shieldedWaitWords(maxRefusal.waits)) : "cause" in maxRefusal
     ? routeErrorText(maxRefusal.cause, "start", { ...routeWords, needed: balanceMask }, "core")
     : t(maxRefusal.other ? "pay.error.exceedsBalance" : "common.noSpendable");
+  useEarlierStep(walletId, { recipient: address?.address ?? null, duffs: dashOwn ?? null, coins: null }, maxProblem !== null && maxRefusal && "cause" in maxRefusal ? maxRefusal.cause : null, (now, ended) => setMaxRefusal((was) => (ended ? null : was && { of: was.of, cause: now })));
   const fillMax = (most: number) => {
     if (most <= othersTotal) return setMaxRefusal({ of: maxOf, other: othersTotal > 0 });
     maxFilledFor.current = maxFor(false);
@@ -1770,6 +1771,7 @@ export function Pay({
   );
   const externalNote = !externalChoice ? undefined : phoneForm ? externalAsks : <>{t("pay.recipient.kind.external", { chain: externalChoice.chainName })} · {t("pay.external.subtitle", { symbol: externalChoice.symbol })} {externalAsks}</>;
   const phoneLine = external ? (phoneForm ? externalLine : null) : amountLine;
+  const amountParts = { mask, shown, amount, inputRef: bindAmountField, line: amountLine, noticeId: "pay-amount-notice" };
   // The amount, then From, whatever the recipient and the balance: neither moves as an address is read or a balance is picked.
   const amountFields = (
     <>
@@ -1782,10 +1784,28 @@ export function Pay({
         </section>
       ) : (
         <section key="wallet" ref={setAmountSlot} className="pay-section pay-amount-main">
-          {platformPay ? null : shieldedActive ? (
-            <BalanceAmount mask={mask} shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? shielded.max} error={toShieldedMax ? toShieldedMax.error : shielded.maxError} line={amountLine} noticeId="pay-amount-notice" />
-          ) : !coreForm || balanceForm ? <BalanceAmount mask={mask} shown={shown} amount={amount} inputRef={bindAmountField} max={toShieldedMax ?? undefined} error={toShieldedMax?.error} line={amountLine} noticeId="pay-amount-notice" /> : (
-            <AmountFields mask={mask} shown={shown} amount={amount} max={max} error={fieldError("amount")} available={shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn} pending={choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0} coins={shared ? "any" : advanced.coins} subtractFee={subtractFee} onSubtractFee={setSubtractFee} inputRef={bindAmountField} dock={address !== null && !scanReview && amount.fiat.value === ""} maxOn={maxOn} line={amountLine} noticeId="pay-amount-notice" />
+          {platformPay ? null : (
+            <SendAmount
+              balance={
+                shieldedActive
+                  ? { ...amountParts, max: toShieldedMax ?? shielded.max, error: toShieldedMax ? toShieldedMax.error : shielded.maxError }
+                  : !coreForm || balanceForm
+                    ? { ...amountParts, max: toShieldedMax ?? undefined, error: toShieldedMax?.error }
+                    : null
+              }
+              dash={{
+                ...amountParts,
+                max,
+                error: fieldError("amount"),
+                available: shared ? funds.available : advanced.coins === "selected" && available === 0 ? undefined : dashOwn,
+                pending: choice !== "shielded" && advanced.coins === "any" ? pendingCore : 0,
+                coins: shared ? "any" : advanced.coins,
+                subtractFee,
+                onSubtractFee: setSubtractFee,
+                dock: address !== null && !scanReview && amount.fiat.value === "",
+                maxOn,
+              }}
+            />
           )}
           {(coreForm || routeSource === "core") && !balanceForm && rescanHeld && <RescanHoldAction text={(fieldError("amount") ?? max.error) === null} />}
         </section>
