@@ -664,3 +664,17 @@ fn a_shield_whose_app_stood_still_in_its_proof_signs_nothing() {
     assert!(w.net.sent().is_empty() && w.moves().is_empty());
     assert!(w.f.unused(&grant));
 }
+
+/// #643: a move to Shielded is quoted on one read more when the first is behind a done
+/// move, and on none when both are.
+#[test]
+fn the_shield_quote_refuses_a_second_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    assert_eq!(
+        w.shield_quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    w.shield_quote(WithdrawAmount::All).unwrap();
+}

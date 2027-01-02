@@ -581,6 +581,102 @@ fn a_tampered_plan_signs_nothing() {
     assert!(w.net.sent.lock().unwrap().is_empty());
 }
 
+/// #643: a stored plan whose nonce a done move took is not signed on reads that
+/// show it free again: refused after one more, with nothing recorded. A current
+/// read gives the plan up, as the nonce is taken and its identity absent.
+#[test]
+fn a_stored_plan_is_not_signed_on_a_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    let planned = w.register_quote(FUNDING).unwrap();
+    let identity = dpp::state_transition::identity_id_from_input_addresses(&planned.inputs);
+    let mut row = w.row(1);
+    row.plan = Some(PlatformPlan {
+        inputs: (planned.inputs.iter())
+            .map(|(a, (n, c))| (bech32m(a, w.network()), *n, *c))
+            .collect(),
+        identity: identity.unwrap().to_string(Encoding::Base58),
+    });
+    let part = WithdrawAmount::Credits { credits: DASH };
+    let moved = w.move_to(part, &w.to.clone(), &w.f.grant(2 * DASH));
+    assert_eq!(moved.unwrap().state, PlatformActivityState::Done);
+    let sent = w.net.sent.lock().unwrap().len();
+
+    w.net.lag(a, true);
+    let refused = w.pass(&mut row, true).unwrap_err();
+    assert_eq!(refused.code(), "platform.unavailable");
+    assert!(row.plan.is_some() && w.registers().is_empty());
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent, "nothing signed");
+
+    w.net.lag(a, false);
+    let current = w.pass(&mut row, true).unwrap();
+    assert_eq!(current, RegisterOutcome::PaidFailure);
+    assert_eq!(w.net.sent.lock().unwrap().len(), sent);
+}
+
+/// A payout of two inputs that executed unseen, the nonce of its first, `a`,
+/// one behind: the next read settles the payout by its document, and shows the
+/// nonce it used on `a` free.
+fn a_payout_read_behind(w: &World, a: PlatformAddress) {
+    let b = w.address(1);
+    w.net.fund(b, 2 * DASH);
+    w.net.then(Act::Lost);
+    let most = WithdrawAmount::Credits { credits: 10 * DASH };
+    w.move_to(most, &w.to.clone(), &w.f.grant(12 * DASH))
+        .unwrap();
+    let mut payout = w.moves().into_iter().find(MoveRecord::holds).unwrap();
+    assert_eq!(payout.inputs.len(), 2);
+    payout.kind = MoveKind::ToContact;
+    w.store(&[payout]);
+    assert!(w.net.execute_sent(w.net.sent().len() - 1));
+    w.net.fund(a, 5 * DASH);
+    w.net.lag(a, true);
+}
+
+/// A payout its document settles in the same pass as a registration plans: on
+/// a read that shows one of its nonces free again, nothing is planned, recorded
+/// or signed, neither anew nor by a stored plan. A current read goes on. Mutant:
+/// look for done moves before the pass settles them.
+#[test]
+fn a_registration_beside_a_payout_settled_by_the_same_read_waits_for_a_current_one() {
+    for stored in [false, true] {
+        let (w, a) = moved_before();
+        let mut row = w.row(1);
+        if stored {
+            let planned = w.register_quote(FUNDING).unwrap();
+            assert_eq!(planned.inputs.keys().collect::<Vec<_>>(), [&a]);
+            let identity = dpp::state_transition::identity_id_from_input_addresses(&planned.inputs);
+            row.plan = Some(PlatformPlan {
+                inputs: (planned.inputs.iter())
+                    .map(|(a, (n, c))| (bech32m(a, w.network()), *n, *c))
+                    .collect(),
+                identity: identity.unwrap().to_string(Encoding::Base58),
+            });
+        }
+        a_payout_read_behind(&w, a);
+        let sent = w.net.sent().len();
+
+        let refused = w.pass(&mut row, true).unwrap_err();
+        assert_eq!(refused.code(), "platform.unavailable", "stored: {stored}");
+        assert!(
+            !w.moves().iter().any(MoveRecord::holds),
+            "the payout is done"
+        );
+        assert_eq!(row.plan.is_some(), stored, "no plan written");
+        assert!(w.registers().is_empty());
+        assert_eq!(w.net.sent().len(), sent, "nothing signed");
+
+        w.net.lag(a, false);
+        let current = w.pass(&mut row, true).unwrap();
+        if stored {
+            assert_eq!(current, RegisterOutcome::PaidFailure);
+            assert_eq!(w.net.sent().len(), sent);
+        } else {
+            let plan = row.plan.clone().unwrap();
+            assert_eq!(current, RegisterOutcome::Registered(plan.identity));
+        }
+    }
+}
+
 /// F10, F22: beside a held create, "Move to Dash wallet" signs exactly its
 /// inputs at its nonces; its document present says the exit won and the
 /// row goes back to Confirm. Absent, with the nonces taken and no identity,

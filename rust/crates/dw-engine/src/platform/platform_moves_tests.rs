@@ -197,6 +197,35 @@ fn seen(height: u64, nonces: &[(&str, Option<u32>)]) -> Seen {
     }
 }
 
+/// An answer that settles a move must be verified where the rule enforces it, once
+/// reads that did not verify are possible and when the session can't say.
+#[test]
+fn a_closed_session_asks_for_verified_answers() {
+    let w = World::new();
+    let s = Arc::clone(&w.f.s);
+    let asks = || [Rule5::Enforce, Rule5::Probe, Rule5::Off].map(|rule| gated(&s, rule));
+    assert_eq!(asks(), [false; 3]);
+    *w.net.store.lock().unwrap() = None;
+    (w.f.engine)
+        .block_on(w.f.engine.close_network(crate::DashNetwork::Regtest))
+        .unwrap();
+    assert_eq!(asks(), [true, false, false]);
+
+    let address = bech32m(&w.address(0), s.vault.network());
+    let mut top_up = record("t", 1, &[(&address, 4)]);
+    top_up.kind = MoveKind::ToIdentity;
+    let mut exit = record("e", 2, &[(&address, 4)]);
+    exit.to = w.to.clone();
+    let (moves, seen) = ([top_up, exit], seen(10, &[(&address, Some(4))]));
+    w.net.height.store(10, Ordering::SeqCst);
+    let read = |unverified| {
+        w.net.set_unverified(unverified);
+        (w.f.engine).block_on(exits(&s, &*w.net, &moves, &seen))
+    };
+    assert!(read(true).is_empty(), "the exit's document did not verify");
+    assert_eq!(read(false), [("e".to_owned(), false)].into());
+}
+
 /// #577: a session that closes between the two reads that settle a payment to a
 /// contact can't say whether its document verified, so the document counts only
 /// if it did.

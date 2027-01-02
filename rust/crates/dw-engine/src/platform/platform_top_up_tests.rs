@@ -1762,3 +1762,19 @@ fn everything_topped_up_is_what_was_approved_or_nothing() {
         true,
     );
 }
+
+/// #643: a top-up is quoted on one read more when the first is behind a done
+/// move, and on none when both are.
+#[test]
+fn the_top_up_quote_refuses_a_second_read_behind_a_done_move() {
+    let (w, a) = moved_before();
+    w.net.lag(a, true);
+    assert_eq!(
+        w.top_up_quote(&me(), WithdrawAmount::All)
+            .unwrap_err()
+            .code(),
+        "platform.unavailable"
+    );
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| net.lag(a, false)));
+    w.top_up_quote(&me(), WithdrawAmount::All).unwrap();
+}
