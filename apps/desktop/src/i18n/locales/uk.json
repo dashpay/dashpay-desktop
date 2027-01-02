@@ -2264,6 +2264,8 @@
   "errors.contact.scan_expired": "Термін дії цього коду минув. Попросіть новий.",
   "errors.contact.scan_unverified": "Не вдалося перевірити цей код. Попросіть новий.",
   "errors.contact.self": "Це ви.",
+  "errors.credits.earlier_unknown": "Зараз нічого не відправлено. Але попереднє виведення або переказ могли пройти. Перевірте баланси й спробуйте ще раз.",
+  "errors.credits.earlier_withdrawal_unknown": "Зараз нічого не відправлено. Але одне з попередніх виведень могло пройти. Перевірте виведення в розділі «Мій профіль» і спробуйте ще раз.",
   "errors.credits.fund_pending": "Попереднє переміщення в Platform ще очікує.",
   "errors.credits.move_pending": "Інший переказ Platform ще підтверджується.",
   "errors.credits.out_of_range": "Platform не приймає таку суму.",

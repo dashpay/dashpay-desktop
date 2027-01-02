@@ -369,6 +369,9 @@ pub struct LeaseTable {
     /// holds the wallet, then never ends on its own.
     #[cfg(test)]
     pub(crate) test_hold_rows: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// Tests: the next read of the tracked rows fails.
+    #[cfg(test)]
+    pub(crate) test_rows_unread: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pub(in crate::platform) test_begin_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     #[cfg(test)]
@@ -435,6 +438,8 @@ impl LeaseTable {
             test_rows: Default::default(),
             #[cfg(test)]
             test_hold_rows: Default::default(),
+            #[cfg(test)]
+            test_rows_unread: Default::default(),
             #[cfg(test)]
             test_begin_waiting: Default::default(),
             #[cfg(test)]

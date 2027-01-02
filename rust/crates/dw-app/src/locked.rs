@@ -97,6 +97,10 @@ pub(crate) const ALLOWED: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "that an answer given before the lock arrived: it says nothing of the wallet, and kept back it would have a withdrawal that was seen told as unseen after the next start",
+        &["credits_withdrawal_received"],
+    ),
+    (
         "sync goes on: a chain reset under way starts it again, and a restore's answer about its download holds or is taken back, even if the wallet locked meanwhile",
         &["start_spv", "sync_wait", "answer_wifi", "wifi_import_ended"],
     ),
