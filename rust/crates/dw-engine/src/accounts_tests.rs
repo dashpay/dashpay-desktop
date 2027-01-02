@@ -89,6 +89,24 @@ impl Fx {
             .unwrap()
     }
 
+    /// The locked vault opens with `pass` and shows each wallet's phrase.
+    fn opens_with(&self, pass: &[u8], phrases: &[(WalletId, &str)]) {
+        let vault = self.s.vault();
+        vault.lock();
+        vault.unlock(pass, dw_vault::UnlockScope::Full).unwrap();
+        for (id, phrase) in phrases {
+            let grant = vault
+                .authorize(
+                    GrantPurpose::RevealSecret,
+                    Some(&id.0),
+                    Credential::Passphrase(pass),
+                )
+                .unwrap();
+            let shown = vault.reveal_mnemonic(&id.0, &grant.id).unwrap();
+            assert_eq!(shown.phrase[..], *phrase.as_bytes());
+        }
+    }
+
     /// Only `ids` count as read through from now on.
     fn read_through(&self, ids: &[WalletId]) {
         *self.s.accounts_read.lock().unwrap() = ids.iter().copied().collect();
@@ -729,6 +747,7 @@ fn a_recovery_that_cannot_read_the_accounts_replaces_nothing() {
     let fx = Fx::new();
     let wallet = fx.import(ABANDON).unwrap();
     let account = fx.add(wallet).unwrap();
+    let words_of = fx.phrase_at(wallet, 1);
     let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
     rename_table(&fx, "settings_kv", "kept_aside");
     let recovery = (fx.s).recover_vault(wallet.0, words(ABANDON), words(""), words("new"));
@@ -741,15 +760,10 @@ fn a_recovery_that_cannot_read_the_accounts_replaces_nothing() {
         ),
         "{refused:?}"
     );
-    for id in [wallet, account] {
-        let pass = Credential::Passphrase(PASS);
-        (fx.s
-            .vault()
-            .authorize(GrantPurpose::Wipe, Some(&id.0), pass))
-        .unwrap();
-    }
+    fx.opens_with(PASS, &[(wallet, ABANDON), (account, &words_of)]);
     assert!(fx.recover(wallet, ABANDON).is_empty());
-    assert!(fx.s.vault().has_wallet_secret(&account.0));
+    fx.opens_with(b"new", &[(wallet, ABANDON), (account, &words_of)]);
+    assert_eq!(fx.link(account), Some((wallet, 1)));
 }
 
 /// Without an account the recovery doesn't ask: it works as it did while the
@@ -780,6 +794,59 @@ fn a_recovery_keeps_an_account_whose_row_does_not_parse() {
     assert!(fx.s.vault().has_wallet_secret(&account.0));
 }
 
+/// An addition that a recovery overtakes between the account's row and its
+/// seed: with its wallet's phrase the account is there with both, under the
+/// new passphrase; with another wallet's phrase neither is.
+#[test]
+fn a_recovery_between_an_accounts_row_and_its_seed_keeps_both_or_neither() {
+    use crate::keys::{AT_IMPORT_POINT, IMPORT_ROWS};
+    for kept in [true, false] {
+        let fx = Fx::new();
+        let wallet = fx.import(ABANDON).unwrap();
+        let other = fx.import(LEGAL).unwrap();
+        let (account, words_of) = (fx.id_at(wallet, 1), fx.phrase_at(wallet, 1));
+        let (at_rows, reached) = std::sync::mpsc::channel();
+        let (go_on, recovered) = std::sync::mpsc::channel::<()>();
+        let (recovered, s) = (std::sync::Mutex::new(recovered), Arc::clone(&fx.s));
+        *AT_IMPORT_POINT.lock().unwrap() = Some(Box::new(move |at| {
+            let ours = || (s.added_accounts()).is_ok_and(|ids| ids.contains(&account));
+            if at == IMPORT_ROWS && ours() && at_rows.send(()).is_ok() {
+                recovered.lock().unwrap().recv().unwrap();
+            }
+        }));
+        let s = Arc::clone(&fx.s);
+        let adding =
+            fx.s.rt
+                .spawn(async move { s.add_account(wallet, None).await });
+        reached.recv().unwrap();
+        drop(reached);
+        let lost = match kept {
+            true => fx.recover(wallet, ABANDON),
+            false => fx.recover(other, LEGAL),
+        };
+        assert_eq!(lost, [if kept { other.0 } else { wallet.0 }]);
+        go_on.send(()).unwrap();
+        let added = fx.engine.block_on(adding).unwrap();
+        *AT_IMPORT_POINT.lock().unwrap() = None;
+        if kept {
+            assert_eq!(added.unwrap(), account);
+            assert_eq!(fx.link(account), Some((wallet, 1)));
+            fx.opens_with(b"new", &[(wallet, ABANDON), (account, &words_of)]);
+        } else {
+            assert!(
+                matches!(
+                    added,
+                    Err(EngineError::Vault(dw_vault::VaultError::NoSecret))
+                ),
+                "{added:?}"
+            );
+            assert!(!fx.s.vault().holds_wallet_secret(&account.0).unwrap());
+            assert!(!fx.s.added_accounts().unwrap().contains(&account));
+            fx.opens_with(b"new", &[(other, LEGAL)]);
+        }
+    }
+}
+
 /// An account added after a recovery began and before it replaced the vault
 /// keeps its keys.
 #[test]
@@ -796,9 +863,11 @@ fn an_account_added_while_a_recovery_waits_keeps_its_keys() {
     }));
     assert!(first, "it waits for the payment setting");
     let account = fx.add(wallet).unwrap();
+    let words_of = fx.phrase_at(wallet, 1);
     drop(waits);
     assert_eq!(fx.engine.block_on(recovery).unwrap(), [[0u8; 32]; 0]);
-    assert!(fx.s.vault().has_wallet_secret(&account.0));
+    assert_eq!(fx.link(account), Some((wallet, 1)));
+    fx.opens_with(b"new", &[(wallet, ABANDON), (account, &words_of)]);
 }
 
 /// An addition that failed and whose keys couldn't be taken out again leaves
