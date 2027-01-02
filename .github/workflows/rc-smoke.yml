@@ -13,7 +13,7 @@
 #
 # With update_to, an older release takes the update to that version in the app. With update_sums, too, it does so before that version is
 # Latest: a stand-in for github.com on the runner (ci/update-test/) serves its signed files. That run also ends the app in the
-# download and in the first sync, and starts the new version without a network.
+# download, starts the new version without a network, and ends it twice in the sync that follows.
 #
 #   gh workflow run rc-smoke.yml -f tag=v1.0.0-rc.27 -f sha=<commit the tag points at> [-f theme=dark]
 name: RC installed-app smoke
@@ -103,7 +103,12 @@ jobs:
   windows:
     name: Installed windows
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.update_to && 90 || 45 }}
+    # The update test compares the balance of the wallet that macos-qa.yml and linux-smoke.yml spend from, so it takes turns with them.
+    concurrency:
+      group: ${{ inputs.update_to && 'macos-qa-testnet-fixture' || format('rc-smoke-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +223,7 @@ jobs:
       # Runs after a failed stack check too, so the job shows how such a build behaves.
       - name: Create, restore, exit, relaunch, About and Information on the installed app (UI Automation)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.newer.outcome != 'failure' }}
-        timeout-minutes: 70
+        timeout-minutes: ${{ inputs.update_to && 70 || 30 }}
         shell: powershell
         env:
           DW_QA_THEME: ${{ inputs.theme }}

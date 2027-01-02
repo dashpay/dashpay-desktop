@@ -162,7 +162,7 @@ What it does, step by step, for when one has to be done by hand:
 8. **Test the update with the real feed** from the version before: `macos-qa.yml` and `linux-smoke.yml` with that version as
    `tag` and the new one as `update_to`. Before the promotion GitHub offers no installed copy the new version, so step 6
    can only stand in for it. If the record on the release page names a test that had not run yet, follow that run too, and take
-   the version back if it fails: `ship.sh` does both checks. On Windows it is still done by hand, with the rest of [`CHECKLIST.md`](CHECKLIST.md) section 7.
+   the version back if it fails: `ship.sh` does both checks. On Windows somebody has to start it (`rc-smoke.yml`), as in [`CHECKLIST.md`](CHECKLIST.md) section 7.
 
 **Never by hand on GitHub:** do not publish, finish or edit the draft or the pre-release, and do not press "Set as the
 latest release". A draft continues by dispatching step 5 again. A version that somebody made Latest by hand never passed

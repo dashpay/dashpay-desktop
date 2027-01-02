@@ -452,4 +452,4 @@ if ((${#failed[@]})); then
 If the test was, run it anew: --again update"
 fi
 ((!${#waiting[@]})) || stop 10 "$tag is released. Waiting for $(printf '%s; ' "${waiting[@]}")"
-stop 0 "$tag is released, and $before updates to it on macOS and Linux. By hand: the update on Windows (docs/release/CHECKLIST.md, section 7)"
+stop 0 "$tag is released, and $before updates to it on macOS and Linux. To start by hand: the update test on Windows (docs/release/CHECKLIST.md, section 7)"

@@ -419,7 +419,8 @@ function Show([string] $re, [int] $seconds = 30) {
     return (@(Texts $e | Where-Object { [regex]::IsMatch($_, $re) }) + @(Texts $e))[0]
 }
 # The copy must follow stable releases: on the candidate track it would be offered a newer candidate instead of $UpdateTo.
-# Only a release candidate's build has the switch; the line below it is always there and names the track in use.
+# Only a release candidate's build has the switch. The line below it is always there, but up to 1.0.1-rc.4 it says "daily" on both
+# tracks, so where there is a switch, the switch decides.
 function StableTrack {
     $line = WaitFor '^Checks GitHub (daily|every 6 hours)\.$' 30
     if (Hit $line 'every 6 hours') { throw 'this copy follows release candidates ("Checks GitHub every 6 hours."): turn off "Get release candidates" before this test' }
@@ -458,8 +459,22 @@ function Figures {
     $all = @(Elements | ForEach-Object { Texts $_ } | Where-Object { $_ -match '\d[.,]\d+ t?DASH' } | ForEach-Object { $_ -replace '\s+', ' ' } | Select-Object -Unique -First 12)
     $shown = [regex]::Match(@($all | Where-Object { $_ -match $balanceRe })[0], '^[\d.,]+').Value
     $exact = @($all | Where-Object { $_.StartsWith($shown) -and $_ -match $balanceRe } | Sort-Object Length -Descending)[0]
+    if (-not $wallet -or -not $exact) { throw "the wallet's name or exact balance can't be read from: $($all -join ' | ')" }
     "$wallet; $([regex]::Match($exact, '^[\d.,]+').Value) tDASH"
     $all | ForEach-Object { Write-Host "figure: $_" }
+}
+# What Home's history loses after the update, or '' when nothing. Home shows the newest rows only, so later payments push old ones
+# out at the end; what is left of the old ones keeps its order. Compared by amount: a row's time and state may change.
+function Lost-Rows([string[]] $before, [string[]] $after) {
+    if ($after.Count -lt $before.Count) { return "$($after.Count) rows, $($before.Count) before the update" }
+    $amounts = { param($rows) @($rows | ForEach-Object { [regex]::Match($_, '\S*\d[.,]\d+(?= t?DASH)').Value }) }
+    $old = @(& $amounts $before)
+    $new = @(& $amounts $after)
+    for ($more = 0; $more -lt $new.Count; $more++) {
+        $n = [Math]::Min($old.Count, $new.Count - $more)
+        if ((@($old | Select-Object -First $n) -join ' ') -ceq (@($new | Select-Object -Skip $more -First $n) -join ' ')) { return '' }
+    }
+    "rows $($new -join ' '), but $($old -join ' ') before the update"
 }
 # The history rows Home shows, to a file and the log.
 function Write-Rows([string] $name) {
@@ -473,7 +488,12 @@ function Write-Rows([string] $name) {
     if ($name -match '^(updated|relaunched)' -and [version]$UpdateTo -gt [version]'1.0.1' -and $pending -gt $script:pendingBefore) {
         throw "$pending rows are pending, $($script:pendingBefore) before the update"
     }
+    if ($name -match '^(offline|updated|relaunched)' -and $UpdateTo) {
+        $lost = Lost-Rows $script:rowsBefore $rows
+        if ($lost) { throw "the history lost payments: $lost" }
+    }
     $script:pending = $pending
+    $script:rows = $rows
     "$($rows.Count) rows, $pending pending"
 }
 # Opt-in (-UpdateTo, on an older release): take the update the app offers from the live feed and
@@ -485,6 +505,8 @@ if ($UpdateTo) {
         $script:before = @(Figures)[0]
         $rows = Write-Rows 'before'
         $script:pendingBefore = $script:pending
+        $script:rowsBefore = $script:rows
+        if (-not $script:rows.Count) { throw 'Home shows no payment to compare after the update' }
         "$($script:before); $rows"
     }
     Step 'update-offer' {
@@ -588,28 +610,32 @@ if ($UpdateTo) {
             Allow-Network
             "first start of $UpdateTo without network: opened, balance shown ($($shown -replace '\s+', ' ')), $rows"
         }
+        # Before the balance step, which waits until the sync is over.
+        Step 'updated-killed' {
+            $seen = @()
+            foreach ($start in 'first', 'second') {
+                $peers = Poll 120 {
+                    if (Present '^(Up to date|Synced)$') { throw "the $start sync was over before the app could be ended in it" }
+                    $m = @(Elements | ForEach-Object { Texts $_ } | Where-Object { $_ -match '^[1-9]\d* peers?$' })
+                    if ($m.Count) { $m[0] } else { $null }
+                }
+                if ($null -eq $peers) { throw "no peer was connected within 120 s in the $start sync" }
+                Stop-Process -Id $script:proc.Id -Force
+                $script:proc.WaitForExit()
+                $script:proc = $null
+                $seen += "$start sync, $peers"
+                Start-Sleep -Seconds 3
+                [void](Launch)
+                Unlock
+                [void](WaitFor '^Receive$' 120)
+            }
+            "ended in the $($seen -join ' and in the '); opened again each time"
+        }
     }
     Step 'updated-balance' {
         $after = @(Figures)[0]
         if ($after -ne $script:before) { throw "before the update: $($script:before); after: $after" }
         "same wallet and balance: $after; $(Write-Rows 'updated')"
-    }
-    if ($SlowFile) {
-        Step 'updated-killed' {
-            foreach ($after in 0, 4) {
-                Stop-Process -Id $script:proc.Id -Force
-                $script:proc.WaitForExit()
-                $script:proc = $null
-                Start-Sleep -Seconds 3
-                [void](Launch)
-                Unlock
-                [void](WaitFor '^Receive$' 120)
-                Start-Sleep -Seconds $after
-            }
-            $after = @(Figures)[0]
-            if ($after -ne $script:before) { throw "before the update: $($script:before); after two kills: $after" }
-            "ended twice, once in the start sync: same wallet and balance: $after; $(Write-Rows 'updated-killed')"
-        }
     }
     Step 'updated-later' {
         Hold '^Receive$' 150
