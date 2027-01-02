@@ -4,6 +4,7 @@
 
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PlatformPaymentTarget } from "../api/generated/types";
 import { SHIELDED_CODES } from "../api/pending";
 import { IpcBackend } from "../api/tauri";
 import { installFixture, type FixtureHandle } from "./index";
@@ -31,7 +32,9 @@ afterEach(() => {
 });
 
 const passphrase = { kind: "passphrase" as const, passphrase: FIXTURE_PASSPHRASE };
-const opGrant = (maxCredits: string) => backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits }, W, passphrase);
+const opGrant = (maxCredits: string, to?: PlatformPaymentTarget) => backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits, ...(to && { to }) }, W, passphrase);
+/** The payment a send's grant is for; the others stay in the wallet. */
+const paid = (name: string, credits: string): PlatformPaymentTarget | undefined => (name === "send" ? { kind: "shielded", to: "tdash1zq0k8y", credits } : undefined);
 
 const KINDS = [
   { name: "send", flat: 0n, quote: (c: string) => backend.shieldedSendQuote(W, "tdash1zq0k8y", c), spend: (c: string, g: string) => backend.shieldedSend(W, "tdash1zq0k8y", c, null, g, false) },
@@ -49,10 +52,11 @@ describe("fixture Shielded spends bounded by one transition", () => {
     expect((await quote(most)).totalCredits).toBe(String(6n * VALUE));
   });
 
-  it.each(KINDS)("$name: a spend of seven notes is refused before its grant is used", async ({ spend }) => {
-    const grant = await opGrant(String(10n * VALUE));
-    await expect(spend(needing(7n), grant.id)).rejects.toMatchObject({ code: SHIELDED_CODES.tooManyNotes });
+  it.each(KINDS)("$name: a spend of seven notes is refused before its grant is used", async ({ name, spend }) => {
+    const over = await opGrant(String(10n * VALUE), paid(name, needing(7n)));
+    await expect(spend(needing(7n), over.id)).rejects.toMatchObject({ code: SHIELDED_CODES.tooManyNotes });
     expect(fixture.world.pending.shielded!.balance).toBe(String(8n * VALUE));
+    const grant = await opGrant(String(10n * VALUE), paid(name, needing(6n)));
     await expect(spend(needing(6n), grant.id)).resolves.toMatchObject({ state: "done" });
   });
 });

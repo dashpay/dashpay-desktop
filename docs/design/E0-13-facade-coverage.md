@@ -293,6 +293,7 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::backups` | dw-engine/src/backup.rs | `backups` |
 | `NetworkSession::balances` | dw-engine/src/wallets.rs | `balance` |
 | `NetworkSession::begin_flow` | dw-engine/src/platform/flows.rs | `begin_flow` |
+| `NetworkSession::bind_platform_grant` | dw-engine/src/platform/grant_terms.rs | `authorize`, `authorize_set` |
 | `NetworkSession::blocks_to_scan` | dw-engine/src/platform/registration_flow.rs | excluded (network): internal: the owner of the sync reads it (sync_owner) |
 | `NetworkSession::broadcast_psbt` | dw-engine/src/send/psbt.rs | `broadcast_psbt` |
 | `NetworkSession::cancel_rescan` | dw-engine/src/tools.rs | `cancel_rescan` |

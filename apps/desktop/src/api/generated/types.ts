@@ -2387,7 +2387,7 @@ export type GrantAction = { "kind": "sendRequest" } | { "kind": "acceptRequest" 
 /**
  * What a grant authorizes (E0-04 design §3.1).
  */
-export type GrantPurposeSpec = { "kind": "shieldPayment", maxDuffs: number, plan: string, } | { "kind": "spend", maxDuffs: number, } | { "kind": "payment", maxDuffs: number, to: PaymentTarget, } | { "kind": "revealSecret" } | { "kind": "signMessage" } | { "kind": "changeCredential" } | { "kind": "wipe" } | { "kind": "platformOp", maxDuffs: number, maxCredits: string, } | { "kind": "identityScan" } | { "kind": "governance" } | { "kind": "masternodeOp", maxDuffs: number, } | { "kind": "masternodeWithdraw", proTxHash: string, maxCredits: string, destinationHash: string | null, } | { "kind": "appConnect", maxCredits: string, request: string, plan: string, } | { "kind": "appDisconnect", maxCredits: string, identity: string, request: string, revision: string, confirmedLegacyKeys: boolean, priorConflict: string | null, } | { "kind": "appSign", identity: string, transitionHash: string, keyId: number, };
+export type GrantPurposeSpec = { "kind": "shieldPayment", maxDuffs: number, plan: string, } | { "kind": "spend", maxDuffs: number, } | { "kind": "payment", maxDuffs: number, to: PaymentTarget, } | { "kind": "revealSecret" } | { "kind": "signMessage" } | { "kind": "changeCredential" } | { "kind": "wipe" } | { "kind": "platformOp", maxDuffs: number, maxCredits: string, to?: PlatformPaymentTarget, } | { "kind": "identityScan" } | { "kind": "governance" } | { "kind": "masternodeOp", maxDuffs: number, } | { "kind": "masternodeWithdraw", proTxHash: string, maxCredits: string, destinationHash: string | null, } | { "kind": "appConnect", maxCredits: string, request: string, plan: string, } | { "kind": "appDisconnect", maxCredits: string, identity: string, request: string, revision: string, confirmedLegacyKeys: boolean, priorConflict: string | null, } | { "kind": "appSign", identity: string, transitionHash: string, keyId: number, };
 
 /**
  * The caps of the `PlatformOp` grant an action needs: what to ask the
@@ -4143,6 +4143,11 @@ windowVisible: boolean,
  * minute instead of every 10.
  */
 contestEndingSoon: boolean, };
+
+/**
+ * The payment a `platformOp` grant is issued for.
+ */
+export type PlatformPaymentTarget = { "kind": "contact", identity: string, contact: string, credits: string, source: PaymentSourceName, } | { "kind": "shielded", to: string, credits: string, } | { "kind": "core", to: string, credits: string, } | { "kind": "withdrawal", identity: string, to: string, amount: WithdrawAmount, };
 
 /**
  * What a proof-verified fetch of the DPNS system contract showed.

@@ -783,12 +783,9 @@ fn a_payment_that_is_out_never_reads_as_refused_for_an_earlier_one() {
         *lib.fund_end.lock().unwrap() = Some(FundEnd::ProofTimeout);
         let paid = pay_from(&fx, &lib, grant.clone(), coins.clone()).unwrap();
         assert_eq!(paid.state, ShieldState::ProofWaiting);
-        assert!(
-            fx.s.leases
-                .stuck_shield_steps(fx.wallet)
-                .unwrap()
-                .is_empty()
-        );
+        let leases = &fx.s.leases;
+        assert!(fx.engine.block_on(leases.refresh_funding(fx.wallet)));
+        assert!(leases.stuck_shield_steps(fx.wallet).unwrap().is_empty());
         let artifact = pool::payment_step(&pool::payment_value(&grant, &to()));
         let own = ShieldedError::from(PlatformError::BroadcastUnknown { artifact });
         let again = |fx: &Fixture| pay_from(fx, &lib, grant.clone(), coins.clone()).unwrap_err();

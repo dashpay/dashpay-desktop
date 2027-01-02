@@ -16,13 +16,11 @@ export function PiggyAccountPanel({
   status,
   stored,
   compact = false,
-  onSignedIn,
 }: {
   walletId: string;
   status: GiftAccount;
   stored: readonly GiftStoredAccount[];
   compact?: boolean;
-  onSignedIn?: () => void;
 }) {
   const t = useT();
   const b = useBackend();
@@ -51,7 +49,6 @@ export function PiggyAccountPanel({
       void client.invalidateQueries({ queryKey: ["giftCards", walletId, "accounts"] });
       if (next.kind === "signedIn") {
         void client.invalidateQueries({ queryKey: ["giftCards", walletId] });
-        onSignedIn?.();
       }
     } catch (e) {
       setError(companyMessage(e, t("giftCards.providerError")));
@@ -62,7 +59,7 @@ export function PiggyAccountPanel({
     }
   }
 
-  const wrapperClass = compact ? "gift-inline-auth form-stack" : "card-l1 gift-panel form-stack";
+  const wrapperClass = compact ? "form-stack" : "card-l1 gift-panel form-stack";
 
   return (
     <div className={wrapperClass} data-testid="piggy-account-panel">
@@ -87,7 +84,7 @@ export function PiggyAccountPanel({
             if (typeof code === "string") void run(() => b.giftCardVerifyEmail(walletId, code));
           }}
         >
-          <h3>{compact ? t("giftCards.signInToComplete", { provider: t("giftCards.piggyName") }) : t("giftCards.piggyName")}</h3>
+          {!compact && <h3>{t("giftCards.piggyName")}</h3>}
           <p className="field-hint">{t("giftCards.codeSent", { email: status.email })}</p>
           <FormField label={t("giftCards.emailCode")}>
             {(p) => <input {...p} name="code" required inputMode="numeric" pattern="[0-9]{4,12}" maxLength={12} autoComplete="one-time-code" />}
@@ -103,7 +100,7 @@ export function PiggyAccountPanel({
         <>
           <div className="gift-account-head">
             <div className="form-head">
-              <h3>{compact ? t("giftCards.signInToComplete", { provider: t("giftCards.piggyName") }) : t("giftCards.piggyName")}</h3>
+              {!compact && <h3>{t("giftCards.piggyName")}</h3>}
               <p className="field-hint">{status.email}</p>
             </div>
           </div>
@@ -126,7 +123,7 @@ export function PiggyAccountPanel({
             void run(() => b.giftCardSignup(walletId, email, terms));
           }}
         >
-          <h3>{compact ? t("giftCards.signInToComplete", { provider: t("giftCards.piggyName") }) : t("giftCards.provider")}</h3>
+          {!compact && <h3>{t("giftCards.provider")}</h3>}
           {stored.filter((a) => !a.active).length > 0 && (
             <div className="gift-stored">
               <span className="field-hint">{t("giftCards.storedAccounts")}</span>
@@ -207,7 +204,6 @@ type EmailCodePanelProps = {
   walletId: string;
   status: EmailCodeAccount;
   compact?: boolean;
-  onSignedIn?: () => void;
 };
 
 export function CtxAccountPanel(props: EmailCodePanelProps) {
@@ -223,7 +219,6 @@ function EmailCodeAccountPanel({
   walletId,
   status,
   compact = false,
-  onSignedIn,
 }: EmailCodePanelProps & { provider: EmailCodeProvider }) {
   const t = useT();
   const b = useBackend();
@@ -252,7 +247,6 @@ function EmailCodeAccountPanel({
       if (next.kind === "signedIn") {
         setLoginEmail("");
         void client.invalidateQueries({ queryKey: [root, walletId] });
-        onSignedIn?.();
       }
     } catch (e) {
       setError(companyMessage(e, t(`giftCards.${provider}.providerError`)));
@@ -263,7 +257,7 @@ function EmailCodeAccountPanel({
     }
   }
 
-  const wrapperClass = compact ? "gift-inline-auth form-stack" : "card-l1 gift-panel form-stack";
+  const wrapperClass = compact ? "form-stack" : "card-l1 gift-panel form-stack";
 
   return (
     <div className={wrapperClass} data-testid={`${provider}-account-panel`}>
@@ -282,7 +276,7 @@ function EmailCodeAccountPanel({
         <>
           <div className="gift-account-head">
             <div className="form-head">
-              <h3>{name}</h3>
+              {!compact && <h3>{name}</h3>}
               <p className="field-hint">{status.email}</p>
             </div>
           </div>
@@ -305,7 +299,7 @@ function EmailCodeAccountPanel({
             if (typeof code === "string") void run(() => calls.verify(walletId, loginEmail, code));
           }}
         >
-          <h3>{compact ? t("giftCards.signInToComplete", { provider: name }) : name}</h3>
+          {!compact && <h3>{name}</h3>}
           <p className="field-hint">{t(`giftCards.${provider}.codeSent`, { email: loginEmail })}</p>
           <FormField label={t(`giftCards.${provider}.emailCode`)}>
             {(p) => <input {...p} name="code" required inputMode="numeric" pattern="[0-9]{4,12}" maxLength={12} autoComplete="one-time-code" />}
@@ -339,7 +333,7 @@ function EmailCodeAccountPanel({
             }
           }}
         >
-          <h3>{compact ? t("giftCards.signInToComplete", { provider: name }) : name}</h3>
+          {!compact && <h3>{name}</h3>}
           <p className="field-hint">{compact ? t("giftCards.signInPrompt", { provider: name }) : t(hint)}</p>
           <FormField label={t(`giftCards.${provider}.email`)}>
             {(p) => <input {...p} name="email" type="email" required maxLength={254} autoComplete="email" />}
@@ -353,7 +347,7 @@ function EmailCodeAccountPanel({
   );
 }
 
-export function useBitrefillAuth(walletId: string, onSignedIn?: () => void) {
+export function useBitrefillAuth(walletId: string) {
   const t = useT();
   const b = useBackend();
   const client = useQueryClient();
@@ -387,7 +381,6 @@ export function useBitrefillAuth(walletId: string, onSignedIn?: () => void) {
       const next = await b.bitrefillGiftCardSignIn(walletId);
       client.setQueryData(accountKey, next);
       void client.invalidateQueries({ queryKey: ["bitrefillGiftCards", walletId] });
-      if (next.kind === "signedIn") onSignedIn?.();
     } catch (e) {
       if (!cancelledRef.current) {
         setError(companyMessage(e, t("giftCards.bitrefill.providerError")));
@@ -431,17 +424,15 @@ export function BitrefillAccountPanel({
   walletId,
   status,
   compact = false,
-  onSignedIn,
 }: {
   walletId: string;
   status: BitrefillAccount;
   compact?: boolean;
-  onSignedIn?: () => void;
 }) {
   const t = useT();
-  const { signingIn, busy, error, startSignIn, cancelSignIn, signOut } = useBitrefillAuth(walletId, onSignedIn);
+  const { signingIn, busy, error, startSignIn, cancelSignIn, signOut } = useBitrefillAuth(walletId);
 
-  const wrapperClass = compact ? "gift-inline-auth form-stack" : "card-l1 gift-panel form-stack";
+  const wrapperClass = compact ? "form-stack" : "card-l1 gift-panel form-stack";
 
   return (
     <div className={wrapperClass} data-testid="bitrefill-account-panel">

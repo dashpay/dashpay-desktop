@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Bip70Failure } from "../src/api/generated/types";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
+import { chooseSeller } from "./giftCheckout";
 import { expectNoCreateUnsigned, expectWatchOnlyPayment, expectWhole, fixtureUrl, FUNCTIONAL_THEMES, pauseSoon, SHELL_WIDTHS, selectWallet, THEMES, type Theme } from "./helpers";
 
 const piggyToggle = (page: Page) => page.getByRole("checkbox", { name: "PiggyCards", exact: true });
@@ -116,7 +117,7 @@ for (const theme of FUNCTIONAL_THEMES) {
 }
 
 for (const theme of FUNCTIONAL_THEMES) {
-  test(`unified CTX and PiggyCards catalog picks the better discount automatically (${theme})`, async ({ page }) => {
+  test(`the one CTX and PiggyCards list opens on the seller signed in to, and CTX's better discount is one choice away (${theme})`, async ({ page }) => {
     await signIn(page, theme);
     await page.getByTestId("sidebar-settings").click();
     await ctxToggle(page).check({ timeout: 3000 });
@@ -132,15 +133,20 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("gift-mode-fixed")).toBeVisible();
     await expect(page.getByTestId("gift-mode-custom")).toBeVisible();
 
-    // Selecting $25 in Fixed mode automatically chooses CTX (5% discount > PiggyCards 3.5%).
+    // PiggyCards is signed in, so it comes first; CTX's better discount (5% > 3.5%) is one choice away.
     await page.getByTestId("gift-mode-fixed").click();
     await page.getByTestId("gift-amount-2500").click();
-    await expect(page.getByTestId("gift-summary")).toContainText("5%");
+    await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", "piggy");
+    await expect(page.getByTestId("gift-summary")).toContainText("3.5%");
+    await expect(page.getByTestId("gift-quote-submit")).toHaveText("Buy");
+    await chooseSeller(page, "ctx");
+    await expect(page.getByTestId("gift-summary")).toContainText("Save 5%");
     await expect(page.getByTestId("gift-summary")).toContainText("−$1.25");
     await expect(page.getByTestId("gift-summary")).toContainText("$23.75");
-    await expect(page.getByTestId("gift-provider-note")).toHaveAttribute("data-provider", "ctx");
+    await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", "ctx");
 
-    // Clicking Continue to payment prompts inline CTX sign-in when not yet signed in.
+    // Not signed in to CTX yet: the button says so and asks for it.
+    await expect(page.getByTestId("gift-quote-submit")).toHaveText("Sign in to CTX");
     await page.getByTestId("gift-quote-submit").click();
     await expect(page.getByTestId("ctx-account-panel")).toBeVisible();
     await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
@@ -245,28 +251,32 @@ test("a favorite leads Stores though the directory lists it on a page not loaded
 });
 
 for (const theme of FUNCTIONAL_THEMES) {
-  test(`both providers' offers sit side by side, and the quote, order and confirmation name the provider paid (${theme})`, async ({ page }) => {
+  test(`both providers' offers sit in one list, the one signed in to first, and the quote, order and confirmation name the provider paid (${theme})`, async ({ page }) => {
     await signIn(page, theme);
     await page.getByTestId("sidebar-settings").click();
     await ctxToggle(page).check({ timeout: 3000 });
     await toStores(page);
 
     await openGift(page, "hudson market");
-    await expect(page.getByTestId("gift-purchase-pane").getByTestId("gift-merchant-providers")).toContainText("Sold by CTX");
+    await expect(page.getByTestId("gift-provider-picker")).toHaveAttribute("data-provider", "piggy");
 
     const offers = page.getByTestId("gift-provider-offers");
+    await page.getByTestId("gift-provider-picker").click();
     await expect(offers.getByTestId("gift-offer-ctx")).toContainText("Save 5%");
     await expect(offers.getByTestId("gift-offer-ctx")).toContainText("From $5.00 to $250.00");
     await expect(offers.getByTestId("gift-offer-piggy")).toContainText("Save 3.5%");
     await expect(offers.getByTestId("gift-offer-piggy")).toContainText("$25.00, $50.00, $100.00");
-    await expect(offers.getByRole("radio", { name: /CTX/ })).toBeChecked();
+    await expect(offers.getByTestId("gift-offer-ctx")).toContainText("Sign-in needed");
+    await expect(offers.getByRole("option", { selected: true })).toHaveAttribute("data-testid", "gift-offer-piggy");
+    await offers.getByTestId("gift-offer-ctx").click();
 
     await page.getByTestId("gift-mode-fixed").click();
     await page.getByTestId("gift-amount-2500").click();
     await expect(page.getByTestId("gift-summary-provider")).toHaveAttribute("data-provider", "ctx");
     await expect(page.getByTestId("gift-summary")).toContainText("$23.75");
 
-    await offers.getByRole("radio", { name: /PiggyCards/ }).check();
+    await page.getByTestId("gift-provider-picker").click();
+    await offers.getByTestId("gift-offer-piggy").click();
     await expect(page.getByTestId("gift-summary-provider")).toHaveAttribute("data-provider", "piggy");
     await expect(page.getByTestId("gift-summary")).toContainText("Pay to");
     await expect(page.getByTestId("gift-summary")).toContainText("$24.13");
@@ -650,6 +660,7 @@ test("CTX orders can be deleted from My gift cards", async ({ page }) => {
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-custom").click();
   await page.getByTestId("gift-custom-input").fill("25");
+  await chooseSeller(page, "ctx");
   await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -677,6 +688,7 @@ test("an unpaid CTX order still offers Continue to Pay after a relaunch", async 
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-custom").click();
   await page.getByTestId("gift-custom-input").fill("25");
+  await chooseSeller(page, "ctx");
   await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -734,6 +746,7 @@ async function ctxRequestOrder(page: Page, ack: "acknowledged" | "notYetAcknowle
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-custom").click();
   await page.getByTestId("gift-custom-input").fill("25");
+  await chooseSeller(page, "ctx");
   await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -868,6 +881,7 @@ test("a CTX request that expires before it is paid needs a new price", async ({ 
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-custom").click();
   await page.getByTestId("gift-custom-input").fill("25");
+  await chooseSeller(page, "ctx");
   await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -924,6 +938,7 @@ test("post-send shows exponential fulfillment progress for 30s before delayed fa
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-custom").click();
   await page.getByTestId("gift-custom-input").fill("25");
+  await chooseSeller(page, "ctx");
   await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -995,17 +1010,17 @@ test("Bitrefill multi-country guest checkout works in EUR and shows provider fee
   await expect.poll(opened).toBe(1);
   await page.keyboard.press("Escape");
 
-  // Select €25 — shows €26.25 total (+5% provider fee) and guest receipt email field.
+  // Select €25 — shows €26.25 total (+5% provider fee); a guest is asked for the receipt's address on the way.
   await page.getByTestId("gift-amount-2500").click();
   await expect(page.getByTestId("gift-fee-row")).toContainText("+5%");
   await expect(page.getByTestId("gift-summary")).toContainText("€26.25");
   // The currency once, as the locale writes it: "€26.25", never "€26.25 EUR".
   await expect(page.getByTestId("gift-summary")).not.toContainText("EUR");
-  await expect(page.getByTestId("gift-quote-submit")).toBeDisabled();
 
-  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
-  await expect(page.getByTestId("gift-quote-submit")).toBeEnabled();
   await page.getByTestId("gift-quote-submit").click();
+  await expect(page.getByTestId("bitrefill-guest-buy")).toBeDisabled();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("bitrefill-guest-buy").click();
 
   // Standard Dash confirmation & fulfillment.
   await page.getByRole("button", { name: "Continue to Pay" }).click();
@@ -1040,8 +1055,9 @@ test("a Bitrefill order whose payment request contradicts its quote says so and 
   await openGift(page, "pixel arcade");
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-2000").click();
-  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
   await page.getByTestId("gift-quote-submit").click();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("bitrefill-guest-buy").click();
   const state = page.getByTestId("bitrefill-invoice-unverifiable");
   await expect(state).toContainText("Bitrefill's payment request doesn't match this price.");
   await expect(page.getByRole("button", { name: "Continue to Pay" })).toHaveCount(0);
@@ -1065,10 +1081,14 @@ for (const theme of FUNCTIONAL_THEMES)
     await openGift(page, "pixel arcade");
     await page.getByTestId("gift-mode-fixed").click();
     await page.getByTestId("gift-amount-2000").click();
-    await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+    const buy = async () => {
+      await page.getByTestId("gift-quote-submit").click();
+      await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+      await page.getByTestId("bitrefill-guest-buy").click();
+    };
     const refuse = async (words: string) => {
       await page.evaluate((said) => void (window.__dwFixture!.world.bitrefillRefusal = said), words);
-      await page.getByTestId("gift-quote-submit").click();
+      await buy();
     };
     const why = page.getByTestId("gift-purchase-pane").getByRole("alert");
     await refuse("Out of stock until Monday");
@@ -1081,7 +1101,7 @@ for (const theme of FUNCTIONAL_THEMES)
     expect(await why.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     // On an order, which may be paid by now, the company's words are not quoted.
     await page.evaluate(() => void delete window.__dwFixture!.world.bitrefillRefusal);
-    await page.getByTestId("gift-quote-submit").click();
+    await buy();
     const order = page.getByTestId("gift-order-pane");
     const refresh = order.getByRole("button", { name: "Bestellung aktualisieren" });
     await expect(refresh).toBeEnabled();
@@ -1103,13 +1123,14 @@ test("Bitrefill OAuth sign-in removes guest email prompt and merges with CTX in 
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-5000").click();
-  await expect(page.getByTestId("gift-provider-note")).toHaveAttribute("data-provider", "ctx");
-  await expect(page.getByTestId("gift-switch-bitrefill-guest")).toBeVisible();
-  await page.getByTestId("gift-switch-bitrefill-guest").click();
-  await expect(page.getByTestId("bitrefill-guest-email")).toBeVisible();
-  await expect(page.getByTestId("gift-switch-best-offer")).toBeVisible();
-  await page.getByTestId("gift-switch-best-offer").click();
-  await expect(page.getByTestId("gift-provider-note")).toHaveAttribute("data-provider", "ctx");
+  const picker = page.getByTestId("gift-provider-picker");
+  await expect(picker).toHaveAttribute("data-provider", "ctx");
+  await picker.click();
+  await page.getByTestId("gift-offer-bitrefill").click();
+  await expect(page.getByTestId("gift-quote-submit")).toHaveText("Buy");
+  await picker.click();
+  await page.getByTestId("gift-offer-ctx").click();
+  await expect(page.getByTestId("gift-quote-submit")).toHaveText("Sign in to CTX");
 
   // Switching to Japan preserves non-Latin merchants, formats ¥1,000 chips accurately, and avoids fake fee-free totals.
   await pickCountry(page, "JP");
@@ -1124,20 +1145,24 @@ test("Bitrefill OAuth sign-in removes guest email prompt and merges with CTX in 
   await openGift(page, "pixel arcade");
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-2000").click();
+  await page.getByTestId("gift-quote-submit").click();
   await expect(page.getByTestId("bitrefill-guest-email")).toBeVisible();
   await page.getByTestId("bitrefill-inline-signin").click();
   await expect(page.getByTestId("bitrefill-guest-email")).toHaveCount(0);
   await expect(page.getByTestId("gift-quote-submit")).toBeEnabled();
 
-  // Once signed in to Bitrefill, a merged merchant's alternate button labels it as an account purchase (not guest).
+  // Once signed in to Bitrefill, a merged merchant starts with it, though CTX saves more, and asks for no address.
   await openGift(page, "hudson market");
+  await expect(picker).toHaveAttribute("data-provider", "bitrefill");
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-5000").click();
-  await expect(page.getByTestId("gift-switch-bitrefill-guest")).toContainText("Or buy with Bitrefill ($52.50)");
-  await expect(page.getByTestId("gift-switch-bitrefill-guest")).not.toContainText("guest");
-  await page.getByTestId("gift-switch-bitrefill-guest").click();
-  await expect(page.getByTestId("bitrefill-guest-email")).toHaveCount(0);
-  await expect(page.getByTestId("gift-quote-submit")).toBeEnabled();
+  await expect(picker).toHaveAttribute("data-provider", "bitrefill");
+  await expect(page.getByTestId("gift-summary")).toContainText("$52.50");
+  await picker.click();
+  await expect(page.getByTestId("gift-offer-ctx")).toContainText("Save 5%");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("gift-quote-submit").click();
+  await expect(page.getByTestId("gift-order-pane")).toContainText("Sold by Bitrefill");
 
   // Accounts modal also reflects the signed-in Bitrefill state.
   await openAccounts(page);
@@ -1190,6 +1215,7 @@ test("CTX and Bitrefill confirmation sheets stay up when a quote expires mid-sen
   await openGift(page, "hudson market");
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-5000").click();
+  await chooseSeller(page, "ctx");
   await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("ctx-account-panel").getByLabel("Email", { exact: true }).fill("ctx@example.invalid");
   await page.getByRole("button", { name: "Send login code" }).click();
@@ -1215,7 +1241,9 @@ test("CTX and Bitrefill confirmation sheets stay up when a quote expires mid-sen
   await openGift(page, "pixel arcade");
   await page.getByTestId("gift-mode-fixed").click();
   await page.getByTestId("gift-amount-2000").click();
+  await page.getByTestId("gift-quote-submit").click();
   await page.getByTestId("bitrefill-inline-signin").click();
+  await expect(page.getByTestId("gift-seller-step")).toHaveCount(0);
   await page.getByTestId("gift-quote-submit").click();
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm")).toBeVisible();
@@ -1277,7 +1305,9 @@ test("a $100 CTX amount can be quoted while Bitrefill details are loading", asyn
     await openGift(page, "hudson market");
     await page.getByTestId("gift-custom-input").fill("100");
     await expect(page.getByTestId("gift-summary")).toContainText("$100.00");
-    await expect(page.getByText("Comparing provider rates…", { exact: true })).toBeVisible();
+    await page.getByTestId("gift-provider-picker").click();
+    await expect(page.getByTestId("gift-offer-bitrefill")).toContainText("Checking price…");
+    await page.keyboard.press("Escape");
     await page.getByTestId("gift-quote-submit").click();
     const order = page.getByTestId("gift-order-pane");
     await expect(order).toContainText("Sold by CTX");
@@ -1649,8 +1679,9 @@ test("a gift card that can't be shown never leaves another card's code on screen
   await toStores(page);
   await openGift(page, "pixel arcade");
   await page.getByTestId("gift-purchase-pane").getByRole("button", { name: "$25", exact: true }).click();
-  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
   await page.getByTestId("gift-quote-submit").click();
+  await page.getByTestId("bitrefill-guest-email-input").fill("guest@example.invalid");
+  await page.getByTestId("bitrefill-guest-buy").click();
   await page.getByRole("button", { name: "Continue to Pay" }).click();
   await expect(page.getByTestId("pay-confirm")).toBeVisible();
   await send(page);
