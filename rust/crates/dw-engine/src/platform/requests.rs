@@ -820,8 +820,11 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 ///
 /// An earlier key change of this session that may still execute shares its
 /// nonce, and so does one kept in DashPay Sign for the revision after
-/// `revision`: only one of the two can execute, and Platform charges nothing for
-/// the other. Nothing is signed or redeemed yet.
+/// `revision`: of those at one nonce only one can execute and be charged, so no
+/// more changes can be charged than the person had approved already. One kept there
+/// for a later nonce than the next is waited for, unless the update shares
+/// another's nonce. Else it takes a retired Disconnect's nonce that is still free,
+/// before the next one. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
@@ -833,6 +836,7 @@ async fn update_nonce(
     use super::app_sign::HeldNonce;
     use super::withdrawal::{NonceOwner, Signed, takes};
     let nonces = &session.withdrawal_nonces;
+    let mut retired: Option<u64> = None;
     match nonces.ownership(identity, state) {
         NonceOwner::Free => {}
         NonceOwner::Pending => {
@@ -871,20 +875,37 @@ async fn update_nonce(
                 {
                     return Err(PlatformError::Unavailable.into());
                 }
+                if held <= nonce {
+                    retired = Some(retired.map_or(held, |k| k.min(held)));
+                }
             }
         }
+    }
+    let earlier = nonces
+        .key_change(identity)
+        .filter(|k| *k > tip || takes(state, *k, identity));
+    if earlier.is_some_and(|k| !takes(state, k, identity)) {
+        // A read from before it was signed.
+        return Err(PlatformError::Unavailable.into());
     }
     let mut kept = session.platform.app_sign.held_nonces(wallet_id, identity);
     kept.retain(|k| takes(state, k.nonce, identity));
     let same_change = |k: &HeldNonce| k.revision.is_some() && k.revision == revision.checked_add(1);
-    let shared = (nonces.key_change(identity))
-        .filter(|k| takes(state, *k, identity))
-        .or_else(|| {
-            let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= nonce);
-            changes.map(|k| k.nonce).min()
-        });
-    let nonce = shared.unwrap_or(nonce);
-    if let Some(k) = (kept.iter()).find(|k| k.nonce == nonce && !same_change(k)) {
+    let shared = earlier.or_else(|| {
+        let changes = kept.iter().filter(|k| same_change(k) && k.nonce <= nonce);
+        changes.map(|k| k.nonce).min()
+    });
+    let nonce = shared.or(retired).unwrap_or(nonce);
+    // A new change beside one kept for a later nonce could be charged as well as
+    // that one. One that shares its nonce adds none to those approved already.
+    let waits = |k: &HeldNonce| {
+        if same_change(k) {
+            shared.is_none()
+        } else {
+            k.nonce == nonce
+        }
+    };
+    if let Some(k) = kept.iter().find(|k| waits(k)) {
         return Err(CreditsError::MovePending {
             id: hex::encode(k.transition_hash),
         }
