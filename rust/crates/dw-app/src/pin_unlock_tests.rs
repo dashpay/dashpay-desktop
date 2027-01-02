@@ -5300,6 +5300,36 @@ fn a_new_pin_whose_vault_write_landed_is_in_force_whatever_the_write_said() {
     assert_eq!(unlock_pin(&demo, SHORT).unwrap()["state"], "unlocked");
 }
 
+/// Once such a new PIN is in force, another one is not due, and the one that replaces it goes by it, also
+/// with a full disk: after a restart the wallet opens with the PIN the user was told of last.
+#[test]
+fn a_new_pin_in_place_stays_valid_whatever_comes_after_it() {
+    for changed in [false, true] {
+        let (store, clock) = (FakeStore::new(), FakeClock::new());
+        let (demo, wallet, _) = open_with_a_lost_key(&store, &clock, false);
+        let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+        for _ in 0..3 {
+            dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
+        }
+        replace_pin(demo.caller(), SHORT).unwrap();
+        std::fs::create_dir(vault.join("vault.dwv.tmp")).unwrap();
+        let e = replace_pin(demo.caller(), SHORT_OTHER).unwrap_err();
+        assert_eq!(code(&e), "app.pin_required", "{e}");
+        if changed {
+            demo.ok(
+                "change_pin",
+                json!({ "oldPin": SHORT, "newPin": SHORT_OTHER }),
+            );
+        }
+        demo.ok("close_network", json!({}));
+        demo.open();
+        let pin = if changed { SHORT_OTHER } else { SHORT };
+        let status = unlock_pin(&demo, pin).unwrap();
+        assert_eq!(status["state"], "unlocked");
+        assert_eq!(status["walletsWithSecrets"], json!([wallet]));
+    }
+}
+
 /// The vault can't be written at all (a full disk): the wallet stays open, a new PIN stays due, no
 /// wallet is added, and the PIN that did not make it is not tried on the vault. Nothing sends the user
 /// to a restart, which would drop the only key; the next try makes it good.
@@ -5755,7 +5785,7 @@ fn a_restore_that_failed_in_the_open_wallet_leaves_a_new_pin() {
         let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
         let blocker = vault.join("vault.dwv.tmp");
         if landed {
-            dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
+            fail_vault_writes(&vault, &UNCLEAR_NEW);
         } else {
             std::fs::create_dir(&blocker).unwrap();
         }
@@ -6680,7 +6710,7 @@ fn a_start_over_that_stops_leaves_the_vault_as_it_was() {
         stop(&demo, &store);
         if landed {
             let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
-            dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
+            fail_vault_writes(&vault, &UNCLEAR_NEW);
         } else if writes {
             std::fs::create_dir(tmp(&demo)).unwrap();
         }
