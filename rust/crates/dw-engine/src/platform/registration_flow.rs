@@ -4737,14 +4737,13 @@ impl RegistrationLib for PwLib {
         identity_index: u32,
         permit: &CallPermit,
     ) -> Result<OutPoint, FundError> {
-        use platform_wallet::AssetLockFundingType;
-        self.fund_lock(
-            AssetLockFundingType::IdentityRegistration,
-            lock_duffs,
-            identity_index,
-            permit,
-        )
-        .await
+        let registration = platform_wallet::AssetLockFundingType::IdentityRegistration;
+        let (session, wallet) = (&self.session, self.wallet_id);
+        super::restored_locks::add_keys(session, wallet, registration, identity_index)
+            .await
+            .map_err(FundError::Refused)?;
+        self.fund_lock(registration, lock_duffs, identity_index, permit)
+            .await
     }
 
     async fn wait_proof(&self, outpoint: OutPoint, timeout: Duration) -> Result<(), FundError> {

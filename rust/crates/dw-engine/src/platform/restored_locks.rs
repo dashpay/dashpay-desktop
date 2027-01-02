@@ -13,10 +13,12 @@
 //!   No second scan is needed: the account holds no coins, and a lock paying
 //!   it spends the wallet's own, so the scan stored the lock's transaction
 //!   already. A scan that runs again for another reason tracks the locks of
-//!   the accounts there are, also finished ones. No scan adds the key a
-//!   top-up needs before it is sent: [`add_keys`] does, before each top-up.
+//!   the accounts there are, also finished ones. No scan adds the key a lock
+//!   needs before it is sent: [`add_keys`] does, before each top-up and
+//!   registration.
 //! - **Locks.** [`track_found`] reads those transactions: each asset lock in
-//!   a ChainLocked block whose credit output pays one of those accounts, and
+//!   a ChainLocked block whose credit output pays one of those accounts or
+//!   the registrations' (whose first keys the library's own scan knows), and
 //!   that neither the library nor its store knows, is tracked
 //!   `RecoveredFromChain`, as the library tracks a restored lock of its other
 //!   funding accounts. Nothing is downloaded.
@@ -29,7 +31,8 @@
 //!   used is left to "Finish transfers". A pending top-up of this install is
 //!   read too: one a stop cut off after Platform took it settles itself.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,6 +53,7 @@ use platform_wallet::changeset::{
 };
 use platform_wallet::{
     AssetLockFundingType, AssetLockStatus, PlatformWalletInfo, TrackedAssetLock,
+    UNKNOWN_REGISTRATION_SLOT,
 };
 
 use super::bringup::unattended_scan_key;
@@ -71,8 +75,8 @@ const LOOK_AGAIN: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
-/// How many keys past an account's own a look for locks covers: a top-up that
-/// was built but never sent used a key that no block shows.
+/// How many keys past an account's own a look for locks covers: a lock that no
+/// block shows used a key too.
 const LOOK_AHEAD: u32 = 30;
 
 /// The record, in the wallet's local scope of `app.sqlite`, of a restored
@@ -93,6 +97,8 @@ pub(crate) struct Checks {
     cleared: Mutex<HashSet<OutPoint>>,
     /// Those whose identity is out of reach and the user was told of.
     told: Mutex<HashSet<OutPoint>>,
+    /// How many locks of the history pay no key of the wallet, as last logged.
+    strange: Mutex<usize>,
     /// The identities made elsewhere that a start was stopped at.
     told_of: Mutex<HashSet<String>>,
     /// When a search for the phrase's identities last found none, UNIX
@@ -296,8 +302,7 @@ pub(crate) fn add_account(
                 ManagedCoreKeysAccount::from_account(account).map_err(|e| e.to_string())?;
             accounts.insert(index, managed);
         }
-        let account_address_pools =
-            (accounts.get(&index)).map_or_else(Vec::new, |a| pool_entries(index, a));
+        let account_address_pools = (accounts.get(&index)).map_or_else(Vec::new, pool_entries);
         store(PlatformWalletChangeSet {
             account_registrations: vec![AccountRegistrationEntry {
                 account_type,
@@ -318,13 +323,11 @@ pub(crate) fn add_account(
     stored
 }
 
-pub(super) fn pool_entries(
-    index: ChildIndex,
-    account: &ManagedCoreKeysAccount,
-) -> Vec<AccountAddressPoolEntry> {
-    (account.managed_account_type().address_pools().into_iter())
+pub(super) fn pool_entries(account: &ManagedCoreKeysAccount) -> Vec<AccountAddressPoolEntry> {
+    let account = account.managed_account_type();
+    (account.address_pools().into_iter())
         .map(|pool| AccountAddressPoolEntry {
-            account_type: top_up_account(index),
+            account_type: account.to_account_type(),
             pool_type: pool.pool_type(),
             addresses: pool.addresses().values().cloned().collect(),
         })
@@ -359,9 +362,9 @@ pub(super) struct Found {
 }
 
 /// Tracks the locks of the wallet's stored transactions that pay an
-/// identity's top-up account and that the library never tracked (module
-/// doc). Each lock found moves its account's window of keys on, which may
-/// bring in another.
+/// identity's top-up account or register one, and that the library never
+/// tracked (module doc). Each lock found moves its account's window of keys on,
+/// which may bring in another.
 pub(super) async fn track_found(session: &NetworkSession, id: WalletId) -> Found {
     let mut found = Found::default();
     let (Ok(manager), Ok(live)) = (session.manager(), session.live()) else {
@@ -378,9 +381,10 @@ pub(super) async fn track_found(session: &NetworkSession, id: WalletId) -> Found
             let Some((wallet, info)) = wm.get_wallet_and_info(&id.0) else {
                 return found;
             };
+            log_strange(&checks, wallet, info, id, &mined);
             let chain_lock = crate::history_ops::applied_chainlock(info);
             let stored = guard(&checks.stored);
-            for (at, lock, _) in top_ups(wallet, info, &mined) {
+            for (at, lock, _) in identity_locks(wallet, info, &mined) {
                 if info.tracked_asset_locks.contains_key(&at) || stored.contains(&at) {
                     continue;
                 }
@@ -393,23 +397,27 @@ pub(super) async fn track_found(session: &NetworkSession, id: WalletId) -> Found
         if due.is_empty() {
             return found;
         }
-        // One whose row does not read waits for a later look.
         let persister = Arc::clone(&live.persister);
         let read = tokio::task::spawn_blocking(move || {
             let status = |at: &OutPoint| persister.asset_lock_status(&id.0, at);
-            let (mut new, mut stored) = (HashSet::new(), Vec::new());
+            let (mut new, mut stored, mut unread) = (HashSet::new(), Vec::new(), false);
             for at in due {
                 match status(&at) {
                     Ok(None) => drop(new.insert(at)),
                     Ok(Some(_)) => stored.push(at),
-                    Err(e) => tracing::warn!(%at, error = %e, "a lock's stored status"),
+                    Err(e) => {
+                        tracing::warn!(%at, error = %e, "a lock's stored status");
+                        unread = true;
+                    }
                 }
             }
-            (new, stored)
+            (new, stored, unread)
         });
-        let Ok((new, stored)) = read.await else {
+        let Ok((new, stored, unread)) = read.await else {
             return found;
         };
+        // One whose row does not read is looked at again.
+        found.waiting |= unread;
         guard(&checks.stored).extend(stored);
         let mut wm = wm.write().await;
         let Some((wallet, info)) = wm.get_wallet_mut_and_info_mut(&id.0) else {
@@ -419,11 +427,12 @@ pub(super) async fn track_found(session: &NetworkSession, id: WalletId) -> Found
         match track(wallet, info, &mined, &new, store) {
             Ok(0) => return found,
             Ok(count) => {
-                tracing::info!(wallet_id = %id, count, "restored top-up locks are tracked");
+                tracing::info!(wallet_id = %id, count, "restored identity locks are tracked");
                 found.tracked = true;
             }
             Err(e) => {
-                tracing::warn!(wallet_id = %id, error = %e, "restored top-up locks could not be stored; the next look finds them again");
+                tracing::warn!(wallet_id = %id, error = %e, "restored identity locks could not be stored; the next look finds them again");
+                found.waiting = true;
                 return found;
             }
         }
@@ -453,42 +462,117 @@ fn mined_locks(session: &NetworkSession, id: WalletId) -> Vec<FoundLock> {
     mined
 }
 
-/// The credit outputs of `locks` that pay a top-up account of the wallet, up
-/// to [`LOOK_AHEAD`] keys past those it has, each with the account's identity
-/// index.
-fn top_ups<'a>(
+/// The wallet's account `key` funds an identity from.
+fn account_mut(
+    info: &mut PlatformWalletInfo,
+    key: AccountType,
+) -> Option<&mut ManagedCoreKeysAccount> {
+    let accounts = &mut info.core_wallet.accounts;
+    match key {
+        AccountType::IdentityRegistration => accounts.identity_registration.as_mut(),
+        AccountType::IdentityTopUp { registration_index } => {
+            accounts.identity_topup.get_mut(&registration_index)
+        }
+        _ => None,
+    }
+}
+
+/// The credit outputs of `locks` that pay a top-up account of the wallet or
+/// its registration account, up to [`LOOK_AHEAD`] keys past those it has,
+/// each with the account.
+fn identity_locks<'a>(
     wallet: &Wallet,
     info: &PlatformWalletInfo,
     locks: &'a [FoundLock],
-) -> Vec<(OutPoint, &'a FoundLock, ChildIndex)> {
-    let mut accounts = info.core_wallet.accounts.identity_topup.clone();
-    for (index, account) in &mut accounts {
-        move_window(wallet, account, *index, LOOK_AHEAD);
+) -> Vec<(OutPoint, &'a FoundLock, AccountType)> {
+    let known = &info.core_wallet.accounts;
+    let mut accounts: Vec<_> = (known.identity_topup.values())
+        .chain(&known.identity_registration)
+        .cloned()
+        .collect();
+    for account in &mut accounts {
+        move_window(wallet, account, LOOK_AHEAD);
     }
-    let owner = |script| (accounts.iter()).find(|(_, a)| a.contains_script_pub_key(script));
+    let owner = |script| {
+        (accounts.iter())
+            .find(|a| a.contains_script_pub_key(script))
+            .map(|a| a.managed_account_type().to_account_type())
+    };
     (locks.iter())
         .flat_map(|lock| {
             let txid = lock.tx.txid();
             (0u32..)
                 .zip(lock.credit_outputs())
                 .filter_map(move |(vout, output)| {
-                    let (index, _) = owner(&output.script_pubkey)?;
-                    Some((OutPoint::new(txid, vout), lock, *index))
+                    let account = owner(&output.script_pubkey)?;
+                    Some((OutPoint::new(txid, vout), lock, account))
                 })
                 .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// Gives a top-up account the keys past its last used one, and `ahead` more;
-/// whether any was missing.
-fn move_window(
+/// Marks the keys of `account` that `locks` pay as used, up to [`LOOK_AHEAD`]
+/// past those it has; whether any was not.
+fn mark_paid(wallet: &Wallet, account: &mut ManagedCoreKeysAccount, locks: &[FoundLock]) -> bool {
+    let mut ahead = account.clone();
+    move_window(wallet, &mut ahead, LOOK_AHEAD);
+    let paid = |script: &dashcore::ScriptBuf| {
+        (ahead.managed_account_type().address_pools().into_iter())
+            .flat_map(|pool| pool.addresses().values())
+            .find(|key| !key.is_used() && key.address.script_pubkey() == *script)
+            .map(|key| key.address.clone())
+    };
+    let paid: Vec<Address> = (locks.iter())
+        .flat_map(FoundLock::credit_outputs)
+        .filter_map(|output| paid(&output.script_pubkey))
+        .collect();
+    for address in &paid {
+        if !account.contains_address(address) {
+            move_window(wallet, account, LOOK_AHEAD);
+        }
+        account.mark_address_used(address);
+    }
+    !paid.is_empty()
+}
+
+/// Logs how many of `mined` pay no key the wallet knows, when that changed: one
+/// further on than a look goes is not found. Not before every identity has its
+/// top-up account.
+fn log_strange(
+    checks: &Checks,
     wallet: &Wallet,
-    account: &mut ManagedCoreKeysAccount,
-    index: ChildIndex,
-    ahead: u32,
-) -> bool {
-    let source = wallet.key_source_for_account(top_up_account(index));
+    info: &PlatformWalletInfo,
+    id: WalletId,
+    mined: &[FoundLock],
+) {
+    if !missing_accounts(wallet, info, id).is_empty() {
+        return;
+    }
+    let found: HashSet<OutPoint> = (identity_locks(wallet, info, mined).into_iter())
+        .map(|(at, ..)| at)
+        .collect();
+    let accounts = info.core_wallet.accounts.all_accounts();
+    let strange = (mined.iter())
+        .filter(|lock| {
+            let txid = lock.tx.txid();
+            (0u32..).zip(lock.credit_outputs()).all(|(vout, output)| {
+                !found.contains(&OutPoint::new(txid, vout))
+                    && !(accounts.iter()).any(|a| a.contains_script_pub_key(&output.script_pubkey))
+            })
+        })
+        .count();
+    let logged = std::mem::replace(&mut *guard(&checks.strange), strange);
+    if strange > 0 && strange != logged {
+        tracing::warn!(wallet_id = %id, strange, ahead = LOOK_AHEAD, "asset locks of this wallet pay no key it knows");
+    }
+}
+
+/// Gives `account` the keys past its last used one, and `ahead` more; whether
+/// any was missing.
+fn move_window(wallet: &Wallet, account: &mut ManagedCoreKeysAccount, ahead: u32) -> bool {
+    let key = account.managed_account_type().to_account_type();
+    let source = wallet.key_source_for_account(key);
     let mut moved = false;
     for pool in account.managed_account_type_mut().address_pools_mut() {
         let before = pool.highest_generated();
@@ -497,42 +581,52 @@ fn move_window(
         match new {
             Ok(_) => moved |= pool.highest_generated() != before,
             Err(e) => {
-                tracing::warn!(%index, error = %e, "a top-up account's keys could not be extended");
+                tracing::warn!(account = ?key, error = %e, "an account's keys could not be extended");
             }
         }
     }
     moved
 }
 
-/// Before a top-up of identity `index`: the library takes only a key the
-/// account already has, and the scan, which would add more, does not know a
-/// top-up at the pinned key-wallet (module doc). Without this a sixth one is
-/// refused. The new keys are stored before one can be used.
+/// Before a lock of `funding_type` for identity `index`: the library takes only
+/// a key the account already has, and adds more only for a lock the wallet saw
+/// on the network. Without this the one after five unseen ones is refused. A key
+/// that a lock in a block pays is used, also where no look has found that lock
+/// yet. The changed keys are stored before one can be used.
 pub(super) async fn add_keys(
     session: &NetworkSession,
     id: WalletId,
+    funding_type: AssetLockFundingType,
     index: u32,
 ) -> Result<(), PlatformError> {
-    // The library refuses a top-up at an index that is no child index.
-    let Ok(index) = ChildIndex::new(index) else {
-        return Ok(());
+    let key = match (funding_type, ChildIndex::new(index)) {
+        (AssetLockFundingType::IdentityRegistration, _) => AccountType::IdentityRegistration,
+        // The library refuses a top-up at an index that is no child index.
+        (AssetLockFundingType::IdentityTopUp, Ok(index)) => top_up_account(index),
+        _ => return Ok(()),
     };
     let (manager, live) = (session.manager()?, session.live()?);
+    let mined = mined_locks(session, id);
     let wm = manager.wallet_manager_arc();
     let mut wm = wm.write().await;
     let Some((wallet, info)) = wm.get_wallet_mut_and_info_mut(&id.0) else {
         return Ok(());
     };
     // Before its first top-up the library adds the account, with its first keys.
-    let Some(account) = info.core_wallet.accounts.identity_topup.get_mut(&index) else {
+    let Some(account) = account_mut(info, key) else {
         return Ok(());
     };
     let mut moved = account.clone();
-    if !move_window(wallet, &mut moved, index, 0) {
+    let mut marked = false;
+    // Each one marked brings further keys within reach.
+    while mark_paid(wallet, &mut moved, &mined) {
+        marked = true;
+    }
+    if !move_window(wallet, &mut moved, 0) && !marked {
         return Ok(());
     }
     let changes = PlatformWalletChangeSet {
-        account_address_pools: pool_entries(index, &moved),
+        account_address_pools: pool_entries(&moved),
         ..Default::default()
     };
     (live.store.store(id.0, changes)).map_err(|e| PlatformError::Storage {
@@ -544,7 +638,7 @@ pub(super) async fn add_keys(
 
 /// Tracks the locks of `mined` at `new`, through `store` first; how many. A
 /// key a lock pays is used: the account's window moves past it, and no later
-/// top-up pays it again.
+/// lock pays it again.
 fn track(
     wallet: &Wallet,
     info: &mut PlatformWalletInfo,
@@ -554,11 +648,21 @@ fn track(
 ) -> Result<usize, String> {
     let network = info.core_wallet.network;
     let (mut locks, mut accounts) = (BTreeMap::new(), BTreeMap::new());
-    for (at, lock, index) in top_ups(wallet, info, mined) {
+    for (at, lock, key) in identity_locks(wallet, info, mined) {
         if !new.contains(&at) || info.tracked_asset_locks.contains_key(&at) {
             continue;
         }
         let output = &lock.credit_outputs()[at.vout as usize];
+        let (funding_type, identity_index) = match key {
+            AccountType::IdentityTopUp { registration_index } => (
+                AssetLockFundingType::IdentityTopUp,
+                registration_index.get(),
+            ),
+            _ => (
+                AssetLockFundingType::IdentityRegistration,
+                UNKNOWN_REGISTRATION_SLOT,
+            ),
+        };
         locks.insert(
             at,
             TrackedAssetLock {
@@ -570,8 +674,8 @@ fn track(
                 out_point: at,
                 transaction: lock.tx.clone(),
                 account_index: 0,
-                funding_type: AssetLockFundingType::IdentityTopUp,
-                identity_index: index.get(),
+                funding_type,
+                identity_index,
                 amount: output.value,
                 status: AssetLockStatus::RecoveredFromChain,
                 proof: Some(AssetLockProof::Chain(ChainAssetLockProof {
@@ -581,22 +685,25 @@ fn track(
             },
         );
         if let Ok(address) = Address::from_script(&output.script_pubkey, network) {
-            let known = &info.core_wallet.accounts.identity_topup;
-            let account = (accounts.entry(index)).or_insert_with(|| known[&index].clone());
+            let account = match accounts.entry(key) {
+                Entry::Occupied(at) => at.into_mut(),
+                Entry::Vacant(at) => match account_mut(info, key) {
+                    Some(known) => at.insert(known.clone()),
+                    None => continue,
+                },
+            };
             if !account.contains_address(&address) {
-                move_window(wallet, account, index, LOOK_AHEAD);
+                move_window(wallet, account, LOOK_AHEAD);
             }
             account.mark_address_used(&address);
-            move_window(wallet, account, index, 0);
+            move_window(wallet, account, 0);
         }
     }
     if locks.is_empty() {
         return Ok(0);
     }
     store(PlatformWalletChangeSet {
-        account_address_pools: (accounts.iter())
-            .flat_map(|(index, account)| pool_entries(*index, account))
-            .collect(),
+        account_address_pools: accounts.values().flat_map(pool_entries).collect(),
         asset_locks: Some(AssetLockChangeSet {
             asset_locks: (locks.iter()).map(|(at, l)| (*at, l.into())).collect(),
             ..Default::default()
@@ -604,7 +711,11 @@ fn track(
         ..Default::default()
     })?;
     let count = locks.len();
-    info.core_wallet.accounts.identity_topup.extend(accounts);
+    for (key, moved) in accounts {
+        if let Some(account) = account_mut(info, key) {
+            *account = moved;
+        }
+    }
     info.tracked_asset_locks.extend(locks);
     Ok(count)
 }

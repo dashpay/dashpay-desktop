@@ -41,7 +41,7 @@ use super::runtime::guard;
 use super::startup::StartupStatus;
 use super::topup::{self, TopUpLib, top_up_step};
 use super::topup_tests::{Fixture, PASS, PHRASE, fixture, fixture_with, options};
-use crate::mempool_sync_tests::stuck_lock_repair_tests::never_sent::Peer;
+use crate::mempool_sync_tests::stuck_lock_repair_tests::{never_sent::Peer, registration_step};
 use crate::mempool_sync_tests::{deliver, mined};
 use crate::session::Manager;
 use crate::{EngineError, WalletId};
@@ -338,6 +338,113 @@ fn a_restore_finds_a_registration_cut_off_before_platform() {
     f.stopped();
 }
 
+/// Registrations no block shows used keys too: a lock further on than the
+/// account's first keys is found and stored, and its key stays used.
+#[test]
+fn a_cut_off_registration_after_unseen_ones_is_found() {
+    let mut f = fixture(false);
+    let locks = [5, 30].map(|k| {
+        let to = credit_address(AccountType::IdentityRegistration, k);
+        f.scan_at(COIN_AT + 10 * k, &to)
+    });
+    let found = |f: &Fixture| {
+        locks.iter().all(|lock| {
+            f.finds(
+                lock,
+                AssetLockFundingType::IdentityRegistration,
+                UNKNOWN_REGISTRATION_SLOT,
+            ) && f.final_lock(lock)
+        })
+    };
+    f.bring_up(0);
+    assert!(found(&f));
+    let _ = f.engine.block_on(f.session.stop_spv());
+    f.reopen(None);
+    assert!(found(&f));
+    let used: Vec<usize> = (f.registration_keys().into_iter().enumerate())
+        .filter_map(|(k, used)| used.then_some(k))
+        .collect();
+    assert_eq!(used, [5, 30]);
+    f.stopped();
+}
+
+/// A lock in a block pays a key no look has found yet: a new registration takes
+/// the one after it.
+#[test]
+fn a_registration_leaves_the_keys_of_earlier_ones_alone() {
+    let f = fixture(false);
+    for (height, k) in [(COIN_AT, 5), (COIN_AT + 10, 30)] {
+        f.scan_at(
+            height,
+            &credit_address(AccountType::IdentityRegistration, k),
+        );
+    }
+    let (engine, s, id) = (&f.engine, &f.session, f.wallet);
+    for first in [0, 6] {
+        engine.block_on(async {
+            let wallet = s.wallet(&id).await.unwrap();
+            let mut state = wallet.state_mut().await;
+            let accounts = &mut state.core_wallet.accounts;
+            let account = accounts.identity_registration.as_mut().unwrap();
+            for _ in 0..5 {
+                let address = account.next_address(None).unwrap();
+                account.mark_address_used(&address);
+            }
+        });
+        let registration = AssetLockFundingType::IdentityRegistration;
+        (engine.block_on(restored_locks::add_keys(s, id, registration, 0))).unwrap();
+        let keys = f.registration_keys();
+        assert!(keys[first..first + 5].iter().all(|used| *used), "{keys:?}");
+        let next = keys.iter().position(|used| !used);
+        assert_eq!(next, Some(first + 5 + usize::from(first == 0)), "{keys:?}");
+        assert!(keys[30]);
+    }
+    f.stopped();
+}
+
+/// The library starts the registration account with five keys: after as many
+/// locks the wallet saw in no mempool and no block, the next registration
+/// still has one.
+#[test]
+fn a_registration_after_five_unseen_ones_finds_a_key() {
+    let f = fixture(false);
+    let coin = pays(f.receive_script(), 1);
+    mined(&f.engine, &f.session, f.wallet, COIN_AT, vec![coin]);
+    f.bring_up(3);
+    f.sync_started();
+    let step = registration_step(&f.engine, &f.session, f.wallet);
+    let funded = f.engine.block_on(async {
+        let wallet = f.session.wallet(&f.wallet).await.unwrap();
+        {
+            let mut state = wallet.state_mut().await;
+            let accounts = &mut state.core_wallet.accounts;
+            let account = accounts.identity_registration.as_mut().unwrap();
+            while let Ok(address) = account.next_address(None) {
+                account.mark_address_used(&address);
+            }
+        }
+        let grant = f.grant(DUFFS + COIN);
+        let lease = (f.session)
+            .begin_lease(f.wallet, FlowKind::Registration, &[grant])
+            .await
+            .unwrap();
+        let (_, lib) = PwLib::open(&f.session, f.wallet).await.unwrap();
+        let key = FundingKey {
+            funding_type: AssetLockFundingType::IdentityRegistration,
+            identity_index: 0,
+            account: 0,
+        };
+        let permit = RegistrationLib::funding_permit(&lib, &lease, step, key, DUFFS)
+            .await
+            .unwrap();
+        let funded = RegistrationLib::fund(&lib, DUFFS, 0, &permit).await;
+        permit.finish_funded(&funded).await;
+        funded
+    });
+    assert!(not_sent(&funded), "{funded:?}");
+    f.stopped();
+}
+
 #[test]
 fn a_restore_that_finds_the_identity_first_finds_its_cut_off_top_up() {
     let f = fixture(false);
@@ -440,6 +547,18 @@ fn used_keys(info: &PlatformWalletInfo, index: u32) -> Vec<bool> {
 }
 
 impl Fixture {
+    /// [`Self::keys`] of the registration account.
+    fn registration_keys(&self) -> Vec<bool> {
+        self.engine.block_on(async {
+            let wallet = self.session.wallet(&self.wallet).await.unwrap();
+            let state = wallet.state().await;
+            let account = state.core_wallet.accounts.identity_registration.as_ref();
+            let pools = account.unwrap().managed_account_type().address_pools();
+            let keys = pools[0].addresses().values();
+            keys.map(|k| k.is_used()).collect()
+        })
+    }
+
     /// The keys of identity `index`'s top-up account in order: whether each
     /// is used.
     fn keys(&self, index: u32) -> Vec<bool> {
@@ -483,7 +602,14 @@ impl Fixture {
     /// refused, as no peer is there to take it.
     fn refused(&self, lib: &PwLib, signer: &VaultSigner, index: u32) -> bool {
         self.engine.block_on(async {
-            (restored_locks::add_keys(&self.session, self.wallet, index).await).unwrap();
+            (restored_locks::add_keys(
+                &self.session,
+                self.wallet,
+                AssetLockFundingType::IdentityTopUp,
+                index,
+            )
+            .await)
+                .unwrap();
             let top_up = AssetLockFundingType::IdentityTopUp;
             (lib.wallet.asset_locks())
                 .create_funded_asset_lock_proof(DUFFS, 0, top_up, index, signer)
@@ -547,7 +673,7 @@ impl Fixture {
             let (_, address) = account.peek_next_path().unwrap();
             account.mark_address_used(&address);
             let changes = PlatformWalletChangeSet {
-                account_address_pools: restored_locks::pool_entries(at, account),
+                account_address_pools: restored_locks::pool_entries(account),
                 ..Default::default()
             };
             let store = self.session.live().unwrap().store;
@@ -867,20 +993,21 @@ fn a_store_that_fails_leaves_nothing_half_added() {
     };
     let works = || *store.fail_store.lock().unwrap() = None;
     let adopt = || engine.block_on(restored_locks::adopt_accounts(s, id));
-    let look = || engine.block_on(restored_locks::track_found(s, id)).tracked;
+    let look = || engine.block_on(restored_locks::track_found(s, id));
 
     fails(|c| !c.account_registrations.is_empty());
     adopt();
     works();
-    assert!(!look(), "no account");
+    assert!(!look().tracked, "no account");
     adopt();
     fails(|c| c.asset_locks.is_some());
     let before = f.keys(3);
-    assert!(!look());
+    let failed = look();
+    assert!(!failed.tracked && failed.waiting, "it is looked at again");
     assert!(f.tracked().is_empty());
     assert_eq!(f.keys(3), before);
     works();
-    assert!(look());
+    assert!(look().tracked);
     assert!(f.finds(&sent, AssetLockFundingType::IdentityTopUp, 3));
     f.stopped();
 }
