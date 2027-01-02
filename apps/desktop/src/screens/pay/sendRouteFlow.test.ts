@@ -389,8 +389,8 @@ describe("SendRouteFlow", () => {
       });
       const sendRouteFinish = vi.fn(async () => (order.push("pay"), view({ kind: "sent", txid: "a" })));
       const flow = new SendRouteFlow({ ...api, abandonedPayments, sendRoutes, sendRouteFinish } as unknown as SendRouteApi, "w");
-      flow.host();
-      return { flow, calls, order, sendRouteFinish };
+      const lock = flow.host();
+      return { flow, calls, order, sendRouteFinish, lock, sendRoutes, abandonedPayments };
     };
 
     it("reads it again before it asks, and pays what that read says", async () => {
@@ -422,6 +422,28 @@ describe("SendRouteFlow", () => {
       expect(await flow.finish(card)).toMatchObject({ state: { kind: "sent" } });
       expect(order).toEqual(["earlier", "read", "earlier", "pay"]);
       expect(sendRouteFinish).toHaveBeenCalledWith("w", "r1", expect.any(String), []);
+    });
+
+    it("asks nothing and pays nothing after a lock, also once it is unlocked", async () => {
+      for (const at of ["sendRoutes", "abandonedPayments"] as const) {
+        const { flow, calls, lock, ...api } = resumed([card], [[earlier("bb")]]);
+        const during = api[at].getMockImplementation()!;
+        let called = 0;
+        api[at].mockImplementation((async () => {
+          const answer = await during();
+          // The second time the other payment is looked at is after the read.
+          if (at === "sendRoutes" || ++called === 2) lock(), flow.host();
+          return answer;
+        }) as never);
+        expect(await flow.finish(card), at).toBeNull();
+        expect([flow.asking, calls.authorize], at).toEqual([null, []]);
+      }
+      const { flow, lock } = resumed([card], [[earlier("bb")]]);
+      const done = flow.finish(card);
+      await vi.waitFor(() => expect(flow.asking).not.toBeNull());
+      lock();
+      expect(await done).toBeNull();
+      expect(flow.asking).toBeNull();
     });
 
     it("leaves one that came after that read to the engine", async () => {

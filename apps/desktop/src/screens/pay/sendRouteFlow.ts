@@ -231,6 +231,8 @@ export class SendRouteFlow extends Model {
   /** Finish waits for the user's answer about earlier payments to its recipient. */
   asking: { view: SendRouteView; warns: AbandonedPayment[]; answer: (goes: boolean) => void } | null = null;
   #hosts = 0;
+  /** How often the last host went, as a lock has it. */
+  #left = 0;
   readonly grants: GrantModel;
 
   constructor(
@@ -324,18 +326,20 @@ export class SendRouteFlow extends Model {
       // One that arrived, or can't be read, is the engine's to say.
       const standing = () => this.api.abandonedPayments(this.walletId, [v.recipient], null).then((all) => all.filter((p) => !p.arrived), () => []);
       const unwarned = (of: SendRouteView, all: AbandonedPayment[]) => all.filter((p) => !of.acceptEarlier.includes(p.txid));
+      const left = this.#left;
       let now = v;
       let warns = unwarned(v, await standing());
       if (warns.length > 0) {
         // Read again before the user is asked: with that the engine leaves the payment to them, whatever they answer.
         // One that goes by itself all the same, was sent or was cancelled asks them nothing: its card says how it stands.
         const read = (await this.api.sendRoutes(this.walletId)).find((r) => r.id === v.id);
-        if (read?.state.kind !== "ready" || !routeResumable(read)) return null;
+        // Nor does a press from before a lock: what was read under it is not left to them.
+        if (read?.state.kind !== "ready" || !routeResumable(read) || left !== this.#left) return null;
         now = read;
         // Of those that stood before it, the ones that still do: a newer one is the engine's to say.
         const before = new Set(warns.map((p) => p.txid));
         warns = unwarned(now, await standing()).filter((p) => before.has(p.txid));
-        if (warns.length > 0 && !(await this.#ask(now, warns))) return null;
+        if (left !== this.#left || (warns.length > 0 && !(await this.#ask(now, warns)))) return null;
       }
       const got = await this.grants.withGrant({ kind: "payment", maxDuffs: finishCap(now), to: step2Of(now) }, this.walletId, (g: AuthGrant) => this.api.sendRouteFinish(this.walletId, now.id, g.id, warns.map((p) => p.txid)), undefined, undefined, named);
       return got?.value ?? null;
@@ -347,7 +351,9 @@ export class SendRouteFlow extends Model {
   host(): () => void {
     this.#hosts++;
     return () => {
-      if (--this.#hosts === 0) this.asking?.answer(false);
+      if (--this.#hosts > 0) return;
+      this.#left++;
+      this.asking?.answer(false);
     };
   }
 
