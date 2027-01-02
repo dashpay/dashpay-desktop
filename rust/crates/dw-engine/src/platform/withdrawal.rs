@@ -462,16 +462,17 @@ pub(super) async fn key_change_nonce(
     let next = tip.saturating_add(1);
     for (held, name, kind) in disconnects {
         match kind {
+            DisconnectNonceKind::Overdue { started_over: true } if !takes(state, held, id) => {}
             _ if !takes(state, held, id) => {
                 if held > tip {
                     return Err(KeyChangeWaits::Behind);
                 }
             }
             DisconnectNonceKind::Pending => return Err(KeyChangeWaits::For { id: name }),
-            DisconnectNonceKind::Overdue if held <= next => {
+            DisconnectNonceKind::Overdue { .. } if held <= next => {
                 retired = Some(retired.map_or(held, |k| k.min(held)));
             }
-            DisconnectNonceKind::Overdue => {}
+            DisconnectNonceKind::Overdue { .. } => {}
             // A retired Disconnect can only use its nonce up, so the change may
             // take it. On a read as recent as the one that retired it.
             DisconnectNonceKind::Reserved {
@@ -899,7 +900,7 @@ pub(super) async fn nonce_for(
                         id: transition_hash,
                     });
                 }
-                DisconnectNonceKind::Overdue => {
+                DisconnectNonceKind::Overdue { .. } => {
                     retired = Some(retired.map_or(d_nonce, |k| k.min(d_nonce)));
                 }
                 DisconnectNonceKind::Reserved {
@@ -916,6 +917,9 @@ pub(super) async fn nonce_for(
                     retired = Some(retired.map_or(d_nonce, |k| k.min(d_nonce)));
                 }
             }
+            continue;
+        }
+        if matches!(kind, DisconnectNonceKind::Overdue { started_over: true }) {
             continue;
         }
         if d_nonce > tip {
@@ -954,6 +958,7 @@ pub(super) async fn nonce_for(
         match executed(net, session, &row, id, (state, height)).await? {
             Decided::Landed(s) => {
                 used(session, wallet_id, id, (k, state), false).await;
+                super::app_connect::overtaken(session, wallet_id, id, k).await;
                 return Err(landed_error(s));
             }
             Decided::Unknown => {

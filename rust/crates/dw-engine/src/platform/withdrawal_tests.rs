@@ -1562,6 +1562,8 @@ fn a_withdrawal_signs_at_the_next_nonce_beside_what_may_still_execute() {
 #[cfg(unix)]
 #[path = "withdrawal_tests/kill9.rs"]
 mod kill9;
+#[path = "withdrawal_tests/lost.rs"]
+mod lost;
 #[path = "withdrawal_tests/nonces.rs"]
 mod nonces;
 #[path = "withdrawal_tests/stored.rs"]

@@ -5830,77 +5830,273 @@ fn e1_disconnect_timeout_blocks_transfer_from_stranding_pending_disconnect() {
     assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap_or(&0), 3);
 }
 
+/// A Disconnect of the first app whose sending was lost, signed `ago` seconds ago: of 1.0.3,
+/// without a time, for `None`.
+struct LostDisconnect {
+    f: Fixture,
+    me: String,
+    app: String,
+    quote: DisconnectQuote,
+    nonce: u64,
+}
+
+impl LostDisconnect {
+    fn new(ago: Option<u64>) -> Self {
+        let f = Fixture::new();
+        let me = b58(&id(ME));
+        let l = devnet(request());
+        let g = f.quoted_grant(&l, &Fixture::choice());
+        f.approve(&l, &Fixture::choice(), &g).unwrap();
+        let app = hex::encode(l.request.request_hash());
+        let quote = f.disconnect_quote(&me, &app).unwrap();
+        let grant = f.disconnect_grant(quote.request, quote.max_credits);
+        f.net.lose_updates.store(true, Ordering::SeqCst);
+        let lost = f.disconnect(&me, &app, &grant);
+        assert_eq!(lost, Err(failed(ConnectFailure::NotConfirmed)));
+        f.net.lose_updates.store(false, Ordering::SeqCst);
+        let mut lost = Self {
+            f,
+            me,
+            app,
+            quote,
+            nonce: 0,
+        };
+        let mut record = lost.record();
+        let pending = record.pending_disconnect.as_mut().unwrap();
+        assert!(crate::events::unix_now() - pending.signed_at < 60);
+        pending.signed_at = ago.map_or(0, |ago| crate::events::unix_now() - ago);
+        lost.nonce = pending.nonce;
+        lost.f.put_record(record);
+        lost
+    }
+
+    fn record(&self) -> ConnectRecord {
+        let all = self.f.engine.block_on(records(&self.f.s, self.f.wallet));
+        (all.unwrap().into_iter())
+            .find(|r| r.request == self.app)
+            .unwrap()
+    }
+
+    fn again(&self) -> Result<DisconnectDone, ConnectError> {
+        let q = self.f.disconnect_quote(&self.me, &self.app).unwrap();
+        let grant = (self.f).disconnect_grant(q.request, q.max_credits.max(self.quote.max_credits));
+        self.f.disconnect(&self.me, &self.app, &grant)
+    }
+
+    /// It arrives now.
+    fn arrives(&self) -> Result<(), PlatformError> {
+        let bytes = self.f.net.broadcast_disables.lock().unwrap()[0].clone();
+        let pw = self.f.wallet();
+        (self.f.engine).block_on(self.f.net.broadcast_disable_keys(&pw, id(ME), &bytes))
+    }
+
+    /// The app's keys that the list of connected apps shows.
+    fn listed(&self) -> Vec<KeyID> {
+        let apps = self.f.list_apps(&self.me).unwrap().apps;
+        let app = apps.iter().find(|a| a.request == self.app);
+        app.map_or(Vec::new(), |a| a.keys.iter().map(|k| k.key_id).collect())
+    }
+
+    fn signed(&self) -> usize {
+        self.f.net.signed_disables.lock().unwrap().len()
+    }
+
+    fn platform_nonce(&self) -> u64 {
+        self.f.net.nonces.lock().unwrap()[&id(ME)] & IDENTITY_NONCE_VALUE_FILTER
+    }
+}
+
+fn failed(failure: ConnectFailure) -> ConnectError {
+    ConnectError::Failed { failure }
+}
+
 /// A Disconnect that never arrived and can't be sent again, as its fee is over the
-/// wallet's bound by now: after ten minutes a transfer takes its nonce, and so does one
-/// beside a record that doesn't say when it was signed. Disconnecting again is then a new
-/// one with a new quote, which doesn't call the transfer a fee. Mutants: wait for good;
-/// take a record without a time for new; show any debit as the Disconnect's.
+/// wallet's bound by now: after ten minutes a transfer takes its nonce, however small, and
+/// so does one beside a record that doesn't say when it was signed. The app stays listed
+/// with its keys all the time, and disconnecting it then is a new one with one approval,
+/// which tells of no earlier fee. Mutants: wait for good; take a record without a time for
+/// new; keep the old one.
 #[test]
 fn a_disconnect_that_can_not_be_sent_again_holds_no_transfer_for_good() {
     use crate::platform::errors::CreditsError;
 
-    for without_a_time in [false, true] {
-        let f = Fixture::new();
-        let me_b58 = b58(&id(ME));
-        let l = devnet(request());
-        let g = f.quoted_grant(&l, &Fixture::choice());
-        f.approve(&l, &Fixture::choice(), &g).unwrap();
-        let req_hex = hex::encode(l.request.request_hash());
-        let q = f.disconnect_quote(&me_b58, &req_hex).unwrap();
-        let grant = f.disconnect_grant(q.request, q.max_credits);
-        f.net.lose_updates.store(true, Ordering::SeqCst);
-        let not_confirmed = Err(ConnectError::Failed {
-            failure: ConnectFailure::NotConfirmed,
-        });
-        assert_eq!(f.disconnect(&me_b58, &req_hex, &grant), not_confirmed);
-        f.net.lose_updates.store(false, Ordering::SeqCst);
+    for (ago, amount) in [
+        (Some(10 * 60), 2 * DISCONNECT_FEE_BOUND),
+        (Some(10 * 60), DISCONNECT_FEE_BOUND / 10),
+        (None, DISCONNECT_FEE_BOUND / 10),
+    ] {
+        let lost = LostDisconnect::new(Some(9 * 60));
+        let (f, me) = (&lost.f, &lost.me);
         *f.net.disconnect_fee_override.lock().unwrap() = Some(DISCONNECT_FEE_BOUND + 1);
-        let grant = f.disconnect_grant(q.request, q.max_credits);
-        let too_high = Err(ConnectError::Failed {
-            failure: ConnectFailure::PendingFeeTooHigh,
-        });
-        assert_eq!(f.disconnect(&me_b58, &req_hex, &grant), too_high);
-
-        let amount = 2 * DISCONNECT_FEE_BOUND;
-        let tq = f.transfer_quote(&me_b58, amount).unwrap();
+        assert_eq!(lost.again(), Err(failed(ConnectFailure::PendingFeeTooHigh)));
+        let tq = f.transfer_quote(me, amount).unwrap();
         let transfer = f.withdraw_grant(amount + tq.fee_credits);
-        let waits = f.transfer_to_platform(&me_b58, &tq.to, amount, &transfer);
+        let waits = f.transfer_to_platform(me, &tq.to, amount, &transfer);
         assert!(matches!(waits, Err(CreditsError::MovePending { .. })));
-        let mut record = (f
-            .engine
-            .block_on(records(&f.s, f.wallet))
-            .unwrap()
-            .into_iter())
-        .find(|r| r.request == req_hex)
-        .unwrap();
+        assert_eq!(lost.listed(), lost.quote.keys);
+
+        let mut record = lost.record();
         let pending = record.pending_disconnect.as_mut().unwrap();
-        assert!(pending.signed_at > 0);
-        pending.signed_at = match without_a_time {
-            true => 0,
-            false => pending.signed_at - 10 * 60,
-        };
-        let nonce = pending.nonce;
+        pending.signed_at = ago.map_or(0, |ago| crate::events::unix_now() - ago);
         f.put_record(record);
-        f.transfer_to_platform(&me_b58, &tq.to, amount, &transfer)
+        assert_eq!(lost.listed(), lost.quote.keys);
+        f.transfer_to_platform(me, &tq.to, amount, &transfer)
             .unwrap();
-        assert_eq!(f.net.nonces.lock().unwrap()[&id(ME)], nonce);
+        assert_eq!(lost.platform_nonce(), lost.nonce);
+        assert!(lost.record().pending_disconnect.is_none());
+        assert!(lost.arrives().is_err(), "it never runs");
+        assert_eq!(lost.listed(), lost.quote.keys);
 
         *f.net.disconnect_fee_override.lock().unwrap() = None;
-        let grant = f.disconnect_grant(q.request, q.max_credits);
-        let conflict = Err(ConnectError::Failed {
-            failure: ConnectFailure::DisconnectConflict,
-        });
-        assert_eq!(f.disconnect(&me_b58, &req_hex, &grant), conflict);
-        let q = f.disconnect_quote(&me_b58, &req_hex).unwrap();
-        assert!(q.prior_attempt_conflict);
-        assert_eq!(
-            q.prior_attempt_debit, None,
-            "the transfer's, not the Disconnect's"
-        );
-        let grant = f.disconnect_grant(q.request, q.max_credits);
-        let done = f.disconnect(&me_b58, &req_hex, &grant).unwrap();
-        assert_eq!(done.keys_disabled, q.keys);
+        let q = f.disconnect_quote(me, &lost.app).unwrap();
+        assert!(q.fee > 0);
+        assert!(!q.prior_attempt_conflict);
+        assert_eq!(q.prior_attempt_debit, None);
+        let done = lost.again().unwrap();
+        assert_eq!(done.keys_disabled, lost.quote.keys);
+        assert_eq!(lost.signed(), 2);
+        assert!(lost.listed().is_empty());
     }
+}
+
+/// Disconnecting again sends the same bytes, within ten minutes and after them: a new one
+/// is signed only once the old one can't run any more. Mutant: sign anew after the wait.
+#[test]
+fn disconnecting_again_sends_the_same_bytes_however_old() {
+    for ago in [Some(0), Some(10 * 60), Some(24 * 60 * 60), None] {
+        let lost = LostDisconnect::new(ago);
+        let done = lost.again().unwrap();
+        assert_eq!(done.keys_disabled, lost.quote.keys);
+        assert_eq!(lost.signed(), 1);
+        let sent = lost.f.net.broadcast_disables.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1]);
+    }
+}
+
+/// Another device used its nonce, which this one can't know: the app is still connected, the
+/// next quote says that the earlier one may have cost something, and how much only where a
+/// Disconnect can have. Mutant: show any fall of the balance as its fee.
+#[test]
+fn a_fall_of_the_balance_is_a_disconnects_fee_only_if_it_can_be() {
+    for (fall, shown) in [
+        (500_000, Some(500_000)),
+        (DISCONNECT_FEE_BOUND, Some(DISCONNECT_FEE_BOUND)),
+        (DISCONNECT_FEE_BOUND + 1, None),
+        (0, None),
+    ] {
+        let lost = LostDisconnect::new(Some(10 * 60));
+        let net = &lost.f.net;
+        let state = net.nonces.lock().unwrap()[&id(ME)];
+        (net.nonces.lock().unwrap()).insert(id(ME), merge_fake_nonce(state, lost.nonce));
+        {
+            let mut all = net.identities.lock().unwrap();
+            let me = all.get_mut(&id(ME)).unwrap();
+            me.set_balance(me.balance() - fall);
+        }
+        assert_eq!(
+            lost.again(),
+            Err(failed(ConnectFailure::DisconnectConflict))
+        );
+        assert_eq!(lost.listed(), lost.quote.keys);
+        let q = lost.f.disconnect_quote(&lost.me, &lost.app).unwrap();
+        assert!(q.prior_attempt_conflict);
+        assert_eq!(q.prior_attempt_debit, shown, "{fall}");
+        assert_eq!(lost.again().unwrap().keys_disabled, lost.quote.keys);
+    }
+}
+
+/// Another app is approved at its nonce, for the same next revision, and either of the two
+/// arrives first. The Disconnect counts as done only where its own keys are disabled, not
+/// for the moved revision. Mutants: sign the approval past it; go by the revision.
+#[test]
+fn an_approval_at_a_lost_disconnects_nonce_is_no_disconnect() {
+    for disconnect_first in [false, true] {
+        let lost = LostDisconnect::new(Some(10 * 60));
+        let f = &lost.f;
+        let second = devnet(second_app_request());
+        let approve = || {
+            let choice = ConnectChoice {
+                identity: lost.me.clone(),
+                selection: vec![0],
+                terms: Fixture::choice().terms,
+            };
+            let grant = f.quoted_grant(&second, &choice);
+            f.approve(&second, &choice, &grant)
+        };
+        f.net.lose_updates.store(disconnect_first, Ordering::SeqCst);
+        let approved = approve();
+        f.net.lose_updates.store(false, Ordering::SeqCst);
+        assert_eq!(
+            f.net.update_nonces.lock().unwrap().last(),
+            Some(&lost.nonce)
+        );
+        if disconnect_first {
+            assert_eq!(approved, Err(failed(ConnectFailure::NotConfirmed)));
+            lost.arrives().unwrap();
+            assert!(lost.listed().is_empty());
+            assert_eq!(lost.again().unwrap().keys_disabled, lost.quote.keys);
+            assert_eq!(lost.signed(), 1);
+            approve().unwrap();
+            assert_eq!(lost.platform_nonce(), lost.nonce + 1);
+        } else {
+            approved.unwrap();
+            assert_eq!(lost.platform_nonce(), lost.nonce);
+            assert!(lost.arrives().is_err());
+            assert_eq!(lost.listed(), lost.quote.keys, "still connected");
+            let q = f.disconnect_quote(&lost.me, &lost.app).unwrap();
+            assert!(q.fee > 0 && !q.prior_attempt_conflict);
+            assert_eq!(lost.again().unwrap().keys_disabled, lost.quote.keys);
+            assert_eq!(lost.signed(), 2);
+        }
+        assert!(lost.listed().is_empty());
+        assert_eq!(f.list_apps(&lost.me).unwrap().apps.len(), 1);
+    }
+}
+
+/// Another device changed the keys for the same next revision: the app is still connected,
+/// and that is no Disconnect either.
+#[test]
+fn a_moved_revision_is_no_disconnect() {
+    let lost = LostDisconnect::new(Some(10 * 60));
+    {
+        let mut all = lost.f.net.identities.lock().unwrap();
+        let me = all.get_mut(&id(ME)).unwrap();
+        me.set_revision(me.revision() + 1);
+    }
+    assert_eq!(
+        lost.again(),
+        Err(failed(ConnectFailure::DisconnectConflict))
+    );
+    assert_eq!(lost.listed(), lost.quote.keys);
+    assert_eq!(lost.again().unwrap().keys_disabled, lost.quote.keys);
+}
+
+/// 1.0.3 reads the record, which has one field more than it knows, and writes it without
+/// that. Mutant: refuse a record without it.
+#[test]
+fn the_time_of_a_disconnect_is_one_more_field() {
+    #[derive(Serialize, serde::Deserialize)]
+    struct Of103 {
+        keys: Vec<KeyID>,
+        revision: u64,
+        nonce: u64,
+        transition_hex: String,
+        #[serde(default)]
+        transition_hash: String,
+        #[serde(default)]
+        balance_before: Option<u64>,
+    }
+    let pending = LostDisconnect::new(Some(0)).record().pending_disconnect;
+    let pending = pending.unwrap();
+    let there: Of103 = serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
+    let back: PendingDisconnect =
+        serde_json::from_str(&serde_json::to_string(&there).unwrap()).unwrap();
+    let without = PendingDisconnect {
+        signed_at: 0,
+        ..pending
+    };
+    assert_eq!(back, without);
 }
 
 #[test]

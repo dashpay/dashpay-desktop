@@ -34,6 +34,37 @@ pub(super) struct Sim {
     asked: u8,
 }
 
+impl World {
+    /// A Disconnect signed at `nonce`, at the time `at`, of which nothing was heard.
+    pub(super) fn lost_disconnect(&self, nonce: u64, at: u64) {
+        let pending = serde_json::json!({
+            "keys": [7], "revision": self.f.net.revision(id(ME)) + 1, "nonce": nonce,
+            "transition_hex": "", "signed_at": at,
+        });
+        self.disconnected(pending, serde_json::Value::Null);
+    }
+
+    fn disconnected(&self, pending: serde_json::Value, conflict: serde_json::Value) {
+        let me = id(ME).to_string(Encoding::Base58);
+        let record: ConnectRecord = serde_json::from_value(serde_json::json!({
+            "request": "42", "app_id": me, "label": "App", "identity": me,
+            "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
+            "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
+            "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
+            "pending_disconnect": pending, "last_conflict": conflict,
+        }))
+        .unwrap();
+        let put = put_record(&self.f.s, self.f.wallet, record);
+        self.f.engine.block_on(put).unwrap();
+    }
+
+    /// Whether one is still stored.
+    pub(super) fn has_lost_disconnect(&self) -> bool {
+        let records = self.f.engine.block_on(records(&self.f.s, self.f.wallet));
+        (records.unwrap().iter()).any(|r| r.pending_disconnect.is_some())
+    }
+}
+
 impl Sim {
     pub(super) fn new() -> Self {
         let credits = 1_000 * DASH;
@@ -123,36 +154,14 @@ impl Sim {
             "transition_hash": "", "nonce": nonce, "observed_tip": nonce - 1,
             "observed_height": 1,
         });
-        self.disconnected(nonce, serde_json::Value::Null, conflict);
+        (self.w).disconnected(serde_json::Value::Null, conflict);
+        self.flights.push(Flight::Disconnect(nonce));
     }
 
     /// One was sent at the next nonce `ago` seconds ago and nothing was heard of it since.
-    pub(super) fn lost_disconnect(&mut self, ago: u64) {
+    fn lost_disconnect(&mut self, ago: u64) {
         let nonce = self.next();
-        let pending = serde_json::json!({
-            "keys": [7], "revision": self.w.f.net.revision(id(ME)) + 1, "nonce": nonce,
-            "transition_hex": "", "signed_at": crate::events::unix_now() - ago,
-        });
-        self.disconnected(nonce, pending, serde_json::Value::Null);
-    }
-
-    fn disconnected(
-        &mut self,
-        nonce: u64,
-        pending: serde_json::Value,
-        conflict: serde_json::Value,
-    ) {
-        let me = id(ME).to_string(Encoding::Base58);
-        let record: ConnectRecord = serde_json::from_value(serde_json::json!({
-            "request": "42", "app_id": me, "label": "App", "identity": me,
-            "connection_id": null, "session_keys": [], "encryption_keys": [], "selection": [0],
-            "funding_limit": 0, "expires_at_ms": 1, "state": "published", "created_ms": 1,
-            "returns_to": null, "session_key_data": {}, "response_delivery": "delivered",
-            "pending_disconnect": pending, "last_conflict": conflict,
-        }))
-        .unwrap();
-        let f = &self.w.f;
-        (f.engine.block_on(put_record(&f.s, f.wallet, record))).unwrap();
+        (self.w).lost_disconnect(nonce, crate::events::unix_now() - ago);
         self.flights.push(Flight::Disconnect(nonce));
     }
 

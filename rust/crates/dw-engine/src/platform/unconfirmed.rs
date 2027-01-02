@@ -446,6 +446,7 @@ pub(super) async fn done<T>(
 ) -> Undelivered<T> {
     let nonce = row.nonce;
     (session.withdrawal_nonces).undelivered(wallet, id, nonce);
+    super::app_connect::overtaken(session, wallet, id, nonce).await;
     if let Some(last) = row.writes.last_mut() {
         last.done = true;
     }

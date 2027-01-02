@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use dashcore::hashes::{Hash, HashEngine, HmacEngine, sha256};
 use dpp::ProtocolError;
 use dpp::address_funds::AddressWitness;
+use dpp::dashcore::Network;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -53,7 +54,7 @@ use super::lease::{Lease, SignatureCount};
 use super::requests::{UpdateFailed, leased, write_permit};
 use super::signers::VaultIdentitySigner;
 use super::used_nonce;
-use super::withdrawal::{KeyChangeWaits, key_change_nonce, takes};
+use super::withdrawal::{KeyChangeWaits, key_change_nonce, shows_used, takes};
 use crate::{
     ConnectStep, ConnectStepStatus, DashNetwork, EngineError, EngineEvent, NetworkSession, WalletId,
 };
@@ -1867,7 +1868,9 @@ pub(crate) enum DisconnectNonceKind {
     Pending,
     /// It was signed longer ago than another write waits for it. Maybe nothing can send
     /// it again, so the next write takes its nonce: only one of the two can execute.
-    Overdue,
+    /// `started_over`: no answer about the test network it was signed for is this old, so
+    /// one that Platform is far behind is of the network before.
+    Overdue { started_over: bool },
     Reserved {
         observed_tip: Option<u64>,
         observed_height: Option<u64>,
@@ -1897,7 +1900,10 @@ pub(crate) async fn pending_disconnects_for_identity(
             let pending = r.pending_disconnect.map(|p| {
                 let kind = match super::unconfirmed::waits_since(p.signed_at) {
                     true => DisconnectNonceKind::Pending,
-                    false => DisconnectNonceKind::Overdue,
+                    false => DisconnectNonceKind::Overdue {
+                        started_over: session.vault.network() != Network::Mainnet
+                            && super::unconfirmed::is_old(p.signed_at),
+                    },
                 };
                 (p.nonce, p.transition_hash, kind)
             });
@@ -1990,6 +1996,48 @@ pub(crate) async fn clear_spent_conflict_nonces(
     }
 }
 
+/// Another write of the wallet ran at `identity`'s `nonce`, so a Disconnect signed at it
+/// never does, and cost nothing. Its app is still connected, and disconnecting it is a
+/// new one.
+pub(super) async fn overtaken(
+    session: &NetworkSession,
+    wallet: WalletId,
+    identity: Identifier,
+    nonce: u64,
+) {
+    let owner = b58(&identity);
+    let _write = RECORD_WRITE.lock().await;
+    let dropped = async {
+        let mut all = records(session, wallet).await?;
+        let mut changed = false;
+        for r in all.iter_mut().filter(|r| r.identity == owner) {
+            changed |= (r.pending_disconnect.take_if(|p| p.nonce == nonce)).is_some();
+        }
+        match changed {
+            true => store_records(session, wallet, &all).await,
+            false => Ok(()),
+        }
+    };
+    if let Err(e) = dropped.await {
+        tracing::warn!("app connect records after another write: {}", e.code());
+    }
+}
+
+async fn store_records(
+    session: &NetworkSession,
+    wallet: WalletId,
+    all: &[ConnectRecord],
+) -> Result<(), PlatformError> {
+    let value = serde_json::to_string(all).map_err(|e| PlatformError::Internal {
+        detail: format!("app connect record: {e}"),
+    })?;
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    session
+        .appdb_op(move |db| db.set_setting_durable(&scope, RECORDS_SETTING, Some(&value)))
+        .await?;
+    Ok(())
+}
+
 pub(super) async fn put_record(
     session: &NetworkSession,
     wallet: WalletId,
@@ -2035,14 +2083,7 @@ pub(super) async fn put_record(
             }
         });
     }
-    let value = serde_json::to_string(&all).map_err(|e| PlatformError::Internal {
-        detail: format!("app connect record: {e}"),
-    })?;
-    let scope = dw_appdb::local_scope(&wallet.to_string());
-    session
-        .appdb_op(move |db| db.set_setting_durable(&scope, RECORDS_SETTING, Some(&value)))
-        .await?;
-    Ok(())
+    store_records(session, wallet, &all).await
 }
 
 /// Whether `on`, enabled, has the terms of `wanted`: purpose, level, type,
@@ -2335,6 +2376,9 @@ pub(crate) async fn approve(
         // Also where it was accepted: another device can have added the same keys.
         if !unsent && let Ok((state, _)) = net.identity_nonce(id).await {
             used_nonce::learn(session, wallet_id, id, state).await;
+            if written.is_ok() && landed && shows_used(state, nonce, id) {
+                overtaken(session, wallet_id, id, nonce).await;
+            }
         }
         if !landed {
             return Err(match written {
@@ -3376,6 +3420,7 @@ pub(crate) async fn disconnect(
             && !super::withdrawal::takes(state, pending.nonce, id)
         {
             used_nonce::learn(session, wallet_id, id, state).await;
+            overtaken(session, wallet_id, id, pending.nonce).await;
             if let Some(conflict) = &mut record.last_conflict {
                 conflict.clear_nonce();
             }

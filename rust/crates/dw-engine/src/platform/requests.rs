@@ -994,6 +994,9 @@ pub(super) async fn enable_keys(
             // The keys are there, which doesn't say that this update used the nonce: the
             // read does, and what is stored at it is decided by its own.
             used_nonce::learn(session, wallet_id, identity, state).await;
+            if super::withdrawal::shows_used(state, nonce, identity) {
+                super::app_connect::overtaken(session, wallet_id, identity, nonce).await;
+            }
             note_charge(&identity, before, after.balance());
         }
         Err(e) => tracing::info!("keys added; the read after failed: {}", e.code()),
