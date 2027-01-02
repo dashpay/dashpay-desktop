@@ -447,6 +447,19 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       expect(later.state).toEqual({ kind: "idle" });
     });
 
+    it("a page left as the approval came still gets the answer later", async () => {
+      const { model, api, grants } = setup({ encrypted: false });
+      const leave = model.open();
+      vi.spyOn(grants, "withGrant").mockImplementationOnce(async (_purpose, _wallet, run) => {
+        leave();
+        return { value: await run({ id: "grant-1" } as never) };
+      });
+      await model.resolveStuck(reg("r1", "fundingUnknown"));
+      const back = new RepairModel(api, grants, WALLET_A);
+      back.open();
+      expect(back.state).toEqual(sent);
+    });
+
     it("another wallet, and the same one on another network, hear nothing of it", async () => {
       const { leave, page, answer } = await pressed();
       leave();

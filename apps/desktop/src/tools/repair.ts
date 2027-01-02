@@ -371,8 +371,11 @@ export class RepairModel extends Model {
     return `${this.network}:${this.walletId}`;
   }
 
+  #left = false;
+
   /** The page shows: it goes on with what runs for its wallet, or says what came of it. Returns what its leaving does. */
   open(): () => void {
+    this.#left = false;
     const kept = this.#kept.get(this.#key);
     if (kept?.answer) {
       this.#kept.delete(this.#key);
@@ -382,8 +385,9 @@ export class RepairModel extends Model {
       this.#set(kept.working);
     }
     return () => {
-      const left = this.#kept.get(this.#key);
-      if (left?.page === this) left.page = null;
+      this.#left = true;
+      const now = this.#kept.get(this.#key);
+      if (now?.page === this) now.page = null;
     };
   }
 
@@ -545,7 +549,7 @@ export class RepairModel extends Model {
         { kind: "spend", maxDuffs },
         this.walletId,
         (grant) => {
-          this.#kept.set(this.#key, { working, answer: null, page: this });
+          this.#kept.set(this.#key, { working, answer: null, page: this.#left ? null : this });
           return this.api.resolveStuckFunding(this.walletId, step, grant.id);
         },
         since,
