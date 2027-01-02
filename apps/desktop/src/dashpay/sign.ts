@@ -404,20 +404,21 @@ export class SignFlow extends Model {
     this.#end();
   }
 
-  /** The signed bytes are kept until they are dropped, and hold up later changes: the sheet stays until then. */
+  /**
+   * The signed bytes are kept until they are dropped, and hold up later changes. Only a lock can refuse that
+   * (without a network they are gone): the sheet is then still there, as it was, once the app is unlocked.
+   */
   async #closeUnsent(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     this.changed();
-    try {
-      await this.#dismiss();
-      this.#end();
-    } catch (e) {
-      this.actionError = e;
-    } finally {
-      this.busy = false;
-      this.changed();
-    }
+    let locked = false;
+    await this.#dismiss().catch((e) => {
+      locked = hasCode(e, "vault.locked");
+    });
+    this.busy = false;
+    if (!locked) this.#end();
+    this.changed();
   }
 
   #dismiss() {

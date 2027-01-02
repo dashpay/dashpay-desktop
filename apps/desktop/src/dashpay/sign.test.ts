@@ -429,18 +429,17 @@ describe("SignFlow over fixture IPC", () => {
     for (const call of [retry, dismiss]) expect(call.mock.calls).toEqual([[FIXTURE_WALLET_ID, SIGN_LINKS.broadcastFailed]]);
   });
 
-  it("closes a request that could not be sent only once its signed bytes are dropped", async () => {
+  it("keeps a request that could not be sent while a lock keeps its signed bytes, and for no other error", async () => {
     const { flow, isClosed } = await open("broadcastFailed");
     const approving = flow.approve();
     await new Promise((r) => setTimeout(r, 0));
     await flow.grants.submit(FIXTURE_PASSPHRASE);
     await approving;
-    const locked = err("vault.locked");
-    const dismiss = vi.spyOn(backend, "appSignDismiss").mockRejectedValueOnce(locked).mockResolvedValue(null);
+    const dismiss = vi.spyOn(backend, "appSignDismiss").mockRejectedValueOnce(err("vault.locked")).mockRejectedValue(err("platform.unavailable"));
     flow.close();
     flow.close();
     await vi.waitFor(() => expect(flow.busy).toBe(false));
-    expect([flow.closed, flow.phase, flow.actionError]).toEqual([false, "broadcastFailed", locked]);
+    expect([flow.closed, flow.phase, flow.actionError]).toEqual([false, "broadcastFailed", null]);
     expect(dismiss).toHaveBeenCalledTimes(1);
     expect(isClosed()).toBe(false);
     flow.close();
