@@ -2262,21 +2262,24 @@ impl Fall {
     /// What the address, listed with `had`, would hold without the moves: the
     /// fall added back is [`Self::shown`], else the least they took, a rise then
     /// short by what the estimates are off by, so that no more is listed than
-    /// arrived. Of a fall beyond the most they took, with no fund in it, the
-    /// rest is not theirs. An open one is taken for what leads back to the
-    /// balance the first was planned on, which may have had the funds already.
-    /// What was listed since is not in that balance: what they can have taken of
-    /// it is theirs too.
-    fn undone(&self, is: u64, had: u64, arrived: u64, off: u64) -> u64 {
+    /// arrived. With funds and a fee not proved, or funds not told `apart` from
+    /// what their estimates may be off by, it is the least too: the balance before
+    /// may have had them already, and the range would fit both. Of a fall
+    /// beyond the most they took, with no fund in it, the rest is not theirs. An
+    /// open one is taken for what leads back to the balance the first was planned
+    /// on, which may have had the funds already. What was listed since is not in
+    /// that balance: what they can have taken of it is theirs too.
+    fn undone(&self, is: u64, had: u64, (arrived, off, apart): (u64, u64, bool)) -> u64 {
         let all = is.saturating_add(self.most);
         let least = is.saturating_add(self.least);
         let short = |undone: u64| match undone > had {
             true => undone.saturating_sub(off).max(had + 1),
             false => undone,
         };
+        let exact = arrived == 0 || (self.least == self.most && apart);
         let undone = if self.open {
             short(self.first.1.clamp(least, all))
-        } else if let Some(shown) = self.shown(is, arrived, off) {
+        } else if let Some(shown) = self.shown(is, arrived, off).filter(|_| exact) {
             is.saturating_add(shown)
         } else if arrived == 0 && self.first.1.saturating_sub(is) > self.most {
             all
@@ -4199,7 +4202,8 @@ async fn observe(
             }
         }
         // Nor does a proof show all of an address's applied funds that shows it
-        // risen by less, with no fall of a move still to be read there.
+        // risen by less, with no fall of a move still to be read there. No rise
+        // tells of funds no larger than their estimates may be off by.
         let moved = |moves: &[MoveRecord], a: &str| {
             (moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == a && i.unseen > 0)
         };
@@ -4207,8 +4211,8 @@ async fn observe(
             let was = listed(baseline.as_ref(), address).unwrap_or(0);
             let is = credits_at(address);
             let applied = applied_to(funds, address);
-            let risen = is.saturating_sub(was).saturating_add(off(&applied));
-            if risen < applied.iter().map(|f| f.unseen).sum()
+            let (off, all) = (off(&applied), applied.iter().map(|f| f.unseen).sum());
+            if (off >= all || is.saturating_sub(was).saturating_add(off) < all)
                 && !moved(moves, address)
                 && store.may_be_behind(&applied, seen.height)
             {
@@ -4243,8 +4247,9 @@ async fn observe(
                     input.unseen = 0;
                 }
             }
+            // A move the proof does not show yet took nothing of its balances.
             let mut unseen: BTreeMap<String, u64> = BTreeMap::new();
-            for input in moves.iter().flat_map(|m| &m.inputs) {
+            for input in (moves.iter().filter(|m| m.reached(seen))).flat_map(|m| &m.inputs) {
                 *unseen.entry(input.address.clone()).or_default() += input.unseen;
             }
             let mut arriving: BTreeMap<String, u64> = BTreeMap::new();
@@ -4273,9 +4278,11 @@ async fn observe(
             for (address, fall) in falls.iter().filter(|_| !seed_silently) {
                 let is = came.entry(address.clone()).or_default();
                 let arrived = arriving.get(address).copied().unwrap_or(0);
-                let off = off(&applied_to(funds, address));
+                let applied = applied_to(funds, address);
+                let off = off(&applied);
+                let apart = applied.iter().all(|f| f.unseen > off.saturating_mul(2));
                 let had = listed(baseline.as_ref(), address).unwrap_or(0);
-                *is = fall.undone(*is, had, arrived, off);
+                *is = fall.undone(*is, had, (arrived, off, apart));
             }
             let (mut found, mut next) = changes(
                 baseline.as_ref().map(|b| &b.balances),
@@ -4298,7 +4305,7 @@ async fn observe(
                 };
             }
             // A fund whose rise another spend took is read, too.
-            for address in risen.iter().filter(|a| !moved(&moves[..], a)) {
+            for address in &risen {
                 if !store.may_be_behind(&applied_to(funds, address), seen.height) {
                     arriving.insert(address.clone(), 0);
                 }
@@ -4345,7 +4352,8 @@ async fn observe(
             }
             // A done move's fall and an applied fund's rise, once read, are
             // spent.
-            for input in moves.iter_mut().flat_map(|m| &mut m.inputs) {
+            for input in (moves.iter_mut().filter(|m| m.reached(seen))).flat_map(|m| &mut m.inputs)
+            {
                 if unseen.get(&input.address) == Some(&0) {
                     input.unseen = 0;
                 }

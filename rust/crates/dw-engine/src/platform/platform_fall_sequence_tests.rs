@@ -1,6 +1,6 @@
 //! Random sequences of what can happen at a wallet's Platform addresses, on a
 //! chain kept here and read by [`observe`]: payments, moves that are answered,
-//! lost, late or failed, "Add from Dash wallet", another device with the same
+//! lost, late or failed, or settled by reads that did not verify, "Add from Dash wallet", another device with the same
 //! phrase, nodes behind, restarts, version 1.0.3 before, or between. No more is
 //! listed than arrived, the balances end as the chain's, and a payment after
 //! everything is settled is listed whole.
@@ -85,6 +85,7 @@ const EVENTS: [Event; 14] = [
 /// A transition sent, and the fee it will take.
 #[derive(Debug, Clone)]
 struct Sent {
+    id: String,
     inputs: Vec<MoveInput>,
     fee: u64,
     fails: bool,
@@ -115,12 +116,16 @@ struct Wallet {
     funds: Vec<FundRecord>,
     adding: Vec<Adding>,
     sent: Vec<Sent>,
+    /// The moves on the chain, as a payment to a contact's document shows.
+    done: BTreeSet<String>,
     /// Payments: height, address, credits.
     arrived: Vec<(u64, String, u64)>,
     elsewhere: BTreeMap<String, u64>,
     /// What 1.0.3 listed beyond what arrived, which stays listed; what it recorded
     /// or read a fund to have added less than it did; and a fund it spent on a read
-    /// from before it landed. Nothing shows these later.
+    /// from before it landed. Also what a fund whose outcome was lost added above
+    /// its estimate, all of which was read while it was open. Nothing shows these
+    /// later.
     beyond: BTreeMap<String, u64>,
     /// Falls it spent that its read did not show, which are then listed as gone.
     lost: BTreeMap<String, u64>,
@@ -174,6 +179,7 @@ impl Wallet {
             funds: Vec::new(),
             adding: Vec::new(),
             sent: Vec::new(),
+            done: BTreeSet::new(),
             arrived: Vec::new(),
             elsewhere: BTreeMap::new(),
             beyond: BTreeMap::new(),
@@ -229,6 +235,7 @@ impl Wallet {
                 let there = self.chain.get_mut(&i.address).unwrap();
                 *there = (i.nonce, there.1 - takes(i));
             }
+            self.done.insert(sent.id.clone());
             self.block();
         }
         can
@@ -251,10 +258,20 @@ impl Wallet {
             .sum()
     }
 
+    /// The documents read with `seen`: one not there is known only beside balances
+    /// that verified.
+    fn documents(&self, seen: &Seen) -> Documents {
+        (self.moves.iter())
+            .map(|m| (m.id.clone(), self.done.contains(&m.id)))
+            .filter(|(_, there)| *there || seen.strict)
+            .collect()
+    }
+
     /// Settles the moves as the version that runs does: 1.0.3 marks none.
     fn settle(&mut self, seen: &Seen) {
-        let before = self.moves.clone();
+        let (before, docs) = (self.moves.clone(), self.documents(seen));
         settle_with(&mut self.moves, seen, &Exits::new());
+        settle_payouts(&mut self.moves, seen, &docs);
         for (m, was) in self.moves.iter_mut().zip(before).filter(|_| self.earlier) {
             (m.rule, m.answered) = (was.rule, was.answered);
         }
@@ -353,11 +370,12 @@ impl Wallet {
         if self.earlier {
             self.earlier_read(&seen, held).await;
         } else {
+            let docs = self.documents(&seen);
             observe(
                 &self.store,
                 (&mut self.moves, &mut self.funds, &mut []),
                 held,
-                (&seen, &Exits::new(), &Documents::new()),
+                (&seen, &Exits::new(), &docs),
             )
             .await
             .unwrap();
@@ -413,7 +431,8 @@ impl Wallet {
             let rows = (listed.get(&key).copied().unwrap_or(0))
                 .saturating_sub(was.get(&key).copied().unwrap_or(0));
             let unread = |m: &MoveRecord| {
-                m.state != PlatformActivityState::Done
+                m.state == PlatformActivityState::Pending
+                    || m.holds()
                     || m.inputs.iter().any(|i| i.address == *a && i.unseen > 0)
             };
             // What a fund took for its own is listed once its outcome is known and
@@ -481,6 +500,7 @@ impl Wallet {
             true => seen.clone(),
             false => self.blocks.last().unwrap().clone(),
         };
+        seen.strict = self.versions || !self.random.one_in(3);
         // The read may lack an address, but none a move drew from.
         if !self.earlier && self.addresses.len() > 1 && self.random.one_in(10) {
             let lacks = self.random.pick(&self.addresses);
@@ -499,16 +519,18 @@ impl Wallet {
         }
         let mut m = match self.moves.iter().find(|m| m.holds()) {
             // Only its identical retry is signed beside it.
-            Some(held) if held.kind != MoveKind::Register => MoveRecord {
-                inputs: (held.inputs.iter().cloned())
-                    .map(|i| MoveInput {
-                        before: seen.credits(&i.address).unwrap(),
-                        ..i
-                    })
-                    .collect(),
-                seen_at: None,
-                ..held.clone()
-            },
+            Some(held) if !matches!(held.kind, MoveKind::Register | MoveKind::ToContact) => {
+                MoveRecord {
+                    inputs: (held.inputs.iter().cloned())
+                        .map(|i| MoveInput {
+                            before: seen.credits(&i.address).unwrap(),
+                            ..i
+                        })
+                        .collect(),
+                    seen_at: None,
+                    ..held.clone()
+                }
+            }
             Some(_) => return Ok(()),
             None => {
                 let mut from: Vec<&String> = (self.addresses.iter())
@@ -520,12 +542,16 @@ impl Wallet {
                 if from.is_empty() {
                     return Ok(());
                 }
-                let kind = self.random.pick(&[
+                let mut kinds = vec![
                     MoveKind::ToCore,
                     MoveKind::ToCore,
                     MoveKind::Transfer,
                     MoveKind::Register,
-                ]);
+                ];
+                if !self.versions {
+                    kinds.extend([MoveKind::ToContact; 2]);
+                }
+                let kind = self.random.pick(&kinds);
                 let fee_from_output = kind == MoveKind::Transfer && self.random.one_in(2);
                 let pays = self.random.pick(&from);
                 let inputs: Vec<MoveInput> = (from.iter())
@@ -562,6 +588,7 @@ impl Wallet {
         m.state = PlatformActivityState::Pending;
         m.answered = false;
         let sent = Sent {
+            id: m.id.clone(),
             inputs: m.inputs.clone(),
             fee: self.random.pick(&[FEE / 2, FEE, FEE / 2, FEE, 4 * FEE]),
             fails: m.kind == MoveKind::Register && self.random.one_in(3),
@@ -574,7 +601,9 @@ impl Wallet {
         // before its outcome is read.
         let how = self.random.pick(&[0, 0, 1, 2, 3, 4]);
         if how == 1 {
-            let credits = self.random.pick(&[3 * UNIT, FEE / 2, 10 * UNIT]);
+            let credits = self
+                .random
+                .pick(&[3 * UNIT, FEE / 2, 10 * UNIT, 2 * (UNIT - FEE)]);
             self.arrives(&first, credits);
         }
         let executed = how != 3 && self.executes(&sent);
@@ -582,7 +611,8 @@ impl Wallet {
         if how != 4 {
             let at = self.moves.len() - 1;
             self.moves[at].answered = how < 2 && executed && !sent.fails;
-            let seen = self.blocks.last().unwrap().clone();
+            let mut seen = self.blocks.last().unwrap().clone();
+            seen.strict = self.versions || !self.random.one_in(3);
             self.oldest = self.oldest.max(seen.height);
             self.settle(&seen);
         }
@@ -594,7 +624,7 @@ impl Wallet {
             return;
         }
         let address = self.random.pick(&self.addresses);
-        let lock = self.random.pick(&[UNIT, 2 * UNIT, 5 * UNIT]);
+        let lock = self.random.pick(&[UNIT, 2 * UNIT, 5 * UNIT, 2 * FEE]);
         let n = self.adding.len() as u8 + 1;
         let mut fund = FundRecord::pending(numbered_lock(n, lock), address.clone(), lock - FEE);
         fund.armed = true;
@@ -655,6 +685,10 @@ impl Wallet {
             fund.complete(fund.credits, true);
         }
         let unrecorded = f.adds.saturating_sub(fund.credits);
+        // One that took payments up to its estimate while open can't show more.
+        if fund.estimated && fund.unseen == 0 {
+            *self.beyond.entry(f.address.clone()).or_default() += unrecorded;
+        }
         if fund.state == PlatformActivityState::Done && self.earlier && !fund.estimated {
             *self.beyond.entry(f.address.clone()).or_default() += unrecorded;
         }
@@ -871,7 +905,7 @@ fn no_sequence_lists_more_than_arrived() {
     let all: Vec<&str> = wrong.iter().filter_map(|e| e.lines().next()).collect();
     let shortest = wrong
         .iter()
-        .take(4)
+        .take(if counted { usize::MAX } else { 4 })
         .cloned()
         .collect::<Vec<_>>()
         .join("\n\n");

@@ -746,8 +746,8 @@ fn a_paid_failure_beside_a_fund_does_not_add_its_funding_back() {
 }
 
 /// A create that succeeded took its funding and its fee: both are added back
-/// to what came before it, also when the fund lands while it runs and the
-/// balances show its fee only together with what the fund added.
+/// to what came before it, but the fee when the fund lands while it runs: the
+/// balances show it only together with what the fund added.
 #[test]
 fn a_create_beside_a_fund_adds_its_funding_back() {
     for during in [false, true] {
@@ -772,7 +772,12 @@ fn a_create_beside_a_fund_adds_its_funding_back() {
                 w.reopen();
             }
             let case = format!("lands during it: {during}, restart: {restart}");
-            w.stays_received(a, &[3 * DASH], &case);
+            let short = if during {
+                w.net.fee() + beside_short()
+            } else {
+                0
+            };
+            w.stays_received(a, &[3 * DASH - short], &case);
         }
     }
 }

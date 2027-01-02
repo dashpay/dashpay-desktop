@@ -1962,9 +1962,8 @@ fn a_later_payment_beside_a_fund_to_a_listed_address_is_listed() {
 }
 
 /// The fund lands between the move's plan and its execution, so the
-/// balances do not show the move's fee. What the fund added does: the row
-/// is exact. With a deposit there too nothing tells them apart, and the fee
-/// stays out of the row instead of the estimate coming in.
+/// balances do not show the move's fee, which stays out of the row, with a
+/// deposit there too or not, instead of the estimate coming in.
 #[test]
 fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
     for restart in [false, true] {
@@ -1979,7 +1978,8 @@ fn a_move_beside_a_fund_never_adds_back_an_estimated_fee() {
         if restart {
             w.reopen();
         }
-        w.stays_received(a, &[3 * DASH], "the fund");
+        let short = w.net.fee() + beside_short();
+        w.stays_received(a, &[3 * DASH - short], "the fund");
     }
     let mut w = World::generated();
     let BesideAFund { a, hold } = w.beside_a_fund();
@@ -2135,7 +2135,12 @@ fn two_moves_beside_a_fund_are_both_added_back() {
         assert!(w.received().is_empty());
         w.fund_proved(a);
         drop(hold);
-        w.stays_received(a, &[3 * DASH], &format!("two moves, {during}"));
+        let short = if during {
+            w.net.fee() + beside_short()
+        } else {
+            0
+        };
+        w.stays_received(a, &[3 * DASH - short], &format!("two moves, {during}"));
     }
 }
 
@@ -2363,6 +2368,27 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
         let open = Fall { open: true, ..fall };
         assert_eq!(open.doubts(is, &funds), !funds.is_empty(), "open, {is}");
     }
+    // A fee above the planned one may be a fund the move was planned on.
+    let fall = Fall { most: 980, ..fall };
+    assert!(fall.doubts(530, &[&fund(500, false)]));
+    assert!(!fall.doubts(550, &[&fund(500, false)]));
+}
+
+/// Of two moves at an address one whose outcome no balance shows leaves the
+/// fall of both open.
+#[test]
+fn one_open_move_leaves_the_fall_open() {
+    let done = |id: &str, nonce, answered| {
+        let mut m = record(id, 1, &[("a", nonce)]);
+        (m.state, m.rule) = (PlatformActivityState::Done, FALL_RULE);
+        (m.answered, m.inputs[0].unseen) = (answered, 1);
+        m
+    };
+    for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+        let moves = [done("1", 4, first), done("2", 5, second)];
+        let falls = Fall::to_read(&moves, &seen(10, &[("a", Some(5))]), None);
+        assert_eq!(falls["a"].open, !(first && second), "{first}, {second}");
+    }
 }
 
 /// What one fund takes over of a pending one's rise comes off its oldest claims,
@@ -2412,6 +2438,7 @@ fn a_fall_is_added_back_by_what_the_balances_show() {
         ((60, 0, 0, 0), 1_000, "shown"),
         ((25, 0, 0, 0), 1_000, "shown, its fee above the planned one"),
         ((30, 0, 5, 0), 930, "beside a fund that fee is not shown"),
+        ((60, 0, 5, 0), 960, "nor one that fits with the fund"),
         ((10, 0, 0, 0), 990, "more fell than they took"),
         ((10, 0, 500, 0), 910, "a fund may explain it"),
         ((200, 0, 0, 20), 1_080, "the least, short"),
@@ -2419,7 +2446,24 @@ fn a_fall_is_added_back_by_what_the_balances_show() {
         ((20, 400, 560, 0), 960, "what was listed, and the fund"),
         ((20, 400, 700, 0), 1_000, "at most what they took"),
     ] {
-        assert_eq!(fall.undone(is, had, arrived, off), undone, "{why}");
+        let undoes = fall.undone(is, had, (arrived, off, true));
+        assert_eq!(undoes, undone, "{why}");
+    }
+    let proved = Fall {
+        most: 900,
+        planned: 900,
+        ..fall
+    };
+    for ((is, arrived, apart), undone, why) in [
+        ((600, 500, true), 1_500, "a fund on top"),
+        (
+            (120, 30, false),
+            1_000,
+            "a fund that small may be counted twice",
+        ),
+    ] {
+        let undoes = proved.undone(is, 0, (arrived, 20, apart));
+        assert_eq!(undoes, undone, "{why}");
     }
     let open = Fall {
         least: 0,
@@ -2427,7 +2471,7 @@ fn a_fall_is_added_back_by_what_the_balances_show() {
         ..fall
     };
     for (is, undone) in [(10, 990), (300, 1_000), (1_100, 1_100)] {
-        assert_eq!(open.undone(is, 0, 0, 0), undone, "open, {is}");
+        assert_eq!(open.undone(is, 0, (0, 0, true)), undone, "open, {is}");
     }
 }
 

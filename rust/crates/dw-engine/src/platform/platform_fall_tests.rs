@@ -259,6 +259,14 @@ impl World {
         change(&mut moved);
         self.store(&[moved]);
     }
+
+    /// The balances of the next read did not verify, which is accepted.
+    fn next_read_is_unverified(&self) {
+        (self.f.s.trust).set_mode(crate::platform::trust::TrustMode::Degraded);
+        let provenance = self.f.s.live().unwrap().provenance;
+        provenance.fallback_in_use().unwrap();
+        self.net.unverify_next_read();
+    }
 }
 
 /// An earlier version kept the fall of a move it had settled and read when more
@@ -674,6 +682,102 @@ fn a_move_whose_nonce_another_device_took_adds_nothing_back() {
     }
 }
 
+/// A fund lands before a payment to a contact is planned, which balances that did
+/// not verify settle: its fee is not known, and the fund is not received.
+#[test]
+fn a_fund_a_payout_of_unknown_fee_was_planned_on_is_not_received() {
+    for adds in [DASH / 1_000, DASH / 200, DASH] {
+        let (w, a) = listed_with_ten();
+        let hold = w.fund_of(1, a, adds);
+        w.net.fund(a, adds);
+        w.net.tick();
+        let held = w.held_move(one());
+        cancel_exit::as_payout(&w, &held.id);
+        w.with_record(|m| m.answered = true);
+        w.fund_adds(1, a, adds, adds);
+        drop(hold);
+        w.next_read_is_unverified();
+        lands_as(&w, Act::Executes);
+        for read in 0..4 {
+            w.net.tick();
+            assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{adds}, {read}");
+        }
+        let paid = w.record(&held.id);
+        assert_eq!(paid.state, PlatformActivityState::Done);
+        assert_eq!(paid.fee_taken, None);
+        w.net.fund(a, DASH);
+        assert_eq!(rows_of(&w, a), (11 * DASH, 0), "{adds}, later");
+    }
+}
+
+/// The fee of such a payment may be above what its plan kept: what the address
+/// fell by is the payment's, and nothing is listed as lost.
+#[test]
+fn a_payouts_unknown_fee_above_the_planned_one_is_its_own() {
+    let (w, a) = listed_with_ten();
+    w.net.set_fee(10 * w.net.fee());
+    let held = w.held_move(one());
+    cancel_exit::as_payout(&w, &held.id);
+    w.with_record(|m| m.answered = true);
+    w.next_read_is_unverified();
+    lands_as(&w, Act::Executes);
+    for _ in 0..3 {
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0));
+    }
+    assert_eq!(w.record(&held.id).fee_taken, None);
+}
+
+/// A read that lacks an address says nothing of a fund there, however late it is.
+#[test]
+fn a_fund_at_an_address_the_reads_lack_stays_to_be_read() {
+    let w = World::generated();
+    let store = Store::of(&w.f.s, w.f.wallet).unwrap();
+    let mut funds = [FundRecord::pending(
+        numbered_lock(1, DASH),
+        "a".into(),
+        DASH - 1,
+    )];
+    funds[0].complete(DASH - 1, false);
+    for height in 10..14 {
+        w.f.engine
+            .block_on(observe(
+                &store,
+                (&mut [], &mut funds, &mut []),
+                BTreeSet::new(),
+                (
+                    &seen(height, &[("b", Some(1))]),
+                    &Exits::new(),
+                    &Documents::new(),
+                ),
+            ))
+            .unwrap();
+        assert_eq!(funds[0].unseen, DASH - 1, "{height}");
+        for fund in store.applied.lock().unwrap().values_mut() {
+            fund.first = fund.first.map(|(h, at)| (h, at - PROOF_WAIT_SECS));
+        }
+    }
+}
+
+/// A payment a fee smaller than a fund comes during a move planned on that fund:
+/// it is listed for itself, less the fee, not as the fund.
+#[test]
+fn a_payment_about_a_funds_size_is_not_listed_as_the_fund() {
+    let (w, a) = listed_with_ten();
+    let (adds, fee) = (DASH / 2, w.net.fee());
+    let hold = w.fund_of(1, a, adds);
+    w.net.fund(a, adds);
+    w.net.tick();
+    w.net.then(Act::FeeSourceFundedThenExecutes(adds - fee));
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.fund_adds(1, a, adds, adds);
+    drop(hold);
+    for _ in 0..3 {
+        w.net.tick();
+        assert_eq!(rows_of(&w, a), (10 * DASH + adds - 2 * fee, 0));
+    }
+}
+
 /// A move lands after a later payment was listed, and an "Add from Dash wallet"
 /// after it. Restarted, a node that shows the move but not yet the fund reads
 /// neither: the fund is not listed when it shows.
@@ -802,6 +906,10 @@ fn a_fund_read_without_a_rise_takes_nothing_of_a_later_payment() {
         w.net.tick();
         let (received, gone) = rows_of(&w, a);
         assert!(received == 10 * DASH && gone <= 7 * DASH, "{gone}");
+        let (s, id) = (Arc::clone(&w.f.s), w.f.wallet);
+        let funds = async move { Store::of(&s, id).unwrap().funds().await };
+        let to_read = w.f.engine.block_on(funds).unwrap()[0].unseen > 0;
+        assert_eq!(to_read, w.moves()[0].unread(), "read in one");
     }
     w.net.fund(a, 3 * DASH);
     assert_eq!(rows_of(&w, a).0, 13 * DASH, "later");
@@ -828,6 +936,92 @@ fn a_fund_another_device_spent_takes_nothing_of_a_later_payment() {
         w.net.fund(a, 3 * DASH);
         assert_eq!(rows_of(&w, a), (13 * DASH, spent - 2 * DASH), "{spent}");
     }
+}
+
+/// A fund no larger than the fee its estimate assumes: a payment a node behind
+/// the fund shows is not taken for it, which is not received later.
+#[test]
+fn a_fund_as_small_as_its_fee_waits_for_a_proof_that_shows_it() {
+    let (mut w, a) = listed_with_ten();
+    let (lock, adds) = (DASH / 100, DASH / 200);
+    let hold = w.fund_of_estimate(1, a, lock, adds);
+    w.net.fund(a, adds / 2);
+    let behind = w.platform();
+    w.net.tick();
+    w.net.fund(a, adds);
+    w.fund_ends(1, a, lock, (adds, true));
+    let now = w.platform();
+    drop(hold);
+    w.reopen();
+    w.answered_at(behind.0, &behind.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, 0), "behind");
+    w.answered_at(now.0, &now.1);
+    for _ in 0..3 {
+        let (received, gone) = rows_of(&w, a);
+        assert!(received <= 10 * DASH + adds / 2 && gone == 0, "{received}");
+        w.net.tick();
+    }
+    w.proof_wait_over();
+    assert!(rows_of(&w, a).0 <= 10 * DASH + adds / 2);
+    w.net.tick();
+    w.net.fund(a, DASH);
+    let (received, _) = rows_of(&w, a);
+    assert!(
+        (11 * DASH..=11 * DASH + adds / 2).contains(&received),
+        "{received}"
+    );
+}
+
+/// Nor is it counted twice beside a move planned on it, a larger one landing after
+/// the move or not.
+#[test]
+fn a_fund_as_small_as_its_fee_beside_a_move_is_not_received() {
+    for two in [false, true] {
+        let (w, a) = listed_with_ten();
+        let (lock, adds) = (DASH / 100, DASH / 200);
+        let hold = w.fund_of_estimate(1, a, lock, adds);
+        w.net.fund(a, adds);
+        w.net.tick();
+        w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+        assert!(w.moves()[0].fee_taken.is_some());
+        w.fund_ends(1, a, lock, (adds, true));
+        if two {
+            drop(w.fund_of(2, a, 2 * DASH));
+            w.net.fund(a, 2 * DASH);
+            w.fund_adds(2, a, 2 * DASH, 2 * DASH);
+        }
+        drop(hold);
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{two}");
+        w.proof_wait_over();
+        for _ in 0..3 {
+            assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{two}");
+            w.net.tick();
+        }
+    }
+}
+
+/// Another device spends, then a move is made. Restarted, a node behind the move
+/// shows that spend: it is listed as gone, and the move is read once it shows.
+#[test]
+fn what_another_device_spent_before_a_move_is_not_taken_for_the_moves() {
+    let (mut w, a) = listed_with_ten();
+    let hold = w.held_for_a_fund(a);
+    {
+        let mut state = w.net.state.lock().unwrap();
+        let there = state.get_mut(&a).unwrap();
+        *there = (there.0 + 1, there.1 - DASH / 2);
+    }
+    w.net.tick();
+    let behind = w.platform();
+    w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+    w.net.tick();
+    let now = w.platform();
+    drop(hold);
+    w.reopen();
+    w.answered_at(behind.0, &behind.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, DASH / 2), "behind");
+    w.answered_at(now.0, &now.1);
+    assert_eq!(rows_of(&w, a), (10 * DASH, DASH / 2));
 }
 
 /// A fund completed with its estimate that added more, with no move there: the
