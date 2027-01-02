@@ -848,7 +848,7 @@ async fn update_nonce(
         NonceOwner::Behind => return Err(PlatformError::Unavailable.into()),
     }
     let tip = state & IDENTITY_NONCE_VALUE_FILTER;
-    let mut nonce = tip.saturating_add(1);
+    let nonce = tip.saturating_add(1);
     for (held, id, kind) in pending_disconnects_for_identity(session, wallet_id, identity).await? {
         match kind {
             _ if !takes(state, held, identity) => {
@@ -859,8 +859,9 @@ async fn update_nonce(
             DisconnectNonceKind::Pending => {
                 return Err(CreditsError::MovePending { id }.into());
             }
-            // A retired Disconnect can only use up its own nonce: signed past
-            // it, on a read as recent as the one that retired it.
+            // A retired Disconnect can only use its nonce up, so the update may
+            // take it: only one of the two can execute. On a read as recent as
+            // the one that retired it.
             DisconnectNonceKind::Reserved {
                 observed_tip,
                 observed_height,
@@ -870,7 +871,6 @@ async fn update_nonce(
                 {
                     return Err(PlatformError::Unavailable.into());
                 }
-                nonce = nonce.max(held.saturating_add(1));
             }
         }
     }
