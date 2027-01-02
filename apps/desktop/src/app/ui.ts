@@ -201,6 +201,7 @@ export const DEFAULT_PREFS: UiSettings = {
   unit: "dash",
   decimalDigits: 2,
   autohideBalance: false,
+  hidePinPresses: false,
   autoLockSecs: null,
   subtractFeeByDefault: false,
   retainBlockFilters: false,

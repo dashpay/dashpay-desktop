@@ -201,6 +201,7 @@ extension DevicePlugin {
     guard generation == coverGeneration, let cover = snapshotCover else { return }
     snapshotCover = nil
     hostWebView?.accessibilityElementsHidden = false
+    takeKeys()
     UIAccessibility.post(notification: .screenChanged, argument: nil)
     UIView.animate(
       withDuration: 0.12, delay: 0, options: .curveEaseOut, animations: { cover.alpha = 0 },

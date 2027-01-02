@@ -345,7 +345,24 @@ export function SecurityTab({ walletId = null, network }: { walletId?: string | 
         >
           {SecurityText.autohideBalance}
         </SwitchRow>
+        {mobile && pinWallet && (
+          <SwitchRow
+            icon="pin"
+            tone="gray"
+            data-testid="settings-hide-pin-presses"
+            aria-describedby={`${id}-pin-presses`}
+            checked={prefs.hidePinPresses}
+            onChange={(e) => void save({ hidePinPresses: e.target.checked })}
+          >
+            {t("settings.security.pin.hidePresses")}
+          </SwitchRow>
+        )}
       </SettingsCard>
+      {mobile && pinWallet && (
+        <p className="ph-group-footer" id={`${id}-pin-presses`} data-testid="settings-hide-pin-presses-note">
+          {t("settings.security.pin.hidePressesNote")}
+        </p>
+      )}
       <SettingsCard title={t("settings.security.wipeCard")} testId="settings-wipe-card">
         <ActionOnPhone variant="plainRed" data-testid="settings-wipe" onClick={() => setSheet("wipe")}>
           {t("settings.security.wipe")}

@@ -40,3 +40,18 @@ enum FormAccessory {
     return made
   }
 }
+
+extension DevicePlugin {
+  /// A hardware keyboard's keys (a Mac's in iPhone Mirroring too) go to the page. iOS sends them
+  /// to the key window's first responder only. tao's window is not key after a launch, and the web
+  /// view stops being first responder in the background (`snapshotBackground`); a touch made them
+  /// both, so a lock screen just opened took no PIN from a keyboard. No keyboard comes up, as no
+  /// field gets the focus. Under a sheet of the system's or the in-app browser, the keys stay there.
+  func takeKeys() {
+    guard let webview = hostWebView, let window = webview.window,
+      window.rootViewController?.presentedViewController == nil
+    else { return }
+    window.makeKey()
+    webview.becomeFirstResponder()
+  }
+}

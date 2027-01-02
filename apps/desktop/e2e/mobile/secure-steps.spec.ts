@@ -1,7 +1,7 @@
-import { expect, test, type Page } from "./base";
+import { expect, test, type Locator, type Page } from "./base";
 import { FIXTURE_PASSPHRASE } from "../../src/fixture/scenarios";
 import { MAIN_PHRASE } from "../../src/fixture/vault";
-import { backUpNow, fromMore, leaveAndReturn, openPhone } from "./phone";
+import { backUpNow, fromMore, leaveAndReturn, openPhone, settle } from "./phone";
 import { enterPin, FIXTURE_PIN_DIGITS as PIN } from "./pin";
 
 // The views that show or take a secret keep the screen out of screenshots, recordings and the app
@@ -103,30 +103,71 @@ test("Android: a sheet's PIN pad keeps captures out while it is open, and a lock
   await expectSecure(page, false);
 });
 
+const keyLook = (key: Locator) => key.evaluate((k) => { const s = getComputedStyle(k); return `${s.backgroundColor} ${s.color}`; });
+/** How a pad's key looks while it is pressed; lifted beside the pad, so that no digit is typed. */
+async function pressedLook(page: Page, key: Locator) {
+  const box = (await key.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  const drawn = await keyLook(key);
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  return drawn;
+}
+
 test("iPhone: the pad draws its press, but none while the screen is captured, and it still unlocks", async ({ page }) => {
   await openPhone(page, "funded", "light", "&unlock=pin-nobio");
   await lockNow(page);
   const key = page.getByTestId("lock-pin-key-5");
   await key.waitFor();
   await expectSecure(page, false);
-  const look = () => key.evaluate((k) => { const s = getComputedStyle(k); return `${s.backgroundColor} ${s.color}`; });
-  const box = (await key.boundingBox())!;
-  const pressed = async () => {
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    const drawn = await look();
-    // Lifted beside the pad: no digit is typed.
-    await page.mouse.move(1, 1);
-    await page.mouse.up();
-    return drawn;
-  };
-  const still = await look();
-  expect(await pressed()).not.toBe(still);
-  await expect.poll(look).toBe(still);
+  const still = await keyLook(key);
+  expect(await pressedLook(page, key)).not.toBe(still);
+  await expect.poll(() => keyLook(key)).toBe(still);
   await page.evaluate(() => document.documentElement.toggleAttribute("data-captured", true));
-  expect(await pressed()).toBe(still);
+  expect(await pressedLook(page, key)).toBe(still);
   await enterPin(page, "lock-pin", PIN);
   await expect(page.getByTestId("lock-screen")).toHaveCount(0);
+});
+
+for (const os of ["ios", "android"] as const)
+  test(`${os}: Hide PIN key presses in Settings ▸ Security draws no press on any pad until it is off again`, async ({ page }) => {
+    await openPhone(page, "funded", "light", "&unlock=pin-nobio", os);
+    await fromMore(page, "settings-security");
+    const hide = page.getByTestId("settings-hide-pin-presses");
+    await expect(hide).not.toBeChecked();
+    await expect(hide).toHaveAccessibleDescription(/don't light up/);
+    await hide.check();
+    await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.settings.ui.hidePinPresses)).toBe(true);
+    await page.getByTestId("settings-change-pin").tap();
+    const sheetKey = page.getByTestId("settings-pin-key-5");
+    await expect(sheetKey).toBeEnabled();
+    await settle(page);
+    const sheetStill = await keyLook(sheetKey);
+    expect(await pressedLook(page, sheetKey)).toBe(sheetStill);
+    await lockNow(page);
+    const key = page.getByTestId("lock-pin-key-5");
+    await key.waitFor();
+    const still = await keyLook(key);
+    expect(await pressedLook(page, key)).toBe(still);
+    // A tapped key, then a hardware keyboard: no ring tells which key was tapped.
+    await page.getByTestId(`lock-pin-key-${PIN[0]}`).tap();
+    await page.keyboard.press(PIN[1]!);
+    await expect(page.getByTestId("lock-pin-dots")).toHaveAttribute("data-count", "2");
+    expect(await page.getByTestId("lock-pin-keys").evaluate((pad) => [...pad.querySelectorAll("button")].filter((k) => getComputedStyle(k).outlineStyle !== "none").length)).toBe(0);
+    await enterPin(page, "lock-pin", PIN.slice(2));
+    await expect(page.getByTestId("lock-screen")).toHaveCount(0);
+    await page.getByTestId("settings-hide-pin-presses").uncheck();
+    await lockNow(page);
+    await key.waitFor();
+    expect(await pressedLook(page, key)).not.toBe(still);
+  });
+
+test("a passphrase wallet has no switch for PIN keys", async ({ page }) => {
+  await openPhone(page, "funded", "light", "&unlock=passphrase");
+  await fromMore(page, "settings-security");
+  await expect(page.getByTestId("settings-autohide")).toBeVisible();
+  await expect(page.getByTestId("settings-hide-pin-presses")).toHaveCount(0);
 });
 
 const masked = (page: Page, field: string) => page.getByTestId(field).evaluate((f) => getComputedStyle(f).getPropertyValue("-webkit-text-security") === "disc");
