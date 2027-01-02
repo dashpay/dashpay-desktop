@@ -10490,8 +10490,7 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
     drop(sending);
     assert_eq!(held(&payment), 0);
 
-    // Without peers, and refused by them. The network's answer that is missing
-    // keeps the coin.
+    // Without peers, and refused.
     let (draft, payment) = signed(&[first, second]).unwrap();
     let offline = f.engine.block_on(draft.broadcast_psbt(payment.clone()));
     assert_eq!(psbt_failure(offline), PsbtFailure::NoPeers);
@@ -10619,6 +10618,23 @@ fn trezor_a_stopped_payment_leaves_its_coin_to_the_next_one() {
 
     let (draft, payment) = signed(&[first, second, third]).unwrap();
     f.engine.block_on(draft.broadcast_psbt(payment)).unwrap();
+
+    // Peers have it and no answer came: the coin stays, and no other payment
+    // gets it.
+    f.remember_previous(f.credit_with_prev(111, COIN));
+    let no_answer = |reason| BroadcastError::MaybeSent { reason };
+    *f.session.psbt_broadcaster.lock().unwrap() = Some(Arc::new(Answers(Some(no_answer))));
+    let (draft, payment) = signed(&[first, second, third]).unwrap();
+    let unknown = psbt_failure(f.engine.block_on(draft.broadcast_psbt(payment.clone())));
+    assert!(
+        matches!(unknown, PsbtFailure::BroadcastUnknown { .. }),
+        "{unknown:?}"
+    );
+    assert_eq!(held(&payment), 1);
+    let again = f.engine.block_on(draft.broadcast_psbt(payment));
+    assert_eq!(send_failure(again), SendFailure::Cancelled);
+    let next = signed(&[first, second, third]).map(|_| ());
+    assert!(matches!(next, Err(EngineError::Send(_))), "{next:?}");
 }
 
 fn signed_trezor_payment(
