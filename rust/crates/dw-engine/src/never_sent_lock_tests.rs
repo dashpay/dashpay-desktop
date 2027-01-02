@@ -24,8 +24,8 @@ use crate::DashNetwork;
 use crate::history::TxStatusKind;
 
 /// A peer that takes whatever is sent to it, on every connection.
-struct Peer {
-    at: std::net::SocketAddr,
+pub(crate) struct Peer {
+    pub(crate) at: std::net::SocketAddr,
     got: Arc<Mutex<Vec<Txid>>>,
     connections: Arc<AtomicUsize>,
     ends: Option<(
@@ -43,7 +43,7 @@ impl Drop for Peer {
 }
 
 impl Peer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let at = socket.local_addr().unwrap();
@@ -80,7 +80,7 @@ impl Peer {
         }
     }
 
-    fn got(&self) -> Vec<Txid> {
+    pub(crate) fn got(&self) -> Vec<Txid> {
         self.got.lock().unwrap().clone()
     }
 }
