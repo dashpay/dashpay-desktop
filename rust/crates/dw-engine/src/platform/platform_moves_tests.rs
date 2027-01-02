@@ -5764,7 +5764,10 @@ fn a_send_on_a_read_behind_a_done_move_is_refused() {
 /// A wallet with a done move from its first address, which then holds 5 Dash
 /// more.
 fn moved_before() -> (World, PlatformAddress) {
-    let w = World::new();
+    moved_before_in(World::new())
+}
+
+fn moved_before_in(w: World) -> (World, PlatformAddress) {
     let a = w.address(0);
     w.net.fee.store(1, Ordering::SeqCst);
     w.net.fund(a, 5 * DASH);
@@ -5832,6 +5835,246 @@ fn one_read_behind_is_read_again() {
     let sent = w.net.sent();
     assert_eq!(sent.len(), before + 1);
     assert_eq!(sent[before][&a].0, 2, "the nonce after the done move's");
+}
+
+/// A wallet whose last activity read was at height 5,000, after a done move, on a
+/// network that then answers at `height` with the address's nonce at `nonce`.
+fn read_again_at(network: crate::DashNetwork, height: u64, nonce: u32) -> (World, PlatformAddress) {
+    let (w, a) = moved_before_in(World::on(network));
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    w.net.height.store(height, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = nonce;
+    (w, a)
+}
+
+/// #643: a test network started over counts its addresses' nonces from 0 again.
+/// The first activity read of it lets go of the nonces the old chain's moves
+/// used, and the addresses pay again. Those moves stay in the history as they
+/// were.
+#[test]
+fn a_test_network_started_over_takes_moves_again() {
+    let (w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let old = w.moves();
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+    let rows = w.activity();
+    assert_eq!(w.activity(), rows, "told once");
+    let now = w.moves();
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].activity(), old[0].activity());
+    assert_eq!(now[0].inputs[0].nonce, old[0].inputs[0].nonce);
+
+    let grant = w.f.grant(w.quote(WithdrawAmount::All).unwrap().credits);
+    let moved = w.move_all(&grant).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert_eq!(w.net.sent().last().unwrap()[&a].0, 1, "its first nonce");
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable",
+        "a move on the new chain counts"
+    );
+}
+
+/// #643: nothing less lets go of a used nonce: not mainnet, not a height a server
+/// behind can answer at, not one answer of two.
+#[test]
+fn a_read_behind_is_no_network_started_over() {
+    use crate::DashNetwork::{Mainnet, Regtest};
+    for (network, height) in [(Mainnet, 10), (Regtest, 3_000), (Regtest, 5_000)] {
+        let (w, _) = read_again_at(network.clone(), height, 0);
+        w.activity();
+        assert_eq!(
+            w.quote(WithdrawAmount::All).unwrap_err().code(),
+            "platform.unavailable",
+            "{network:?} at {height}"
+        );
+    }
+}
+
+/// #643: the first of the two reads stores nothing: a second one that is as
+/// before leaves the moves, the rows and the last read as they were, also after
+/// the app starts again. Two that agree then count.
+#[test]
+fn one_answer_of_a_network_started_over_leaves_no_trace() {
+    let (mut w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let before = (w.moves(), w.rows_and_baseline());
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
+        net.height.store(4_999, Ordering::SeqCst);
+        net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+    }));
+    w.activity();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+    w.reopen();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    assert_eq!(w.moves()[0].seen_at, Some(OLD_CHAIN));
+    w.reopen();
+    assert_eq!(w.moves()[0].seen_at, Some(OLD_CHAIN), "stored");
+    w.quote(WithdrawAmount::All).unwrap();
+}
+
+/// #643: the app stopped between the two reads: the moves, the rows and the last
+/// read are as they were, and one more read alone doesn't count either.
+#[test]
+fn an_app_stopped_between_the_two_reads_starts_over_with_both() {
+    let (mut w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let before = (w.moves(), w.rows_and_baseline());
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(|net| {
+        net.stop_in_read.store(true, Ordering::SeqCst)
+    }));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.activity())).unwrap_err();
+    w.reopen();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+
+    (w.net.after_reads.lock().unwrap()).push_back(Box::new(move |net| {
+        net.height.store(4_999, Ordering::SeqCst);
+        net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+    }));
+    w.activity();
+    assert_eq!((w.moves(), w.rows_and_baseline()), before);
+}
+
+/// #643: only what the two reads contradict is of the old chain. A move made on the
+/// new one before they came keeps its nonce from a read behind it. Mutant: let go
+/// of every done move.
+#[test]
+fn a_move_made_before_a_restart_was_seen_keeps_its_nonce() {
+    let (w, a) = read_again_at(crate::DashNetwork::Regtest, 10, 0);
+    let held = w.net.state.lock().unwrap().remove(&a).unwrap();
+    let b = w.address(1);
+    w.net.fund(b, 5 * DASH);
+    let moved = w.move_all(&w.f.grant(5 * DASH)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Done);
+    assert_eq!(w.net.sent().last().unwrap()[&b].0, 1);
+    w.net.fund(b, 5 * DASH);
+    w.net.state.lock().unwrap().insert(a, held);
+    w.activity();
+    let marks: Vec<_> = (w.moves().iter())
+        .map(|m| (m.inputs[0].address.clone(), m.seen_at == Some(OLD_CHAIN)))
+        .collect();
+    let on = |a| bech32m(&a, w.f.s.vault.network());
+    assert_eq!(marks, [(on(a), true), (on(b), false)]);
+    w.net.lag(b, true);
+    assert_eq!(
+        w.quote(WithdrawAmount::All).unwrap_err().code(),
+        "platform.unavailable"
+    );
+}
+
+/// #643: a payment done on the old chain is not what a retry on the new one did,
+/// at the same nonce and on the same terms.
+#[test]
+fn an_old_chains_payment_is_no_retrys() {
+    let sent = |id, at| MoveRecord {
+        kind: MoveKind::Transfer,
+        ..record(id, at, &[("a", 1)])
+    };
+    let mut old = sent("old", 1);
+    old.done(&seen(5_000, &[("a", Some(1))]));
+    let mut held = sent("held", 2);
+    held.state = PlatformActivityState::Failed;
+    held.can_land = false;
+    let amount = WithdrawAmount::Credits { credits: 1 };
+    let to = held.to.clone();
+    let mut moves = vec![old, held];
+    let decided = |moves: &[MoveRecord]| {
+        let m = retry_decision(moves, "held", (&to, amount));
+        m.unwrap().unwrap().id.clone()
+    };
+    assert_eq!(decided(&moves), "old");
+    moves[0].seen_at = Some(OLD_CHAIN);
+    assert_eq!(decided(&moves), "held");
+}
+
+/// The mark of an old chain in a done move is read as a height nowhere: it
+/// settles nothing, shows nothing and is stored and read back as it is.
+#[test]
+fn an_old_chains_mark_changes_nothing_else_of_a_move() {
+    let mut done = record("m", 1, &[("a", 4)]);
+    done.done(&seen(20, &[("a", Some(4))]));
+    done.seen_at = Some(20);
+    done.can_land = false;
+    let mut marked = done.clone();
+    marked.seen_at = Some(OLD_CHAIN);
+    assert_eq!(marked.activity(), done.activity());
+    let mut moves = vec![marked.clone()];
+    for read in [seen(5, &[("a", Some(0))]), seen(30, &[("a", Some(9))])] {
+        assert!(settle(&mut moves, &read).is_empty());
+        assert_eq!(moves, [marked.clone()]);
+        assert_eq!(behind(&moves, &read), Ok(()));
+    }
+    let text = json(&marked).unwrap();
+    assert_eq!(serde_json::from_str::<MoveRecord>(&text).unwrap(), marked);
+    assert!(!ended_unsigned(&text));
+}
+
+/// #643: a move that may still execute keeps holding on a network started over.
+#[test]
+fn an_open_move_holds_on_a_network_started_over() {
+    let (w, a) = moved_before();
+    w.net.then(Act::Lost);
+    w.move_all(&w.f.grant(9 * DASH)).unwrap();
+    w.net.height.store(5_000, Ordering::SeqCst);
+    w.activity();
+    w.net.height.store(10, Ordering::SeqCst);
+    w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 0;
+    w.activity();
+    let open: Vec<MoveRecord> = w.moves().into_iter().filter(|m| m.holds()).collect();
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0].seen_at, Some(OLD_CHAIN));
+}
+
+/// #643: an open move of a network started over is not measured against what its
+/// address held on the old chain. Whether it lands on the new one or another device
+/// takes its nonce, what arrived there beside it is listed as no more than that, its
+/// fee is not known, and the balance is the one read.
+#[test]
+fn an_open_move_of_a_network_started_over_adds_nothing_to_what_arrived() {
+    for lands in [true, false] {
+        let (w, a) = moved_before();
+        w.net.fund(a, 5 * DASH);
+        w.net.then(Act::Lost);
+        let three = WithdrawAmount::Credits { credits: 3 * DASH };
+        let to = w.to.clone();
+        let open = w.move_to(three, &to, &w.f.grant(4 * DASH)).unwrap();
+        assert_eq!(open.state, PlatformActivityState::Pending);
+        let index = w.net.sent().len() - 1;
+        w.net.height.store(5_000, Ordering::SeqCst);
+        let old: BTreeSet<String> = w.activity().into_iter().map(|r| r.id).collect();
+
+        w.net.height.store(10, Ordering::SeqCst);
+        *w.net.state.lock().unwrap().get_mut(&a).unwrap() = (0, 2 * DASH);
+        w.activity();
+        w.net.fund(a, 5 * DASH);
+        w.net.state.lock().unwrap().get_mut(&a).unwrap().0 = 1;
+        w.activity();
+        if lands {
+            assert!(w.net.execute_sent(index));
+        } else {
+            *w.net.state.lock().unwrap().get_mut(&a).unwrap() = (2, 6 * DASH);
+        }
+        for _ in 0..2 {
+            w.net.tick();
+            let rows = w.activity();
+            let arrived: u64 = (rows.iter())
+                .filter(|r| !old.contains(&r.id) && r.kind == PlatformActivityKind::Incoming)
+                .map(|r| r.credits)
+                .sum();
+            assert!(arrived <= 7 * DASH, "lands: {lands}, {arrived}: {rows:?}");
+        }
+        let moved = w.moves().into_iter().find(|m| m.id == open.id).unwrap();
+        assert_eq!(moved.fee_taken, None);
+        let (_, baseline) = w.rows_and_baseline();
+        let now = baseline.unwrap().balances[&bech32m(&a, w.network())];
+        assert_eq!(now, w.net.credits(a));
+    }
 }
 
 /// Everything is compared as the read that is signed shows it: a first read
