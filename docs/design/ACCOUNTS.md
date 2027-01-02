@@ -79,13 +79,14 @@ Otherwise:
   adding them one by one after a restore reaches every account. Evidence is only what a restore's own sync finds again,
   whatever happened since:
   - a transaction in a ChainLocked block from `ACCOUNTS_FROM` on: the restore scans those blocks;
-  - an identity: Platform keeps the lookup by a key's hash also once the key is disabled, and a search by it skips none;
-  - a Shielded note, spent ones included: the first pass marks the account as used by what it ever received.
+  - an identity: Platform keeps the lookup by a key's hash also once the key is disabled, and a search by it skips none.
 
-  An unconfirmed payment isn't evidence, nor is a Platform balance, which can be spent without a trace we could prove.
-- **What the refusal says:** that the last three are empty only when each was read up to now (Core to the network's tip,
-  no identity, a whole Shielded pass). Otherwise, offline included, that they aren't synced yet. It is only a text:
-  nothing is removed, hidden or taken for unused on that account.
+  Nothing else is: an unconfirmed payment can vanish, a Platform balance can be spent without a trace we could prove, and
+  that a restore's first pass marks a Shielded note that was spent before it isn't shown.
+- **What the refusal says:** that none of the last three has a confirmed payment or a username yet, only when each was
+  read up to now (Core to the network's tip, and no identity). Otherwise, offline included, that they aren't synced yet.
+  Never that they are empty: one can hold a Shielded or Platform balance. It is only a text: nothing is removed, hidden or
+  taken for unused on that account.
 - **Gaps:** the next account always takes the lowest number that isn't here. A number that a removal left is filled
   first, whatever was used after it, so a gap never keeps a later account out of reach; and two empty accounts don't
   keep the used one after them out of reach.

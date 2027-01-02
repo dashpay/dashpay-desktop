@@ -75,7 +75,7 @@ pub enum EngineError {
     NoAccounts,
     /// Every account number a restore would look at holds an account that
     /// was never used ([`crate::accounts::ACCOUNT_GAP`]).
-    #[error("the wallet's last accounts are still empty")]
+    #[error("none of the wallet's last accounts was used for good yet")]
     EmptyAccounts,
     /// As [`Self::EmptyAccounts`], while one of them isn't read through to
     /// now, so it may have been used.

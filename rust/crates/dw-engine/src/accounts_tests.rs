@@ -208,7 +208,7 @@ fn an_account_past_a_restores_reach_is_refused() {
     fx.transaction(accounts[0], chain_locked());
     let fourth = fx.add(wallet).unwrap();
     assert_eq!(fourth, fx.id_at(wallet, 4));
-    fx.read_through(&[fourth]);
+    fx.read_through(&[accounts[1], accounts[2], fourth]);
     assert!(matches!(fx.add(wallet), Err(EngineError::EmptyAccounts)));
 }
 
@@ -269,9 +269,16 @@ fn a_gap_a_removal_left_is_filled_first_and_keeps_no_account_out_of_reach() {
     for gone in [0, 2, 4] {
         fx.remove(accounts[gone]).unwrap();
     }
-    for back in [0, 2, 4] {
+    for back in [0, 2] {
         assert_eq!(fx.add(wallet).unwrap(), accounts[back]);
     }
+    // What a removal forgot is found again by the account's own sync.
+    assert!(matches!(
+        fx.add(wallet),
+        Err(EngineError::AccountsNotSynced)
+    ));
+    fx.transaction(accounts[2], chain_locked());
+    assert_eq!(fx.add(wallet).unwrap(), accounts[4]);
     assert_eq!(fx.add(wallet).unwrap(), fx.id_at(wallet, 7));
 }
 
@@ -281,23 +288,32 @@ fn an_account_is_read_through_only_with_every_answer() {
     use crate::platform::{DashPayStatus, NoIdentityReason};
     let none = |reason| DashPayStatus::NoIdentity { reason };
     let absent = none(None);
-    assert!(read_to_now(Some(9), Some(9), true, Some(&absent)));
-    assert!(!read_to_now(None, Some(9), true, Some(&absent)), "offline");
-    assert!(!read_to_now(Some(9), None, true, Some(&absent)));
-    assert!(!read_to_now(Some(9), Some(8), true, Some(&absent)));
-    assert!(!read_to_now(Some(9), Some(9), false, Some(&absent)));
-    assert!(!read_to_now(Some(9), Some(9), true, None));
+    assert!(read_to_now(Some(9), Some(9), Some(&absent)));
+    assert!(!read_to_now(None, Some(9), Some(&absent)), "offline");
+    assert!(!read_to_now(Some(9), None, Some(&absent)));
+    assert!(!read_to_now(Some(9), Some(8), Some(&absent)));
+    assert!(!read_to_now(Some(9), Some(9), None));
     for reason in [
         NoIdentityReason::WatchOnly,
         NoIdentityReason::WaitingForSync,
     ] {
-        assert!(!read_to_now(
-            Some(9),
-            Some(9),
-            true,
-            Some(&none(Some(reason)))
-        ));
+        assert!(!read_to_now(Some(9), Some(9), Some(&none(Some(reason)))));
     }
+}
+
+/// A restore isn't shown to find a Shielded note that was spent before it, so
+/// one doesn't let the next account be added.
+#[test]
+fn a_shielded_note_is_no_evidence_of_use() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let accounts: Vec<_> = (0..3).map(|_| fx.add(wallet).unwrap()).collect();
+    fx.read_through(&accounts);
+    let db = Arc::clone(&fx.s.live().unwrap().appdb);
+    crate::platform::shielded_pool::write_rest_clock(&db, accounts[0], &[[7; 32]], (1, 1), true)
+        .unwrap();
+    assert!(crate::platform::shielded_pool::had_notes(&db, accounts[0]).unwrap());
+    assert!(matches!(fx.add(wallet), Err(EngineError::EmptyAccounts)));
 }
 
 /// What was known of an account when it closed still counts.

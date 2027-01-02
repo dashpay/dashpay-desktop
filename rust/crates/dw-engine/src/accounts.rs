@@ -16,7 +16,6 @@ use crate::compat::ImportedState;
 use crate::gate::Lifecycle;
 use crate::keys::{AutoBackup, Checked, Origin};
 use crate::platform::DashPayStatus;
-use crate::platform::shielded_pool::{had_first_scan, had_notes};
 use crate::{DashNetwork, EngineError, ImportOptions, NetworkSession, WalletId};
 
 /// dw-appdb setting (the account's local scope): `1:<wallet id>:<index>`.
@@ -180,7 +179,7 @@ impl NetworkSession {
             }
             if index > used + ACCOUNT_GAP {
                 for (_, id) in (1..index).zip(&ids).skip(used as usize) {
-                    if !this.read_through(*id).await? {
+                    if !this.read_through(*id) {
                         return Err(EngineError::AccountsNotSynced);
                     }
                 }
@@ -256,20 +255,13 @@ impl NetworkSession {
     }
 
     /// Whether any later restore finds wallet `id` used, whatever happened
-    /// since: a transaction in a ChainLocked block it scans, an identity, or
-    /// a Shielded note, spent ones too. Of a closed wallet, what was known when
-    /// it closed.
+    /// since: a transaction in a ChainLocked block it scans, or an identity.
+    /// Not a Shielded note: that a first pass marks one that was spent before
+    /// it isn't shown. Of a closed wallet, what was known when it closed.
     async fn permanently_used(&self, id: WalletId) -> Result<bool, EngineError> {
         let scope = local_scope(&id.to_string());
-        let (noted, notes) = self
-            .appdb_op(move |db| {
-                Ok((
-                    db.setting(&scope, ACCOUNT_USED)?.is_some(),
-                    had_notes(db, id)?,
-                ))
-            })
-            .await?;
-        if noted || notes {
+        let noted = self.appdb_op(move |db| db.setting(&scope, ACCOUNT_USED));
+        if noted.await?.is_some() {
             return Ok(true);
         }
         let chainlock = self.hub.tracker().chainlock_height();
@@ -286,22 +278,20 @@ impl NetworkSession {
     /// Whether all that [`Self::permanently_used`] goes by was read for
     /// wallet `id` up to now, so that finding nothing says something. Only
     /// for what a refusal says: nothing is taken for unused on its account.
-    async fn read_through(&self, id: WalletId) -> Result<bool, EngineError> {
+    fn read_through(&self, id: WalletId) -> bool {
         #[cfg(test)]
         if self.accounts_read.lock().unwrap().contains(&id) {
-            return Ok(true);
+            return true;
         }
         let tip = {
             let tracker = self.hub.tracker();
             (tracker.scanned_to()).filter(|_| !tracker.peers().is_empty())
         };
-        let notes = self.appdb_op(move |db| had_first_scan(db, id)).await?;
-        Ok(read_to_now(
+        read_to_now(
             tip,
             self.wallet_scan_height(&id),
-            notes,
             self.dashpay_status_of(id).ok().as_ref(),
-        ))
+        )
     }
 
     /// Before account `id` closes: what [`Self::permanently_used`] knows of
@@ -390,16 +380,13 @@ impl NetworkSession {
 }
 
 /// [`NetworkSession::read_through`] of the network's `tip` while connected and
-/// caught up, a wallet's `scanned` height, whether a pass read all of its
-/// Shielded notes, and its `status`.
+/// caught up, a wallet's `scanned` height, and its `status`.
 pub(crate) fn read_to_now(
     tip: Option<u32>,
     scanned: Option<u32>,
-    notes: bool,
     status: Option<&DashPayStatus>,
 ) -> bool {
     tip.is_some_and(|tip| scanned.is_some_and(|height| height >= tip))
-        && notes
         && matches!(status, Some(DashPayStatus::NoIdentity { reason: None }))
 }
 
