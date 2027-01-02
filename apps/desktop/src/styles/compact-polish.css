@@ -167,6 +167,15 @@
   font-size: var(--dw-type-footnote-size);
 }
 
+/* What the fees are of the amount, under the fee. */
+[data-layout="compact"] .confirm .detail-value > .fee-warning {
+  display: block;
+  width: fit-content;
+  margin-inline-start: auto;
+  padding: 0 var(--dw-space-xs);
+  font-size: var(--dw-type-footnote-size);
+}
+
 /* One reading pattern in the card (B-31): every row is its label at the start and its value at the end;
    a value of several lines (who is paid, its full address wrapping under itself) has its label on its
    centre (B2-02). */
