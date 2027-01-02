@@ -509,6 +509,11 @@ pub enum IdentityCmd {
         /// Print the quote only.
         #[arg(long)]
         quote_only: bool,
+        /// Go on past what an earlier run said of an earlier withdrawal
+        /// (`credits.withdrawal_landed`, `credits.earlier_withdrawal_unknown`,
+        /// `credits.earlier_unknown`): once for each that was read.
+        #[arg(long, action = clap::ArgAction::Count)]
+        earlier_read: u8,
     },
     /// The identity's recent withdrawals on Platform, newest first.
     Withdrawals {
@@ -2309,6 +2314,7 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             credits,
             all: _,
             quote_only,
+            earlier_read,
         } => {
             let identity = who.or_main(&dp)?;
             let amount = credits.map_or(WithdrawAmount::All, |credits| WithdrawAmount::Credits {
@@ -2322,15 +2328,32 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             let amount = quoted_amount(amount, quote.credits, quote.grant);
             let payment = PlatformPayment::withdrawal(&identity, &to, amount)?;
             let grant = ctx.platform_payment(&dp, quote.grant, payment)?;
-            let outcome = ctx.block_on(dp.withdraw(identity.clone(), to, amount, grant));
-            if let Err(e) = &outcome
-                && e.tells_of_an_earlier_one()
-            {
-                // Every run is a start of its own: told here, it isn't told again.
-                eprintln!("{e}");
-                ctx.block_on(dp.withdraw_told(identity))?;
+            let withdraw =
+                || ctx.block_on(dp.withdraw(identity.clone(), to.clone(), amount, grant.clone()));
+            let mut outcome = withdraw();
+            let mut earlier = Vec::new();
+            for _ in 0..earlier_read {
+                let told = match &outcome {
+                    Err(
+                        e @ (CreditsError::WithdrawalLanded { .. }
+                        | CreditsError::EarlierWithdrawalUnknown
+                        | CreditsError::EarlierUnknown),
+                    ) => json!({"code": e.code(), "message": e.to_string()}),
+                    _ => break,
+                };
+                let next = withdraw();
+                if matches!(
+                    next,
+                    Err(CreditsError::Platform(PlatformError::GrantInvalid))
+                ) {
+                    // This one was sent, and the earlier one ran in its place: no run
+                    // said so before.
+                    break;
+                }
+                earlier.push(told);
+                outcome = next;
             }
-            Ok(json!({"quote": quote, "outcome": outcome?}))
+            Ok(json!({"quote": quote, "earlier": earlier, "outcome": outcome?}))
         }
         IdentityCmd::Withdrawals { who } => {
             let identity = who.or_main(&dp)?;

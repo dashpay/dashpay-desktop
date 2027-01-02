@@ -932,15 +932,6 @@ impl From<ShieldedError> for CreditsError {
 }
 
 impl CreditsError {
-    /// Whether it says what came of an earlier withdrawal or transfer, with nothing
-    /// sent now: the next one goes on.
-    pub fn tells_of_an_earlier_one(&self) -> bool {
-        matches!(
-            self,
-            Self::WithdrawalLanded { .. } | Self::EarlierWithdrawalUnknown | Self::EarlierUnknown
-        )
-    }
-
     pub fn code(&self) -> &'static str {
         match self {
             Self::FundingInsufficient { .. } => "credits.funding_insufficient",

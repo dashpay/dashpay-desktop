@@ -230,7 +230,7 @@ async fn decide(
         if at < height {
             continue;
         }
-        match executed(net, session, row, id, (state, at), None).await? {
+        match executed(net, session, row, id, (state, at)).await? {
             Decided::Open => {}
             decided => return Ok(decided),
         }
