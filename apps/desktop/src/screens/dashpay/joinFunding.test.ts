@@ -335,13 +335,13 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     expect(has(during, "join-move")).toBe(true);
   });
 
-  it("a sweep output that is itself a denomination cannot fund the asset lock", async () => {
+  it("a move that would pay out a denomination pays a duff less, which funds the asset lock", async () => {
     const app = start("empty-activity");
     const change = coin(10_000_100 + 34_000 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
     app.dash([mixed(1_000_010), change], 10_034_100);
     const html = await app.settled();
-    expect(has(html, "join-receive")).toBe(true);
-    expect(line(html)).toContain("Only unmixed Dash");
+    expect(has(html, "join-move")).toBe(true);
+    expect(line(html)).toContain("Move mixed Dash back to your Dash wallet first.");
   });
 
   it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {
