@@ -93,10 +93,6 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: the renderer passes the wallet id it already holds",
     ),
     (
-        "DashPay::withdraw_told",
-        "dwcli only: one withdrawal per start; an app session remembers what it told",
-    ),
-    (
         "NetworkSession::lease_table",
         "internal: the engine's lease table; the renderer reads `leases` and its views",
     ),

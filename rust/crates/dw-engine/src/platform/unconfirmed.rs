@@ -183,31 +183,6 @@ fn read(nonce: u64, value: Option<&str>) -> Row {
     }
 }
 
-/// The person was told what came of the writes of `id` this session decided: deletes
-/// their rows, so that the next start doesn't tell it again.
-pub(super) async fn told(
-    session: &NetworkSession,
-    wallet: WalletId,
-    id: Identifier,
-) -> Result<(), PlatformError> {
-    let prefix = prefix(id);
-    let decided: Vec<_> = (stored(session, wallet, &prefix).await?.into_iter())
-        .map(|(key, _)| key)
-        .filter(|k| {
-            let nonce = k[prefix.len()..].parse();
-            nonce.is_ok_and(|n| session.withdrawal_nonces.is_settled(wallet, id, n))
-        })
-        .collect();
-    let scope = dw_appdb::local_scope(&wallet.to_string());
-    session
-        .appdb_op(move |db| {
-            let writes: Vec<_> = decided.iter().map(|k| (k.as_str(), None)).collect();
-            db.set_settings_durable(&scope, &writes)
-        })
-        .await
-        .map_err(storage)
-}
-
 fn prefix(id: Identifier) -> String {
     format!("{PREFIX}{}/", id.to_string(Encoding::Base58))
 }
