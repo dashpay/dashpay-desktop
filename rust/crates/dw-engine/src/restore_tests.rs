@@ -5340,21 +5340,27 @@ fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
 }
 
 /// A wallet whose keys' write never holds is not added: it is in no list, and a
-/// restart shows none, also where the vault holds its keys all the same. Added
-/// again, it is there.
+/// restart shows none. Its keys are taken out again, or stay unlisted where the
+/// disk takes nothing more. Added again, it is listed only once they hold.
 #[test]
 fn a_wallet_whose_keys_do_not_hold_is_not_listed() {
     use dw_vault::fault::Fault::{DirSync, Move};
     let listed = |session: &NetworkSession| session.wallet_load_states().unwrap().len();
-    for faults in [
-        &[DirSync; 3][..],
-        &[DirSync; 6],
-        &[DirSync, Move, Move, Move, Move, Move],
+    let mut full = [Move; 9];
+    full[0] = DirSync;
+    for (faults, left) in [
+        (&[DirSync; 3][..], false),
+        (&[DirSync; 6], false),
+        (&full[..6], false),
+        (&full, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (engine, session) = open_engine(dir.path().join("data"));
         create_vault(&engine, &session);
-        let import = |session: &Arc<NetworkSession>| {
+        let import = |session: &Arc<NetworkSession>, faults: &[dw_vault::fault::Fault]| {
+            for fault in faults {
+                dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), *fault);
+            }
             engine.block_on(session.import_wallet(
                 zeroize::Zeroizing::new(PHRASE.to_vec()),
                 zeroize::Zeroizing::new(Vec::new()),
@@ -5364,17 +5370,25 @@ fn a_wallet_whose_keys_do_not_hold_is_not_listed() {
                 },
             ))
         };
-        for fault in faults {
-            dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), *fault);
-        }
-        assert!(matches!(
-            import(&session),
-            Err(crate::EngineError::Vault(dw_vault::VaultError::Storage(_)))
-        ));
-        assert!(listed(&session) == 0, "{faults:?}");
+        let refused = |session: &Arc<NetworkSession>, faults: &[dw_vault::fault::Fault]| {
+            let refused = import(session, faults);
+            assert!(
+                matches!(
+                    refused,
+                    Err(crate::EngineError::Vault(dw_vault::VaultError::Storage(_)))
+                ),
+                "{faults:?}: {refused:?}"
+            );
+            assert_eq!(listed(session), 0, "{faults:?}");
+        };
+        let keys = |session: &NetworkSession| session.vault().status().wallets_with_secrets.len();
+        refused(&session, faults);
+        assert_eq!(keys(&session), usize::from(left), "{faults:?}");
         let session = reopen(&engine, session);
-        assert!(listed(&session) == 0, "{faults:?}");
-        let id = import(&session).unwrap();
+        assert_eq!(listed(&session), 0, "{faults:?}");
+        assert_eq!(keys(&session), usize::from(left), "{faults:?}");
+        refused(&session, if left { &[DirSync] } else { &[DirSync; 3] });
+        let id = import(&session, &[]).unwrap();
         assert!(session.vault().has_wallet_secret(&id.0), "{faults:?}");
         assert_eq!(listed(&session), 1, "{faults:?}");
     }

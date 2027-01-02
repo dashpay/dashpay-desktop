@@ -562,6 +562,14 @@ pub(crate) fn remove_all(dir: &Path) -> Result<(), VaultError> {
     Ok(sync_dir(dir)?)
 }
 
+/// Whether the temp file of a write that stopped is, or may be, in `dir`.
+pub(crate) fn is_unfinished(dir: &Path) -> bool {
+    !matches!(
+        dir.join(TMP_NAME).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

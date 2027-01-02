@@ -1255,6 +1255,10 @@ impl NetworkSession {
         }
         let registered = manager.get_wallet(&wallet_id.0).await.is_some();
         if registered && had_secret {
+            // Keys whose addition failed can be there without outlasting a power
+            // cut ([`dw_vault::Vault::save_again`]).
+            let vault = self.vault.clone();
+            tokio::task::spawn_blocking(move || vault.save_again()).await??;
             return Err(EngineError::WalletAlreadyExists(wallet_id.to_string()));
         }
         if !registered {
@@ -1381,16 +1385,27 @@ impl NetworkSession {
         };
         // The vault keeps a seed it holds: one stored before, perhaps with
         // another derivation flag (the id derives from the seed), counts as
-        // one already there. Vault file writes and fsync stay off the async
+        // one already there. An addition that failed can have left it in a file
+        // that a power cut may still undo, so that is saved again before the
+        // wallet is listed. Vault file writes and fsync stay off the async
         // workers.
         self.store_fingerprint(wallet_id, fingerprint).await;
-        let had_secret = had_secret || {
+        let held_secret = had_secret;
+        let had_secret = {
             let vault = self.vault.clone();
-            let stored = match self.import_fault(IMPORT_ROWS) {
+            let fault = match held_secret {
+                true => Ok(()),
+                false => self.import_fault(IMPORT_ROWS),
+            };
+            let stored = match fault {
                 Err(e) => Err(e),
                 Ok(()) => tokio::task::spawn_blocking(move || {
-                    match vault.store_wallet_secret(&wallet_id.0, &secret) {
-                        Err(VaultError::WalletSecretExists) => Ok(true),
+                    let stored = match held_secret {
+                        true => Err(VaultError::WalletSecretExists),
+                        false => vault.store_wallet_secret(&wallet_id.0, &secret),
+                    };
+                    match stored {
+                        Err(VaultError::WalletSecretExists) => vault.save_again().map(|()| true),
                         stored => stored.map(|()| false),
                     }
                 })
@@ -1420,7 +1435,13 @@ impl NetworkSession {
                             self.undo_attach(wallet_id, undo.0, undo.1, undo.2).await;
                         }
                     } else {
-                        self.record_removed_again(held, wallet_id).await;
+                        // What an addition that could not be undone left.
+                        if !held_secret && self.vault.has_wallet_secret(&wallet_id.0) {
+                            self.forget_secret(held, wallet_id).await;
+                        }
+                        if readmitted || !held_secret {
+                            self.record_removed_again(held, wallet_id).await;
+                        }
                     }
                     return Err(e);
                 }
