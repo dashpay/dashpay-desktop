@@ -172,6 +172,11 @@ status 1.
   the OS. The last lines are written best effort: a failed write or flush (a closed pipe, a full disk) changes neither
   the exit status nor the skipped shutdown. A healthy shutdown takes well under the deadline, and its exit status is
   the command's.
+- **A withdrawal that went through is answered before the shutdown.** `identity withdraw` writes and flushes its line
+  while the engine still runs, then tells the engine, under the same deadline, that its answer is out; a line that
+  could not be written is not told, and the next start says `credits.withdrawal_landed`. Once its line says `ok: true`
+  the exit status is 0 also where the engine is abandoned afterwards, so that no script takes it for not sent. Every
+  other command's line comes after the shutdown.
 - **Callers must drain stdout.** As any CLI, dwcli blocks on a write to a stdout that is full and that nobody reads,
   its last lines included, and does not exit until the write goes through or fails (DEC-106). A DashPay command wipes
   the passphrase dwcli read before its last line, healthy or abandoned, so a blocked write holds no copy of it. A

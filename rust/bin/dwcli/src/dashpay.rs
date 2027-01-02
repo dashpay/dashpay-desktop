@@ -1344,7 +1344,7 @@ impl Ctx<'_> {
         }
         let out = self.block_on(dp.withdraw(identity, to, amount, grant))?;
         let outcome = out.outcome().clone();
-        let once_out = Box::new(|engine: &Engine| drop(engine.block_on(out.delivered())));
+        let once_out = Box::new(|| drop(crate::teardown::wait(out.delivered())));
         Ok((outcome, once_out))
     }
 
@@ -1375,7 +1375,7 @@ static OWED: std::sync::Mutex<Option<Owed>> = std::sync::Mutex::new(None);
 
 /// What the engine is told once an answer is written and flushed: until then a
 /// withdrawal that went through stays stored, and the next start tells it.
-type OnceOut = Box<dyn FnOnce(&Engine)>;
+type OnceOut = Box<dyn FnOnce() + Send>;
 
 thread_local! {
     static ONCE_OUT: std::cell::Cell<Option<OnceOut>> = const { std::cell::Cell::new(None) };
@@ -1392,21 +1392,19 @@ pub fn reports_early() -> bool {
 
 /// Writes a withdrawal's answer while the engine still runs, and tells the engine once
 /// it is out. [`report`] prints none then.
-pub fn report_early(engine: &Engine, result: &Result<Value, CliError>) {
+pub fn report_early(result: &Result<Value, CliError>) {
     REPORTED.store(true, Ordering::SeqCst);
     let written = answer(&mut std::io::stdout().lock(), None, result);
-    told(engine, result, &written);
+    told(result, &written);
 }
 
-/// `result` was written, or not: tells the engine where it was. Best effort: a panic
-/// here would drop the engine on this thread.
-fn told(engine: &Engine, result: &Result<Value, CliError>, written: &std::io::Result<()>) {
+/// `result` was written, or not: tells the engine where it was.
+fn told(result: &Result<Value, CliError>, written: &std::io::Result<()>) {
     if let Some(once_out) = ONCE_OUT.take()
         && result.is_ok()
         && written.is_ok()
     {
-        let tell = std::panic::AssertUnwindSafe(|| once_out(engine));
-        let _ = std::panic::catch_unwind(tell);
+        crate::teardown::tell(once_out);
     }
 }
 
@@ -1595,7 +1593,9 @@ type TestWithdraw = Box<dyn FnMut() -> Result<(WithdrawOutcome, OnceOut), Credit
 /// health probe panic, and `-wedge` (after a task panic) then blocks every
 /// engine worker, so the probe times out. `stall` blocks every engine
 /// worker after any DashPay command, with no panic, so only the shutdown's
-/// deadline ends the process. A `-spawn-fail` suffix starts no teardown
+/// deadline ends the process. `withdrawn` answers `identity withdraw` as one
+/// that went through, with nothing sent, and `withdrawn-stall` then stalls. A
+/// `-spawn-fail` suffix starts no teardown
 /// thread (see `teardown`).
 #[cfg(debug_assertions)]
 fn injected_fault(point: &str) -> bool {
@@ -1607,6 +1607,8 @@ fn injected_fault(point: &str) -> bool {
         return false;
     };
     match point {
+        "withdrawn" => v.starts_with(point),
+        "stall" if v == "withdrawn-stall" => true,
         "poison" | "wedge" => v.ends_with(&format!("-{point}")),
         _ => {
             v.split_once("-poison")
@@ -1837,7 +1839,7 @@ fn session_loop(
             ));
         }
         let written = answer(stdout, id.as_ref(), &result);
-        told(ctx.engine, &result, &written);
+        told(&result, &written);
         written?;
     }
     Ok(json!({"requests": requests}))
@@ -2428,6 +2430,15 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             all: _,
             quote_only,
         } => {
+            #[cfg(debug_assertions)]
+            if injected_fault("withdrawn") {
+                let session = Arc::clone(ctx.session);
+                ONCE_OUT.set(Some(Box::new(move || {
+                    let _ = crate::teardown::wait(session.run_on_engine(async {}));
+                    eprintln!("dwcli: told");
+                })));
+                return Ok(json!({"outcome": {}}));
+            }
             let identity = who.or_main(&dp)?;
             let amount = credits.map_or(WithdrawAmount::All, |credits| WithdrawAmount::Credits {
                 credits,
@@ -3988,17 +3999,17 @@ mod tests {
     /// whatever came of the line.
     #[test]
     fn a_withdrawal_is_told_once_its_line_is_out() {
-        use std::cell::RefCell;
-        use std::rc::Rc;
+        use std::sync::Mutex;
+        let _exclusive = crate::teardown::exclusive();
         #[derive(Default)]
         struct Log {
             steps: Vec<&'static str>,
             fails: Option<&'static str>,
         }
-        struct Out(Rc<RefCell<Log>>);
+        struct Out(Arc<Mutex<Log>>);
         impl Out {
             fn step(&self, step: &'static str) -> std::io::Result<()> {
-                let mut log = self.0.borrow_mut();
+                let mut log = self.0.lock().unwrap();
                 if log.fails == Some(step) {
                     return Err(std::io::ErrorKind::BrokenPipe.into());
                 }
@@ -4025,21 +4036,21 @@ mod tests {
             wallet: Some("11".repeat(32)),
         };
         for fails in [None, Some("write"), Some("flush")] {
-            let log = Rc::new(RefCell::new(Log {
+            let log = Arc::new(Mutex::new(Log {
                 fails,
                 ..Default::default()
             }));
-            let told = Rc::clone(&log);
+            let told = Arc::clone(&log);
             TEST_WITHDRAW.set(Some(Box::new(move || {
-                let told = Rc::clone(&told);
-                let once_out: OnceOut = Box::new(move |_| told.borrow_mut().steps.push("told"));
+                let told = Arc::clone(&told);
+                let once_out: OnceOut = Box::new(move || told.lock().unwrap().steps.push("told"));
                 Ok((withdrawn(), once_out))
             })));
             let requests = WITHDRAW.repeat(10);
-            let end = session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&log)));
+            let end = session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Arc::clone(&log)));
             TEST_WITHDRAW.set(None);
             assert_eq!(end.is_ok(), fails.is_none());
-            let steps = log.borrow().steps.clone();
+            let steps = log.lock().unwrap().steps.clone();
             match fails {
                 None => assert_eq!(steps, ["write", "flush", "told"].repeat(10)),
                 Some(_) => assert!(!steps.contains(&"told"), "{steps:?}"),
@@ -4053,20 +4064,19 @@ mod tests {
     /// answer says.
     #[test]
     fn a_commands_withdrawal_is_told_by_its_own_answer() {
-        let dir = dw_testutil::private_tempdir();
-        let engine = engine(dir.path());
+        let _exclusive = crate::teardown::exclusive();
         let broken = || Err(std::io::ErrorKind::BrokenPipe.into());
         for (result, written, tells) in [
             (Ok(json!({})), Ok(()), true),
             (Ok(json!({})), broken(), false),
             (Err(panic_error("dwcli", "the command")), Ok(()), false),
         ] {
-            let told = std::rc::Rc::new(std::cell::Cell::new(false));
-            let tell = std::rc::Rc::clone(&told);
-            ONCE_OUT.set(Some(Box::new(move |_| tell.set(true))));
+            let told = Arc::new(AtomicBool::new(false));
+            let tell = Arc::clone(&told);
+            ONCE_OUT.set(Some(Box::new(move || tell.store(true, Ordering::SeqCst))));
             assert!(reports_early());
-            super::told(&engine, &result, &written);
-            assert_eq!(told.get(), tells);
+            super::told(&result, &written);
+            assert_eq!(told.load(Ordering::SeqCst), tells);
             assert!(!reports_early());
         }
     }
@@ -4112,7 +4122,7 @@ mod tests {
                 let seen = String::from_utf8(seen.borrow().clone()).unwrap();
                 assert!(seen.contains("credits.withdrawal_landed"), "{seen}");
                 count.set(count.get() + 1);
-                Ok((withdrawn(), Box::new(|_| ())))
+                Ok((withdrawn(), Box::new(|| ())))
             })));
             let requests = WITHDRAW.repeat(requests);
             session_loop(&ctx, &mut requests.as_bytes(), &mut Out(Rc::clone(&out))).unwrap();
