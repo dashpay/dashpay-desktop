@@ -259,12 +259,13 @@ function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk
 
 const coinsSum = (coins: Utxo[]) => coins.reduce((n, u) => n + u.amount, 0);
 
-/** What a move of `coins` to Shielded costs (core_max.rs `mixed_move_fee`): more than one lock takes are combined first. */
-export function mixedMoveFee(coins: Utxo[]): number {
-  if (coins.length === 0) return 0;
-  if (coins.length <= SHIELD_LOCK_INPUTS) return drainFee(coins.length);
-  const combined = sweepChunks(coins, "coinjoin").map((c) => ({ ...c.coins[0], amount: c.chunk.amount }));
-  return coinsSum(coins) - coinsSum(combined) + mixedMoveFee(combined);
+/** What a move of `coins` to Shielded brings (core_max.rs `mixed_move_brings`): more than one lock takes are combined
+ * first, and what costs the lock as much as it brings stays. */
+export function mixedMoveBrings(coins: Utxo[]): number {
+  const taken = coins.filter((u) => u.amount > LOCK_INPUT_FEE);
+  if (taken.length === 0) return 0;
+  if (taken.length <= SHIELD_LOCK_INPUTS) return Math.max(0, coinsSum(taken) - drainFee(taken.length));
+  return mixedMoveBrings(sweepChunks(taken, "coinjoin").map((c) => ({ ...c.coins[0], amount: c.chunk.amount })));
 }
 
 interface CoinJoinDeps {
@@ -278,7 +279,7 @@ function sweepPlanOf(world: World, w: FixtureWallet, target: SweepTarget) {
   if (w.summary.watchOnly) throw fail("coinjoin.watch_only", "fixture: this wallet is watch-only");
   if (mixerBusy(world, w.summary.walletId)) throw fail("coinjoin.mixing_active", "stop mixing first");
   // Confirmed coins only (`sweep_coins`); the rest wait for a confirmation.
-  const account = w.coins.filter((u) => (target === "return" ? isHeldCoinJoinCoin(world, u) : isCoinJoinCoin(world, u)));
+  const account = w.coins.filter((u) => (target === "return" ? isHeldCoinJoinCoin(world, u) : isCoinJoinCoin(world, u) && (target !== "coinjoin" || u.amount > LOCK_INPUT_FEE)));
   const coins = account.filter((u) => u.confirmations > 0);
   const unconfirmed = account.length - coins.length;
   let chunks = sweepChunks(coins, target);

@@ -8,7 +8,7 @@ import type { AbandonedPayment, KnownPayee, AppError, EarlierPayment, EarlierSta
 import { activityTxid, creditsToDuffs, SHIELDED_CODES, withoutPrivateDetails } from "../api/pending";
 import { UNREAD_PAYMENTS } from "../api/errorText";
 import { EXP, experimentalOverride } from "../settings/experimental";
-import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixedMoveFee, mixerBusy, SHIELD_LOCK_INPUTS, sweepToLock } from "./coinjoin";
+import { coinJoinMovable, DRAIN_STEP, isCoinJoinCoin, mixedMoveBrings, mixerBusy, SHIELD_LOCK_INPUTS, sweepToLock } from "./coinjoin";
 import { checkGrant, HANDLERS, refuseUnsynced, useGrant, wallet, type Ctx } from "./handlers";
 import { shieldedSeam } from "./shieldedSeam";
 import { nextRowAt, type PlatformWorld } from "./pending";
@@ -417,7 +417,7 @@ export function coreMaxPlan(world: Ctx["world"], walletId: string, domain: "shie
   const totalDuffs = final.reduce((n, u) => n + u.amount, 0) - sweep.stays;
   const feeOf = (core: number) => {
     if (domain === "credits") return mixedDuffs - sweep.toLock.reduce((a, b) => a + b, 0) + drainFee(core + sweep.toLock.length);
-    return mixedFinal.length ? mixedMoveFee(mixedFinal) + (core > 0 ? drainFee(core) : 0) : drainFee(core);
+    return mixedFinal.length ? mixedDuffs - mixedMoveBrings(mixedFinal) + (core > 0 ? drainFee(core) : 0) : drainFee(core);
   };
   const feeDuffs = feeOf(coreFinal.length);
   const duffs = Math.max(0, totalDuffs - feeDuffs);

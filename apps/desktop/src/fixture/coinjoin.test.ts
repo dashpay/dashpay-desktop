@@ -8,7 +8,7 @@ import * as cmd from "../api/generated/commands";
 import type { AppEvent } from "../api/generated/commands";
 import { coinjoinView, resumeView } from "../coinjoin/model";
 import { corePools } from "../format/homeBalance";
-import { COINJOIN_LIMITS, coinjoinStatusOf, mixedMoveFee } from "./coinjoin";
+import { COINJOIN_LIMITS, coinjoinStatusOf, mixedMoveBrings } from "./coinjoin";
 import { installFixture, type FixtureHandle } from "./index";
 import { restarted } from "./registration";
 import { buildWorld, FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W, type ScenarioName } from "./scenarios";
@@ -35,8 +35,11 @@ const coinJoinEvents = (seen: AppEvent[]) => seen.filter((e) => e.kind === "coin
 describe("fixture CoinJoin", () => {
   it("prices a move to Shielded as the engine does: more coins than one lock takes are combined first", () => {
     const coin = fixture.world.wallets[0].coins[0];
-    const fee = (n: number) => mixedMoveFee(Array.from({ length: n }, () => ({ ...coin, amount: 1_000_010 })));
+    const fee = (n: number) => n * 1_000_010 - mixedMoveBrings(Array.from({ length: n }, () => ({ ...coin, amount: 1_000_010 })));
     expect([0, 1, 50, 51, 120, 501].map(fee)).toEqual([0, 23_000, 753_100, 782_200, 1_803_400, 7_461_500]);
+    // What the lock leaves out isn't combined for it either: no second transaction.
+    const big = Array.from({ length: 500 }, () => ({ ...coin, amount: 1_000_010 }));
+    expect(mixedMoveBrings([...big, { ...coin, amount: 14_900 }])).toBe(mixedMoveBrings(big));
   });
 
   it("answers dw-coinjoin's limits and defaults", async () => {

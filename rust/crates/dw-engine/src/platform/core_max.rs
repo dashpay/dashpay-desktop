@@ -180,7 +180,7 @@ fn sweep(read: &mut CoreCoins) -> Sweep {
     read.coins = core;
     let values: Vec<u64> = mixed.iter().map(|c| c.value).collect();
     let chunks = dw_coinjoin::recovery::plan_sweep(&values, crate::coinjoin::FEE_PER_KB);
-    let lockable = |amount: &u64| *amount > crate::fees::LOCK_INPUT_FEE;
+    let lockable = |amount: &u64| !crate::fees::costs_a_lock(*amount);
     let (to_lock, stays): (Vec<u64>, Vec<u64>) =
         chunks.iter().map(|c| c.amount).partition(lockable);
     if to_lock.is_empty() {
@@ -199,23 +199,27 @@ fn sweep(read: &mut CoreCoins) -> Sweep {
     Sweep { to_lock, stays }
 }
 
-/// What a move of the mixed coins `values` to Shielded costs: more than one lock
-/// takes are combined first, in as many rounds as that needs
-/// (`mixed_coins_consolidation_plan`).
-fn mixed_move_fee(values: &[u64]) -> u64 {
-    match values.len() {
-        0 => return 0,
-        n if n <= MAX_LOCK_INPUTS => return crate::fees::asset_lock_drain_fee(n),
-        _ => {}
+/// What a move of the mixed coins `values` to Shielded brings, before the pool's
+/// fee. More than one lock takes are combined first, in as many rounds as that
+/// needs (`mixed_coins_consolidation_plan`), and a coin that costs the lock as
+/// much as it brings is left by both.
+fn mixed_move_brings(values: &[u64]) -> u64 {
+    let taken: Vec<u64> = (values.iter().copied())
+        .filter(|v| !crate::fees::costs_a_lock(*v))
+        .collect();
+    if taken.is_empty() {
+        return 0;
+    }
+    if taken.len() <= MAX_LOCK_INPUTS {
+        let total: u64 = taken.iter().sum();
+        return total.saturating_sub(crate::fees::asset_lock_drain_fee(taken.len()));
     }
     let rounds = dw_coinjoin::recovery::plan_consolidation(
-        values,
+        &taken,
         crate::coinjoin::FEE_PER_KB,
         dw_coinjoin::recovery::SWEEP_MAX_INPUTS,
     );
-    let combined: Vec<u64> = rounds.iter().map(|c| c.amount).collect();
-    let arrives: u64 = combined.iter().sum();
-    values.iter().sum::<u64>() - arrives + mixed_move_fee(&combined)
+    mixed_move_brings(&rounds.iter().map(|c| c.amount).collect::<Vec<_>>())
 }
 
 /// The drain of `read` into a lock of at least `floor` duffs. Below the
@@ -270,7 +274,7 @@ pub(crate) fn plan(
             n => crate::fees::asset_lock_drain_fee(n),
         };
         let mixed: Vec<u64> = mixed_coins.iter().map(|c| c.value).collect();
-        core + mixed_move_fee(&mixed)
+        core + mixed_duffs - mixed_move_brings(&mixed)
     };
     let duffs = total_duffs.saturating_sub(fee_duffs);
     if duffs < floor {
