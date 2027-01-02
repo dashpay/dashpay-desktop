@@ -22,7 +22,9 @@ update manifest with the backup key, for a release that pins a new release key (
   reviewed ones on `main`, and a pushed tag or branch with a changed workflow cannot reach the key.
 - It needs the owner's approval, from the account `PastaPastaPasta`, which may also have started the run. Administrators
   cannot skip the approval. **Agents never approve it**: they ask the owner, with the run's address and what the list
-  below asks for.
+  below asks for. This holds although agents start runs while signed in to the same account: GitHub cannot tell them
+  apart. An agent doesn't use the administrator's rights to get past the approval either, neither a bypass nor a change
+  to the environment.
 - `main` changes only through a pull request, and a change to the signing, updater or build files needs the approval of
   a second account, `thepastaclaw` ([`CODEOWNERS`](../../.github/CODEOWNERS)).
 - `ci/release/stable-gate.sh` must pass in a step before the key is imported. It needs green CI and Nightly runs on the
@@ -44,7 +46,7 @@ daily candidate").
 
 ## What the approver checks
 
-The owner approves, in person. The agent that cut the release checks this list first and gives the owner the result with the
+The owner (`PastaPastaPasta`) approves, in person. The agent that cut the release checks this list first and gives the owner the result with the
 run's address. Right before the approval, `ship.sh` is called again: none of the app tests may have failed. If one of these
 does not hold, the run is rejected, with the reason:
 
@@ -303,7 +305,8 @@ It stays until a version has shipped the way above.
    WIN=$(ci/release/push-detached-sigs.sh --tag "$TAG" --sigs-dir "$W/sigs")
    ```
 
-4. **Sign the release.** The approver checks the run's tag, commit and gate output before approving.
+4. **Sign the release.** The agent that starts the run checks its tag, commit and gate output and gives the owner
+   (`PastaPastaPasta`) the result with the run's address. Only the owner approves.
 
    ```sh
    gh workflow run release-sign-stable.yml -R "$R" --ref main -f tag="$TAG" -f release_run_id="$RUN" -f windows_sig_ref="$WIN"
