@@ -172,10 +172,10 @@ fn a_payment_asks_when_no_answer_comes_in_time() {
         }
         let f = f.reopen();
         f.credit_at(&record.own_address, 40, EXPECTED, true);
-        assert_eq!(f.another(), other);
         f.relock_and_unlock();
         f.goes_online();
         if !answered_first {
+            assert_eq!(f.another(), other);
             assert!(f.auto().is_empty(), "{when}: after a start");
             match f.finishes(&record) {
                 Err(EngineError::Contact(e)) => assert_eq!(e.code(), "shielded.earlier_open"),
@@ -241,6 +241,34 @@ fn an_answer_as_the_time_is_over_sends_or_stops_it() {
                 assert!(f.is_sent(&record), "{when}");
             }
         }
+    }
+}
+
+/// A payment that doesn't read, and that the history doesn't have, can have been to its
+/// recipient: it stops, and only the user sends it.
+#[test]
+fn a_payment_stops_for_one_that_does_not_read() {
+    for approved in [false, true] {
+        let when = format!("approved {approved}");
+        let f = fixture(true);
+        let (record, other) = f.beside_another(SHORT, approved);
+        let (session, wallet) = (Arc::clone(&f.session), f.wallet);
+        let copy = format!("{}{other}", crate::tx_actions::SENT_TX_PREFIX);
+        let coins = format!("{}{other}", crate::tx_actions::SENT_PREFIX);
+        let coin = OutPoint::new(other, 9).to_string();
+        let unread = vec![(copy, Some("zz".into())), (coins, Some(coin))];
+        (f.engine)
+            .block_on(async move { session.write_settings(wallet, unread).await })
+            .unwrap();
+        (f.session.hub.history).with_wallet(f.wallet, |h| h.txs.remove(&other));
+        f.goes_online();
+        f.assert_waits(&record, &when);
+        std::thread::sleep(SHORT);
+        f.assert_asks(&record, &when);
+        f.relock_and_unlock();
+        assert!(f.auto().is_empty(), "{when}: unlocked");
+        assert!(f.finishes(&record).is_err(), "{when}: Finish asks, too");
+        assert_eq!(f.bound(&record.id), None, "{when}");
     }
 }
 

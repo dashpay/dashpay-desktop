@@ -230,10 +230,18 @@ fn a_payment_that_does_not_read_is_asked_about_at_every_address() {
     draft
         .set_payee(None, vec![first.txid().to_string()])
         .unwrap();
-    wallet
+    let net = wallet.net(Handed::Over);
+    *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
+    let prepared = wallet
         .engine
         .block_on(draft.prepare(wallet.grant()))
         .unwrap();
+    wallet.engine.block_on(draft.broadcast(prepared)).unwrap();
+    for to in [OTHER, FOREIGN] {
+        let asked = wallet.earlier(&new(&[to], 2));
+        assert_eq!(asked.len(), 1, "{to}: past it once only");
+        assert_eq!(asked[0].txid, first.txid().to_string());
+    }
     wallet.in_the_next_block(&first);
     wallet.scan();
     wait_stored(&wallet.session(), wallet.id, &[first.txid()]);
