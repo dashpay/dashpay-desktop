@@ -394,7 +394,7 @@ pub(crate) async fn after_sends(
         let all = (session.platform.sends.lock()).unwrap_or_else(PoisonError::into_inner);
         (all.iter()).any(|(of, _, sent)| *of == wallet && sent.meets(to))
     };
-    let until = Instant::now() + super::earlier_payment::LOOK;
+    let until = Instant::now() + super::earlier_payment::look_limit(session);
     while being_sent() {
         if Instant::now() >= until {
             let txid = String::new();

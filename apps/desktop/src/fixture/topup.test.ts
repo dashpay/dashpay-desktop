@@ -132,7 +132,7 @@ describe("contest_status (DP1-04's call, DP1-10 R1–R5)", () => {
 
 describe("credits withdrawal (DP6-02)", () => {
   const TO = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
-  const named = (amount: WithdrawAmount): PlatformPaymentTarget => ({ kind: "withdrawal", identity: A, to: TO, amount });
+  const named = (amount: WithdrawAmount, to = TO): PlatformPaymentTarget => ({ kind: "withdrawal", identity: A, to, amount });
   const all = (q: WithdrawQuote) => quotedAmount({ kind: "all" }, q.credits, q.grant);
   async function credits(maxCredits: string, to?: PlatformPaymentTarget) {
     return (await cmd.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits, ...(to && { to }) }, W, { kind: "passphrase", passphrase: "demo" })).id;
@@ -144,7 +144,7 @@ describe("credits withdrawal (DP6-02)", () => {
     const { grant } = quote;
     const plain = (await cmd.authorize({ kind: "platformOp", ...grant }, W, { kind: "passphrase", passphrase: "demo" })).id;
     const others = [plain];
-    for (const to of [{ ...named(all(quote)), to: "other" }, named({ kind: "all" }), named({ kind: "credits", credits: quote.credits })]) others.push(await credits(grant.maxCredits, to));
+    for (const to of [named(all(quote), "other"), named({ kind: "all" }), named({ kind: "credits", credits: quote.credits })]) others.push(await credits(grant.maxCredits, to));
     for (const id of others) expect(await code(cmd.creditsWithdraw(W, A, TO, all(quote), id))).toBe("platform.grant_invalid");
   });
 
@@ -156,9 +156,8 @@ describe("credits withdrawal (DP6-02)", () => {
     expect(quote.grant).toEqual({ maxDuffs: 0, maxCredits: String(BigInt(quote.credits) + WITHDRAW_RULES.fee) });
     expect(await code(cmd.creditsWithdraw(W, A, TO, all(quote), await credits("1", named(all(quote)))))).toBe("platform.grant_exceeded");
     // Everything without its figures, or with others than it comes to now: refused before the grant.
-    const kept = await credits(quote.grant.maxCredits);
     for (const other of [{ kind: "all" } as const, quotedAmount({ kind: "all" }, String(BigInt(quote.credits) - 1000n), quote.grant)])
-      expect(await code(cmd.creditsWithdraw(W, A, TO, other, kept))).toBe("credits.quote_changed");
+      expect(await code(cmd.creditsWithdraw(W, A, TO, other, await credits(quote.grant.maxCredits, named(other))))).toBe("credits.quote_changed");
     const outcome = await cmd.creditsWithdraw(W, A, TO, all(quote), await credits(quote.grant.maxCredits, named(all(quote))));
     expect(outcome).toMatchObject({ credits: quote.credits, expectedDuffs: quote.expectedDuffs, withdrawal: withdrawalId(1) });
     expect(BigInt(outcome.remainingCredits!)).toBe(balance - BigInt(quote.credits) - WITHDRAW_RULES.fee);
@@ -171,7 +170,8 @@ describe("credits withdrawal (DP6-02)", () => {
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "credits", credits: "1000" }))).toBe("credits.withdrawal_out_of_range");
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "credits", credits: "50000000000001" }))).toBe("credits.withdrawal_out_of_range");
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "credits", credits: "184400000000" }))).toBe("platform.insufficient_credits");
-    expect(await code(cmd.creditsWithdraw(W, A, "Xmainnet", { kind: "all" }, await credits("1")))).toBe("invalid_argument");
+    const amount = { kind: "credits", credits: "1000000000" } as const;
+    expect(await code(cmd.creditsWithdraw(W, A, "Xmainnet", amount, await credits("1", named(amount, "Xmainnet"))))).toBe("invalid_argument");
     install("dashpay-low-credits");
     expect(await code(cmd.creditsWithdrawQuote(W, A, { kind: "all" }))).toBe("platform.insufficient_credits");
   });

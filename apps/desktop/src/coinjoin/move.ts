@@ -279,8 +279,8 @@ export function resultText(r: MixedCoinsSweepResult, amount: (duffs: number) => 
   return { kind: "partial", title: MOVE_COPY.partial.title, text: MOVE_COPY.partial.text(amount(r.received), amount(r.fee), balance(r.remaining)) };
 }
 
-/** The move card shows while the CoinJoin account holds a free coin, mixed or not (collaterals, change, a
- * consolidated output), while any CoinJoin coin is held (legacy or hand-off), and while a move or return
+/** The move card shows while the CoinJoin account holds a free coin worth a move, mixed or not (collaterals, change,
+ * a consolidated output), while such a coin is held (legacy or hand-off), and while a move or return
  * runs or its result waits to be seen. */
 export const showsMoveCard = (
   s: CoinJoinStatus,
@@ -288,8 +288,8 @@ export const showsMoveCard = (
   returnFlow?: Pick<ReturnToCoreFlow, "open" | "running" | "step">,
 ) =>
   s.unavailable?.kind !== "watchOnly" &&
-  (s.balances.coinjoinAccount > 0 ||
-    s.balances.heldFromMixing > 0 ||
+  (s.balances.coinjoinMovable > 0 ||
+    s.balances.heldReturnable > 0 ||
     flow.open ||
     flow.running ||
     flow.step === "done" ||

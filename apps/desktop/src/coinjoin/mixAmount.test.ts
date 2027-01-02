@@ -10,7 +10,7 @@ const fmt = (duffs: number) => `${(duffs / COIN).toFixed(8)} tDASH`;
 
 const LIMITS: CoinJoinLimits = {
   denominations: [1_000_010_000, 100_001_000, 10_000_100, 1_000_010, 100_001],
-  minMixingBalance: 140_001,
+  minMixingBalance: 162_601,
   collateralAmount: 10_000,
   maxCollateralAmount: 40_000,
   minRounds: 2,
@@ -42,8 +42,8 @@ const status = ({ fullyMixed = 0, mixingBalance = 0, mixableUnfinished = 0, plai
       mixingBalance,
       used: fullyMixed + mixingBalance > 0,
       mixableUnfinished,
-      coinjoinAccount: 0,
-      heldFromMixing: 0,
+      coinjoinAccount: 0, coinjoinMovable: 0,
+      heldFromMixing: 0, heldReturnable: 0, coinjoinArrives: 0,
       plainMixable,
     },
     progress: { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 0 },

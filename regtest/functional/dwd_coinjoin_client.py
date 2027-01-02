@@ -25,7 +25,8 @@ Checks, in order:
     denominating alone gives;
  4. fully mixed coins are spendable through the CoinJoin send path only: an ordinary payment of
     more than the non-CoinJoin balance fails, `send --coinjoin` pays from fully mixed coins with
-    no change output and history shows it as CoinJoinSend.
+    no change output and history shows it as CoinJoinSend;
+ 5. "move mixed coins" pays the rest back to the wallet, each transaction in a block.
 
 Run (host, darwin release binaries; DWCLI = a built dwcli):
   DWCLI=<target>/debug/dwcli DWD_PYTHON=<venv>/bin/python DASHCORE_DIR=<dashcore> \
@@ -55,6 +56,9 @@ MIXER_ARGS = [
 ]
 CONTROLLER_ARGS = ["-peerblockfilters=1", "-blockfilterindex=1", "-debug=coinjoin"]
 PASSPHRASE = "dwd coinjoin regtest"
+# DWD_MIN_RELAY_FEE=0.001: every node asks 100 duffs per byte (dashpay/dash#8303). Needs dashd 24.1
+# or later, which takes a session's collateral at its fixed fee.
+MIN_RELAY_FEE = os.environ.get("DWD_MIN_RELAY_FEE")
 
 
 class Dwcli:
@@ -108,6 +112,8 @@ class DwdCoinJoinClient(DashTestFramework):
 
     def set_test_params(self):
         extra_args = [CONTROLLER_ARGS] + [MIXER_ARGS] * len(MIXERS) + [["-debug=coinjoin"]] * 4
+        if MIN_RELAY_FEE:
+            extra_args = [args + [f"-minrelaytxfee={MIN_RELAY_FEE}"] for args in extra_args]
         self.set_dash_test_params(1 + len(MIXERS) + 4, 4, extra_args)
         self.disable_mocktime = True
 
@@ -272,6 +278,23 @@ class DwdCoinJoinClient(DashTestFramework):
         self.dw.run("sync-wallet", self.wallet, "--height", str(controller.getblockcount()))
         history = self.dw.run("history").stdout
         assert any(txid in l and "CoinJoinSend" in l for l in history.splitlines()), history
+
+        # 5. the rest goes back to the wallet, at the fee the plan named.
+        height = str(controller.getblockcount())
+        self.start_miner()
+        try:
+            out = self.dw.run("move-mixed", self.wallet, "--sync-height", height, "--yes").stdout
+        finally:
+            self.stop_miner()
+        fees = [int(field(l, "fee")) for l in out.splitlines() if l.startswith("chunk")]
+        moved = [l for l in out.splitlines() if l.startswith("moved")][0]
+        assert_equal(field(moved, "failure"), "-")
+        txids = field(moved, "txids").split(",")
+        self.generate(controller, 1)
+        paid = [controller.getrawtransaction(t, True) for t in txids]
+        assert all(tx["confirmations"] > 0 for tx in paid), paid
+        for tx, fee in zip(paid, fees):
+            assert_greater_than(fee + 1, tx["size"] * 100)
         self.log.info("CoinJoin client suite passed")
 
 

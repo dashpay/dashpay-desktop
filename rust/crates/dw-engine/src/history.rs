@@ -3428,6 +3428,25 @@ impl HistoryStore {
         }
     }
 
+    /// The wallets but those of `skip` whose history has `txid` in a block without its
+    /// ChainLock.
+    pub(crate) fn in_open_blocks(
+        &self,
+        txid: &Txid,
+        skip: impl Fn(&WalletId) -> bool,
+    ) -> Vec<WalletId> {
+        let wallets = self.wallets.read().unwrap_or_else(|p| p.into_inner());
+        (wallets.iter())
+            .filter(|(id, h)| {
+                !skip(id)
+                    && (h.txs.get(txid)).is_some_and(|e| {
+                        e.context.block_info().is_some() && !e.context.is_chain_locked()
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// Marks `txid` InstantSend-locked in each loaded history but those of
     /// `skip` that holds it out of a block without a known lock: key-wallet
     /// tells only the wallets holding its record or coins (#828). An abandoned
