@@ -815,19 +815,17 @@ export function pickOffersForAmount(
 
 export function quoteBlocker(
   offer: ProviderOffer | null,
-  { busy, watchOnly, comparing, estimatedShort, guestEmail }: {
+  { busy, watchOnly, comparing, estimatedShort }: {
     busy: boolean;
     watchOnly: boolean;
     comparing: boolean;
     estimatedShort: boolean;
-    guestEmail: string;
   },
 ) {
   if (busy) return "busy";
   if (watchOnly) return "watchOnly";
   if (!offer) return comparing ? "comparing" : "amount";
   if (estimatedShort) return "funds";
-  if (offer.provider === "bitrefill" && !offer.accountSignedIn && !guestEmail.trim()) return "receipt";
   return null;
 }
 
@@ -938,10 +936,41 @@ export function asSeveralCards(cents: number, offer: ProviderOffer | null, produ
   return best;
 }
 
-/** The offer the purchase uses: the user's pick when that provider sells this amount, else the
- * best offer. `offers` comes sorted best first from `pickOffersForAmount`. */
+/** Whether the buyer has an account with the offer's seller, signed in. */
+export const withAccount = (offer: ProviderOffer): boolean => (offer.provider === "bitrefill" ? offer.accountSignedIn : offer.signedIn);
+
+/** The offer the purchase uses: the user's pick when that provider sells this amount, else the best of the
+ * sellers the buyer is signed in to, else the best of all. `offers` comes sorted best first from
+ * `pickOffersForAmount`. */
 export function chooseOffer(offers: readonly ProviderOffer[], preferred: ProviderId | null): ProviderOffer | null {
-  return (preferred ? offers.find((o) => o.provider === preferred) : undefined) ?? offers[0] ?? null;
+  return (preferred ? offers.find((o) => o.provider === preferred) : undefined) ?? offers.find(withAccount) ?? offers[0] ?? null;
+}
+
+/** Why a seller has no price for an amount though it may sell it: still asked, no answer, or only told to a signed-in buyer. */
+export type NoPrice = "loading" | "failed" | "signIn";
+
+/** The seller the purchase uses for an amount, and its offer. The one `shown` with the amount stays, and so does the
+ * buyer's pick, until it has answered and doesn't sell it: while it has no price (`noPrice`) nobody takes its place.
+ * `offers` are those for the amount and the number of cards, best first; a seller whose account is not read yet is
+ * taken by itself only when no other sells it. */
+export function sellerFor(
+  offers: readonly ProviderOffer[],
+  { shown, preferred, noPrice, accountUnread }: {
+    shown: ProviderId | null;
+    preferred: ProviderId | null;
+    noPrice: (provider: ProviderId) => NoPrice | undefined;
+    accountUnread: (provider: ProviderId) => boolean;
+  },
+): { offer: ProviderOffer | null; waiting: { provider: ProviderId; noPrice: NoPrice } | null } {
+  for (const provider of [shown, preferred]) {
+    if (provider === null) continue;
+    const offer = offers.find((o) => o.provider === provider);
+    if (offer) return { offer, waiting: null };
+    const why = noPrice(provider);
+    if (why) return { offer: null, waiting: { provider, noPrice: why } };
+  }
+  const read = offers.filter((o) => !accountUnread(o.provider));
+  return { offer: chooseOffer(read.length > 0 ? read : offers, null), waiting: null };
 }
 
 /** The payment for a provider's invoice: its address and amount exactly as quoted, labelled with

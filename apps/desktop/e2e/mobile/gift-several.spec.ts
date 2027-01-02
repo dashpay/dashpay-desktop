@@ -116,10 +116,12 @@ for (const theme of THEMES) {
     await openCard(page, theme, [{ ...card, id: 31, values: [5000], discountBps: 1050 }], true);
     await page.getByTestId("gift-amount-5000").tap();
     const piggy = page.getByTestId("gift-offer-piggy");
+    await page.getByTestId("gift-provider-picker").tap();
     await expect(piggy).toContainText("You pay about $44.75");
+    await piggy.tap();
     await page.getByTestId("gift-quantity-more").tap();
     await expect(page.getByTestId("gift-summary")).toContainText("$89.50");
-    await piggy.scrollIntoViewIfNeeded();
+    await page.getByTestId("gift-provider-picker").tap();
     await shot(page, theme, "09-price-of-one");
     await expect(piggy).toContainText("About $44.75 per card");
     await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");

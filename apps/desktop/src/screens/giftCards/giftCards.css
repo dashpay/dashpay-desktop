@@ -49,24 +49,6 @@
   font-size: var(--dw-type-footnote-size);
 }
 
-.gift-guest-email {
-  display: flex;
-  flex-direction: column;
-  gap: var(--dw-space-xs);
-}
-
-.gift-inline-signin-btn {
-  align-self: flex-start;
-}
-
-.gift-inline-signin-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--dw-space-s);
-  flex-wrap: wrap;
-}
-
 .gift-summary-row.is-fee dd {
   color: var(--dw-role-warning, var(--dw-role-text-secondary));
 }
@@ -907,55 +889,113 @@ html:not([data-layout="compact"]) .gift-detail-pane .stepper-value {
   border: 1px solid color-mix(in srgb, var(--dw-role-separator) 60%, transparent);
 }
 
-.gift-offers {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+.gift-provider-field {
+  display: flex;
+  flex-direction: column;
   gap: var(--dw-space-xs);
-  margin: 0 0 var(--dw-space-s);
+  min-width: 0;
+}
+
+/* Two lines, each one line tall whatever it says: a change of seller or price moves nothing under it. */
+.gift-provider-trigger {
+  min-height: 56px;
+  padding-inline: var(--dw-space-m);
+}
+
+.gift-provider-trigger > .gift-offer-body {
+  flex: 1 1 auto;
+}
+
+.gift-provider-trigger .gift-offer-head {
+  block-size: 22px;
+}
+
+.gift-provider-line {
+  display: block;
+  overflow: hidden;
+  block-size: var(--dw-type-footnote-line);
+  color: var(--dw-role-text-secondary);
+  font-size: var(--dw-type-footnote-size);
+  line-height: var(--dw-type-footnote-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.gift-provider-field .dropdown-option-body {
+  align-items: stretch;
+}
+
+.gift-offer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space-s);
+  min-width: 0;
+}
+
+.gift-offer-head > :last-child:not(:first-child) {
+  flex: none;
+}
+
+.gift-provider-trigger .gift-sign-in-needed {
+  align-self: center;
+}
+
+.gift-sign-in-needed {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border-radius: var(--dw-radius-capsule);
+  background: var(--dw-role-accent-tint);
+  color: var(--dw-role-text-link);
+  font-size: var(--dw-type-caption1-size, 12px);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.dropdown-option[aria-disabled="true"] .gift-provider {
+  opacity: 0.6;
+}
+
+/* The number of cards, or the offer of several smaller ones in its place: one height for both. */
+.gift-several-slot {
+  display: grid;
+  align-items: center;
+  min-height: 60px;
+}
+
+.gift-buy-action {
+  position: relative;
+}
+
+/* In a window it opens under the button, over what follows. */
+html:not([data-layout="compact"]) .gift-notice {
+  position: absolute;
+  z-index: var(--z-raised);
+  inset-inline: 0;
+  top: calc(100% + var(--dw-space-xs));
+  padding: var(--dw-space-m);
+  border: var(--dw-border-floating);
+  border-radius: var(--dw-radius-standard);
+  background: var(--dw-role-card-raised);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--dw-role-text-primary) 14%, transparent), 0 0 0 1px var(--dw-role-separator);
+}
+
+.gift-notice p {
+  margin: 0;
+}
+
+.gift-notice .gift-state-card {
+  gap: var(--dw-space-xxs);
   padding: 0;
   border: 0;
-  min-width: 0;
-}
-
-.gift-offers > legend {
-  grid-column: 1 / -1;
-  margin-bottom: var(--dw-space-xs);
-  padding: 0;
-}
-
-.gift-offer {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  column-gap: var(--dw-space-s);
-  align-items: start;
-  min-width: 0;
-  padding: var(--dw-space-s) var(--dw-space-m);
-  border: 1px solid var(--dw-role-separator);
-  border-radius: var(--dw-radius-card);
-  cursor: pointer;
-}
-
-/* A seller one sign-in away: the row itself opens the sign-in. */
-.gift-offer.is-join {
-  display: block;
-  width: 100%;
   background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
 }
 
-.gift-offer > input {
-  margin-top: 3px;
-}
-
-.gift-offer:has(input:checked) {
-  border-color: var(--dw-role-text-link);
-}
-
-.gift-offer[data-disabled] {
-  cursor: default;
-  color: var(--dw-role-text-secondary);
+/* The row's own line, also while it has nothing to say. */
+.gift-detail-facts {
+  min-block-size: var(--dw-type-footnote-line);
 }
 
 .gift-offer-body {
@@ -983,17 +1023,12 @@ html:not([data-layout="compact"]) .gift-detail-pane .stepper-value {
   color: var(--dw-role-warning);
 }
 
-.gift-offer-values,
-.gift-offer-total {
+.gift-offer-values {
   color: var(--dw-role-text-secondary);
   font-size: var(--dw-type-footnote-size);
   line-height: var(--dw-type-footnote-line);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
-}
-
-.gift-offer-total {
-  color: var(--dw-role-text-primary);
 }
 
 .gift-quote-provider {
@@ -1013,6 +1048,10 @@ html:not([data-layout="compact"]) .gift-detail-pane .stepper-value {
 
 .gift-summary-row dt {
   color: var(--dw-role-text-secondary);
+}
+
+.gift-summary-row :is(dt, dd) {
+  min-block-size: 1lh;
 }
 
 .gift-summary-row dd {
@@ -1037,29 +1076,6 @@ html:not([data-layout="compact"]) .gift-detail-pane .stepper-value {
 .gift-summary-row.is-total dd {
   color: var(--dw-role-text-primary);
   font-weight: 600;
-}
-
-.gift-provider-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--dw-role-text-secondary);
-  font-size: var(--dw-type-caption1-size, 12px);
-}
-
-.gift-provider-note p {
-  margin: 0;
-}
-
-.gift-inline-auth {
-  padding: var(--dw-layout-card-padding);
-  border-radius: var(--dw-radius-standard);
-  border: 1px solid var(--dw-role-separator);
-}
-
-.gift-inline-auth h3,
-.gift-inline-auth p {
-  margin: 0;
 }
 
 .gift-orders-list {

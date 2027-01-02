@@ -8,9 +8,8 @@ import { BackendContext, keys } from "../../api/queries";
 import { ConfirmSheet } from "../pay/ConfirmSheet";
 import { confirmedOf, type Advanced, type Sending } from "../pay/model";
 import type { DraftApi, DraftSpec } from "../pay/useDraft";
-import { CtxAccountPanel, PiggyAccountPanel } from "./AccountForms";
-import { asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, offerForCards, pickOffersForAmount, providerCatalogs, quoteBlocker, type ProviderOffer, type UnifiedMerchant } from "./model";
-import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow } from "./ProviderIdentity";
+import { asSeveralCards, cardsrelayTexts, chooseOffer, invoiceRecipient, mergeMerchants, mostCards, offerForCards, pickOffersForAmount, providerCatalogs, quoteBlocker, sellerFor, withAccount, type NoPrice, type ProviderId, type ProviderOffer, type UnifiedMerchant } from "./model";
+import { canPick, merchantProviders, ProviderIdentity, ProviderPicker, QuoteProviderRow, SellerOffer, type Seller } from "./ProviderIdentity";
 import { placeGiftOrder } from "./PurchasePane";
 
 const CTX: CtxMerchant[] = [
@@ -51,8 +50,12 @@ function render(node: ReactNode, seed?: (client: QueryClient) => void, backend: 
 
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
-function checked(html: string): string[] {
-  return [...html.matchAll(/<input[^>]*value="(\w+)"[^>]*>/g)].filter((m) => / checked=""/.test(m[0])).map((m) => m[1]);
+const sellersOf = (catalogs: ReturnType<typeof providerCatalogs>): Seller[] => catalogs.map((catalog) => ({ provider: catalog.provider, catalog, signInNeeded: false }));
+
+/** The picker's list, which opens over the page: each seller as it is shown there. */
+function listed(sellers: readonly Seller[], choice: { offers?: readonly ProviderOffer[]; cents?: number | null; several?: boolean }): string {
+  const all = { offers: [], cents: null, currency: "USD", ...choice };
+  return sellers.map((seller) => render(createElement(SellerOffer, { seller, choice: all }))).join("");
 }
 
 afterEach(() => {
@@ -77,13 +80,8 @@ describe("gift card provider labels", () => {
   });
 
   it("lists every provider of a merchant on its list row and detail page", () => {
-    const row = render(createElement(MerchantProviders, { merchant: merchant({}) }));
-    expect(row).toContain('data-provider="ctx"');
-    expect(row).toContain('data-provider="piggy"');
-    expect(row).not.toContain('data-provider="bitrefill"');
-    const detail = render(createElement(MerchantProviders, { merchant: merchant({ piggy: null }), context: "soldBy" }));
-    expect(text(detail)).toContain("Sold by CTX");
-    expect(detail).not.toContain("PiggyCards");
+    expect(merchantProviders(merchant({}))).toEqual(["ctx", "piggy"]);
+    expect(merchantProviders(merchant({ piggy: null }))).toEqual(["ctx"]);
   });
 
   it("shows both US Amazon providers on the merged result", () => {
@@ -94,19 +92,7 @@ describe("gift card provider labels", () => {
       [{ id: "amazon_com-usa", name: "Amazon.com", country: "US", currency: "USD", inStock: true }],
     );
     expect(amazon).toMatchObject({ key: "amazon", ctx: { id: "ctx-amazon" }, bitrefill: { id: "amazon_com-usa" } });
-    const html = render(createElement(MerchantProviders, { merchant: amazon }));
-    expect(html).toContain('data-provider="ctx"');
-    expect(html).toContain('data-provider="bitrefill"');
-  });
-
-  it("names the provider on the sign-in boxes that block a purchase", () => {
-    const ctx = render(createElement(CtxAccountPanel, { walletId: "w1", status: { kind: "signedOut" }, compact: true }));
-    expect(text(ctx)).toContain("Sign in to CTX to complete purchase");
-    expect(text(ctx)).toContain("buy this gift card from CTX");
-    const piggy = render(createElement(PiggyAccountPanel, { walletId: "w1", status: { kind: "signedOut" }, stored: [], compact: true }));
-    expect(text(piggy)).toContain("Sign in to PiggyCards to complete purchase");
-    const piggyCode = render(createElement(PiggyAccountPanel, { walletId: "w1", status: { kind: "codeSent", email: "a@example.invalid" }, stored: [], compact: true }));
-    expect(text(piggyCode)).toContain("Sign in to PiggyCards to complete purchase");
+    expect(merchantProviders(amazon)).toEqual(["ctx", "bitrefill"]);
   });
 });
 
@@ -119,10 +105,7 @@ describe("gift card provider offers", () => {
     const better = providerCatalogs(CTX, [{ ...PIGGY[0], discountBps: 800 }], null);
     expect(better.map((c) => c.provider)).toEqual(["piggy", "ctx"]);
 
-    const html = render(createElement(ProviderOfferPicker, {
-      catalogs, offers: [], selected: catalogs[0].provider, cents: null, currency: "USD", onSelect: () => undefined,
-    }));
-    const shown = text(html);
+    const shown = text(listed(sellersOf(catalogs), {}));
     expect(shown).toContain("Save 5%");
     expect(shown).toContain("Save 3.5%");
     expect(shown).toContain("From $5.00 to $250.00");
@@ -132,9 +115,7 @@ describe("gift card provider offers", () => {
   it("says \"up to\" when a provider's listings give different discounts", () => {
     const catalogs = providerCatalogs([...CTX, { ...CTX[0], id: "ctx-2", min: null, max: null, values: [1000], discountBps: 200 }], PIGGY, null);
     expect(catalogs[0]).toMatchObject({ provider: "ctx", discountBps: 500, discountVaries: true, fixedValues: [1000] });
-    const html = render(createElement(ProviderOfferPicker, {
-      catalogs, offers: [], selected: "ctx", cents: null, currency: "USD", onSelect: () => undefined,
-    }));
+    const html = listed(sellersOf(catalogs), {});
     expect(text(html)).toContain("Save up to 5%");
     expect(text(html)).toContain("Save 3.5%");
   });
@@ -142,12 +123,12 @@ describe("gift card provider offers", () => {
   it("allows a $100 CTX quote while another provider is still loading", () => {
     const chosen = chooseOffer(pickOffersForAmount(10_000, CTX, null, null, SIGNED_IN), null);
     expect(chosen?.provider).toBe("ctx");
-    const controls = { busy: false, watchOnly: false, comparing: true, estimatedShort: false, guestEmail: "" };
+    const controls = { busy: false, watchOnly: false, comparing: true, estimatedShort: false };
     expect(quoteBlocker(chosen, controls)).toBeNull();
     expect(quoteBlocker(null, controls)).toBe("comparing");
   });
 
-  it("requires an email for a Bitrefill guest quote and allows it after entry", () => {
+  it("takes a Bitrefill guest's order, its receipt address being asked for next, unless the Dash is short", () => {
     const bitrefill = {
       id: "amazon_com-usa", name: "Amazon.com", country: "US", currency: "USD", inStock: true,
       supportsDash: true, minMinor: null, maxMinor: null, stepMinor: null, instructions: null, links: [],
@@ -155,9 +136,9 @@ describe("gift card provider offers", () => {
     };
     const [offer] = pickOffersForAmount(10_000, [], null, null, SIGNED_IN, bitrefill);
     expect(offer.provider).toBe("bitrefill");
-    const controls = { busy: false, watchOnly: false, comparing: false, estimatedShort: false, guestEmail: "" };
-    expect(quoteBlocker(offer, controls)).toBe("receipt");
-    expect(quoteBlocker(offer, { ...controls, guestEmail: "fixture@example.invalid" })).toBeNull();
+    const controls = { busy: false, watchOnly: false, comparing: false, estimatedShort: false };
+    expect(quoteBlocker(offer, controls)).toBeNull();
+    expect(withAccount(offer)).toBe(false);
     expect(quoteBlocker(offer, { ...controls, estimatedShort: true })).toBe("funds");
   });
 
@@ -165,10 +146,11 @@ describe("gift card provider offers", () => {
     const offers = pickOffersForAmount(2500, CTX, "45", PIGGY, SIGNED_IN);
     const chosen = chooseOffer(offers, null);
     expect(chosen?.provider).toBe("ctx");
-    const html = render(createElement(ProviderOfferPicker, {
-      catalogs: providerCatalogs(CTX, PIGGY, null), offers, selected: chosen!.provider, cents: 2500, currency: "USD", onSelect: () => undefined,
-    }));
-    expect(checked(html)).toEqual(["ctx"]);
+    const sellers = sellersOf(providerCatalogs(CTX, PIGGY, null));
+    const trigger = render(createElement(ProviderPicker, { sellers, offers, selected: chosen!.provider, cents: 2500, currency: "USD", onSelect: () => undefined }));
+    expect(trigger).toContain('data-provider="ctx"');
+    expect(text(trigger)).toContain("Save 5%");
+    const html = listed(sellers, { offers, cents: 2500 });
     expect(text(html)).toContain("You pay about $23.75 ");
     expect(text(html)).toContain("You pay about $24.13 ");
     expect(text(html)).not.toContain("USD");
@@ -180,10 +162,7 @@ describe("gift card provider offers", () => {
     });
     const picker = (cents: number | null, relayed: ReturnType<typeof relay>[]) => {
       const offers = cents === null ? [] : pickOffersForAmount(cents, CTX, null, null, SIGNED_IN, null, relayed);
-      const html = render(createElement(ProviderOfferPicker, {
-        catalogs: providerCatalogs(CTX, null, null, relayed), offers, selected: "ctx", cents, currency: "USD", onSelect: () => undefined,
-      }));
-      return html.slice(html.indexOf('data-testid="gift-offer-cardsrelay"'));
+      return listed(sellersOf(providerCatalogs(CTX, null, null, relayed)).filter((s) => s.provider === "cardsrelay"), { offers, cents });
     };
     const mixed = [relay("a", -150, 1000), relay("b", -50, 2500)];
     expect(picker(2500, mixed)).toContain('<span class="gift-offer-discount is-premium">0.5% above face value</span>');
@@ -196,17 +175,81 @@ describe("gift card provider offers", () => {
     const offers = pickOffersForAmount(2500, CTX, "45", PIGGY, SIGNED_IN);
     const switched = chooseOffer(offers, "piggy");
     expect(switched).toMatchObject({ provider: "piggy", productId: 21, paymentCents: 2413 });
-    const quote = render(createElement("dl", null, createElement(QuoteProviderRow, { offer: switched! })));
+    const quote = render(createElement("dl", null, createElement(QuoteProviderRow, { provider: switched!.provider })));
     expect(quote).toContain('data-provider="piggy"');
     expect(text(quote)).toContain("Pay to PiggyCards");
 
     const onlyCtx = pickOffersForAmount(700, CTX, "45", PIGGY, SIGNED_IN);
     expect(chooseOffer(onlyCtx, "piggy")?.provider).toBe("ctx");
-    const html = render(createElement(ProviderOfferPicker, {
-      catalogs: providerCatalogs(CTX, PIGGY, null), offers: onlyCtx, selected: "ctx", cents: 700, currency: "USD", onSelect: () => undefined,
-    }));
-    expect(html).toMatch(/<input(?=[^>]*value="piggy")(?=[^>]*disabled="")/);
-    expect(text(html)).toContain("Not sold at this amount");
+    const sellers = sellersOf(providerCatalogs(CTX, PIGGY, null));
+    expect(sellers.map((s) => canPick(s, { offers: onlyCtx, cents: 700, currency: "USD" }))).toEqual([true, false]);
+    expect(text(listed(sellers, { offers: onlyCtx, cents: 700 }))).toContain("Not sold at this amount");
+    const trigger = render(createElement(ProviderPicker, { sellers, offers: onlyCtx, selected: "ctx", passedOver: "piggy", cents: 700, currency: "USD", onSelect: () => undefined }));
+    expect(text(trigger)).toContain("PiggyCards doesn’t sell this amount");
+  });
+
+  it("takes the best of the sellers signed in to before a better one that is not, and the best of all with no account", () => {
+    const first = (signedIn: { ctx: boolean; piggy: boolean }, cents = 2500, preferred: "ctx" | "piggy" | null = null) =>
+      chooseOffer(pickOffersForAmount(cents, CTX, "45", PIGGY, signedIn), preferred)?.provider;
+    expect(first({ ctx: false, piggy: true })).toBe("piggy");
+    expect(first({ ctx: true, piggy: true })).toBe("ctx");
+    expect(first({ ctx: false, piggy: false })).toBe("ctx");
+    // The one signed in to doesn't sell $7: the next best does, and is asked to be signed in to.
+    expect(first({ ctx: false, piggy: true }, 700)).toBe("ctx");
+    expect(first({ ctx: false, piggy: true }, 2500, "ctx")).toBe("ctx");
+  });
+
+  describe("the seller an amount is bought from", () => {
+    const at = (cents: number, options: { shown?: ProviderId; preferred?: ProviderId; noPrice?: Partial<Record<ProviderId, NoPrice>>; unread?: ProviderId[] } = {}) => {
+      const offers = pickOffersForAmount(cents, CTX, "45", PIGGY, { ...SIGNED_IN, ctx: true, piggy: true });
+      const left = offers.filter((o) => !options.noPrice?.[o.provider]);
+      const { offer, waiting } = sellerFor(left, {
+        shown: options.shown ?? null,
+        preferred: options.preferred ?? null,
+        noPrice: (p) => options.noPrice?.[p],
+        accountUnread: (p) => options.unread?.includes(p) ?? false,
+      });
+      return offer?.provider ?? waiting;
+    };
+
+    it("is the best one, and stays the one shown when a better one answers later", () => {
+      expect(at(2500)).toBe("ctx");
+      expect(at(2500, { shown: "piggy" })).toBe("piggy");
+    });
+
+    it("is the buyer's pick, or the next best where it doesn't sell the amount, and that one stays too", () => {
+      expect(at(2500, { preferred: "piggy" })).toBe("piggy");
+      expect(at(700, { preferred: "piggy" })).toBe("ctx");
+      expect(at(2500, { preferred: "bitrefill", shown: "piggy" })).toBe("piggy");
+    });
+
+    it("is nobody else while the one shown or picked is asked, failed or waits for its sign-in", () => {
+      for (const noPrice of ["loading", "failed", "signIn"] as const) {
+        expect(at(2500, { preferred: "piggy", noPrice: { piggy: noPrice } })).toEqual({ provider: "piggy", noPrice });
+        expect(at(2500, { shown: "ctx", noPrice: { ctx: noPrice } })).toEqual({ provider: "ctx", noPrice });
+        expect(at(2500, { noPrice: { ctx: noPrice } })).toBe("piggy");
+      }
+    });
+
+    it("is one whose account isn't read only when no other sells the amount", () => {
+      expect(at(2500, { unread: ["ctx"] })).toBe("piggy");
+      expect(at(700, { unread: ["ctx"] })).toBe("ctx");
+      expect(at(2500, { shown: "ctx", unread: ["ctx"] })).toBe("ctx");
+    });
+  });
+
+  it("lists a seller to sign in to, and one without its price, as what they are", () => {
+    const [ctx] = sellersOf(providerCatalogs(CTX, null, null));
+    expect(text(listed([{ ...ctx, signInNeeded: true }], {}))).toContain("Sign-in needed");
+    expect(text(listed([ctx], {}))).not.toContain("Sign-in needed");
+    const bare = (without: Seller["noPrice"]): Seller => ({ provider: "piggy", catalog: null, noPrice: without, signInNeeded: without === "signIn" });
+    const states = (["signIn", "loading", "failed"] as const).map(bare);
+    expect(states.map((s) => canPick(s, { offers: [], cents: 2500, currency: "USD" }))).toEqual([true, false, true]);
+    expect(states.map((s) => text(listed([s], {})).trim())).toEqual([
+      "PiggyCards Sign in for its price Sign-in needed",
+      "PiggyCards Checking price…",
+      "PiggyCards Price unavailable",
+    ]);
   });
 
   it("orders from, and pays, the provider the quote names", async () => {
@@ -218,7 +261,7 @@ describe("gift card provider offers", () => {
         bitrefillGiftCardPurchase: vi.fn(),
       };
       const chosen = chooseOffer(offers, preferred) as ProviderOffer;
-      const quote = render(createElement("dl", null, createElement(QuoteProviderRow, { offer: chosen })));
+      const quote = render(createElement("dl", null, createElement(QuoteProviderRow, { provider: chosen.provider })));
       const created = await placeGiftOrder(backend as unknown as Backend, "w1", chosen, 2500, "Fixture Groceries", "");
       expect(quote).toContain(`data-provider="${created.provider}"`);
       expect(created.provider).toBe(preferred);

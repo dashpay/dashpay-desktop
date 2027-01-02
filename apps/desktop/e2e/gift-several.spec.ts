@@ -173,7 +173,7 @@ for (const theme of THEMES) {
     ]);
     await page.getByTestId("gift-mode-custom").click();
     await page.getByTestId("gift-custom-input").fill("150");
-    await expect(page.getByTestId("gift-summary")).toContainText("$142.50");
+    await expect(page.getByTestId("gift-summary")).toContainText("$149.10");
     const several = page.getByTestId("gift-buy-several");
     await expect(several).toHaveText("Buy 3 × $50.00 for about $134.25");
     await shot(page, theme, "07-typed-150");
@@ -200,8 +200,10 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("gift-purchase-pane")).toContainText("Up to 4 in one order");
     await page.getByTestId("gift-quantity-more").click();
     await expect(summary).toContainText("$90.00");
+    await page.getByTestId("gift-provider-picker").click();
     await expect(page.getByTestId("gift-offer-piggy")).toContainText("About $45.00 per card");
     await expect(page.getByTestId("gift-offer-ctx")).toContainText("About $47.50 per card");
+    await page.keyboard.press("Escape");
     await shot(page, theme, "15-two-at-theirs");
     await page.getByTestId("gift-quantity-less").click();
     await expect(summary).toContainText("$44.50");

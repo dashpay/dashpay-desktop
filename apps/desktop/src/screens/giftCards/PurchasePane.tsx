@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { companyMessage } from "../../api/errorText";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { isAppError, type Backend } from "../../api/backend";
 import type { BitrefillAccount, BitrefillOrder, CardsRelayAccount, CardsRelayNetwork, CardsRelayOrder, CtxAccount, CtxOrder, GiftAccount, GiftOrder, GiftStoredAccount, NetworkInfo, WalletSummary } from "../../api/generated/types";
 import { useCompact } from "../../app/layout";
@@ -15,7 +15,6 @@ import { useRateCurrencies, useRates } from "../../fiat/rates";
 import { MINUS } from "../../format/amount";
 import { useT } from "../../i18n";
 import { FormField } from "../pay/form";
-import { CardsRelayAccountPanel, CtxAccountPanel, PiggyAccountPanel, useBitrefillAuth } from "./AccountForms";
 import { useGiftCountry } from "./country";
 import { FavoriteStar } from "./FavoriteStar";
 import { coveredWith, useShieldedReach, useShieldedWaiting } from "./funding";
@@ -23,7 +22,8 @@ import { cardsrelayNetwork, useShieldedPaysWhole } from "./shieldedInvoice";
 import { InsufficientNote } from "./InsufficientNote";
 import { MerchantLogo } from "./MerchantLogo";
 import { TextRow } from "./RedeemCard";
-import { MerchantProviders, ProviderIdentity, ProviderOfferPicker, QuoteProviderRow, useProviderName, WorksIn } from "./ProviderIdentity";
+import { merchantProviders, ProviderIdentity, ProviderPicker, QuoteProviderRow, useProviderName, WorksIn, type Seller } from "./ProviderIdentity";
+import { SellerStepSheet } from "./SellerStepSheet";
 import {
   alsoAt,
   asSeveralCards,
@@ -35,7 +35,6 @@ import {
   cardsMoney,
   cardsrelayTexts,
   chipMoney,
-  chooseOffer,
   computeDiscountBreakdown,
   estimateDuffs,
   formatDiscountBps,
@@ -57,13 +56,31 @@ import {
   type ProviderOffer,
   type Shortfall,
   type UnifiedMerchant,
+  sellerFor,
+  withAccount,
+  type NoPrice,
 } from "./model";
 
+/** How long the purchase waits for every seller's prices before it shows what it has: drawn once, it stays put. */
+const PRICES_WAIT_MS = 2_000;
+
+/** A row's value that is not known yet. */
+const NO_VALUE = "—";
+
+/** Keeps the line of the note to come. */
+const NO_NOTE = "\u00a0";
 
 const REFUSALS = {
   ctx: { message: "CTX refused access. Sign in again.", key: "ctxGiftCards" },
   piggy: { message: "PiggyCards refused access. Check your code or sign in again.", key: "giftCards" },
   cardsrelay: { message: "CardsRelay refused access. Sign in again.", key: "cardsrelayGiftCards" },
+} as const;
+
+const PROVIDER_ERROR = {
+  ctx: "giftCards.ctx.providerError",
+  piggy: "giftCards.providerError",
+  bitrefill: "giftCards.bitrefill.providerError",
+  cardsrelay: "giftCards.cardsrelay.providerError",
 } as const;
 
 export interface CreatedOrder {
@@ -133,6 +150,7 @@ export function PurchasePane({
   onOrderCreated,
   details,
   signInOffers = [],
+  piggyBrandsState = "read",
 }: {
   merchant: UnifiedMerchant;
   wallet: WalletSummary;
@@ -147,9 +165,11 @@ export function PurchasePane({
   onOrderCreated: (created: CreatedOrder) => void;
   /** Where the merchant is (its places, directions), under the purchase. */
   details?: ReactNode;
-  /** A seller one sign-in away (PiggyCards before its account, on mainnet), offered beside the live
+  /** A seller one sign-in away (PiggyCards before its account, on mainnet), listed with the live
    * ones; its price shows once signed in (the directory's figure can be stale). */
   signInOffers?: readonly { provider: "piggy" }[] | null;
+  /** Whether PiggyCards' shops are known: just signed in to, it is not in `merchant` before they are. */
+  piggyBrandsState?: "read" | "loading" | "failed";
 }) {
   const t = useT();
   const b = useBackend();
@@ -268,11 +288,21 @@ export function PurchasePane({
     merchant.bitrefill !== null && (bitrefillDetail.isPending || bitrefillDetail.isFetching);
   const comparingCardsrelay = cardsrelayDetailQueries.some((q) => q.isPending || q.isFetching);
   const comparingRates = comparingPiggy || comparingCtx || comparingBitrefill || comparingCardsrelay;
-  const comparisonIncomplete =
-    (piggyFailed && (ctxOffers.length > 0 || effectiveBitrefill !== null || cardsrelayHasAmounts)) ||
-    (ctxAnyFailed && (ctxOffers.length > 0 || products !== null || effectiveBitrefill !== null || cardsrelayHasAmounts)) ||
-    (bitrefillFailed && (ctxOffers.length > 0 || products !== null || cardsrelayHasAmounts)) ||
-    (cardsrelayAnyFailed && (ctxOffers.length > 0 || products !== null || effectiveBitrefill !== null));
+  // A seller that answers late would add amounts, a mode or a better default to a page in use.
+  const pricesPending =
+    piggyProducts.isLoading ||
+    bitrefillDetail.isLoading ||
+    ctxDetailQueries.some((q) => q.isLoading) ||
+    cardsrelayDetailQueries.some((q) => q.isLoading) ||
+    (merchant.ctxOffers.length > 0 && ctxAccount === null) ||
+    (merchant.cardsrelayOffers.length > 0 && cardsrelayAccount === null) ||
+    (merchant.bitrefill !== null && bitrefillAccount === null);
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(true), PRICES_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!settled && !pricesPending) setSettled(true);
   const othersLoading =
     (comparingPiggy && ctxOffers.length === 0 && effectiveBitrefill === null) ||
     (comparingCtx &&
@@ -287,6 +317,7 @@ export function PurchasePane({
     [ctxOffers, products, effectiveBitrefill, cardsrelayOffers],
   );
   const loading =
+    !settled ||
     signInOffers === null ||
     (othersLoading && !cardsrelayHasAmounts) ||
     (comparingCardsrelay && options.fixedValues.length === 0 && options.range === null);
@@ -330,18 +361,12 @@ export function PurchasePane({
   const userPickedMode = useRef(false);
   const [fixedCents, setFixedCents] = useState<number | null>(null);
   const [customInput, setCustomInput] = useState("");
-  const [authNeeded, setAuthNeeded] = useState<ProviderId | null>(null);
-  const [joining, setJoining] = useState(false);
-  const joinPanel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (joining) joinPanel.current?.scrollIntoView({ block: "nearest" });
-  }, [joining]);
-  const joinable = piggySignedIn || !piggyAccount ? [] : (signInOffers ?? []).filter((o) => o.provider === "piggy");
+  const [step, setStep] = useState<ProviderId | null>(null);
+  const joinable = piggySignedIn || !piggyAccount ? [] : (signInOffers ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [quotedShort, setQuotedShort] = useState<Shortfall | null>(null);
   const working = useRef(false);
-  const bitrefillAuth = useBitrefillAuth(wallet.walletId);
 
   useEffect(() => {
     if (hasFixed && !hasRange) {
@@ -387,16 +412,55 @@ export function PurchasePane({
   // How many cards of which value: another value starts at one again.
   const [wanted, setWanted] = useState<{ cents: number; count: number } | null>(null);
   useEffect(() => setWanted((w) => (w?.cents === cents ? w : null)), [cents]);
-  const maxCards = cents === null ? 1 : mostCards(chooseOffer(offersForOne, preferredProvider), cents);
+  const maxCards = cents === null ? 1 : Math.max(1, ...offersForOne.map((o) => mostCards(o, cents)));
   const cards = wanted !== null && wanted.cents === cents ? Math.min(wanted.count, maxCards) : 1;
   const offers = useMemo(
     () => (cents === null ? offersForOne : offersForOne.map((o) => offerForCards(o, cards, cents, products))),
     [offersForOne, cards, cents, products],
   );
-  const bestOffer = offers[0] ?? null;
-  const chosen = chooseOffer(offers, preferredProvider);
-  const pickedProvider =
-    chosen?.provider ?? catalogs.find((c) => c.provider === preferredProvider)?.provider ?? catalogs[0]?.provider ?? null;
+  const sellsAsMany = (o: ProviderOffer) => cents !== null && mostCards(o, cents) >= cards;
+  const accounts = { ctx: ctxAccount, piggy: piggyAccount, bitrefill: bitrefillAccount, cardsrelay: cardsrelayAccount };
+  const signInNeeded = (p: ProviderId) => p !== "bitrefill" && accounts[p] !== null && !signedIn[p];
+  const accountUnread = (p: ProviderId) => p !== "bitrefill" && accounts[p] === null;
+  const accountFailed = (p: ProviderId) => p !== "bitrefill" && accountUnread(p) && client.getQueryState([REFUSALS[p].key, wallet.walletId, "account"])?.status === "error";
+  /** Why a seller has no price for the amount; nothing when it has one, or has answered and doesn't sell it. */
+  const noPrice = (p: ProviderId): NoPrice | undefined => {
+    if (cents === null ? catalogs.some((c) => c.provider === p) : offersForOne.some((o) => o.provider === p)) return undefined;
+    if (p === "piggy" && !piggySignedIn) return piggyAccount ? "signIn" : "loading";
+    if (p === "piggy" && piggyBrandsState !== "read") return piggyBrandsState;
+    const asked = {
+      ctx: ctxSignedIn ? ctxDetailQueries : [],
+      piggy: merchant.piggy !== null ? [piggyProducts] : [],
+      bitrefill: merchant.bitrefill !== null ? [bitrefillDetail] : [],
+      cardsrelay: cardsrelayDetailQueries,
+    }[p];
+    if (asked.some((q) => q.isPending || (q.isError && q.isFetching))) return "loading";
+    return asked.some((q) => q.isError) ? "failed" : undefined;
+  };
+  const wantedCards = wanted !== null && wanted.cents === cents ? wanted.count : 1;
+  // A seller is changed by the buyer or the amount, never by another that answers under a press.
+  const [shown, setShown] = useState<{ key: string; provider: ProviderId } | null>(null);
+  const shownKey = `${merchant.key} ${cents} ${wantedCards}`;
+  const shownProvider = shown?.key === shownKey ? shown.provider : null;
+  const sellable = offers.filter(sellsAsMany);
+  const { offer: chosen, waiting: unpriced } = sellerFor(sellable, { shown: shownProvider, preferred: preferredProvider, noPrice, accountUnread });
+  if (!loading && chosen && chosen.provider !== shownProvider) setShown({ key: shownKey, provider: chosen.provider });
+  // The seller wanted before the amount is: the user's pick, else the best of those signed in to, else the best.
+  const firstChoice =
+    unpriced?.provider ??
+    catalogs.find((c) => c.provider === preferredProvider)?.provider ??
+    (catalogs.find((c) => signedIn[c.provider]) ?? catalogs.find((c) => !accountUnread(c.provider)) ?? catalogs[0])?.provider ??
+    null;
+  const pickedProvider = chosen?.provider ?? firstChoice;
+  const expectedProvider = preferredProvider ?? firstChoice;
+  const passedOver = chosen !== null && !sellable.some((o) => o.provider === expectedProvider) ? expectedProvider : null;
+  const listed = [...new Set([...merchantProviders(merchant), ...joinable.map((o) => o.provider), ...(unpriced ? [unpriced.provider] : [])])];
+  const sellers: Seller[] = [
+    ...catalogs.map((catalog) => ({ provider: catalog.provider, catalog, noPrice: noPrice(catalog.provider), signInNeeded: signInNeeded(catalog.provider) })),
+    ...listed
+      .filter((p) => !catalogs.some((c) => c.provider === p) && noPrice(p))
+      .map((provider) => ({ provider, catalog: null, noPrice: noPrice(provider), signInNeeded: signInNeeded(provider) })),
+  ];
   // What the seller says of the card before it is paid: how to use it, its terms.
   const said =
     pickedProvider === "cardsrelay"
@@ -412,32 +476,25 @@ export function PurchasePane({
         ? effectiveBitrefill.country || null
         : cardCountry(merchant, pickedProvider, country, chosen?.provider === "cardsrelay" ? chosen.merchantId : null);
   const providerName = useProviderName();
-  const pickProvider = (provider: ProviderId | null) => {
-    setPreferredChoice(provider === null ? null : { key: merchant.key, provider });
-    setAuthNeeded(null);
-    setError(null);
+  /** What a seller failed to answer is read again when it is picked. */
+  const askAgain = (p: ProviderId) => {
+    if (p !== "bitrefill" && accountFailed(p)) void client.refetchQueries({ queryKey: [REFUSALS[p].key, wallet.walletId, "account"] });
+    if (p === "piggy" && piggyBrandsState === "failed") void client.refetchQueries({ queryKey: ["giftCards", wallet.walletId, "brands"] });
+    const prices = { ctx: ctxSignedIn ? ctxDetailQueries : [], cardsrelay: cardsrelayDetailQueries, piggy: piggyFailed ? [piggyProducts] : [], bitrefill: [bitrefillDetail] }[p];
+    for (const q of prices) if (q.isError) void q.refetch();
   };
-  const altBitrefillOffer =
-    chosen && !chosen.signedIn
-      ? offers.find(
-          (o): o is Extract<(typeof offers)[number], { provider: "bitrefill" }> =>
-            o.provider === "bitrefill" && o.signedIn,
-        ) ?? null
-      : null;
-  const canSwitchBackToBest =
-    preferredProvider !== null && bestOffer !== null && chosen !== null && bestOffer.provider !== chosen.provider;
-
-  useEffect(() => {
-    if (authNeeded === "ctx" && (ctxSignedIn || chosen?.provider !== "ctx")) setAuthNeeded(null);
-    if (authNeeded === "piggy" && (piggySignedIn || chosen?.provider !== "piggy")) setAuthNeeded(null);
-    if (authNeeded === "cardsrelay" && (cardsrelaySignedIn || chosen?.provider !== "cardsrelay")) setAuthNeeded(null);
-  }, [authNeeded, ctxSignedIn, piggySignedIn, cardsrelaySignedIn, chosen?.provider]);
-
-  const needsBitrefillGuestEmail = chosen?.provider === "bitrefill" && !chosen.accountSignedIn;
+  const pickProvider = (provider: ProviderId) => {
+    setPreferredChoice({ key: merchant.key, provider });
+    setShown(null);
+    const offer = offers.find((o) => o.provider === provider);
+    if (offer && !sellsAsMany(offer)) setWanted(null);
+    setError(null);
+    askAgain(provider);
+  };
   const worthCents = (cents ?? 0) * cards;
   const several = useMemo(
-    () => (cents === null || cents <= 0 || cards > 1 || !piggySignedIn || comparingRates ? null : asSeveralCards(cents, bestOffer, products, merchant.piggy?.brand.id ?? null)),
-    [cents, cards, piggySignedIn, comparingRates, bestOffer, products, merchant.piggy?.brand.id],
+    () => (cents === null || cents <= 0 || cards > 1 || !piggySignedIn || comparingRates || unpriced ? null : asSeveralCards(cents, chosen, products, merchant.piggy?.brand.id ?? null)),
+    [cents, cards, piggySignedIn, comparingRates, unpriced, chosen, products, merchant.piggy?.brand.id],
   );
   const paymentCents = chosen === null || chosen.paymentCents === null ? null : chosen.paymentCents * cards;
   useEffect(() => setQuotedShort(null), [cents, cards, chosen?.provider]);
@@ -459,18 +516,25 @@ export function PurchasePane({
   const blocker = quoteBlocker(chosen, {
     busy,
     watchOnly: wallet.watchOnly,
-    comparing: comparingRates,
+    comparing: comparingRates || unpriced?.noPrice === "loading",
     estimatedShort: estimatedShort !== null,
-    guestEmail,
   });
+  const signInFirst = pickedProvider !== null && signInNeeded(pickedProvider);
+  const unanswered = pickedProvider !== null && (unpriced?.noPrice === "failed" || accountFailed(pickedProvider));
+  const accountPending = pickedProvider !== null && accountUnread(pickedProvider) && !unanswered;
+  const blocked = unanswered ? busy : signInFirst ? blocker === "busy" || blocker === "watchOnly" || blocker === "funds" : blocker !== null || !chosen?.signedIn;
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!chosen || cents === null || working.current || blocker !== null) return;
-    if (!chosen.signedIn) {
-      setAuthNeeded(chosen.provider);
-      return;
-    }
+    if (blocked || working.current) return;
+    if (unanswered) return askAgain(pickedProvider);
+    if (!chosen || !withAccount(chosen)) setStep(pickedProvider);
+    else void order(chosen.provider);
+  };
+
+  const order = async (from: ProviderId) => {
+    setStep(null);
+    if (!chosen || chosen.provider !== from || !chosen.signedIn || cents === null || working.current || blocker !== null) return;
     working.current = true;
     setBusy(true);
     setError(null);
@@ -488,15 +552,7 @@ export function PurchasePane({
         setQuotedShort(lacking);
         return;
       }
-      const fallbackKey =
-        chosen.provider === "ctx"
-          ? "giftCards.ctx.providerError"
-          : chosen.provider === "bitrefill"
-            ? "giftCards.bitrefill.providerError"
-            : chosen.provider === "cardsrelay"
-              ? "giftCards.cardsrelay.providerError"
-              : "giftCards.providerError";
-      setError(companyMessage(err, t(fallbackKey)));
+      setError(companyMessage(err, t(PROVIDER_ERROR[chosen.provider])));
     } finally {
       working.current = false;
       setBusy(false);
@@ -533,14 +589,7 @@ export function PurchasePane({
           : cardsrelayAnyFailed && !cardsrelayHasAmounts && ctxOffers.length === 0 && products === null && effectiveBitrefill === null
             ? companyMessage(failedCardsrelayQuery.error, t("giftCards.cardsrelay.providerError"))
             : null;
-  const needsPiggyOnlySignIn =
-    !loading &&
-    !hasFixed &&
-    !hasRange &&
-    merchant.ctx === null &&
-    merchant.cardsrelayOffers.length === 0 &&
-    merchant.piggy !== null &&
-    !piggySignedIn;
+  const needsPiggyOnlySignIn = !loading && !hasFixed && !hasRange && merchant.piggy !== null && merchantProviders(merchant).length === 1 && !piggySignedIn;
   const dashUnavailable =
     !loading &&
     !loadError &&
@@ -551,6 +600,27 @@ export function PurchasePane({
     effectiveBitrefill.inStock &&
     !effectiveBitrefill.supportsDash;
   const elsewhere = alsoAt(merchant);
+  const onlySeller = listed.length === 1 ? listed[0] : null;
+  // What stands over the button while it can't be pressed, or after a press that failed: drawn over the page
+  // (giftCards.css), so it comes and goes without moving anything.
+  const noticeId = useId();
+  const typedWhy = blocker === "amount" && !unpriced && activeMode === "custom" && customInput.trim() !== "" ? amountWhy : null;
+  const notice = busy ? null : error ? (
+    <p className="form-problem" role="alert">{error}</p>
+  ) : short ? (
+    waiting > 0 && coveredWith(short, waiting) ? (
+      <p className="form-problem" role="alert" data-testid="gift-syncing">{t("errors.stillSyncing")}</p>
+    ) : (
+      <InsufficientNote short={short} network={network} />
+    )
+  ) : typedWhy ? (
+    <p className="field-hint" id={noticeId}>{typedWhy}</p>
+  ) : unanswered && !loadError ? (
+    <p className="form-problem" role="alert">{t(PROVIDER_ERROR[pickedProvider])}</p>
+  ) : null;
+  // Only PiggyCards sells several at once; where it may, the row is there before the amount is.
+  const sellsSeveral = (products ?? []).some((p) => p.maxQuantity > 1);
+  const discountBps = chosen?.discountBps ?? null;
   const noStock =
     !loading &&
     !loadError &&
@@ -575,14 +645,11 @@ export function PurchasePane({
         />
         <div className="gift-detail-title-group">
           <h2>{merchant.name}</h2>
-          {pickedProvider !== null ? (
-            <span className="gift-provider-list" data-testid="gift-merchant-providers">
-              <ProviderIdentity provider={pickedProvider} context="soldBy" />
-              <WorksIn country={worksIn} />
-            </span>
-          ) : (
-            <MerchantProviders merchant={merchant} context="soldBy" country={country} />
-          )}
+          <span className="gift-provider-list gift-detail-facts" data-testid="gift-merchant-providers">
+            {/* Of several sellers, the picker names the one chosen. */}
+            {onlySeller && <ProviderIdentity provider={onlySeller} context="soldBy" />}
+            <WorksIn country={pickedProvider === null ? cardCountry(merchant, merchantProviders(merchant)[0], country) : worksIn} />
+          </span>
           {headerDiscountBps > 0 && (
             <span className="gift-discount-pill" data-testid="gift-detail-discount">
               {/* The merchant's best saving, the same before and after a value is picked: the summary
@@ -613,16 +680,22 @@ export function PurchasePane({
       {noStock && <p className="field-hint">{t("giftCards.noProducts")}</p>}
 
       {needsPiggyOnlySignIn && piggyAccount && (
-        <PiggyAccountPanel walletId={wallet.walletId} status={piggyAccount} stored={piggyStored} compact />
+        <ActionBar className="action-bar-inline">
+          <DashButton variant="filledBlue" size="large" className="gift-cta-full" data-testid="gift-sign-in" onClick={() => setStep("piggy")}>
+            {t("giftCards.signInTo", { provider: providerName("piggy") })}
+          </DashButton>
+        </ActionBar>
       )}
 
       {!loading && (hasFixed || hasRange) && (
-        <form className="form-stack" onSubmit={(e) => void submit(e)}>
-          {catalogs.length > 1 && pickedProvider !== null && (
-            <ProviderOfferPicker
-              catalogs={catalogs}
+        <form className="form-stack gift-purchase" onSubmit={submit}>
+          {!onlySeller && pickedProvider !== null && (
+            <ProviderPicker
+              sellers={sellers}
               offers={offers}
               selected={pickedProvider}
+              passedOver={passedOver}
+              passedOverCount={passedOver !== null && offersForOne.some((o) => o.provider === passedOver)}
               cents={cents !== null && cents > 0 ? cents : null}
               several={cards > 1}
               currency={currency}
@@ -630,14 +703,6 @@ export function PurchasePane({
               onSelect={pickProvider}
             />
           )}
-          {joinable.map((o) => (
-            <button key={o.provider} type="button" className="gift-offer is-join" data-testid={`gift-offer-${o.provider}-join`} aria-expanded={joining} onClick={() => setJoining(true)}>
-              <span className="gift-offer-body">
-                <ProviderIdentity provider={o.provider} />
-                <span className="gift-offer-values">{t("giftCards.joinToBuy")}</span>
-              </span>
-            </button>
-          ))}
           {hasFixed && hasRange && (
             <div className="segmented" role="group" aria-label={t("giftCards.value", { currency })} data-testid="gift-amount-mode">
               <button
@@ -785,244 +850,131 @@ export function PurchasePane({
             </FormField>
           )}
 
-          {several && !busy && (
-            <DashButton
-              variant="tintedBlue"
-              size="small"
-              className="gift-cta-full"
-              data-testid="gift-buy-several"
-              onClick={() => {
-                userPickedMode.current = true;
-                setMode("fixed");
-                setFixedCents(several.cents);
-                setWanted(several);
-                pickProvider("piggy");
-              }}
-            >
-              {t("giftCards.buySeveral", { cards: cardsMoney(several.count, several.cents, currency), total: formatMoney(several.paymentCents, currency) })}
-            </DashButton>
-          )}
-
-          {chosen && cents !== null && (
-            <>
-              {maxCards > 1 && (
+          {sellsSeveral && (
+            <div className="gift-several-slot">
+              {several && !busy ? (
+                <DashButton
+                  variant="tintedBlue"
+                  size="small"
+                  className="gift-cta-full"
+                  data-testid="gift-buy-several"
+                  onClick={() => {
+                    userPickedMode.current = true;
+                    if (activeMode === "custom") setCustomInput(formatPlainAmount(several.cents, currency));
+                    else setFixedCents(several.cents);
+                    pickProvider("piggy");
+                    setWanted(several);
+                  }}
+                >
+                  {t("giftCards.buySeveral", { cards: cardsMoney(several.count, several.cents, currency), total: formatMoney(several.paymentCents, currency) })}
+                </DashButton>
+              ) : (
                 <Stepper
                   title={t("giftCards.numberOfCards")}
-                  note={t("giftCards.mostCards", { max: maxCards })}
+                  note={cents === null ? NO_NOTE : t("giftCards.mostCards", { max: maxCards })}
                   value={cards}
                   min={1}
                   max={maxCards}
-                  disabled={busy}
+                  disabled={busy || cents === null}
                   onChange={(n) => {
-                    setWanted({ cents, count: n });
+                    setWanted({ cents: cents!, count: n });
                     setError(null);
                   }}
                   testId="gift-quantity"
                 />
               )}
-              <dl className="gift-summary" data-testid="gift-summary">
-                <div className="gift-summary-row">
-                  <dt>{t("giftCards.cardValue")}</dt>
-                  <dd>{cardsMoney(cards, cents, currency)}</dd>
-                </div>
-                <QuoteProviderRow offer={chosen} />
-                {chosen.discountBps !== null && chosen.discountBps > 0 && (
-                  <div className="gift-summary-row is-discount">
-                    <dt>{t("giftCards.discountRow", { percent: formatDiscountBps(chosen.discountBps) })}</dt>
-                    <dd>{MINUS}{formatMoney(paymentCents !== null ? Math.max(0, worthCents - paymentCents) : savingsCents(worthCents, chosen.discountBps), currency)}</dd>
-                  </div>
-                )}
-                {chosen.discountBps !== null && chosen.discountBps < 0 && paymentCents !== null && paymentCents > worthCents && (
-                  <div className="gift-summary-row is-fee" data-testid="gift-fee-row">
-                    <dt>{t("giftCards.feeRow", { percent: formatDiscountBps(chosen.discountBps) })}</dt>
-                    <dd>+{formatMoney(paymentCents - worthCents, currency)}</dd>
-                  </div>
-                )}
-                {paymentCents !== null ? (
-                  <div className="gift-summary-row is-total">
-                    <dt>{t("giftCards.youPayApprox")}</dt>
-                    <dd>{formatMoney(paymentCents, currency)}</dd>
-                  </div>
-                ) : (
-                  <div className="gift-summary-row" data-testid="gift-estimate-unavailable">
-                    <dt>{t("giftCards.youPayApprox")}</dt>
-                    <dd className="field-hint">{t("giftCards.bitrefill.estimateUnavailable")}</dd>
-                  </div>
-                )}
-              </dl>
-
-              {offers.length > 1 &&
-                !comparingRates &&
-                !comparisonIncomplete &&
-                preferredProvider === null &&
-                offers.every((o) => o.discountBps !== null) && (
-                <div className="gift-provider-note" data-testid="gift-provider-note" data-provider={chosen.provider}>
-                  <ProviderIdentity provider={chosen.provider} />
-                  <p>{t("giftCards.bestRateSelected")}</p>
-                </div>
-              )}
-              {preferredProvider !== null && chosen.provider !== preferredProvider && (
-                <p className="field-hint" role="status" data-testid="gift-preferred-unavailable">
-                  {t("giftCards.preferredUnavailable", { preferred: providerName(preferredProvider), provider: providerName(chosen.provider) })}
-                </p>
-              )}
-              {comparisonIncomplete && (
-                <p className="field-hint" role="status" data-testid="gift-comparison-incomplete">
-                  {t("giftCards.comparisonIncomplete")}
-                </p>
-              )}
-
-              {needsBitrefillGuestEmail && (
-                <div className="gift-guest-email" data-testid="bitrefill-guest-email">
-                  <FormField
-                    label={t("giftCards.bitrefill.receiptEmail")}
-                    hint={t("giftCards.bitrefill.receiptEmailHint")}
-                  >
-                    {(p) => (
-                      <input
-                        {...p}
-                        type="email"
-                        required
-                        maxLength={254}
-                        autoComplete="email"
-                        value={guestEmail}
-                        data-testid="bitrefill-guest-email-input"
-                        onChange={(e) => {
-                          guestEmailTouched.current = true;
-                          setGuestEmail(e.target.value);
-                          setError(null);
-                        }}
-                      />
-                    )}
-                  </FormField>
-                  {bitrefillAccount && (
-                    bitrefillAuth.signingIn ? (
-                      <div className="gift-inline-signin-row">
-                        <p className="field-hint" role="status">{t("giftCards.bitrefill.signingIn")}</p>
-                        <DashButton
-                          variant="tintedGray"
-                          size="small"
-                          data-testid="bitrefill-cancel-sign-in"
-                          onClick={bitrefillAuth.cancelSignIn}
-                        >
-                          {t("giftCards.bitrefill.cancelSignIn")}
-                        </DashButton>
-                      </div>
-                    ) : (
-                      <DashButton
-                        variant="tintedBlue"
-                        size="small"
-                        className="gift-inline-signin-btn"
-                        disabled={bitrefillAuth.busy}
-                        data-testid="bitrefill-inline-signin"
-                        onClick={() => void bitrefillAuth.startSignIn()}
-                      >
-                        {t("giftCards.bitrefill.signInInstead")}
-                      </DashButton>
-                    )
-                  )}
-                  {bitrefillAuth.error && <p className="form-problem" role="alert">{bitrefillAuth.error}</p>}
-                </div>
-              )}
-            </>
-          )}
-
-          {wallet.watchOnly && <p className="field-hint">{t("giftCards.watchOnly")}</p>}
-          {short && !busy && (waiting > 0 && coveredWith(short, waiting) ? <p className="form-problem" role="alert" data-testid="gift-syncing">{t("errors.stillSyncing")}</p> : <InsufficientNote short={short} network={network} />)}
-          {error && <p className="form-problem" role="alert">{error}</p>}
-
-          {(said?.instructions || said?.terms) && (
-            <div className="gift-card-texts" data-testid="gift-card-texts">
-              {said.instructions && <TextRow label={t("giftCards.howToUse")} text={said.instructions} links={said.links} testId="gift-buy-how" sheetTestId="gift-buy-how-sheet" />}
-              {said.terms && <TextRow label={t("giftCards.cardTerms")} text={said.terms} links={said.links} testId="gift-buy-terms" sheetTestId="gift-buy-terms-sheet" />}
             </div>
           )}
 
-          <ActionBar className="action-bar-inline">
-          <DashButton
-            type="submit"
-            variant="filledBlue"
-            size="large"
-            className="gift-cta-full"
-            disabled={blocker !== null}
-            why={
-              blocker === "receipt"
-                ? t("giftCards.bitrefill.receiptEmailRequired")
-                : blocker === "amount" && activeMode === "custom" && customInput.trim() !== ""
-                  ? amountWhy ?? undefined
-                  : undefined
-            }
-            data-testid="gift-quote-submit"
-          >
-            {busy ? t("giftCards.gettingQuote") : blocker === "comparing" ? t("giftCards.comparingRates") : t("giftCards.quote")}
-          </DashButton>
-          </ActionBar>
-          {chosen && comparingRates && <p className="field-hint" role="status">{t("giftCards.comparingRates")}</p>}
-          {altBitrefillOffer && !busy && (
-            <DashButton
-              variant="tintedGray"
-              size="small"
-              className="gift-cta-full"
-              data-testid="gift-switch-bitrefill-guest"
-              onClick={() => pickProvider("bitrefill")}
-            >
-              {altBitrefillOffer.accountSignedIn
-                ? altBitrefillOffer.paymentCents !== null
-                  ? t("giftCards.bitrefill.buyAccountAt", {
-                      total: formatMoney(altBitrefillOffer.paymentCents, altBitrefillOffer.currency),
-                    })
-                  : t("giftCards.bitrefill.buyAccount")
-                : altBitrefillOffer.paymentCents !== null
-                  ? t("giftCards.bitrefill.buyGuestAt", {
-                      total: formatMoney(altBitrefillOffer.paymentCents, altBitrefillOffer.currency),
-                    })
-                  : t("giftCards.bitrefill.buyGuest")}
-            </DashButton>
-          )}
-          {canSwitchBackToBest && !busy && (
-            <DashButton
-              variant="tintedBlue"
-              size="small"
-              className="gift-inline-signin-btn"
-              data-testid="gift-switch-best-offer"
-              onClick={() => pickProvider(null)}
-            >
-              {t("giftCards.bitrefill.switchBackToBest")}
-            </DashButton>
-          )}
+          {/* Every row from the start, its value to come: the amount fills them in and moves nothing. */}
+          <dl className="gift-summary" data-testid="gift-summary">
+            <div className="gift-summary-row">
+              <dt>{t("giftCards.cardValue")}</dt>
+              <dd>{chosen && cents !== null ? cardsMoney(cards, cents, currency) : NO_VALUE}</dd>
+            </div>
+            {pickedProvider !== null && <QuoteProviderRow provider={pickedProvider} />}
+            {discountBps !== null && discountBps > 0 ? (
+              <div className="gift-summary-row is-discount">
+                <dt>{t("giftCards.discountRow", { percent: formatDiscountBps(discountBps) })}</dt>
+                <dd>{MINUS}{formatMoney(paymentCents !== null ? Math.max(0, worthCents - paymentCents) : savingsCents(worthCents, discountBps), currency)}</dd>
+              </div>
+            ) : discountBps !== null && discountBps < 0 && paymentCents !== null && paymentCents > worthCents ? (
+              <div className="gift-summary-row is-fee" data-testid="gift-fee-row">
+                <dt>{t("giftCards.feeRow", { percent: formatDiscountBps(discountBps) })}</dt>
+                <dd>+{formatMoney(paymentCents - worthCents, currency)}</dd>
+              </div>
+            ) : (
+              <div className="gift-summary-row">
+                <dt>{t("giftCards.discount")}</dt>
+                <dd>{NO_VALUE}</dd>
+              </div>
+            )}
+            {chosen && paymentCents === null ? (
+              <div className="gift-summary-row is-total" data-testid="gift-estimate-unavailable">
+                <dt>{t("giftCards.youPayApprox")}</dt>
+                <dd>{t("giftCards.bitrefill.estimateUnavailable")}</dd>
+              </div>
+            ) : (
+              <div className="gift-summary-row is-total">
+                <dt>{t("giftCards.youPayApprox")}</dt>
+                <dd>{paymentCents !== null ? formatMoney(paymentCents, currency) : NO_VALUE}</dd>
+              </div>
+            )}
+          </dl>
+
+          {wallet.watchOnly && <p className="field-hint">{t("giftCards.watchOnly")}</p>}
+
+          <div className="gift-buy-action">
+            <ActionBar className="action-bar-inline">
+              <DashButton
+                type="submit"
+                variant="filledBlue"
+                size="large"
+                className="gift-cta-full"
+                disabled={blocked}
+                why={typedWhy}
+                whyId={noticeId}
+                data-testid="gift-quote-submit"
+              >
+                {busy
+                  ? t("giftCards.gettingQuote")
+                  : unanswered
+                    ? t("giftCards.retry")
+                    : signInFirst
+                      ? t("giftCards.signInTo", { provider: providerName(pickedProvider!) })
+                      : (blocker === "comparing" || accountPending) && cents !== null
+                        ? t("giftCards.comparingRates")
+                        : t("giftCards.quote")}
+              </DashButton>
+              {notice && <div className="gift-notice" data-testid="gift-notice">{notice}</div>}
+            </ActionBar>
+          </div>
         </form>
       )}
 
-      {authNeeded === "ctx" && ctxAccount && !ctxSignedIn && (
-        <CtxAccountPanel
+      {step !== null && (
+        <SellerStepSheet
+          provider={step}
           walletId={wallet.walletId}
-          status={ctxAccount}
-          compact
-          onSignedIn={() => setAuthNeeded(null)}
+          accounts={accounts}
+          piggyStored={piggyStored}
+          guestEmail={guestEmail}
+          onGuestEmail={(email) => {
+            guestEmailTouched.current = true;
+            setGuestEmail(email);
+          }}
+          onGuest={() => void order("bitrefill")}
+          onClose={() => setStep(null)}
         />
       )}
-
-      {authNeeded === "cardsrelay" && cardsrelayAccount && !cardsrelaySignedIn && (
-        <CardsRelayAccountPanel
-          walletId={wallet.walletId}
-          status={cardsrelayAccount}
-          compact
-          onSignedIn={() => setAuthNeeded(null)}
-        />
-      )}
-
-      {(authNeeded === "piggy" || (joining && joinable.length > 0)) && piggyAccount && !piggySignedIn && (
-        <div ref={joinPanel}>
-          <PiggyAccountPanel
-            walletId={wallet.walletId}
-            status={piggyAccount}
-            stored={piggyStored}
-            compact
-            onSignedIn={() => setAuthNeeded(null)}
-          />
+      {!loading && details}
+      {/* Last: they are the chosen seller's, and another seller has other ones or none. */}
+      {!loading && (said?.instructions || said?.terms) && (
+        <div className="gift-card-texts" data-testid="gift-card-texts">
+          {said.instructions && <TextRow label={t("giftCards.howToUse")} text={said.instructions} links={said.links} testId="gift-buy-how" sheetTestId="gift-buy-how-sheet" />}
+          {said.terms && <TextRow label={t("giftCards.cardTerms")} text={said.terms} links={said.links} testId="gift-buy-terms" sheetTestId="gift-buy-terms-sheet" />}
         </div>
       )}
-      {details}
     </aside>
   );
 }
