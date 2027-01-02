@@ -944,7 +944,7 @@ fn an_earlier_passphrase_and_an_earlier_vault_give_no_free_guesses() {
     );
     demo.ok(
         "remove_wallet",
-        json!({ "walletId": wallet, "grantId": grant["id"] }),
+        json!({ "walletId": wallet, "grantId": grant["id"], "accounts": [] }),
     );
     demo.ok("destroy_vault", json!({ "credential": pw("old") }));
     demo.ok("create_vault", json!({ "passphrase": "next" }));
@@ -985,7 +985,7 @@ fn a_listed_backup_brings_a_removed_wallet_back() {
         }
         demo.ok(
             "remove_wallet",
-            json!({ "walletId": wallet, "grantId": grant["id"] }),
+            json!({ "walletId": wallet, "grantId": grant["id"], "accounts": [] }),
         );
         removed_at.set(now());
     };

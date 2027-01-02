@@ -55,15 +55,38 @@ impl Fx {
         String::from_utf8(secret.mnemonic.to_vec()).unwrap()
     }
 
+    /// Removes `id` as a screen that shows its accounts does.
     fn remove(&self, id: WalletId) -> Result<(), EngineError> {
+        let named = (self.s.wallet_infos().unwrap().iter())
+            .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
+            .map(|w| w.wallet_id)
+            .collect();
+        self.remove_naming(id, named, PASS)
+    }
+
+    fn remove_naming(
+        &self,
+        id: WalletId,
+        named: Vec<WalletId>,
+        pass: &[u8],
+    ) -> Result<(), EngineError> {
         let wipe = (self.s.vault())
             .authorize(
                 GrantPurpose::Wipe,
                 Some(&id.0),
-                Credential::Passphrase(PASS),
+                Credential::Passphrase(pass),
             )
             .unwrap();
-        self.engine.block_on(self.s.remove_wallet(id, wipe.id))
+        (self.engine).block_on(self.s.remove_wallet_and_accounts(id, wipe.id, named))
+    }
+
+    /// "Forgot passphrase" with `phrase`, the one of `wallet`: every other
+    /// wallet loses its keys. The passphrase is "new" from then on.
+    fn recover(&self, wallet: WalletId, phrase: &str) -> Vec<[u8; 32]> {
+        let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
+        (self.engine)
+            .block_on((self.s).recover_vault(wallet.0, words(phrase), words(""), words("new")))
+            .unwrap()
     }
 
     /// Only `ids` count as read through from now on.
@@ -293,6 +316,8 @@ fn an_account_is_read_through_only_with_every_answer() {
     assert!(!read_to_now(Some(9), None, Some(&absent)));
     assert!(!read_to_now(Some(9), Some(8), Some(&absent)));
     assert!(!read_to_now(Some(9), Some(9), None));
+    let ready = DashPayStatus::Ready { main: "a".into() };
+    assert!(read_to_now(Some(9), Some(9), Some(&ready)));
     for reason in [
         NoIdentityReason::WatchOnly,
         NoIdentityReason::WaitingForSync,
@@ -363,6 +388,55 @@ fn a_wallet_goes_with_its_accounts() {
     );
 }
 
+/// Nobody's keys go unnamed: a list that isn't exactly the accounts there are,
+/// an old screen's empty one too, refuses the removal before anything changes.
+#[test]
+fn a_wallet_with_accounts_goes_only_when_each_was_named() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    let (first, second) = (fx.add(wallet).unwrap(), fx.add(wallet).unwrap());
+    for named in [
+        vec![],
+        vec![first],
+        vec![first, second, other],
+        vec![first, other],
+    ] {
+        assert!(matches!(
+            fx.remove_naming(wallet, named, PASS),
+            Err(EngineError::AccountsChanged)
+        ));
+        assert_eq!(fx.listed(), [wallet, other, first, second]);
+        assert_eq!(fx.s.vault().status().wallets_with_secrets.len(), 4);
+    }
+    fx.remove_naming(wallet, vec![second, first], PASS).unwrap();
+    assert_eq!(fx.listed(), [other]);
+}
+
+/// Without its wallet's phrase here an account is a wallet of its own: the
+/// wallet goes, and the account stays with its keys.
+#[test]
+fn a_wallet_without_its_phrase_goes_without_its_accounts() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    let account = fx.add(wallet).unwrap();
+    let file = fx.dir.path().join("a.dwbackup");
+    (fx.engine
+        .block_on(fx.s.backup_wallet(account, file.clone(), None)))
+    .unwrap();
+    assert_eq!(fx.recover(other, LEGAL).len(), 2);
+    let pass = Some(Zeroizing::new(PASS.to_vec()));
+    (fx.engine.block_on(fx.s.restore_backup(file, pass))).unwrap();
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+    assert_eq!(fx.link(account), None, "a wallet of its own");
+
+    fx.remove_naming(wallet, vec![], b"new").unwrap();
+    assert!(!fx.listed().contains(&wallet));
+    assert!(fx.listed().contains(&account));
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+}
+
 /// An account whose removal fails keeps its wallet, and the next try ends it.
 #[test]
 fn a_failed_account_removal_keeps_the_wallet() {
@@ -422,6 +496,53 @@ fn accounts_get_their_keys_back_with_their_wallets_phrase() {
     assert_eq!(fx.import(ABANDON).unwrap(), wallet);
     assert!(fx.s.vault().has_wallet_secret(&account.0));
     assert_eq!(fx.link(account), Some((wallet, 1)));
+}
+
+/// A closed account can't get its keys back. That keeps no other from theirs,
+/// and "Add account" says which one is closed until it is open.
+#[test]
+fn a_closed_account_without_keys_keeps_no_other_from_theirs() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    let (first, second) = (fx.add(wallet).unwrap(), fx.add(wallet).unwrap());
+    (fx.engine.block_on(fx.s.unload_wallet(first))).unwrap();
+    assert_eq!(fx.recover(other, LEGAL).len(), 3);
+    assert_eq!(fx.import(ABANDON).unwrap(), wallet);
+    assert!(!fx.s.vault().has_wallet_secret(&first.0));
+    assert!(fx.s.vault().has_wallet_secret(&second.0));
+    assert!(matches!(
+        fx.add(wallet),
+        Err(EngineError::AccountClosed(id)) if id == first.to_string()
+    ));
+    (fx.engine.block_on(fx.s.load_wallet(first))).unwrap();
+    assert_eq!(fx.add(wallet).unwrap(), first);
+    assert!(fx.s.vault().has_wallet_secret(&first.0));
+}
+
+/// "Add account" gives one that is here its keys back, and doesn't make it an
+/// account when the wallet's phrase would not bring back all of it.
+#[test]
+fn an_account_with_accounts_of_its_own_gets_its_keys_back_unlinked() {
+    let source = Fx::new();
+    let parent = source.import(ABANDON).unwrap();
+    let words = source.phrase_at(parent, 1);
+
+    let fx = Fx::new();
+    let account = fx.import(&words).unwrap();
+    fx.add(account).unwrap();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    assert_eq!(fx.link(account), None);
+    (fx.engine.block_on(fx.s.unload_wallet(account))).unwrap();
+    assert_eq!(fx.recover(other, LEGAL).len(), 3);
+    assert_eq!(fx.import(ABANDON).unwrap(), wallet);
+    (fx.engine.block_on(fx.s.load_wallet(account))).unwrap();
+    assert!(!fx.s.vault().has_wallet_secret(&account.0));
+
+    assert_eq!(fx.add(wallet).unwrap(), account);
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+    assert_eq!(fx.link(account), None);
 }
 
 /// A new passphrase set with the wallet's own phrase keeps its accounts.

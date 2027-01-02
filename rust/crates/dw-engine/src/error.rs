@@ -84,6 +84,10 @@ pub enum EngineError {
     /// The wallet has as many accounts as it can.
     #[error("the wallet has all its accounts")]
     AccountLimit,
+    /// The wallet has other accounts than the caller named to the user, which
+    /// its removal would take along.
+    #[error("the wallet's accounts are not the ones that were named")]
+    AccountsChanged,
     /// The call needs this account of the wallet open.
     #[error("account {0} is closed")]
     AccountClosed(String),
@@ -274,6 +278,7 @@ impl EngineError {
             EngineError::EmptyAccounts => "empty_accounts",
             EngineError::AccountsNotSynced => "accounts_not_synced",
             EngineError::AccountLimit => "account_limit",
+            EngineError::AccountsChanged => "accounts_changed",
             EngineError::AccountClosed(_) => "account_closed",
             EngineError::Wallet(_) => "wallet",
             EngineError::Sdk(_) => "sdk",

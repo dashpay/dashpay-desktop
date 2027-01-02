@@ -2752,7 +2752,7 @@ mod tests {
         let started = Instant::now();
         demo.ok(
             "remove_wallet",
-            serde_json::json!({ "walletId": a, "grantId": wipe["id"] }),
+            serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
         );
         assert!(started.elapsed() < Duration::from_secs(2));
 
@@ -3669,7 +3669,7 @@ mod tests {
             );
             demo.ok(
                 "remove_wallet",
-                serde_json::json!({ "walletId": a, "grantId": wipe["id"] }),
+                serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
             );
             host.disconnect(&session, &client, &topic(3)).await.unwrap();
             let mut store = host.store.lock(&session, Some(&client)).await.unwrap();
@@ -3726,7 +3726,7 @@ mod tests {
         );
         demo.ok(
             "remove_wallet",
-            serde_json::json!({ "walletId": a, "grantId": wipe["id"] }),
+            serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
         );
         assert!(!state_path(&session, &parse_wallet_id(a).unwrap()).exists());
         assert_eq!(saved(&session, b), Some(vec![topic(2)]));

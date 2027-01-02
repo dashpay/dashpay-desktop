@@ -815,10 +815,16 @@ fn shown(
 /// lets the next account be added (docs/design/ACCOUNTS.md §4).
 #[test]
 fn an_accounts_identity_is_found_and_lets_the_next_be_added() {
-    for (identities, used) in [(vec![(ALICE, 0)], true), (vec![], false)] {
+    // At index 5 a restore's search ends before it, so it is no evidence.
+    for (index, used) in [
+        (Some(0), true),
+        (Some(4), true),
+        (Some(5), false),
+        (None, false),
+    ] {
         let dir = dw_testutil::private_tempdir();
         let platform = Arc::new(Platform {
-            identities,
+            identities: index.map(|index| (ALICE, index)).into_iter().collect(),
             ..Platform::default()
         });
         let (engine, s) = session(dir.path(), platform);
@@ -832,7 +838,7 @@ fn an_accounts_identity_is_found_and_lets_the_next_be_added() {
                 StartupStatus::Ready | StartupStatus::NoIdentity
             )
         });
-        assert_eq!(!shown(&s, accounts[2]).is_empty(), used);
+        assert_eq!(shown(&s, accounts[2]).is_empty(), index.is_none());
         let next = add();
         match used {
             true => assert!(next.is_ok(), "{next:?}"),

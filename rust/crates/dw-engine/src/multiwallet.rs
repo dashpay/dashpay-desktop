@@ -307,7 +307,7 @@ impl NetworkSession {
                 let stored = self.hub.name_of(&id);
                 let is_loaded = loaded.contains(&id.0);
                 let trezor = !self.vault.has_wallet_secret(&id.0) && self.paired_trezor(id);
-                let account = crate::accounts::account_of(&live.appdb, id).ok().flatten();
+                let account = self.account_shown(&live.appdb, id);
                 WalletLoadState {
                     account,
                     name: stored

@@ -402,7 +402,8 @@ or excluded with a reason (`rust/crates/dw-app/src/coverage.rs`).
 | `NetworkSession::recover_vault` | dw-engine/src/keys.rs | `recover_with_device`, `recover_with_mnemonic`, `recover_with_pin` |
 | `NetworkSession::relock_after` | dw-engine/src/keys.rs | `unlock_for` |
 | `NetworkSession::relock_pending` | dw-engine/src/keys.rs | `relock_pending` |
-| `NetworkSession::remove_wallet` | dw-engine/src/wallets.rs | `remove_wallet` |
+| `NetworkSession::remove_wallet` | dw-engine/src/wallets.rs | excluded (vault): internal: `remove_wallet_and_accounts` for a wallet without accounts |
+| `NetworkSession::remove_wallet_and_accounts` | dw-engine/src/wallets.rs | `remove_wallet` |
 | `NetworkSession::rename_wallet` | dw-engine/src/wallets.rs | `rename_wallet` |
 | `NetworkSession::rescan` | dw-engine/src/sync.rs | `rescan` |
 | `NetworkSession::rescan_progress` | dw-engine/src/tools.rs | `rescan_progress` |

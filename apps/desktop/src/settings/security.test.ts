@@ -10,6 +10,7 @@ import { installFixture, type FixtureHandle } from "../fixture";
 import { FIXTURE_PASSPHRASE as PASS, SECOND_WALLET_ID, type ScenarioName } from "../fixture/scenarios";
 import { LockText } from "../onboarding/lock";
 import { WRONG_PASSPHRASE } from "../onboarding/model";
+import { appError } from "../onboarding/testWorld";
 import { PassphraseText } from "../onboarding/passphrase";
 import { DEFAULT_PREFS, ui } from "../app/ui";
 import { noteFunded } from "../app/backupReminder";
@@ -389,6 +390,32 @@ describe("wipe", () => {
     expect(model.step).toBe("stopped");
     expect(model.error).toMatch(/Nothing was deleted\.$/);
     expect(fixture.calls).not.toContain("remove_wallet");
+    expect(fixture.world.wallets).toHaveLength(2);
+  });
+
+  it("removes a wallet after its accounts, though the list has it first", async () => {
+    install("two-wallets");
+    const model = await wipeReady();
+    const [wallet, account] = fixture.world.wallets.map((w) => w.summary.walletId);
+    const remove = b.removeWallet.bind(b);
+    const asked: string[] = [];
+    vi.spyOn(b, "removeWallet").mockImplementation(async (id, grant, accounts) => {
+      asked.push(id);
+      if (id === wallet && fixture.world.wallets.some((w) => w.summary.walletId === account)) throw appError("accounts_changed");
+      return remove(id, grant, accounts);
+    });
+    await model.wipe(PASS);
+    expect(asked).toEqual([wallet, account, wallet]);
+    expect(model.step).toBe("done");
+    expect(fixture.world.wallets).toEqual([]);
+  });
+
+  it("stops when a wallet's accounts are not in the list", async () => {
+    install("two-wallets");
+    const model = await wipeReady();
+    vi.spyOn(b, "removeWallet").mockRejectedValue(appError("accounts_changed"));
+    await model.wipe(PASS);
+    expect(model.step).toBe("stopped");
     expect(fixture.world.wallets).toHaveLength(2);
   });
 

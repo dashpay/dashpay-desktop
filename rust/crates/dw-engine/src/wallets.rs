@@ -5,6 +5,7 @@
 //! dw-appdb at open, balances and scan heights kept from wallet events, the
 //! vault's in-memory record index.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dw_vault::GrantKind;
@@ -205,8 +206,7 @@ impl NetworkSession {
             trezor: !has_secret && self.paired_trezor(id),
             // A wallet imported from a raw seed has keys but no phrase.
             has_mnemonic: self.vault.has_wallet_mnemonic(&id.0),
-            account: (live.as_ref().ok())
-                .and_then(|live| crate::accounts::account_of(&live.appdb, id).ok().flatten()),
+            account: (live.as_ref().ok()).and_then(|live| self.account_shown(&live.appdb, id)),
             legacy_issued: live.as_ref().map_or(true, |live| {
                 live.appdb
                     .setting(&scope, crate::compat::ISSUED_SETTING)
@@ -424,17 +424,35 @@ impl NetworkSession {
     /// open wallet (the one the app shows next) is put on it. If that
     /// transaction fails, the list is stored on its own, and kept in memory
     /// even if that fails too (logged).
-    /// A wallet's accounts go with it, before it, under its grant: a stop in
-    /// between leaves the wallet, whose phrase holds them all, and removing
-    /// it again goes on. One that is closed or held refuses the removal
-    /// before anything changes (`AccountClosed`, `ShieldedSpendHeld`).
     /// `WalletRemoved` is
     /// sent once the wallet's rows are gone. The removal holds the wallet's
     /// barrier throughout, so a lease begun meanwhile finds no wallet.
+    ///
+    /// For a wallet without accounts: one with accounts refuses, as nobody
+    /// was told of them ([`Self::remove_wallet_and_accounts`]).
     pub async fn remove_wallet(
         self: &Arc<Self>,
         id: WalletId,
         grant_id: String,
+    ) -> Result<(), EngineError> {
+        self.remove_wallet_and_accounts(id, grant_id, Vec::new())
+            .await
+    }
+
+    /// [`Self::remove_wallet`], with the wallet's accounts: before it, under
+    /// its grant. A stop in between leaves the wallet, whose phrase holds
+    /// them all, and removing it again goes on. An account whose wallet's
+    /// phrase isn't here is a wallet of its own, and stays.
+    ///
+    /// `named`: the accounts the caller told the user of. Any other set than
+    /// what is found under the lifecycle lock refuses the removal before
+    /// anything changes (`AccountsChanged`), as does an account that is
+    /// closed or held (`AccountClosed`, `ShieldedSpendHeld`).
+    pub async fn remove_wallet_and_accounts(
+        self: &Arc<Self>,
+        id: WalletId,
+        grant_id: String,
+        named: Vec<WalletId>,
     ) -> Result<(), EngineError> {
         let this = Arc::clone(self);
         self.on_runtime(async move {
@@ -450,7 +468,14 @@ impl NetworkSession {
                     .check_grant(&grant_id, GrantKind::Wipe, Some(&id.0))?;
             }
             let mut wipe = Wipe::new(id, grant_id);
-            let accounts = this.accounts_of(id)?;
+            let accounts = match this.vault.has_wallet_mnemonic(&id.0) {
+                true => this.accounts_of(id)?,
+                false => Vec::new(),
+            };
+            let found: BTreeSet<WalletId> = accounts.iter().map(|(_, account)| *account).collect();
+            if found != named.into_iter().collect() {
+                return Err(EngineError::AccountsChanged);
+            }
             for (_, account) in &accounts {
                 this.require_wallet(account)
                     .map_err(|_| EngineError::AccountClosed(account.to_string()))?;

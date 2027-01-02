@@ -355,7 +355,7 @@ export class RemoveWalletModel extends Model {
     this.step = "working";
     this.changed();
     try {
-      await this.api.removeWallet(this.walletId, grant);
+      await this.api.removeWallet(this.walletId, grant, []);
       forgetWalletLocalState(this.walletId);
       this.step = "done";
     } catch (e) {

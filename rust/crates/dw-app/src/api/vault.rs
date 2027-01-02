@@ -42,6 +42,10 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "dwcli only, until the app has its screens (docs/design/ACCOUNTS.md)",
     ),
     (
+        "NetworkSession::remove_wallet",
+        "internal: `remove_wallet_and_accounts` for a wallet without accounts",
+    ),
+    (
         "NetworkSession::account_wallets",
         "internal: an account's phrase backup fact is its wallet's",
     ),
