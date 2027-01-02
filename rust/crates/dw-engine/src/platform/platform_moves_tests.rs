@@ -2336,6 +2336,37 @@ fn a_fall_doubts_a_proof_that_may_be_behind_a_fund() {
     }
 }
 
+/// What one fund takes over of a pending one's rise comes off its oldest claims,
+/// which add up to what it absorbed.
+#[test]
+fn a_rise_taken_over_leaves_the_newest_claims() {
+    let fund = || FundRecord::pending(beside_lock(), String::new(), 196);
+    let claims = vec![
+        Claim { at: 1, credits: 98 },
+        Claim {
+            at: 2,
+            credits: 100,
+        },
+    ];
+    for (unseen, left) in [(96, [(1, 2), (2, 100)].as_slice()), (150, &[(2, 48)])] {
+        let mut pending = FundRecord {
+            absorbed: 198,
+            claims: claims.clone(),
+            ..fund()
+        };
+        let mut done = FundRecord {
+            unseen,
+            state: PlatformActivityState::Done,
+            ..fund()
+        };
+        done.read_as(&mut pending);
+        assert_eq!((done.unseen, done.absorbed), (0, unseen));
+        assert_eq!(pending.absorbed, 198 - unseen);
+        let claims: Vec<_> = pending.claims.iter().map(|c| (c.at, c.credits)).collect();
+        assert_eq!(claims, left);
+    }
+}
+
 /// What an address is taken to hold without its moves, of 1,000 they were planned
 /// on and 900 to 950 taken, 980 with a fee above the planned one.
 #[test]

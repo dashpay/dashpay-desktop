@@ -887,6 +887,33 @@ fn a_fall_a_node_behind_does_not_show_is_read_later() {
     assert_eq!(rows_of(&w, a), (10 * DASH, 0));
 }
 
+/// A little comes, a move is made and a fund added. Restarted, a node behind both
+/// shows a rise by that little: it is not the fund's, which is not received later.
+#[test]
+fn a_node_behind_a_move_and_a_fund_reads_neither() {
+    for came in [DASH / 20, DASH, 3 * DASH] {
+        let (mut w, a) = listed_with_ten();
+        let hold = w.fund_of(1, a, 2 * DASH);
+        w.net.fund(a, came);
+        let behind = w.platform();
+        let five = WithdrawAmount::Credits { credits: 5 * DASH };
+        w.move_to(five, &w.to, &w.f.grant(6 * DASH)).unwrap();
+        w.net.fund(a, 2 * DASH);
+        w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+        w.net.tick();
+        let now = w.platform();
+        drop(hold);
+        w.reopen();
+        w.answered_at(behind.0, &behind.1);
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{came}, behind");
+        w.answered_at(now.0, &now.1);
+        for _ in 0..2 {
+            assert_eq!(rows_of(&w, a), (10 * DASH + came, 0), "{came}");
+            w.net.tick();
+        }
+    }
+}
+
 /// A move of a day ago is read now, by a node behind a fund just applied: the
 /// address waits no longer for the move, and the fund is not received later.
 #[test]

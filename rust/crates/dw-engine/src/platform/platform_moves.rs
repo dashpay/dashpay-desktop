@@ -564,6 +564,7 @@ impl FundRecord {
 
     /// Takes what a `pending` fund of its address read for what is still to be
     /// read of it: either may have made that rise, and the other one's comes yet.
+    /// Its oldest claims go, as a `FromShielded` record takes only later ones.
     fn read_as(&mut self, pending: &mut Self) {
         let n = self.unseen.min(pending.absorbed);
         self.unseen -= n;
@@ -571,7 +572,7 @@ impl FundRecord {
         pending.absorbed -= n;
         let claimed: u64 = pending.claims.iter().map(|c| c.credits).sum();
         let mut over = claimed.saturating_sub(pending.absorbed);
-        for claim in pending.claims.iter_mut().rev() {
+        for claim in &mut pending.claims {
             let less = over.min(claim.credits);
             claim.credits -= less;
             over -= less;
@@ -4150,12 +4151,15 @@ async fn observe(
         let mut falls = Fall::to_read(moves, seen, baseline.as_ref());
         let recent = |at: u64| unix_now().saturating_sub(at) < FUND_WAIT_SECS;
         // A proof from before a done move is not compared for an address the
-        // baseline does not list: it shows what the move took as still there.
+        // baseline does not list, or with an applied fund to read there: it shows
+        // what the move took as still there, and a rise would spend the fund.
         let older = |m: &&MoveRecord| m.group.is_none() && !m.reached(seen) && recent(m.at);
         for m in moves.iter().filter(older) {
             let inputs = m.inputs.iter().filter(|i| i.unseen > 0);
             let addresses = inputs.map(|i| &i.address);
-            let waits = |a: &&String| listed(baseline.as_ref(), a).is_none();
+            let waits = |a: &&String| {
+                listed(baseline.as_ref(), a).is_none() || !applied_to(funds, a).is_empty()
+            };
             held.extend(addresses.filter(waits).cloned());
         }
         // A proof behind an applied fund would spend its rise on what came
