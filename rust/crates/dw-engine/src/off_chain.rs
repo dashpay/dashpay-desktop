@@ -1050,7 +1050,7 @@ impl NetworkSession {
 
     /// The open `wallet` has its records in the blocks of `entries` out of a block
     /// from now on, as its next load has them: the marks first, then Activity, then
-    /// the claims on their coins.
+    /// the claims on their coins. Of a payment without a record there only the answer ends.
     async fn take_out(&self, wallet: WalletId, entries: Vec<Entry>) -> Result<(), EngineError> {
         let live = self.live()?;
         let path = self.data_dir().join(crate::session::WALLET_DB_FILE);
@@ -1059,10 +1059,24 @@ impl NetworkSession {
             let txids = records.iter().map(|r| r.0);
             let (_, locks) =
                 crate::history_ops::txids_with_outputs_and_locks(&path, wallet, txids)?;
-            Ok::<_, rusqlite::Error>((records, locks.verified))
+            let mut spent = crate::fork_marks::spenders(&path, &wallet.0, 0, |height, block| {
+                (entries.iter()).any(|e| e.height == height && e.stored == *block)
+            })?;
+            spent.retain(|txid, _| !records.iter().any(|(t, _)| t == txid));
+            Ok::<_, rusqlite::Error>((records, locks.verified, spent))
         };
-        let (mut records, mut locked) = (tokio::task::spawn_blocking(read).await?)
+        let (mut records, mut locked, spent) = (tokio::task::spawn_blocking(read).await?)
             .map_err(|e| EngineError::Storage(format!("the records of replaced blocks: {e}")))?;
+        let over = move |db: &AppDb| {
+            let over = answers_over(db, wallet, spent, false)?;
+            if !over.is_empty() {
+                db.set_settings_durable(&wallet.to_string(), &as_settings(&over))?;
+            }
+            Ok::<_, dw_appdb::AppDbError>(!over.is_empty())
+        };
+        if appdb_job(Arc::clone(&live.appdb), over).await? {
+            self.hub.pump.mark_history(wallet, None);
+        }
         let history = &self.hub.history;
         history.read_wallet(&wallet, |h| {
             records.retain(|(txid, block)| h.stored_in(txid, block));

@@ -237,6 +237,10 @@ impl Wallet {
     /// run scanned stays in its block until the sync follows, so the app starts before.
     fn headers_replace_the_last_block(&self) {
         self.start();
+        self.headers_have_another_last_block();
+    }
+
+    fn headers_have_another_last_block(&self) {
         let (session, there) = (
             self.session(),
             dashcore::BlockHash::from_byte_array([0xff; 32]),
@@ -269,28 +273,66 @@ fn a_replaced_block_ends_an_answer_with_change_and_without() {
     }
 }
 
-/// The headers show it while the app runs or at its next start. An answer from before that
-/// is over, and one since then counts, also when a later start looks at that block again.
+/// How the app comes to follow what only the headers show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Follows {
+    /// It runs, and the wallet is open.
+    AtOnce,
+    /// The same, and then it starts.
+    Started,
+    /// The wallet is closed, and is opened after that.
+    Opened,
+}
+
+/// The headers alone show a replaced block. An answer from before that is over, and one
+/// since then counts, also when a later start looks at that block again.
 #[test]
 fn an_answer_counts_once_it_follows_the_replaced_block() {
     for change in [true, false] {
-        for (before, closed) in [(false, false), (true, false), (false, true)] {
-            let when = format!("change {change}, before {before}, closed {closed}");
+        for (before, how) in [
+            (false, Follows::AtOnce),
+            (true, Follows::AtOnce),
+            (false, Follows::Started),
+            (false, Follows::Opened),
+        ] {
+            let when = format!("change {change}, before {before}, {how:?}");
             let wallet = Wallet::new();
             let first = wallet.mined_after_a_start(change);
             if before {
                 wallet.answers(&first);
             }
-            wallet.headers_replace_the_last_block();
-            if closed {
+            let note = || wallet.setting(&answered_key(first.txid()));
+            if how == Follows::Opened {
+                wallet.start();
+                let session = wallet.session();
+                wallet
+                    .engine
+                    .block_on(session.unload_wallet(wallet.id))
+                    .unwrap();
+                wallet.headers_have_another_last_block();
+                assert_eq!(note().as_deref(), Some("1"), "{when}: closed");
+                wallet
+                    .engine
+                    .block_on(session.load_wallet(wallet.id))
+                    .unwrap();
+            } else {
+                wallet.headers_replace_the_last_block();
+            }
+            if how == Follows::Started {
                 wallet.start();
             }
             wallet.assert_lists(1, &[&first], &format!("{when}: replaced"));
+            let mark = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, first.txid());
+            assert_eq!(
+                wallet.setting(&mark).is_some(),
+                change,
+                "{when}: only a record has a mark"
+            );
             wallet.answers(&first);
             wallet.assert_lists(1, &[], &format!("{when}: answered since"));
             for _ in 0..2 {
                 wallet.start();
-                assert!(!wallet.spenders().contains(&first.txid()), "taken back");
+                eventually("taken back", || !wallet.spenders().contains(&first.txid()));
                 wallet.assert_lists(1, &[], &format!("{when}: after a start"));
             }
         }
