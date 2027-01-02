@@ -589,25 +589,10 @@ export function useMax(
   return { run, error, line, clearError, nothing, disabled: !fee || othersPending };
 }
 
-/** The amount with Max, then Subtract fee (U-03), and the fiat toggle with the other unit under it
- * (MP-01). `error`: the estimate's refusal of the amount. */
-export function AmountFields({
-  shown,
-  amount,
-  max,
-  error,
-  available,
-  pending = 0,
-  coins,
-  subtractFee,
-  onSubtractFee,
-  inputRef,
-  dock = false,
-  maxOn = false,
-  mask,
-  line = null,
-  noticeId,
-}: {
+/** What the two amounts below are drawn with, read once by the component that draws them. */
+export type AmountTools = { t: ReturnType<typeof useT>; keepsKeypad: ReturnType<typeof useKeepsKeypad> };
+
+export type AmountFieldsProps = {
   shown: Shown;
   amount: ReturnType<typeof usePayAmount>;
   max: ReturnType<typeof useMax> & { busy?: boolean; why?: string | null };
@@ -627,10 +612,28 @@ export function AmountFields({
   inputRef?: Ref<HTMLInputElement>;
   /** A recipient is set: a phone's keypad comes up. */
   dock?: boolean;
-}) {
-  const t = useT();
+};
+
+/** The amount with Max, then Subtract fee (U-03), and the fiat toggle with the other unit under it
+ * (MP-01). `error`: the estimate's refusal of the amount. Drawn by `SendAmount` (PayFromBalance.tsx). */
+export function amountFields({
+  shown,
+  amount,
+  max,
+  error,
+  available,
+  pending = 0,
+  coins,
+  subtractFee,
+  onSubtractFee,
+  inputRef,
+  dock = false,
+  maxOn = false,
+  mask,
+  line = null,
+  noticeId,
+}: AmountFieldsProps, { t, keepsKeypad }: AmountTools) {
   const { fiat } = amount;
-  const keepsKeypad = useKeepsKeypad();
   const availableAmount = available === undefined ? "" : fiat.discreet ? shown.masked() : shown.brief(available);
   const said = fiat.error ?? amount.error ?? error ?? max.error;
   if (shown.phone)

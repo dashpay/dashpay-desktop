@@ -297,6 +297,23 @@
   font-size: min(var(--ph-large-title-size), 8.4vw);
 }
 
+[data-layout="compact"]:lang(uk) .page-joinDashPay .top-intro-title {
+  font-size: min(var(--ph-large-title-size), 13vw);
+}
+
+/* Receive's kinds, side by side: none goes past the screen's edge, where the page does not scroll to it. */
+[data-layout="compact"] .page-receive .receive-selector > .segment {
+  font-size: min(var(--ph-footnote-size), 5.5vw);
+}
+
+[data-layout="compact"]:is(:lang(de), :lang(uk)) .page-receive .receive-selector > .segment {
+  font-size: min(var(--ph-footnote-size), 4.9vw);
+}
+
+[data-layout="compact"]:lang(ru) .page-receive .receive-selector > .segment {
+  font-size: min(var(--ph-footnote-size), 4.2vw);
+}
+
 [data-layout="compact"]:lang(ru) .more-profile-title {
   font-size: min(var(--dw-type-title3-medium-size), 5.6vw);
 }
