@@ -1198,19 +1198,17 @@ pub(crate) fn unmined_children(txs: &HashMap<Txid, TxEntry>, parents: &[Txid]) -
 }
 
 /// The stored transactions (`stored`) out of a block, neither abandoned nor
-/// InstantSend-locked, that spend a coin of the wallet whose transaction
-/// the store holds no row of and the history no live entry of (#170 case
-/// 4): its parent was swept or dropped, so they can never confirm. The
-/// store keeps every row once final, so a missing one is not a pruned
-/// funding. One that spends a transaction the store dropped as an unsigned
-/// claim, or one key-wallet swept as a claim (`orphan_exempt`), is the claim
-/// rule's to judge (#739), and is left.
+/// InstantSend-locked, that spend a coin of the wallet whose transaction is
+/// [`gone`] (#170 case 4): they go with it. One that spends a
+/// transaction the store dropped as an unsigned claim, or one key-wallet swept
+/// as a claim (`orphan_exempt`), is the claim rule's to judge (#739), and is
+/// left.
 pub(crate) fn orphaned_unmined(
     txs: &HashMap<Txid, TxEntry>,
     stored: &HashSet<Txid>,
     orphan_exempt: &HashSet<Txid>,
+    dead: impl Fn(&Txid) -> bool,
 ) -> Vec<Txid> {
-    let gone = |p: &Txid| !stored.contains(p) && !txs.get(p).is_some_and(|e| !e.is_abandoned());
     let exempt =
         |e: &TxEntry| (e.tx.input.iter()).any(|i| orphan_exempt.contains(&i.previous_output.txid));
     (txs.iter())
@@ -1222,24 +1220,40 @@ pub(crate) fn orphaned_unmined(
                 && !exempt(e)
                 && (e.own_inputs.keys())
                     .filter_map(|i| e.tx.input.get(*i as usize))
-                    .any(|i| gone(&i.previous_output.txid))
+                    .any(|i| gone(txs, stored, &dead, &i.previous_output.txid))
         })
         .map(|(t, _)| *t)
         .collect()
 }
 
-/// The parents of the `orphans` ([`orphaned_unmined`]) that are gone: no
-/// stored row and no live entry, the evidence that they never confirm.
+/// Whether `parent` was dropped or abandoned: the store holds no row of it, and
+/// the history has it abandoned or, where it has no entry, `dead` knows that it
+/// was dropped. No row and no entry alone say nothing.
+fn gone(
+    txs: &HashMap<Txid, TxEntry>,
+    stored: &HashSet<Txid>,
+    dead: impl Fn(&Txid) -> bool,
+    parent: &Txid,
+) -> bool {
+    let known = || match txs.get(parent) {
+        Some(e) => e.is_abandoned(),
+        None => dead(parent),
+    };
+    !stored.contains(parent) && known()
+}
+
+/// The parents of the `orphans` ([`orphaned_unmined`]) that are [`gone`], the
+/// evidence that those are dropped for.
 pub(crate) fn gone_parents(
     txs: &HashMap<Txid, TxEntry>,
     stored: &HashSet<Txid>,
     orphans: &[Txid],
+    dead: impl Fn(&Txid) -> bool,
 ) -> BTreeSet<Txid> {
-    let gone = |p: &Txid| !stored.contains(p) && !txs.get(p).is_some_and(|e| !e.is_abandoned());
     (orphans.iter().filter_map(|t| txs.get(t)))
         .flat_map(|e| (e.own_inputs.keys()).filter_map(|i| e.tx.input.get(*i as usize)))
         .map(|i| i.previous_output.txid)
-        .filter(gone)
+        .filter(|p| gone(txs, stored, &dead, p))
         .collect()
 }
 
@@ -6885,10 +6899,11 @@ mod tests {
     }
 
     /// #170 case 4 at load: a stored payment out of a block whose own coin's
-    /// transaction has no stored row and no live entry is orphaned; a
-    /// parent stored, or live in the history, keeps it.
+    /// transaction was dropped and has no stored row and no live entry is
+    /// orphaned; a parent stored, live in the history, or that nothing is known
+    /// of keeps it.
     #[test]
-    fn orphaned_unmined_are_the_children_of_a_parent_the_store_lost() {
+    fn orphaned_unmined_are_the_children_of_a_parent_that_was_dropped() {
         let spend = |parent: Txid, n: u8, own: bool| {
             let mut e = entry(
                 tx(vec![input(parent, 0)], vec![out(n.into(), &hash_addr(9))]),
@@ -6899,10 +6914,7 @@ mod tests {
             }
             e
         };
-        let (gone, kept) = (
-            Txid::from_byte_array([1; 32]),
-            Txid::from_byte_array([2; 32]),
-        );
+        let [gone, kept, unknown] = [1, 2, 3].map(|n| Txid::from_byte_array([n; 32]));
         let mut txs = HashMap::new();
         let mut stored = HashSet::from([kept]);
         let mut add = |e: TxEntry, store: bool| {
@@ -6915,6 +6927,7 @@ mod tests {
         };
         let orphan = add(spend(gone, 1, true), true);
         add(spend(kept, 2, true), true);
+        add(spend(unknown, 11, true), true);
         add(spend(gone, 3, false), true);
         add(spend(gone, 4, true), false);
         let live = add(spend(gone, 5, false), false);
@@ -6930,13 +6943,14 @@ mod tests {
         mined.context = in_block(10, 0);
         add(mined, true);
 
-        let mut found = orphaned_unmined(&txs, &stored, &HashSet::new());
+        let dead = |t: &Txid| [gone, kept, live].contains(t);
+        let mut found = orphaned_unmined(&txs, &stored, &HashSet::new(), dead);
         found.sort();
         let mut want = vec![orphan, under_dead];
         want.sort();
         assert_eq!(found, want);
         assert_eq!(
-            orphaned_unmined(&txs, &stored, &HashSet::from([gone])),
+            orphaned_unmined(&txs, &stored, &HashSet::from([gone]), dead),
             vec![under_dead],
             "a claim the store dropped is the claim rule's"
         );
@@ -7041,13 +7055,14 @@ mod tests {
     }
 
     /// #170 case 4 (#749): an orphan's gone parents are the parents of its
-    /// own inputs with no stored row and no live entry (none, or
-    /// abandoned); a stored parent, a live one, and the parent of an input
-    /// not its own are not, nor is anything of a txid the history lacks.
+    /// own inputs with no stored row that were dropped or are abandoned in the
+    /// history; a stored parent, a live one, one that nothing is known of, and
+    /// the parent of an input not its own are not, nor is anything of a txid
+    /// the history lacks.
     #[test]
-    fn gone_parents_are_the_own_inputs_parents_with_no_row_and_no_live_entry() {
+    fn gone_parents_are_the_own_inputs_parents_that_were_dropped() {
         let t = |n: u8| Txid::from_byte_array([n; 32]);
-        let (gone, stored_parent, not_own) = (t(1), t(2), t(5));
+        let (gone, stored_parent, unknown, not_own) = (t(1), t(2), t(3), t(5));
         let mut txs = HashMap::new();
         let live = entry(
             tx(vec![foreign_input(9)], vec![out(10, &hash_addr(1))]),
@@ -7069,13 +7084,14 @@ mod tests {
                     input(stored_parent, 0),
                     input(live_parent, 0),
                     input(dead_parent, 0),
+                    input(unknown, 0),
                     input(not_own, 0),
                 ],
                 vec![out(5, &hash_addr(3))],
             ),
             TransactionContext::Mempool,
         );
-        for i in 0..4 {
+        for i in 0..5 {
             orphan.own_inputs.insert(i, (10, hash_addr(1)));
         }
         let orphan_id = orphan.tx.txid();
@@ -7083,7 +7099,7 @@ mod tests {
         let stored = HashSet::from([stored_parent, orphan_id]);
 
         assert_eq!(
-            gone_parents(&txs, &stored, &[orphan_id, t(6)]),
+            gone_parents(&txs, &stored, &[orphan_id, t(6)], |t| *t != unknown),
             BTreeSet::from([gone, dead_parent])
         );
     }

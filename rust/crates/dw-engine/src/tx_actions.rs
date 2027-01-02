@@ -24,7 +24,7 @@ use dw_appdb::{AppDb, LockReason};
 use dw_units::{Chain, Unit};
 use platform_wallet::changeset::changeset::SweepBatch;
 use platform_wallet::changeset::{
-    CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
+    BlockSpend, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 
 use crate::csv_export::{TX_TYPE_COUNT, write_csv};
@@ -32,6 +32,9 @@ use crate::history::{
     ChainView, DropCause, DropInfo, HistoryFilter, HistorySort, Labels, TxEntry, TxType,
     WalletHistory, Winner, amounts, beaten_unrecorded, chain_locked, chainlock_beaten, depth_of,
     filtered, gone_parents, instant_locked, orphaned_unmined, records_of, rival_heights, status_of,
+};
+use crate::platform::abandoned_payment::{
+    ANSWERED_PREFIX, STEP_PREFIX, answered_key, ask_key, says_only_past,
 };
 use crate::rescan_hold::{RescanHold, hold_marks};
 use crate::seller_posts::{Payment, Press};
@@ -309,7 +312,8 @@ const DROP_LOCKED_PREFIX: &str = "drop_locked:";
 /// chain data, or a header naming another block. The note goes once its
 /// transaction is stored or live again, with the last orphan's drop naming
 /// it when that drop is undone, and at a load once no drop names it and
-/// nothing spends its outputs (S6). Only the held report reads it.
+/// nothing spends its outputs (S6). The held report reads it, and a load: what
+/// spends its transaction is orphaned (`find_dead`).
 const SWEPT_BY_PREFIX: &str = "swept_by:";
 
 /// Settings key prefix (wallet scope) of a transaction key-wallet swept
@@ -1018,6 +1022,20 @@ pub(crate) fn read_sent(appdb: &AppDb, wallet: WalletId) -> (Sent, SentRead) {
     read_sent_with(appdb, wallet, |_| {})
 }
 
+/// The payments of `wallet` with a sent mark that `sent` ([`read_sent`]) leaves out: no
+/// coins of theirs are known, nor is a copy.
+pub(crate) fn sent_without_coins(
+    appdb: &AppDb,
+    wallet: WalletId,
+    sent: &Sent,
+) -> dw_appdb::Result<Vec<Txid>> {
+    let rows = appdb.settings_with_prefix_lossy(&wallet.to_string(), SENT_PREFIX)?;
+    let txids = rows
+        .iter()
+        .filter_map(|(key, _)| key.get(SENT_PREFIX.len()..)?.parse().ok());
+    Ok(txids.filter(|txid| !sent.contains_key(txid)).collect())
+}
+
 /// History can use partial evidence. Replay needs to retry any failed query.
 fn read_replay_sent(appdb: &AppDb, wallet: WalletId) -> dw_appdb::Result<Sent> {
     let mut reads = Ok(());
@@ -1225,17 +1243,26 @@ pub(crate) fn forget_swept(
             .find(|(k, ..)| k == t)
             .map_or(&none, |(.., i)| i)
     };
-    let keys: Vec<String> = (gone.iter())
+    let scope = wallet.to_string();
+    let mut keys: Vec<String> = (gone.iter())
         .flat_map(|t| {
             [
                 SENT_PREFIX,
                 SENT_TX_PREFIX,
                 SENT_IN_PREFIX,
+                ANSWERED_PREFIX,
+                STEP_PREFIX,
                 crate::restore_gate::RESTORE_HOLD_PREFIX,
             ]
             .map(|p| format!("{p}{t}"))
         })
         .collect();
+    for t in gone {
+        let key = ask_key(*t);
+        if (appdb.setting_lossy(&scope, &key)?).is_some_and(|kept| says_only_past(&kept)) {
+            keys.push(key);
+        }
+    }
     let dropped: Vec<(String, String)> = (dead.iter())
         .map(|(t, cause)| {
             (
@@ -1257,7 +1284,6 @@ pub(crate) fn forget_swept(
         )
         .chain(swept_by.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))))
         .collect();
-    let scope = wallet.to_string();
     let write = || {
         #[cfg(all(test, debug_assertions))]
         appdb.fault_point(FORGET_SENT_FAULT, dw_appdb::fault::Stage::Before)?;
@@ -1562,7 +1588,14 @@ pub(crate) fn sent_writes(
 
 /// What goes with the sent mark of `txid`, which was not sent.
 pub(crate) fn unsent_writes(txid: &str) -> Vec<(String, Option<String>)> {
-    let marks = [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX].map(|p| format!("{p}{txid}"));
+    let marks = [
+        SENT_PREFIX,
+        SENT_TX_PREFIX,
+        SENT_IN_PREFIX,
+        ANSWERED_PREFIX,
+        STEP_PREFIX,
+    ]
+    .map(|p| format!("{p}{txid}"));
     let recipient = crate::platform::abandoned_payment::recipient_key(txid);
     (marks.into_iter().chain([recipient]))
         .map(|key| (key, None))
@@ -4269,10 +4302,12 @@ impl NetworkSession {
                 txs.iter()
                     .map(|(t, tx)| release_mark(*t, tx, &planned_release)),
             );
+            // Sent again, it waits for an answer as a new one does.
+            marks.extend(planned.iter().map(|t| (answered_key(*t), None)));
             let sent = self.sent_by(wallet, &planned, info).await?;
             // The user's own, not the app's of what can't confirm.
             if dead_drop.is_none() && own.is_empty() && taken.is_none() {
-                use crate::platform::abandoned_payment::{RECEIVED, TELL, ask_key};
+                use crate::platform::abandoned_payment::{RECEIVED, TELL};
                 // Change of the wallet's makes it the user's, made on another
                 // device, before the coins it spent are known.
                 let owned = crate::history_ops::owned_scripts(info);
@@ -4300,7 +4335,7 @@ impl NetworkSession {
                     ));
                 }
                 for t in &planned {
-                    for prefix in [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX] {
+                    for prefix in [SENT_PREFIX, SENT_TX_PREFIX, SENT_IN_PREFIX, STEP_PREFIX] {
                         marks.push((format!("{prefix}{t}"), None));
                     }
                 }
@@ -4559,12 +4594,13 @@ impl NetworkSession {
     /// each with its coins key-wallet holds as spent, at their blocks'
     /// heights, when its winner is mined; the truncations the hub had applied and
     /// key-wallet's last processed height; and, with `stored`, the
-    /// [`orphaned_unmined`] ones. `None` while the history is not whole.
+    /// [`orphaned_unmined`] ones, whose parent key-wallet dismissed or a sweep
+    /// note names (the third set). `None` while the history is not whole.
     async fn find_dead(
         &self,
         manager: &Manager,
         wallet: WalletId,
-        stored: Option<(&HashSet<Txid>, &HashSet<Txid>)>,
+        stored: Option<(&HashSet<Txid>, &HashSet<Txid>, &HashSet<Txid>)>,
     ) -> Option<FoundDead> {
         let wm = manager.wallet_manager_arc();
         let wm = wm.read().await;
@@ -4600,9 +4636,10 @@ impl NetworkSession {
                     (t, w, spent)
                 })
                 .collect();
-            let orphans = stored.map(|(s, exempt)| {
-                let orphans = orphaned_unmined(&h.txs, s, exempt);
-                let gone = gone_parents(&h.txs, s, &orphans);
+            let orphans = stored.map(|(s, exempt, swept)| {
+                let dead = |t: &Txid| core.is_dismissed(t) || swept.contains(t);
+                let orphans = orphaned_unmined(&h.txs, s, exempt, dead);
+                let gone = gone_parents(&h.txs, s, &orphans, dead);
                 (orphans, gone)
             });
             Some((truncations, core.last_processed_height(), beaten, orphans))
@@ -4945,6 +4982,17 @@ impl NetworkSession {
         stored: Option<(&HashSet<Txid>, &HashSet<Txid>)>,
         work: &mut VecDeque<DeadWork>,
     ) {
+        let swept: HashSet<Txid> = match stored {
+            Some(_) => match self.appdb_op(move |db| load_swept_by(db, wallet)).await {
+                Ok(notes) => notes.into_keys().collect(),
+                Err(e) => {
+                    tracing::warn!(%wallet, error = %e, "the sweep notes don't read: no payment is dropped for them");
+                    HashSet::new()
+                }
+            },
+            None => HashSet::new(),
+        };
+        let stored = stored.map(|(stored, exempt)| (stored, exempt, &swept));
         let Some((truncations, processed, beaten, mut orphans)) =
             self.find_dead(manager, wallet, stored).await
         else {
@@ -6572,7 +6620,7 @@ impl NetworkSession {
         let cl = (chainlock.block_height, chainlock.block_hash);
         let spends = self.stored_block_spends(wallet).await;
         let mut heights = self.hub.history.read(&wallet, rival_heights);
-        heights.extend(spends.values().map(|(height, _)| *height));
+        heights.extend(spends.values().map(|spend| spend.height));
         let Some(active) = self.headers_under(cl, heights).await else {
             return ChainProof::default();
         };
@@ -6580,7 +6628,9 @@ impl NetworkSession {
             chainlock: Some(cl),
             active,
             blocked,
-            spends,
+            spends: (spends.into_iter())
+                .map(|(coin, spend)| (coin, (spend.height, spend.block_hash)))
+                .collect(),
         }
     }
 
@@ -6702,20 +6752,33 @@ impl NetworkSession {
 
     /// `core_block_spends` for `wallet`: each coin a processed block spent,
     /// with that block's height and hash. Empty when the store cannot be read.
-    async fn stored_block_spends(&self, wallet: WalletId) -> HashMap<OutPoint, (u32, BlockHash)> {
+    async fn stored_block_spends(&self, wallet: WalletId) -> BTreeMap<OutPoint, BlockSpend> {
         let Ok(live) = self.live() else {
-            return HashMap::new();
+            return BTreeMap::new();
         };
         let persister = Arc::clone(&live.persister);
         let id = wallet.0;
         let read = tokio::task::spawn_blocking(move || persister.block_spent_outpoints(&id)).await;
-        let Ok(Ok(spends)) = read else {
-            return HashMap::new();
-        };
-        spends
-            .into_iter()
-            .map(|(outpoint, spend)| (outpoint, (spend.height, spend.block_hash)))
-            .collect()
+        read.ok().and_then(Result::ok).unwrap_or_default()
+    }
+
+    /// Those of `coins` that a block of `wallet`'s chain spent, as far as the store and
+    /// the headers say, each with what spent it.
+    pub(crate) async fn spent_by_the_chain(
+        &self,
+        wallet: WalletId,
+        coins: &HashSet<OutPoint>,
+    ) -> HashMap<OutPoint, Txid> {
+        let mut spends = self.stored_block_spends(wallet).await;
+        spends.retain(|coin, _| coins.contains(coin));
+        let mut spent = HashMap::new();
+        for (coin, spend) in spends {
+            let there = self.hub.header_hash(spend.height).await;
+            if there.is_none_or(|there| there == spend.block_hash) {
+                spent.insert(coin, spend.spender_txid);
+            }
+        }
+        spent
     }
 
     /// A record of a payment a ChainLock defeat abandoned (#1225). While a

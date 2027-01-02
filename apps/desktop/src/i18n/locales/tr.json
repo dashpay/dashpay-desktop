@@ -287,7 +287,7 @@
   "app.link.failed": "Bağlantı açılamadı: {error}",
   "app.link.integration": "Borsa bağlantıları desteklenmiyor",
   "app.link.notALink": "Bu, DashPay Desktop uygulamasının açabileceği bir bağlantı değil",
-  "app.link.notSaved": "Bu davetiye kaydedilemedi. DashPay Desktop uygulaması açıldıktan sonra bağlantıyı yeniden açın.",
+  "app.link.notSaved": "Bu davetiye kaydedilemedi. Cüzdanınız hazır olunca bağlantıyı yeniden açın.",
   "app.link.payment.doubleSlash": "Bu ödeme bağlantısı dash:// ile başlıyor – Dash bağlantıları yalnızca dash: ile başlar",
   "app.link.payment.invalidAddress": "Bu ödeme bağlantısındaki adres bu ağda geçerli değil",
   "app.link.payment.invalidAmount": "Bu ödeme bağlantısındaki tutar geçerli değil",

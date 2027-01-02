@@ -2126,6 +2126,24 @@ impl NetworkSession {
                     replaced.push(block);
                 }
             }
+            // Stored before the history lets go of the block: where that fails, the next look
+            // finds it again.
+            if !replaced.is_empty() {
+                let out: Vec<_> = replaced.iter().map(|b| (b.0, b.2)).collect();
+                let answers = Arc::clone(&self.hub.answers);
+                let over = move |db: &AppDb| {
+                    use crate::platform::abandoned_payment::answers_over;
+                    let over = answers_over(db, &answers, wallet, out, false)?;
+                    db.set_settings_durable(
+                        &wallet.to_string(),
+                        &crate::tx_actions::as_settings(&over),
+                    )
+                };
+                if let Err(error) = self.appdb_op(over).await {
+                    tracing::warn!(%wallet, %error, "that the answer to a payment is over could not be stored");
+                    replaced.clear();
+                }
+            }
             let demoted = self.on_the_stored_chain(demoted).await;
             let spent = self.on_the_stored_chain(spent).await;
             let settled = (self.hub.history).with_wallet(wallet, |h| {
