@@ -1444,6 +1444,13 @@ fn path_of(info: &ManagedWalletInfo, address: &Address) -> Option<DerivationPath
     crate::coins::own_address_info(info, address).map(|i| i.path)
 }
 
+fn tally_of(coins: &[&MixViewCoin]) -> Tally {
+    Tally {
+        amount: coins.iter().map(|c| c.value()).sum(),
+        inputs: coins.len(),
+    }
+}
+
 /// `scriptSig` of a P2PKH input: `<DER signature ‖ sighash type> <pubkey>`.
 pub(crate) fn p2pkh_script_sig(
     sig: &dashcore::ecdsa::EcdsaSignature,
@@ -2681,12 +2688,8 @@ impl NetworkSession {
         });
         let create_collateral = !view.has_collateral_inputs(false);
         for (_, coins) in &tallies {
-            let tally = Tally {
-                amount: coins.iter().map(|c| c.value()).sum(),
-                inputs: coins.len(),
-            };
             let Some(plan) = planner::plan_denominations(
-                &tally,
+                &tally_of(coins),
                 to_denominate,
                 create_collateral,
                 view.denom_counts(),
@@ -2712,33 +2715,64 @@ impl NetworkSession {
         wallet_id: WalletId,
         view: &MixView,
     ) -> Result<bool, EngineError> {
-        let network = self.network.core_network();
-        let mut tallies = view.tallies(network, false, false);
+        let Some((_, coins, plan)) = self.collateral_plan(view) else {
+            return Ok(false);
+        };
+        let txid = self
+            .commit_funding_tx(fence, wallet_id, &coins, &plan)
+            .await?;
+        tracing::info!(%wallet_id, %txid, "CoinJoin collateral inputs created");
+        Ok(true)
+    }
+
+    /// The address whose coins [`Self::make_collateral_amounts`] takes, the coins
+    /// and the transaction.
+    fn collateral_plan<'a>(
+        &self,
+        view: &'a MixView,
+    ) -> Option<(Address, Vec<&'a MixViewCoin>, TxPlan)> {
+        let mut tallies = view.tallies(self.network.core_network(), false, false);
         tallies.sort_by_key(|(_, coins)| coins.iter().map(|c| c.value()).sum::<u64>());
-        for try_denominated in [false, true] {
-            for (_, coins) in &tallies {
-                let tally = Tally {
-                    amount: coins.iter().map(|c| c.value()).sum(),
-                    inputs: coins.len(),
-                };
-                let Some(plan) = planner::plan_collaterals(&tally, try_denominated, FEE_PER_KB)
-                else {
-                    continue;
-                };
-                // Case 1's remainder (the last output) is not a collateral:
-                // it goes back as change.
-                let mut plan = plan;
-                if plan.outputs.len() == 2 && !is_collateral_amount(plan.outputs[1]) {
-                    plan.change = plan.outputs.pop();
-                }
-                let txid = self
-                    .commit_funding_tx(fence, wallet_id, coins, &plan)
-                    .await?;
-                tracing::info!(%wallet_id, %txid, "CoinJoin collateral inputs created");
-                return Ok(true);
-            }
+        let (at, mut plan) = [false, true].into_iter().find_map(|try_denominated| {
+            (tallies.iter().enumerate()).find_map(|(at, (_, coins))| {
+                let plan = planner::plan_collaterals(&tally_of(coins), try_denominated, FEE_PER_KB);
+                Some((at, plan?))
+            })
+        })?;
+        // Case 1's remainder (the last output) is not a collateral:
+        // it goes back as change.
+        if plan.outputs.len() == 2 && !is_collateral_amount(plan.outputs[1]) {
+            plan.change = plan.outputs.pop();
         }
-        Ok(false)
+        let (address, coins) = tallies.swap_remove(at);
+        Some((address, coins, plan))
+    }
+
+    /// Whether a wallet without a denomination can make one once it made its
+    /// collateral: of what that leaves of the coins it takes, or of another
+    /// address's. Without, the collateral would cost its fee for nothing.
+    fn collateral_helps(&self, view: &MixView) -> bool {
+        let settings = self.coinjoin.settings();
+        let makes_one = |tally: &Tally| {
+            planner::plan_denominations(
+                tally,
+                SMALLEST_DENOMINATION as i64,
+                false,
+                [0; 5],
+                settings.denoms_goal.max(1),
+                settings.denoms_hard_cap.max(1),
+                FEE_PER_KB,
+            )
+            .is_some()
+        };
+        let Some((taken, _, plan)) = self.collateral_plan(view) else {
+            return false;
+        };
+        let left = plan
+            .change
+            .is_some_and(|amount| makes_one(&Tally { amount, inputs: 1 }));
+        left || (view.tallies(self.network.core_network(), true, true).iter())
+            .any(|(address, coins)| *address != taken && makes_one(&tally_of(coins)))
     }
 
     /// Tests: makes collaterals of the wallet's coins, as mixing does.
@@ -2824,6 +2858,8 @@ impl NetworkSession {
     async fn auto_denominate(self: &Arc<Self>, wallet_id: WalletId) -> Result<(), EngineError> {
         let settings = self.coinjoin.settings();
         let synced = self.hub.tracker().caught_up();
+        #[cfg(test)]
+        let synced = synced || sweep_hooks(self).pass_runs;
         if !synced {
             self.set_mix_status(wallet_id, StatusCode::SyncInProgress);
             return Ok(());
@@ -2833,6 +2869,8 @@ impl NetworkSession {
             return Ok(());
         }
         let has_list = self.refresh_picker().await;
+        #[cfg(test)]
+        let has_list = has_list || sweep_hooks(self).pass_runs;
         {
             let mut picker = self
                 .coinjoin
@@ -2890,7 +2928,9 @@ impl NetworkSession {
             self.set_mix_status(wallet_id, StatusCode::Idle);
             return Ok(());
         }
-        let value_min = planner::min_value_to_mix(view.has_collateral_inputs(true), FEE_PER_KB);
+        let starts = b.denominated == 0 && rebalances.is_empty();
+        let value_min =
+            planner::min_value_to_mix(view.has_collateral_inputs(true), starts, FEE_PER_KB);
         let free_anonymizable =
             anonymizable_balance(&view.coins, self.network.core_network(), false);
         if free_anonymizable < value_min && rebalances.is_empty() {
@@ -2903,7 +2943,8 @@ impl NetworkSession {
             .map(|(_, coins)| coins.iter().map(|c| c.value()).sum::<u64>())
             .filter(|amount| *amount >= SMALLEST_DENOMINATION + COLLATERAL_AMOUNT)
             .sum();
-        if anonymizable_non_denom >= value_min + COLLATERAL_AMOUNT
+        // `value_min` has the fee in it: Core asks for another collateral here.
+        if anonymizable_non_denom >= value_min
             && to_denominate > 0
             && self
                 .create_denominated(&mut fence, wallet_id, &view, to_denominate)
@@ -2913,10 +2954,16 @@ impl NetworkSession {
             return Ok(());
         }
         if !view.has_collateral_inputs(true) {
-            if !view.has_collateral_inputs(false)
-                && self
-                    .make_collateral_amounts(&mut fence, wallet_id, &view)
-                    .await?
+            if view.has_collateral_inputs(false) {
+                return Ok(());
+            }
+            if starts && !self.collateral_helps(&view) {
+                self.set_mix_status(wallet_id, StatusCode::NotEnoughFunds);
+                return Ok(());
+            }
+            if self
+                .make_collateral_amounts(&mut fence, wallet_id, &view)
+                .await?
             {
                 self.note_success_height(wallet_id, view.height);
             }
@@ -3504,7 +3551,7 @@ impl NetworkSession {
             .collect();
         let values: Vec<u64> = coins.iter().map(MixViewCoin::value).collect();
         let max_inputs = sweep_max_inputs(self);
-        let mut chunks = match target {
+        let chunks = match target {
             SweepTarget::Bip44 | SweepTarget::ReturnToCore => {
                 dw_coinjoin::recovery::plan_sweep_chunked(&values, FEE_PER_KB, max_inputs)
             }
@@ -3512,14 +3559,6 @@ impl NetworkSession {
                 dw_coinjoin::recovery::plan_consolidation(&values, FEE_PER_KB, max_inputs)
             }
         };
-        if target == SweepTarget::ReturnToCore {
-            for chunk in &mut chunks {
-                if dw_coinjoin::denoms::is_denominated(chunk.amount) {
-                    chunk.amount -= 1;
-                    chunk.fee += 1;
-                }
-            }
-        }
         // A consolidation pays for itself only when the drain needs it: more
         // coins than one shield lock takes, and fewer coins after it (m4).
         let taken: usize = chunks.iter().map(|c| c.coins.len()).sum();
@@ -4817,6 +4856,8 @@ pub(crate) mod sweep_test_hooks {
         pub(crate) after_read: Option<Arc<crate::coins::TestPause>>,
         /// A sweep waits here before broadcasting chunk `n`.
         pub(crate) before_broadcast: Option<(usize, Arc<crate::coins::TestPause>)>,
+        /// A mixing pass runs as if the client had synced and knew masternodes.
+        pub(crate) pass_runs: bool,
         /// `start_mixing` waits here once it read the mix view.
         pub(crate) start_after_read: Option<Arc<crate::coins::TestPause>>,
         /// `begin_flow` waits here once admitted.

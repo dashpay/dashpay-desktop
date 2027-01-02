@@ -3423,3 +3423,68 @@ fn a_mix_amount_target_waits_for_other_wallets_mixing() {
     assert_eq!(target(), before + 5);
     s.coinjoin.set_mixing_for_test(f.wallet, false);
 }
+
+/// What the first pass of mixing makes of a wallet: its receive address holds
+/// `core`, each coin of `others` has an address of its own in the CoinJoin
+/// account. The outputs, largest first, and the status.
+fn first_pass(core: &[u64], others: &[u64]) -> (Option<Vec<u64>>, Option<super::StatusCode>) {
+    let f = fixture(false);
+    f.enable_coinjoin();
+    for (seed, value) in (1..).zip(core) {
+        f.credit(seed, *value);
+    }
+    for (seed, value) in (100..).zip(others) {
+        f.credit_coinjoin(seed, *value);
+    }
+    f.session.coinjoin.sweep_hooks.lock().unwrap().pass_runs = true;
+    f.session.coinjoin.mixers().entry(f.wallet).or_default();
+    *f.session.hand_over.library_says.lock().unwrap() = Some(Ok(()));
+    let (session, wallet) = (Arc::clone(&f.session), f.wallet);
+    let pass = (f.session).on_runtime(async move { session.auto_denominate(wallet).await });
+    f.engine.block_on(pass).unwrap();
+    let scope = dw_appdb::local_scope(&f.wallet.to_string());
+    let rows =
+        (f.session).appdb_op(move |db| db.settings_with_prefix(&scope, "coinjoin.sweep_out."));
+    let made = f.engine.block_on(rows).unwrap();
+    assert!(made.len() <= 1, "one transaction a pass");
+    let outputs = made.first().map(|(k, v)| {
+        let tx = super::SweepOut::decode(k, v).unwrap().tx;
+        let mut outputs: Vec<u64> = tx.output.iter().map(|o| o.value).collect();
+        outputs.sort_unstable_by(|a, b| b.cmp(a));
+        outputs
+    });
+    let status = f.session.coinjoin.mixers()[&f.wallet].status;
+    (outputs, status)
+}
+
+/// The least the app names is enough for a denomination and a collateral, and a
+/// duff less pays nothing.
+#[test]
+fn the_least_to_mix_makes_a_denomination() {
+    let least = crate::coinjoin::MIN_MIXING_BALANCE;
+    for value in [least, least + 1, 172_600, 172_601] {
+        let (made, _) = first_pass(&[value], &[]);
+        assert_eq!(made.unwrap()[..2], [100_001, 40_000], "{value}");
+    }
+    let (made, status) = first_pass(&[least - 1], &[]);
+    assert_eq!(
+        (made, status),
+        (None, Some(super::StatusCode::NotEnoughFunds))
+    );
+}
+
+/// A collateral costs a fee: a wallet that could make no denomination after it
+/// makes none, one that could does, and so does one that has a denomination.
+#[test]
+fn a_collateral_is_made_only_where_mixing_follows() {
+    // Two coins of one address pay for a collateral, or for a denomination.
+    let (made, status) = first_pass(&[85_000, 85_000], &[]);
+    assert_eq!(
+        (made, status),
+        (None, Some(super::StatusCode::NotEnoughFunds))
+    );
+    let (made, _) = first_pass(&[85_000, 85_000], &[60_000]);
+    assert_eq!(made.unwrap(), [18_700, 18_700]);
+    let (made, _) = first_pass(&[45_000], &[100_001]);
+    assert_eq!(made.unwrap().iter().filter(|v| **v <= 40_000).count(), 1);
+}
