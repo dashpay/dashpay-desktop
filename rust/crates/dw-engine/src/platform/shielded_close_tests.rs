@@ -1357,8 +1357,13 @@ fn a_spend_to_someone_else_takes_only_the_grant_issued_for_it() {
         engine.block_on(call).unwrap_err().code()
     };
     let whole = |g: &str| {
-        let to = ShieldedMoveTo::Core;
-        let call = dp.shielded_move(to, PAY, g.into(), false, None, MoveFor::Own);
+        let reviewed = crate::platform::ReviewedMove {
+            total_credits: 2 * PAY,
+            expected_duffs: Some(1),
+            transitions: 1,
+        };
+        let (to, purpose) = (ShieldedMoveTo::Core, MoveFor::Own(reviewed));
+        let call = dp.shielded_move(to, PAY, g.into(), false, None, purpose);
         engine.block_on(call).unwrap_err().code()
     };
     let platform = |g: &str| {
