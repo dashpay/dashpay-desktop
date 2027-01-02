@@ -6916,6 +6916,8 @@
   "settings.security.pin.change": "Изменить PIN-код",
   "settings.security.pin.changed": "PIN-код изменён",
   "settings.security.pin.confirmEvery": "Подтверждать каждый платёж",
+  "settings.security.pin.hidePresses": "Скрывать нажатия PIN-кода",
+  "settings.security.pin.hidePressesNote": "Клавиши PIN-кода не подсвечиваются при нажатии. На записи экрана всё равно может быть виден указатель мыши.",
   "settings.security.pin.isSet": "PIN-код задан",
   "settings.security.pin.next": "Далее",
   "settings.security.pin.passphraseSet": "Парольная фраза задана",

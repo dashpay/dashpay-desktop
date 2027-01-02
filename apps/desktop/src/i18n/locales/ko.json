@@ -6916,6 +6916,8 @@
   "settings.security.pin.change": "PIN 변경",
   "settings.security.pin.changed": "PIN을 변경했습니다",
   "settings.security.pin.confirmEvery": "모든 결제 확인",
+  "settings.security.pin.hidePresses": "PIN 키 입력 숨기기",
+  "settings.security.pin.hidePressesNote": "PIN 키는 눌러도 강조 표시되지 않습니다. 화면 녹화에는 마우스 포인터가 계속 보일 수 있습니다.",
   "settings.security.pin.isSet": "PIN을 설정했습니다",
   "settings.security.pin.next": "다음",
   "settings.security.pin.passphraseSet": "암호 문구를 설정했습니다",

@@ -6916,6 +6916,8 @@
   "settings.security.pin.change": "PINを変更",
   "settings.security.pin.changed": "PINを変更しました",
   "settings.security.pin.confirmEvery": "すべての支払いを確認",
+  "settings.security.pin.hidePresses": "PINのキー操作を隠す",
+  "settings.security.pin.hidePressesNote": "PINのキーは押しても光りません。画面収録にはマウスポインタが映ることがあります。",
   "settings.security.pin.isSet": "PINを設定しました",
   "settings.security.pin.next": "次へ",
   "settings.security.pin.passphraseSet": "パスフレーズを設定しました",

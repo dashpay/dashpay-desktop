@@ -310,12 +310,14 @@ shared `open_slot_b`, so there is one implementation.
   a recovery from a passphrase wallet that stops midway leaves that wallet a
   passphrase wallet.
 - A pending slot is deleted only when the vault write certainly did not
-  happen. A create or a recovery that failed with a storage or I/O error may have
-  renamed the new vault into place before failing (the directory sync), so its slot
-  stays pending and the vault opens with it at the next launch. A change of the
-  passphrase tells the two apart (`Vault::persist_or_undo`): `storage` means that the
-  old file is on disk for certain, so the new slot goes and the old way opens the
-  wallet at once; `vault.change_unclear` means that either may be, so no slot goes and
+  happen. A create that failed with a storage or I/O error may have renamed the new
+  vault into place before failing (the directory sync), so its slot stays pending and
+  the vault opens with it at the next launch. A recovery, a start over and a change of
+  the passphrase are done only once their write outlasts a power cut; otherwise the
+  old file is written back (`Vault::write_or_undo`). `storage` means that the old file
+  is on disk for certain: after a change the new slot goes and the old way opens the
+  wallet at once, after a recovery or a start over it stays pending until the restart.
+  `vault.change_unclear` means that either file may be there, so no slot goes and
   the user is told to keep both. An old file that is back under its name without any
   folder sync that held counts as unclear: a power cut can still bring the new one. Until the network
   is opened again, which reads the vault from disk, another create or
@@ -842,7 +844,9 @@ of their sheets and pages, not by each.
 
 The new seal is read back and opened before the vault goes by it. The vault's write is tried again when
 it fails, and then what is on disk decides (`persist_or_read_back`): a file that landed is in force,
-whatever its write said. If it did not land the wallet stays open, the new PIN stays due and no wallet
+whatever its write said, and its folder is synced again in the background, and at the next start. It is not undone, as nothing
+opens the old file, and not an error either: another try would name only its own seal, and if its write
+failed nothing would open the file that landed. If it did not land the wallet stays open, the new PIN stays due and no wallet
 is added. That holds too where the PIN index that says the old key is lost can't be put back
 (`DeviceUnlock::keep_way`): without an index the vault would read as one with a typed passphrase; the next try makes it good, and until then that PIN is not tried on the vault. Every prompt
 that is given it answers `app.new_pin_unsaved`, and none sends the user to a restart: only the open app

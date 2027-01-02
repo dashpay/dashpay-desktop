@@ -6916,6 +6916,8 @@
   "settings.security.pin.change": "تغيير رمز PIN",
   "settings.security.pin.changed": "تم تغيير رمز PIN",
   "settings.security.pin.confirmEvery": "تأكيد كل دفعة",
+  "settings.security.pin.hidePresses": "إخفاء ضغطات رمز PIN",
+  "settings.security.pin.hidePressesNote": "لا تضيء أزرار رمز PIN عند الضغط عليها. قد يظل مؤشر الماوس ظاهرًا في تسجيل الشاشة.",
   "settings.security.pin.isSet": "تم تعيين رمز PIN",
   "settings.security.pin.next": "التالي",
   "settings.security.pin.passphraseSet": "تم تعيين عبارة المرور",
