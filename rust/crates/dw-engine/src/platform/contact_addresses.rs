@@ -375,7 +375,8 @@ fn count(payments: &mut HashMap<ScriptBuf, Use>, address: &ScriptBuf, of: Use) {
 /// Whether the history lacks no payment that this app sent: none it could not
 /// load, and none of which only the note from before its hand-over is left,
 /// without a transaction that reads. A wallet added in this session has loaded
-/// none yet. No payment meets one that is loading: until then its spends wait.
+/// none yet, unless the app had payments of it. No payment meets one that is
+/// loading: until then its spends wait.
 fn has_every_payment(h: &WalletHistory) -> bool {
     let unread = |txid: &Txid| !h.txs.contains_key(txid);
     h.loaded && !h.load_incomplete && !h.unread_sends.iter().any(unread)

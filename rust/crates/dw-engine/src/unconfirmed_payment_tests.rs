@@ -26,36 +26,54 @@ fn added_again(back: Back) -> (Wallet, Transaction) {
 
 impl Wallet {
     fn comes(&self, back: Back) {
+        self.is_gone(back);
+        self.is_back(back).unwrap();
+    }
+
+    /// The wallet is gone, its backup saved before or the app's rows of it left.
+    fn is_gone(&self, back: Back) {
         let (wallet, engine, id) = (self, &self.engine, self.id);
         match back {
             Back::File => {
-                let passphrase = || Some(Zeroizing::new(b"bk".to_vec()));
-                let (session, file) = (wallet.session(), wallet._dir.path().join("w.dwbackup"));
-                let saved = session.backup_wallet(id, file.clone(), passphrase());
+                let session = wallet.session();
+                let saved = session.backup_wallet(id, self.backup(), Self::secret());
                 engine.block_on(saved).unwrap();
                 let wipe = (session.vault())
                     .authorize(GrantPurpose::Wipe, Some(&id.0), Credential::None)
                     .unwrap();
                 engine.block_on(session.remove_wallet(id, wipe.id)).unwrap();
-                let restored = session.restore_backup(file, passphrase());
-                engine.block_on(restored).unwrap();
             }
             Back::Phrase => {
                 let session = wallet.session.take().unwrap();
                 let persister = Arc::clone(&session.live().unwrap().persister);
                 persister.delete_wallet(id.0).unwrap();
                 drop(persister);
-                let session = reopen(engine, session);
-                let options = crate::ImportOptions {
-                    birth_height: Some(BIRTH),
-                    ..Default::default()
-                };
-                let phrase = Zeroizing::new(PHRASE.to_vec());
-                let imported = session.import_wallet(phrase, Default::default(), options);
-                engine.block_on(imported).unwrap();
-                *wallet.session.borrow_mut() = Some(session);
+                *wallet.session.borrow_mut() = Some(reopen(engine, session));
             }
         }
+    }
+
+    fn is_back(&self, back: Back) -> Result<(), crate::EngineError> {
+        let (engine, session) = (&self.engine, self.session());
+        if matches!(back, Back::File) {
+            let restored = session.restore_backup(self.backup(), Self::secret());
+            return engine.block_on(restored).map(drop);
+        }
+        let options = crate::ImportOptions {
+            birth_height: Some(BIRTH),
+            ..Default::default()
+        };
+        let phrase = Zeroizing::new(PHRASE.to_vec());
+        let imported = session.import_wallet(phrase, Default::default(), options);
+        engine.block_on(imported).map(drop)
+    }
+
+    fn backup(&self) -> std::path::PathBuf {
+        self._dir.path().join("w.dwbackup")
+    }
+
+    fn secret() -> Option<Zeroizing<Vec<u8>>> {
+        Some(Zeroizing::new(b"bk".to_vec()))
     }
 
     fn hears(&self, tx: &Transaction) {
@@ -279,4 +297,83 @@ fn a_payment_that_may_be_locked_is_not_dropped() {
     wallet.assert_not_dropped(&tx, "may be locked");
     let entry = session.hub.history.get(&id, &txid).unwrap();
     assert!(!crate::history::instant_locked(&entry));
+}
+
+/// In the session its wallet came back in, before the network says a word of it, a
+/// payment is as an open wallet has it: listed, its coin held and counted once. A
+/// contact who waited for it waits on, until a block has it.
+#[test]
+fn a_payment_is_known_at_once_when_its_wallet_comes_back() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.lock_contact(&tx);
+        wallet.comes(back);
+        assert_eq!(wallet.row(&tx), Some(Unconfirmed), "{back:?}: at once");
+        assert!(wallet.waits(), "{back:?}: at once");
+        wallet.scan();
+        wallet.assert_waits(&tx, &format!("{back:?}, scanned"));
+        assert!(wallet.waits(), "{back:?}, scanned");
+        wallet.in_the_next_block(&tx);
+        wallet.scan();
+        assert_eq!(wallet.row(&tx), Some(Confirming), "{back:?}");
+        assert!(!wallet.waits(), "{back:?}: a block has it");
+        let change = wallet.own_change(&tx);
+        wallet.assert_free_but(&[&tx], change, &format!("{back:?}, mined"));
+    }
+}
+
+/// One the person abandoned stays so, and holds nothing.
+#[test]
+fn an_abandoned_payment_stays_so_when_its_wallet_comes_back() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.hears(&tx);
+        wallet.abandon(&tx);
+        wallet.comes(back);
+        wallet.scan();
+        wallet.assert_abandoned(&tx, &format!("{back:?}"));
+        wallet.restart();
+        wallet.assert_abandoned(&tx, &format!("{back:?}, started again"));
+    }
+}
+
+/// While the payments the app has of a wallet don't read, it doesn't come back:
+/// it would offer their coins.
+#[test]
+fn a_wallet_whose_payments_do_not_read_does_not_come_back() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.is_gone(back);
+        let session = wallet.session();
+        let db = session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let before = dw_appdb::fault::Stage::Before;
+        dw_appdb::fault::arm(&db, "settings.read_sent:", before);
+        assert!(wallet.is_back(back).is_err(), "{back:?}");
+        assert!(session.wallet_infos().unwrap().is_empty(), "{back:?}");
+        wallet.is_back(back).unwrap();
+        wallet.scan();
+        wallet.assert_waits(&tx, &format!("{back:?}, tried again"));
+    }
+}
+
+/// Its coin is held from the registration on, before its history is read.
+#[test]
+fn a_payments_coin_is_held_as_soon_as_its_wallet_is_registered() {
+    for back in [Back::File, Back::Phrase] {
+        let wallet = Wallet::new();
+        let tx = wallet.pay(&new(&[FOREIGN], 0), Handed::Maybe);
+        wallet.is_gone(back);
+        let session = wallet.session();
+        let stops = &crate::came_back::STOP_BEFORE_HISTORY_IN;
+        (stops.lock().unwrap()).push(session.data_dir().to_path_buf());
+        wallet.is_back(back).unwrap();
+        wallet.scan();
+        for coin in wallet.coins {
+            let offered = spendable(&wallet.engine, &session, wallet.id, coin);
+            assert_eq!(offered, !wallet.uses(&tx, coin), "{back:?}: {coin}");
+        }
+    }
 }

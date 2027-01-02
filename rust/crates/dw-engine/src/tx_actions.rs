@@ -186,7 +186,7 @@ const BEATEN_LOCK_PREFIX: &str = "beaten_lock:";
 /// A transaction this app dropped as one that can never confirm, or built
 /// on one (#739): a load seeds the walk of what to drop with it, and never
 /// restores it from a sent mark.
-const DROPPED_PREFIX: &str = "dropped:";
+pub(crate) const DROPPED_PREFIX: &str = "dropped:";
 
 /// The transactions dropped as ones that can never confirm, or built on
 /// one, each with why ([`DROPPED_PREFIX`]).
@@ -274,7 +274,7 @@ pub(crate) fn never_valid(value: Option<&str>) -> bool {
 /// comma-separated), restored as claims at each load ([`dropped_holds`]).
 /// Not `dropped:`, which marks a transaction the claim rule dropped (#739)
 /// and holds nothing: neither reads the other's keys.
-const DROP_HOLDS_PREFIX: &str = "drop_holds:";
+pub(crate) const DROP_HOLDS_PREFIX: &str = "drop_holds:";
 
 /// Settings key prefix (wallet scope) of what beat a transaction dropped as
 /// dead (#749, Q81b), written with its [`DROP_HOLDS_PREFIX`] note: its

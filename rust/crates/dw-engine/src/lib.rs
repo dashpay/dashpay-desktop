@@ -25,6 +25,7 @@ pub mod backup;
 mod blocking_io_tests;
 pub mod boot_clock;
 mod bounded_read;
+mod came_back;
 mod chain_files;
 mod chain_gaps;
 pub mod coinjoin;

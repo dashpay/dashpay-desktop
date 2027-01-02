@@ -1514,14 +1514,18 @@ impl NetworkSession {
         // registered.
         let pending = async {
             self.import_fault(IMPORT_SECRET)?;
+            let left = match origin {
+                Origin::CreatedHere => None,
+                _ => self.payments_left(wallet_id).await?,
+            };
             let previous = self.wide_scan(wallet_id).await?;
             self.mark_pending(wallet_id, WideScan::Birth).await?;
             self.write_lookahead(wallet_id, lookahead).await?;
-            Ok::<_, EngineError>(previous)
+            Ok::<_, EngineError>((previous, left))
         }
         .await;
-        let previous = match pending {
-            Ok(previous) => previous,
+        let (previous, left) = match pending {
+            Ok(pending) => pending,
             Err(e) => {
                 if !had_secret {
                     self.forget_secret(held, wallet_id).await;
@@ -1594,6 +1598,10 @@ impl NetworkSession {
                 return Err(e);
             }
         };
+        let any_left = left.is_some();
+        if let Some(left) = left {
+            self.hold_payments_left(&manager, wallet_id, left).await;
+        }
         if let Ok(live) = self.live() {
             let (persister, db_path) = (
                 Arc::clone(&live.persister),
@@ -1673,6 +1681,9 @@ impl NetworkSession {
             self.mark_generated_here(wallet_id).await;
         }
         self.list_on_startup(held, wallet_id, true).await;
+        if any_left {
+            self.load_payments_left(&manager, wallet_id).await;
+        }
         self.load_added_wallet(wallet_id).await;
         self.sink.emit(EngineEvent::WalletCreated {
             network: self.network.clone(),

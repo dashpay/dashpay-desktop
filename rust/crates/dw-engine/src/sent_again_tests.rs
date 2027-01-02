@@ -364,7 +364,7 @@ impl Wallet {
             .map(|r| r.1)
     }
 
-    fn uses(&self, tx: &Transaction, coin: OutPoint) -> bool {
+    pub(super) fn uses(&self, tx: &Transaction, coin: OutPoint) -> bool {
         tx.input.iter().any(|i| i.previous_output == coin)
     }
 
