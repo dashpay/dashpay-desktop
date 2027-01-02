@@ -3426,16 +3426,53 @@ fn a_mix_amount_target_waits_for_other_wallets_mixing() {
 
 /// What the first pass of mixing makes of a wallet: its receive address holds
 /// `core`, each coin of `others` has an address of its own in the CoinJoin
-/// account. The outputs, largest first, and the status.
-fn first_pass(core: &[u64], others: &[u64]) -> (Option<Vec<u64>>, Option<super::StatusCode>) {
+/// account, and the user locked each of `locked` there. The outputs, largest
+/// first, and the status.
+fn first_pass_with(
+    core: &[u64],
+    others: &[u64],
+    locked: &[u64],
+) -> (Option<Vec<u64>>, Option<super::StatusCode>) {
     let f = fixture(false);
-    f.enable_coinjoin();
+    // The stock of each denomination is full at ten.
+    let settings = super::CoinJoinSettings {
+        enabled: true,
+        denoms_goal: 10,
+        denoms_hard_cap: 10,
+        ..f.session.coinjoin_settings().unwrap()
+    };
+    (f.engine.block_on(f.session.set_coinjoin_settings(settings))).unwrap();
     for (seed, value) in (1..).zip(core) {
         f.credit(seed, *value);
     }
+    // In a transaction of the history, which says how often they were mixed.
+    let received = |seed: u8, value: u64| {
+        let (session, wallet) = (Arc::clone(&f.session), f.wallet);
+        let address = (f.session)
+            .on_runtime(async move { session.reserve_coinjoin_addresses(wallet, 1, false).await });
+        let address = f.engine.block_on(address).unwrap().remove(0);
+        let from = OutPoint::new(Txid::from_byte_array([seed; 32]), 0);
+        let tx = Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![super::unsigned_input(from)],
+            output: vec![dashcore::TxOut {
+                value,
+                script_pubkey: address.script_pubkey(),
+            }],
+            special_transaction_payload: None,
+        };
+        record_history(&f, &tx, Some(900));
+        credit_claim_coin(&f, &tx, 0)
+    };
     for (seed, value) in (100..).zip(others) {
-        f.credit_coinjoin(seed, *value);
+        received(seed, *value);
     }
+    let locked = (200..)
+        .zip(locked)
+        .map(|(seed, value)| received(seed, *value));
+    let locked = f.session.lock_outpoints(f.wallet, locked.collect());
+    f.engine.block_on(locked).unwrap();
     f.session.coinjoin.sweep_hooks.lock().unwrap().pass_runs = true;
     f.session.coinjoin.mixers().entry(f.wallet).or_default();
     *f.session.hand_over.library_says.lock().unwrap() = Some(Ok(()));
@@ -3455,6 +3492,10 @@ fn first_pass(core: &[u64], others: &[u64]) -> (Option<Vec<u64>>, Option<super::
     });
     let status = f.session.coinjoin.mixers()[&f.wallet].status;
     (outputs, status)
+}
+
+fn first_pass(core: &[u64], others: &[u64]) -> (Option<Vec<u64>>, Option<super::StatusCode>) {
+    first_pass_with(core, others, &[])
 }
 
 /// The least the app names is enough for a denomination and a collateral, and a
@@ -3483,6 +3524,11 @@ fn a_collateral_is_made_only_where_mixing_follows() {
     assert_eq!(first_pass(&[85_000, 85_000], &[]), nothing);
     assert_eq!(first_pass(&[150_000], &[]), nothing);
     assert_eq!(first_pass(&[1_000_010, 150_000], &[]), nothing);
+    // The only denomination to mix is locked.
+    assert_eq!(first_pass_with(&[150_000], &[], &[1_000_010]), nothing);
+    // As many of the smallest one as the wallet may have, all locked.
+    let full = [100_001; 10];
+    assert_eq!(first_pass_with(&[45_000], &[150_000], &full), nothing);
     for (core, other, made) in [
         (vec![85_000, 85_000], 60_000, 18_700),
         (vec![45_000], 150_000, 11_200),
@@ -3491,4 +3537,6 @@ fn a_collateral_is_made_only_where_mixing_follows() {
         let outputs = first_pass(&core, &[other]).0;
         assert_eq!(outputs, Some(vec![made; 2]), "{core:?} {other}");
     }
+    let (made, _) = first_pass_with(&[45_000], &[150_000], &[100_001; 9]);
+    assert_eq!(made, Some(vec![11_200; 2]), "room for one more");
 }
