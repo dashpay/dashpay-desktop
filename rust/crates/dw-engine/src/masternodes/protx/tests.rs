@@ -556,7 +556,7 @@ fn mg04_fund_new_is_charged_its_fee_and_saved_before_the_hand_off() {
     let funding = f.credit(1, MASTERNODE_COLLATERAL + COIN);
     let req = request(CollateralChoice::FundNew);
     let fee = f.fee_of(&req);
-    assert!(fee > 0 && fee < 10_000, "{fee}");
+    assert!((10_000..100_000).contains(&fee), "{fee}");
 
     let short = f.register(req.clone(), f.grant(fee - 1)).unwrap_err();
     assert_eq!(send_code(&short), "send.grant_exceeded");

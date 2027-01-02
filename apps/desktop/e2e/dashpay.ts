@@ -111,7 +111,7 @@ export async function mixedJoin(page: Page, phone: boolean) {
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId, balances: wallet.summary.balances });
     return [wallet.coins.length, coin.amount, coin.coinjoinDenominated, coin.coinjoinRounds, coin.coinjoinAccount];
   });
-  expect(output).toEqual([1, 10_000_100 - 192, false, null, false]);
+  expect(output).toEqual([1, 10_000_100 - 19_200, false, null, false]);
   await expect(page.getByTestId("join-create")).toBeEnabled();
   await page.getByTestId("join-create").click();
   if (!phone) await page.getByTestId("privacy-without").click();

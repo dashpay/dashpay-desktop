@@ -222,11 +222,12 @@ jobs:
           regtest/functional/run.sh dwd_protx.py --portseed=4751 --loglevel=INFO \
             > "$LOGS/protx.log" 2>&1 || { tail -n 200 "$LOGS/protx.log"; exit 1; }
           tail -n 20 "$LOGS/protx.log"
-      - name: protx-v24 (ProTx owner flows with v24 active; host)
+      - name: protx-v24 (ProTx owner flows with v24 active, at 100 duffs per byte; host)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           DWD_PYTHON: ${{ github.workspace }}/.func-venv/bin/python
           DWD_MG04_V24: "1"
+          DWD_MIN_RELAY_FEE: "0.001"
         run: |
           regtest/functional/run.sh dwd_protx.py --portseed=4761 --loglevel=INFO \
             > "$LOGS/protx-v24.log" 2>&1 || { tail -n 200 "$LOGS/protx-v24.log"; exit 1; }

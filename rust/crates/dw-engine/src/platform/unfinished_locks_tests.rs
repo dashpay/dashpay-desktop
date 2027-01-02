@@ -305,6 +305,7 @@ fn a_lock_reported_used_is_finished_and_only_at_its_outpoint() {
     assert_eq!(ev.state(&l), None);
     let other_vout = Ev {
         used: HashSet::from([OutPoint::new(l.outpoint.txid, 1)]),
+        unspent: HashSet::from([l.outpoint]),
         ..Ev::default()
     };
     assert_eq!(
@@ -332,6 +333,7 @@ fn a_proved_lock_of_an_inactive_kind_is_not_active() {
     );
     let held = Ev {
         readiness: Readiness::Held("platform.unavailable".into()),
+        unspent: HashSet::from([l.outpoint]),
         ..Ev::default()
     };
     assert_eq!(
@@ -455,6 +457,8 @@ struct FakeKind {
     held: Option<String>,
     /// [`LockKind::minimum`].
     minimum: Option<Minimum>,
+    /// [`LockKind::checked_unspent`].
+    unspent: HashSet<OutPoint>,
     /// The tracked credit script of every lock.
     script: Option<dashcore::ScriptBuf>,
     /// The keys an apply asks its signer for, and whether each signed.
@@ -503,6 +507,10 @@ impl LockKind for FakeKind {
 
     fn minimum(&self) -> Option<Minimum> {
         self.minimum
+    }
+
+    fn checked_unspent(&self) -> HashSet<OutPoint> {
+        self.unspent.clone()
     }
 
     fn caught_up(&self) -> bool {
@@ -706,6 +714,7 @@ fn a_txid_of_two_locks_is_told_apart_by_outpoint() {
         settled: txids([txid]),
         unknown: txids([txid]),
         own: HashSet::from([txid]),
+        unspent: HashSet::from([first.info.outpoint]),
         ..Ev::default()
     };
     assert_eq!(
@@ -747,6 +756,7 @@ fn a_txid_of_two_locks_is_told_apart_by_outpoint() {
     assert_eq!(Ev::default().state_of(&consumed), None, "the library's row");
 
     let kind = FakeKind {
+        unspent: HashSet::from([first.info.outpoint]),
         locks: Mutex::new(vec![second, first]),
         own: Some(HashSet::new()),
         settled: Mutex::new(txids([txid])),
@@ -780,6 +790,7 @@ fn a_sibling_of_another_kind_settled_by_txid_hides_nothing() {
         own: Some(HashSet::new()),
         settled: Mutex::new(txids([txid])),
         unknown: Mutex::new(txids([txid])),
+        unspent: HashSet::from([shield.info.outpoint]),
         script: Some(dashcore::ScriptBuf::new()),
         ..FakeKind::default()
     };
@@ -867,8 +878,9 @@ fn a_lock_at_another_output_cannot_be_finished_in_this_version() {
 }
 
 /// Opus minor-3: a restore files another device's in-flight lock as
-/// `InstantSendLocked` with no proof; it lists Checking (#1717), and a
-/// finish with no proved read of Platform neither waits nor redeems the
+/// `InstantSendLocked` with no proof, or with one when the wallet saw it
+/// live; either lists Checking (#1717) until a proved read shows it unused. A
+/// finish of the first with no proved read of Platform neither waits nor redeems the
 /// grant for the library's refusal.
 #[test]
 fn a_restored_instant_send_row_without_its_proof_is_checking() {
@@ -883,6 +895,14 @@ fn a_restored_instant_send_row_without_its_proof_is_checking() {
     let proved = alone(&lock(1, LockStatus::InstantSendLocked));
     assert_eq!(
         Ev::default().state_of(&proved),
+        Some((LockOrigin::Restored, UnfinishedState::Checking))
+    );
+    let unused = Ev {
+        unspent: HashSet::from([proved.info.outpoint]),
+        ..Ev::default()
+    };
+    assert_eq!(
+        unused.state_of(&proved),
         Some((LockOrigin::Restored, UnfinishedState::Ready))
     );
     let kind = FakeKind {
@@ -918,6 +938,7 @@ fn a_lock_below_the_minimum_is_too_small_and_keeps_the_grant() {
     };
     let ev = Ev {
         minimum: Some(min),
+        unspent: HashSet::from([small.info.outpoint, at_min.info.outpoint]),
         ..Ev::default()
     };
     assert_eq!(
@@ -929,7 +950,11 @@ fn a_lock_below_the_minimum_is_too_small_and_keeps_the_grant() {
         Some((LockOrigin::Restored, UnfinishedState::Ready))
     );
     assert_eq!(
-        Ev::default().state_of(&small),
+        Ev {
+            minimum: None,
+            ..ev
+        }
+        .state_of(&small),
         Some((LockOrigin::Restored, UnfinishedState::Ready)),
         "no minimum read, nothing is told too small"
     );

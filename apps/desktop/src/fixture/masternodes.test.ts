@@ -761,7 +761,7 @@ describe("fixture masternodes: registration", () => {
 
   it("reg-not-sent: the first hand-off is not_sent, Send again sends it", async () => {
     install("reg-not-sent");
-    const op = await cmd.mnRegister(W, request(), await mnGrant(20_000));
+    const op = await cmd.mnRegister(W, request(), await mnGrant(100_000));
     expect(op).toMatchObject({ state: { kind: "not_sent" }, lastError: "send.no_peers", sentAt: null });
     expect((await cmd.mnList(W)).masternodes).toEqual([]);
     expect(await code(cmd.mnResendOperation(W, op.id, await mnGrant(op.debit - 1)))).toBe("send.grant_exceeded");
@@ -806,7 +806,7 @@ describe("fixture masternodes: registration", () => {
     expect(fresh.state).toEqual({ kind: "needs_signature" });
     expect(fresh.signRequest!.message).not.toBe(op.signRequest!.message);
     expect(seen).toHaveLength(1);
-    expect((await cmd.mnSubmitExternalRegistration(W, op.id, EXTERNAL_SIGNATURE, await mnGrant(10_000))).state).toEqual({ kind: "sent" });
+    expect((await cmd.mnSubmitExternalRegistration(W, op.id, EXTERNAL_SIGNATURE, await mnGrant(100_000))).state).toEqual({ kind: "sent" });
     await expect(cmd.mnRefreshExternalRegistration(W, op.id)).rejects.toMatchObject({ code: "masternodes.operation_state", data: { state: "sent" } });
   });
 

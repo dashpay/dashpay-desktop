@@ -30,7 +30,7 @@ function status(patch: Partial<CoinJoinStatus> = {}): CoinJoinStatus {
     state: "idle",
     stopReason: null,
     unavailable: null,
-    balances: { anonymizable: 150_000_000, denominated: 50_000_000, normalizedAnonymized: 25_000_000, fullyMixed: 25_000_000, poolBalance: 50_000_000, mixedBalance: 25_000_000, mixingBalance: 25_000_000, used: true, mixableUnfinished: 25_000_000, coinjoinAccount: 0, heldFromMixing: 0, plainMixable: 100_000_000 },
+    balances: { anonymizable: 150_000_000, denominated: 50_000_000, normalizedAnonymized: 25_000_000, fullyMixed: 25_000_000, poolBalance: 50_000_000, mixedBalance: 25_000_000, mixingBalance: 25_000_000, used: true, mixableUnfinished: 25_000_000, coinjoinAccount: 0, coinjoinMovable: 0, heldFromMixing: 0, heldReturnable: 0, coinjoinArrives: 0, plainMixable: 100_000_000 },
     progress: { overallPercent: 42.7, denominatedPercent: 100, partiallyMixedPercent: 60, mixedPercent: 30, averageRounds: 1.5 },
     amountAndRounds: { amount: 100_000_000, rounds: 4, insufficientInputs: false },
     submittedDenominations: [],
@@ -46,7 +46,7 @@ const view = (s: CoinJoinStatus | undefined, extra: Partial<ViewInputs> = {}) =>
 
 const LIMITS: CoinJoinLimits = {
   denominations: [],
-  minMixingBalance: 140_001,
+  minMixingBalance: 162_601,
   collateralAmount: 10_000,
   maxCollateralAmount: 40_000,
   minRounds: 2,
@@ -230,12 +230,12 @@ describe("coinjoinView", () => {
     expect(view(status({ stopReason: "sessionClosed" }))).toMatchObject({ state: "error", line: CoinJoinText.stoppedSession, dismissable: true });
     expect(view(status({ stopReason: "walletUnloaded" }))).toMatchObject({ state: "error", line: CoinJoinText.stoppedWallet });
     // Start is offered only when the engine would take it.
-    expect(view(status({ stopReason: "vaultLocked", unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } })).action).toMatchObject({ disabled: true });
+    expect(view(status({ stopReason: "vaultLocked", unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } })).action).toMatchObject({ disabled: true });
   });
 
   it("S12 tooLittle: the minimum and a disabled Start", () => {
-    const v = view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }));
-    expect(v).toMatchObject({ state: "tooLittle", line: "You need at least 0.00140001 tDASH to mix.", action: { kind: "start", disabled: true }, onHome: false });
+    const v = view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } }));
+    expect(v).toMatchObject({ state: "tooLittle", line: "You need at least 0.00162601 tDASH to mix.", action: { kind: "start", disabled: true }, onHome: false });
   });
 
   it("S13 done and S14 off; a stop asked for or by Settings is not news", () => {
@@ -324,17 +324,17 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
   });
 
   it("not enough to mix: the minimum, no button", () => {
-    expect(resumeView(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }), inputs)).toEqual({
+    expect(resumeView(status({ unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } }), inputs)).toEqual({
       kind: "tooLittle",
       short: "Not enough to mix",
-      reason: "You need at least 0.00140001 tDASH to mix.",
+      reason: "You need at least 0.00162601 tDASH to mix.",
     });
     // The lock does not help: the funds are the reason.
-    expect(resumeView(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }), { ...inputs, lock: "locked" })?.kind).toBe("tooLittle");
+    expect(resumeView(status({ unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } }), { ...inputs, lock: "locked" })?.kind).toBe("tooLittle");
   });
 
   it("coins still held from an earlier round and nothing else to mix: Return to Core on the CoinJoin page first", () => {
-    const held = { ...status().balances, heldFromMixing: 20_000_200, plainMixable: 0, mixableUnfinished: 0 };
+    const held = { ...status().balances, heldFromMixing: 20_000_200, heldReturnable: 20_000_200, plainMixable: 0, mixableUnfinished: 0 };
     const expected = {
       kind: "held",
       short: "Coins still held",
@@ -348,8 +348,11 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
     // Held coins beside coins mixing can use: it resumes with those, and the held ones wait.
     expect(resumeView(status({ balances: { ...held, plainMixable: 100_000_000 } }), inputs)?.kind).toBe("resume");
     expect(resumeView(status({ balances: { ...held, mixableUnfinished: 30_000_000 } }), inputs)?.kind).toBe("resume");
+    // A held coin too small to return is not named: the CoinJoin page offers no way to return it.
+    expect(resumeView(status({ balances: { ...held, heldFromMixing: 20_000, heldReturnable: 0 } }), inputs)?.kind).toBe("resume");
+    expect(resumeView(status({ balances: { ...held, heldFromMixing: 20_010_200 } }), inputs)).toEqual(expected);
     // Too little in the wallet comes first: returning held coins to Core does not add to it.
-    expect(resumeView(status({ balances: held, unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } }), inputs)?.kind).toBe("tooLittle");
+    expect(resumeView(status({ balances: held, unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } }), inputs)?.kind).toBe("tooLittle");
   });
 
   it("turned off in Settings: Open Settings; watch-only: why, no button", () => {
@@ -422,8 +425,8 @@ describe("texts", () => {
     expect(actionFailureText(appError("coinjoin.vault_locked"), amount)).toBe(CoinJoinText.vaultLocked);
     expect(actionFailureText(appError("coinjoin.disabled"), amount)).toBe(CoinJoinText.disabled);
     expect(actionFailureText(appError("coinjoin.watch_only"), amount)).toBe(CoinJoinText.watchOnly);
-    expect(actionFailureText(appError("coinjoin.insufficient_funds", { kind: "limit", duffs: 140_001 }), amount)).toBe(
-      "You need at least 0.00140001 tDASH to mix.",
+    expect(actionFailureText(appError("coinjoin.insufficient_funds", { kind: "limit", duffs: 162_601 }), amount)).toBe(
+      "You need at least 0.00162601 tDASH to mix.",
     );
   });
 
@@ -436,7 +439,7 @@ describe("texts", () => {
   it("announces the state, and a stop's reason, not the moving status line", () => {
     expect(announcement(view(status({ state: "mixing", status: { kind: "signing" } })))).toBe(CoinJoinText.mixing);
     expect(announcement(view(status({ stopReason: "vaultLocked" })))).toBe(`${CoinJoinText.stopped}. ${CoinJoinText.stoppedLocked}`);
-    expect(announcement(view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 140_001 } })))).toContain("You need at least");
+    expect(announcement(view(status({ unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } })))).toContain("You need at least");
   });
 
   it("the lock line follows the vault", () => {
