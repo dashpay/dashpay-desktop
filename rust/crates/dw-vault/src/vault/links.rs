@@ -15,14 +15,15 @@
 //!   link that arrives while the vault is locked is sealed too; opening
 //!   needs the data key.
 //! - **Before a vault exists** (DASHPAY §2.9, last row; D6) a link is a
-//!   plaintext entry, owner-only, and none is written where Windows can't keep
-//!   it that (a drive that keeps no permissions at all gets it). The vault seals every plaintext entry as
-//!   soon as it has a key (`create`, `unlock`, a recovery, or any stash call
-//!   on an open vault) or a valid `stash.pub` (opening the vault, any stash
-//!   call while locked), overwriting the plaintext once the sealed entry is
-//!   in place. Once a vault exists no new plaintext entry is written: a
-//!   link that finds neither the key nor a valid `stash.pub` is refused
-//!   (`Locked`, D26). Plaintext a failed seal left behind is reported as
+//!   plaintext entry, owner-only, and none is written where Windows can't
+//!   keep it that (a drive that keeps no permissions at all gets it). The
+//!   vault seals every plaintext entry as soon as it has a key (`create`,
+//!   `unlock`, a recovery, or any stash call on an open vault) or a valid
+//!   `stash.pub` (opening the vault, any stash call while locked),
+//!   overwriting the plaintext once the sealed entry is in place. Once a
+//!   vault exists no new plaintext entry is written: a link that finds
+//!   neither the key nor a valid `stash.pub` is refused (`Locked`, D26).
+//!   Plaintext a failed seal left behind is reported as
 //!   [`crate::VaultStatus::unsealed_links`] and sealed again by the next
 //!   call that can (D26).
 //! - **Swept** (D29): opening the vault, and every unlock, deletes expired
