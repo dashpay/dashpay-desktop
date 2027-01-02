@@ -287,7 +287,7 @@
   "app.link.failed": "Der Link konnte nicht geöffnet werden: {error}",
   "app.link.integration": "Börsenlinks werden nicht unterstützt",
   "app.link.notALink": "Diesen Link kann DashPay Desktop nicht öffnen",
-  "app.link.notSaved": "Diese Einladung konnte nicht gespeichert werden. Öffne den Link erneut, sobald DashPay Desktop gestartet ist.",
+  "app.link.notSaved": "Diese Einladung konnte nicht gespeichert werden. Öffne den Link erneut, sobald deine Wallet bereit ist.",
   "app.link.payment.doubleSlash": "Dieser Zahlungslink beginnt mit dash:// – Dash-Links beginnen nur mit dash:",
   "app.link.payment.invalidAddress": "Die Adresse in diesem Zahlungslink ist in diesem Netzwerk nicht gültig",
   "app.link.payment.invalidAmount": "Der Betrag in diesem Zahlungslink ist nicht gültig",

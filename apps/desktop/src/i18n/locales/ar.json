@@ -287,7 +287,7 @@
   "app.link.failed": "تعذّر فتح الرابط: {error}",
   "app.link.integration": "روابط منصات التداول غير مدعومة",
   "app.link.notALink": "لا يمكن لتطبيق DashPay Desktop فتح هذا الرابط",
-  "app.link.notSaved": "تعذّر حفظ هذه الدعوة. افتح الرابط مرة أخرى بعد بدء تشغيل DashPay Desktop.",
+  "app.link.notSaved": "تعذّر حفظ هذه الدعوة. افتح الرابط مرة أخرى عندما تصبح محفظتك جاهزة.",
   "app.link.payment.doubleSlash": "يبدأ رابط الدفع هذا بـ dash:// — روابط Dash تبدأ بـ dash: وحدها",
   "app.link.payment.invalidAddress": "العنوان في رابط الدفع هذا غير صالح على هذه الشبكة",
   "app.link.payment.invalidAmount": "المبلغ في رابط الدفع هذا غير صالح",
