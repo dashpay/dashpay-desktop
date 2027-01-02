@@ -22,6 +22,26 @@ impl World {
         stored(&self.f.s, self.f.wallet)
     }
 
+    /// The one row that is stored.
+    fn only_row(&self) -> Row {
+        let rows = unconfirmed::rows(&self.f.s, self.f.wallet, id(ME));
+        let mut rows = self.f.engine.block_on(rows).unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
+    }
+
+    /// What is decided of it now; `own` as in the call that signed it.
+    fn decided(&self, own: Option<(Signed, Instant)>) -> Decided {
+        let (row, read) = (self.only_row(), self.net.snapshot());
+        let decided = executed(&*self.net, &self.f.s, &row, id(ME), read, own);
+        self.f.engine.block_on(decided).unwrap()
+    }
+
+    fn told(&self) -> Result<(), PlatformError> {
+        let told = unconfirmed::told(&self.f.s, self.f.wallet, id(ME));
+        self.f.engine.block_on(told)
+    }
+
     fn age(&self, secs: i64) {
         age(&self.f.s, self.f.wallet, secs);
     }
@@ -99,6 +119,58 @@ fn nothing_is_sent_that_could_not_be_stored() {
     assert!(w.rows().is_empty());
 }
 
+/// Where the record could not be saved, the approval of that try covers the next one:
+/// nothing of it was sent. Mutant: count it as spent.
+#[test]
+fn what_was_not_stored_spends_nothing() {
+    use super::super::super::flows::FlowKind;
+    for transfer in [false, true] {
+        let w = World::new(10 * DASH);
+        let credits = WithdrawAmount::Credits { credits: DASH };
+        let own = w.own();
+        let lease = (w.f).flow(FlowKind::Withdraw, vec![w.f.grant(DASH + DASH / 2)]);
+        let ask = || match transfer {
+            true => w.transfer_to(&own, credits, &lease).map(|_| ()),
+            false => w.withdraw(credits, &lease).map(|_| ()),
+        };
+        w.sql(
+            "CREATE TRIGGER refuse BEFORE INSERT ON settings_kv
+             WHEN new.key LIKE 'platform_identity/unconfirmed/%'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        );
+        assert_eq!(code(ask()), "storage");
+        w.sql("DROP TRIGGER refuse;");
+        w.net.answer(Answer::Applied { fee: FEE });
+        ask().unwrap();
+    }
+}
+
+/// A caller that says it told the person is not told again at the next start; one that
+/// doesn't is. Nothing undecided goes with it. Mutants: delete nothing; delete every
+/// row.
+#[test]
+fn what_was_told_is_not_told_again() {
+    for told in [false, true] {
+        let w = World::new(10 * DASH);
+        w.net.answer(Answer::Pending);
+        w.ask().unwrap_err();
+        assert_eq!(w.told(), Ok(()));
+        assert_eq!(w.rows().len(), 1, "nobody knows yet");
+        w.net.execute_pending();
+        assert_eq!(code(w.ask()), "credits.withdrawal_landed");
+        if told {
+            assert_eq!(w.told(), Ok(()));
+        }
+        assert_eq!(w.rows().is_empty(), told);
+        restart(&w);
+        w.net.answer(Answer::Applied { fee: FEE });
+        match told {
+            true => assert!(w.ask().is_ok()),
+            false => assert_eq!(code(w.ask()), "credits.withdrawal_landed"),
+        }
+    }
+}
+
 /// A row that says what it holds: nothing of a key or a signature.
 #[test]
 fn a_row_is_version_one() {
@@ -144,13 +216,12 @@ fn a_row_is_version_one() {
     );
 }
 
-/// A nonce another device used, with no document: the withdrawal did not run
-/// while no document can be gone yet, and the next one goes on. Later, or with a
-/// time the clock has not reached, it can't be told: refused once in a session,
-/// with the grant unused.
+/// A nonce another device used, with no document: nobody can tell later whether the
+/// withdrawal ran and its document was deleted. Said once in a session, with the grant
+/// unused; the next one goes on, and the row with it. Mutant: take it for not run.
 #[test]
-fn a_missing_document_is_proof_for_an_hour() {
-    for (secs, told) in [(HOUR - 60, true), (HOUR, false), (-60, false)] {
+fn a_missing_document_is_no_proof_later() {
+    for secs in [0, 30, HOUR, -60] {
         let w = World::new(10 * DASH);
         w.net.answer(Answer::Pending);
         w.ask().unwrap_err();
@@ -158,19 +229,148 @@ fn a_missing_document_is_proof_for_an_hour() {
         w.net.other_write(k);
         w.age(secs);
         w.net.answer(Answer::Applied { fee: FEE });
-        if !told {
-            let grant = w.f.grant(4 * DASH);
-            for _ in 0..2 {
-                restart(&w);
-                let refused = w.withdraw(ASK, &grant);
-                assert_eq!(code(refused), "credits.earlier_withdrawal_unknown");
-            }
-            assert!(w.f.unused(&grant));
-            assert_eq!(w.net.sent().len(), 1);
+        let grant = w.f.grant(4 * DASH);
+        for _ in 0..2 {
+            restart(&w);
+            let refused = w.withdraw(ASK, &grant);
+            assert_eq!(code(refused), "credits.earlier_withdrawal_unknown");
         }
+        assert!(w.f.unused(&grant));
+        assert_eq!(w.net.sent().len(), 1);
         w.ask().unwrap();
         assert_eq!(nonce_of(&w.net.sent()[1]), k + 1);
         assert!(w.rows().is_empty());
+        restart(&w);
+        w.ask().unwrap();
+    }
+}
+
+/// The call that signed a withdrawal knows within a minute, by the running clock, that
+/// without a document it did not run; not later, and not with another one at the nonce.
+#[test]
+fn only_the_call_that_signed_takes_a_missing_document_for_proof() {
+    let ago = |secs| {
+        Instant::now()
+            .checked_sub(Duration::from_secs(secs))
+            .unwrap()
+    };
+    for (tries, secs, never) in [(1, 0, true), (1, 59, true), (1, 60, false), (2, 0, false)] {
+        let w = World::new(10 * DASH);
+        w.net.answer(Answer::Pending);
+        (0..tries).for_each(|_| assert!(w.ask().is_err()));
+        let this = w.only_row().writes.last().unwrap().signed;
+        let nonce = nonce_of(&w.net.sent()[0]);
+        w.net.other_write(nonce);
+        let decided = w.decided(Some((this, ago(secs))));
+        let told = if never {
+            Decided::Never
+        } else {
+            Decided::Unknown
+        };
+        assert_eq!(decided, told, "{tries} tries, {secs} s");
+        assert_eq!(w.decided(None), Decided::Unknown);
+    }
+}
+
+/// Of two writes at a used nonce one is named only if nothing else can have run there:
+/// every pair of what two transfers' addresses show, each to its own, and a withdrawal
+/// beside a transfer. Of the same amount to the same address either may be named.
+/// Mutants: name the one that shows beside an unclear one; name the exact one.
+#[test]
+fn of_two_writes_at_a_nonce_only_a_sure_one_is_named() {
+    /// What a transfer's address shows of its `DASH * n`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Shows {
+        Exact,
+        More,
+        Nothing,
+        Unclear,
+    }
+    use Shows::{Exact, More, Nothing, Unclear};
+    let all = [Exact, More, Nothing, Unclear];
+    let to = |n: u8| PlatformAddress::P2pkh([n; 20]);
+    let show = |w: &World, n: u8, credits: u64, shows: Shows| {
+        let (now, spent) = match shows {
+            Exact => (credits, 0),
+            More => (credits + 1, 0),
+            Nothing => (0, 0),
+            Unclear => (0, 1),
+        };
+        w.net.addresses.lock().unwrap().insert(to(n), now);
+        w.net.address_nonces.lock().unwrap().insert(to(n), spent);
+    };
+    // A transfer to address `n`, signed at nonce `k`.
+    let sign = |w: &World, k: u64, n: u8, credits: u64, hash: u8| {
+        let effect = Effect {
+            to: to(n),
+            credits,
+            to_nonce: 0,
+            to_before: 0,
+            identity_before: 10 * DASH,
+        };
+        let signed = Signed::Transfer {
+            st_hash: [hash; 32],
+            effect,
+        };
+        let stored = unconfirmed::store(&w.f.s, w.f.wallet, id(ME), k, signed);
+        w.f.engine.block_on(stored).unwrap();
+        signed
+    };
+    let used = |k: u64| {
+        let w = World::new(10 * DASH);
+        w.net.other_write(k);
+        *w.net.balance.lock().unwrap() = Some(DASH);
+        w
+    };
+    let k = (World::new(0).net.snapshot().0 & IDENTITY_NONCE_VALUE_FILTER) + 1;
+    for a in all {
+        for b in all {
+            let w = used(k);
+            let first = sign(&w, k, 1, DASH, 1);
+            let second = sign(&w, k, 2, 2 * DASH, 2);
+            show(&w, 1, DASH, a);
+            show(&w, 2, 2 * DASH, b);
+            let did = |s: Shows| matches!(s, Exact | More);
+            let want = match (a, b) {
+                (Nothing, Nothing) => Decided::Never,
+                (a, Nothing) if did(a) => Decided::Landed(first),
+                (Nothing, b) if did(b) => Decided::Landed(second),
+                _ => Decided::Unknown,
+            };
+            assert_eq!(w.decided(None), want, "{a:?} {b:?}");
+        }
+
+        let w = used(k);
+        let first = sign(&w, k, 1, DASH, 1);
+        sign(&w, k, 1, DASH, 2);
+        show(&w, 1, DASH, a);
+        let want = match a {
+            Exact | More => Decided::Landed(first),
+            Nothing => Decided::Never,
+            Unclear => Decided::Unknown,
+        };
+        assert_eq!(w.decided(None), want, "twice the same, {a:?}");
+
+        for ran in [false, true] {
+            let w = World::new(10 * DASH);
+            w.net.answer(Answer::Pending);
+            w.ask().unwrap_err();
+            let k = nonce_of(&w.net.sent()[0]);
+            let withdrawal = w.only_row().writes[0].signed;
+            sign(&w, k, 1, DASH, 1);
+            if ran {
+                w.net.execute_pending();
+            } else {
+                w.net.other_write(k);
+                *w.net.balance.lock().unwrap() = Some(DASH);
+            }
+            show(&w, 1, DASH, a);
+            let want = match ran {
+                true => Decided::Landed(withdrawal),
+                false => Decided::Unknown,
+            };
+            assert_eq!(w.decided(None), want, "beside a withdrawal, {a:?}");
+        }
     }
 }
 
@@ -228,36 +428,6 @@ fn a_transfer_did_not_run_only_if_nothing_left_its_address() {
         }
         w.ask().unwrap();
         assert_eq!(nonce_of(&w.net.sent()[1]), k + 1);
-    }
-}
-
-/// Two transfers at one nonce: the larger one's effect shows the smaller one's
-/// too, and only the one that ran is named.
-#[test]
-fn of_two_transfers_at_a_nonce_the_one_that_ran_is_named() {
-    for larger in [false, true] {
-        let w = World::new(10 * DASH);
-        w.net.answer(Answer::Pending);
-        let to = w.own();
-        for credits in [DASH, 2 * DASH] {
-            let amount = WithdrawAmount::Credits { credits };
-            w.transfer_to(&to, amount, &w.f.grant(4 * DASH))
-                .unwrap_err();
-            w.age(10 * 60);
-        }
-        let sent = w.net.sent();
-        if larger {
-            w.net.pending.lock().unwrap().remove(0);
-        }
-        w.net.execute_pending();
-        restart(&w);
-        let ran = sent[usize::from(larger)].transaction_id().unwrap();
-        assert_eq!(
-            w.ask().unwrap_err(),
-            CreditsError::WithdrawalLanded {
-                artifact: hex::encode(ran)
-            }
-        );
     }
 }
 
@@ -321,6 +491,14 @@ fn a_restarted_test_network_forgets_what_was_signed_before() {
         } else {
             assert_eq!(code(w.ask()), "platform.unavailable");
             assert_eq!(w.rows().len(), 1);
+            let (key, _) = w.rows().remove(0);
+            let scope = dw_appdb::local_scope(&w.f.wallet.to_string());
+            let db = w.f.s.live().unwrap().appdb;
+            w.age(-secs - 60);
+            assert_eq!(code(w.ask()), "platform.unavailable", "a time to come");
+            db.set_setting(&scope, &key, Some("{}")).unwrap();
+            assert_eq!(code(w.ask()), "platform.unavailable", "no time to read");
+            assert_eq!(w.rows().len(), 1);
         }
     }
 }
@@ -356,9 +534,85 @@ fn enabling_keys_waits_for_a_withdrawal_and_then_takes_its_nonce() {
         w.net.execute_pending();
         assert_eq!(w.net.landed(), 0);
         w.net.answer(Answer::Applied { fee: FEE });
+        assert_eq!(code(w.ask()), "credits.earlier_withdrawal_unknown");
         w.ask().unwrap();
         assert_eq!(nonce_of(&w.net.sent()[1]), k + 1 + u64::from(later));
     }
+}
+
+/// Keys that are there don't say that our update used the nonce: another device can
+/// have added the same. A withdrawal stored at it, which ran, is told before the next
+/// one goes on. Mutant: delete what is stored with the keys.
+#[test]
+fn enabling_keys_deletes_no_stored_withdrawal() {
+    let credits = 1_000 * DASH;
+    let w = World::of(Fixture::with_keys(keys(false), credits), credits);
+    w.net.answer(Answer::Pending);
+    w.ask().unwrap_err();
+    w.age(10 * 60);
+    let read = (w.net.state(), 1);
+    w.f.net.nonces.lock().unwrap().insert(id(ME), read);
+    let grant = w.f.grant(super::super::super::flows::KEY_UPDATE_CREDITS);
+    w.f.enable_keys(&grant).unwrap();
+    assert_eq!(w.rows().len(), 1);
+    w.net.execute_pending();
+    assert_eq!(code(w.ask()), "credits.withdrawal_landed");
+    assert_eq!(w.net.sent().len(), 1);
+}
+
+/// A transfer that can't be told is asked about before the next one in the same
+/// session too. Mutant: take it for decided.
+#[test]
+fn a_transfer_that_cannot_be_told_is_said_before_the_next() {
+    let w = World::new(10 * DASH);
+    let own = super::super::super::platform_moves::parse(&w.own()).unwrap();
+    let net = Arc::downgrade(&w.net);
+    *w.net.before_send.lock().unwrap() = Some(Box::new(move |t: &StateTransition| {
+        let net = net.upgrade().unwrap();
+        net.other_write(nonce_of(t));
+        net.address_nonces.lock().unwrap().insert(own, 1);
+    }));
+    w.net.answer(Answer::Unknown);
+    assert_eq!(code(w.send(DASH)), "platform.broadcast_unknown");
+    *w.net.before_send.lock().unwrap() = None;
+    w.net.answer(Answer::Applied { fee: FEE });
+    assert_eq!(code(w.send(DASH)), "credits.earlier_unknown");
+    assert_eq!(w.net.sent().len(), 1);
+    w.send(DASH).unwrap();
+}
+
+/// A transfer waits for the earlier transfer by that one's own time, not for a later
+/// withdrawal at the same nonce. Mutant: go by the latest write.
+#[test]
+fn a_transfer_waits_for_a_transfer_only() {
+    let w = World::new(10 * DASH);
+    w.net.answer(Answer::Pending);
+    w.send(DASH).unwrap_err();
+    assert_eq!(code(w.send(DASH)), "credits.move_pending");
+    w.age(10 * 60);
+    w.ask().unwrap_err();
+    assert_eq!(code(w.send(DASH)), "platform.broadcast_unknown");
+    let sent = w.net.sent();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(nonce_of(&sent[2]), nonce_of(&sent[0]));
+}
+
+/// However often the same withdrawal is tried, its first and its last signing are
+/// kept. Mutants: keep every one; keep the last alone.
+#[test]
+fn of_several_alike_the_first_and_the_last_are_kept() {
+    let w = World::new(10 * DASH);
+    w.net.answer(Answer::Unknown);
+    for _ in 0..4 {
+        w.ask().unwrap_err();
+        w.age(20);
+    }
+    let (_, value) = w.rows().remove(0);
+    let value: serde_json::Value = serde_json::from_str(&value).unwrap();
+    let writes = value["writes"].as_array().unwrap();
+    let at = |n: usize| writes[n]["at"].as_u64().unwrap();
+    assert_eq!(writes.len(), 2);
+    assert!((60..=63).contains(&(at(1) - at(0))), "{writes:?}");
 }
 
 /// What one wallet decides of a nonce says nothing of another wallet's write at

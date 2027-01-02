@@ -29,10 +29,7 @@ const UNCONFIRMED_VERSION: u8 = 1;
 /// takes its nonce.
 const WAIT_SECS: u64 = 10 * 60;
 
-/// How long after its signing a withdrawal without a document is taken not to
-/// have run. Platform lets an identity delete the document of a finished one. This
-/// app never does, and that another one finishes and deletes it in this time is
-/// left out of account.
+/// How old an answer of Platform can be at most.
 const PROOF_SECS: u64 = 60 * 60;
 
 /// A write and when it was signed, in unix seconds.
@@ -58,17 +55,12 @@ impl Row {
         self.writes.iter().any(|w| within(w.at, WAIT_SECS))
     }
 
-    /// Whether a withdrawal of it that has no document did not run.
-    pub(super) fn documents_last(&self) -> bool {
-        (self.writes.iter())
-            .filter(|w| matches!(w.signed, Signed::Withdrawal { .. }))
-            .all(|w| within(w.at, PROOF_SECS))
-    }
-
     /// Whether all of it was signed longer ago than any answer of Platform can
-    /// be old.
+    /// be old. Nobody knows when what can't be read was, nor what has a time to come.
     pub(super) fn is_old(&self) -> bool {
-        !self.writes.iter().any(|w| within(w.at, PROOF_SECS))
+        let now = unix_now();
+        let old = |w: &Write| now.checked_sub(w.at).is_some_and(|ago| ago >= PROOF_SECS);
+        !self.unread && self.writes.iter().all(old)
     }
 
     pub(super) fn withdrawals_only(&self) -> bool {
@@ -76,9 +68,12 @@ impl Row {
         !self.unread && self.writes.iter().all(withdrawal)
     }
 
-    /// The transfer signed at the nonce last.
-    pub(super) fn transfer(&self) -> Option<Signed> {
-        (self.writes.iter().rev().map(|w| w.signed)).find(|s| matches!(s, Signed::Transfer { .. }))
+    /// The transfer signed at the nonce last, while it may still arrive.
+    pub(super) fn waiting_transfer(&self) -> Option<Signed> {
+        (self.writes.iter().rev())
+            .find(|w| matches!(w.signed, Signed::Transfer { .. }))
+            .filter(|w| within(w.at, WAIT_SECS))
+            .map(|w| w.signed)
     }
 }
 
@@ -188,6 +183,31 @@ fn read(nonce: u64, value: Option<&str>) -> Row {
     }
 }
 
+/// The person was told what came of the writes of `id` this session decided: deletes
+/// their rows, so that the next start doesn't tell it again.
+pub(super) async fn told(
+    session: &NetworkSession,
+    wallet: WalletId,
+    id: Identifier,
+) -> Result<(), PlatformError> {
+    let prefix = prefix(id);
+    let decided: Vec<_> = (stored(session, wallet, &prefix).await?.into_iter())
+        .map(|(key, _)| key)
+        .filter(|k| {
+            let nonce = k[prefix.len()..].parse();
+            nonce.is_ok_and(|n| session.withdrawal_nonces.is_settled(wallet, id, n))
+        })
+        .collect();
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    session
+        .appdb_op(move |db| {
+            let writes: Vec<_> = decided.iter().map(|k| (k.as_str(), None)).collect();
+            db.set_settings_durable(&scope, &writes)
+        })
+        .await
+        .map_err(storage)
+}
+
 fn prefix(id: Identifier) -> String {
     format!("{PREFIX}{}/", id.to_string(Encoding::Base58))
 }
@@ -252,6 +272,11 @@ pub(super) async fn store(
             writes: Vec::new(),
             unread: false,
         });
+    // Of several alike the first and the last say all that counts: when it was signed.
+    let mut alike = (row.writes.iter().enumerate()).filter(|(_, w)| w.signed == signed);
+    if let (Some(_), Some((last, _))) = (alike.next(), alike.next_back()) {
+        row.writes.remove(last);
+    }
     row.writes.push(Write {
         signed,
         at: unix_now(),

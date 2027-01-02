@@ -2302,8 +2302,15 @@ fn identity_cmd(ctx: &Ctx, cmd: IdentityCmd) -> Result<Value, CliError> {
             let to = to.expect("clap requires --to without --quote-only");
             let grant = ctx.platform_op(&dp, quote.grant)?;
             let amount = quoted_amount(amount, quote.credits, quote.grant);
-            let outcome = ctx.block_on(dp.withdraw(identity, to, amount, grant))?;
-            Ok(json!({"quote": quote, "outcome": outcome}))
+            let outcome = ctx.block_on(dp.withdraw(identity.clone(), to, amount, grant));
+            if let Err(e) = &outcome
+                && e.tells_of_an_earlier_one()
+            {
+                // Every run is a start of its own: told here, it isn't told again.
+                eprintln!("{e}");
+                ctx.block_on(dp.withdraw_told(identity))?;
+            }
+            Ok(json!({"quote": quote, "outcome": outcome?}))
         }
         IdentityCmd::Withdrawals { who } => {
             let identity = who.or_main(&dp)?;

@@ -6864,6 +6864,35 @@ fn disconnect_requoted_after_spent_conflict_reservation_drops_reservation_and_si
     assert!(f.list_apps(&me_b58).unwrap().apps.is_empty());
 }
 
+/// A Disconnect that Platform accepted, its keys disabled, and a nonce that no read
+/// shows used: another device can have disabled the same ones. Its nonce stays its own
+/// until a read shows it used, and the next write leaves no gap. Mutant: take the
+/// answer for proof.
+#[test]
+fn an_accepted_disconnects_nonce_is_used_only_once_a_read_shows_it() {
+    let f = Fixture::new();
+    let me_b58 = b58(&id(ME));
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let g = f.quoted_grant(&l, &c);
+    f.approve(&l, &c, &g).unwrap();
+    let request = hex::encode(l.request.request_hash());
+    f.net.nonces.lock().unwrap().insert(id(ME), 29);
+    *f.net.stale_nonce.lock().unwrap() = Some(29);
+    let q = f.disconnect_quote(&me_b58, &request).unwrap();
+    let g = f.disconnect_grant(q.request, q.max_credits);
+    f.net.refreshed.store(false, Ordering::SeqCst);
+    let floor = f.s.withdrawal_nonces.floor(id(ME));
+    f.disconnect(&me_b58, &request, &g).unwrap();
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), floor);
+    *f.net.stale_nonce.lock().unwrap() = None;
+    f.net.nonces.lock().unwrap().insert(id(ME), 29);
+    let amount = 100_000_000;
+    let tq = f.transfer_quote(&me_b58, amount).unwrap();
+    let g = f.withdraw_grant(amount + tq.fee_credits);
+    f.transfer_to_platform(&me_b58, &tq.to, amount, &g).unwrap();
+    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap(), 30);
+}
+
 /// Opus B1 / Reviewer F G5 test (1):
 /// Whenever a revision-conflict retire proves `k <= tip && !takes` (`reserved == None`),
 /// all three revision-retire arms (step-2, post-rebroadcast, post-fresh-broadcast)
