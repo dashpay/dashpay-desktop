@@ -4599,7 +4599,7 @@ impl PlatformEventHandler for SessionHub {
                     (self.auto_checks).balance_moved(wallet, LockKindId::PlatformAddress);
                 }
             }
-            if ok {
+            if (self.auto_checks).passed(wallet, LockKindId::PlatformAddress, ok) || ok {
                 self.pump
                     .mark_platform(wallet, [PlatformChange::PlatformAddresses]);
             }
@@ -4612,7 +4612,8 @@ impl PlatformEventHandler for SessionHub {
     /// A shielded sync pass that found notes or spends of a wallet's account
     /// (not a cooldown skip) tells its hosts (m4 §2.13), and so does the
     /// wallet's first pass of the session, which establishes its account
-    /// (`ShieldedStatus::ready`) whatever it found. A cooldown skip ran no
+    /// (`ShieldedStatus::ready`) whatever it found, and one the background
+    /// checks of restored transfers need told. A cooldown skip ran no
     /// pass: it is neither a wallet's first nor a recovery.
     fn on_shielded_sync_completed(&self, summary: &ShieldedSyncPassSummary) {
         let results = || summary.wallet_results.values();
@@ -4645,7 +4646,8 @@ impl PlatformEventHandler for SessionHub {
                 WalletShieldedOutcome::Ok(pass) if pass.is_cooldown_skip => continue,
                 WalletShieldedOutcome::Ok(pass) => pass,
                 WalletShieldedOutcome::Err(_) => {
-                    if failed.insert(wallet, None) != Some(None) {
+                    let ended = (self.auto_checks).passed(wallet, LockKindId::Shielded, false);
+                    if failed.insert(wallet, None) != Some(None) || ended {
                         self.pump.mark_platform(wallet, [PlatformChange::Shielded]);
                     }
                     continue;
@@ -4660,7 +4662,8 @@ impl PlatformEventHandler for SessionHub {
             if found {
                 (self.auto_checks).balance_moved(wallet, LockKindId::Shielded);
             }
-            if first || found || recovered {
+            let again = (self.auto_checks).passed(wallet, LockKindId::Shielded, true);
+            if first || found || recovered || again {
                 self.pump.mark_platform(wallet, [PlatformChange::Shielded]);
             }
         }
@@ -5177,6 +5180,85 @@ mod tests {
         hub.auto_checks.of(W, address).note(at, SpentRead::Unspent);
         hub.forget_shielded_passes(&W);
         assert!(!unused(address), "a wallet closed or loaded again");
+    }
+
+    /// What the background checks of restored transfers need told is told by
+    /// the pass of their own balance, also where nothing else changed: a
+    /// return that is acted on a pass later, and a proof that ended, whether
+    /// the pass reached Platform or not.
+    #[test]
+    fn a_pass_tells_what_the_checks_of_restored_transfers_need() {
+        use crate::platform::unfinished_locks::SpentRead;
+        use platform_wallet::manager::platform_address_sync::{
+            PlatformAddressSyncSummary, WalletSyncOutcome,
+        };
+        use std::time::Duration;
+        let hub = SessionHub::new(DashNetwork::Regtest, Arc::new(NoEvents));
+        let at = OutPoint::new(Txid::from_byte_array([6; 32]), 0);
+        let marks = |change: PlatformChange| {
+            let marks = hub.pump.platform_marks.lock().unwrap().replace(Vec::new());
+            (marks.unwrap_or_default().iter()).any(|(_, c)| c.contains(&change))
+        };
+        let shielded = |reached| {
+            hub.on_shielded_sync_completed(&shielded_pass([(
+                W,
+                match reached {
+                    true => found_nothing(),
+                    false => WalletShieldedOutcome::Err("offline".into()),
+                },
+            )]));
+            marks(PlatformChange::Shielded)
+        };
+        let addresses = |reached| {
+            hub.on_platform_address_sync_completed(&PlatformAddressSyncSummary {
+                wallet_results: [(
+                    W.0,
+                    match reached {
+                        true => WalletSyncOutcome::Ok(Default::default()),
+                        false => WalletSyncOutcome::Err("offline".into()),
+                    },
+                )]
+                .into(),
+                sync_unix_seconds: 1_700_000_000,
+            });
+            marks(PlatformChange::PlatformAddresses)
+        };
+        let of = |kind| hub.auto_checks.of(W, kind);
+        let due = |kind| of(kind).first_due(&[at]).is_some();
+        let two_minutes = Duration::from_secs(120);
+
+        let kind = LockKindId::Shielded;
+        shielded(true);
+        assert!(!shielded(true), "nothing new");
+        shielded(false);
+        of(kind).note(at, SpentRead::Unread);
+        assert!(shielded(true), "the recovery itself");
+        assert!(!due(kind));
+        assert!(!shielded(true));
+        of(kind).age(two_minutes);
+        assert!(shielded(true), "the return, a pass later");
+        assert!(due(kind));
+        for reached in [true, false] {
+            shielded(reached);
+            of(kind).note(at, SpentRead::Unspent);
+            assert!(!shielded(reached));
+            of(kind).age(two_minutes * 6);
+            assert!(shielded(reached), "a proof that ended, {reached}");
+        }
+
+        let kind = LockKindId::PlatformAddress;
+        addresses(true);
+        addresses(false);
+        of(kind).note(at, SpentRead::Unread);
+        of(kind).age(two_minutes);
+        assert!(!due(kind), "the other balance's passes say nothing of it");
+        addresses(true);
+        assert!(due(kind));
+        addresses(false);
+        of(kind).note(at, SpentRead::Unspent);
+        assert!(!addresses(false));
+        of(kind).age(two_minutes * 6);
+        assert!(addresses(false), "a proof that ended");
     }
 
     /// A wallet's Platform addresses are synced once its own pass succeeded
