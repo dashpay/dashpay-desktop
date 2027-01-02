@@ -1175,6 +1175,7 @@
 
 [data-layout="compact"] .marketplace-toolbar .search-field {
   flex: 1 1 100%;
+  min-width: 0;
 }
 
 /* A data table no card holds scrolls sideways in its own strip, never the page. */
