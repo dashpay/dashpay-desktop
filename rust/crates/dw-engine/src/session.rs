@@ -618,9 +618,16 @@ pub struct NetworkSession {
     /// Orders every write of "ask for my passphrase for every payment"
     /// with what the vault is told of it (`keys.rs`).
     pub(crate) payment_auth: tokio::sync::Mutex<()>,
+    /// Accounts removed in this session but for their stored rows, which
+    /// couldn't be deleted. A restart lists them again, without keys.
+    pub(crate) rows_left: std::sync::Mutex<std::collections::BTreeSet<WalletId>>,
     /// Tests: the accounts that count as read through (`accounts.rs`).
     #[cfg(test)]
     pub(crate) accounts_read: std::sync::Mutex<std::collections::HashSet<WalletId>>,
+    /// Tests: runs once while a new account's birth height is read, after the
+    /// wallet's own.
+    #[cfg(test)]
+    pub(crate) at_account_birth: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Per wallet, orders an Abandon's marks with a masternode operation's
     /// resend (MG-10 §1.10): an abandon holds it for writing from its plan
     /// through its marks, a resend for reading from its last mark check
@@ -1336,8 +1343,11 @@ impl NetworkSession {
             relock: Mutex::new(None),
             backups: Default::default(),
             payment_auth: tokio::sync::Mutex::new(()),
+            rows_left: Default::default(),
             #[cfg(test)]
             accounts_read: std::sync::Mutex::default(),
+            #[cfg(test)]
+            at_account_birth: Default::default(),
             abandon_gates: Mutex::default(),
             seller_posts: Default::default(),
             pay_gates: Mutex::default(),

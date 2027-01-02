@@ -143,25 +143,36 @@ impl NetworkSession {
     /// Every account added to some wallet here, also one whose row says more
     /// than this version reads.
     pub(crate) fn added_accounts(&self) -> Result<Vec<WalletId>, EngineError> {
-        let rows = (self.live()?.appdb.local_settings_of_key(ACCOUNT_OF))
+        let ids = (self.live()?.appdb.local_wallets_with_key(ACCOUNT_OF))
             .map_err(|e| EngineError::Storage(e.to_string()))?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(id, _)| id.parse().ok())
-            .collect())
+        Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
     }
 
     /// The accounts of `wallet` whose keys are in the vault though they are not
-    /// registered: an addition that was stopped between the two.
-    pub(crate) fn unfinished_accounts(
+    /// registered: an addition that was stopped between the two. As the
+    /// vault's file has it, where a write that failed left that in doubt; an
+    /// error while that can't be read.
+    pub(crate) async fn unfinished_accounts(
         &self,
         wallet: WalletId,
     ) -> Result<Vec<(u32, WalletId)>, EngineError> {
         let registered = self.wallets_here()?;
         let mut unfinished = self.account_rows(wallet)?;
-        unfinished
-            .retain(|(_, id)| !registered.contains(id) && self.vault.has_wallet_secret(&id.0));
-        Ok(unfinished)
+        unfinished.retain(|(_, id)| !registered.contains(id));
+        if unfinished.is_empty() {
+            return Ok(unfinished);
+        }
+        let vault = self.vault.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut held = Vec::new();
+            for (index, id) in unfinished {
+                if vault.holds_wallet_secret(&id.0)? {
+                    held.push((index, id));
+                }
+            }
+            Ok(held)
+        })
+        .await?
     }
 
     /// Each account's wallet, whose recovery phrase restores it: whether an
@@ -301,13 +312,18 @@ impl NetworkSession {
     /// edited birth is the user's guess.
     async fn account_birth(&self, wallet: WalletId) -> Result<u32, EngineError> {
         let from = accounts_from(&self.network);
+        // The birth first: an edit stores its mark before it.
+        let manager = self.manager()?;
+        let birth = crate::keys::birth_checkpoint(&manager, wallet).await;
+        #[cfg(test)]
+        if let Some(pause) = self.at_account_birth.lock().unwrap().take() {
+            pause();
+        }
         let scope = local_scope(&wallet.to_string());
         let edited = self.appdb_op(move |db| db.setting(&scope, BIRTH_EDITED));
         if edited.await?.is_some() || !self.made_here(wallet).await? {
             return Ok(from);
         }
-        let manager = self.manager()?;
-        let birth = crate::keys::birth_checkpoint(&manager, wallet).await;
         Ok(from.max(birth.saturating_add(1)))
     }
 

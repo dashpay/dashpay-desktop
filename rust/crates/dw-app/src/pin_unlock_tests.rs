@@ -5815,6 +5815,74 @@ fn a_restore_that_failed_in_the_open_wallet_leaves_a_new_pin() {
     }
 }
 
+/// A restore refused because the accounts couldn't be read wrote nothing: it says so, the PIN opens the
+/// wallet as before, and the same restore goes through without a restart.
+#[test]
+fn a_restore_refused_before_the_write_can_be_tried_again() {
+    for command in ["recover_with_pin", "recover_with_device"] {
+        let (store, clock) = (FakeStore::new(), FakeClock::new());
+        let (demo, wallet, mnemonic) = pin_wallet_backed_up(&store, &clock, true);
+        unlock_pin(&demo, PIN).unwrap();
+        let account = add_account(&demo, &wallet);
+        demo.ok("lock", json!({}));
+        let entries = || {
+            let mut labels: Vec<_> = store.entries.lock().unwrap().keys().cloned().collect();
+            labels.sort();
+            labels
+        };
+        let before = entries();
+        let rename = |from: &str, to: &str| {
+            rusqlite::Connection::open(session_dir(&demo).join(dw_appdb::APP_DB_FILE))
+                .unwrap()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap();
+        };
+        let restore = json!({ "walletId": wallet, "mnemonic": mnemonic, "bip39Passphrase": "", "pin": NEW_PIN, "prompt": prompt() });
+        rename("settings_kv", "kept_aside");
+        let refused = demo.caller()(command, restore.clone()).unwrap_err();
+        rename("kept_aside", "settings_kv");
+        assert_eq!(code(&refused), "storage", "{command}: {refused}");
+        assert_eq!(
+            refused["data"],
+            json!({ "kind": "vaultUnchanged" }),
+            "{command}"
+        );
+        assert_eq!(entries(), before, "{command}: no slot is left over");
+        unlock_pin(&demo, PIN).expect(command);
+        demo.ok("lock", json!({}));
+
+        let recovered = demo.ok(command, restore);
+        assert_eq!(recovered["walletsWithoutSecrets"], json!([]), "{command}");
+        let keyed = &recovered["status"]["walletsWithSecrets"];
+        assert!(
+            keyed.as_array().unwrap().contains(&json!(account)),
+            "{command}"
+        );
+    }
+}
+
+/// One that fails once the vault is replaced doesn't say that nothing changed: the new PIN opens the
+/// wallet with its account, and the old one doesn't.
+#[test]
+fn a_restore_that_fails_after_the_write_does_not_say_that_nothing_changed() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let (demo, wallet, mnemonic) = pin_wallet_backed_up(&store, &clock, true);
+    unlock_pin(&demo, PIN).unwrap();
+    let account = add_account(&demo, &wallet);
+    demo.ok("lock", json!({}));
+    let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+    fail_vault_writes(&vault, &[dw_vault::fault::Fault::ReadBack]);
+    let restore =
+        json!({ "walletId": wallet, "mnemonic": mnemonic, "bip39Passphrase": "", "pin": NEW_PIN });
+    let failed = demo.caller()("recover_with_pin", restore).unwrap_err();
+    assert!(failed["data"].is_null(), "{failed}");
+    demo.ok("lock", json!({}));
+    unlock_pin(&demo, PIN).unwrap_err();
+    let status = unlock_pin(&demo, NEW_PIN).unwrap();
+    let keyed = status["walletsWithSecrets"].as_array().unwrap();
+    assert!(keyed.contains(&json!(account)), "{status}");
+}
+
 /// Every phrase is backed up: only then does such a restore ask for the restart that lets it through.
 /// While the phone can't say, a wallet nobody wrote down may still get its new PIN.
 #[test]

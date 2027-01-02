@@ -166,6 +166,7 @@ impl From<EngineError> for AppError {
                 Some(ErrorData::StorageInUse { retryable }),
             ),
             E::Storage(_) => (EngineCode::Storage.into(), None),
+            E::AccountsUnread(_) => (EngineCode::Storage.into(), Some(ErrorData::VaultUnchanged)),
             E::StorageTooNew(_) => (EngineCode::StorageTooNew.into(), None),
             E::StoreRefused(r) => {
                 let folder = r.folder.display().to_string();
@@ -577,6 +578,7 @@ mod tests {
             E::AccountLimit,
             E::AccountsChanged,
             E::AccountUnfinished(1),
+            E::AccountsUnread(s()),
             E::AccountClosed(s()),
             E::Wallet(s()),
             E::Sdk(s()),

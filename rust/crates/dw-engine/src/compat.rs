@@ -1121,11 +1121,14 @@ impl NetworkSession {
         id: WalletId,
         state: &ImportedState,
         registered: bool,
+        had_secret: bool,
     ) -> Result<Option<dw_appdb::PriorRows>, EngineError> {
         match state.account {
             Some(of) => self.store_account_of(id, of).await?,
-            // By its own words: not what an addition that ended early left.
-            None if !registered => self.forget_account_of(id).await?,
+            // By its own words: not what an addition that ended early left. Where
+            // that left the seed too, the row says whose it is until the wallet
+            // is registered.
+            None if !registered && !had_secret => self.forget_account_of(id).await?,
             None => {}
         }
         let mut settings = Vec::new();

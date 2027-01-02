@@ -2828,6 +2828,7 @@ dependencies = [
  "qrcode",
  "reqwest 0.13.5",
  "rfd",
+ "rusqlite",
  "rustls",
  "semver",
  "serde",

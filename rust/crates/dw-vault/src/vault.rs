@@ -285,6 +285,8 @@ fn encode_seed(secret: &WalletSecret) -> Zeroizing<Vec<u8>> {
 }
 
 fn account_of_seed(seed: &[u8; 64], index: u32) -> Result<WalletSecret, VaultError> {
+    #[cfg(test)]
+    crate::signer::test_hook::deriving();
     crate::accounts::account_secret(seed, index)
         .map_err(|e| VaultError::InvalidArgument(format!("account {index}: {e}")))
 }
@@ -3186,18 +3188,23 @@ impl Vault {
         wallet: &WalletId,
         index: u32,
     ) -> Result<WalletSecret, VaultError> {
-        let seed = self.seed_with_accounts(wallet)?;
-        account_of_seed(&seed, index)
+        self.with_account_seed(wallet, |seed| account_of_seed(seed, index))
     }
 
-    fn seed_with_accounts(&self, wallet: &WalletId) -> Result<Zeroizing<[u8; 64]>, VaultError> {
+    /// Runs `body`, which derives accounts from `wallet`'s seed, as one gated
+    /// operation.
+    fn with_account_seed<T>(
+        &self,
+        wallet: &WalletId,
+        body: impl Fn(&[u8; 64]) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
         self.with_loaded_key(|dek| {
             let payload = self
                 .read_record(dek, &record_id(wallet, REC_SEED))?
                 .ok_or(VaultError::NoSecret)?;
             match decode_seed(&payload)? {
                 (_, SeedDerivation::RawSeed) => Err(VaultError::NoSecret),
-                (seed, _) => Ok(seed),
+                (seed, _) => body(&seed),
             }
         })
     }
@@ -3207,10 +3214,11 @@ impl Vault {
     ///
     /// [`MAX_ACCOUNT_INDEX`]: crate::accounts::MAX_ACCOUNT_INDEX
     pub fn account_ids(&self, wallet: &WalletId) -> Result<Vec<WalletId>, VaultError> {
-        let seed = self.seed_with_accounts(wallet)?;
-        (1..=crate::accounts::MAX_ACCOUNT_INDEX)
-            .map(|index| self.id_of_account(&account_of_seed(&seed, index)?))
-            .collect()
+        self.with_account_seed(wallet, |seed| {
+            (1..=crate::accounts::MAX_ACCOUNT_INDEX)
+                .map(|index| self.id_of_account(&account_of_seed(seed, index)?))
+                .collect()
+        })
     }
 
     fn id_of_account(&self, secret: &WalletSecret) -> Result<WalletId, VaultError> {
@@ -4420,8 +4428,7 @@ impl Vault {
             inner.keep_ended(&ops);
         }
         drop(ops);
-        let disk = file::read(&self.shared.dir)?
-            .ok_or_else(|| VaultError::Corrupt("vault file vanished after write".into()))?;
+        let disk = self.read_back()?;
         verify_manifest(&disk, &dek, manifest.generation)?;
         for (id, payload) in payloads {
             let read = disk.records.get(id).and_then(|sealed| {

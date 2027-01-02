@@ -738,9 +738,10 @@ commands! {
         let result = session.remove_wallet_and_accounts(id, grant_id, accounts).await;
         // One that went before a failure isn't named again: what is kept of it goes now.
         let left = session.wallet_load_states().ok();
+        // One whose addition was stopped isn't listed, and has its keys here; or that can't be told.
+        let without_keys = |id: dw_engine::WalletId| matches!(session.vault().holds_wallet_secret(&id.0), Ok(false));
         let gone = |id| match &left {
-            // One whose addition was stopped isn't listed, and has its keys here.
-            Some(left) => !left.iter().any(|w| w.wallet_id == id) && !session.vault().has_wallet_secret(&id.0),
+            Some(left) => !left.iter().any(|w| w.wallet_id == id) && without_keys(id),
             None => result.is_ok(),
         };
         for id in ids.into_iter().filter(|id| gone(*id)) {

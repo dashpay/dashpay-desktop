@@ -788,7 +788,8 @@ impl NetworkSession {
     /// write, where its grant (the old vault's) is refused. The choice is
     /// written only for a new vault id; a failed write leaves the new vault
     /// asking every payment. While it can't be read which of the wallet's
-    /// accounts here were added to it, nothing is replaced. Returns the wallets left without secrets. The
+    /// accounts here were added to it, nothing is replaced
+    /// (`AccountsUnread`). Returns the wallets left without secrets. The
     /// replaced vault's file and its automatic backups stay as they are.
     pub async fn recover_vault(
         self: &Arc<Self>,
@@ -799,11 +800,12 @@ impl NetworkSession {
     ) -> Result<Vec<dw_vault::WalletId>, EngineError> {
         // Read under the vault's own lock: an addition stores its row before its
         // seed, so no account whose seed is there is missing.
-        let this = Arc::clone(self);
+        let unread = Arc::new(std::sync::OnceLock::new());
+        let (this, failed) = (Arc::clone(self), Arc::clone(&unread));
         let accounts = move || {
             (this.added_accounts())
                 .map(|ids| ids.into_iter().map(|id| id.0).collect())
-                .map_err(|e| VaultError::Storage(e.to_string()))
+                .map_err(|e| VaultError::Storage(failed.get_or_init(|| e.to_string()).clone()))
         };
         let recovery = self.replace_vault(move |v| {
             v.recover_with_accounts(
@@ -814,7 +816,11 @@ impl NetworkSession {
                 accounts,
             )
         });
-        self.changing_passphrase(recovery).await
+        let recovered = self.changing_passphrase(recovery).await;
+        match unread.get() {
+            Some(e) => Err(EngineError::AccountsUnread(e.clone())),
+            None => recovered,
+        }
     }
 
     /// Start over (`Vault::start_over`): [`Self::recover_vault`] with no
@@ -1389,7 +1395,7 @@ impl NetworkSession {
         // unregistered for a retry (#359). A wallet already there with its
         // keys is left as it is.
         let prior = match self
-            .write_imported_state(wallet_id, &state, registered)
+            .write_imported_state(wallet_id, &state, registered, had_secret)
             .await
         {
             Ok(prior) => prior,
@@ -1657,6 +1663,13 @@ impl NetworkSession {
                 self.forget_secret(held, wallet_id).await;
             }
             return Err(e);
+        }
+        // Past the last step that takes it out again ([`Self::write_imported_state`]).
+        if state.account.is_none()
+            && had_secret
+            && let Err(e) = self.forget_account_of(wallet_id).await
+        {
+            tracing::warn!(%wallet_id, error = %e, "a wallet added by its own words stays listed as an account");
         }
         let published_at = birth_checkpoint(&manager, wallet_id).await;
         if self

@@ -93,6 +93,10 @@ pub enum EngineError {
     /// account ends it, and a removal that names it takes it along.
     #[error("account {0} of the wallet was not added to the end")]
     AccountUnfinished(u32),
+    /// "Forgot passphrase" found keys that may be an account's, and couldn't
+    /// read which wallets were added as accounts. It replaced nothing.
+    #[error("the accounts could not be read, and the vault was not replaced: {0}")]
+    AccountsUnread(String),
     /// The call needs this account of the wallet open.
     #[error("account {0} is closed")]
     AccountClosed(String),
@@ -269,7 +273,7 @@ impl EngineError {
             EngineError::InvalidArgument(_) => "invalid_argument",
             EngineError::NetworkNotOpen(_) => "network_not_open",
             EngineError::StorageInUse { .. } => "storage_in_use",
-            EngineError::Storage(_) => "storage",
+            EngineError::Storage(_) | EngineError::AccountsUnread(_) => "storage",
             EngineError::StorageTooNew(_) => "storage_too_new",
             EngineError::StoreRefused(_) => "storage_refused",
             EngineError::DataFolderNotPrivate { .. } => "storage_not_private",

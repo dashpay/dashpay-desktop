@@ -1914,8 +1914,12 @@ async fn device_refused(state: &AppState, session: &NetworkSession, slot: &Slot,
 
 /// A vault write that failed may still have replaced the file (it failed
 /// after the rename, syncing the folder): the new slot stays pending, as
-/// the vault may need it. So for one that neither held nor was undone.
+/// the vault may need it. So for one that neither held nor was undone. One
+/// refused before the write says so.
 fn may_have_written(e: &AppError) -> bool {
+    if matches!(e.data, Some(crate::error::ErrorData::VaultUnchanged)) {
+        return false;
+    }
     let failed = [EngineCode::Storage, EngineCode::Io, EngineCode::Internal];
     change_unclear(e) || failed.iter().any(|c| e.code_str() == c.as_str())
 }

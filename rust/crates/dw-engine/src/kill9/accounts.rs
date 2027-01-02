@@ -18,6 +18,8 @@ const REMOVE_ROW: &str = "account_removal";
 const REMOVE_CHILD: &str = "kill9::accounts::removal_child";
 const ADD_ROW: &str = "account_add";
 const ADD_CHILD: &str = "kill9::accounts::add_child";
+const WORDS_ROW: &str = "account_words";
+const WORDS_CHILD: &str = "kill9::accounts::words_child";
 const PASS: &[u8] = b"kill9 accounts";
 const PHRASE: &[u8] =
     b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -243,4 +245,49 @@ fn kill9_account_add_killed_after_its_seed_then_its_wallet_removed() {
     assert_eq!(listed(&session), []);
     assert!(session.vault().status().wallets_with_secrets.is_empty());
     assert_eq!(session.account_rows(id).unwrap(), []);
+}
+
+/// Run by the row below in a child process: an unfinished account, its seed
+/// in the vault, is entered by its own words.
+#[test]
+#[ignore = "a child process of the H-03 kill -9 matrix"]
+fn words_child() {
+    let Some(child) = kill9::child(WORDS_ROW) else {
+        return;
+    };
+    let (engine, session) = reopen(&child.root);
+    let id = wallet(&engine, &session);
+    let secret = session.vault().account_secret(&id.0, 1).unwrap();
+    let account = WalletId(session.vault().account_ids(&id.0).unwrap()[0]);
+    let of = AccountOf {
+        wallet_id: id,
+        index: 1,
+    };
+    (engine.block_on(session.store_account_of(account, of))).unwrap();
+    (session.vault().store_wallet_secret(&account.0, &secret)).unwrap();
+    let point = child.point.clone();
+    *AT_IMPORT_POINT.lock().unwrap() = Some(Box::new(move |at| {
+        if at == point {
+            kill9::reached(&child, at);
+        }
+    }));
+    let words = secret.mnemonic.clone();
+    let options = ImportOptions::default();
+    let added = engine.block_on(session.import_wallet(words, Zeroizing::new(Vec::new()), options));
+    panic!("not held: {added:?}");
+}
+
+/// Killed before it is registered, it is still the wallet's unfinished
+/// account, which the wallet isn't removed without.
+#[test]
+#[ignore = "H-03 kill -9 matrix (nightly)"]
+fn kill9_account_entered_by_its_words_killed_before_it_is_registered() {
+    let (dir, _) = kill9::killed_at(WORDS_CHILD, WORDS_ROW, IMPORT_SECRET);
+    let (engine, session) = reopen(dir.path());
+    let id = session.wallet_infos().unwrap()[0].wallet_id;
+    assert_eq!(listed(&session), [(0, id)]);
+    assert!(matches!(
+        remove(&engine, &session, id),
+        Err(EngineError::AccountUnfinished(1))
+    ));
 }

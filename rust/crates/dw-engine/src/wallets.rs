@@ -477,7 +477,7 @@ impl NetworkSession {
             }
             let mut wipe = Wipe::new(id, grant_id);
             let (accounts, unfinished) = match this.vault.has_wallet_mnemonic(&id.0) {
-                true => (this.accounts_of(id)?, this.unfinished_accounts(id)?),
+                true => (this.accounts_of(id)?, this.unfinished_accounts(id).await?),
                 false => Default::default(),
             };
             let named: BTreeSet<WalletId> = named.into_iter().collect();
@@ -515,6 +515,7 @@ impl NetworkSession {
                     return Err(EngineError::ShieldedSpendHeld(hold));
                 }
             }
+            this.end_removals(&live, id, &mut wipe).await?;
             for (_, account) in unfinished {
                 this.forget_unfinished(&live, account, &mut wipe).await?;
             }
@@ -524,6 +525,45 @@ impl NetworkSession {
             this.remove_one(&live, id, &mut wipe).await
         })
         .await
+    }
+
+    /// Deletes the rows that an earlier removal of accounts of `wallet` left
+    /// behind: everything else of them is gone, and they are in no list. Only
+    /// of an id whose row links it to `wallet` and whose keys aren't here.
+    async fn end_removals(
+        &self,
+        live: &crate::session::Live,
+        wallet: WalletId,
+        wipe: &mut Wipe,
+    ) -> Result<(), EngineError> {
+        let left = || self.rows_left.lock().unwrap_or_else(|p| p.into_inner());
+        if left().is_empty() {
+            return Ok(());
+        }
+        let here = self.accounts_of(wallet)?;
+        let held = self.unfinished_accounts(wallet).await?;
+        let ids: Vec<_> = (self.account_rows(wallet)?.into_iter())
+            .filter(|account| !here.contains(account) && !held.contains(account))
+            .map(|(_, id)| id)
+            .filter(|id| left().contains(id))
+            .collect();
+        for id in ids {
+            wipe.token(&self.vault).await?;
+            let (persister, appdb) = (Arc::clone(&live.persister), Arc::clone(&live.appdb));
+            tokio::task::spawn_blocking(move || {
+                use platform_wallet_storage::WalletStorageError::WalletNotFound;
+                match persister.delete_wallet(id.0) {
+                    Ok(_) | Err(WalletNotFound { .. }) => {}
+                    Err(e) => return Err(EngineError::from(e)),
+                }
+                crate::multiwallet::delete_wallet_listing(&appdb, id, None)
+                    .map_err(|e| EngineError::Storage(e.to_string()))
+            })
+            .await??;
+            crate::platform::forget_earlier_payments(self, id);
+            left().remove(&id);
+        }
+        Ok(())
     }
 
     /// An account that isn't registered: its keys, and then what its addition
@@ -704,6 +744,10 @@ impl NetworkSession {
         live.tap.forget(&id);
         live.replay.forget(id).await;
         (live.store.forks.followed).set_not_taken_back(id, false);
+        if is_account && !matches!(deleted, Ok(Ok(()))) {
+            let mut left = this.rows_left.lock().unwrap_or_else(|p| p.into_inner());
+            left.insert(id);
+        }
         deleted??;
         #[cfg(test)]
         crate::accounts::removal_step("deleted", id);

@@ -31,6 +31,16 @@ impl Fx {
         Self { dir, engine, s }
     }
 
+    /// The same data folder in a new engine.
+    fn restarted(self) -> Self {
+        let Fx { dir, engine, s } = self;
+        drop(s);
+        engine.block_on(engine.shutdown()).unwrap();
+        drop(engine);
+        let (engine, s) = kill9::engine_at(dir.path(), PASS, true);
+        Self { dir, engine, s }
+    }
+
     fn import(&self, phrase: &str) -> Result<WalletId, EngineError> {
         self.engine.block_on(self.s.import_wallet(
             Zeroizing::new(phrase.as_bytes().to_vec()),
@@ -476,7 +486,8 @@ fn a_wallet_without_its_phrase_goes_without_its_accounts() {
     assert!(fx.s.vault().has_wallet_secret(&account.0));
 }
 
-/// An account whose removal fails keeps its wallet, and the next try ends it.
+/// An account whose rows couldn't be deleted keeps its wallet, and the next
+/// try ends it: after a restart nothing of either is left.
 #[test]
 fn a_failed_account_removal_keeps_the_wallet() {
     let fx = Fx::new();
@@ -487,7 +498,55 @@ fn a_failed_account_removal_keeps_the_wallet() {
     assert!(fx.remove(wallet).is_err());
     assert!(fx.s.vault().has_wallet_secret(&wallet.0));
     assert!(!fx.s.vault().has_wallet_secret(&account.0));
-    assert!(fx.listed().contains(&wallet));
+    assert_eq!(fx.listed(), [wallet]);
+
+    fx.remove(wallet).unwrap();
+    assert_eq!(fx.s.account_rows(wallet).unwrap(), []);
+    assert_eq!(fx.restarted().listed(), []);
+}
+
+/// So does the next try after a restart, which lists the account again.
+#[test]
+fn a_failed_account_removal_is_ended_after_a_restart() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let account = fx.add(wallet).unwrap();
+    let data = fx.s.data_dir().to_path_buf();
+    crate::wallets::FAIL_DELETE_IN.lock().unwrap().push(data);
+    assert!(fx.remove(wallet).is_err());
+
+    let fx = fx.restarted();
+    assert_eq!(fx.listed(), [wallet, account]);
+    assert!(!fx.s.vault().has_wallet_secret(&account.0));
+    assert!(matches!(
+        fx.remove_naming(wallet, vec![], PASS),
+        Err(EngineError::AccountsChanged)
+    ));
+    fx.remove(wallet).unwrap();
+    assert_eq!(fx.s.account_rows(wallet).unwrap(), []);
+    assert_eq!(fx.restarted().listed(), []);
+}
+
+/// What ends a removal deletes only what an earlier one left: not an account
+/// that came back meanwhile, nor one of another wallet.
+#[test]
+fn what_an_earlier_removal_left_is_all_that_is_deleted() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    let (account, others) = (fx.add(wallet).unwrap(), fx.add(other).unwrap());
+    for id in [wallet, other] {
+        let data = fx.s.data_dir().to_path_buf();
+        crate::wallets::FAIL_DELETE_IN.lock().unwrap().push(data);
+        assert!(fx.remove(id).is_err());
+    }
+    assert_eq!(fx.add(other).unwrap(), others);
+    assert_eq!(fx.link(others), Some((other, 1)));
+    fx.remove(wallet).unwrap();
+    assert!(!fx.s.added_accounts().unwrap().contains(&account));
+    let fx = fx.restarted();
+    assert_eq!(fx.listed(), [other, others]);
+    assert!(fx.s.vault().has_wallet_secret(&others.0));
 }
 
 /// A new passphrase set with another wallet's phrase leaves a wallet and its
@@ -642,6 +701,37 @@ fn a_wallet_added_by_its_own_words_stays_one() {
     assert_eq!(fx.link(fourth), None);
 }
 
+/// An unfinished account, its seed in the vault, entered by its own words:
+/// while that fails, its wallet still isn't removed without it. Once it is
+/// there it is a wallet of its own.
+#[test]
+fn an_unfinished_account_is_named_until_its_own_words_add_it() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let (account, words) = (fx.id_at(wallet, 1), fx.phrase_at(wallet, 1));
+    let of = AccountOf {
+        wallet_id: wallet,
+        index: 1,
+    };
+    (fx.engine.block_on(fx.s.store_account_of(account, of))).unwrap();
+    let secret = fx.s.vault().account_secret(&wallet.0, 1).unwrap();
+    (fx.s.vault().store_wallet_secret(&account.0, &secret)).unwrap();
+
+    let dir = fx.s.data_dir().to_path_buf();
+    (crate::keys::FAIL_REGISTRATION_IN.lock().unwrap()).push(dir);
+    assert!(fx.import(&words).is_err());
+    assert!(matches!(
+        fx.remove(wallet),
+        Err(EngineError::AccountUnfinished(1))
+    ));
+
+    assert_eq!(fx.import(&words).unwrap(), account);
+    assert_eq!(fx.link(account), None);
+    fx.remove(wallet).unwrap();
+    assert_eq!(fx.listed(), [account]);
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+}
+
 /// "Forgot passphrase" with the wallet's phrase keeps the accounts added here;
 /// one that came by its own words is another wallet, and loses its keys.
 #[test]
@@ -733,6 +823,19 @@ fn a_recovery_waits_for_no_wallet_being_added() {
     assert!(matches!(fx.add(wallet), Err(EngineError::NoAccounts)));
 }
 
+/// Makes the text of `account`'s row `value`, which may be no text.
+fn set_account_row(fx: &Fx, account: WalletId, value: &[u8]) {
+    let scope = dw_appdb::local_scope(&account.to_string());
+    let stored = rusqlite::Connection::open(fx.s.data_dir().join(dw_appdb::APP_DB_FILE))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings_kv (scope, key, value) VALUES (?1, ?2, CAST(?3 AS TEXT))",
+            rusqlite::params![scope, ACCOUNT_OF, value],
+        )
+        .unwrap();
+    assert_eq!(stored, 1);
+}
+
 fn rename_table(fx: &Fx, from: &str, to: &str) {
     rusqlite::Connection::open(fx.s.data_dir().join(dw_appdb::APP_DB_FILE))
         .unwrap()
@@ -754,10 +857,7 @@ fn a_recovery_that_cannot_read_the_accounts_replaces_nothing() {
     let refused = fx.engine.block_on(recovery);
     rename_table(&fx, "kept_aside", "settings_kv");
     assert!(
-        matches!(
-            refused,
-            Err(EngineError::Vault(dw_vault::VaultError::Storage(_)))
-        ),
+        matches!(refused, Err(EngineError::AccountsUnread(_))),
         "{refused:?}"
     );
     fx.opens_with(PASS, &[(wallet, ABANDON), (account, &words_of)]);
@@ -780,18 +880,18 @@ fn a_recovery_without_accounts_needs_no_account_rows() {
     assert!(fx.s.vault().has_wallet_secret(&wallet.0));
 }
 
-/// An account whose row this version can't read keeps its keys.
+/// An account whose row this version can't read keeps its keys: one in
+/// another format, and one that isn't even text.
 #[test]
 fn a_recovery_keeps_an_account_whose_row_does_not_parse() {
-    let fx = Fx::new();
-    let wallet = fx.import(ABANDON).unwrap();
-    let account = fx.add(wallet).unwrap();
-    let scope = dw_appdb::local_scope(&account.to_string());
-    fx.engine
-        .block_on(fx.s.appdb_op(move |db| db.set_setting(&scope, ACCOUNT_OF, Some("2:later"))))
-        .unwrap();
-    assert!(fx.recover(wallet, ABANDON).is_empty());
-    assert!(fx.s.vault().has_wallet_secret(&account.0));
+    for value in [&b"2:later"[..], b"\xff\xfe"] {
+        let fx = Fx::new();
+        let wallet = fx.import(ABANDON).unwrap();
+        let account = fx.add(wallet).unwrap();
+        set_account_row(&fx, account, value);
+        assert!(fx.recover(wallet, ABANDON).is_empty(), "{value:?}");
+        assert!(fx.s.vault().has_wallet_secret(&account.0), "{value:?}");
+    }
 }
 
 /// An addition that a recovery overtakes between the account's row and its
@@ -896,4 +996,75 @@ fn a_failed_addition_whose_keys_stay_is_an_unfinished_account() {
     assert_eq!(fx.link(account), Some((wallet, 1)));
     fx.remove(wallet).unwrap();
     assert!(!fx.s.vault().has_wallet_secret(&account.0));
+}
+
+/// The same where the vault's file couldn't be read after the failed write,
+/// so that only the file knows of the account's keys: the removal reads it
+/// first, and while it can't, refuses.
+#[test]
+fn a_removal_finds_an_account_that_only_the_vaults_file_has() {
+    use dw_vault::fault::{Fault, arm, disarm};
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let account = fx.id_at(wallet, 1);
+    let wipe = || {
+        let pass = Credential::Passphrase(PASS);
+        let grant = (fx.s.vault()).authorize(GrantPurpose::Wipe, Some(&wallet.0), pass);
+        grant.unwrap().id
+    };
+    let (first, second) = (wipe(), wipe());
+    let remove = |grant| {
+        let removal = fx.s.remove_wallet_and_accounts(wallet, grant, Vec::new());
+        fx.engine.block_on(removal)
+    };
+    let vault = fx.s.data_dir().join(dw_vault::VAULT_DIR);
+    arm(&vault, Fault::DirSync);
+    (0..5).for_each(|_| arm(&vault, Fault::Move));
+    (0..30).for_each(|_| arm(&vault, Fault::Look));
+    let failed = fx.add(wallet);
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(!fx.s.vault().has_wallet_secret(&account.0), "not in memory");
+
+    let unread = remove(first);
+    assert!(matches!(unread, Err(EngineError::Vault(_))), "{unread:?}");
+    disarm(&vault);
+    let refused = remove(second);
+    assert!(
+        matches!(refused, Err(EngineError::AccountUnfinished(1))),
+        "{refused:?}"
+    );
+    assert!(fx.s.vault().has_wallet_secret(&account.0), "it was there");
+    assert!(fx.listed().contains(&wallet));
+}
+
+/// The wallet's birth height is changed while an account is being added: the
+/// account isn't scanned from the later height the user gave.
+#[test]
+fn an_account_added_during_an_edit_of_the_birth_height_is_scanned_from_before() {
+    let fx = Fx::new();
+    let options = ImportOptions {
+        birth_height: Some(500),
+        ..Default::default()
+    };
+    let words = Zeroizing::new(ABANDON.as_bytes().to_vec());
+    let made = (fx.s).import_generated_wallet(words, Zeroizing::new(Vec::new()), options);
+    let wallet = fx.engine.block_on(made).unwrap();
+    let (at_birth, reached) = std::sync::mpsc::channel();
+    let (go_on, edited) = std::sync::mpsc::channel::<()>();
+    *fx.s.at_account_birth.lock().unwrap() = Some(Box::new(move || {
+        at_birth.send(()).unwrap();
+        edited.recv().unwrap();
+    }));
+    let s = Arc::clone(&fx.s);
+    let adding =
+        fx.s.rt
+            .spawn(async move { s.add_account(wallet, None).await });
+    reached.recv().unwrap();
+    // As `set_birth_height` stores it, without its check against the tip.
+    (fx.engine.block_on(fx.s.note_birth_edited(wallet))).unwrap();
+    (fx.engine.block_on(fx.s.store_birth_height(wallet, 900))).unwrap();
+    go_on.send(()).unwrap();
+    let account = fx.engine.block_on(adding).unwrap().unwrap();
+    let birth = |id| fx.s.wallet_info(&id).unwrap().birth_height;
+    assert_eq!((birth(wallet), birth(account)), (Some(900), Some(0)));
 }

@@ -420,6 +420,8 @@ pub enum ErrorData {
     NetworkCloseRefused { reason: CloseRefusalReason },
     /// `account_unfinished`: which account of the wallet, 1 the first after the wallet itself.
     Account { index: u32 },
+    /// `storage` from a recovery with a phrase: refused before the vault was replaced. Nothing changed.
+    VaultUnchanged,
     /// `shielded_spend_unresolved` from `remove_wallet`: why the wallet
     /// holds a shielded payment. Nothing was removed.
     ShieldedHold { reason: ShieldedHoldReason },

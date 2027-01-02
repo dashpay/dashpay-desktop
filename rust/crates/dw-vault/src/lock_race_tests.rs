@@ -153,13 +153,27 @@ fn epoch_change_waits_for<E: std::fmt::Debug + Send + 'static>(
     change: impl FnOnce(&Vault) + Send + 'static,
     call: impl FnOnce() -> Result<(), E> + Send + 'static,
 ) {
+    epoch_change_waits_at(v, |pause| test_hook::set(pause), change, call);
+}
+
+/// [`epoch_change_waits_for`], with the operation paused the first time it
+/// gets to what `hook` sets.
+fn epoch_change_waits_at<E: std::fmt::Debug + Send + 'static>(
+    v: &Vault,
+    hook: impl FnOnce(Box<dyn FnMut()>) + Send + 'static,
+    change: impl FnOnce(&Vault) + Send + 'static,
+    call: impl FnOnce() -> Result<(), E> + Send + 'static,
+) {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let worker = thread::spawn(move || {
-        test_hook::set(move || {
-            entered_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-        });
+        let mut paused = false;
+        hook(Box::new(move || {
+            if !std::mem::replace(&mut paused, true) {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }
+        }));
         call()
     });
     entered_rx.recv().unwrap();
@@ -262,6 +276,21 @@ fn lock_waits_for_a_secret_read_already_running() {
         w.open_backup_bundle(&bundle, None, Some(&id), b"header")
             .map(drop)
     });
+}
+
+/// So does what derives a wallet's accounts, until the last one is derived.
+#[test]
+fn lock_waits_for_an_account_being_derived() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = vault(&dir, Some(PASS));
+    let deriving = |pause: Box<dyn FnMut()>| test_hook::set_deriving(pause);
+    let w = v.clone();
+    epoch_change_waits_at(&v, deriving, lock, move || {
+        w.account_secret(&W, 1).map(drop)
+    });
+    v.unlock(PASS, UnlockScope::Full).unwrap();
+    let w = v.clone();
+    epoch_change_waits_at(&v, deriving, lock, move || w.account_ids(&W).map(drop));
 }
 
 /// The signers of one round, all issued in the same epoch.

@@ -1672,6 +1672,23 @@ impl AppDb {
         Ok(out)
     }
 
+    /// The wallets with a value for `key` in their `local:` scope, in scope
+    /// order, whatever the value is: also one that is not UTF-8 text.
+    pub fn local_wallets_with_key(&self, key: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT scope FROM settings_kv
+             WHERE key = ?1 AND scope >= 'local:' AND scope < 'local;' ORDER BY scope",
+        )?;
+        let mut rows = stmt.query([key])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let scope = r.get_ref(0).ok().and_then(|v| v.as_str().ok());
+            out.extend((scope.and_then(|s| s.strip_prefix("local:"))).map(str::to_owned));
+        }
+        Ok(out)
+    }
+
     /// The settings whose key starts with `prefix` in every wallet's `local:`
     /// scope ([`local_scope`]), as `(wallet id, key, value)` in scope and key
     /// order. A row whose scope, key or value is not UTF-8 text is skipped.
@@ -3527,6 +3544,7 @@ mod tests {
                 (W2.to_string(), "2".to_string())
             ]
         );
+        assert_eq!(db.local_wallets_with_key("k").unwrap(), [W, W2, "cc"]);
 
         db.set_setting_clearing_local("", "keep", Some("0"), "k")
             .unwrap();

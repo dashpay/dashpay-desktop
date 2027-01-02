@@ -642,6 +642,7 @@ pub(crate) mod test_hook {
         static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static CHECKED: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static KEY_TAKEN: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static DERIVING: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
 
     /// Calls `f` whenever an operation of this thread is opened.
@@ -657,6 +658,20 @@ pub(crate) mod test_hook {
 
     pub(crate) fn key_taken() {
         KEY_TAKEN.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
+
+    /// Calls `f` whenever this thread is about to derive an account from its
+    /// wallet's seed.
+    pub(crate) fn set_deriving(f: impl FnMut() + 'static) {
+        DERIVING.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(crate) fn deriving() {
+        DERIVING.with(|h| {
             if let Some(f) = h.borrow_mut().as_mut() {
                 f();
             }

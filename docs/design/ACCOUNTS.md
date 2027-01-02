@@ -140,12 +140,16 @@ made on another one; "Add account" there brings it, with its history.
   finds under the lifecycle lock: nobody's keys go unnamed, not by a screen that doesn't know accounts, nor an account
   that appeared while the question was open. An account whose addition was stopped after its keys were stored isn't in the
   list; it counts as well (`AccountUnfinished`, with its number), as does one whose addition failed while its keys
-  couldn't be taken out of the vault again. "Add account" ends the addition, and a caller that
+  couldn't be taken out of the vault again. The vault's
+  file decides, also where its last write was in doubt; while it can't be read, the removal is refused. Known
+  limit: one whose row can't be read either isn't named, as nothing says whose it is; its keys stay until they are
+  deleted with all others. "Add account" ends the addition, and a caller that
   names it has it removed with the rest. Everything else that can refuse a removal is checked for all of them next,
   a hold on the wallet itself included, once no Shielded call of any of them runs: one under way is waited for, and a
   grant that runs out meanwhile refuses the removal. One `Wipe` grant for the wallet covers its accounts: the vault derives each
   account's id from the wallet's seed before it accepts that. Accounts go first, the wallet last, so that a stop in
-  between leaves the wallet, and with it the phrase, in place; removing it again goes on. What the app keeps of an
+  between leaves the wallet, and with it the phrase, in place; removing it again goes on. Where an account's stored
+  rows couldn't be deleted, removing it again deletes them first. What the app keeps of an
   account (WalletConnect sessions, the backup record) goes with each one that is gone, also when the rest failed.
 - **Delete All** removes a wallet after its accounts, whatever their order in the list. It stops at a wallet with an
   unfinished account.
