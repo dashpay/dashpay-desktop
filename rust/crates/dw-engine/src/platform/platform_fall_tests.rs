@@ -1421,3 +1421,76 @@ fn a_fund_open_while_a_network_starts_over_is_not_received() {
     w.net.fund(at[0], 3 * DASH);
     assert_eq!(rows_of(&w, at[0]), (13 * DASH, 0), "later");
 }
+
+/// An add recorded done between the last read of a test network and the first after
+/// it was started over, where it was applied again: read while it was open before,
+/// its rise is still its own, not received.
+#[test]
+fn a_fund_recorded_done_as_a_network_started_over_is_not_received() {
+    use crate::platform::unfinished_locks::{self as locks, LockKindId, Mark};
+    for way in ["proved", "used", "found used"] {
+        let (w, at) = before_a_start_over();
+        drop(w.fund_of(1, at[0], 2 * DASH));
+        w.net.fund(at[0], 2 * DASH);
+        assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0), "{way}, read while open");
+        w.starts_over(at, (0, 2 * DASH));
+        let (s, id) = (Arc::clone(&w.f.s), w.f.wallet);
+        let (at_lock, _) = numbered_lock(1, 2 * DASH);
+        let kind = LockKindId::PlatformAddress;
+        match way {
+            "proved" => w.fund_adds(1, at[0], 2 * DASH, 2 * DASH),
+            "used" => (w.f.engine)
+                .block_on(
+                    async move { fund_used(&s, id, &at_lock.txid.to_string(), 2 * DASH).await },
+                )
+                .unwrap(),
+            _ => (w.f.engine)
+                .block_on(async move { locks::record(&s, id, kind, Mark::Used, at_lock).await }),
+        }
+        for _ in 0..2 {
+            assert_eq!(rows_of(&w, at[0]), (10 * DASH, 0), "{way}");
+            w.net.tick();
+        }
+        assert!((w.activity().iter()).all(|r| r.state == PlatformActivityState::Done));
+        w.net.fund(at[0], 3 * DASH);
+        assert_eq!(rows_of(&w, at[0]), (13 * DASH, 0), "{way}, later");
+    }
+}
+
+/// A read from before an add that shows a smaller payment to its address is not
+/// taken for it, however long ago the move still unread there was: the add would be
+/// listed as received.
+#[test]
+fn a_payment_read_before_a_fund_beside_a_move_of_a_day_ago_is_not_taken_for_it() {
+    for answered in [true, false] {
+        let (mut w, a) = listed_with_ten();
+        let hold = w.held_for_a_fund(a);
+        w.move_to(one(), &w.to, &w.f.grant(2 * DASH)).unwrap();
+        if !answered {
+            w.with_record(|m| (m.answered, m.fee_taken) = (false, None));
+        }
+        w.a_day_later();
+        w.net.tick();
+        w.net.fund(a, DASH / 10);
+        let behind = w.platform();
+        let fund = w.fund_of(1, a, 2 * DASH);
+        w.net.tick();
+        w.net.fund(a, 2 * DASH);
+        w.fund_adds(1, a, 2 * DASH, 2 * DASH);
+        let now = w.platform();
+        drop((hold, fund));
+        w.reopen();
+        w.answered_at(behind.0, &behind.1);
+        assert_eq!(rows_of(&w, a), (10 * DASH, 0), "{answered}, behind");
+        w.answered_at(now.0, &now.1);
+        let listed = 10 * DASH + if answered { DASH / 10 } else { 0 };
+        for _ in 0..2 {
+            assert_eq!(rows_of(&w, a), (listed, 0), "{answered}");
+            w.net.tick();
+        }
+        w.proof_wait_over();
+        assert_eq!(rows_of(&w, a), (listed, 0), "{answered}, waited");
+        w.net.fund(a, 3 * DASH);
+        assert_eq!(rows_of(&w, a), (listed + 3 * DASH, 0), "{answered}, later");
+    }
+}

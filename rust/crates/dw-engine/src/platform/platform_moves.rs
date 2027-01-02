@@ -1397,7 +1397,9 @@ pub(crate) async fn fund_used(
     let before = shielded.clone();
     let (mut writes, _) = record.reported(estimate, &mut shielded)?;
     writes.extend(shielded_writes(&shielded, &before)?);
-    commit_outcome(&store, writes).await
+    commit_outcome(&store, writes).await?;
+    store.applied_here(&record, false);
+    Ok(())
 }
 
 /// Fund `txid`'s record while it is pending.
@@ -1441,8 +1443,7 @@ pub(crate) async fn fund_applied(
     let (credited, estimated) = record.credited(&store.moves().await?, (credited, estimated));
     record.complete(credited, estimated);
     commit_outcome(&store, vec![fund_write(&record)?]).await?;
-    let mut here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
-    here.entry(record.txid).or_default().proved |= measured;
+    store.applied_here(&record, measured);
     Ok(credited)
 }
 
@@ -1490,6 +1491,7 @@ async fn reconcile(
         {
             writes.extend(fund.close(&mut shielded)?);
         }
+        store.applied_here(fund, false);
     }
     writes.extend(shielded_writes(&shielded, &shielded_before)?);
     funds.retain(|f| !removed.contains(&f.txid));
@@ -3689,6 +3691,15 @@ impl Store {
         })
     }
 
+    /// Keeps that `fund`, if done, was recorded so since the last read, and
+    /// whether its apply was `proved`.
+    fn applied_here(&self, fund: &FundRecord, proved: bool) {
+        if fund.state == PlatformActivityState::Done {
+            let mut here = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+            here.entry(fund.txid.clone()).or_default().proved |= proved;
+        }
+    }
+
     /// Whether the proof read at `height` may be behind one of the `applied`
     /// funds. That a later block tells it for an apply this session proved
     /// rests on the session's SDK alone, which refuses a read behind a proof it
@@ -4242,8 +4253,16 @@ async fn observe(
                 }
             }
         }
-        // Applied here again, what was read of a fund there is still to come.
-        for fund in (funds.iter_mut()).filter(|f| f.state == PlatformActivityState::Pending) {
+        // Applied here again, what was read of a fund there is still to come, also
+        // of one recorded done since the last read.
+        let here = (store.applied.lock()).unwrap_or_else(PoisonError::into_inner);
+        for fund in funds.iter_mut() {
+            if fund.state == PlatformActivityState::Done {
+                if !here.contains_key(&fund.txid) {
+                    continue;
+                }
+                fund.unseen = fund.credits;
+            }
             fund.absorbed = 0;
             fund.claims.clear();
         }
@@ -4313,21 +4332,26 @@ async fn observe(
             }
         }
         // Nor does a proof show all of an address's applied funds that shows it
-        // risen by less, with no fall of a move still to be read there. No rise
+        // risen by less, also beside the fall of a move of over a day ago. No rise
         // tells of funds no larger than their estimates may be off by: as the wait
         // starts again with the app, a day after the last one it is over.
         let moved = |moves: &[MoveRecord], a: &str| {
             (moves.iter().flat_map(|m| &m.inputs)).any(|i| i.address == a && i.unseen > 0)
         };
         for address in funds.iter().filter(|f| f.unseen > 0).map(|f| &f.address) {
+            let fell = match falls.get(address) {
+                Some(fall) if recent(fall.at) => continue,
+                Some(fall) => fall.least,
+                None if moved(moves, address) => continue,
+                None => 0,
+            };
             let was = listed(baseline.as_ref(), address).unwrap_or(0);
-            let is = credits_at(address);
+            let is = credits_at(address).saturating_add(fell);
             let applied = applied_to(funds, address);
             let risen = is.saturating_sub(was).saturating_add(off(&applied));
             let less = risen < applied.iter().map(|f| f.unseen).sum();
             let small = off(&applied) >= applied.iter().map(|f| f.credits).sum();
             if (less || (small && applied.iter().any(|f| recent(f.at))))
-                && !moved(moves, address)
                 && store.may_be_behind(&applied, seen.height)
             {
                 held.insert(address.clone());

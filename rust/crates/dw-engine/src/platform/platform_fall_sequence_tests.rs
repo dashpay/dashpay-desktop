@@ -381,17 +381,15 @@ impl Wallet {
             .await
             .unwrap();
         }
-        if !self.earlier {
-            // A payment within a fee of a fund not landed yet was taken for it.
-            for (f, was) in self.adding.iter().zip(&before.1) {
-                let fund = self.funds.iter().find(|r| r.txid == f.txid).unwrap();
-                let off = (fund.duffs * CREDITS_PER_DUFF).saturating_sub(fund.credits);
-                let early = f.landed.is_none_or(|at| at > seen.height);
-                let spent = was.unseen > 0 && fund.unseen == 0;
-                if early && spent && fund.estimated && off < fund.credits {
-                    *self.beyond.entry(f.address.clone()).or_default() +=
-                        (f.adds + off).saturating_sub(fund.credits);
-                }
+        // After a day, a node behind an add no larger than its fee can still have
+        // another payment taken for it.
+        for (f, was) in self.adding.iter().zip(&before.1) {
+            let fund = self.funds.iter().find(|r| r.txid == f.txid).unwrap();
+            let aged = unix_now().saturating_sub(fund.at) >= FUND_WAIT_SECS;
+            let off = (fund.duffs * CREDITS_PER_DUFF).saturating_sub(fund.credits);
+            let early = f.landed.is_none_or(|at| at > seen.height);
+            if aged && off >= fund.credits && early && was.unseen > 0 && fund.unseen == 0 {
+                *self.beyond.entry(f.address.clone()).or_default() += f.adds;
             }
         }
         let listed = self.listed().await;
@@ -733,6 +731,11 @@ impl Wallet {
             if let Some(first) = &mut fund.first {
                 first.1 -= PROOF_WAIT_SECS;
             }
+        }
+        // Each second time a day goes by.
+        if self.height().is_multiple_of(2) {
+            (self.moves.iter_mut()).for_each(|m| m.at -= FUND_WAIT_SECS);
+            (self.funds.iter_mut()).for_each(|f| f.at -= FUND_WAIT_SECS);
         }
         // None of the blocks so far is recent enough then.
         (0..RECENT).for_each(|_| self.block());
