@@ -399,6 +399,14 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
         "internal: `removeWallet` redeems the Wipe grant and calls it",
     ),
     (
+        "Vault::holds_wallet_secret",
+        "internal: an import asks it which keys were there before its own; never a host call",
+    ),
+    (
+        "Vault::save_again",
+        "internal: an import that finds the keys in the vault already saves them again before the wallet is listed",
+    ),
+    (
         "Vault::has_wallet_secret",
         "internal: `WalletSummary.watchOnly` and `LockStatus.walletsWithSecrets` report it",
     ),
