@@ -348,6 +348,9 @@ describe("resumeView (Home's Mixing tile and its info sheet)", () => {
     // Held coins beside coins mixing can use: it resumes with those, and the held ones wait.
     expect(resumeView(status({ balances: { ...held, plainMixable: 100_000_000 } }), inputs)?.kind).toBe("resume");
     expect(resumeView(status({ balances: { ...held, mixableUnfinished: 30_000_000 } }), inputs)?.kind).toBe("resume");
+    // A held coin too small to return is not named: the CoinJoin page offers no way to return it.
+    expect(resumeView(status({ balances: { ...held, heldFromMixing: 20_000, heldReturnable: 0 } }), inputs)?.kind).toBe("resume");
+    expect(resumeView(status({ balances: { ...held, heldFromMixing: 20_010_200 } }), inputs)).toEqual(expected);
     // Too little in the wallet comes first: returning held coins to Core does not add to it.
     expect(resumeView(status({ balances: held, unavailable: { kind: "insufficientFunds", minDuffs: 162_601 } }), inputs)?.kind).toBe("tooLittle");
   });
