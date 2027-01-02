@@ -3,7 +3,7 @@
 // read. For someone who has had Dash in Shielded, a payment whose balance was left to the wallet waits for it, until
 // Shielded answers, its time is up or another balance is picked.
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
 import { isAppError, type Backend } from "../../api/backend";
 import type { ShieldedStatus, ShieldedSyncInfo } from "../../api/generated/types";
@@ -13,6 +13,7 @@ import { readScanned } from "../../api/walletScanned";
 import { t } from "../../i18n";
 import { shieldedMoved } from "../../shielded/flow";
 import { spendsFrom } from "../giftCards/funding";
+import { useLongWait as longWait } from "../../components/useLongWait";
 import { sourceLabel } from "./fromBalance";
 import { askAgainMs, PayFundingUnread } from "./model";
 
@@ -93,15 +94,7 @@ export function shieldedWaitWords(wait: ShieldedWait): string {
 export const comesWait = (status: ShieldedStatus | null | undefined): "back" | "start" => (status?.unseen === null && !shieldedMoved() ? "start" : "back");
 
 /** Whether `waits` has been so for longer than `ms`. */
-export function useLongWait(waits: boolean, ms = REFRESH_LIMIT_MS): boolean {
-  const [long, setLong] = useState(false);
-  useEffect(() => {
-    if (!waits) return setLong(false);
-    const timer = setTimeout(() => setLong(true), ms);
-    return () => clearTimeout(timer);
-  }, [waits, ms]);
-  return waits && long;
-}
+export const useLongWait = (waits: boolean, ms = REFRESH_LIMIT_MS): boolean => longWait(waits, ms);
 
 /** A payment left to the wallet, refused while Shielded may still pay it. The form asks again by itself. */
 export class ShieldedComes extends PayFundingUnread {

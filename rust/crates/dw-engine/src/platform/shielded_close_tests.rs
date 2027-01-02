@@ -2025,6 +2025,34 @@ mod idle_tests {
         );
     }
 
+    /// After a scan that was cut short the sync reads say that it goes on. An
+    /// idle check, which proves that nothing is missing, ends it, as no scan
+    /// would for as long as the pool rests. So does a scan that fails, as on a
+    /// device that is offline: the reads say that it failed from then on.
+    #[test]
+    fn the_next_check_or_scan_ends_what_a_cut_scan_left_behind() {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = first_launch(&engine);
+        scanned(&engine, &session, wallet, 3, 3);
+        let says = || {
+            let info = engine.block_on(session.dashpay(wallet).shielded_sync_info());
+            let info = info.unwrap();
+            (info.syncing, info.last_pass_failed)
+        };
+        let behind = || (session.platform.shielded_behind).store(true, Ordering::SeqCst);
+        assert_eq!(says(), (false, false));
+        behind();
+        assert_eq!(says(), (true, false));
+        assert!(!periodic(&engine, &session, Some(3)), "unchanged: no fetch");
+        assert_eq!(says(), (false, false));
+        behind();
+        *session.platform.notes_count.lock().unwrap() = Some(Some(4));
+        let (s, m) = (Arc::clone(&session), session.manager().unwrap());
+        assert!(engine.block_on(pool::periodic_pass(s, m, |_| true)));
+        assert_eq!(says(), (false, true), "it may be old, and no sync runs");
+    }
+
     /// An idle check says up to which proved block time the wallet has scanned; a
     /// pass that has to scan first moves it nowhere. This computer's clock
     /// changes neither, whatever it says.

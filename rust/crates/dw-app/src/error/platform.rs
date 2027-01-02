@@ -173,6 +173,7 @@ codes! {
         BelowMinimum = "shielded.below_minimum",
         CoinsLocked = "shielded.coins_locked",
         ShieldPending = "shielded.shield_pending",
+        EarlierStep = "shielded.earlier_step",
         PoolTooSmall = "shielded.pool_too_small",
         TooManyInputs = "shielded.too_many_inputs",
         TooManyNotes = "shielded.too_many_notes",
@@ -265,6 +266,10 @@ impl From<ShieldedError> for AppError {
             S::ShieldPending { txid } => {
                 (ShieldedCode::ShieldPending, Some(ErrorData::Txid { txid }))
             }
+            S::EarlierStep { artifact, sending } => (
+                ShieldedCode::EarlierStep,
+                Some(ErrorData::EarlierStep { artifact, sending }),
+            ),
             S::EarlierOpen { txid } => (ShieldedCode::EarlierOpen, Some(ErrorData::Txid { txid })),
             S::EarlierUnconfirmed { txid } => (
                 ShieldedCode::EarlierUnconfirmed,
@@ -1110,6 +1115,10 @@ mod tests {
                 reason: dw_engine::platform::MaxHeldReason::Denomination,
             },
             ShieldedError::ShieldPending { txid: s() },
+            ShieldedError::EarlierStep {
+                artifact: s(),
+                sending: true,
+            },
             ShieldedError::PoolTooSmall {
                 notes: 10,
                 required: 250,

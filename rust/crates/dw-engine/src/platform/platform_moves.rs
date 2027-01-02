@@ -147,6 +147,7 @@ use super::platform_addresses::{
 };
 use super::registration_flow::parse_identity;
 use super::requests::{leased, write_permit};
+use super::shielded::move_progress::while_checked;
 use super::shielded_pool;
 use super::signers::{VaultIdentitySigner, VaultPlatformAddressSigner};
 use super::trust::{self, Rule5};
@@ -1556,7 +1557,7 @@ impl MoveRecord {
             && self.cancel_of.is_none()
             && self.to == to
             && match amount {
-                WithdrawAmount::All => self.fee_from_output,
+                WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => self.fee_from_output,
                 WithdrawAmount::Credits { credits } => {
                     !self.fee_from_output
                         && self.inputs.iter().map(|i| i.credits).sum::<u64>() == credits
@@ -2573,6 +2574,14 @@ impl Plan {
                     && self.inputs.get(&self.fee_source) == other.inputs.get(&other.fee_source)))
     }
 
+    /// Whether `other` comes to what this plan showed: what is given, the
+    /// most it may take and the fee. Which addresses give it is no figure of
+    /// a review.
+    fn comes_to(&self, other: &Plan) -> bool {
+        let shown = |p: &Plan| (p.credits(), p.may_lose(), p.fee);
+        shown(self) == shown(other)
+    }
+
     fn fee_strategy(&self) -> AddressFundsFeeStrategy {
         if self.fee_from_output {
             return vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
@@ -2633,7 +2642,7 @@ pub(crate) fn plan(
         return Err(least);
     };
     let want = match amount {
-        WithdrawAmount::All => {
+        WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => {
             let all = (candidates.iter().map(|(_, c)| *c).sum::<u64>())
                 .saturating_sub(limits.keep(candidates.len()));
             if all < limits.min {
@@ -5656,7 +5665,8 @@ pub(crate) async fn run(
         .into());
     }
     let lock = wallet_lock(wallet_id);
-    let _one = lock.lock().await;
+    // The waits for an answer end with the move's check, and the lock with them.
+    let _one = (while_checked(lock.lock()).await).ok_or(PlatformError::Cancelled)?;
     let network = session.vault.network();
     let store = Store::of(session, wallet_id)?;
     let mut moves = store.moves().await?;
@@ -5665,11 +5675,15 @@ pub(crate) async fn run(
     // a read taken before it executed.
     let (mut shielded, _) = from_shielded(session, wallet_id, &store).await?;
     // Rule 5 and the one read every decision below rests on.
-    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves).await?;
+    let seen = read_to_plan(session, net, wallet_id, covered(&pool, &moves), &moves);
+    let seen = (while_checked(seen).await).unwrap_or(Err(PlatformError::Cancelled))?;
     let mut funds = store.funds().await?;
     let held = fund_holds(session, wallet_id);
-    let evidence = exits(session, net, &moves, &seen).await;
-    let docs = documents(session, net, &moves, &seen).await;
+    let proofs = async {
+        let evidence = exits(session, net, &moves, &seen).await;
+        (evidence, documents(session, net, &moves, &seen).await)
+    };
+    let (evidence, docs) = (while_checked(proofs).await).ok_or(PlatformError::Cancelled)?;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
     if observe(&store, records, held, (&seen, &evidence, &docs), false).await? {
         session
@@ -5858,6 +5872,14 @@ pub(crate) async fn run(
             // A new send or a top-up signs the fee its Confirm showed or
             // nothing: the read since the quote may pick another fee source.
             if quoted.is_some_and(|q| !q.takes_fee_as(&planned)) {
+                return Err(CreditsError::QuoteChanged);
+            }
+            // Everything is planned anew here: no other figures than those
+            // that were approved, whether the balance grew or fell.
+            amount.check_quoted(planned.credits(), planned.may_lose())?;
+            if let (Target::Platform(..), WithdrawAmount::All, Some(q)) = (target, amount, quoted)
+                && !q.comes_to(&planned)
+            {
                 return Err(CreditsError::QuoteChanged);
             }
             (held, planned)
@@ -6049,9 +6071,8 @@ pub(crate) async fn run(
     let mut proved = match target {
         Target::Shielded(to) => {
             let claims = shield_claims(inputs.clone(), planned.fee);
-            let built = net
-                .prove_shield(to, planned.credits(), claims, version)
-                .await;
+            let proof = net.prove_shield(to, planned.credits(), claims, version);
+            let built = super::shielded::move_progress::proving(proof).await;
             Some(built.map_err(|e| check_refusal(e, target.kind(), version, proved_version))?)
         }
         _ => {

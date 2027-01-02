@@ -13,6 +13,7 @@ import { FIXTURE_PASSPHRASE, FIXTURE_WALLET_ID as W } from "../fixture/scenarios
 import { t } from "../i18n";
 import { moveErrorText } from "./move";
 import { sendRefusalText } from "./send";
+import { quotedAmount } from "./quotedAmount";
 
 const RULES = "Dash Platform's rules changed. Nothing was sent. Update DashPay Desktop, then try again.";
 const REFUSED = "Dash Platform would refuse this, so nothing was sent. If this keeps happening, update DashPay Desktop.";
@@ -76,7 +77,7 @@ describe("a pre-check refusal on the fixture backend", () => {
 
       const move = await backend.platformMoveToCoreQuote(W, { kind: "all" });
       const moveGrant = await backend.authorize({ kind: "platformOp", maxDuffs: 0, maxCredits: move.grant.maxCredits }, W, passphrase);
-      const moved = await refusal(backend.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, moveGrant.id));
+      const moved = await refusal(backend.platformMoveToCore(W, quotedAmount({ kind: "all" }, move.withdrawalCredits, move.grant), move.to, move.exitOf, moveGrant.id));
       expect(moved).toMatchObject({ code: k.code, data: null });
       expect(moveErrorText(moved, dash)).toBe(k.line);
 
@@ -96,7 +97,7 @@ describe("a pre-check refusal on the fixture backend", () => {
       expect(JSON.stringify(p.addresses)).toBe(balances);
       // The grants were not redeemed: once the rules agree, the same grants pay.
       delete p.preCheck;
-      expect(await backend.platformMoveToCore(W, { kind: "all" }, move.to, move.exitOf, moveGrant.id)).toMatchObject({ state: "done" });
+      expect(await backend.platformMoveToCore(W, quotedAmount({ kind: "all" }, move.withdrawalCredits, move.grant), move.to, move.exitOf, moveGrant.id)).toMatchObject({ state: "done" });
       expect(p.activity).toHaveLength(rows + 1);
     });
   }

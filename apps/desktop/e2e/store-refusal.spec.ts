@@ -178,6 +178,7 @@ test.describe("a damaged store (Q107 C1)", () => {
       await expect(text).toContainText("it can't be read as wallet data, so it may be damaged.");
       await expect(text).toContainText("After restart, choose Use a hardware wallet to reconnect your device. Never type your device’s recovery words here.");
       await expect(text).toContainText("DashPay Desktop leaves /home/user/.local/share/dashwallet/testnet as it is and doesn't delete anything.");
+      await expect(text).toContainText("If a payment, a governance proposal, ");
       await expectNoWallet(page);
       expect(errors).toEqual([]);
     });

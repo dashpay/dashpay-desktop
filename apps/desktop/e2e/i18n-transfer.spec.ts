@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { authorize, fixtureUrl, keepToast, openTransfer, FUNCTIONAL_THEMES, transferSourceNotOffered, trackPageErrors, type Theme, type TransferRoute } from "./helpers";
 import { checkArea, PSEUDO } from "./pseudo";
-import { hold } from "./transfer";
+import { hold, openLoading, UNREAD_BALANCES } from "./transfer";
 
 // Localization (MP-14): Transfer under the two pseudo-locales (./pseudo.ts): each route's form, the
 // picker, the unavailable and loading lines, each route's confirmation, progress, outcome and
@@ -167,10 +167,9 @@ const STATES: Record<string, State> = {
   },
   loading: {
     scenario: "funded",
-    extra: "&hold=shielded_status&hold=platform_addresses",
+    extra: UNREAD_BALANCES,
     go: async (page) => {
-      await page.getByTestId("shortcut-transfer").click();
-      await expect(page.getByTestId("transfer-loading")).toBeVisible();
+      await openLoading(page);
     },
   },
   "shielded-confirm": { scenario: "funded", routeHeader: true, go: (page) => confirm(page, "coreToShielded") },

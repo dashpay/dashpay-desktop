@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { CORE_TO_PLATFORM_STAGES, PLATFORM_TO_CORE_STAGES, RESUME_PLATFORM_FUND_STAGES } from "../src/transfer/progress";
 import { armed, authorize, finishFromBalance, fixtureUrl, fontsReady, openTransfer, pressAsItShows, trackPageErrors } from "./helpers";
-import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, reconciles, release, TRANSFER_STATES } from "./transfer";
+import { amountsInClear, breakdownInPlace, callsOf, FEE_IN_CLEAR, FEE_ON_NEXT_STEP, hold, lastGrant, moveProgressAt, openLoading, reconciles, release, TRANSFER_STATES, UNREAD_BALANCES } from "./transfer";
 
 /** A Shielded address of the fixture's network, for Pay from Shielded. */
 const SHIELDED_TO = "tdash1zq0k8yv6m2e3x9n4c5w7a8s0d2f4g6h8j0k2l4m6n8p0q2r4s6t8u0v2w4x6y8z0a2c4e6g8j0m2";
@@ -419,9 +419,9 @@ test.describe("Transfer grants", () => {
       await expect(page.getByTestId(done)).toHaveText(route === "coreToShielded" ? /^Shielded$/ : /^Topped Up$/);
     });
 
-  for (const [route, go, refused] of [
-    ["coreToShielded", "shielded-go", "shielded-refusal"],
-    ["coreToPlatform", "platform-fund-go", "platform-fund-refusal"],
+  for (const [route, go] of [
+    ["coreToShielded", "shielded-go"],
+    ["coreToPlatform", "platform-fund-go"],
   ] as const) {
     test(`${route} Max refuses a replacement coin of the same value after Confirm`, async ({ page }) => {
       await open(page, "funded");
@@ -436,7 +436,9 @@ test.describe("Transfer grants", () => {
         coin.outpoint = { ...coin.outpoint, vout: coin.outpoint.vout + 100 };
       });
       await authorize(page, "pending");
-      await expect(page.getByTestId(refused)).toContainText("Your Dash wallet changed since this was worked out. Review the amount again.");
+      // Back on the form, for an approval of its own.
+      await expect(page.getByTestId("transfer-changed")).toHaveText("Your balance or the fee changed. Nothing was sent. Check the amount, then continue.");
+      await expect(page.getByTestId(go)).toHaveCount(0);
     });
   }
 
@@ -578,13 +580,14 @@ test.describe("Transfer quotes", () => {
   });
 
   test("the shortcut before the balances are read waits, then opens on the default route", async ({ page }) => {
-    await open(page, "funded", "&hold=shielded_status&hold=platform_addresses");
-    await page.getByTestId("shortcut-transfer").click();
+    await open(page, "funded", UNREAD_BALANCES);
+    await openLoading(page);
     await expect(page.getByTestId("transfer-loading")).toHaveText("Reading your balances…");
     await expect(page.getByTestId("transfer-unavailable")).toHaveCount(0);
     await expect(page.getByTestId("transfer-amount")).toHaveCount(0);
     await page.evaluate(() => {
       window.__dwFixture!.release("shielded_status");
+      window.__dwFixture!.release("shielded_sync_info");
       window.__dwFixture!.release("platform_addresses");
     });
     await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "coreToShielded");
@@ -598,9 +601,8 @@ test.describe("Transfer quotes", () => {
   // sheet itself (a click on the loading line).
   for (const put of ["nothing", "Cancel", "the loading line", "Close"] as const)
     test(`the shortcut before the balances are read: with focus put on ${put}, the found route ${put === "Close" ? "leaves it there" : "focuses the amount"}`, async ({ page }) => {
-      await open(page, "funded", "&hold=shielded_status&hold=platform_addresses");
-      await page.getByTestId("shortcut-transfer").click();
-      await expect(page.getByTestId("transfer-loading")).toBeVisible();
+      await open(page, "funded", UNREAD_BALANCES);
+      await openLoading(page);
       const close = page.getByTestId("transfer-sheet").getByRole("button", { name: "Close" });
       if (put === "the loading line") {
         await page.getByTestId("transfer-loading").click();
@@ -618,6 +620,7 @@ test.describe("Transfer quotes", () => {
       }
       await page.evaluate(() => {
         window.__dwFixture!.release("shielded_status");
+        window.__dwFixture!.release("shielded_sync_info");
         window.__dwFixture!.release("platform_addresses");
       });
       await expect(page.getByTestId("transfer-amount")).toBeEnabled();
@@ -625,7 +628,7 @@ test.describe("Transfer quotes", () => {
       else await expect(page.getByTestId("transfer-amount")).toBeFocused();
     });
 
-  test("keyboard: every pick returns focus to the amount when the route can run, else to the end picked", async ({ page }) => {
+  test("keyboard: every pick returns focus to the amount, also of a route that waits for the sync", async ({ page }) => {
     const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName ?? null);
     const pick = async (end: "from" | "to", pool: string) => {
       const button = page.getByTestId(`transfer-${end}`);
@@ -656,12 +659,12 @@ test.describe("Transfer quotes", () => {
     await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "platformToShielded");
     await expect(page.getByTestId("transfer-continue")).toBeVisible();
     await page.keyboard.press("Escape");
-    // A route that can't run yet (Shielded syncing): its amount is disabled, focus back on To.
+    // A route that can't run yet (Shielded syncing) takes its amount; Continue waits.
     await open(page, "shielded-syncing");
     await page.getByTestId("shortcut-transfer").click();
     await pick("to", "shielded");
-    await expect(page.getByTestId("transfer-amount")).toBeDisabled();
-    await expect.poll(focused).toBe("transfer-to");
+    await expect(page.getByTestId("transfer-continue")).toBeDisabled();
+    await expect.poll(focused).toBe("transfer-amount");
   });
 
   // MG: Add and Transfer name the cause when the vault's lock or a watch-only wallet holds the account.
@@ -689,7 +692,7 @@ test.describe("Transfer quotes", () => {
     await expect(page.getByTestId("transfer-body")).toHaveAttribute("data-route", "shieldedToCore");
   });
 
-  test("an amount typed on a route that then can't run is not quoted, and is quoted again once it can", async ({ page }) => {
+  test("an amount typed on a route that then waits for the sync stays, and is quoted again once it can be", async ({ page }) => {
     const ready = (on: boolean) =>
       page.evaluate(
         `(() => { const f = window.__dwFixture; f.world.pending.shielded.ready = ${on}; f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "startup" } }); f.emit({ kind: "eventsOverflowed" }); })()`,
@@ -700,12 +703,14 @@ test.describe("Transfer quotes", () => {
     await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about /);
     expect(await callsOf(page, "shield_quote")).toBe(1);
     await ready(false);
-    await expect(page.getByTestId("transfer-unavailable")).toHaveText("Shielded is still syncing. Try again when it finishes.");
-    await expect(page.getByTestId("transfer-fee")).toHaveText("");
+    // The balance read before stays, marked; what it costs is not known until the sync is done.
+    await expect(page.getByTestId("transfer-to")).toContainText("1.25 tDASH");
+    await expect(page.getByTestId("transfer-to")).toContainText("Still updating");
+    await expect(page.getByTestId("transfer-fee")).toHaveText("Shielded is still syncing. Try again when it finishes.");
     await ready(true);
-    await expect(page.getByTestId("transfer-unavailable")).toHaveCount(0);
     await expect(page.getByTestId("transfer-fee")).toHaveText(/^Fee about /);
-    expect(await callsOf(page, "shield_quote")).toBe(2);
+    await expect(page.getByTestId("transfer-amount")).toHaveValue("0.001");
+    await expect(page.getByTestId("transfer-continue")).toBeEnabled();
   });
 
   test("closing a Platform withdrawal lets it run once and reopening shows its progress", async ({ page }) => {

@@ -245,6 +245,8 @@ export const errors = {
     invalid_address: "Enter a Shielded address of this network.",
     insufficient_funds: "Your Shielded balance is too low for this and its fee.",
     shield_pending: "An earlier move to Shielded is still pending.",
+    /** A new payment to a Shielded address is refused for an earlier one, or a move. Nothing of the new one was sent. */
+    earlier_step: "An earlier payment or move into Shielded may have been sent. Open Tools ▸ Repair to settle it first.",
     pool_too_small: "Not enough people use Shielded yet for this. Try again later.",
     too_many_notes: "That's too many Shielded amounts at once. Move a smaller amount first.",
     unrecorded_spend: "A Shielded payment from before the restart may still go through. Check Activity before you pay again.",
