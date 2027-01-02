@@ -6,7 +6,7 @@ import { armed, authorize, fixtureUrl, trackPageErrors } from "./helpers";
 // (src/screens/pay/sendRouteFlow.ts, `finish`): the payment is read again before the question about that one.
 
 const ROW = '[data-txid="route:route-1"]';
-const EARLIER = "ab".repeat(32);
+const EARLIER = ["ab", "ac"].map((byte) => byte.repeat(32));
 
 /** What became of the payment since its card was read, or of the other one (`answered`). */
 type Since = "its own" | "sent" | "cancelled" | "answered" | "nothing";
@@ -20,13 +20,13 @@ async function open(page: Page) {
 }
 
 /** Presses Resume at once after `since`, which the card has not heard of. */
-async function resume(page: Page, since: Since, presses = 1) {
+async function resume(page: Page, since: Since, presses = 1, others = 1) {
   await armed(page.getByTestId("route-sheet-finish"));
   await page.evaluate(
-    ([since, presses, walletId, txid]) => {
+    ([since, presses, walletId, txids]) => {
       const { world } = window.__dwFixture!;
       const [route] = world.sendRoutes![walletId];
-      world.send.abandoned = [{ txid, duffs: 50_000_000, to: route.recipient }];
+      world.send.abandoned = txids.map((txid) => ({ txid, duffs: 50_000_000, to: route.recipient }));
       if (since === "its own") route.auto = { kind: "armed" };
       if (since === "sent") route.state = { kind: "sent", txid: "cd".repeat(32) };
       if (since === "cancelled") route.state = { kind: "cancelled", moved: true };
@@ -36,9 +36,20 @@ async function resume(page: Page, since: Since, presses = 1) {
       const button = document.querySelector<HTMLButtonElement>('[data-testid="route-sheet-finish"]')!;
       for (let n = 0; n < presses; n++) button.click();
     },
-    [since, presses, FIXTURE_WALLET_ID, EARLIER] as const,
+    [since, presses, FIXTURE_WALLET_ID, EARLIER.slice(0, others)] as const,
   );
 }
+
+/** The other payments but the first `left` get their answer, which the app tells. */
+const answered = (page: Page, left: number) =>
+  page.evaluate(
+    ([left, walletId]) => {
+      const { world, emit } = window.__dwFixture!;
+      world.send.abandoned!.length = left;
+      emit({ kind: "historyChanged", network: world.launch.network.dirName, walletId, txids: [] });
+    },
+    [left, FIXTURE_WALLET_ID] as const,
+  );
 
 const calls = (page: Page, of: string) => page.evaluate((of) => window.__dwFixture!.calls.filter((c) => c === of).length, of);
 
@@ -71,6 +82,20 @@ export const RESUME_QUESTION: Record<string, (page: Page) => Promise<void>> = {
     await authorize(page, () => resume(page, "answered"));
     await expect.poll(() => calls(page, "send_route_finish")).toBe(1);
     await expect(page.getByTestId("earlier-warning-text")).toHaveCount(0);
+  },
+  "an open question goes once the other payment has its answer, and pays nothing": async (page) => {
+    await open(page);
+    await resume(page, "nothing", 1, 2);
+    const asks = page.getByTestId("earlier-warning-text");
+    await expect(asks).toHaveCount(1);
+    await expect(asks).not.toContainText("0.5");
+    await answered(page, 1);
+    await expect(asks).toContainText("0.5");
+    await answered(page, 0);
+    await expect(asks).toHaveCount(0);
+    await nothingAsked(page);
+    await authorize(page, page.getByTestId("route-sheet-finish"));
+    await expect.poll(() => calls(page, "send_route_finish")).toBe(1);
   },
   "two presses of Resume open one question, and its answer pays once": async (page) => {
     await open(page);
