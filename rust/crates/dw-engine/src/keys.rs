@@ -787,7 +787,8 @@ impl NetworkSession {
     /// end: a change of the setting lands before the read, or after the
     /// write, where its grant (the old vault's) is refused. The choice is
     /// written only for a new vault id; a failed write leaves the new vault
-    /// asking every payment. Returns the wallets left without secrets. The
+    /// asking every payment. While it can't be read which of the wallet's
+    /// accounts here were added to it, nothing is replaced. Returns the wallets left without secrets. The
     /// replaced vault's file and its automatic backups stay as they are.
     pub async fn recover_vault(
         self: &Arc<Self>,
@@ -796,19 +797,21 @@ impl NetworkSession {
         bip39_passphrase: Zeroizing<Vec<u8>>,
         new_passphrase: Zeroizing<Vec<u8>>,
     ) -> Result<Vec<dw_vault::WalletId>, EngineError> {
-        // One that isn't kept gets its keys back with "Add account".
-        let accounts = self.account_rows(WalletId(wallet)).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "could not read the accounts whose keys a recovery keeps");
-            Vec::new()
-        });
-        let accounts: Vec<_> = accounts.iter().map(|(_, account)| account.0).collect();
+        // Read under the vault's own lock: an addition stores its row before its
+        // seed, so no account whose seed is there is missing.
+        let this = Arc::clone(self);
+        let accounts = move || {
+            (this.added_accounts())
+                .map(|ids| ids.into_iter().map(|id| id.0).collect())
+                .map_err(|e| VaultError::Storage(e.to_string()))
+        };
         let recovery = self.replace_vault(move |v| {
             v.recover_with_accounts(
                 &wallet,
                 &mnemonic,
                 &bip39_passphrase,
                 &new_passphrase,
-                &accounts,
+                accounts,
             )
         });
         self.changing_passphrase(recovery).await
@@ -2398,6 +2401,18 @@ impl NetworkSession {
             || live.manager.get_wallet(&wallet_id.0).await.is_some()
         {
             return;
+        }
+        // An account whose seed couldn't be taken out again keeps the row that
+        // says so, as after a stop at that point.
+        if !matches!(
+            crate::accounts::account_of(&live.appdb, wallet_id),
+            Ok(None)
+        ) {
+            let vault = self.vault.clone();
+            let held = tokio::task::spawn_blocking(move || vault.holds_wallet_secret(&wallet_id.0));
+            if !matches!(held.await, Ok(Ok(false))) {
+                return;
+            }
         }
         let id = wallet_id.to_string();
         if let Err(e) = self.appdb_op(move |db| db.delete_wallet(&id)).await {

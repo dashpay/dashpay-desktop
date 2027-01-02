@@ -6,7 +6,7 @@
 //! derived from the wallet's seed on this device: [`ACCOUNT_OF`], in the local
 //! scope, which no backup carries. A wallet added by its own words stays one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dw_appdb::{AppDb, local_scope};
@@ -138,6 +138,17 @@ impl NetworkSession {
             .collect();
         accounts.sort();
         Ok(accounts)
+    }
+
+    /// Every account added to some wallet here, also one whose row says more
+    /// than this version reads.
+    pub(crate) fn added_accounts(&self) -> Result<Vec<WalletId>, EngineError> {
+        let rows = (self.live()?.appdb.local_settings_of_key(ACCOUNT_OF))
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect())
     }
 
     /// The accounts of `wallet` whose keys are in the vault though they are not
@@ -311,47 +322,42 @@ impl NetworkSession {
         if noted.await?.is_some() {
             return Ok(true);
         }
+        // Only one that the restore's search gets to from index 0.
+        let found = self.identity_summaries(id).unwrap_or_default();
+        if crate::platform::takeover::any_restorable(found.iter().map(|i| i.index)) {
+            return Ok(true);
+        }
+        let watched = self.restore_watches(id).await?;
         let chainlock = self.hub.tracker().chainlock_height();
         let from = accounts_from(&self.network);
-        let paid: Vec<_> = (self.hub.history).read(&id, |txs| {
+        Ok((self.hub.history).read(&id, |txs| {
             (txs.values())
                 .filter(|tx| crate::history::chain_locked(&tx.context, chainlock))
                 .filter(|tx| tx.context.block_info().is_some_and(|b| b.height() >= from))
-                .flat_map(|tx| tx.tx.output.iter().map(|o| o.script_pubkey.clone()))
-                .collect()
-        });
-        // Only one that the restore's search gets to from index 0.
-        let found = self.identity_summaries(id).unwrap_or_default();
-        Ok(
-            crate::platform::takeover::any_restorable(found.iter().map(|i| i.index))
-                || self.restore_watches_any(id, &paid).await?,
-        )
+                .flat_map(|tx| &tx.tx.output)
+                .any(|output| watched.contains(&output.script_pubkey))
+        }))
     }
 
-    /// Whether one of `scripts` is an address of wallet `id` that a restore of
-    /// its phrase watches from the start: not one that only a raised lookahead
-    /// or a file from Dash Core got to.
-    async fn restore_watches_any(
+    /// The addresses of wallet `id` that a restore of its phrase watches from
+    /// the start: none that only a raised lookahead or a file from Dash Core got
+    /// to. None of a closed wallet.
+    async fn restore_watches(
         &self,
         id: WalletId,
-        scripts: &[dashcore::ScriptBuf],
-    ) -> Result<bool, EngineError> {
-        if scripts.is_empty() {
-            return Ok(false);
-        }
+    ) -> Result<HashSet<dashcore::ScriptBuf>, EngineError> {
         let Some(wallet) = self.manager()?.get_wallet(&id.0).await else {
-            return Ok(false);
+            return Ok(HashSet::new());
         };
         let state = crate::wallet_read::info_of(&wallet).await?;
         let Some(account) = (state.core_wallet.accounts.standard_bip44_accounts).get(&0) else {
-            return Ok(false);
+            return Ok(HashSet::new());
         };
-        Ok(scripts.iter().any(|script| {
-            dashcore::Address::from_script(script, self.network.core_network())
-                .ok()
-                .and_then(|address| account.get_address_info(&address))
-                .is_some_and(|info| info.index < crate::keys::CORE_COMPAT_LOOKAHEAD)
-        }))
+        let pools = account.managed_account_type().address_pools();
+        Ok((pools.iter())
+            .flat_map(|pool| pool.addresses().range(..crate::keys::CORE_COMPAT_LOOKAHEAD))
+            .map(|(_, info)| info.address.script_pubkey())
+            .collect())
     }
 
     /// Whether all that [`Self::permanently_used`] goes by was read for

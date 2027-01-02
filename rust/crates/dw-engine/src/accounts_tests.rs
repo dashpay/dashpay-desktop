@@ -714,3 +714,117 @@ fn a_recovery_waits_for_no_wallet_being_added() {
     drop(adding);
     assert!(matches!(fx.add(wallet), Err(EngineError::NoAccounts)));
 }
+
+fn rename_table(fx: &Fx, from: &str, to: &str) {
+    rusqlite::Connection::open(fx.s.data_dir().join(dw_appdb::APP_DB_FILE))
+        .unwrap()
+        .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+        .unwrap();
+}
+
+/// A recovery that can't read which accounts the wallet has changes nothing:
+/// the vault it would replace still opens, and the next try keeps them all.
+#[test]
+fn a_recovery_that_cannot_read_the_accounts_replaces_nothing() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let account = fx.add(wallet).unwrap();
+    let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
+    rename_table(&fx, "settings_kv", "kept_aside");
+    let recovery = (fx.s).recover_vault(wallet.0, words(ABANDON), words(""), words("new"));
+    let refused = fx.engine.block_on(recovery);
+    rename_table(&fx, "kept_aside", "settings_kv");
+    assert!(
+        matches!(
+            refused,
+            Err(EngineError::Vault(dw_vault::VaultError::Storage(_)))
+        ),
+        "{refused:?}"
+    );
+    for id in [wallet, account] {
+        let pass = Credential::Passphrase(PASS);
+        (fx.s
+            .vault()
+            .authorize(GrantPurpose::Wipe, Some(&id.0), pass))
+        .unwrap();
+    }
+    assert!(fx.recover(wallet, ABANDON).is_empty());
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+}
+
+/// Without an account the recovery doesn't ask: it works as it did while the
+/// app's database can't be read.
+#[test]
+fn a_recovery_without_accounts_needs_no_account_rows() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let other = fx.import(LEGAL).unwrap();
+    rename_table(&fx, "settings_kv", "kept_aside");
+    let lost = fx.recover(wallet, ABANDON);
+    rename_table(&fx, "kept_aside", "settings_kv");
+    assert_eq!(lost, [other.0]);
+    assert!(fx.s.vault().has_wallet_secret(&wallet.0));
+}
+
+/// An account whose row this version can't read keeps its keys.
+#[test]
+fn a_recovery_keeps_an_account_whose_row_does_not_parse() {
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let account = fx.add(wallet).unwrap();
+    let scope = dw_appdb::local_scope(&account.to_string());
+    fx.engine
+        .block_on(fx.s.appdb_op(move |db| db.set_setting(&scope, ACCOUNT_OF, Some("2:later"))))
+        .unwrap();
+    assert!(fx.recover(wallet, ABANDON).is_empty());
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+}
+
+/// An account added after a recovery began and before it replaced the vault
+/// keeps its keys.
+#[test]
+fn an_account_added_while_a_recovery_waits_keeps_its_keys() {
+    use std::future::Future;
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let words = |w: &str| Zeroizing::new(w.as_bytes().to_vec());
+    let waits = fx.engine.block_on(fx.s.payment_auth.lock());
+    let mut recovery =
+        Box::pin(fx.s.recover_vault(wallet.0, words(ABANDON), words(""), words("new")));
+    let first = fx.engine.block_on(std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(recovery.as_mut().poll(cx).is_pending())
+    }));
+    assert!(first, "it waits for the payment setting");
+    let account = fx.add(wallet).unwrap();
+    drop(waits);
+    assert_eq!(fx.engine.block_on(recovery).unwrap(), [[0u8; 32]; 0]);
+    assert!(fx.s.vault().has_wallet_secret(&account.0));
+}
+
+/// An addition that failed and whose keys couldn't be taken out again leaves
+/// an unfinished account, as a stop there does: its wallet isn't removed
+/// without it, and "Add account" finishes it.
+#[test]
+fn a_failed_addition_whose_keys_stay_is_an_unfinished_account() {
+    use dw_vault::fault::Fault;
+    let fx = Fx::new();
+    let wallet = fx.import(ABANDON).unwrap();
+    let account = fx.id_at(wallet, 1);
+    let vault = fx.s.data_dir().join(dw_vault::VAULT_DIR);
+    dw_vault::fault::arm(&vault, Fault::DirSync);
+    (0..30).for_each(|_| dw_vault::fault::arm(&vault, Fault::Move));
+    let failed = fx.add(wallet);
+    dw_vault::fault::disarm(&vault);
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(fx.s.vault().holds_wallet_secret(&account.0).unwrap());
+    assert!(!fx.listed().contains(&account));
+
+    assert!(matches!(
+        fx.remove(wallet),
+        Err(EngineError::AccountUnfinished(1))
+    ));
+    assert_eq!(fx.add(wallet).unwrap(), account);
+    assert_eq!(fx.link(account), Some((wallet, 1)));
+    fx.remove(wallet).unwrap();
+    assert!(!fx.s.vault().has_wallet_secret(&account.0));
+}

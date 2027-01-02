@@ -4221,19 +4221,28 @@ impl Vault {
         bip39_passphrase: &[u8],
         new_passphrase_bytes: &[u8],
     ) -> Result<Vec<WalletId>, VaultError> {
-        self.recover_with_accounts(wallet, phrase, bip39_passphrase, new_passphrase_bytes, &[])
+        self.recover_with_accounts(
+            wallet,
+            phrase,
+            bip39_passphrase,
+            new_passphrase_bytes,
+            || Ok(Vec::new()),
+        )
     }
 
     /// [`Self::recover_with_mnemonic`], which also keeps those of `accounts`
     /// that derive from `wallet` ([`crate::accounts`]) and whose seed the
-    /// current vault holds.
+    /// current vault holds. `accounts` is asked only when there are seeds that
+    /// derive from it, and while no other change of the vault can start: an
+    /// account known to it before its seed was stored is never missed. Its error
+    /// leaves the vault as it was.
     pub fn recover_with_accounts(
         &self,
         wallet: &WalletId,
         phrase: &[u8],
         bip39_passphrase: &[u8],
         new_passphrase_bytes: &[u8],
-        accounts: &[WalletId],
+        accounts: impl FnOnce() -> Result<Vec<WalletId>, VaultError>,
     ) -> Result<Vec<WalletId>, VaultError> {
         let pw = new_passphrase(new_passphrase_bytes)?;
         let secret = [false, true]
@@ -4256,19 +4265,25 @@ impl Vault {
         let spend_limit_duffs = self.carried_spend_limit(&old);
         let mut others: BTreeSet<WalletId> = (old.records.keys())
             .filter_map(|k| seed_record_wallet(k))
-            .filter(|w| accounts.contains(w))
+            .filter(|w| w != wallet)
             .collect();
-        let mut kept = vec![(*wallet, secret)];
+        let mut derived = Vec::new();
         for index in 1..=crate::accounts::MAX_ACCOUNT_INDEX {
             if others.is_empty() {
                 break;
             }
-            let account = account_of_seed(&kept[0].1.seed, index)?;
+            let account = account_of_seed(&secret.seed, index)?;
             let id = self.id_of_account(&account)?;
             if others.remove(&id) {
-                kept.push((id, account));
+                derived.push((id, account));
             }
         }
+        if !derived.is_empty() {
+            let accounts = accounts()?;
+            derived.retain(|(id, _)| accounts.contains(id));
+        }
+        let mut kept = vec![(*wallet, secret)];
+        kept.append(&mut derived);
         let seeds: Vec<_> = kept.iter().map(|(_, s)| encode_seed(s)).collect();
         let payloads: Vec<(String, &[u8])> = (kept.iter().zip(&seeds))
             .flat_map(|((id, s), seed)| {

@@ -165,7 +165,7 @@ mod tests {
         let mut named: Vec<_> = accounts.iter().map(|(_, id)| *id).collect();
         named.push(id_of(&stranger));
         let mut lost = v
-            .recover_with_accounts(&id, ABANDON.as_bytes(), b"", b"new", &named)
+            .recover_with_accounts(&id, ABANDON.as_bytes(), b"", b"new", || Ok(named))
             .unwrap();
         lost.sort();
         let mut gone = [id_of(&stranger), id_of(&unnamed)];

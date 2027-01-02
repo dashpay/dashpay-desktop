@@ -139,7 +139,8 @@ made on another one; "Add account" there brings it, with its history.
   it named, and the engine refuses (`AccountsChanged`), before anything changes, unless they are exactly the ones it
   finds under the lifecycle lock: nobody's keys go unnamed, not by a screen that doesn't know accounts, nor an account
   that appeared while the question was open. An account whose addition was stopped after its keys were stored isn't in the
-  list; it counts as well (`AccountUnfinished`, with its number). "Add account" ends the addition, and a caller that
+  list; it counts as well (`AccountUnfinished`, with its number), as does one whose addition failed while its keys
+  couldn't be taken out of the vault again. "Add account" ends the addition, and a caller that
   names it has it removed with the rest. Everything else that can refuse a removal is checked for all of them next,
   a hold on the wallet itself included, once no Shielded call of any of them runs: one under way is waited for, and a
   grant that runs out meanwhile refuses the removal. One `Wipe` grant for the wallet covers its accounts: the vault derives each
@@ -152,7 +153,10 @@ made on another one; "Add account" there brings it, with its history.
 ## 7. Recovery and backups
 
 - **Forgot passphrase, with the phrase:** the new vault keeps the wallet's keys and those of every account added to it
-  that the old one held, in the same write.
+  that the old one held, in the same write. A row is enough, also one this version doesn't read:
+  the phrase shows whose account it is. The rows are read under the vault's own lock, so an account that is being added
+  isn't missed. While they can't be read, a wallet with the keys of accounts here is refused and the old vault stays; one
+  without needs no rows.
 - **`.dwbackup`:** one file per account, as per wallet. Nothing in it, sealed or plain, names another account.
 - **Show recovery phrase** in an account shows its wallet's phrase and says that it restores every account of the wallet
   in this app.

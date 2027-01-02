@@ -739,7 +739,8 @@ commands! {
         // One that went before a failure isn't named again: what is kept of it goes now.
         let left = session.wallet_load_states().ok();
         let gone = |id| match &left {
-            Some(left) => !left.iter().any(|w| w.wallet_id == id),
+            // One whose addition was stopped isn't listed, and has its keys here.
+            Some(left) => !left.iter().any(|w| w.wallet_id == id) && !session.vault().has_wallet_secret(&id.0),
             None => result.is_ok(),
         };
         for id in ids.into_iter().filter(|id| gone(*id)) {
