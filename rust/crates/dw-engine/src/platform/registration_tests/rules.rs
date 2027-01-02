@@ -84,6 +84,10 @@ impl RegistrationLib for Hooked {
         self.fake.spendable().await
     }
 
+    async fn fee_bound(&self, duffs: u64) -> Result<LockFee, PlatformError> {
+        self.fake.fee_bound(duffs).await
+    }
+
     fn funding_hold(&self) -> Option<RegistrationWait> {
         self.fake.funding_hold()
     }
