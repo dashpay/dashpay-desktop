@@ -525,8 +525,9 @@ export interface ResumeInputs {
 
 /** `null` while the mixer runs or winds down, or before its status is read. Mixing cannot use coins
  * an earlier round still holds: with no plain coins to mix, and no unfinished denominations beyond
- * what may be held (the engine counts held ones as unfinished too), Return to Core comes first. Too
- * little in the wallet comes before that: returning coins to Core does not add to it. */
+ * what may be held (the engine counts held ones as unfinished too), Return to Core comes first, for
+ * what it can return. Too little in the wallet comes before that: returning coins to Core does not
+ * add to it. */
 export function resumeView(status: CoinJoinStatus | undefined, { lock, syncing, amount, exact = amount, masked }: ResumeInputs): ResumeView | null {
   if (!status || status.state !== "idle") return null;
   const u = status.unavailable;
@@ -534,8 +535,8 @@ export function resumeView(status: CoinJoinStatus | undefined, { lock, syncing, 
   if (u?.kind === "watchOnly") return { kind: "watchOnly", short: CoinJoinText.watchOnly, reason: CoinJoinText.watchOnly };
   if (u?.kind === "disabled") return { kind: "settings", short: CoinJoinText.disabledTitle, reason: CoinJoinText.disabled };
   if (u?.kind === "insufficientFunds") return { kind: "tooLittle", short: t("coinjoin.resume.tooLittleShort"), reason: CoinJoinText.minimumBalance(exact(u.minDuffs)) };
-  const heldOnly = b.heldFromMixing > 0 && b.plainMixable === 0 && b.mixableUnfinished <= b.heldFromMixing;
-  if (heldOnly) return { kind: "held", short: t("coinjoin.resume.heldShort"), reason: t("coinjoin.resume.held", { amount: masked ?? amount(b.heldFromMixing) }) };
+  const heldOnly = b.heldReturnable > 0 && b.plainMixable === 0 && b.mixableUnfinished <= b.heldFromMixing;
+  if (heldOnly) return { kind: "held", short: t("coinjoin.resume.heldShort"), reason: t("coinjoin.resume.held", { amount: masked ?? amount(b.heldReturnable) }) };
   if (lock === "locked") return { kind: "unlock", short: null, reason: t("coinjoin.resume.locked") };
   return { kind: "resume", short: null, reason: syncing ? t("coinjoin.resume.syncing") : null };
 }

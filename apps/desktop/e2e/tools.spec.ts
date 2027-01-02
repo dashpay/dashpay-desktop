@@ -232,6 +232,84 @@ test.describe("Repair", () => {
     await expect(row.getByRole("button")).toBeDisabled();
   });
 
+  test("while a stop runs its button is busy where it was, also after the page was left, and its answer is said once", async ({ page }) => {
+    await open(page, "coinjoin-move");
+    await page.evaluate(() => void (window.__dwFixture!.world.pending.platform!.fundUnknown = "recorded"));
+    await tools(page, "repair");
+    const button = page.getByTestId("repair-resolve-paddr/0/funding");
+    const outcome = page.getByTestId("repair-outcome");
+    const places = async () => [await button.boundingBox(), await outcome.boundingBox()];
+    await button.scrollIntoViewIfNeeded();
+    const before = await places();
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("resolve_stuck_funding"));
+    await button.click();
+    await page.getByTestId("repair-confirm-ok").click();
+    await authorize(page);
+    await expect(outcome).toHaveText("Stopping…");
+    await expect(outcome).toHaveAttribute("role", "status");
+    await expect(button).toHaveAttribute("aria-busy", "true");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(button).toBeFocused();
+    await expect(page.getByTestId("repair-drop-unconfirmed")).toBeDisabled();
+    expect(await places()).toEqual(before);
+    for (const key of ["Enter", "Space"]) await button.press(key);
+    await expect(page.getByTestId("repair-confirm")).toHaveCount(0);
+    await expect(page.getByTestId("grant-sheet")).toHaveCount(0);
+    await expect(page.getByTestId("repair-finish-transfers")).toBeDisabled();
+
+    await tools(page, "peers");
+    await tools(page, "repair");
+    await expect(outcome).toHaveText("Stopping…");
+    await expect(button).toHaveAttribute("aria-busy", "true");
+
+    // Another page keeps this one as it was, scrolled down.
+    await button.scrollIntoViewIfNeeded();
+    await page.getByTestId("sidebar-activity").click();
+    await page.getByTestId("page-activity").waitFor();
+    await release.evaluate((go) => go());
+    await expect(page.getByText("Its coins come back once")).toHaveCount(0);
+    await tools(page, "repair");
+    await expect(outcome).toContainText("Its coins come back once");
+    await expect(outcome).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("repair-stuck-paddr/0/funding")).toContainText("Its payment was stopped");
+    await expect(button).not.toHaveAttribute("aria-busy", "true");
+    await tools(page, "peers");
+    await tools(page, "repair");
+    await expect(page.getByTestId("repair-stuck-funds")).toBeVisible();
+    await expect(outcome).toBeEmpty();
+  });
+
+  for (const settled of [false, true]) {
+    test(`a lock while Repair runs says nothing over the lock screen; after it the answer is ${settled ? "dropped where the payment has gone on" : "there"}`, async ({ page }) => {
+      await open(page, "coinjoin-move");
+      await page.evaluate(() => void (window.__dwFixture!.world.pending.platform!.fundUnknown = "recorded"));
+      await tools(page, "repair");
+      const release = await page.evaluateHandle(() => window.__dwFixture!.hold("resolve_stuck_funding"));
+      await page.getByTestId("repair-resolve-paddr/0/funding").click();
+      await page.getByTestId("repair-confirm-ok").click();
+      await authorize(page);
+      const outcome = page.getByTestId("repair-outcome");
+      await expect(outcome).toHaveText("Stopping…");
+      await page.evaluate(() => window.__dwFixture!.shellCommand({ kind: "lock" }));
+      await expect(page.getByTestId("lock-screen")).toBeVisible();
+      await expect(outcome).toHaveCount(0);
+      await release.evaluate((go) => go());
+      await page.waitForTimeout(500);
+      await expect(page.getByText("Its coins come back once")).toHaveCount(0);
+      if (settled) await page.evaluate(() => void (window.__dwFixture!.world.pending.platform!.fundUnknown = true));
+      await page.getByTestId("lock-field").fill("demo");
+      await page.getByTestId("lock-field").press("Enter");
+      await expect(page.getByTestId("lock-screen")).toHaveCount(0);
+      await tools(page, "repair");
+      const row = page.getByTestId("repair-stuck-paddr/0/funding");
+      await expect(row).toBeVisible();
+      if (settled) {
+        await expect(row.getByRole("button")).toBeEnabled();
+        await expect(outcome).toBeEmpty();
+      } else await expect(outcome).toContainText("Its coins come back once");
+    });
+  }
+
   test("a stopped move whose coins the wallet doesn't count yet names the restart, not that they are spent", async ({ page }) => {
     await open(page, "coinjoin-move");
     await page.evaluate(() => void (window.__dwFixture!.world.pending.platform!.fundUnknown = "uncounted"));

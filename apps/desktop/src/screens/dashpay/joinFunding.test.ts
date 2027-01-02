@@ -229,8 +229,8 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
 
   it.each([
     [2_056_000, "join-receive"],
-    [2_056_281, "join-receive"],
-    [2_056_282, "join-move"],
+    [2_075_289, "join-receive"],
+    [2_075_290, "join-move"],
   ])("checks the sweep fee and the new funding input at %i unmixed duffs", async (plain, action) => {
     const app = start("empty-activity");
     app.dash([mixed(1_000_010), coin(plain, { outpoint: { txid: "81".repeat(32), vout: 0 } })], plain + 1_000_010);
@@ -335,13 +335,31 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     expect(has(during, "join-move")).toBe(true);
   });
 
-  it("a sweep output that is itself a denomination cannot fund the asset lock", async () => {
+  it("a move that would pay out a denomination pays a duff less, which funds the asset lock", async () => {
     const app = start("empty-activity");
-    const change = coin(10_000_100 + 340 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
-    app.dash([mixed(1_000_010), change], 10_000_440);
+    const change = coin(10_000_100 + 34_000 - 1_000_010, { coinjoinAccount: true, coinjoinRounds: 0, outpoint: { txid: "81".repeat(32), vout: 0 } });
+    app.dash([mixed(1_000_010), change], 10_034_100);
     const html = await app.settled();
-    expect(has(html, "join-receive")).toBe(true);
-    expect(line(html)).toContain("Only unmixed Dash");
+    expect(has(html, "join-move")).toBe(true);
+    expect(line(html)).toContain("Move mixed Dash back to your Dash wallet first.");
+  });
+
+  // Of 59,100 duffs 39,900 arrive, and a lock pays 14,900 to take them.
+  it.each([
+    ["three coins too small to return", 25_000, [14_800, 14_800, 14_800], {}, false],
+    ["all that arrives", 25_000, [59_100], {}, true],
+    ["a duff more than arrives", 25_001, [59_100], {}, false],
+    ["a locked coin", 25_000, [59_100], LOCKED, true],
+    ["a locked coin too small to return", 25_000, [30_000], LOCKED, false],
+  ])("waits for Dash in CoinJoin only where enough of it can return: %s", async (_, short, amounts, held, returns) => {
+    const app = start("empty-activity");
+    const inCoinJoin = amounts.map((amount, vout) => coin(amount, { coinjoinAccount: true, coinjoinRounds: 0, assetLockSpendable: false, outpoint: { txid: "82".repeat(32), vout }, ...held }));
+    // The move itself can't be planned.
+    app.dash([coin(3_041_200 - short, { outpoint: { txid: "81".repeat(32), vout: 0 } }), ...inCoinJoin], 3_065_600);
+    vi.spyOn(app.backend, "mixedCoinsSweepPlan").mockRejectedValue(appError("internal"));
+    const html = await app.settled();
+    expect(has(html, "join-receive")).toBe(!returns);
+    expect(line(html)).toContain(returns ? "can’t be used for this yet:" : "Add about");
   });
 
   it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {

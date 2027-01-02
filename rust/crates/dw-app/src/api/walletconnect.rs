@@ -2733,7 +2733,7 @@ mod tests {
         both.sessions.push(wallet_session(2, &b));
         let (url, published, release) = spawn_holding_relay(topic_a.clone(), key_a);
 
-        let (client, _events) = tauri::async_runtime::block_on(async {
+        let (client, mut events) = tauri::async_runtime::block_on(async {
             let (client, events) = WalletConnectClient::new(test_config(url), Some(both)).unwrap();
             client.connect().await.unwrap();
             *state.walletconnect.live.lock().await =
@@ -2749,14 +2749,17 @@ mod tests {
                 "credential": { "kind": "unencrypted" },
             }),
         );
-        let started = Instant::now();
         demo.ok(
             "remove_wallet",
             serde_json::json!({ "walletId": a, "grantId": wipe["id"], "accounts": [] }),
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // Said once the relay answered, or didn't for as long as it may take.
+        let mut said = || tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::ZERO, events.recv()).await });
+        while let Ok(Some(event)) = said() {
+            assert!(!matches!(event, WalletEvent::SessionDeleted { .. }), "it waited for the relay");
+        }
 
-        let params = published.recv_timeout(Duration::from_secs(5)).expect("wc_sessionDelete");
+        let params = published.recv_timeout(Duration::from_secs(60)).expect("wc_sessionDelete");
         assert_eq!(params["topic"], topic_a);
         assert_eq!(params["tag"], 1112);
         let plain = dw_walletconnect::decrypt_type0(&key_a, params["message"].as_str().unwrap()).unwrap();

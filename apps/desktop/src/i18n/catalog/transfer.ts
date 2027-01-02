@@ -34,6 +34,8 @@ export const transfer = {
   includeMixed: "Include mixed coins",
   includeMixedNote: "Mixed coins move first, in their own step. Spending them can link them to this wallet, so they lose some privacy.",
   includeMixedMaxOnly: "Mixed coins move in full: use Max, or enter no more than {amount}.",
+  /** A Max that includes mixed coins takes none of them: their move would cost as much as it brings. */
+  mixedStay: "Your mixed coins stay in CoinJoin: they're worth too little to pay for their move.",
   maxMixed: "Continue moves the {amount} of mixed coins first, in their own step. Then use Max again for the rest.",
   amountIn: "Amount ({unit})",
   max: "Max",

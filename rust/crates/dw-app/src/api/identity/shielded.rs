@@ -585,6 +585,8 @@ pub enum ShieldRepairBlockedReason {
     NotReady,
     /// A spend of the wallet's coins is not ChainLocked yet.
     SpendUnsettled,
+    /// The same of one that is in no block, and whose Abandon Activity offers.
+    SpendAbandonable,
     OwnLockUnfinalized,
     /// The move's own payment is recorded and in no block yet: Repair's
     /// resolve stops it, with nothing paid, and its coins come back.
@@ -621,6 +623,7 @@ impl From<&dw_engine::EngineError> for ShieldRepairBlocked {
                 R::RowsUnknown | R::CallRunning | R::JournalUnavailable => B::NotReady,
                 R::LockAbandoned(_) => B::CoinsChecked,
                 R::SpendUnsettled(_) => B::SpendUnsettled,
+                R::SpendAbandonable(_) => B::SpendAbandonable,
                 R::OwnLockUnfinalized(_) => B::OwnLockUnfinalized,
                 R::OwnLockUnconfirmed(_) => B::OwnLockUnconfirmed,
                 R::LockInputsSpent(_) | R::MissesSignedLock(_) => B::LockInputsSpent,

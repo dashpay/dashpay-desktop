@@ -697,7 +697,7 @@ describe("fixture Add from Dash wallet", () => {
     expect(both.max!.inputs).toBe(core.max!.inputs + 1);
     expect(both.totalDuffs).toBe(core.totalDuffs + 40_000_000);
     // The payment that brings the mixed coin to the Dash wallet, and one more coin in the lock.
-    expect(both.feeDuffs).toBe(core.feeDuffs + 192 + LOCK_INPUT_FEE);
+    expect(both.feeDuffs).toBe(core.feeDuffs + 19_200 + LOCK_INPUT_FEE);
     expect(both.max!.leftDuffs).toBe(core.max!.leftDuffs - 40_000_000);
     const grant = await duffsGrant(both.totalDuffs);
     await expect(backend.platformFund(W, { kind: "allWithMixed" }, grant.id)).rejects.toMatchObject({ code: "credits.coins_changed" });
