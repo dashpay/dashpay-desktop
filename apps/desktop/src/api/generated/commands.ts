@@ -3976,7 +3976,8 @@ export function appSignReturn(linkId: string): Promise<null> {
 
 /**
  * Forgets the `dashpay://sign` request whose sheet the person closed, and
- * the signed bytes of one that could not be sent.
+ * first the signed bytes of one that could not be sent: while those are
+ * kept, so is the request. They are the session's, and gone without one.
  */
 export function appSignDismiss(walletId: string, linkId: string): Promise<null> {
   return invoke<null>("app_sign_dismiss", { walletId, linkId });
