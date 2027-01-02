@@ -819,11 +819,11 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// update waits for it, as for the wallet's own transfer, and never signs past it.
 ///
 /// An earlier key change of this session that may still execute shares its
-/// nonce, and so does one kept in DashPay Sign for the revision after
-/// `revision`: of those at one nonce only one can execute and be charged, so no
-/// more changes can be charged than the person had approved already. One kept there
-/// for a later nonce than the next is waited for, unless the update shares
-/// another's nonce. Else it takes a retired Disconnect's nonce that is still free,
+/// nonce, whatever revision it was made for, and so does one kept in DashPay Sign
+/// for the revision after `revision`: of those at one nonce only one can execute
+/// and be charged, so no more changes can be charged than the person had approved
+/// already. One kept there for a later nonce than the next is waited for, unless
+/// the update shares another's nonce. Else it takes a retired Disconnect's nonce that is still free,
 /// before the next one. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
