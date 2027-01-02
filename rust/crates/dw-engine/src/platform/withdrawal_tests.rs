@@ -1524,8 +1524,100 @@ fn a_withdrawal_takes_the_next_nonce_once_no_key_change_may_arrive_there() {
         assert!(w.f.unused(&grant) && w.net.sent().is_empty());
     }
     w.f.s.withdrawal_nonces.age_key_changes(30);
-    w.withdraw(part, &grant).unwrap();
+    // The wait is over: nothing goes out by itself, nor under an approval that ended.
+    assert!(w.f.unused(&grant) && w.net.sent().is_empty());
+    w.f.s.vault.revoke_grant(&grant);
+    let ended = w.withdraw(part, &grant).unwrap_err();
+    assert_eq!(ended.code(), "platform.grant_invalid");
+    assert!(w.net.sent().is_empty());
+    w.withdraw(part, &w.f.grant(2 * DASH)).unwrap();
     assert_eq!(nonce_of(&w.net.sent()[0]), next);
+}
+
+/// The ten minutes for a key change count the computer's sleep, which the clock shows alone,
+/// and a clock set back, by little or by much, doesn't make them longer. Mutants: go by the
+/// clock alone; go by the time awake alone.
+#[test]
+fn the_wait_for_a_key_change_ends_after_ten_minutes_by_any_clock() {
+    use std::time::{Duration, Instant};
+    let now = crate::events::unix_now();
+    for (clock, awake, waits) in [
+        (0, 0, true),
+        (590, 590, true),
+        (600, 600, false),
+        (600, 5, false),
+        (60, 600, false),
+        (-3600, 600, false),
+        (-3600, 5, false),
+    ] {
+        let change = super::KeyChange {
+            nonce: 1,
+            at: now.checked_add_signed(-clock).unwrap(),
+            awake: Instant::now(),
+        };
+        let for_now = change.waits(Duration::from_secs(awake));
+        assert_eq!(for_now, waits, "{clock} {awake}");
+    }
+}
+
+/// A key change and a withdrawal or transfer, both of unknown outcome and just signed at one
+/// nonce. A withdrawal waits for the keys, and the keys for what is stored; each of the two
+/// waits has its own end, so no order of asking holds the others for good. Mutants: let one
+/// wait keep the other going; no end to either.
+#[test]
+fn no_wait_of_an_identity_keeps_another_one_going() {
+    let transfer = Signed::Transfer {
+        st_hash: [3; 32],
+        effect: Effect {
+            to: PlatformAddress::P2pkh([5; 20]),
+            credits: DASH,
+            to_nonce: 0,
+            to_before: 0,
+            identity_before: 5 * DASH,
+        },
+    };
+    let withdrawal = Signed::Withdrawal {
+        document: id(9),
+        credits: 1,
+    };
+    for signed in [withdrawal, transfer] {
+        for keys_end_first in [false, true] {
+            let w = World::new(5 * DASH);
+            let (s, wallet) = (&w.f.s, w.f.wallet);
+            let state = w.net.state();
+            let next = (state & IDENTITY_NONCE_VALUE_FILTER) + 1;
+            let stored = unconfirmed::store(s, wallet, id(ME), next, signed);
+            w.f.engine.block_on(stored).unwrap();
+            s.withdrawal_nonces.key_change_signed(id(ME), next);
+            let part = WithdrawAmount::Credits { credits: DASH };
+            let grant = w.f.grant(2 * DASH);
+            let withdraw_waits = || match w.withdraw(part, &grant) {
+                Err(e) => e.code() == "credits.move_pending",
+                Ok(_) => false,
+            };
+            let keys = || {
+                let none = (Vec::new(), None);
+                let chosen = key_change_nonce(s, wallet, id(ME), 0, (state, 1), none);
+                w.f.engine.block_on(chosen)
+            };
+            assert!(withdraw_waits() && keys().is_err());
+            if keys_end_first {
+                s.withdrawal_nonces.age_key_changes(10 * 60);
+                assert!(keys().is_err());
+            } else {
+                age(s, wallet, 10 * 60);
+                assert_eq!(keys().unwrap(), next);
+                assert!(withdraw_waits());
+                s.withdrawal_nonces.age_key_changes(10 * 60);
+            }
+            if matches!(signed, Signed::Transfer { .. }) && keys_end_first {
+                assert!(withdraw_waits());
+                age(s, wallet, 10 * 60);
+            }
+            w.withdraw(part, &grant).unwrap();
+            assert_eq!(nonce_of(&w.net.sent()[0]), next);
+        }
+    }
 }
 
 /// A Disconnect quoted again is signed at the nonce its own record holds, also where that is
