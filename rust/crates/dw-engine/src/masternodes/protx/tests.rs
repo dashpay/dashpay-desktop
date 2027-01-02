@@ -241,11 +241,8 @@ impl Fx {
     /// Closes the session and opens it again on the same data, as a crash
     /// and restart would leave it: memory (reservations, leases, in-flight
     /// marks) gone, app.sqlite kept. The coins are credited again, as the
-    /// wallet's sync would restore them. The close waits out a wallet load
-    /// in flight: after [`Self::run_spv`] the bring-up opens the shielded
-    /// store as one, which takes up to minutes under load (#399).
+    /// wallet's sync would restore them.
     fn restart(&mut self, coins: &[(u8, u64)]) {
-        *self.session.close_load_wait.lock().unwrap() = Some(std::time::Duration::from_secs(180));
         let chainlock = self.session.hub.best_chainlock();
         // The close waits, seconds, for the app database's last reference.
         *self.lib.db.lock().unwrap() = None;
