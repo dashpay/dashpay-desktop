@@ -344,6 +344,20 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     expect(line(html)).toContain("Move mixed Dash back to your Dash wallet first.");
   });
 
+  it.each([
+    ["three coins too small to return", [14_800, 14_800, 14_800], false],
+    ["one coin of as much that can", [44_400], true],
+  ])("waits for Dash in CoinJoin only where it can return: %s", async (_, amounts, returns) => {
+    const app = start("empty-activity");
+    const inCoinJoin = amounts.map((amount, vout) => coin(amount, { coinjoinAccount: true, coinjoinRounds: 0, assetLockSpendable: false, outpoint: { txid: "82".repeat(32), vout } }));
+    // 20,000 duffs short, which 44,400 would cover. The move itself can't be planned.
+    app.dash([coin(3_021_200, { outpoint: { txid: "81".repeat(32), vout: 0 } }), ...inCoinJoin], 3_065_600);
+    vi.spyOn(app.backend, "mixedCoinsSweepPlan").mockRejectedValue(appError("internal"));
+    const html = await app.settled();
+    expect(has(html, "join-receive")).toBe(!returns);
+    expect(line(html)).toContain(returns ? "tDASH in CoinJoin." : "Add about");
+  });
+
   it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {
     const app = start("empty-activity");
     app.dash([mixed(1_000_010), coin(1_500_000, { outpoint: { txid: "81".repeat(32), vout: 0 } })], 2_500_010);

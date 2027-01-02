@@ -63,7 +63,8 @@ export function useDashElsewhere(walletId: string, network: NetworkInfo, offered
     const planned = canPlan && move.isSuccess;
     const moveDuffs = planned && !blocked ? move.data : 0;
     const coinjoin = planned ? 0 : free;
-    const duffs = confirming + usableAfterRelease + (planned ? move.data : free);
+    // A coin too small to leave CoinJoin is named, but waiting for it pays nothing.
+    const duffs = confirming + usableAfterRelease + (planned ? move.data : (status?.balances.coinjoinMovable ?? 0));
     const text = coreGapText({ confirming, locked, reserved, coinjoin, denominated: 0, unavailable: 0 }, amount);
     return { arriving, mixed, moveDuffs, held: text ? { duffs, text } : null };
   }
