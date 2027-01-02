@@ -821,7 +821,8 @@ fn note_charge(identity: &Identifier, before: u64, after: u64) {
 /// An earlier key change of this session that may still execute shares its
 /// nonce, and so does one kept in DashPay Sign for the revision after
 /// `revision`: only one of the two can execute, and Platform charges nothing for
-/// the other. Nothing is signed or redeemed yet.
+/// the other. One kept there for a later nonce than the next is waited for, as both
+/// would be charged. Nothing is signed or redeemed yet.
 async fn update_nonce(
     session: &NetworkSession,
     wallet_id: WalletId,
@@ -884,7 +885,16 @@ async fn update_nonce(
             changes.map(|k| k.nonce).min()
         });
     let nonce = shared.unwrap_or(nonce);
-    if let Some(k) = (kept.iter()).find(|k| k.nonce == nonce && !same_change(k)) {
+    // A key change kept for a later nonce can't share this one, and both would be
+    // charged.
+    let waits = |k: &HeldNonce| {
+        if same_change(k) {
+            shared.is_none()
+        } else {
+            k.nonce == nonce
+        }
+    };
+    if let Some(k) = kept.iter().find(|k| waits(k)) {
         return Err(CreditsError::MovePending {
             id: hex::encode(k.transition_hash),
         }
