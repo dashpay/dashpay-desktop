@@ -40,7 +40,16 @@ export function amountStays(test: typeof Test, phone: boolean) {
       await turn(page, to);
       await expect(max).toBeEnabled();
       await page.mouse.up();
-      await expect(page.getByTestId("pay-amount")).toHaveValue(/[1-9]/);
+      const amount = page.getByTestId("pay-amount");
+      await expect(amount).toHaveValue(/[1-9]/);
+      // What Max gives in the form as it is now, pressed with nothing changing under it.
+      await expect(max).toBeEnabled();
+      const crossed = await amount.inputValue();
+      await amount.fill("");
+      await expect(amount).toHaveValue("");
+      await max.click();
+      await expect(amount).toHaveValue(/[1-9]/);
+      await expect(amount).toHaveValue(crossed);
     });
 
     test(`an amount half typed as the form turns from ${from} to ${to} goes on where it was`, async ({ page }) => {

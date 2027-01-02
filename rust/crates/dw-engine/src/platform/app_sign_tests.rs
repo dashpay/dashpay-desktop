@@ -624,6 +624,39 @@ fn grant_binding_refuses_mismatched_hash_or_identity() {
     );
 }
 
+/// A transition that could not be sent holds its identity nonce for as long as
+/// it can be sent again; a change of the keys also holds its revision, and a
+/// batch holds none.
+#[test]
+fn a_kept_transition_holds_its_identity_nonce() {
+    let f = SignFixture::new();
+    let held = || {
+        let held = f.s.platform.app_sign.held_nonces(f.wallet, id(ME));
+        held.iter()
+            .map(|h| (h.nonce, h.revision))
+            .collect::<Vec<_>>()
+    };
+    let st = credit_transfer_st(id(ME), 1_000, 0);
+    let link = f.sign_uri(&st, NOW_SECS + 600, NetworkSel::Devnet);
+    let grant = f.grant_for(&f.sheet(&link).unwrap());
+    f.net
+        .queue_broadcast(Err(SignBroadcastError::Retryable(PlatformError::Timeout)));
+    f.approve(&link, grant).unwrap_err();
+    assert_eq!(held(), [(7, None)]);
+    assert!(
+        f.s.platform
+            .app_sign
+            .held_nonces(f.wallet, id(RECIPIENT))
+            .is_empty()
+    );
+    f.net.queue_broadcast(Ok(()));
+    f.retry(&link).unwrap();
+    assert!(held().is_empty(), "sent");
+
+    let update = HeldNonce::of(&identity_update_st(id(ME)), [0; 32]).unwrap();
+    assert!(update.revision.is_some());
+}
+
 #[test]
 fn retry_broadcast_resends_byte_identical_signed_transition_and_maps_stale_nonce() {
     let f = SignFixture::new();
