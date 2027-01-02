@@ -111,7 +111,7 @@ pub(crate) async fn register_fund<'w>(
     let evidence = exits(session, net, &moves, &seen).await;
     let docs = documents(session, net, &moves, &seen).await;
     let records = (&mut moves[..], &mut funds[..], &mut shielded[..]);
-    if observe(&store, records, held, (&seen, &evidence, &docs)).await? {
+    if observe(&store, records, held, (&seen, &evidence, &docs), false).await? {
         session
             .hub
             .pump
@@ -150,6 +150,17 @@ pub(crate) async fn register_fund<'w>(
     let nonces: Vec<Option<u32>> = (plan.inputs.iter())
         .map(|(a, _, _)| seen.nonce(a))
         .collect();
+    // A nonce past the next one can't execute now. The plan of a test network that
+    // was started over never will: made here, as the move before it was, and never
+    // recorded, so never signed, it is made again. Any other waits.
+    let ahead: Vec<_> = (plan.inputs.iter().zip(&nonces))
+        .filter(|((_, signed, _), now)| now.is_some_and(|n| n.saturating_add(1) < *signed))
+        .map(|((address, signed, _), _)| (address, *signed))
+        .collect();
+    let made_here = (ahead.iter()).any(|(a, signed)| took_on_old_chain(&moves, a, signed - 1));
+    if seen.strict && made_here && !store.has_move(&id).await? {
+        return Ok(RegisterOutcome::Replan(None));
+    }
     if nonces.iter().any(Option::is_none) {
         return Ok(RegisterOutcome::Unknown);
     }
@@ -213,6 +224,9 @@ pub(crate) async fn register_fund<'w>(
         if recorded != planned {
             return Err(internal("a held create's record differs from its plan").into());
         }
+    }
+    if !ahead.is_empty() {
+        return Err(PlatformError::Unavailable.into());
     }
     let lease = signing(lease)?;
     sign(
@@ -335,7 +349,7 @@ async fn settled(
 ) -> RegisterOutcome {
     let key = moves[at].key();
     let exits: Vec<&MoveRecord> = (moves.iter())
-        .filter(|m| m.kind == MoveKind::ToCore && m.key() == key)
+        .filter(|m| m.kind == MoveKind::ToCore && m.key() == key && !m.on_old_chain())
         .collect();
     if exits.iter().any(|m| m.state == PlatformActivityState::Done) {
         return RegisterOutcome::Exited;
@@ -368,7 +382,8 @@ async fn unsigned(
 ) -> RegisterOutcome {
     let planned = id.to_string(Encoding::Base58);
     let others = (moves.iter())
-        .any(|m| m.kind == MoveKind::Register && m.id != own && m.to == planned && m.can_land);
+        .filter(|m| m.kind == MoveKind::Register && !m.on_old_chain())
+        .any(|m| m.id != own && m.to == planned && m.can_land);
     if others {
         return RegisterOutcome::Replan(None);
     }

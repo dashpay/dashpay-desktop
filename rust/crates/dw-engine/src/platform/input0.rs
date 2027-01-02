@@ -95,7 +95,7 @@ pub(crate) fn plan(
     let held = total(usable.iter().map(|(_, c)| *c));
     let max = held.saturating_sub(rules.reserve);
     let credits = match amount {
-        WithdrawAmount::All => max,
+        WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => max,
         WithdrawAmount::Credits { credits: 0 } => {
             return Err(Input0Refused::TotalBelow {
                 min: rules.min_total.max(1),

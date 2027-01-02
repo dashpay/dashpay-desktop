@@ -23,7 +23,7 @@ function setup(lock = { encrypted: false }) {
     platformMoveToCore: vi.fn(
       (_walletId: string, amount: WithdrawAmount, to: string, exitOf: string | null, grant: string) =>
         new Promise<MoveToCoreOutcome>((resolve) => {
-          calls.push(`move ${amount.kind === "all" ? "all" : amount.credits} ${to}${exitOf === null ? "" : ` exit of ${exitOf}`} ${grant}`);
+          calls.push(`move ${amount.kind === "credits" ? amount.credits : amount.kind} ${to}${exitOf === null ? "" : ` exit of ${exitOf}`} ${grant}`);
           answer = resolve;
         }),
     ),
@@ -86,7 +86,9 @@ describe("Move to Dash wallet", () => {
     expect(api.platformMoveToCore.mock.calls[0].at(-1)).toBe("own");
     // One call at a time.
     await flow.move(QUOTE);
-    expect(calls).toEqual([`move all ${TO} grant-1`]);
+    // Everything as the quote showed it: another figure by the signature is the engine's refusal.
+    expect(calls).toEqual([`move quotedAll ${TO} grant-1`]);
+    expect(api.platformMoveToCore.mock.calls[0][1]).toEqual({ kind: "quotedAll", credits: QUOTE.withdrawalCredits, maxCredits: GRANT.maxCredits });
     flow.close();
     expect(flow.unseen).toBe(false);
     answer(OUTCOME);
@@ -221,8 +223,8 @@ describe("Move to Dash wallet", () => {
     flow.close();
     flow.begin();
     await flow.move(EXIT);
-    expect([flow.step, moveCanRetry(flow.error)]).toEqual(["refused", true]);
-    expect(moveErrorText(flow.error, credits)).toBe("What you can move changed. Review it again.");
+    expect([flow.step, flow.notice, flow.error]).toEqual(["confirm", "changed", null]);
+    expect(moveErrorText(appError("credits.quote_changed"), credits)).toBe("What you can move changed. Review it again.");
   });
 
   it("a refusal keeps its error; Back only when a new quote may pass", async () => {
@@ -230,9 +232,7 @@ describe("Move to Dash wallet", () => {
     api.platformMoveToCore.mockRejectedValueOnce(appError("platform.grant_exceeded"));
     flow.begin();
     await flow.move(QUOTE);
-    expect([flow.step, moveCanRetry(flow.error)]).toEqual(["refused", true]);
-    flow.back();
-    expect([flow.step, flow.error]).toEqual(["confirm", null]);
+    expect([flow.step, flow.notice, flow.error]).toEqual(["confirm", "changed", null]);
     api.platformMoveToCore.mockRejectedValueOnce(appError("platform.broadcast_unknown", { kind: "artifact", artifact: "x" }));
     await flow.move(QUOTE);
     // An unknown outcome is never offered again from here: the move could happen twice.

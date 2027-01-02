@@ -3,10 +3,10 @@
 
 import type { NetworkInfo, PlatformShieldQuote } from "../api/generated/types";
 import { creditsToDuffs } from "../api/pending";
-import { usePlatformActivity, usePlatformAddresses } from "../api/queries";
+import { usePlatformActivity, usePlatformAddresses, useReturns } from "../api/queries";
 import { DashButton } from "../components/basics";
 import { confirmedFees, ReviewSummary } from "../components/ReviewSummary";
-import { TransferOutcome } from "../components/TransferOutcome";
+import { CheckLate, TransferOutcome } from "../components/TransferOutcome";
 import { useDisplay } from "../format/display";
 import { useUi } from "../app/ui";
 import { useT } from "../i18n";
@@ -14,6 +14,7 @@ import { useModel } from "../onboarding/model";
 import { moveCanRetry } from "../platform/move";
 import { PLATFORM_SHIELD_COPY as C, platformShieldErrorText, type PlatformShieldFlow } from "../platform/shield";
 import { reviewFigures } from "../transfer/review";
+import { useQuoteAgain } from "../transfer/reviewHolds";
 
 /** Platform → Shielded's review of `q`. The quote's debit is the approval cap across the selected
  * Platform addresses, so the Total and fee are shown as limits. */
@@ -53,6 +54,7 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
   const mask = discreet ? shown.masked() : undefined;
   const masks = { balance: mask, needed: fromMax || flow.amount?.kind === "all" ? mask : undefined };
   const { step, quote: q } = flow;
+  useQuoteAgain(`${addresses?.movableCredits} ${useReturns()}`, flow.running, () => flow.quoteAgain());
   const row = activity.data?.find((a) => a.id === flow.outcome?.id);
   const pending = flow.outcome?.state === "pending" && row?.state !== "done";
   const figures = q ? reviewFigures({ route: "platformToShielded", quote: q }) : null;
@@ -72,11 +74,12 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
           ) : (
             <PlatformShieldReview quote={q!} amount={amount} remember={{ owner: flow, key: flow.quote }} balance={addresses?.movableCredits} />
           )}
+          <CheckLate notice={flow.notice} prefix="platform-shield" />
           <div className="sheet-actions">
             <DashButton variant="tintedGray" size="large" data-testid="platform-shield-back" disabled={flow.running} onClick={() => flow.back()}>
               {C.back}
             </DashButton>
-            <DashButton variant="filledBlue" size="large" data-testid="platform-shield-go" arm disabled={!q || flow.running} why={flow.running ? C.running.title : !q && !flow.quoteError ? C.quoting : null} onClick={() => void flow.confirm()}>
+            <DashButton variant="filledBlue" size="large" data-testid="platform-shield-go" arm disabled={!q || flow.rereading || flow.running} why={flow.running ? C.running.title : !q && !flow.quoteError ? C.quoting : null} onClick={() => void flow.confirm()}>
               {C.go}
             </DashButton>
           </div>
@@ -86,6 +89,7 @@ export function PlatformShieldBody({ flow, walletId, network, fromMax = false }:
         <TransferOutcome
           kind={network.kind}
           prefix="platform-shield"
+          onCancel={flow.canCancel ? () => flow.cancelCheck() : undefined} cancelTooLate={flow.cancelTooLate}
           success={step === "done" && !pending}
           title={step === "running" ? C.running.title : pending ? C.pending.title : C.done.title}
           text={step === "running" ? C.running.text : pending ? C.pending.text : C.done.text(credits(flow.outcome!.credits))}
