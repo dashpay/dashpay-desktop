@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Wallet",
   "accounts.afterRestore": "Hatte diese Wallet weitere Konten? Sie kommen nicht von selbst zurück. Hole sie einzeln mit „Konto hinzufügen“ unter Einstellungen ▸ Wallets zurück.",
   "accounts.linked": "Beide Konten gehören dir. Wenn du nicht aus dem abgeschirmten Guthaben sendest, kann jeder diese Zahlung sehen, und sie verknüpft die beiden Konten miteinander.",
+  "accounts.linkedTransfer": "Beide Konten gehören dir. Jeder kann diese Übertragung sehen, und sie verknüpft die beiden Konten miteinander.",
   "accounts.numbered": "Konto {number}",
   "accounts.phrase": "Diese Wiederherstellungsphrase stellt in dieser App alle Konten der Wallet {wallet} wieder her. Füge sie nach einer Wiederherstellung einzeln mit „Konto hinzufügen“ hinzu.",
   "accounts.remove.all": "Damit werden alle Konten dieser Wallet entfernt:",

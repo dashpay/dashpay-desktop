@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Carteira",
   "accounts.afterRestore": "Esta carteira tinha mais contas? Elas não voltam sozinhas. Traga uma de cada vez de volta com “Adicionar conta” em Configurações ▸ Carteiras.",
   "accounts.linked": "As duas contas são suas. A menos que você envie do saldo blindado, qualquer pessoa pode ver este pagamento, e ele liga as duas contas entre si.",
+  "accounts.linkedTransfer": "As duas contas são suas. Qualquer pessoa pode ver esta transferência, e ela liga as duas contas entre si.",
   "accounts.numbered": "Conta {number}",
   "accounts.phrase": "Esta frase de recuperação restaura neste app todas as contas da carteira {wallet}. Depois de uma restauração, adicione as contas de volta uma de cada vez com “Adicionar conta”.",
   "accounts.remove.all": "Todas as contas desta carteira serão removidas:",

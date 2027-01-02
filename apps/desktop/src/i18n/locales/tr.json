@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Cüzdan",
   "accounts.afterRestore": "Bu cüzdanın başka hesapları var mıydı? Kendiliğinden geri gelmezler. Onları Ayarlar ▸ Cüzdanlar bölümündeki “Hesap ekle” ile tek tek geri getirin.",
   "accounts.linked": "İki hesap da sizin. Korumalı bakiyeden göndermezseniz bu ödemeyi herkes görebilir ve ödeme iki hesabı birbirine bağlar.",
+  "accounts.linkedTransfer": "İki hesap da sizin. Bu devri herkes görebilir ve devir iki hesabı birbirine bağlar.",
   "accounts.numbered": "Hesap {number}",
   "accounts.phrase": "Bu kurtarma sözcük grubu, {wallet} cüzdanının tüm hesaplarını bu uygulamada geri yükler. Geri yüklemeden sonra hesapları “Hesap ekle” ile tek tek ekleyin.",
   "accounts.remove.all": "Bununla bu cüzdanın tüm hesapları kaldırılır:",

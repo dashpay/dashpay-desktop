@@ -13,6 +13,7 @@
   "accounts.add.wallet": "지갑",
   "accounts.afterRestore": "이 지갑에 다른 계정이 있었습니까? 자동으로 돌아오지 않습니다. 설정 ▸ 지갑의 “계정 추가”를 눌러 하나씩 다시 가져오세요.",
   "accounts.linked": "두 계정 모두 내 계정입니다. 보호 잔액에서 보내지 않으면 누구나 이 결제를 볼 수 있으며, 이 결제로 두 계정이 서로 연결됩니다.",
+  "accounts.linkedTransfer": "두 계정 모두 내 계정입니다. 누구나 이 양도를 볼 수 있으며, 이 양도로 두 계정이 서로 연결됩니다.",
   "accounts.numbered": "계정 {number}",
   "accounts.phrase": "이 복원 문구로 이 앱에서 {wallet} 지갑의 모든 계정을 복원할 수 있습니다. 복원한 후에는 “계정 추가”로 하나씩 추가하세요.",
   "accounts.remove.all": "이 지갑의 모든 계정이 제거됩니다:",

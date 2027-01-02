@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Portefeuille",
   "accounts.afterRestore": "Ce portefeuille avait-il d’autres comptes ? Ils ne réapparaissent pas d’eux-mêmes. Faites-les réapparaître un par un avec « Ajouter un compte », dans Réglages ▸ Portefeuilles.",
   "accounts.linked": "Les deux comptes sont à vous. Sauf si vous envoyez depuis le solde blindé, tout le monde peut voir ce paiement, et il relie les deux comptes entre eux.",
+  "accounts.linkedTransfer": "Les deux comptes sont à vous. Tout le monde peut voir ce transfert, et il relie les deux comptes entre eux.",
   "accounts.numbered": "Compte {number}",
   "accounts.phrase": "Dans cette application, cette phrase de récupération restaure tous les comptes du portefeuille {wallet}. Après une restauration, ajoutez-les un par un avec « Ajouter un compte ».",
   "accounts.remove.all": "Tous les comptes de ce portefeuille seront supprimés :",

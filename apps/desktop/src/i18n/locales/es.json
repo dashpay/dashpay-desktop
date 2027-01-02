@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Billetera",
   "accounts.afterRestore": "¿Esta billetera tenía más cuentas? No se recuperan solas. Recupéralas una por una con “Añadir cuenta” en Ajustes ▸ Billeteras.",
   "accounts.linked": "Las dos cuentas son tuyas. Si no envías desde el saldo blindado, cualquiera puede ver este pago, y el pago vincula las dos cuentas entre sí.",
+  "accounts.linkedTransfer": "Las dos cuentas son tuyas. Cualquiera puede ver esta transferencia, y la transferencia vincula las dos cuentas entre sí.",
   "accounts.numbered": "Cuenta {number}",
   "accounts.phrase": "Esta frase de recuperación restaura en esta app todas las cuentas de la billetera {wallet}. Después de restaurarla, añádelas una por una con “Añadir cuenta”.",
   "accounts.remove.all": "Se quitarán todas las cuentas de esta billetera:",

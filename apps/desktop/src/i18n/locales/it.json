@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Portafoglio",
   "accounts.afterRestore": "Questo portafoglio aveva altri account? Non ricompaiono da soli. Recuperali uno alla volta con «Aggiungi account» in Impostazioni ▸ Portafogli.",
   "accounts.linked": "Entrambi gli account sono tuoi. A meno che tu non invii dal saldo schermato, chiunque può vedere questo pagamento, che collega i due account tra loro.",
+  "accounts.linkedTransfer": "Entrambi gli account sono tuoi. Chiunque può vedere questo trasferimento, che collega i due account tra loro.",
   "accounts.numbered": "Account {number}",
   "accounts.phrase": "In questa app, questa frase di recupero ripristina tutti gli account del portafoglio {wallet}. Dopo un ripristino, aggiungili uno alla volta con «Aggiungi account».",
   "accounts.remove.all": "Verranno rimossi tutti gli account di questo portafoglio:",

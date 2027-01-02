@@ -13,6 +13,7 @@
   "accounts.add.wallet": "Portfel",
   "accounts.afterRestore": "Czy ten portfel miał więcej kont? Nie wracają same. Przywróć je po jednym przyciskiem „Dodaj konto” w Ustawienia ▸ Portfele.",
   "accounts.linked": "Oba konta należą do Ciebie. Jeśli nie wysyłasz z salda osłoniętego, każdy może zobaczyć tę płatność, a ona łączy oba konta ze sobą.",
+  "accounts.linkedTransfer": "Oba konta należą do Ciebie. Każdy może zobaczyć to przekazanie, a ono łączy oba konta ze sobą.",
   "accounts.numbered": "Konto {number}",
   "accounts.phrase": "Ta fraza odzyskiwania przywraca w tej aplikacji wszystkie konta portfela {wallet}. Po przywróceniu dodaj je po jednym przyciskiem „Dodaj konto”.",
   "accounts.remove.all": "Zostaną usunięte wszystkie konta tego portfela:",
