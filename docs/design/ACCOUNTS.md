@@ -32,8 +32,8 @@ Rules:
 
 The wallet's phrase, its BIP39 passphrase if it has one, and the account's number are always enough to get the account
 back, in this app or with a BIP-85 tool and any wallet that takes a 12-word phrase. (A tool that starts from the phrase
-of a wallet with Dash Core's seed derivation and a BIP39 passphrase must derive the seed as Dash Core does.) A found-out account seed gives
-neither the wallet's nor another account's; the wallet's phrase gives all.
+of a wallet with Dash Core's seed derivation and a BIP39 passphrase must derive the seed as Dash Core does.) A found-out
+account seed gives neither the wallet's nor another account's; the wallet's phrase gives all.
 
 Who can have accounts: a wallet whose recovery phrase is in the vault, and that is not an account itself. Not a
 watch-only or Trezor wallet, nor one from a raw seed.
@@ -68,8 +68,8 @@ with the wallets registered:
 
 Otherwise:
 
-- **No row, or the wallet or its phrase isn't here:** the account shows as a wallet of its own, fully usable, and its phrase sheet
-  shows its own 12 words.
+- **No row, or the wallet or its phrase isn't here:** the account shows as a wallet of its own, fully usable, and its
+  phrase sheet shows its own 12 words.
 - **1.0.3 and older** ignore the rows: each account is an ordinary wallet beside its wallet. Nothing is lost. Back in
   1.0.4 they nest again. A hidden account shows there as an empty wallet.
 
@@ -79,10 +79,10 @@ Otherwise:
   registered without its keys.
   So an account that was removed comes back at its number, with its history, and the app says that it is back.
 - **How far:** at most three past the highest account with **permanent evidence** of use (`ACCOUNT_GAP`), so that a
-  restore finds every account. Evidence is what any later restore finds again, whatever happened since: a transaction
-  in a ChainLocked block from `ACCOUNTS_FROM` on, an identity, a Shielded note, spent ones included. An unconfirmed payment isn't, nor is a
-  Platform balance, which can be spent without a trace we could prove. Beyond it: "Use one of your empty accounts
-  first."
+  restore finds every account. Evidence is what any later restore finds again, whatever happened since: a transaction in
+  a ChainLocked block from `ACCOUNTS_FROM` on, an identity, a Shielded note, spent ones included. An unconfirmed payment
+  isn't, nor is a Platform balance, which can be spent without a trace we could prove. Beyond it: "Use one of your empty
+  accounts first."
 - It needs the open vault, as adding a wallet does. The phrase is derived in the vault crate, in memory that is wiped,
   and goes to no screen, log or command answer.
 - **It is never taken for new.** Another device may have used the number already: its identity, Platform and Shielded
@@ -135,15 +135,15 @@ made on another one; "Add account" or "Look for accounts again" there brings it,
 
 ## 7. Recovery and backups
 
-- **Forgot passphrase, with the phrase:** the new vault keeps the wallet's keys and those of every account of it that the
-  old one held, in the same write.
+- **Forgot passphrase, with the phrase:** the new vault keeps the wallet's keys and those of every account of it that
+  the old one held, in the same write.
 - **`.dwbackup`:** one file per account, as per wallet. Nothing in it, sealed or plain, names another account.
 - **Show recovery phrase** in an account shows its wallet's phrase and says that it restores every account of the wallet
   in this app.
-- **Backed up** is the wallet's: an account with an `account.of` has the state of its wallet. Stored for the account
-  itself is "pending", so that an older build, or an account whose wallet is gone, never counts as backed up.
-- **Other wallets** given the phrase, the DashPay phone apps included, show the first account only. The app says so where
-  an account is added.
+- **Backed up** is the wallet's: an account with an `account.of` has the state of its wallet. What is stored for the
+  account itself doesn't count; it is written as "pending", so that an older build never takes it for backed up.
+- **Other wallets** given the phrase, the DashPay phone apps included, show the first account only. The app says so
+  where an account is added.
 
 ## 8. Privacy
 

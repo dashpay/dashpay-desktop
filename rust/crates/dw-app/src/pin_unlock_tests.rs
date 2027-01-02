@@ -6000,6 +6000,89 @@ fn an_unwritten_phrase_goes_by_what_holds_once_the_phones_lock_answered() {
     }
 }
 
+fn add_account(demo: &Demo, wallet: &str) -> String {
+    let state = demo.handle().state::<AppState>();
+    tauri::async_runtime::block_on(async {
+        let session = state.session().await.unwrap();
+        let id = session.add_account(wallet.parse().unwrap(), None).await;
+        id.unwrap().to_string()
+    })
+}
+
+fn backup_states(demo: &Demo) -> Vec<(String, String)> {
+    let facts = demo.ok("phrase_backups", json!({}));
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    (facts.as_array().unwrap().iter())
+        .map(|f| (text(&f["walletId"]), text(&f["state"])))
+        .collect()
+}
+
+/// An account is restored from its wallet's phrase, so it is backed up exactly when that wallet is:
+/// its own record, if it has one, says nothing, and once the wallet is backed up its keys are not
+/// shown without the PIN.
+#[test]
+fn an_account_is_backed_up_when_its_wallet_is() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let (demo, wallet, mnemonic) = pin_wallet_backed_up(&store, &clock, false);
+    unlock_pin(&demo, PIN).unwrap();
+    let account = add_account(&demo, &wallet);
+    let record = |wallet: &str, fact| {
+        let state = demo.handle().state::<AppState>();
+        let limit = tauri::async_runtime::block_on(state.device.pin_limit());
+        crate::phrase_backup::record(&session_dir(&demo), wallet, fact, &limit).unwrap();
+    };
+    let all = |state: &str| {
+        let mut all = vec![
+            (wallet.clone(), state.to_owned()),
+            (account.clone(), state.to_owned()),
+        ];
+        all.sort();
+        all
+    };
+    assert_eq!(backup_states(&demo), all("pending"));
+    record(&account, crate::phrase_backup::PhraseBackup::Verified);
+    assert_eq!(backup_states(&demo), all("pending"));
+
+    lose_pin_key(&store);
+    assert!(new_pin_due(&demo));
+    let revealed = show_phrase(demo.caller(), &wallet).unwrap();
+    assert_eq!(revealed["phrase"], json!(mnemonic));
+    record(&wallet, crate::phrase_backup::PhraseBackup::Verified);
+    record(&account, crate::phrase_backup::PhraseBackup::Pending);
+    assert_eq!(backup_states(&demo), all("verified"));
+    for id in [&wallet, &account] {
+        let e = show_phrase(demo.caller(), id).unwrap_err();
+        assert_eq!(code(&e), "app.restore_needed", "{e}");
+    }
+}
+
+/// Removing a wallet removes its accounts, and what the app kept of them.
+#[test]
+fn a_removed_wallets_accounts_leave_no_backup_record() {
+    let (store, clock) = (FakeStore::new(), FakeClock::new());
+    let (demo, wallet, _) = pin_wallet_backed_up(&store, &clock, true);
+    unlock_pin(&demo, PIN).unwrap();
+    let account = add_account(&demo, &wallet);
+    let state = demo.handle().state::<AppState>();
+    let limit = tauri::async_runtime::block_on(state.device.pin_limit());
+    let pending = crate::phrase_backup::PhraseBackup::Pending;
+    crate::phrase_backup::record(&session_dir(&demo), &account, pending, &limit).unwrap();
+    drop(limit);
+    let wipe = demo.ok(
+        "authorize",
+        json!({ "purpose": { "kind": "wipe" }, "walletId": wallet, "credential": { "kind": "pin", "pin": PIN } }),
+    );
+    demo.ok(
+        "remove_wallet",
+        json!({ "walletId": wallet, "grantId": wipe["id"] }),
+    );
+    assert_eq!(demo.ok("list_wallets", json!({})), json!([]));
+    assert!(
+        (crate::phrase_backup::read(&session_dir(&demo)).unwrap().wallets).is_empty(),
+        "no record stays"
+    );
+}
+
 /// Written down, it is shown no more, and the new PIN stays offered: until that PIN is in force, and
 /// for no key lost after it.
 #[test]

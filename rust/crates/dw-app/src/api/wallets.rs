@@ -729,15 +729,23 @@ commands! {
     fn remove_wallet(state, wallet_id: String, grant_id: String) -> () {
         let id = parse_wallet_id(&wallet_id)?;
         let session = state.session().await?;
+        // Its accounts go with it.
+        let mut ids: Vec<_> = (session.wallet_load_states()?.into_iter())
+            .filter(|w| w.account.is_some_and(|of| of.wallet_id == id))
+            .map(|w| w.wallet_id)
+            .collect();
+        ids.push(id);
         let result = session.remove_wallet(id, grant_id).await;
-        if result.is_ok() {
-            state.walletconnect.wallet_removed(&session, id).await;
-            let limit = state.device.pin_limit().await;
-            if let Err(e) = phrase_backup::forget(session.data_dir(), &id.to_string(), &limit) {
-                tracing::warn!(error = %e, "the removed wallet's phrase backup record stays");
+        for id in ids {
+            if result.is_ok() {
+                state.walletconnect.wallet_removed(&session, id).await;
+                let limit = state.device.pin_limit().await;
+                if let Err(e) = phrase_backup::forget(session.data_dir(), &id.to_string(), &limit) {
+                    tracing::warn!(error = %e, "the removed wallet's phrase backup record stays");
+                }
             }
+            state.gift_cards.forget_wallet(session.network(), id).await;
         }
-        state.gift_cards.forget_wallet(session.network(), id).await;
         result?;
         Ok(())
     }

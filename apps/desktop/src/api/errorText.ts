@@ -69,6 +69,11 @@ export const SAME_AS: Partial<Record<ErrorCode, Known | null>> = {
   "credits.mixing_active": "errors.mixing",
   "credits.move_running": "errors.moveRunning",
   invalid_config: null,
+  // Accounts under a wallet: no screen asks for one yet.
+  no_accounts: null,
+  empty_accounts: null,
+  account_limit: null,
+  account_closed: null,
   // `detailText` says it better where it can.
   invalid_argument: "errors.notAccepted",
   wallet: null,

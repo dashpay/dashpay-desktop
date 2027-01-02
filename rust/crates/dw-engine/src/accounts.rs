@@ -6,7 +6,7 @@
 //! account's id was derived from the wallet's seed on this device, in the
 //! local scope, which no backup carries.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dw_appdb::{AppDb, local_scope};
@@ -112,6 +112,18 @@ impl NetworkSession {
             .collect();
         accounts.sort();
         Ok(accounts)
+    }
+
+    /// Each account's wallet, whose recovery phrase restores it: whether an
+    /// account is backed up is whether that wallet is. Not an account whose
+    /// wallet's phrase isn't here: that one goes by its own.
+    pub fn account_wallets(&self) -> Result<BTreeMap<WalletId, WalletId>, EngineError> {
+        let rows = (self.live()?.appdb.local_settings_of_key(ACCOUNT_OF))
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok((rows.into_iter())
+            .filter_map(|(id, value)| Some((id.parse().ok()?, AccountOf::parse(&value)?.wallet_id)))
+            .filter(|(_, wallet): &(WalletId, WalletId)| self.vault.has_wallet_mnemonic(&wallet.0))
+            .collect())
     }
 
     /// Every wallet of this network, open or closed.
