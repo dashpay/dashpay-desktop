@@ -6051,7 +6051,7 @@ fn an_account_is_backed_up_when_its_wallet_is() {
     assert_eq!(backup_states(&demo), all("verified"));
     for id in [&wallet, &account] {
         let e = show_phrase(demo.caller(), id).unwrap_err();
-        assert_eq!(code(&e), "app.restore_needed", "{e}");
+        assert_eq!(code(&e), "app.pin_required", "{e}");
     }
 }
 
