@@ -1825,11 +1825,10 @@ async fn device_refused(state: &AppState, session: &NetworkSession, slot: &Slot,
 
 /// A vault write that failed may still have replaced the file (it failed
 /// after the rename, syncing the folder): the new slot stays pending, as
-/// the vault may need it.
+/// the vault may need it. So for one that neither held nor was undone.
 fn may_have_written(e: &AppError) -> bool {
-    [EngineCode::Storage, EngineCode::Io, EngineCode::Internal]
-        .iter()
-        .any(|c| e.code_str() == c.as_str())
+    let failed = [EngineCode::Storage, EngineCode::Io, EngineCode::Internal];
+    change_unclear(e) || failed.iter().any(|c| e.code_str() == c.as_str())
 }
 
 /// The error of a change of what opens the vault. One that stopped somewhere may be in force too, so it
@@ -2853,7 +2852,8 @@ commands! {
         let _changes = state.device.changes().await;
         let lost = session
             .recover_vault(id.0, mnemonic, bip39_passphrase, new_passphrase)
-            .await?;
+            .await
+            .map_err(|e| hold_if_unclear(&state, &session, AppError::from(e)))?;
         forget_every_slot(&state, &session).await;
         // The run the recovery started may have read a slot before it went.
         session.back_up_after_credential_change();

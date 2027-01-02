@@ -620,65 +620,49 @@ fn a_recovery_over_an_unreadable_index_that_fails_puts_it_back() {
     );
 }
 
-/// The next write of the vault fails in each of its tries.
-fn fail_each_vault_write(demo: &Demo, fault: dw_vault::fault::Fault) {
-    for _ in 0..3 {
-        dw_vault::fault::arm(&data_dir(demo).join(dw_vault::VAULT_DIR), fault);
-    }
-}
-
-/// A recovery whose file reached the disk though each of its writes failed is done: the device lock
-/// opens the new vault, now and after a restart.
 #[test]
-fn a_recovery_whose_file_landed_is_done() {
-    let store = FakeStore::new();
-    let (demo, wallet, phrase) = protected(&store);
-    demo.behind_lock_gate();
-    let before = index(&demo);
-    fail_each_vault_write(&demo, dw_vault::fault::Fault::DirSync);
-    demo.ok(
-        "recover_with_device",
-        json!({
+fn a_recovery_write_that_may_have_landed_holds_the_next_one() {
+    let cases = [
+        (&UNDONE[..], "storage", false),
+        (&UNCLEAR_OLD[..], "vault.change_unclear", false),
+        (&UNCLEAR_NEW[..], "vault.change_unclear", true),
+    ];
+    for (faults, code, landed) in cases {
+        let store = FakeStore::new();
+        let (demo, wallet, phrase) = protected(&store);
+        demo.behind_lock_gate();
+        let vault = data_dir(&demo).join(dw_vault::VAULT_DIR);
+        let vault_id = || {
+            let file = std::fs::read(vault.join("vault.dwv")).unwrap();
+            serde_json::from_slice::<Value>(&file).unwrap()["vault_id"].clone()
+        };
+        let old_id = vault_id();
+        let args = json!({
             "walletId": wallet,
             "mnemonic": phrase,
             "bip39Passphrase": "",
             "prompt": prompt(),
-        }),
-    );
-    let kept = index(&demo);
-    assert_ne!(kept, before);
-    demo.ok("close_network", json!({}));
-    demo.open();
-    assert_eq!(index(&demo), kept);
-    let status = unlock_device(&demo).unwrap();
-    assert_eq!(status["state"], "unlocked");
-    assert_eq!(status["walletsWithSecrets"], json!([wallet]));
-}
+        });
+        fail_vault_writes(&vault, faults);
+        demo.err("recover_with_device", args.clone(), code);
+        let kept = index(&demo);
+        // Both ways in are kept until a restart tells.
+        assert_eq!(store.entries.lock().unwrap().len(), 2, "{faults:?}");
+        demo.err(
+            "recover_with_device",
+            args.clone(),
+            "app.device_unlock_restart",
+        );
+        assert_eq!(index(&demo), kept);
 
-#[test]
-fn a_recovery_write_that_may_have_landed_holds_the_next_one() {
-    let store = FakeStore::new();
-    let (demo, wallet, phrase) = protected(&store);
-    demo.behind_lock_gate();
-    let args = json!({
-        "walletId": wallet,
-        "mnemonic": phrase,
-        "bip39Passphrase": "",
-        "prompt": prompt(),
-    });
-    fail_each_vault_write(&demo, dw_vault::fault::Fault::Move);
-    demo.err("recover_with_device", args.clone(), "storage");
-    let kept = index(&demo);
-    demo.err(
-        "recover_with_device",
-        args.clone(),
-        "app.device_unlock_restart",
-    );
-    assert_eq!(index(&demo), kept);
-
-    demo.ok("close_network", json!({}));
-    demo.open();
-    demo.ok("recover_with_device", args);
+        demo.ok("close_network", json!({}));
+        demo.open();
+        assert_eq!(vault_id() != old_id, landed, "{faults:?}");
+        let status = unlock_device(&demo).unwrap();
+        assert_eq!(status["state"], "unlocked", "{faults:?}");
+        assert_eq!(status["walletsWithSecrets"], json!([wallet]), "{faults:?}");
+        demo.ok("recover_with_device", args);
+    }
 }
 
 #[test]
@@ -1800,8 +1784,9 @@ fn add_passphrase_waits_for_a_recovery_write_that_may_have_landed() {
         "bip39Passphrase": "",
         "prompt": prompt(),
     });
-    fail_each_vault_write(&demo, dw_vault::fault::Fault::Move);
-    demo.err("recover_with_device", args, "storage");
+    let vault = data_dir(&demo).join(dw_vault::VAULT_DIR);
+    fail_vault_writes(&vault, &UNCLEAR_NEW);
+    demo.err("recover_with_device", args, "vault.change_unclear");
     let kept = index(&demo);
     let entries = store.entries.lock().unwrap().len();
     demo.err(

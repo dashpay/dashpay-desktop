@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "Zbyt wiele wcześniejszych płatności jest niepotwierdzonych. Poczekaj na blok, a potem spróbuj ponownie.",
   "errors.send.tx_too_large": "Transakcja jest zbyt duża. Wyślij mniejszą kwotę albo wybierz mniej monet.",
   "errors.shielded.coins_unconfirmed": "Monety do przeniesienia nie są jeszcze potwierdzone. Spróbuj ponownie po następnym bloku.",
+  "errors.shielded.earlier_step": "Wcześniejsza płatność lub wcześniejsze przeniesienie na saldo osłonięte mogło zostać wysłane. Najpierw otwórz Narzędzia ▸ Naprawa, aby to rozstrzygnąć.",
   "errors.shielded.insufficient_funds": "Saldo osłonięte jest za niskie na tę kwotę i opłatę.",
   "errors.shielded.invalid_address": "Wpisz adres osłonięty z tej sieci.",
   "errors.shielded.not_active": "Funkcja Osłonięte nie jest jeszcze aktywna w tej sieci.",

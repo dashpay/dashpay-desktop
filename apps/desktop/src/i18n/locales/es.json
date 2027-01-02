@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "Hay demasiados pagos anteriores sin confirmar. Espera un bloque e inténtalo de nuevo.",
   "errors.send.tx_too_large": "La transacción es demasiado grande. Envía un importe menor o elige menos monedas.",
   "errors.shielded.coins_unconfirmed": "Las monedas que se van a mover aún no están confirmadas. Inténtalo de nuevo después del próximo bloque.",
+  "errors.shielded.earlier_step": "Puede que se haya enviado un pago o movimiento anterior hacia el saldo blindado. Primero abre Herramientas ▸ Reparar para resolverlo.",
   "errors.shielded.insufficient_funds": "Tu saldo blindado es demasiado bajo para esto y su comisión.",
   "errors.shielded.invalid_address": "Introduce una dirección blindada de esta red.",
   "errors.shielded.not_active": "El saldo blindado aún no está activo en esta red.",

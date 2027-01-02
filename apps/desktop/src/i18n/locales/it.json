@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "Troppi pagamenti precedenti non sono confermati. Attendi un blocco, poi riprova.",
   "errors.send.tx_too_large": "La transazione è troppo grande. Invia un importo minore o scegli meno monete.",
   "errors.shielded.coins_unconfirmed": "Le monete da spostare non sono ancora confermate. Riprova dopo il prossimo blocco.",
+  "errors.shielded.earlier_step": "Un precedente pagamento o spostamento nel saldo schermato potrebbe essere stato inviato. Prima apri Strumenti ▸ Ripara per risolverlo.",
   "errors.shielded.insufficient_funds": "Il saldo schermato è troppo basso per questo e la commissione.",
   "errors.shielded.invalid_address": "Inserisci un indirizzo schermato di questa rete.",
   "errors.shielded.not_active": "Il saldo schermato non è ancora attivo su questa rete.",

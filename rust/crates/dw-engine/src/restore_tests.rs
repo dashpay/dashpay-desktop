@@ -5190,7 +5190,11 @@ fn keys_attached_with_an_earlier_birth_that_are_refused_put_the_birth_back() {
 #[test]
 fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
     use dw_vault::fault::Fault;
-    for fault in [None, Some(Fault::ReadBack)] {
+    for (fault, stored) in [
+        (None, false),
+        (Some(Fault::DirSync), false),
+        (Some(Fault::ReadBack), true),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (engine, session) = open_engine(dir.path().join("data"));
         create_vault(&engine, &session);
@@ -5210,7 +5214,9 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
         let appdb = session.data_dir().join(dw_appdb::APP_DB_FILE);
         match fault {
             Some(fault) => {
-                dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), fault);
+                let vault = session.data_dir().join(dw_vault::VAULT_DIR);
+                let tries = if fault == Fault::DirSync { 3 } else { 1 };
+                (0..tries).for_each(|_| dw_vault::fault::arm(&vault, fault));
             }
             None => dw_appdb::fault::arm(
                 &appdb,
@@ -5237,7 +5243,7 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
         let session = reopen(&engine, session);
         assert_eq!(
             session.vault().has_wallet_secret(&id.0),
-            fault.is_some(),
+            stored,
             "{fault:?}"
         );
         assert_eq!(
@@ -5260,11 +5266,16 @@ fn keys_attached_whose_seed_write_fails_keep_the_lower_birth_and_the_replay() {
 
 /// A removal whose vault write failed: where the new file reached the disk the
 /// wallet is gone, and where it did not everything of it is still there, its
-/// keys too. The next write and a restart keep it so.
+/// keys too, as where the removal failed before that. The next write and a
+/// restart keep it so.
 #[test]
 fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
     use dw_vault::fault::Fault;
-    for (fault, landed) in [(Fault::DirSync, true), (Fault::Move, false)] {
+    for (fault, landed) in [
+        (Some(Fault::DirSync), true),
+        (Some(Fault::Move), false),
+        (None, false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (engine, session) = open_engine(dir.path().join("data"));
         create_vault(&engine, &session);
@@ -5290,10 +5301,22 @@ fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
             .id;
         engine.block_on(session.ensure_background());
         assert!(session.leases.background(&id).is_some());
-        for _ in 0..3 {
-            dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), fault);
+        let appdb =
+            || rusqlite::Connection::open(session.data_dir().join(dw_appdb::APP_DB_FILE)).unwrap();
+        match fault {
+            Some(fault) => (0..3).for_each(|_| {
+                dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), fault);
+            }),
+            None => appdb()
+                .execute_batch("ALTER TABLE mg_proposals_kept RENAME TO kept_aside")
+                .unwrap(),
         }
         let removed = engine.block_on(session.remove_wallet(id, wipe));
+        if fault.is_none() {
+            appdb()
+                .execute_batch("ALTER TABLE kept_aside RENAME TO mg_proposals_kept")
+                .unwrap();
+        }
         assert_eq!(removed.is_ok(), landed, "{fault:?}: {removed:?}");
         // What runs in the background without a prompt goes on for a wallet that stays.
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -5313,6 +5336,47 @@ fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
         let session = reopen(&engine, session);
         assert_eq!(there(&session), (!landed, !landed), "{fault:?}");
         assert!(session.vault().has_wallet_secret(&other.0), "{fault:?}");
+    }
+}
+
+/// A wallet whose keys' write never holds is not added: it is in no list, and a
+/// restart shows none, also where the vault holds its keys all the same. Added
+/// again, it is there.
+#[test]
+fn a_wallet_whose_keys_do_not_hold_is_not_listed() {
+    use dw_vault::fault::Fault::{DirSync, Move};
+    let listed = |session: &NetworkSession| session.wallet_load_states().unwrap().len();
+    for faults in [
+        &[DirSync; 3][..],
+        &[DirSync; 6],
+        &[DirSync, Move, Move, Move, Move, Move],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, session) = open_engine(dir.path().join("data"));
+        create_vault(&engine, &session);
+        let import = |session: &Arc<NetworkSession>| {
+            engine.block_on(session.import_wallet(
+                zeroize::Zeroizing::new(PHRASE.to_vec()),
+                zeroize::Zeroizing::new(Vec::new()),
+                crate::ImportOptions {
+                    birth_height: Some(HEIGHT),
+                    ..Default::default()
+                },
+            ))
+        };
+        for fault in faults {
+            dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), *fault);
+        }
+        assert!(matches!(
+            import(&session),
+            Err(crate::EngineError::Vault(dw_vault::VaultError::Storage(_)))
+        ));
+        assert!(listed(&session) == 0, "{faults:?}");
+        let session = reopen(&engine, session);
+        assert!(listed(&session) == 0, "{faults:?}");
+        let id = import(&session).unwrap();
+        assert!(session.vault().has_wallet_secret(&id.0), "{faults:?}");
+        assert_eq!(listed(&session), 1, "{faults:?}");
     }
 }
 

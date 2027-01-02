@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "Önceki ödemelerden çok fazlası henüz onaylanmadı. Bir blok bekleyip tekrar deneyin.",
   "errors.send.tx_too_large": "İşlem çok büyük. Daha küçük bir tutar gönderin veya daha az coin seçin.",
   "errors.shielded.coins_unconfirmed": "Taşınacak coinler henüz onaylanmadı. Sonraki bloktan sonra tekrar deneyin.",
+  "errors.shielded.earlier_step": "Korumalı bakiyeye yapılan önceki bir ödeme veya taşıma gönderilmiş olabilir. Önce sonuçlandırmak için Araçlar ▸ Onarım bölümünü açın.",
   "errors.shielded.insufficient_funds": "Korumalı bakiyeniz bu tutar ve ücreti için çok düşük.",
   "errors.shielded.invalid_address": "Bu ağa ait bir korumalı adres girin.",
   "errors.shielded.not_active": "Korumalı bakiye bu ağda henüz etkin değil.",

@@ -75,8 +75,12 @@ pub enum EngineError {
     NoAccounts,
     /// Every account number a restore would look at holds an account that
     /// was never used ([`crate::accounts::ACCOUNT_GAP`]).
-    #[error("the wallet's last accounts are still empty")]
+    #[error("none of the wallet's last accounts was used for good yet")]
     EmptyAccounts,
+    /// As [`Self::EmptyAccounts`], while one of them isn't read through to
+    /// now, so it may have been used.
+    #[error("the wallet's last accounts are not synced yet")]
+    AccountsNotSynced,
     /// The wallet has as many accounts as it can.
     #[error("the wallet has all its accounts")]
     AccountLimit,
@@ -268,6 +272,7 @@ impl EngineError {
             EngineError::WalletAlreadyExists(_) => "wallet_already_exists",
             EngineError::NoAccounts => "no_accounts",
             EngineError::EmptyAccounts => "empty_accounts",
+            EngineError::AccountsNotSynced => "accounts_not_synced",
             EngineError::AccountLimit => "account_limit",
             EngineError::AccountClosed(_) => "account_closed",
             EngineError::Wallet(_) => "wallet",

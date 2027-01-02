@@ -75,11 +75,21 @@ Otherwise:
 
 - **Which number:** the lowest one not registered here, or registered without its keys. So an account that was removed
   comes back at its number, with its history.
-- **How far:** at most three past the highest account with **permanent evidence** of use (`ACCOUNT_GAP`), so that a
-  restore finds every account. Evidence is what any later restore finds again, whatever happened since: a transaction in
-  a ChainLocked block from `ACCOUNTS_FROM` on, an identity, a Shielded note, spent ones included. An unconfirmed payment
-  isn't, nor is a Platform balance, which can be spent without a trace we could prove. Beyond it: "Use one of your empty
-  accounts first."
+- **How far:** at most three past the highest account with **permanent evidence** of use (`ACCOUNT_GAP`), so that
+  adding them one by one after a restore reaches every account. Evidence is only what a restore's own sync finds again,
+  whatever happened since:
+  - a transaction in a ChainLocked block from `ACCOUNTS_FROM` on: the restore scans those blocks;
+  - an identity: Platform keeps the lookup by a key's hash also once the key is disabled, and a search by it skips none.
+
+  Nothing else is: an unconfirmed payment can vanish, a Platform balance can be spent without a trace we could prove, and
+  that a restore's first pass marks a Shielded note that was spent before it isn't shown.
+- **What the refusal says:** that none of the last three has a confirmed payment or a username yet, only when each was
+  read up to now (Core to the network's tip, and no identity). Otherwise, offline included, that they aren't synced yet.
+  Never that they are empty: one can hold a Shielded or Platform balance. It is only a text: nothing is removed, hidden or
+  taken for unused on that account.
+- **Gaps:** the next account always takes the lowest number that isn't here. A number that a removal left is filled
+  first, whatever was used after it, so a gap never keeps a later account out of reach; and two empty accounts don't
+  keep the used one after them out of reach.
 - It needs the open vault, as adding a wallet does. The phrase is derived in the vault crate, in memory that is wiped,
   and goes to no screen, log or command answer.
 - **It is never taken for new.** Another device may have used the number already: its identity, Platform and Shielded
@@ -87,7 +97,8 @@ Otherwise:
   - `ACCOUNTS_FROM` on mainnet and testnet, the height at which this feature was made (2,598,000 and 1,621,000);
   - genesis elsewhere;
   - the wallet's creation instead, when this device created it, that is later and the user didn't edit its birth height.
-    Never the birth of a restored wallet, which is the user's guess.
+    An account can't be older than its phrase, on any device. Never the birth of a restored wallet, which is the user's
+    guess, and never the time the account is added.
 
   Not always the wallet's birth, as filters aren't kept: a wallet restored without a date would download all of them
   again for each account, gigabytes on a phone. What it gives up: money sent before 2027 to BIP-85 child 1 to 20 of
@@ -95,14 +106,13 @@ Otherwise:
 
 ## 5. After a restore
 
-The restored wallet is there; its further accounts are not added by themselves. "Add account" brings them back one at a
-time, in their order, each with its balance and history, as it does for an account that was removed. The app says so
-where it matters: on the last screen of a restore, in Settings ▸ Wallets under a restored wallet without accounts, and
-where an account is added.
+The restored wallet is there; its further accounts don't come back by themselves. "Add account" brings them back one by
+one, in their order, each with its balance and history once it has synced. Names don't come back: they aren't in the
+phrase. The app says so on the last screen of a restore, in Settings ▸ Wallets under a restored wallet without accounts,
+and where an account is added to a restored wallet, before the press. It never calls an account new.
 
-- The limit of §4 makes that complete: no account was ever added more than three past the last one with permanent
-  evidence of use. So three empty accounts in a row, each synced, mean that there are no more.
-- Nothing is ever said to be missing or empty on the strength of a search. An account that isn't added isn't spoken of.
+The limit of §4 makes that complete: no account was ever added more than three past the last one with permanent evidence
+of use, and a restore finds the same evidence. An empty account in between says nothing about the ones after it.
 
 **Not yet: looking by itself.** The next three numbers could sync unseen beside a restored wallet, and show when they
 are found used. That needs, for each of them and in the same session, proof that Core scanned to the network's tip, that

@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "未承認の以前の支払いが多すぎます。次のブロックを待ってから、もう一度お試しください。",
   "errors.send.tx_too_large": "取引が大きすぎます。金額を減らして送金するか、選ぶコインを減らしてください。",
   "errors.shielded.coins_unconfirmed": "移動するコインがまだ承認されていません。次のブロックの後にもう一度お試しください。",
+  "errors.shielded.earlier_step": "以前の支払い、またはシールド残高への移動が送信された可能性があります。先に「ツール」▸「修復」を開いて確定させてください。",
   "errors.shielded.insufficient_funds": "シールド残高がこの金額と手数料に足りません。",
   "errors.shielded.invalid_address": "このネットワークのシールドアドレスを入力してください。",
   "errors.shielded.not_active": "このネットワークでは、シールドはまだ有効になっていません。",

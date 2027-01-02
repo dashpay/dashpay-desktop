@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "未确认的先前付款过多。请等待一个区块后重试。",
   "errors.send.tx_too_large": "交易过大。请发送较小的金额，或少选一些币。",
   "errors.shielded.coins_unconfirmed": "要划转的币尚未确认。请在下一个区块后重试。",
+  "errors.shielded.earlier_step": "先前一笔付款或转入屏蔽余额的操作可能已发送。请先打开“工具”▸“修复”使其结清。",
   "errors.shielded.insufficient_funds": "您的屏蔽余额不足以支付这笔金额及其手续费。",
   "errors.shielded.invalid_address": "请输入当前网络的屏蔽地址。",
   "errors.shielded.not_active": "此网络尚未启用屏蔽功能。",

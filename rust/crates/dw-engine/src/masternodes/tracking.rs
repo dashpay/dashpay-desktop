@@ -1146,10 +1146,10 @@ mod tests {
             an_ambiguous_write_records_the_vaults_key_next_session(Fault::ReadBack);
         }
 
-        /// A key whose file reached the disk though each try of its write
-        /// failed is attached, with its id.
+        /// A key whose write never holds is taken out again: it is not attached,
+        /// and the next try attaches it.
         #[test]
-        fn a_key_that_reached_the_disk_is_attached_whatever_its_write_said() {
+        fn a_key_whose_write_does_not_hold_is_not_attached() {
             let dir = dw_testutil::private_tempdir();
             let store = Arc::new(MemoryOsStore::new());
             let engine = new_engine(dir.path(), &store);
@@ -1159,9 +1159,14 @@ mod tests {
             let service = s.manager().unwrap().tracked_masternodes_service();
             service.track_blocking(HASH, None).unwrap();
             drop(service);
+            let vault = s.data_dir().join(dw_vault::VAULT_DIR);
+            let file = || std::fs::read(vault.join("vault.dwv")).unwrap();
+            let before = file();
             for _ in 0..3 {
-                arm(&s.data_dir().join(dw_vault::VAULT_DIR), Fault::DirSync);
+                arm(&vault, Fault::DirSync);
             }
+            assert!(attach(&engine, &s, [7; 32]).is_err());
+            assert_eq!(file(), before);
             attach(&engine, &s, [7; 32]).unwrap();
             let key = owner_key(&engine, &s, wallet);
             assert_eq!(key.key_id, Some(id_of([7; 32])));

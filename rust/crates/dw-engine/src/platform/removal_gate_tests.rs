@@ -170,6 +170,34 @@ fn a_stored_redrive_refuses_the_removal_and_the_raw_row_survives() {
     assert_eq!(stored_rows(&data_dir, wallet), redrive_row());
 }
 
+/// A wallet goes with its accounts or not at all: a spend that holds the
+/// wallet, or only one of them, refuses it before the first account goes.
+#[test]
+fn a_hold_on_the_wallet_or_one_account_keeps_them_all() {
+    for held in 0..3 {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let (session, wallet) = named_launch(&engine);
+        let mut all = vec![wallet];
+        for _ in 0..2 {
+            let added = engine.block_on(session.add_account(wallet, None));
+            all.push(added.unwrap());
+        }
+        store_redrive(&engine, &session, all[held]);
+        let grant = wipe(&session, wallet);
+        let removed = engine.block_on(session.remove_wallet(wallet, grant));
+        assert!(
+            matches!(&removed, Err(EngineError::ShieldedSpendHeld(_))),
+            "{held}: {removed:?}"
+        );
+        for id in &all {
+            assert!(session.require_wallet(id).is_ok(), "{held}: loaded");
+            assert!(session.vault.has_wallet_secret(&id.0), "{held}: its seed");
+        }
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
 /// Each trigger alone refuses the removal: a reserved note with no record
 /// (in flight), a marker the journal cannot read, a DEC-1057 marker, a
 /// fork-held mark and a shielded store that does not read (carried over).

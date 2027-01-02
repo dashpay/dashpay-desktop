@@ -2505,6 +2505,7 @@
   "errors.send.too_long_mempool_chain": "Trop de paiements précédents ne sont pas confirmés. Attendez un bloc, puis réessayez.",
   "errors.send.tx_too_large": "La transaction est trop volumineuse. Envoyez un montant plus faible ou choisissez moins de pièces.",
   "errors.shielded.coins_unconfirmed": "Les pièces à transférer ne sont pas encore confirmées. Réessayez après le prochain bloc.",
+  "errors.shielded.earlier_step": "Un précédent paiement ou transfert vers le solde blindé a peut-être été envoyé. Ouvrez d’abord Outils ▸ Réparation pour le régler.",
   "errors.shielded.insufficient_funds": "Votre solde blindé est trop faible pour cela et les frais.",
   "errors.shielded.invalid_address": "Saisissez une adresse blindée de ce réseau.",
   "errors.shielded.not_active": "Le solde blindé n’est pas encore actif sur ce réseau.",
