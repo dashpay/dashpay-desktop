@@ -139,6 +139,17 @@ pub(super) fn fixture_in(
     encrypted: bool,
     opts: crate::SessionOptions,
 ) -> Fixture {
+    fixture_after(dir, encrypted, opts, |_, _| {})
+}
+
+/// [`fixture_in`] with `first` done in the new session before its wallet is
+/// imported.
+pub(super) fn fixture_after(
+    dir: tempfile::TempDir,
+    encrypted: bool,
+    opts: crate::SessionOptions,
+    first: impl FnOnce(&Engine, &Arc<NetworkSession>),
+) -> Fixture {
     let engine = engine_at(dir.path());
     let session = engine
         .block_on(engine.open_network(DashNetwork::Regtest, opts))
@@ -147,6 +158,7 @@ pub(super) fn fixture_in(
     engine
         .block_on(session.vault_op(move |v| v.create(pass)))
         .unwrap();
+    first(&engine, &session);
     let wallet = engine
         .block_on(session.import_wallet(
             Zeroizing::new(PHRASE.as_bytes().to_vec()),

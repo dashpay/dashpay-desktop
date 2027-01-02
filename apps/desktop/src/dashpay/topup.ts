@@ -17,6 +17,7 @@ import { messageTable, t } from "../i18n";
 import { platformAmount as formatPlatformAmount } from "./profile";
 import { COPY, withTable } from "./status";
 import { platformHoldText } from "../api/platformHold";
+import { quotedAmount } from "../platform/quotedAmount";
 import { outsideShieldedSpend, shieldedSettled } from "../shielded/flow";
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../app/rescanHold";
 
@@ -565,12 +566,13 @@ export class TopUpFlow extends Model {
   }
 
   /** Confirm & pay from Platform: the quote's grant, then `top_up_from_platform` of the quoted
-   * credits, Max included, with the quote's input 0 (the fee source and its claim), so the engine
+   * credits, Max as the quote showed it, with the quote's input 0 (the fee source and its claim), so the engine
    * credits what Confirm showed and takes the fee as it showed, or refuses. */
   async payFromPlatform({ credits, grant, inputs }: Pick<TopUpFromPlatformQuote, "credits" | "grant" | "inputs">): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     const { identity } = this;
+    const asked: WithdrawAmount = this.source === "platform" && this.duffs === null ? { kind: "all" } : { kind: "credits", credits };
     if (this.running || this.rowRunning !== null || identity === null || (this.source !== "platform" && this.shieldedPhase !== "platformTopUp")) return;
     let ran = false;
     this.running = true;
@@ -582,7 +584,7 @@ export class TopUpFlow extends Model {
         ran = true;
         this.step = "running";
         this.changed();
-        return this.api.creditsTopUpFromPlatform(this.walletId, identity, { kind: "credits", credits }, inputs[0] ?? null, g.id);
+        return this.api.creditsTopUpFromPlatform(this.walletId, identity, quotedAmount(asked, credits, grant), inputs[0] ?? null, g.id);
       }, undefined, undefined, named);
       if (got) {
         this.platformOutcome = got.value;

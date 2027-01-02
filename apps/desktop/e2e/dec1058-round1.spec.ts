@@ -376,16 +376,23 @@ test.describe("disabled reasons are visible and described", () => {
     await expect(page.getByTestId("pay-from-shielded-reason")).toHaveText("No balance to send from.");
   });
 
-  test("Transfer's Continue says what is missing, and waits while Shielded syncs", async ({ page }) => {
+  test("Transfer's Continue says what is missing, and its review waits while Shielded syncs", async ({ page }) => {
     await open(page);
     await openTransfer(page, "coreToShielded");
     expect(await reasonOf(page, "transfer-continue")).toBe("Enter an amount first.");
     await page.getByTestId("transfer-amount").fill("1");
     await expect(page.getByTestId("transfer-continue")).toBeEnabled();
-    // Readiness lost with the form open: Next waits too.
-    await page.evaluate(`(() => { const f = window.__dwFixture; f.world.pending.shielded.ready = false; f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "startup" } }); f.emit({ kind: "eventsOverflowed" }); })()`);
-    // The form stays open; Confirm and Next both wait.
-    expect(await reasonOf(page, "transfer-continue")).toContain("Shielded is still syncing. Try again when it finishes.");
+    const ready = (on: boolean) =>
+      page.evaluate(`(() => { const f = window.__dwFixture; f.world.pending.shielded.ready = ${on}; f.emit({ kind: "platform", network: f.world.launch.network.dirName, walletId: f.world.wallets[0].summary.walletId, change: { domain: "startup" } }); f.emit({ kind: "eventsOverflowed" }); })()`);
+    // Readiness lost with the form open: the form stays and says so, and nothing can be approved until it is back.
+    await ready(false);
+    await expect(page.getByTestId("transfer-fee")).toHaveText("Shielded is still syncing. Try again when it finishes.");
+    await page.getByTestId("transfer-continue").click();
+    await expect(page.getByTestId("shielded-body")).toHaveAttribute("data-step", "confirm");
+    await expect(page.getByTestId("shielded-go")).toBeDisabled();
+    await expect(page.getByTestId("shielded-body")).toContainText("Shielded is still syncing.");
+    await ready(true);
+    await expect(page.getByTestId("shielded-go")).toBeEnabled();
   });
 
   test("inactive Shielded has no Home card or action reason lines", async ({ page }) => {
