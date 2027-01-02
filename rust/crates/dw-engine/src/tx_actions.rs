@@ -4025,7 +4025,9 @@ impl NetworkSession {
         // Planned on a copy under the lock that applies it, so the replay
         // record stored before it covers what is abandoned; held until the
         // sweep is stored, so no descendant is credited between the plan and
-        // the sweep.
+        // the sweep. No news of a block that the library read before this is
+        // written after it: that would credit a stopped lock's change again.
+        let _writes = manager.hold_event_writes().await;
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         let held_since = std::time::Instant::now();
@@ -5811,6 +5813,7 @@ impl NetworkSession {
             out.deferred = true;
             return Ok(BTreeSet::new());
         }
+        let _writes = manager.hold_event_writes().await;
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         if self.hub.drop_registration(wallet) != Some(registration) {
@@ -6833,6 +6836,7 @@ impl NetworkSession {
         let Ok(manager) = self.manager() else {
             return;
         };
+        let _writes = manager.hold_event_writes().await;
         let wm = manager.wallet_manager_arc();
         let mut wm = wm.write().await;
         let Some(info) = wm.get_wallet_info_mut(&wallet.0) else {

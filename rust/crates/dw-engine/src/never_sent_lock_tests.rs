@@ -1311,6 +1311,31 @@ impl Fx {
     }
 }
 
+/// News of a block may be on its way into the store, read before the stop: it is written
+/// first, or it would put the change of the stopped lock back.
+#[test]
+fn a_stop_waits_for_the_news_that_is_being_stored() {
+    let fx = Fx::new(Kind::Shield);
+    start_spv(&fx.engine, &fx.session);
+    let manager = fx.session.manager().unwrap();
+    let held = fx.engine.block_on(manager.hold_event_writes());
+    let (session, id, txid) = (Arc::clone(&fx.session), fx.id, fx.txid());
+    let own = BTreeSet::from([txid]);
+    let stop = fx.session.rt.spawn(async move {
+        let manager = session.manager()?;
+        (session.abandon_inner_funding(&manager, id, txid, &own, None, None)).await
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!stop.is_finished());
+    let listed = fx.session.hub.history.get(&id, &txid).unwrap();
+    assert!(!listed.is_abandoned());
+    drop(held);
+    let stopped = fx.engine.block_on(stop).unwrap().unwrap();
+    assert_eq!(stopped.len(), 1);
+    let listed = fx.session.hub.history.get(&id, &txid).unwrap();
+    assert!(listed.is_abandoned());
+}
+
 /// The ChainLock names another block at the height of a stopped lock's own: it stays
 /// stopped, and Repair lists it. `stored`: its record is stored as ChainLocked, and the
 /// app is opened again.

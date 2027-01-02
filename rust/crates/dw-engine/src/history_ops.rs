@@ -2438,6 +2438,7 @@ impl NetworkSession {
             Some(cl) => self.headers_under(cl, rival_heights).await,
             None => None,
         };
+        let _writes = manager.hold_event_writes().await;
         let mut wm = wm.write().await;
         let headers = headers.filter(|_| self.hub.truncations() == truncations);
         let proves_final = |entry: &TxEntry| {

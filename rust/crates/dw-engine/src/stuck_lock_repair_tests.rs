@@ -30,7 +30,11 @@ pub(crate) mod never_sent;
 mod older_coins;
 
 /// A registration that waits for its funding: the funding's step.
-fn registration_step(engine: &Engine, session: &Arc<NetworkSession>, id: WalletId) -> String {
+pub(crate) fn registration_step(
+    engine: &Engine,
+    session: &Arc<NetworkSession>,
+    id: WalletId,
+) -> String {
     use dw_appdb::{SqlValue, TableRows};
     let w = id.to_string();
     let draft = engine

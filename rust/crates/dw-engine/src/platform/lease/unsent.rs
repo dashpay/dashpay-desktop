@@ -278,6 +278,7 @@ impl NetworkSession {
             return Ok(());
         };
         let store = Arc::clone(&self.live()?.store);
+        let _writes = self.manager()?.hold_event_writes().await;
         let mut info = crate::wallet_read::info_mut_of(&handle).await?;
         let removed: BTreeSet<OutPoint> = (info.tracked_asset_locks.values())
             .filter(|l| {
