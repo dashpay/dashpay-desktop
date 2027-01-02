@@ -148,6 +148,8 @@ codes! {
         TopUpPending = "credits.top_up_pending",
         WithdrawalOutOfRange = "credits.withdrawal_out_of_range",
         WithdrawalLanded = "credits.withdrawal_landed",
+        EarlierWithdrawalUnknown = "credits.earlier_withdrawal_unknown",
+        EarlierUnknown = "credits.earlier_unknown",
         MovePending = "credits.move_pending",
         RecipientInvalid = "credits.recipient_invalid",
         SendOutOfRange = "credits.send_out_of_range",
@@ -173,6 +175,7 @@ codes! {
         BelowMinimum = "shielded.below_minimum",
         CoinsLocked = "shielded.coins_locked",
         ShieldPending = "shielded.shield_pending",
+        EarlierStep = "shielded.earlier_step",
         PoolTooSmall = "shielded.pool_too_small",
         TooManyInputs = "shielded.too_many_inputs",
         TooManyNotes = "shielded.too_many_notes",
@@ -265,6 +268,10 @@ impl From<ShieldedError> for AppError {
             S::ShieldPending { txid } => {
                 (ShieldedCode::ShieldPending, Some(ErrorData::Txid { txid }))
             }
+            S::EarlierStep { artifact, sending } => (
+                ShieldedCode::EarlierStep,
+                Some(ErrorData::EarlierStep { artifact, sending }),
+            ),
             S::EarlierOpen { txid } => (ShieldedCode::EarlierOpen, Some(ErrorData::Txid { txid })),
             S::EarlierUnconfirmed { txid } => (
                 ShieldedCode::EarlierUnconfirmed,
@@ -813,6 +820,8 @@ impl From<CreditsError> for AppError {
                 CreditsCode::WithdrawalLanded,
                 Some(ErrorData::Artifact { artifact }),
             ),
+            C::EarlierWithdrawalUnknown => (CreditsCode::EarlierWithdrawalUnknown, None),
+            C::EarlierUnknown => (CreditsCode::EarlierUnknown, None),
             C::MovePending { id } => (
                 CreditsCode::MovePending,
                 Some(ErrorData::Artifact { artifact: id }),
@@ -1049,6 +1058,8 @@ mod tests {
             CreditsError::TopUpPending { txid: s() },
             CreditsError::WithdrawalOutOfRange { min: 1, max: 2 },
             CreditsError::WithdrawalLanded { artifact: s() },
+            CreditsError::EarlierWithdrawalUnknown,
+            CreditsError::EarlierUnknown,
             CreditsError::MovePending { id: s() },
             CreditsError::RecipientInvalid {
                 reason: RecipientProblem::Network,
@@ -1110,6 +1121,10 @@ mod tests {
                 reason: dw_engine::platform::MaxHeldReason::Denomination,
             },
             ShieldedError::ShieldPending { txid: s() },
+            ShieldedError::EarlierStep {
+                artifact: s(),
+                sending: true,
+            },
             ShieldedError::PoolTooSmall {
                 notes: 10,
                 required: 250,

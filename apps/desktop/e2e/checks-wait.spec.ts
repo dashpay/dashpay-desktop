@@ -219,7 +219,10 @@ test("an instant username whose lookup answers that it couldn't be read is read 
   await payFromDashWallet(page);
   await page.getByTestId("registration-name-field").fill("alice");
   await page.getByTestId("registration-next").and(page.locator(":enabled")).click();
+  const asking = await times(page, "name_availability");
   await page.getByTestId("instant-offer-create").click();
+  // The step asks about the first name again, and about the one it suggests.
+  await expect.poll(() => times(page, "name_availability")).toBe(asking + 2);
   await syncRuns(page, false);
   await page.evaluate(() => void (window.__dwFixture!.world.dashpay.searchOffline = true));
   const asked = await times(page, "name_availability");

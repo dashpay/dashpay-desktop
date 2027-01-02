@@ -180,6 +180,26 @@
   line-height: var(--dw-type-body-line);
 }
 
+/* A name whose longest word is wider than the room beside the row's icon and its control or arrow would push that past
+   the edge, or onto a line of its own: useRowFit draws the name smaller (`--name-fit`), or lets its words break. */
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title,
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title > :is(.stepper-row-title, .more-row-title, .fold-row-title) {
+  font-size: calc(var(--dw-type-body-size) * var(--name-fit, 1));
+}
+
+[data-layout="compact"] .ph-item.ph-row[data-long-name] > .ph-item-title > .ph-item-note {
+  font-size: calc(var(--dw-type-footnote-size) * var(--name-fit, 1));
+}
+
+[data-layout="compact"] .ph-item.ph-row[data-breaks] > .ph-item-title {
+  hyphens: auto;
+}
+
 [data-layout="compact"] :is(.ph-group, .more-group) .ph-item-note,
 [data-layout="compact"] .page-settings .settings-card .ph-item-note {
   color: var(--dw-role-text-secondary);

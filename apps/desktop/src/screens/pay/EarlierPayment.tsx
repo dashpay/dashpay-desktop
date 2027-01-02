@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { AbandonedPayment, EarlierPayment, KnownPayee, NetworkInfo, PaymentArrival, PendingShield, ShieldedStatus } from "../../api/generated/types";
 import { SHIELDED_CODES } from "../../api/pending";
@@ -304,7 +304,7 @@ export const SHIELDED_MISSING_TEXT = "shielded-missing-text";
 
 /** Send, above Review: a username is paid privately, and whether Shielded can pay couldn't be read. `way`: the Dash wallet
  * can pay them instead. `again`: another read may help. */
-export function ShieldedMissing({ name, way, again }: { name: Person; way: boolean; again: { button: RefObject<HTMLButtonElement | null>; run: () => void; busy: boolean } | null }) {
+export function ShieldedMissing({ name, way, again }: { name: Person; way: boolean; again: { button: Ref<HTMLButtonElement>; run: () => void; busy: boolean } | null }) {
   const t = useT();
   // As the form calls it.
   const from = t("pay.contact.from.title");

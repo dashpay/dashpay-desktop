@@ -1249,10 +1249,10 @@ test.describe("Shielded", () => {
     await open(page, "funded");
     await amountStep(page, "add", "0.001");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("shielded-quote-total")).toContainText("0.00101");
+    await expect(page.getByTestId("shielded-quote-total")).toContainText("0.001412");
     await expect(page.getByTestId("shielded-quote-gain")).toContainText("0.0009 ");
     // Every fee the quote reports is shown, and the debit reconciles with the credit.
-    await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.00001 ");
+    await expect(page.getByTestId("shielded-quote-fee")).toContainText("0.000412 ");
     await expect(page.getByTestId("shielded-quote-pool-fee")).toContainText("0.0001 ");
     const amountOf = async (id: string) => Math.round(parseFloat(((await page.getByTestId(id).textContent()) ?? "").replace(/[^0-9.]/g, "")) * 1e8);
     expect(await amountOf("shielded-quote-total")).toBe(
@@ -1337,9 +1337,9 @@ test.describe("Shielded", () => {
     await expect(page.getByTestId("shielded-fee-warning")).toHaveCount(0);
     // Between a tenth and a half it says how much, not "most".
     await page.getByTestId("shielded-back").click();
-    await page.getByTestId("transfer-amount").fill("0.001");
+    await page.getByTestId("transfer-amount").fill("0.004");
     await page.getByTestId("transfer-continue").click();
-    await expect(page.getByTestId("shielded-fee-warning")).toHaveText("Fees are 11% of this amount.");
+    await expect(page.getByTestId("shielded-fee-warning")).toHaveText("Fees are 12% of this amount.");
   });
 
   test("Move to Dash wallet pays out, and shows in Activity", async ({ page }) => {
@@ -1388,7 +1388,7 @@ test.describe("Shielded", () => {
       for (const route of ["coreToShielded", "shieldedToCore"] as const) {
         await openTransfer(page, route);
         await expect(page.getByTestId("transfer-unavailable")).toHaveText("Shielded is still syncing. Try again when it finishes.");
-        await expect(page.getByTestId("transfer-amount")).toBeDisabled();
+        await expect(page.getByTestId("transfer-amount")).toBeEnabled();
         await waits(["transfer-max", "transfer-continue"]);
         if (route === "shieldedToCore") await shot(page, `${theme}-shielded-syncing-disabled`);
         await page.getByTestId("transfer-cancel").click();

@@ -51,6 +51,7 @@ mod errors;
 mod flows;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
+mod grant_terms;
 mod identity;
 mod identity_reads;
 mod identity_writes;
@@ -65,7 +66,9 @@ pub mod keys_policy;
 #[cfg(test)]
 mod known_wallets_tests;
 pub mod lease;
-mod lock_inputs;
+#[cfg(test)]
+mod lock_fee_regtest_tests;
+pub(crate) mod lock_inputs;
 mod marketplace;
 pub(crate) mod money_gate;
 #[cfg(test)]
@@ -183,6 +186,7 @@ mod topup_tests;
 pub(crate) mod trust;
 #[cfg(test)]
 mod trust_tests;
+mod unconfirmed;
 mod unfinished;
 pub(crate) mod unfinished_auto;
 #[cfg(test)]
@@ -228,6 +232,7 @@ pub use flows::{
     BudgetPurpose, BudgetView, DispatchResolution, DispatchResolved, DispatchState, FlowKind,
     GrantAction, GrantRequest, LeaseStateView, LeaseView, ParkReason, PendingDispatch, RevokeCause,
 };
+pub use grant_terms::PlatformPayment;
 pub use identity::{
     FoundBy, FoundIdentity, IdentityDetail, IdentityKeyInfo, IdentityRefresh, IdentitySummary,
     KeyPurpose, KeyType, NamesCheck, SecurityLevel,
@@ -244,7 +249,7 @@ pub use names::{
 };
 pub use notifications::{DashPayEvent, EventKind, EventPage, MAX_NEWS};
 pub use old_identity::OldIdentityCheck;
-pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, Waiting};
+pub use payment_sync::{MoveFor, MovePurpose, PaymentSync, ReviewedMove, Waiting};
 pub use payments::{
     ActivityDirection, ActivityFilter, ActivityItem, ActivityPage, ContactPayOutcome,
     ContactPayQuote, Counterparty, LockResolution, PaymentLock, PaymentSource, PayoutState,
@@ -297,6 +302,7 @@ pub use tokens::{
     TokenBalance, TokenDirection, TokenHistory, TokenInfo, TokenSource, TokenTransfer,
     TokenUnreadable,
 };
+pub use unconfirmed::Undelivered;
 pub use unfinished::{
     LockFinish, LockKindId, LockOrigin, RecoverQuote, TransfersReport, UnfinishedLock,
     UnfinishedState, UnfinishedTransfers,

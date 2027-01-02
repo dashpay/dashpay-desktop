@@ -6,6 +6,7 @@
 It needs node, openssl and PyYAML, and no credentials: the key is made here and the stand-in is on 127.0.0.1.
 """
 
+import base64
 import http.server
 import json
 import os
@@ -54,6 +55,12 @@ class Apple:
         self.approved_at_the_last_moment = self.approved_when_out = None
         self.served = set()  # builds that public testers could install at some time
         self.next_faults = {}  # start with the first fault
+        self.testers = []  # of the group behind the public link
+        self.usages = [
+            {"dataPoints": [{"values": {"sessionCount": 4, "crashCount": 1}}, {"values": {"sessionCount": 2}}], "dimensions": {"betaTesters": {"data": "t1"}}},
+            {"dataPoints": [{"values": {"sessionCount": 1}}]}, {"dataPoints": [{"values": {"sessionCount": 0}}]}, {}]
+        self.links = {}
+        self.refusal = {"code": "X", "title": "Try later", "detail": "busy"}
         self.later = None  # (n, build): the build shows up in the nth list of builds from now on
 
     def add(self, number, version="1.0.3", external="READY_FOR_BETA_SUBMISSION", processing="VALID", groups=(), notes=None,
@@ -115,6 +122,21 @@ class Apple:
             if "filter[builds]" in query:
                 groups = [g for g in groups if g["id"] in self.by_id(query["filter[builds]"])["groups"]]
             return 200, {"data": [{"type": "betaGroups", "id": g["id"], "attributes": g} for g in groups]}
+        if "/metrics/" in path and "limit" in query and "groupBy" not in query:
+            return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "A parameter has an invalid value", "detail":
+                                     "The parameter 'limit' can only be used together with 'groupBy' or 'filter' parameters"}]}
+        if path == "/v1/betaGroups/ext/metrics/betaTesterUsages":
+            if query.get("groupBy") != "betaTesters":
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.REQUIRED", "title": "A required parameter was not provided", "detail":
+                                         "The parameter 'groupBy' or 'filter' is required but was not provided"}]}
+            if query.get("period") != "P90D":
+                return 400, {"errors": [{"code": "PARAMETER_ERROR.INVALID", "title": "Another period", "detail": str(query)}]}
+            return 200, {"data": self.usages, "links": self.links if query["limit"] == "200" else {},
+                "included": [{"type": "betaTesters", "id": "t1", "attributes": {"firstName": "Some", "email": "some@example.org"}}]}
+        if path == "/v1/betaGroups/ext/betaTesters":
+            asked = query["fields[betaTesters]"].split(",")
+            return 200, {"data": [{"attributes": {name: t[name] for name in asked if name in t}} for t in self.testers],
+                         "links": self.links if query["limit"] == "200" else {}}
         build = self.by_id(path.split("/")[3])
         if path.endswith("/metrics/betaBuildUsages"):
             return 200, {"data": [{"dataPoints": [{"values": {"installCount": 2, "sessionCount": 5}}, {"values": {"installCount": 1}}]}]}
@@ -200,7 +222,7 @@ class Apple:
                 self.approve(self.approved_by_fault)
             if applied:
                 self.write(method, url.path, body)
-            return status, {"errors": [{"code": "X", "title": "Try later", "detail": "busy"}]}
+            return status, {"errors": [self.refusal]}
         if method == "GET":
             return self.get(url.path, dict(urllib.parse.parse_qsl(url.query)))
         return self.write(method, url.path, body)
@@ -550,15 +572,73 @@ class Testers(Case):
         out = self.asc("preflight")
         self.assertIn("In the group: `1.0.2 (10002001): IN_BETA_TESTING`", out)
         self.assertIn("In review: `1.0.2 (10002003): IN_BETA_REVIEW`", out)
-        self.assertIn("Used: `10002001: 3 installs, 5 sessions`", out)
+        self.assertIn("Used, internal testers included: `10002001: 3 installs, 5 sessions`", out)
+        self.assertIn("Public testers so far: `0 testers, 0 installed it; devices: none`", out)
+        self.assertIn("Public testers in the last 90 days: `2 testers opened it, 7 sessions, 1 crashes`", out)
         self.assertNotIn("Name nobody may rely on", out)
         self.assertEqual(self.apple.writes, [])
 
     def test_one_unreadable_count_hides_no_other(self):
         for number in (10002001, 10002002):
             self.apple.add(number, version="1.0.2", external="IN_BETA_TESTING", groups={"ext"})
-        self.apple.faults = {("GET", "/v1/builds/b10002002/metrics/betaBuildUsages"): [(403, False)]}
-        self.assertIn("Used: `10002002: not readable (403); 10002001: 3 installs, 5 sessions`", self.asc("preflight"))
+        self.apple.faults = {("GET", "/v1/builds/b10002002/metrics/betaBuildUsages"): [(403, False)],
+                             ("GET", "/v1/betaGroups/ext/betaTesters"): [(400, False)]}
+        out = self.asc("preflight")
+        self.assertIn(": `10002002: not readable (403: X: Try later: busy); 10002001: 3 installs, 5 sessions`", out)
+        self.assertIn("Public testers so far: `not readable (400: X: Try later: busy)`", out)
+        self.assertIn("Public testers in the last 90 days: `2 testers opened it, 7 sessions, 1 crashes`", out)
+
+    def test_public_installs_are_counted_by_build_without_names(self):
+        def tester(state, *devices):
+            return {"state": state, "email": "some@example.org", "firstName": "Some", "lastName": "Body",
+                    "appDevices": [{"model": model, "platform": "IOS", "appBuildVersion": build} for model, build in devices]}
+
+        self.apple.testers = [
+            tester("INSTALLED", ("iPhone14_7", "10003005"), ("iPad16,3", "10003005")), tester("INSTALLED", ("iPhone17,1", "10003005")),
+            tester("INSTALLED", ("iPhone 13", "1.0.3 (10003004)")), tester("INSTALLED", ("iPhone 13", None), (None, "10003004")),
+            {"state": "INSTALLED", "appDevices": None}, tester("INSTALLED"), tester("ACCEPTED", ("iPhone 13", "10003005")), {"state": "INVITED"}]
+        out = self.asc("preflight")
+        self.assertIn("Public testers so far: `8 testers, 6 installed it; devices: unknown device with 10003004: 1, no device given: 2, "
+                      "iPhone with an unknown build: 1, iPhone with 10003005: 2, iPhone with 1.0.3 (10003004): 1, iPad with 10003005: 1`", out)
+        self.assertNotRegex(out, "Some|Body|@|iPhone ?1|iPad ?1|t1")
+
+    def test_missing_and_partial_numbers_say_so(self):
+        self.apple.links = {"next": "https://example.org/more"}
+        out = self.asc("preflight")
+        self.assertIn("so far: `of the first 0 testers, ", out)
+        self.assertIn("90 days: `of the first 200: 2 testers opened it, ", out)
+        for usages in ([], [{}], [{"dataPoints": []}]):
+            with self.subTest(usages):
+                self.apple.usages = usages
+                self.assertIn("90 days: `Apple gave no numbers`", self.asc("preflight"))
+        self.apple.usages = [{"dataPoints": [{"values": {"sessionCount": 0}}]}]
+        self.assertIn("0 testers opened it, 0 sessions", self.asc("preflight"))
+
+    def test_apples_reason_is_printed_without_addresses_and_denied_names(self):
+        path = ("GET", "/v1/betaGroups/ext/betaTesters")
+        self.apple.refusal = {"code": "X", "title": "No", "detail": "ask `a.b@example.org`\n::error::now " + "x" * 400}
+        self.apple.faults = {path: [(400, False)]}
+        out = self.asc("preflight")
+        self.assertIn("so far: `not readable (400: X: No: ask (address withheld) ::error::now xxx", out)
+        self.assertNotIn("x" * 300, out)
+        for name in ("Some Body", "Some\nBody", "Some `Body"):
+            with self.subTest(name):
+                self.apple.refusal = {"code": "X", "title": "No", "detail": f"{name} may not"}
+                self.apple.faults = {path: [(403, False)]}
+                out = self.asc("preflight", SIGNING_NAME_DENYLIST="some body")
+                self.assertIn("so far: `not readable (403: the reason contains a denylisted name)`", out)
+                self.assertNotIn("Body", out)
+
+    def test_counts_never_hold_up_or_stop_an_upload(self):
+        self.apple.add(10002001, version="1.0.2", external="IN_BETA_TESTING", groups={"ext"})
+        paths = ("/v1/builds/b10002001/metrics/betaBuildUsages", "/v1/betaGroups/ext/betaTesters", "/v1/betaGroups/ext/metrics/betaTesterUsages")
+        self.apple.faults = {("GET", path): [(503, False)] * 5 for path in paths}
+        self.assertEqual(self.asc("preflight").count("not readable (503: X: Try later: busy)"), 3)
+        self.assertEqual([len(left) for left in self.apple.faults.values()], [4, 4, 4])
+        # Names that are part of ordinary words.
+        self.apple.faults = {}
+        out = self.asc("preflight", SIGNING_NAME_DENYLIST="ester,session")
+        self.assertEqual(out.count(": `contains a denylisted name (value withheld)`"), 3)
 
     def test_denied_names_are_withheld(self):
         self.apple.add(10003001)
@@ -710,6 +790,21 @@ class Workflow(Case):
         self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], "true")
         for name in ("Upload to TestFlight", "Internal and public testers"):
             self.assertEqual(named[name]["if"], "${{ needs.check.outputs.upload == 'true' }}")
+
+    def test_only_reading_changes_nothing(self):
+        doc, named = steps("ios-testflight-testers.yml", "testers")
+        self.assertEqual(doc["on"]["workflow_dispatch"]["inputs"]["only_read"]["default"], "false")
+        step = named["Internal and public testers"]
+        self.assertEqual(step["env"]["MODE"], "${{ inputs.only_read && 'preflight' || 'post' }}")
+        self.apple.add(10003001, external="IN_BETA_TESTING", groups={"ext"})
+        for mode, ok, words in (("preflight", True, "10003001: 3 installs"), ("post", False, "APP_VERSION is not set")):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as temp:
+                done = subprocess.run(["bash", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, timeout=60, env=self.env(
+                    MODE=mode, APP_VERSION="", BUILD_NUMBER="", RUNNER_TEMP=temp, GITHUB_STEP_SUMMARY=f"{temp}/summary",
+                    ASC_PRIVATE_KEY_BASE64=base64.b64encode(KEY.read_bytes()).decode()))
+                self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
+                self.assertIn(words, done.stdout)
+                self.assertEqual((self.apple.writes, os.listdir(temp)), ([], ["summary"]))
 
     def test_a_second_release_run_of_a_tag_uploads_nothing(self):
         doc, _ = steps("ios-testflight.yml", "sign")

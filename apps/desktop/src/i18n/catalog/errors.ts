@@ -102,6 +102,8 @@ export const errors = {
     top_up_pending: "Finish the pending top-up first.",
     out_of_range: "Platform doesn't take this amount.",
     withdrawal_landed: "Your last withdrawal went through after all, so this one didn't.",
+    earlier_withdrawal_unknown: "Nothing was sent now. An earlier withdrawal may have gone through. Check your withdrawals in My profile, then try again.",
+    earlier_unknown: "Nothing was sent now. An earlier withdrawal or transfer may have gone through. Check your balances, then try again.",
     move_pending: "Another Platform transfer is still being confirmed.",
     recipient_invalid: "This isn't a Platform address that can be paid.",
     tip_changed: "Could not confirm where this username receives payments. Choose the recipient again.",
@@ -245,6 +247,8 @@ export const errors = {
     invalid_address: "Enter a Shielded address of this network.",
     insufficient_funds: "Your Shielded balance is too low for this and its fee.",
     shield_pending: "An earlier move to Shielded is still pending.",
+    /** A new payment to a Shielded address is refused for an earlier one, or a move. Nothing of the new one was sent. */
+    earlier_step: "An earlier payment or move into Shielded may have been sent. Open Tools ▸ Repair to settle it first.",
     pool_too_small: "Not enough people use Shielded yet for this. Try again later.",
     too_many_notes: "That's too many Shielded amounts at once. Move a smaller amount first.",
     unrecorded_spend: "A Shielded payment from before the restart may still go through. Check Activity before you pay again.",

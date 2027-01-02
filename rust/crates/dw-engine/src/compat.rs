@@ -3,7 +3,7 @@
 //! SQLite descriptor `wallet.dat`, HD seed, `listdescriptors`) and writing
 //! files dash-qt imports (dumpwallet, `importdescriptors` JSON).
 //!
-//! Every import goes through [`NetworkSession::import_secret_with`], so the
+//! Every import goes through [`NetworkSession::import_secret_with_state`], so the
 //! seed is in the vault and read back before the wallet is registered. A
 //! phrase from a Dash Core file is always derived with Core's BIP39 rules
 //! (weak checksum, no NFKD, salt cut at 256 bytes) and checked against the
@@ -1459,17 +1459,32 @@ impl NetworkSession {
     }
 }
 
-/// Creates `dest` (failing `AlreadyExists` if it exists) with mode 0600, and
-/// writes and syncs `bytes`. A failed write removes the partial file.
+/// Creates `dest` (failing `AlreadyExists` if it exists), its owner's alone, and
+/// writes and syncs `bytes`, a sealed backup. A failed write removes the partial
+/// file.
+fn write_new_sealed_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_synced(dw_fs::create_new_sealed(dest)?, dest, bytes)
+}
+
+/// [`write_new_sealed_io`] for keys in the clear, which a drive that does not keep
+/// them its owner's alone does not get ([`dw_fs::create_new_private`]).
 fn write_new_private_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(dest)?;
+    write_synced(dw_fs::create_new_private(dest)?, dest, bytes)
+}
+
+/// [`write_new_sealed_io`] for a backup that the user takes elsewhere.
+/// Windows names a user by this installation of it, so after another one only an
+/// administrator could open a file that is theirs: it takes its folder's access
+/// there, and its passphrase protects it.
+fn write_new_portable_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let f = (std::fs::OpenOptions::new().write(true).create_new(true)).open(dest)?;
+    #[cfg(not(windows))]
+    let f = dw_fs::create_new_sealed(dest)?;
+    write_synced(f, dest, bytes)
+}
+
+fn write_synced(mut f: std::fs::File, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
         drop(f);
         let _ = std::fs::remove_file(dest);
@@ -1478,12 +1493,50 @@ fn write_new_private_io(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` to a hidden staging file beside `dest` (mode 0600, named
-/// after `tag`), syncs it and only then gives it the name `dest`, failing
-/// `AlreadyExists` if that exists: a stop mid-write leaves nothing at
-/// `dest`.
-pub(crate) fn publish_new_private(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<()> {
-    publish_staged(&staging_path(dest, tag)?, dest, bytes)
+/// Writes a sealed backup to a hidden staging file beside `dest`, where the user
+/// chose ([`write_new_portable_io`]; named after `tag`), syncs it, reads it back
+/// and only then gives it the name `dest`, failing `AlreadyExists` if that
+/// exists: a stop mid-write leaves nothing at `dest`.
+pub(crate) fn publish_portable(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<()> {
+    let staging = staging_path(dest, tag)?;
+    write_new_portable_io(&staging, bytes)?;
+    staged_holds(&staging, bytes)?;
+    publish_only(&staging, dest, hard_link)
+}
+
+/// Checks that the file at `path` reads back as `want`. What is read may be keys
+/// in the clear, so it is read in parts, into memory that is wiped.
+fn holds(path: &Path, want: &[u8]) -> std::io::Result<()> {
+    let differs = || std::io::Error::other("a file does not hold what was written to it");
+    let mut file = dw_fs::open_regular_read(path)?;
+    let mut part = Zeroizing::new([0u8; 8192]);
+    let mut rest = want;
+    loop {
+        let n = match std::io::Read::read(&mut file, &mut part[..]) {
+            Ok(0) if rest.is_empty() => return Ok(()),
+            Ok(0) => return Err(differs()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        rest = rest.strip_prefix(&part[..n]).ok_or_else(differs)?;
+    }
+}
+
+/// The staging file of `dest` (`tag`) with `bytes`, for [`publish_written`].
+pub(crate) fn stage_private(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<PathBuf> {
+    let staging = staging_path(dest, tag)?;
+    write_new_sealed_io(&staging, bytes)?;
+    staged_holds(&staging, bytes)?;
+    Ok(staging)
+}
+
+/// [`holds`] of a staging file; one that does not goes, before anything has its
+/// name: a drive that reads everything back wrong keeps none of them.
+fn staged_holds(staging: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    holds(staging, bytes).inspect_err(|_| {
+        let _ = std::fs::remove_file(staging);
+    })
 }
 
 /// Puts `bytes` in place of the file `dest`, which must still hold `was`: a
@@ -1498,17 +1551,7 @@ pub(crate) fn replace_private(
 ) -> std::io::Result<()> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     let staging = staging_path(dest, tag)?;
-    let holds = |path: &Path, want: &[u8]| {
-        let mut found = Vec::with_capacity(want.len());
-        std::io::Read::read_to_end(&mut dw_fs::open_regular_read(path)?, &mut found)?;
-        if found == want {
-            return Ok(());
-        }
-        Err(std::io::Error::other(
-            "a file changed while it was replaced",
-        ))
-    };
-    write_new_private_io(&staging, bytes)?;
+    write_new_sealed_io(&staging, bytes)?;
     let replaced = holds(&staging, bytes)
         .and_then(|()| sync_dir(dir))
         .and_then(|()| holds(dest, was))
@@ -1584,13 +1627,16 @@ pub(crate) fn is_staging_name(name: &str, tag: &str) -> bool {
         })
 }
 
-/// [`publish_new_private`] through `staging`. Its result covers the folder's
-/// sync, so `Ok` means the name is durable. A staging file it could not
-/// delete after the publish fails it too, the error naming the file.
+/// Gives `dest` its `bytes` through a `staging` file, its owner's alone. Its
+/// result covers the folder's sync, so `Ok` means the name is durable. A staging
+/// file it could not delete after the publish fails it too, the error naming
+/// the file.
 fn publish_staged(staging: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    publish_staged_with(staging, dest, bytes, |from, to| {
-        std::fs::hard_link(from, to)
-    })
+    publish_staged_with(staging, dest, bytes, hard_link)
+}
+
+fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)
 }
 
 fn publish_staged_with(
@@ -1599,13 +1645,44 @@ fn publish_staged_with(
     bytes: &[u8],
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let dir = staging.parent().unwrap_or(Path::new("."));
     write_new_private_io(staging, bytes)?;
+    staged_holds(staging, bytes)?;
+    publish_only(staging, dest, link)
+}
+
+/// [`publish_written_with`] of a staging file that is for no other name.
+fn publish_only(
+    staging: &Path,
+    dest: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let published = publish_written_with(staging, dest, link);
+    if matches!(&published, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+        let _ = std::fs::remove_file(staging);
+    }
+    published
+}
+
+/// Gives a staging file ([`stage_private`]) the name `dest`. Where that is
+/// taken (`AlreadyExists`) it stays, for another name or to be deleted; any
+/// other failure deletes it.
+pub(crate) fn publish_written(staging: &Path, dest: &Path) -> std::io::Result<()> {
+    publish_written_with(staging, dest, hard_link)
+}
+
+fn publish_written_with(
+    staging: &Path,
+    dest: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let dir = staging.parent().unwrap_or(Path::new("."));
     let moved = publish_fault(dir).and_then(|()| move_new_with(staging, dest, &link));
     let left = match moved {
         Ok(left) => left,
         Err(e) => {
-            let _ = std::fs::remove_file(staging);
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(staging);
+            }
             return Err(e);
         }
     };
@@ -2531,6 +2608,47 @@ mod tests {
             let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+        #[cfg(windows)]
+        dw_fs::check_owner_only(&f).unwrap();
+    }
+
+    /// An automatic backup, and one put in the place of a file that others may
+    /// read, are the user's alone. One the user saves is readable wherever they
+    /// take it.
+    #[cfg(windows)]
+    #[test]
+    fn backups_are_the_users_alone_on_windows() {
+        let dir = dw_testutil::private_tempdir();
+        let (new, open) = (dir.path().join("a.dwbackup"), dir.path().join("b.dwbackup"));
+        publish_written(&stage_private(&new, b"new", "tag").unwrap(), &new).unwrap();
+        dw_fs::check_owner_only(&new).unwrap();
+        let saved = dir.path().join("c.dwbackup");
+        publish_portable(&saved, b"new", "tag").unwrap();
+        assert!(dw_fs::check_owner_only(&saved).is_err());
+        std::fs::write(&open, b"old").unwrap();
+        assert!(dw_fs::check_owner_only(&open).is_err());
+        replace_private(&open, b"old", b"new", "tag").unwrap();
+        dw_fs::check_owner_only(&open).unwrap();
+
+        // Open in another program, or read-only: the old one stays whole, and nothing else.
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let mut shared = std::fs::OpenOptions::new();
+        let reader = (shared.read(true).share_mode(FILE_SHARE_READ)).open(&open);
+        assert!(replace_private(&open, b"new", b"newer", "tag").is_err());
+        drop(reader.unwrap());
+        let mut read_only = std::fs::metadata(&open).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&open, read_only).unwrap();
+        assert!(replace_private(&open, b"new", b"newer", "tag").is_err());
+        assert_eq!(std::fs::read(&open).unwrap(), b"new");
+        let mut left = names(dir.path());
+        left.sort();
+        assert_eq!(left, ["a.dwbackup", "b.dwbackup", "c.dwbackup"]);
+        let mut writable = std::fs::metadata(&open).unwrap().permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
+        writable.set_readonly(false);
+        std::fs::set_permissions(&open, writable).unwrap();
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -2546,9 +2664,9 @@ mod tests {
     fn a_publish_replaces_no_file_and_leaves_no_temporary_file() {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join("out.dwbackup");
-        publish_new_private(&f, b"x", "t").unwrap();
+        publish_portable(&f, b"x", "t").unwrap();
         assert_eq!(
-            publish_new_private(&f, b"y", "t").unwrap_err().kind(),
+            publish_portable(&f, b"y", "t").unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
@@ -2558,6 +2676,26 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
+        }
+    }
+
+    /// A staging file that does not read back as it was written is deleted,
+    /// however often that happens.
+    #[test]
+    fn a_staging_file_that_reads_back_wrong_goes() {
+        let dir = dw_testutil::private_tempdir();
+        let staging = staging_path(&dir.path().join("out.dwbackup"), "t").unwrap();
+        // Of several parts, and cut, longer and changed near its end.
+        let written: Vec<u8> = (0..20_000u32).map(|n| n as u8).collect();
+        let mut longer = written.clone();
+        longer.push(0);
+        let mut changed = written.clone();
+        changed[19_000] ^= 1;
+        for wrong in [&written[..19_999], &longer[..], &changed[..], &[][..]] {
+            write_new_private_io(&staging, &written).unwrap();
+            staged_holds(&staging, &written).unwrap();
+            assert!(staged_holds(&staging, wrong).is_err());
+            assert!(names(dir.path()).is_empty());
         }
     }
 
@@ -2603,7 +2741,7 @@ mod tests {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join(format!("{}.dwbackup", "w".repeat(231)));
         assert_eq!(f.file_name().unwrap().len(), 240);
-        publish_new_private(&f, b"x", "dash-wallet-backup").unwrap();
+        publish_portable(&f, b"x", "dash-wallet-backup").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
         assert_eq!(names(dir.path()).len(), 1);
     }
@@ -2636,7 +2774,7 @@ mod tests {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join("out.dwbackup");
         dw_appdb::fault::arm(dir.path(), "backup.publish", dw_appdb::fault::Stage::After);
-        assert!(publish_new_private(&f, b"x", "t").is_err());
+        assert!(publish_portable(&f, b"x", "t").is_err());
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
         assert_eq!(names(dir.path()), ["out.dwbackup"]);
     }
@@ -2721,9 +2859,9 @@ mod tests {
         let dir = dw_testutil::private_tempdir();
         let f = dir.path().join("out.dwbackup");
         dw_appdb::fault::arm(dir.path(), "backup.publish", dw_appdb::fault::Stage::Before);
-        assert!(publish_new_private(&f, b"x", "t").is_err());
+        assert!(publish_portable(&f, b"x", "t").is_err());
         assert!(names(dir.path()).is_empty());
-        publish_new_private(&f, b"x", "t").unwrap();
+        publish_portable(&f, b"x", "t").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"x");
     }
 

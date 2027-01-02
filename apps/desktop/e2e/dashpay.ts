@@ -111,7 +111,7 @@ export async function mixedJoin(page: Page, phone: boolean) {
     f.emit({ kind: "balances", network: f.world.launch.network.dirName, walletId: wallet.summary.walletId, balances: wallet.summary.balances });
     return [wallet.coins.length, coin.amount, coin.coinjoinDenominated, coin.coinjoinRounds, coin.coinjoinAccount];
   });
-  expect(output).toEqual([1, 10_000_100 - 192, false, null, false]);
+  expect(output).toEqual([1, 10_000_100 - 19_200, false, null, false]);
   await expect(page.getByTestId("join-create")).toBeEnabled();
   await page.getByTestId("join-create").click();
   if (!phone) await page.getByTestId("privacy-without").click();
@@ -147,6 +147,17 @@ export async function setShielded(page: Page, world: Record<string, unknown>) {
     f.world.pending.shielded = { ...f.world.pending.shielded!, ...w };
     f.emit({ kind: "eventsOverflowed" } as never);
   }, world);
+}
+
+/** The main wallet's Dash as `count` coins of 60,000 duffs, each spendable. */
+export async function splitDash(page: Page, count: number) {
+  await setDash(page, count * 60_000);
+  await page.evaluate((count) => {
+    const f = window.__dwFixture!;
+    const w = f.world.wallets[0];
+    w.coins = Array.from({ length: count }, (_, vout) => ({ ...w.coins[0], outpoint: { ...w.coins[0].outpoint, vout }, amount: 60_000 }));
+    f.emit({ kind: "balances", walletId: w.summary.walletId, network: f.world.launch.network.dirName, balances: w.summary.balances! });
+  }, count);
 }
 
 /** The Dash wallet holds `duffs` alone: spendable, still confirming as a payment that arrives, or locked. */

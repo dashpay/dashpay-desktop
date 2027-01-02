@@ -609,28 +609,30 @@ describe("Move mixed coins, the flow's edges", () => {
 // The card follows the CoinJoin account's free or held coins, not its denominations.
 describe("the move card", () => {
   const status = (coinjoinAccount: number, extra: Partial<CoinJoinStatus["balances"]> = {}) =>
-    ({ unavailable: null, balances: { anonymizable: 0, denominated: 0, normalizedAnonymized: 0, fullyMixed: 0, mixableUnfinished: 0, coinjoinAccount, heldFromMixing: 0, ...extra } }) as unknown as CoinJoinStatus;
+    ({ unavailable: null, balances: { anonymizable: 0, denominated: 0, normalizedAnonymized: 0, fullyMixed: 0, mixableUnfinished: 0, coinjoinAccount, coinjoinMovable: coinjoinAccount, heldFromMixing: 0, heldReturnable: 0, ...extra } }) as unknown as CoinJoinStatus;
   const idle = { open: false, running: false, step: "plan" as const };
 
   it("shows for a collateral alone, a consolidated output, held coins alone, and after a restart", () => {
     expect(showsMoveCard(status(40_000), idle)).toBe(true);
     expect(showsMoveCard(status(3_000_000_000), idle)).toBe(true);
     // Held legacy or hand-off coins with zero free CoinJoin coins must still show the card.
-    expect(showsMoveCard(status(0, { heldFromMixing: 10_000_100 }), idle)).toBe(true);
-    expect(showsMoveCard(status(0, { heldFromMixing: 40_000 }), idle)).toBe(true);
+    expect(showsMoveCard(status(0, { heldFromMixing: 10_000_100, heldReturnable: 10_000_100 }), idle)).toBe(true);
+    expect(showsMoveCard(status(0, { heldFromMixing: 40_000, heldReturnable: 40_000 }), idle)).toBe(true);
     // A fresh app: no flow kept, the account's coins are what counts.
     resetMoveMixed();
     resetReturnToCore();
     expect(showsMoveCard(status(3_000_000_000), new MoveMixedFlow({} as MoveMixedApi, W))).toBe(true);
-    expect(showsMoveCard(status(0, { heldFromMixing: 10_000_100 }), new MoveMixedFlow({} as MoveMixedApi, W), new ReturnToCoreFlow({} as ReturnToCoreApi, W))).toBe(true);
+    expect(showsMoveCard(status(0, { heldFromMixing: 10_000_100, heldReturnable: 10_000_100 }), new MoveMixedFlow({} as MoveMixedApi, W), new ReturnToCoreFlow({} as ReturnToCoreApi, W))).toBe(true);
   });
 
   it("hides when the account holds nothing free or held, unless a move or return runs or waits", () => {
     expect(showsMoveCard(status(0, { denominated: 0 }), idle)).toBe(false);
+    // Coins that cost as much to move as they bring stay, and nothing is offered for them.
+    expect(showsMoveCard(status(10_000, { coinjoinMovable: 0, heldFromMixing: 10_000, heldReturnable: 0 }), idle)).toBe(false);
     expect(showsMoveCard(status(0), { ...idle, step: "done" })).toBe(true);
     expect(showsMoveCard(status(0), idle, { ...idle, step: "done" })).toBe(true);
     expect(showsMoveCard({ ...status(40_000), unavailable: { kind: "watchOnly" } } as CoinJoinStatus, idle)).toBe(false);
-    expect(showsMoveCard({ ...status(0, { heldFromMixing: 10_000_100 }), unavailable: { kind: "watchOnly" } } as CoinJoinStatus, idle)).toBe(false);
+    expect(showsMoveCard({ ...status(0, { heldFromMixing: 10_000_100, heldReturnable: 10_000_100 }), unavailable: { kind: "watchOnly" } } as CoinJoinStatus, idle)).toBe(false);
   });
 });
 

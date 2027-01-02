@@ -42,7 +42,7 @@ pub(super) struct Out {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub(super) enum Answer {
+pub(crate) enum Answer {
     /// Marked sent; no answer is stored yet.
     Asked,
     /// It ended without one.
@@ -57,6 +57,16 @@ pub(super) enum Answer {
     /// A version without this entry marked it sent. The wallet had read the
     /// chain to `read_to` when this one first looked.
     Earlier { read_to: u32 },
+}
+
+/// What an answer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// A hand-off, as it begins, goes on or ends: nothing of it takes back that a
+    /// block had the transaction.
+    HandOff,
+    /// The blocks and locks the wallet knows of.
+    Chain,
 }
 
 /// `acceptEarlier` as 1.0.3's candidates wrote it into the record.
@@ -162,6 +172,76 @@ fn move_out(
     Ok(())
 }
 
+/// The keys (hex) that the second steps of `wallet`'s two-step payments are bound to,
+/// each with its payment's id.
+pub(crate) fn step_keys(
+    db: &AppDb,
+    wallet: WalletId,
+) -> dw_appdb::Result<std::collections::HashMap<String, String>> {
+    let rows = db.settings_with_prefix_lossy(&wallet.to_string(), ROUTE_PREFIX)?;
+    Ok((rows.iter())
+        .filter_map(|(key, _)| key.get(ROUTE_PREFIX.len()..))
+        .map(|id| (hex::encode(route_key(wallet, id)), id.to_owned()))
+        .collect())
+}
+
+/// The settings that a sent mark is, each with its value.
+type SentRows = Vec<(String, Option<String>)>;
+
+/// The transaction bound to the key `invoice` (hex) of one of `wallet`'s two-step
+/// payments, while that is marked sent, and the rows that say so, as far as they read.
+pub(super) fn sent_step(
+    db: &AppDb,
+    wallet: WalletId,
+    invoice: &str,
+) -> dw_appdb::Result<Option<(dashcore::Txid, SentRows)>> {
+    use crate::tx_actions::{INVOICE_TX_PREFIX, SENT_PREFIX, SENT_TX_PREFIX, has_sent_mark};
+    let scope = wallet.to_string();
+    let rows = db.settings_with_prefix_lossy(&scope, INVOICE_TX_PREFIX)?;
+    let bound = (rows.iter())
+        .find(|(_, value)| value.as_deref() == Some(invoice))
+        .and_then(|(key, _)| key.get(INVOICE_TX_PREFIX.len()..)?.parse().ok());
+    let Some(txid) = bound else {
+        return Ok(None);
+    };
+    if !has_sent_mark(db, wallet, txid)? {
+        return Ok(None);
+    }
+    let mut sent = Vec::new();
+    for prefix in [SENT_PREFIX, SENT_TX_PREFIX] {
+        let key = format!("{prefix}{txid}");
+        match db.setting_kept(&scope, &key)? {
+            Some(Some(value)) => sent.push((key, Some(value))),
+            Some(None) => {}
+            None => sent.push((key, None)),
+        }
+    }
+    Ok(Some((txid, sent)))
+}
+
+/// The transaction of the second step that the setting `key`, with its `value`, says was
+/// handed over.
+pub(crate) fn step_handed_over(key: &str, value: &str) -> Option<String> {
+    key.strip_prefix(MORE_PREFIX)?;
+    Some(read(key, Some(value)).out?.txid)
+}
+
+/// What is kept of the answer to `txid`, the second step of the two-step payment `id`.
+pub(crate) fn step_answer(
+    db: &AppDb,
+    wallet: WalletId,
+    id: &str,
+    txid: dashcore::Txid,
+) -> dw_appdb::Result<Option<Answer>> {
+    let key = more_key(id);
+    let more = read(
+        &key,
+        db.setting_lossy(&wallet.to_string(), &key)?.as_deref(),
+    );
+    let out = more.out.filter(|out| out.txid == txid.to_string());
+    Ok(out.map(|out| out.answer))
+}
+
 /// The write that goes with the sent mark of `txid` under `invoice`, or with
 /// its removal: none unless `invoice` is the key of one of the wallet's
 /// two-step payments.
@@ -190,6 +270,49 @@ pub(super) fn mark_write(
     Ok(Some((key, value)))
 }
 
+/// Stores what is known of the hand-off of `txid`, the transaction bound to the route `id`
+/// of `wallet`.
+pub(super) fn store_answer(
+    db: &AppDb,
+    (wallet, id, txid): (WalletId, &str, String),
+    answer: Answer,
+    by: By,
+) -> dw_appdb::Result<()> {
+    let scope = wallet.to_string();
+    let (record, key) = (format!("{ROUTE_PREFIX}{id}"), more_key(id));
+    if db.setting(&scope, &record)?.is_none() {
+        return Ok(());
+    }
+    for _ in 0..CHANGED_MEANWHILE {
+        let old = db.setting(&scope, &key)?;
+        let mut more = read(&key, old.as_deref());
+        let noted = more.out.as_ref().filter(|out| out.txid == txid);
+        let stays = match noted.map(|out| out.answer) {
+            // What the network took stays taken, whatever ends late.
+            Some(Answer::Taken) => matches!(answer, Answer::Asked | Answer::Unknown),
+            Some(Answer::Mined { .. }) => by == By::HandOff,
+            _ => false,
+        };
+        if stays {
+            return Ok(());
+        }
+        more.out = Some(Out {
+            txid: txid.clone(),
+            answer,
+        });
+        let value = write(&more);
+        if db.set_scoped_settings_if_durable(
+            Some((&scope, &key, old.as_deref())),
+            &[(&scope, &key, value.as_deref())],
+        )? {
+            return Ok(());
+        }
+    }
+    Err(dw_appdb::AppDbError::Invalid(
+        "a two-step payment's entry kept changing".into(),
+    ))
+}
+
 impl NetworkSession {
     pub(super) async fn route_more(
         &self,
@@ -201,50 +324,18 @@ impl NetworkSession {
             .await
     }
 
-    /// Stores what is known of the hand-off of `txid`, the transaction bound
-    /// to the route `id`.
+    /// [`store_answer`] of the transaction bound to the route `id`.
     pub(super) async fn route_note_answer(
         &self,
         wallet: WalletId,
         id: &str,
         txid: &str,
         answer: Answer,
+        by: By,
     ) -> Result<(), EngineError> {
-        let (scope, id, txid) = (wallet.to_string(), id.to_owned(), txid.to_owned());
-        self.appdb_op(move |db| {
-            let (record, key) = (format!("{ROUTE_PREFIX}{id}"), more_key(&id));
-            if db.setting(&scope, &record)?.is_none() {
-                return Ok(());
-            }
-            for _ in 0..CHANGED_MEANWHILE {
-                let old = db.setting(&scope, &key)?;
-                let mut more = read(&key, old.as_deref());
-                // What the network took stays taken, whatever ends late.
-                let taken = Out {
-                    txid: txid.clone(),
-                    answer: Answer::Taken,
-                };
-                let late = matches!(answer, Answer::Asked | Answer::Unknown);
-                if late && more.out.as_ref() == Some(&taken) {
-                    return Ok(());
-                }
-                more.out = Some(Out {
-                    txid: txid.clone(),
-                    answer,
-                });
-                let value = write(&more);
-                if db.set_scoped_settings_if_durable(
-                    Some((&scope, &key, old.as_deref())),
-                    &[(&scope, &key, value.as_deref())],
-                )? {
-                    return Ok(());
-                }
-            }
-            Err(dw_appdb::AppDbError::Invalid(
-                "a two-step payment's entry kept changing".into(),
-            ))
-        })
-        .await
+        let (id, txid) = (id.to_owned(), txid.to_owned());
+        self.appdb_op(move |db| store_answer(db, (wallet, &id, txid), answer, by))
+            .await
     }
 
     /// Notes that an earlier version sent `txid`, and up to where the wallet

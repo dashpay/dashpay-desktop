@@ -17,6 +17,7 @@ import { messageTable, t } from "../i18n";
 import { platformAmount as formatPlatformAmount } from "./profile";
 import { COPY, withTable } from "./status";
 import { platformHoldText } from "../api/platformHold";
+import { quotedAmount } from "../platform/quotedAmount";
 import { outsideShieldedSpend, shieldedSettled } from "../shielded/flow";
 import { isRescanFirst, RESCAN_HOLD_TEXT } from "../app/rescanHold";
 
@@ -208,6 +209,8 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
       return t("dashpay.topUp.error.signer");
     case "platform.grant_exceeded":
       return t("dashpay.topUp.error.grantExceeded");
+    case "credits.coins_changed":
+      return t("transfer.maxChanged");
     case "invalid_argument": {
       // The advice, where there is some: a payment takes at most 50 coins.
       return errorMessage(e, t("dashpay.topUp.error.stoppedWith", { code: e.code }));
@@ -219,7 +222,7 @@ export function topUpErrorText(e: unknown, amount: (duffs: number) => string, di
 
 /** T8: Back is offered when another amount may pass (D17). */
 export const amountCanChange = (e: unknown) =>
-  hasCode(e, "credits.funding_insufficient") || hasCode(e, "credits.below_minimum") || hasCode(e, "platform.grant_exceeded") || hasCode(e, "credits.quote_changed");
+  hasCode(e, "credits.funding_insufficient") || hasCode(e, "credits.below_minimum") || hasCode(e, "platform.grant_exceeded") || hasCode(e, "credits.quote_changed") || hasCode(e, "credits.coins_changed");
 
 /** T8: the refusal routes to Tools ▸ Repair (D16). */
 export const routesToRepair = (e: unknown) => hasCode(e, "platform.broadcast_unknown") || isRescanFirst(e);
@@ -563,12 +566,13 @@ export class TopUpFlow extends Model {
   }
 
   /** Confirm & pay from Platform: the quote's grant, then `top_up_from_platform` of the quoted
-   * credits, Max included, with the quote's input 0 (the fee source and its claim), so the engine
+   * credits, Max as the quote showed it, with the quote's input 0 (the fee source and its claim), so the engine
    * credits what Confirm showed and takes the fee as it showed, or refuses. */
   async payFromPlatform({ credits, grant, inputs }: Pick<TopUpFromPlatformQuote, "credits" | "grant" | "inputs">): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
     const { identity } = this;
+    const asked: WithdrawAmount = this.source === "platform" && this.duffs === null ? { kind: "all" } : { kind: "credits", credits };
     if (this.running || this.rowRunning !== null || identity === null || (this.source !== "platform" && this.shieldedPhase !== "platformTopUp")) return;
     let ran = false;
     this.running = true;
@@ -580,7 +584,7 @@ export class TopUpFlow extends Model {
         ran = true;
         this.step = "running";
         this.changed();
-        return this.api.creditsTopUpFromPlatform(this.walletId, identity, { kind: "credits", credits }, inputs[0] ?? null, g.id);
+        return this.api.creditsTopUpFromPlatform(this.walletId, identity, quotedAmount(asked, credits, grant), inputs[0] ?? null, g.id);
       }, undefined, undefined, named);
       if (got) {
         this.platformOutcome = got.value;

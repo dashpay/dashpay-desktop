@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { places } from "../alsoInCore";
 import { JOIN_STATES } from "../joinStates";
 import { EARLIER_STATES, saidNotArrived } from "../earlierPayment";
 import { FINISH_STATES } from "../finishReview";
@@ -8,7 +9,7 @@ import { OLD_IDENTITY_STEPS } from "../oldIdentity";
 import { PAYMENT_QUESTIONS } from "../paymentQuestions";
 import { TAKEOVER_STEPS } from "../takeoverSteps";
 import { expect, test, type Page } from "./base";
-import { fromMore, openPhone, settle } from "./phone";
+import { confirmPrompt, fromMore, openPhone, settle } from "./phone";
 import { authorize, dashArrived, sendFromDash } from "../helpers";
 import { enterPin } from "./pin";
 import { navigate, ROUTES, type Case } from "./routeCases";
@@ -24,7 +25,7 @@ const { "search-waits-add-contact": _, ...PHONE_WAIT_STATES } = WAIT_STATES;
 // size too. DW_LANG_SHOTS=<dir> also writes <dir>/{phone,narrow}/<state>/<project>-<lang>.png.
 
 /** Repair with an "Add from Dash wallet" whose own payment is recorded and in no block, or stopped. */
-const stuckAdd = (name: string, state: "recorded" | "stopped" | "uncounted", then?: (p: Page) => Promise<void>): Case => ({
+const stuckAdd = (name: string, state: "recorded" | "stopped" | "uncounted" | "abandonable", then?: (p: Page) => Promise<void>): Case => ({
   name,
   scenario: "coinjoin-move",
   open: async (p) => {
@@ -80,10 +81,12 @@ const changeUnclear = (name: string, extra: string, row: string, sheet: string, 
 
 // Sheets with words of their own that no route opens.
 const SHEETS: Case[] = [
+  ...Object.entries(places((p, tab) => fromMore(p, `settings-${tab}`), (p) => confirmPrompt(p, "settings-export-passphrase"))).map(([name, { scenario, go }]): Case => ({ name: `also-in-core-${name}`, scenario, open: async (p) => void (await go(p)) })),
   stuckAdd("repair-own-payment", "recorded"),
   stuckAdd("stop-payment", "recorded", async (p) => void (await p.getByTestId("repair-resolve-paddr/0/funding").tap(), await p.getByTestId("repair-confirm").waitFor())),
   stuckAdd("repair-payment-stopped", "stopped"),
   stuckAdd("repair-coins-uncounted", "uncounted"),
+  stuckAdd("repair-spend-abandonable", "abandonable"),
   paySync("checking"),
   paySync("stopped"),
   paySync("rescanInterrupted"),

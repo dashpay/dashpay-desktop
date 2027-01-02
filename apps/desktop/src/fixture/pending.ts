@@ -9,15 +9,15 @@ import type { CommandArgs } from "../api/generated/commands";
 import { PLATFORM_ADDRESS_SENDS } from "../platform/mainnetOff";
 import { EXP, experimentalOverride, isExperimentalEnabled } from "../settings/experimental";
 import { heldExitOp, isHeldCancel, isHeldOp, isHeldSend } from "../platform/move";
-import { classifyAddress, fundingHeld, isAssetLockSpendable, moveCoreBalance, refusesFunding } from "./send";
-import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
+import { classifyAddress, fundingHeld, moveCoreBalance, paysALock, refusesFunding } from "./send";
+import { authorizeSet, checkGrant, HANDLERS, landHeldTopUp, openedNetwork, payeeOfPayout, payoutOnContact, refuseUnsynced, requireNamed, restoredNetwork, useGrant, wallet, type Ctx } from "./handlers";
 import { applyFund, CREDITS_PER_DUFF, FUND_FEE_CREDITS, FUND_MIN_DUFFS, fundCredits, newRecoveryWorld, RECOVERY_HANDLERS, REMAINDER_HANDLERS, type RecoveryWorld } from "./recovery";
 import { SHIELD_LOCK_INPUTS } from "./coinjoin";
 import { coreMaxPlan, lockInputs, newShieldedWorld, SHIELDED_HANDLERS, admitPayee, gateUnrecorded, withConfirmed, shieldedPayout, shieldedPayoutQuote, type ShieldedWorld } from "./shielded";
 import { SEND_ROUTE_HANDLERS } from "./sendRoute";
 import { restarted } from "./registration";
 import { buildWorld, startOverInNewFolder, type World } from "./scenarios";
-import { FIXTURE_NOW } from "./wallet";
+import { FIXTURE_NOW, LOCK_FEE_DUFFS } from "./wallet";
 import { restoreFailure, STORE_SCREENS, storeRefusedError, storeRestoreError } from "./errors";
 import { FIXTURE_DATA_DIR } from "./settings";
 import { arriveLater, incomingOf } from "./incoming";
@@ -61,9 +61,6 @@ export type ResumeResult = "done" | "needsGrant";
 
 /** The step of the add `fundUnknown` leaves possibly sent. */
 export const FUND_STEP = "paddr/0/funding";
-
-/** The Core fee bound of the lock, in duffs. */
-const FUND_LOCK_FEE_DUFFS = 1_000;
 
 /** What the next `platform_send` comes to: proved, unanswered (`pending`), failed by height (it may
  * still land), or refused by Platform. */
@@ -129,7 +126,7 @@ export interface PlatformWorld {
   nextFund: FundResult;
   /** An add's payment may have been sent: the next ones are refused `platform.broadcast_unknown` until
    * Repair settles it. */
-  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted";
+  fundUnknown?: boolean | "recorded" | "stopped" | "uncounted" | "abandonable";
   /** An add left waiting for its proof gets it this long after (ms): it turns ready. */
   fundProofAfterMs?: number;
   /** When each waiting add gets its proof (ms since the epoch). */
@@ -417,10 +414,11 @@ export function contactPayoutQuote(world: Ctx["world"], walletId: string, credit
 
 /** `contact_pay` from the Platform balance under `grant`: as `nextPayout` says, sent (the debit and
  * a `contactPayment` row), unknown (a pending row that holds the balance) or not sent (nothing). */
-export function contactPayout(world: Ctx["world"], walletId: string, credits: string, grant: string, contact: TxCounterparty): { reference: string; state: PayoutStateName } {
+export function contactPayout(world: Ctx["world"], walletId: string, pair: { identity: string; contact: string }, credits: string, grant: string, contact: TxCounterparty): { reference: string; state: PayoutStateName } {
   const q = contactPayoutQuote(world, walletId, credits);
   const g = checkGrant(world, grant, walletId, ["platformOp"]);
   if (g?.grant.purpose.kind !== "platformOp") throw fail("platform.grant_invalid", "grant invalid");
+  requireNamed(g, { kind: "contact", ...pair, credits, source: "platform" });
   if (BigInt(g.grant.purpose.maxCredits) < BigInt(q.grant.maxCredits))
     throw fail("platform.grant_exceeded", "grant exceeded", { kind: "budget", purpose: "credits", needed: q.grant.maxCredits, remaining: g.grant.purpose.maxCredits });
   useGrant(world, grant);
@@ -451,6 +449,12 @@ export function contactPayout(world: Ctx["world"], walletId: string, credits: st
   return { reference, state };
 }
 
+/** As the engine, before the grant: everything is signed only as its quote showed it. */
+export function asQuoted(amount: WithdrawAmount, credits: string, maxCredits: string): void {
+  if (amount.kind === "credits" || (amount.kind === "quotedAll" && amount.credits === credits && amount.maxCredits === maxCredits)) return;
+  throw fail("credits.quote_changed", "everything comes to other figures than its quote showed");
+}
+
 function moveReserve(p: PlatformWorld): bigint {
   return moveSources(p).filter((a) => BigInt(a.credits) > 0n).length >= 4 ? MULTI_INPUT_MOVE_RESERVE : MOVE_FEE_CREDITS;
 }
@@ -459,7 +463,7 @@ function moveReserve(p: PlatformWorld): bigint {
 function moveCredits(p: PlatformWorld, amount: WithdrawAmount): bigint {
   const available = sum(moveSources(p));
   const reserve = moveReserve(p);
-  const credits = amount.kind === "all" ? available : BigInt(amount.credits) + reserve;
+  const credits = amount.kind === "credits" ? BigInt(amount.credits) + reserve : available;
   if (credits <= reserve) throw fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(reserve + 1n), available: String(available) });
   if (credits > available) throw fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(credits), available: String(available) });
   return credits;
@@ -517,7 +521,7 @@ function shieldQuote(ctx: Ctx, walletId: string, amount: WithdrawAmount, call: s
   const ordered = [...p.addresses].sort((a, b) => (a.address < b.address ? -1 : 1)).filter((a) => BigInt(a.credits) > 0n);
   const usable = sum(ordered);
   const max = usable > R.reserve ? usable - R.reserve : 0n;
-  const credits = amount.kind === "all" ? max : BigInt(amount.credits);
+  const credits = amount.kind === "credits" ? BigInt(amount.credits) : max;
   if (credits < 1n) throw fail("credits.send_out_of_range", "below the minimum", { kind: "creditMinimum", min: "1" });
   if (credits > max) throw fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(credits + R.reserve), available: String(usable) });
   const inputs: PlatformAddressRow[] = [];
@@ -539,6 +543,7 @@ function shieldQuote(ctx: Ctx, walletId: string, amount: WithdrawAmount, call: s
 function platformShield(ctx: Ctx, walletId: string, amount: WithdrawAmount, grant: string): PlatformShieldOutcome {
   const { world } = ctx;
   const q = shieldQuote(ctx, walletId, amount, "platform_shield");
+  asQuoted(amount, q.credits, q.grant.maxCredits);
   const p = platformOf(world, "platform_shield");
   preCheck(p);
   const g = checkGrant(world, grant, walletId, ["platformOp"]);
@@ -612,7 +617,7 @@ export function sendTerms(to: string, credits: bigint, inputs = "in-1", _source 
   };
 }
 
-const sameAmount = (a: WithdrawAmount, b: WithdrawAmount) => (a.kind === "all" ? b.kind === "all" : b.kind === "credits" && a.credits === b.credits);
+const sameAmount = (a: WithdrawAmount, b: WithdrawAmount) => (a.kind === "credits" ? b.kind === "credits" && a.credits === b.credits : b.kind !== "credits");
 
 /** Whether `to` and `amount` are the exact retry of the send with these terms (the engine's `retried_by`). */
 const retriedBy = (t: SendTerms | undefined, to: string, amount: WithdrawAmount) => !!t && t.to === to && sameAmount(t.amount, amount);
@@ -672,7 +677,7 @@ function sendQuote(ctx: Ctx, walletId: string, to: string, amount: WithdrawAmoun
   const available = total(p);
   const short = (needed: bigint) => fail("platform.insufficient_credits", "insufficient credits", { kind: "credits", needed: String(needed), available: String(available) });
   const grant = (credits: bigint) => ({ maxDuffs: 0, maxCredits: String(credits) });
-  if (amount.kind === "all") {
+  if (amount.kind !== "credits") {
     // Max: everything, the output pays the fee.
     if (available < SEND_MIN_CREDITS + SEND_FEE_CREDITS) throw short(SEND_MIN_CREDITS + SEND_FEE_CREDITS);
     return keep({ credits: String(available), amountCredits: String(available), feeCredits: String(SEND_FEE_CREDITS), feeSourceCredits: null, feeSource: null, feeFromAmount: true, to: address, grant: grant(available) }, null);
@@ -737,16 +742,16 @@ function fundQuote(ctx: Ctx, walletId: string, duffs: number, call: string): Pla
   // As the engine: a lock that is checking, too small or unsupported blocks no new add.
   const blocking = p.funds.find((f) => !NOT_BLOCKING.includes(f.state));
   if (blocking) throw fail("credits.fund_pending", "an earlier add is pending", { kind: "txid", txid: blocking.txid });
-  const totalDuffs = duffs + FUND_LOCK_FEE_DUFFS;
-  const available = w.coins.filter(isAssetLockSpendable).reduce((n, c) => n + c.amount, 0);
+  const totalDuffs = duffs + LOCK_FEE_DUFFS;
+  const available = w.coins.filter(paysALock).reduce((n, c) => n + c.amount, 0);
   if (totalDuffs > available) {
     const held = fundingHeld(ctx.world, w);
     throw fail("credits.funding_insufficient", "insufficient funds", { kind: "duffs", needed: totalDuffs, available, ...held });
   }
   if (w.coins.some(refusesFunding)) throw fail("credits.coins_locked", "coins locked");
-  const inputs = lockInputs(w, totalDuffs);
+  const inputs = lockInputs(w, duffs);
   if (inputs > SHIELD_LOCK_INPUTS) throw fail("credits.too_many_inputs", "too many inputs", { kind: "number", value: inputs });
-  return { duffs, feeDuffs: FUND_LOCK_FEE_DUFFS, totalDuffs, feeCredits: String(FUND_FEE_CREDITS), credits: String(fundCredits(duffs)), to: p.receive.address, grant: { maxDuffs: totalDuffs, maxCredits: "0" }, max: null };
+  return { duffs, feeDuffs: LOCK_FEE_DUFFS, totalDuffs, feeCredits: String(FUND_FEE_CREDITS), credits: String(fundCredits(duffs)), to: p.receive.address, grant: { maxDuffs: totalDuffs, maxCredits: "0" }, max: null };
 }
 
 /** A fund's quote of `amount`: an amount with the fee on top, or a Core Max (`core_max.rs`). */
@@ -888,8 +893,8 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     admitPayee(ctx.world, payment.payee, withConfirmed(ctx.world, payment.acceptEarlier, payment.source === "shielded" && payment.confirmUnrecorded));
     const counterparty = { identity: contact, username: c.summary.username, displayName: c.summary.displayName, avatarUrl: c.profile?.avatarUrl ?? null };
     const out = payment.source === "shielded"
-      ? shieldedPayout(ctx, walletId, payment.credits, grant, counterparty, payment.confirmUnrecorded)
-      : contactPayout(ctx.world, walletId, payment.credits, grant, counterparty);
+      ? shieldedPayout(ctx, walletId, pair, payment.credits, grant, counterparty, payment.confirmUnrecorded)
+      : contactPayout(ctx.world, walletId, pair, payment.credits, grant, counterparty);
     payoutOnContact(ctx, walletId, pair, c, out, payment.credits, payment.source);
     const p = ctx.world.pending.platform;
     if (p?.loseReply) {
@@ -1168,6 +1173,7 @@ const buildPendingHandlers = (): Record<string, PendingHandler> => ({
     // settles). A move that failed by height does not: the next one signs at the same inputs and frees it.
     const holding = p.activity.find((a) => isHeldOp(a) && ((a.kind === "send" && a.id !== exitOf && !resends.includes(a.id)) || a.state === "pending"));
     if (holding) throw moveHeld(holding.id);
+    asQuoted(amount, q.withdrawalCredits, q.grant.maxCredits);
     ctx.moveStage?.("buildPlatformWithdrawal");
     preCheck(p);
     // The move or payment a held cancel cancels, which the exit's document settles with it.

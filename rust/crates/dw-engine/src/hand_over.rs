@@ -31,6 +31,9 @@ pub(crate) struct HandOver {
     /// hand-off noted it.
     runs: Mutex<HashMap<Txid, (u64, u64)>>,
     hand_offs: AtomicU64,
+    /// The last run of the SPV client that may have each asset lock that was
+    /// resumed, and each transaction that was abandoned, in this session.
+    may_have: Mutex<HashMap<Txid, u64>>,
     /// One at a time: another's restart of the client would end the wait for an
     /// answer.
     pub(crate) one: Arc<tokio::sync::Mutex<()>>,
@@ -38,12 +41,18 @@ pub(crate) struct HandOver {
     /// and somebody waits for the answer. Send counts its own
     /// ([`NetworkSession::payment_broadcasts`]).
     again: Arc<AtomicUsize>,
+    /// How many two-step payments were handed over and wait for their answer: the
+    /// sync goes on for them ([`NetworkSession::payment_is_waiting`]).
+    answers: Arc<AtomicUsize>,
     /// Tests: what the next hand-off comes back with at once, sending nothing.
     #[cfg(test)]
     pub(crate) library_says: Mutex<Option<Result<(), PlatformWalletError>>>,
     /// Tests: how long to wait for what else is being sent.
     #[cfg(test)]
     pub(crate) waits: Mutex<Option<Duration>>,
+    /// Tests: the next replacement of the client fails, with the old one running on.
+    #[cfg(test)]
+    pub(crate) rebuild_fails: std::sync::atomic::AtomicBool,
 }
 
 /// A hand-off that began: its own note, and the one before it.
@@ -52,7 +61,8 @@ pub(crate) struct Began {
     had: Option<(u64, u64)>,
 }
 
-/// Counts as a transaction that is being sent until dropped.
+/// Counts as a transaction that is being sent, or as a payment that waits for its
+/// answer, until dropped.
 pub(crate) struct Again(Arc<AtomicUsize>);
 
 impl Drop for Again {
@@ -64,6 +74,21 @@ impl Drop for Again {
 impl HandOver {
     fn runs(&self) -> MutexGuard<'_, HashMap<Txid, (u64, u64)>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn may_have(&self) -> MutexGuard<'_, HashMap<Txid, u64>> {
+        self.may_have.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that the client of the run `run` may have `txids`: they are resumed
+    /// through it, or it ran when they were abandoned.
+    pub(crate) fn may_get<'a>(&self, txids: impl IntoIterator<Item = &'a Txid>, run: u64) {
+        (self.may_have()).extend(txids.into_iter().map(|txid| (*txid, run)));
+    }
+
+    /// The last run whose client may have `txid`, as far as this session noted one.
+    pub(crate) fn may_have_run(&self, txid: &Txid) -> Option<u64> {
+        self.may_have().get(txid).copied()
     }
 
     /// The run of the SPV client that got `txid` last, in this session.
@@ -106,13 +131,25 @@ impl HandOver {
     }
 
     pub(crate) fn again(&self) -> Again {
-        self.again.fetch_add(1, Ordering::SeqCst);
-        Again(Arc::clone(&self.again))
+        counted(&self.again)
+    }
+
+    pub(crate) fn answer(&self) -> Again {
+        counted(&self.answers)
+    }
+
+    pub(crate) fn answer_is_awaited(&self) -> bool {
+        self.answers.load(Ordering::SeqCst) > 0
     }
 
     pub(crate) fn runs_again(&self) -> bool {
         self.again.load(Ordering::SeqCst) > 0
     }
+}
+
+fn counted(of: &Arc<AtomicUsize>) -> Again {
+    of.fetch_add(1, Ordering::SeqCst);
+    Again(Arc::clone(of))
 }
 
 impl NetworkSession {
@@ -207,15 +244,23 @@ impl NetworkSession {
             self.request_rebroadcast_rebuild();
         }
         // The stop can take as long as a hand-off waits for its answer.
-        let stopped = Instant::now() + SEND_WAIT;
-        let mut limit = None;
-        while runs()? == run || self.hub.tracker().snapshot().connected_peers == 0 {
+        let limit = Instant::now() + SEND_WAIT;
+        while runs()? == run {
             self.require_open()?;
-            let now = Instant::now();
-            if runs()? != run {
-                limit.get_or_insert(now + PEER_WAIT);
+            if Instant::now() >= limit {
+                return Err(SendFailure::NoPeers.into());
             }
-            if now >= limit.unwrap_or(stopped) {
+            tokio::time::sleep(LOOK).await;
+        }
+        self.has_a_peer().await
+    }
+
+    /// Waits for a peer of the SPV client that runs, which can be new.
+    pub(crate) async fn has_a_peer(&self) -> Result<(), EngineError> {
+        let limit = Instant::now() + PEER_WAIT;
+        while self.hub.tracker().snapshot().connected_peers == 0 {
+            self.require_open()?;
+            if Instant::now() >= limit {
                 return Err(SendFailure::NoPeers.into());
             }
             tokio::time::sleep(LOOK).await;

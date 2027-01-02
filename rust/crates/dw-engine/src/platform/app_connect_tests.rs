@@ -779,12 +779,13 @@ impl crate::platform::withdrawal::WithdrawNet for FakeConnect {
         Ok(Vec::new())
     }
 
-    async fn address_credits(
+    async fn address_funds(
         &self,
         address: dpp::address_funds::PlatformAddress,
-    ) -> Result<(u64, u64), PlatformError> {
+    ) -> Result<((u32, u64), u64), PlatformError> {
         let credits = self.address_credits.lock().unwrap().get(&address).copied();
-        Ok((credits.unwrap_or(0), *self.nonce_height.lock().unwrap()))
+        let height = *self.nonce_height.lock().unwrap();
+        Ok(((0, credits.unwrap_or(0)), height))
     }
 }
 
@@ -1097,6 +1098,14 @@ impl Fixture {
         })
     }
 
+    /// The nonces the transfers sent were signed at.
+    fn transfer_nonces(&self) -> Vec<u64> {
+        let sent = self.net.transfers_sent.lock().unwrap();
+        (sent.iter())
+            .map(super::super::withdrawal::tests::nonce_of)
+            .collect()
+    }
+
     fn transfer_to_platform(
         &self,
         identity: &str,
@@ -1115,7 +1124,7 @@ impl Fixture {
         );
         let (id_str, to, grant) = (identity.to_owned(), to.to_owned(), grant.to_owned());
         self.engine.block_on(async move {
-            crate::platform::credit_transfer::transfer(
+            let out = crate::platform::credit_transfer::transfer(
                 &*net,
                 &s,
                 &pw,
@@ -1126,7 +1135,8 @@ impl Fixture {
                 ),
                 &grant,
             )
-            .await
+            .await?;
+            Ok(out.delivered().await)
         })
     }
 
@@ -6333,15 +6343,12 @@ fn disconnect_post_rebroadcast_revision_conflict_reserves_nonce_until_spent_and_
     drop(broadcasts);
 
     // Transfer while k = 30 is still admissible (missing bit under tip = 31)
-    // skips k = 30 and signs at >= 32 (32), then times out.
+    // takes k = 30, so only one of the two can execute, then times out.
     f.net.transfer_timeout.store(true, Ordering::SeqCst);
     let t_err = f
         .transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
         .unwrap_err();
-    let t_hash = match t_err {
-        CreditsError::Platform(PlatformError::BroadcastUnknown { artifact }) => artifact,
-        other => panic!("expected BroadcastUnknown at nonce >= 32, got {other:?}"),
-    };
+    assert_eq!(t_err.code(), "platform.broadcast_unknown");
     f.net.transfer_timeout.store(false, Ordering::SeqCst);
 
     let sent = f.net.transfers_sent.lock().unwrap();
@@ -6350,11 +6357,7 @@ fn disconnect_post_rebroadcast_revision_conflict_reserves_nonce_until_spent_and_
     else {
         panic!("expected transfer transition");
     };
-    assert_eq!(
-        t.nonce(),
-        32,
-        "transfer must skip reserved k=30 and sign at exact nonce 32"
-    );
+    assert_eq!(t.nonce(), 30, "transfer must take reserved k=30");
     drop(sent);
 
     // Now the dead bytes are included as a paid BumpIdentityNonceAction consuming k = 30.
@@ -6372,13 +6375,11 @@ fn disconnect_post_rebroadcast_revision_conflict_reserves_nonce_until_spent_and_
     ));
 
     // Next transfer retry drops the spent reservation (`nonce == None`), keeps
-    // conflict disclosure, and reports MovePending for the timed-out transfer —
-    // NEVER falsely reporting WithdrawalLanded!
+    // conflict disclosure, and goes on: the timed-out transfer never executed.
     let w_grant2 = f.withdraw_grant(amount + tq.fee_credits);
-    assert_eq!(
-        f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2),
-        Err(CreditsError::MovePending { id: t_hash })
-    );
+    f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2)
+        .unwrap();
+    assert_eq!(f.transfer_nonces(), [30, 32]);
     let rec_after = f
         .engine
         .block_on(records(&f.s, f.wallet))
@@ -6574,33 +6575,25 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
         *f.net.stale_nonce.lock().unwrap() = None;
         assert!(f.net.transfers_sent.lock().unwrap().is_empty());
 
-        // On a fresh read (`tip = 29`, `k = 30` reserved), transfer skips `k = 30`
-        // and signs at `>= 31` (never colliding with `k = 30`); even if it times out
-        // and dead bytes then consume `k = 30`, the next transfer drops the spent
-        // reservation and reports MovePending — never WithdrawalLanded.
+        // On a fresh read (`tip = 29`, `k = 30` reserved), transfer takes `k = 30`:
+        // only one of the two can execute. It times out and the dead bytes consume
+        // `k = 30`, so it never does, and the next transfer goes on.
         f.net.transfer_timeout.store(true, Ordering::SeqCst);
         let t_err = f
             .transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
             .unwrap_err();
-        let t_hash = match t_err {
-            CreditsError::Platform(PlatformError::BroadcastUnknown { artifact }) => artifact,
-            other => panic!("expected BroadcastUnknown, got {other:?}"),
-        };
+        assert_eq!(t_err.code(), "platform.broadcast_unknown");
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
         let sent = f.net.transfers_sent.lock().unwrap();
         let dpp::state_transition::StateTransition::IdentityCreditTransferToAddresses(t) = &sent[0]
         else {
             panic!("expected transfer transition");
         };
-        assert_eq!(
-            t.nonce(),
-            31,
-            "transfer must skip reserved k=30 and sign at exact nonce 31"
-        );
+        assert_eq!(t.nonce(), 30, "transfer must take reserved k=30");
         drop(sent);
 
         // Dead bytes consume k = 30 as a paid bump; next transfer drops the
-        // reservation and reports MovePending — NEVER WithdrawalLanded.
+        // reservation.
         *f.net.paid_conflict_fee.lock().unwrap() = 500_000;
         let pw = f.wallet();
         assert!(
@@ -6609,10 +6602,9 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
                 .is_err()
         );
         let w_grant2 = f.withdraw_grant(amount + tq.fee_credits);
-        assert_eq!(
-            f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2),
-            Err(CreditsError::MovePending { id: t_hash })
-        );
+        f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2)
+            .unwrap();
+        assert_eq!(f.transfer_nonces(), [30, 31]);
     }
 
     // --- Arm 2: fresh-path post-broadcast revision retire ---
@@ -6675,21 +6667,14 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
         let t_err = f
             .transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
             .unwrap_err();
-        let t_hash = match t_err {
-            CreditsError::Platform(PlatformError::BroadcastUnknown { artifact }) => artifact,
-            other => panic!("expected BroadcastUnknown, got {other:?}"),
-        };
+        assert_eq!(t_err.code(), "platform.broadcast_unknown");
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
         let sent = f.net.transfers_sent.lock().unwrap();
         let dpp::state_transition::StateTransition::IdentityCreditTransferToAddresses(t) = &sent[0]
         else {
             panic!("expected transfer transition");
         };
-        assert_eq!(
-            t.nonce(),
-            31,
-            "transfer must skip reserved k=30 and sign at exact nonce 31"
-        );
+        assert_eq!(t.nonce(), 30, "transfer must take reserved k=30");
         drop(sent);
 
         *f.net.paid_conflict_fee.lock().unwrap() = 500_000;
@@ -6700,10 +6685,88 @@ fn disconnect_step2_and_fresh_post_broadcast_revision_conflict_reserve_nonce_unt
                 .is_err()
         );
         let w_grant2 = f.withdraw_grant(amount + tq.fee_credits);
+        f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2)
+            .unwrap();
+        assert_eq!(f.transfer_nonces(), [30, 31]);
+    }
+}
+
+/// BL-335: Approve and Disconnect wait ten minutes for a transfer of unknown
+/// outcome, over a restart too, then sign at the next nonce. Where that is the
+/// transfer's, it never executes and the next one goes on; where a later one was
+/// used meanwhile, the transfer stays open and the next one shares its nonce.
+#[test]
+fn approve_and_disconnect_go_on_ten_minutes_after_a_transfer() {
+    use crate::platform::withdrawal::tests::age;
+    for (gap, disconnects) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut f = Fixture::new();
+        let me = b58(&id(ME));
+        let link = devnet(request());
+        let choice = Fixture::choice();
+        let grant = f.quoted_grant(&link, &choice);
+        f.approve(&link, &choice, &grant).unwrap();
+        let request = hex::encode(link.request.request_hash());
+        f.net.nonces.lock().unwrap().insert(id(ME), 29);
+
+        let amount = 100_000_000;
+        let quote = f.transfer_quote(&me, amount).unwrap();
+        let transfer = |f: &Fixture| {
+            let grant = f.withdraw_grant(amount + quote.fee_credits);
+            f.transfer_to_platform(&me, &quote.to, amount, &grant)
+        };
+        f.net.transfer_timeout.store(true, Ordering::SeqCst);
         assert_eq!(
-            f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2),
-            Err(CreditsError::MovePending { id: t_hash })
+            transfer(&f).unwrap_err().code(),
+            "platform.broadcast_unknown"
         );
+        if gap {
+            let read = merge_fake_nonce(29, 31);
+            f.net.nonces.lock().unwrap().insert(id(ME), read);
+        }
+        f.restart();
+        let other = devnet(second_app_request());
+        let terms = ConnectTerms {
+            funding_limit: 5_000_000_000,
+            expires_at_ms: NOW + 30 * DAY_MS,
+        };
+        let other_choice = ConnectChoice {
+            identity: me.clone(),
+            selection: vec![0],
+            terms,
+        };
+        let change = |f: &Fixture| {
+            f.net.refreshed.store(false, Ordering::SeqCst);
+            if disconnects {
+                let q = f.disconnect_quote(&me, &request).unwrap();
+                let grant = f.disconnect_grant(q.request, q.max_credits);
+                f.disconnect(&me, &request, &grant).map(drop)
+            } else {
+                // Platform counts the nonce the update was signed at.
+                *f.net.after_update.lock().unwrap() = Some(Box::new(|net| {
+                    let signed = *net.update_nonces.lock().unwrap().last().unwrap();
+                    let mut nonces = net.nonces.lock().unwrap();
+                    let state = nonces.get_mut(&id(ME)).unwrap();
+                    *state = merge_fake_nonce(*state, signed);
+                }));
+                let grant = f.quoted_grant(&other, &other_choice);
+                f.approve(&other, &other_choice, &grant).map(drop)
+            }
+        };
+        let waits = Err(ConnectError::Failed {
+            failure: ConnectFailure::PendingWrite,
+        });
+        age(&f.s, f.wallet, 10 * 60 - 30);
+        assert_eq!(change(&f), waits, "{gap} {disconnects}");
+        age(&f.s, f.wallet, 30);
+        change(&f).unwrap();
+        let state = *f.net.nonces.lock().unwrap().get(&id(ME)).unwrap();
+        let takes = crate::platform::withdrawal::takes;
+        assert_eq!(takes(state, 30, id(ME)), gap, "{gap} {disconnects}");
+        assert!(!takes(state, if gap { 32 } else { 30 }, id(ME)));
+
+        f.net.transfer_timeout.store(false, Ordering::SeqCst);
+        transfer(&f).unwrap();
+        assert_eq!(f.transfer_nonces(), [30, if gap { 30 } else { 31 }]);
     }
 }
 
@@ -6800,6 +6863,35 @@ fn disconnect_requoted_after_spent_conflict_reservation_drops_reservation_and_si
         "after spent reservation is proved, re-quoted Disconnect must sign at tip + 1 (31)"
     );
     assert!(f.list_apps(&me_b58).unwrap().apps.is_empty());
+}
+
+/// A Disconnect that Platform accepted, its keys disabled, and a nonce that no read
+/// shows used: another device can have disabled the same ones. Its nonce stays its own
+/// until a read shows it used, and the next write leaves no gap. Mutant: take the
+/// answer for proof.
+#[test]
+fn an_accepted_disconnects_nonce_is_used_only_once_a_read_shows_it() {
+    let f = Fixture::new();
+    let me_b58 = b58(&id(ME));
+    let (l, c) = (devnet(request()), Fixture::choice());
+    let g = f.quoted_grant(&l, &c);
+    f.approve(&l, &c, &g).unwrap();
+    let request = hex::encode(l.request.request_hash());
+    f.net.nonces.lock().unwrap().insert(id(ME), 29);
+    *f.net.stale_nonce.lock().unwrap() = Some(29);
+    let q = f.disconnect_quote(&me_b58, &request).unwrap();
+    let g = f.disconnect_grant(q.request, q.max_credits);
+    f.net.refreshed.store(false, Ordering::SeqCst);
+    let floor = f.s.withdrawal_nonces.floor(id(ME));
+    f.disconnect(&me_b58, &request, &g).unwrap();
+    assert_eq!(f.s.withdrawal_nonces.floor(id(ME)), floor);
+    *f.net.stale_nonce.lock().unwrap() = None;
+    f.net.nonces.lock().unwrap().insert(id(ME), 29);
+    let amount = 100_000_000;
+    let tq = f.transfer_quote(&me_b58, amount).unwrap();
+    let g = f.withdraw_grant(amount + tq.fee_credits);
+    f.transfer_to_platform(&me_b58, &tq.to, amount, &g).unwrap();
+    assert_eq!(*f.net.nonces.lock().unwrap().get(&id(ME)).unwrap(), 30);
 }
 
 /// Opus B1 / Reviewer F G5 test (1):
@@ -7447,13 +7539,13 @@ fn retry_send_refuses_ambiguous_multi_identity_parked_responses_without_touching
 
 /// Reviewer F / CodeRabbit r4712282279 fail-first test:
 /// A retired conflict reservation (`last_conflict.nonce = Some(k)` with no
-/// `pending_disconnect`) forbids signing AT `k` only and must NEVER block
-/// transfers or other apps' Disconnects at other nonces, even after app A is
+/// `pending_disconnect`) must NEVER block transfers, which take `k`, or other
+/// apps' Disconnects, which sign at other nonces, even after app A is
 /// unlisted via the nothing-to-disable path:
 /// - Arm 1 (nothing-to-disable state: A unlisted, tip = 31 with missing bit 30):
-///   a credit transfer signs at `>= 32` (never `MovePending`), times out, A's
-///   dead bytes then land at `k = 30`, and the next transfer drops the spent
-///   reservation and reports `MovePending` — never `WithdrawalLanded`;
+///   a credit transfer takes `k = 30` (never `MovePending`), so only one of the
+///   two executes, times out, A's dead bytes then land at `k = 30`, and the next
+///   transfer drops the spent reservation and signs at 32;
 /// - Arm 2 (same nothing-to-disable state): app B's Disconnect signs at `>= 32`
 ///   (never `PendingWrite`) and disables B's keys;
 /// - Arm 3 (active A at tip = 29, k = 30 admissible): another write skips `k`
@@ -7555,7 +7647,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         (f, me_b58, req1, req2, dead_bytes)
     };
 
-    // --- Arm 1: Transfer signs at >= 32, times out, dead bytes land at 30, never Landed ---
+    // --- Arm 1: Transfer signs at 30, times out, dead bytes land at 30, never Landed ---
     {
         let (f, me_b58, req1, _req2, dead_bytes) = setup_nothing_to_disable();
         let amount = 100_000_000;
@@ -7565,10 +7657,7 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         let t_err = f
             .transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
             .unwrap_err();
-        let t_hash = match t_err {
-            CreditsError::Platform(PlatformError::BroadcastUnknown { artifact }) => artifact,
-            other => panic!("transfer must sign at >= 32 (not MovePending), got {other:?}"),
-        };
+        assert_eq!(t_err.code(), "platform.broadcast_unknown");
         f.net.transfer_timeout.store(false, Ordering::SeqCst);
 
         let sent = f.net.transfers_sent.lock().unwrap();
@@ -7579,14 +7668,13 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
         };
         assert_eq!(
             t.nonce(),
-            32,
-            "transfer in nothing-to-disable state (tip 31, k=30) must sign at exact nonce 32"
+            30,
+            "transfer in nothing-to-disable state (tip 31, k=30) must take nonce 30"
         );
         drop(sent);
 
-        // A's dead bytes now land at k = 30 as a paid bump; transfer's outcome is
-        // still decided by its own nonce (>= 32), so retry reports MovePending —
-        // NEVER WithdrawalLanded!
+        // A's dead bytes now land at k = 30 as a paid bump, so the transfer never
+        // executes, and the retry goes on.
         *f.net.paid_conflict_fee.lock().unwrap() = 500_000;
         let pw = f.wallet();
         assert!(
@@ -7595,10 +7683,9 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
                 .is_err()
         );
         let w_grant2 = f.withdraw_grant(amount + tq.fee_credits);
-        assert_eq!(
-            f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2),
-            Err(CreditsError::MovePending { id: t_hash })
-        );
+        f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant2)
+            .unwrap();
+        assert_eq!(f.transfer_nonces(), [30, 32]);
         let rec_a = f
             .engine
             .block_on(records(&f.s, f.wallet))
@@ -7687,24 +7774,21 @@ fn disconnect_nothing_to_disable_reservation_never_blocks_transfer_or_other_app_
 }
 
 /// Reviewer F / CodeRabbit 4716732189 fail-first test:
-/// A session floor raised by another write landing at `k + 1` (e.g. a transfer
-/// skipping reservation `k = 30` and landing at `31`, setting `floor = 32`)
+/// A session floor raised by another write landing at `k + 1` (setting `floor = 32`)
 /// proves only that `31` was used — NOT that `30` was spent. `disconnect()`
 /// must NEVER clear `last_conflict.nonce = Some(30)` just because
 /// `reserved_k < session_floor`:
 /// - Arm 1: if A's retry is refused before signing (`GrantExceeded`), the
 ///   persisted record MUST keep `last_conflict.nonce == Some(30)`; after a
 ///   restart (fresh session floor = 0, record reloaded from disk) and a lagging
-///   read at tip 29, the reservation keeps a transfer off nonce 30. The
-///   transfer skips to 31, which the transfer before the restart already used,
-///   and is sent there once: Platform refuses a used nonce before any fee
-///   (the fake answers `Unavailable`), and it is not reported landed.
-/// - Arm 2: after the transfer lands at 31 (`floor == 32`), A's own re-quoted
+///   read at tip 29, a transfer takes nonce 30, which the dead bytes used
+///   meanwhile, and is sent there once: Platform refuses a used nonce before any
+///   fee (the fake answers `Unavailable`), and it is not reported landed.
+/// - Arm 2: after the write at 31 (`floor == 32`), A's own re-quoted
 ///   retry MUST sign at exact nonce `30`, not `32`.
 #[test]
 fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_lagging_transfer() {
     use crate::platform::errors::CreditsError;
-    use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 
     let setup_reserved_30_with_floor_32 = || {
         let f = Fixture::new();
@@ -7743,31 +7827,14 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
             })
         );
 
-        // 2. A transfer skipping reservation 30 signs at exact nonce 31 and
-        //    lands, raising session floor to 32 while 30 remains admissible.
-        let amount = 100_000_000;
-        let tq = f.transfer_quote(&me_b58, amount).unwrap();
-        let w_grant = f.withdraw_grant(amount + tq.fee_credits);
-        f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
-            .unwrap();
-        {
-            let sent = f.net.transfers_sent.lock().unwrap();
-            assert_eq!(sent.len(), 1);
-            let dpp::state_transition::StateTransition::IdentityCreditTransferToAddresses(t) =
-                &sent[0]
-            else {
-                panic!("expected credit transfer transition");
-            };
-            assert_eq!(
-                t.nonce(),
-                31,
-                "transfer skipping reservation 30 at tip 29 must sign at exact nonce 31"
-            );
-        }
+        // 2. Another write at 31 lands, raising session floor to 32 while 30
+        //    remains admissible.
+        (f.net.nonces.lock().unwrap()).insert(id(ME), merge_fake_nonce(29, 31));
+        f.s.withdrawal_nonces.advance_floor(id(ME), 31);
         assert_eq!(
             f.s.withdrawal_nonces.floor(id(ME)),
             32,
-            "landing transfer at 31 must raise session floor to 32"
+            "a write at 31 must raise session floor to 32"
         );
         let live_state = *f.net.nonces.lock().unwrap().get(&id(ME)).unwrap();
         assert_eq!(live_state, merge_fake_nonce(29, 31));
@@ -7777,7 +7844,7 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
     };
 
     // --- Arm 1: pre-sign refusal keeps persisted Some(30), and after restart a
-    //            lagging read at tip 29 refuses Unavailable and never signs 30 ---
+    //            transfer on a lagging read at tip 29 is not reported landed ---
     {
         let (mut f, me_b58, req1, dead_bytes) = setup_reserved_30_with_floor_32();
 
@@ -7829,9 +7896,8 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
         );
 
         // 5. A's dead bytes land at 30 on live Platform while a lagging node
-        //    still reads tip 29: the transfer skips reserved 30 and is sent at
-        //    31, the nonce the transfer before the restart used. The fake
-        //    refuses the used nonce, so the call ends Unavailable, not landed.
+        //    still reads tip 29: the transfer is sent at 30. The fake refuses
+        //    the used nonce, so the call ends Unavailable, not landed.
         *f.net.paid_conflict_fee.lock().unwrap() = 500_000;
         let pw = f.wallet();
         assert!(
@@ -7847,25 +7913,13 @@ fn disconnect_reservation_survives_higher_floor_write_and_blocks_post_restart_la
         assert_eq!(
             res2,
             Err(CreditsError::Platform(PlatformError::Unavailable)),
-            "lagging read at tip 29 after restart must refuse Unavailable instead of reusing 30"
+            "the used nonce is refused"
         );
         assert!(
             !matches!(res2, Err(CreditsError::WithdrawalLanded { .. })),
             "lagging read at tip 29 must never report WithdrawalLanded"
         );
-        let nonces: Vec<u64> = (f.net.transfers_sent.lock().unwrap().iter())
-            .map(|st| match st {
-                dpp::state_transition::StateTransition::IdentityCreditTransferToAddresses(t) => {
-                    t.nonce()
-                }
-                other => panic!("expected credit transfer transition, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            nonces,
-            vec![31, 31],
-            "after the restart the lagging transfer is sent once, at 31 (not reserved 30)"
-        );
+        assert_eq!(f.transfer_nonces(), [30]);
     }
 
     // --- Arm 2: after step 2 (floor == 32), A's own retry signs at exact 30, not 32 ---
@@ -7999,7 +8053,7 @@ fn approve_different_app_refuses_while_disconnect_or_ahead_reservation_owns_nonc
 ///   below `observed_tip` (tip 29, or tip 31 when `observed_tip == 32`) MUST
 ///   refuse `Unavailable` with ZERO signatures, ZERO broadcasts, and never
 ///   `WithdrawalLanded`.
-/// - On a current read at tip 31, the transfer signs at exact nonce 32.
+/// - On a current read at tip 31, the transfer takes nonce 30.
 /// - After restart (fresh floor, reloaded record), a lagging read at tip 29
 ///   still refuses `Unavailable` with ZERO signatures/broadcasts.
 /// - A legacy reservation with `observed_tip == None` fails closed (`Unavailable`).
@@ -8082,7 +8136,7 @@ fn disconnect_reservation_observed_tip_blocks_lagging_skip_and_allows_current_re
 
     // --- Arm 1: lagging read at tip 29 (no restart) refuses Unavailable with
     //            zero signatures/broadcasts across transfer & other Disconnect;
-    //            current read at tip 31 signs transfer at exact nonce 32 ---
+    //            current read at tip 31 signs transfer at nonce 30 ---
     {
         let (f, me_b58, _req1, req2) = setup_retire_at_tip_31();
         *f.net.stale_nonce.lock().unwrap() = Some(29);
@@ -8115,7 +8169,7 @@ fn disconnect_reservation_observed_tip_blocks_lagging_skip_and_allows_current_re
         assert_eq!(f.net.signed_disables.lock().unwrap().len(), signed_before);
         assert_eq!(f.net.broadcast_disables.lock().unwrap().len(), bcast_before);
 
-        // Current read at tip 31 -> transfer signs at exact nonce 32 and lands.
+        // Current read at tip 31 -> transfer signs at nonce 30 and lands.
         *f.net.stale_nonce.lock().unwrap() = None;
         f.transfer_to_platform(&me_b58, &tq.to, amount, &w_grant)
             .unwrap();
@@ -8127,8 +8181,8 @@ fn disconnect_reservation_observed_tip_blocks_lagging_skip_and_allows_current_re
         };
         assert_eq!(
             t.nonce(),
-            32,
-            "current read at tip 31 must skip reserved 30 and sign at exact nonce 32"
+            30,
+            "current read at tip 31 must take reserved 30"
         );
     }
 
@@ -8413,7 +8467,7 @@ fn foreign_disable_leaves_an_admissible_nonce_reserved_without_raising_the_floor
     else {
         panic!("expected a transfer transition");
     };
-    assert_eq!(transfer.nonce(), 31);
+    assert_eq!(transfer.nonce(), 30);
 }
 
 #[test]
@@ -8452,7 +8506,8 @@ fn a_proved_spent_disconnect_nonce_is_not_reused_after_failed_cleanup() {
     let grant = f.disconnect_grant(quote.request, quote.max_credits);
     f.disconnect(&me, &request, &grant).unwrap();
     assert_eq!(f.net.signed_disables.lock().unwrap()[0].1, 32);
-    assert!(first_record(&f).last_conflict.is_none());
+    let held = first_record(&f).last_conflict.unwrap().nonce;
+    assert_eq!(held, Some(32), "its own, until a read shows it used");
 }
 
 /// Reviewer F / Opus B1 at 2545d85dc fail-first test:
@@ -8467,7 +8522,7 @@ fn a_proved_spent_disconnect_nonce_is_not_reused_after_failed_cleanup() {
 ///   persists `{nonce: 30, observed_tip: 29, observed_height: 101}`; a transfer
 ///   at `nonce_height = 100` (tip 29) refuses `Unavailable` with zero signatures
 ///   and zero broadcasts (never `WithdrawalLanded`), while a read at `>= 101`
-///   (tip 31) signs at exact nonce 32.
+///   (tip 31) signs at nonce 30.
 /// - (b) Same split read blocks another app's Disconnect at `nonce_height = 100`
 ///   (signs at exact 32 at `nonce_height = 101`) and blocks Approve G1 at
 ///   `nonce_height = 100` even when `tip = 31 >= observed_tip = 29` (grant unused).
@@ -8562,7 +8617,7 @@ fn disconnect_reservation_observed_height_blocks_split_read_lagging_skip() {
     };
 
     // --- (a) & (b): step-2 split retire blocks lagging H-1 transfer, other-app
-    //                Disconnect, and Approve G1; current H=101 read signs at 32 ---
+    //                Disconnect, and Approve G1; current H=101 read signs at 30 ---
     {
         let (f, me_b58, req1, req2) = setup_step2_split_retire();
 
@@ -8642,7 +8697,7 @@ fn disconnect_reservation_observed_height_blocks_split_read_lagging_skip() {
         assert_eq!(f.net.updates.lock().unwrap().len(), updates_before);
         assert!(f.unused(&g3));
 
-        // Current read at height H = 101 (tip 31): transfer signs at exact nonce 32.
+        // Current read at height H = 101 (tip 31): transfer signs at nonce 30.
         *f.net.stale_nonce.lock().unwrap() = None;
         *f.net.nonce_height.lock().unwrap() = 101;
         *f.net.identity_height.lock().unwrap() = 101;
@@ -8658,12 +8713,12 @@ fn disconnect_reservation_observed_height_blocks_split_read_lagging_skip() {
             };
             assert_eq!(
                 t.nonce(),
-                32,
-                "current read at height 101 (tip 31) must skip reserved 30 and sign at exact nonce 32"
+                30,
+                "current read at height 101 (tip 31) must take reserved 30"
             );
         }
 
-        // Other app's Disconnect at height >= 101 now succeeds and signs at >= 33 (past 32).
+        // Other app's Disconnect at height >= 101 now succeeds and signs at >= 32.
         f.net.refreshed.store(false, Ordering::SeqCst);
         let done2 = f.disconnect(&me_b58, &req2, &g2).unwrap();
         assert_eq!(done2.keys_disabled, q2.keys);

@@ -1,4 +1,4 @@
-// Empty screens: each has its own drawing and one next step (PRODUCT.md #11).
+// Empty screens: each has its own drawing and one next step.
 
 import { expect, test, type Page } from "@playwright/test";
 import { CREATED_12 } from "../src/fixture/vault";

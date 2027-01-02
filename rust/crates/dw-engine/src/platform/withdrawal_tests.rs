@@ -23,7 +23,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use super::super::flows::FlowKind;
 use super::super::journal_tests::id;
 use super::super::money_gate_tests::{FakePlatform, Proof, gate_session};
-use super::super::requests::tests::{Fixture, keys};
+use super::super::requests::tests::{Fixture, keys, nonce_after};
 use super::super::trust::TrustMode;
 use super::*;
 
@@ -288,7 +288,7 @@ pub(crate) struct FakeWithdrawals {
     version: Mutex<&'static PlatformVersion>,
     /// The network's protocol version, which a proved read ratchets to.
     proved: &'static PlatformVersion,
-    balance: Mutex<Option<u64>>,
+    pub(crate) balance: Mutex<Option<u64>>,
     /// The identity's nonces Drive took.
     used: Mutex<BTreeSet<u64>>,
     /// The chain's height: each execution is a block.
@@ -318,6 +318,8 @@ pub(crate) struct FakeWithdrawals {
     reads_fail: Mutex<bool>,
     /// The Platform addresses' credits.
     addresses: Mutex<BTreeMap<PlatformAddress, u64>>,
+    /// The Platform addresses' own nonces.
+    address_nonces: Mutex<BTreeMap<PlatformAddress, u32>>,
     /// The balance and height a node behind answers the next balance
     /// reads with, and how many.
     balance_lag: Mutex<Option<(BalanceRead, u32)>>,
@@ -359,6 +361,7 @@ impl FakeWithdrawals {
             before_send: Mutex::default(),
             reads_fail: Mutex::new(false),
             addresses: Mutex::default(),
+            address_nonces: Mutex::default(),
             balance_lag: Mutex::default(),
         })
     }
@@ -409,7 +412,7 @@ impl FakeWithdrawals {
     }
 
     /// The nonce as Drive stores it: the newest, and a bit for each of the
-    /// 24 below it not yet used (`validate_identity_nonce_update`).
+    /// 24 below it not yet used ([`nonce_after`]).
     fn state(&self) -> u64 {
         let used = self.used.lock().unwrap();
         let tip = used.last().copied().unwrap_or(0);
@@ -422,7 +425,7 @@ impl FakeWithdrawals {
 
     /// Another identity-nonce write (a key update) executes at `nonce`.
     pub(crate) fn other_write(&self, nonce: u64) {
-        assert!(validate_identity_nonce_update(self.state(), nonce, id(ME)).is_valid());
+        assert!(nonce_after(self.state(), nonce).is_some());
         self.used.lock().unwrap().insert(nonce);
     }
 
@@ -442,6 +445,15 @@ impl FakeWithdrawals {
         *self.height.lock().unwrap() += 1;
     }
 
+    /// `credits` leave Platform address `from`.
+    pub(crate) fn spend(&self, from: PlatformAddress, credits: u64) {
+        *self.addresses.lock().unwrap().get_mut(&from).unwrap() -= credits;
+        *(self.address_nonces.lock().unwrap())
+            .entry(from)
+            .or_default() += 1;
+        *self.height.lock().unwrap() += 1;
+    }
+
     /// Platform address `to`'s credits.
     pub(crate) fn address_credits_now(&self, to: PlatformAddress) -> u64 {
         self.addresses
@@ -457,8 +469,7 @@ impl FakeWithdrawals {
     /// refuses it.
     fn execute(&self, transition: &StateTransition, fee: u64) -> bool {
         if let StateTransition::IdentityCreditTransferToAddresses(t) = transition {
-            if !validate_identity_nonce_update(self.state(), t.nonce(), t.identity_id()).is_valid()
-            {
+            if nonce_after(self.state(), t.nonce()).is_none() {
                 return false;
             }
             let credits: u64 = t.recipient_addresses().values().sum();
@@ -477,7 +488,7 @@ impl FakeWithdrawals {
             return true;
         }
         let w = withdrawal_of(transition);
-        if !validate_identity_nonce_update(self.state(), w.nonce(), w.identity_id()).is_valid() {
+        if nonce_after(self.state(), w.nonce()).is_none() {
             return false;
         }
         self.used.lock().unwrap().insert(w.nonce());
@@ -617,8 +628,10 @@ impl WithdrawNet for FakeWithdrawals {
         Ok((document, *self.height.lock().unwrap()))
     }
 
-    async fn address_credits(&self, to: PlatformAddress) -> Result<(u64, u64), PlatformError> {
-        Ok((self.address_credits_now(to), *self.height.lock().unwrap()))
+    async fn address_funds(&self, to: PlatformAddress) -> Result<((u32, u64), u64), PlatformError> {
+        let nonce = self.address_nonces.lock().unwrap().get(&to).copied();
+        let funds = (nonce.unwrap_or(0), self.address_credits_now(to));
+        Ok((funds, *self.height.lock().unwrap()))
     }
 
     async fn withdrawals(
@@ -686,12 +699,23 @@ impl World {
         self.call(move |net, _, w| async move { quote(&*net, &w, &me, amount).await })
     }
 
+    /// What a withdrawal answers, delivered as the app does before it returns.
     fn withdraw_to(
         &self,
         to: &str,
         amount: WithdrawAmount,
         grant: &str,
     ) -> Result<WithdrawOutcome, CreditsError> {
+        let out = self.undelivered_to(to, amount, grant)?;
+        Ok(self.f.engine.block_on(out.delivered()))
+    }
+
+    fn undelivered_to(
+        &self,
+        to: &str,
+        amount: WithdrawAmount,
+        grant: &str,
+    ) -> Result<Undelivered<WithdrawOutcome>, CreditsError> {
         let (wallet, to, grant) = (self.f.wallet, to.to_owned(), grant.to_owned());
         let me = id(ME).to_string(Encoding::Base58);
         self.call(move |net, s, w| async move {
@@ -730,9 +754,32 @@ impl World {
     }
 }
 
-/// The process restarts: the session's nonce record is gone (BL-335).
+/// The stored rows of `wallet`'s unconfirmed withdrawals and transfers.
+pub(crate) fn stored(s: &NetworkSession, wallet: WalletId) -> Vec<(String, String)> {
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let db = s.live().unwrap().appdb;
+    db.settings_with_prefix(&scope, "platform_identity/unconfirmed/")
+        .unwrap()
+}
+
+/// What is stored was signed `secs` before it was.
+pub(crate) fn age(s: &NetworkSession, wallet: WalletId, secs: i64) {
+    let scope = dw_appdb::local_scope(&wallet.to_string());
+    let db = s.live().unwrap().appdb;
+    for (key, value) in stored(s, wallet) {
+        let mut row: serde_json::Value = serde_json::from_str(&value).unwrap();
+        for write in row["writes"].as_array_mut().unwrap() {
+            write["at"] = (write["at"].as_i64().unwrap() - secs).into();
+        }
+        db.set_setting(&scope, &key, Some(&row.to_string()))
+            .unwrap();
+    }
+}
+
+/// The process restarts: what the session knew of the nonces is gone, and what
+/// it stored is there.
 pub(crate) fn restart(w: &World) {
-    w.f.s.withdrawal_nonces.nonces.lock().unwrap().clear();
+    w.f.s.withdrawal_nonces.forget_all();
 }
 
 fn rules() -> Rules {
@@ -986,6 +1033,12 @@ fn a_failed_broadcast_after_signing() {
     w.net.answer(Answer::Refused);
     let refused = w.withdraw(ask, &w.f.grant(2 * DASH)).unwrap_err();
     assert_eq!(refused.code(), "platform.insufficient_credits");
+
+    // The first one signed there could have run, and its document be gone: said once.
+    let grant = w.f.grant(2 * DASH);
+    let earlier = w.withdraw(ask, &grant).unwrap_err();
+    assert_eq!(earlier, CreditsError::EarlierWithdrawalUnknown);
+    assert!(w.f.unused(&grant));
 
     // Landed after all: read back, with no proved balance.
     w.net.answer(Answer::LandedUnanswered);
@@ -1418,41 +1471,6 @@ fn max_stays_within_the_quotes_grant() {
     );
 }
 
-/// D24: the unconfirmed nonce is reused only past the floor, and only by
-/// Drive's rule for the stored nonce: none stored takes 0 to 23, where an
-/// update from 0 would take 24. A state too far behind the unconfirmed
-/// nonce to take it decides nothing.
-#[test]
-fn the_unconfirmed_nonce_is_reused_only_where_drive_takes_it() {
-    let id = Identifier::from([7; 32]);
-    let at = |unconfirmed: u64, floor: u64| {
-        let nonces = WithdrawalNonces::default();
-        let signed = Signed::Withdrawal {
-            document: Identifier::from([8; 32]),
-            credits: DASH,
-        };
-        nonces.signed(id, unconfirmed, signed);
-        if floor > 0 {
-            nonces.update(id, |n| n.floor = floor);
-        }
-        nonces
-    };
-    assert_eq!(at(5, 0).next(id, 4).unwrap(), 5);
-    assert_eq!(at(5, 6).next(id, 4).unwrap(), 6, "below the floor");
-    assert_eq!(at(23, 0).next(id, 0).unwrap(), 23);
-    assert_eq!(
-        at(24, 0).next(id, 0),
-        Err(PlatformError::Unavailable),
-        "none stored takes up to 23"
-    );
-    assert_eq!(
-        at(40, 0).next(id, 4),
-        Err(PlatformError::Unavailable),
-        "a state from before it"
-    );
-    assert_eq!(at(5, 0).next(id, 5).unwrap(), 6, "used at the tip");
-}
-
 /// #263: a withdrawal's identity read, for a wallet gone from the manager,
 /// fails; no panic.
 #[test]
@@ -1485,3 +1503,33 @@ fn recent_withdrawals_of_a_wallet_gone_from_the_manager_do_not_panic() {
 #[cfg(unix)]
 #[path = "withdrawal_tests/kill9.rs"]
 mod kill9;
+#[path = "withdrawal_tests/nonces.rs"]
+mod nonces;
+#[path = "withdrawal_tests/stored.rs"]
+mod stored;
+
+/// Everything withdrawn is signed as its quote showed it: unchanged it goes, and
+/// with more or less on the identity it is `credits.quote_changed`, nothing
+/// signed and the grant unused.
+#[test]
+fn everything_withdrawn_is_what_was_approved_or_nothing() {
+    for change in [0i64, 1, -1] {
+        let w = World::new(3 * DASH);
+        let q = w.quote(WithdrawAmount::All).unwrap();
+        let amount = WithdrawAmount::QuotedAll {
+            credits: q.credits,
+            max_credits: q.grant.max_credits,
+        };
+        let now = (3 * DASH).saturating_add_signed(change * DASH as i64);
+        *w.net.balance.lock().unwrap() = Some(now);
+        let grant = w.f.grant(q.grant.max_credits);
+        let signed = w.withdraw(amount, &grant);
+        if change == 0 {
+            assert_eq!(signed.unwrap().credits, q.credits);
+            continue;
+        }
+        assert_eq!(signed.unwrap_err().code(), "credits.quote_changed");
+        assert!(w.f.unused(&grant), "nothing redeemed");
+        assert!(w.net.sent.lock().unwrap().is_empty(), "nothing signed");
+    }
+}

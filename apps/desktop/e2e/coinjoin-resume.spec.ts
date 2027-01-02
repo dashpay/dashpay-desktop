@@ -174,7 +174,7 @@ test("not enough to mix: the reason in place of the button, and the minimum in t
   await expect(tileResume(page)).toHaveCount(0);
   await expect(page.getByTestId("breakdown-mixing-resume-why")).toHaveText("Not enough to mix");
   await tile(page).click();
-  await expect(sheet(page).getByTestId("balance-info-resume-why")).toHaveText("You need at least 0.00140001 tDASH to mix.");
+  await expect(sheet(page).getByTestId("balance-info-resume-why")).toHaveText("You need at least 0.00162601 tDASH to mix.");
   await expect(sheet(page).getByTestId("balance-info-resume")).toHaveCount(0);
   expect(await calls(page)).toEqual([]);
   expect(errors).toEqual([]);

@@ -93,6 +93,24 @@ impl Fixture {
         (self.session.rt).spawn(async move { session.resend_transaction(wallet, txid).await })
     }
 
+    /// The wallet's setting `key` holds the SQL `value` from now on.
+    pub(super) fn stores(&self, key: &str, value: &str) {
+        let path = self.session.data_dir().join(dw_appdb::APP_DB_FILE);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let sql = format!("UPDATE settings_kv SET value = {value} WHERE scope = ?1 AND key = ?2");
+        let rows = db.execute(&sql, [&self.wallet.to_string(), key]);
+        assert_eq!(rows.unwrap(), 1, "{key}");
+    }
+
+    /// As a payment of an earlier version, which noted no answer.
+    fn forgets_the_answer(&self, txid: Txid) {
+        let (session, wallet) = (Arc::clone(&self.session), self.wallet);
+        let key = crate::platform::abandoned_payment::answered_key(txid);
+        (self.engine)
+            .block_on(async move { session.write_settings(wallet, vec![(key, None)]).await })
+            .unwrap();
+    }
+
     fn add_wallet(&self) -> WalletId {
         let phrase = Zeroizing::new(ANOTHER_PHRASE.as_bytes().to_vec());
         let options = ImportOptions {
@@ -124,14 +142,39 @@ fn resend_in_the_same_run_hands_the_payment_over_again() {
     let (one, two) = (Peer::new(), Peer::new());
     let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
     let txid = f.sent_and_taken([&one, &two], 6, 79);
+    assert!(!f.is_asked_about(txid), "the network took it");
+    f.forgets_the_answer(txid);
+    assert!(f.is_asked_about(txid));
     let (run, before) = (f.run(), times(&[&one, &two], txid));
     f.engine.block_on(f.resend(txid)).unwrap().unwrap();
     until("a peer has it again", || {
         times(&[&one, &two], txid) > before
     });
+    f.took(txid);
+    until("its answer is kept", || !f.is_asked_about(txid));
     assert_eq!(f.run(), run + 1, "one restart");
     let entry = f.session.hub.history.get(&f.wallet, &txid).unwrap();
     assert!(entry.context.block_info().is_none() && !entry.is_abandoned());
+}
+
+/// A second step without an answer is asked about whatever its record or the note of
+/// its key reads as, and neither stops Send.
+#[test]
+fn a_second_step_whose_record_does_not_read_is_asked_about() {
+    let peer = Peer::new();
+    let (f, record, txid) = unanswered_by(&[&peer], &Arc::default());
+    assert!(f.is_asked_about(txid));
+    let record = format!("{}{}", crate::send::route::ROUTE_PREFIX, record.id);
+    let order = crate::tx_actions::invoice_tx_key(&txid.to_string());
+    for (key, value) in [
+        (&record, "'{'"),
+        (&record, "''"),
+        (&record, "CAST(X'FF' AS TEXT)"),
+        (&order, "CAST(X'FF' AS TEXT)"),
+    ] {
+        f.stores(key, value);
+        assert!(f.is_asked_about(txid), "{key}: {value}");
+    }
 }
 
 /// The same with one nobody noted: a Trezor's, a PSBT, or one the wallet
@@ -156,8 +199,10 @@ fn resend_of_a_psbt_in_the_same_run_hands_it_over_again() {
     let (one, two) = (Peer::new(), Peer::new());
     let (f, _, _) = unanswered_by(&[&one, &two], &Arc::default());
     let (sending, txid) = f.sends_psbt([&one, &two], 6, 79);
+    until("no answer yet", || f.is_asked_about(txid));
     answered_by_the_other([&one, &two], [0, 0], txid);
     assert_eq!(f.engine.block_on(sending).unwrap().unwrap(), txid);
+    until("its answer is kept", || !f.is_asked_about(txid));
     let (run, before) = (f.run(), times(&[&one, &two], txid));
     f.engine.block_on(f.resend(txid)).unwrap().unwrap();
     until("a peer has it again", || {
@@ -356,7 +401,7 @@ fn another_payment_goes_on_while_cancel_waits_for_its_turn() {
     f.wallet = f.add_wallet();
     let (second, cancelled) = f.another_unanswered();
     let other = std::mem::replace(&mut f.wallet, wallet);
-    let third = authorized_route(&f, false);
+    let third = authorized_route_past(&f, false, &[resumed]);
     *f.session.route_auto.broadcaster.lock().unwrap() = None;
     let before = times(&[&one, &two], resumed);
     f.resume(&first.id).unwrap();
@@ -746,8 +791,7 @@ fn a_resend_that_gives_up_after_the_app_sent_the_payment_says_that_nobody_can_te
     assert_eq!(refusal(said), "busy");
     *f.session.hand_over.waits.lock().unwrap() = Some(Duration::from_secs(10));
     let pressed = f.resend(txid);
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(!pressed.is_finished(), "it waits");
+    until("it waits", || f.session.hand_over.one.try_lock().is_err());
     f.session.hand_over.note(txid, Some(f.run() + 1));
     nobody_can_tell(&f.engine.block_on(pressed).unwrap());
     drop(sending);

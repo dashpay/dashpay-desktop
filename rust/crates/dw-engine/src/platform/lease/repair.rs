@@ -32,9 +32,12 @@
 //! **Which coins.** Coins of the funding accounts that consensus lets the
 //! self-spend spend (mature, not frozen by key-wallet), picked by the
 //! step's own lock rows:
-//! - While one of them spent an unmixed coin: every unmixed coin, and no
-//!   counted denomination (the mixed coins a restored wallet holds there).
-//!   No funding of this app selects one, and joining one to unmixed coins
+//! - While one of them spent an unmixed coin: one unmixed coin of each lock
+//!   (the one an earlier self-spend of the step took, if any), none for a
+//!   lock another's already conflicts, and while those don't pay
+//!   the fee, more of the wallet's unmixed coins, the largest first. No
+//!   counted denomination (the mixed coins a restored wallet holds there):
+//!   no funding of this app selects one, and joining one to unmixed coins
 //!   would link them. A lock that also spent a denomination is conflicted
 //!   through its unmixed input.
 //! - When every one of them spent only denominations: one denomination of
@@ -48,15 +51,12 @@
 //!   refusing would hold them for good. A repair with only denominations
 //!   left is refused.
 //!
-//! The inputs of
-//! tracked `Built`/`Broadcast` locks are reserved for every other build
-//! (`coins.rs`); this draft names exactly them as exempt. A coin the user
-//! locked, or one a pending payment of the engine reserves, is not
-//! exempt: the draft refuses it (`send.outpoint_unavailable`), picked or
-//! not, as main's draft of every coin did, since the
-//! library saw neither lock nor reservation, so a lost lock may have spent
-//! it, and a self-spend without it might not conflict with that lock. The
-//! user unlocks it (or waits for the payment) and repairs again.
+//! The inputs of tracked `Built`/`Broadcast` locks are reserved for every
+//! other build (`coins.rs`); this draft names exactly them as exempt. Of a
+//! lock's coins, one the user locked or a pending payment of the engine
+//! reserves comes last, and the draft refuses it
+//! (`send.outpoint_unavailable`): the user unlocks it (or waits for the
+//! payment) and repairs again.
 //!
 //! **A drain's step.** A shield step whose lock drained the CoinJoin
 //! account (`shield_drain.rs`) spent no coin of the funding accounts: the
@@ -97,8 +97,10 @@
 //! (`crate::rescan_hold`), so it is refused `LockAbandoned`. Once they are
 //! back, Resolve again builds the self-spend from them. A resume of the
 //! lock in between sends it again; the wallet keeps it abandoned, and the
-//! next Resolve asks the stop again. The preview prices nothing for such a
-//! step: it is refused `OwnLockUnconfirmed`, which says that Resolve abandons.
+//! next Resolve has the client that got it replaced and waits for a peer of
+//! the new one ([`NetworkSession::lock_is_out_of_the_client`]). The preview
+//! prices nothing for such a step: it is refused `OwnLockUnconfirmed`, which
+//! says that Resolve abandons.
 //!
 //! The facade call under Tools ▸ Repair is DP1-02's (m4 contract,
 //! "Tools ▸ Repair ... gets a facade call; engine-internal until then").
@@ -107,14 +109,21 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
+use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
 
 use super::ArtifactId;
 use super::mode_b::StuckFundingRefusal;
 use crate::coinjoin::CoinJoinFailure;
 use crate::coins::UnsettledSpend;
 use crate::platform::flows::is_funding_step;
-use crate::send::{BroadcastOutcome, CoinSource, FeeMode, MIN_FEE_PER_KB, Recipient, TxDraft};
+use crate::send::plan::{dust_threshold, whole_fee};
+use crate::send::{
+    BroadcastOutcome, CoinSource, FeeMode, RECOMMENDED_FEE_PER_KB, Recipient, SendFailure, TxDraft,
+};
 use crate::{EngineError, NetworkSession, WalletId};
+
+/// The script of the wallet's own address, which the self-spend pays.
+const P2PKH_SCRIPT: usize = 25;
 
 impl From<StuckFundingRefusal> for EngineError {
     fn from(r: StuckFundingRefusal) -> Self {
@@ -147,6 +156,18 @@ impl NetworkSession {
         step: String,
         grant_id: String,
     ) -> Result<BroadcastOutcome, EngineError> {
+        let (this, of) = (Arc::clone(self), step.clone());
+        // Dropped with this call, which ends the wait.
+        let (_asked, gone) = tokio::sync::oneshot::channel::<()>();
+        // Before anything is read: what the draft is made of can change meanwhile.
+        let _one = self
+            .on_runtime(async move {
+                tokio::select! {
+                    out = this.lock_is_out_of_the_client(wallet_id, &of) => out,
+                    _ = gone => Err(SendFailure::NoPeers.into()),
+                }
+            })
+            .await?;
         let draft = self.stuck_funding_draft_as(wallet_id, &step, true).await?;
         self.send_self_spend(&draft, &step, grant_id).await
     }
@@ -174,6 +195,11 @@ impl NetworkSession {
         resolve: bool,
     ) -> Result<Arc<TxDraft>, EngineError> {
         let drafted = self.stuck_draft(wallet_id, step, resolve).await;
+        if let Err(EngineError::StuckFunding(StuckFundingRefusal::SpendUnsettled(spend))) = &drafted
+            && self.offers_abandon(wallet_id, *spend).await
+        {
+            return Err(StuckFundingRefusal::SpendAbandonable(*spend).into());
+        }
         let Err(EngineError::StuckFunding(StuckFundingRefusal::LockInputsSpent(lock))) = &drafted
         else {
             return drafted;
@@ -184,6 +210,22 @@ impl NetworkSession {
             Some(false) => drafted,
             None => Err(StuckFundingRefusal::RowsUnknown.into()),
         }
+    }
+
+    /// Whether the network has nothing of `spend` and Activity offers its Abandon now.
+    async fn offers_abandon(self: &Arc<Self>, wallet_id: WalletId, spend: Txid) -> bool {
+        let this = Arc::clone(self);
+        let offered = self.on_runtime(async move {
+            let _op = this.enter().await?;
+            let listed = this.hub.history.get(&wallet_id, &spend);
+            if listed.is_none_or(|e| e.network_has()) {
+                return Ok(false);
+            }
+            let running = this.manager()?.spv().is_started();
+            let exits = this.activity_exits(wallet_id, spend, running, 0).await?;
+            Ok(exits.is_some_and(|e| e.abandon.is_none()))
+        });
+        offered.await.unwrap_or(false)
     }
 
     /// Whether `lock` of `step` was stopped and the wallet only doesn't count one
@@ -266,6 +308,7 @@ impl NetworkSession {
                 .leases
                 .check_stuck_funding_for_repair(wallet_id, &step)?;
             let (rows, other_lock_inputs) = (check.locks, check.other_lock_inputs);
+            let mut paid_back = check.paid_back;
             let wallet = this.wallet(&wallet_id).await?;
             // The coins are read under the fence; the draft's prepare reads
             // them again under its own, so a coin locked in between is
@@ -312,9 +355,6 @@ impl NetworkSession {
                 return Err(StuckFundingRefusal::LockAbandoned(lock).into());
             }
             // An own lock abandoned before: its coins wait for the rescan.
-            if resolve {
-                this.restop_abandoned_locks(wallet_id, &own).await;
-            }
             let held = this.hub.rescan_held(&wallet_id);
             if let Some((txid, _)) = (rows.iter()).find(|(_, i)| i.iter().any(|o| held.contains(o)))
             {
@@ -322,6 +362,15 @@ impl NetworkSession {
             }
             let snapshot = this.coin_snapshot(&fence, &wallet).await?;
             drop(fence);
+            // Spent for good by another transaction, a coin of an earlier
+            // self-spend ended that one too.
+            let gone: HashSet<OutPoint> = (paid_back.iter().copied())
+                .filter(|o| !snapshot.coins.iter().any(|c| c.utxo.outpoint == *o))
+                .collect();
+            if !gone.is_empty() {
+                let spent = this.finally_spent(wallet_id, &wallet, &gone).await.by;
+                paid_back.retain(|o| !spent.contains_key(o));
+            }
             // A drain's lock spent CoinJoin coins and none of the funding
             // accounts' (module doc); any other lock conflicts through a
             // funding account's coin.
@@ -347,22 +396,8 @@ impl NetworkSession {
                     .filter(|c| c.coinjoin_account && recorded.contains(&c.utxo.outpoint))
                     .collect()
             } else {
-                let mut coins =
-                    funding_repair_coins(spendable.filter(|c| c.send_account).collect(), &rows)?;
-                // A coin that stopped main's all-coin draft (locked, or
-                // reserved other than as a lock's input) is in this one,
-                // so its prepare refuses it as main's did.
-                let stops: Vec<_> = (snapshot.coins.iter())
-                    .filter(|c| {
-                        c.send_account
-                            && c.utxo.is_spendable(snapshot.height)
-                            && !other_lock_inputs.contains(&c.utxo.outpoint)
-                            && (c.user_locked || (c.reserved && !c.lock_input))
-                            && !coins.iter().any(|p| p.utxo.outpoint == c.utxo.outpoint)
-                    })
-                    .collect();
-                coins.extend(stops);
-                coins
+                let coins = spendable.filter(|c| c.send_account).collect();
+                funding_repair_coins(coins, &rows, &paid_back)?
             };
             let outpoints: HashSet<OutPoint> = coins.iter().map(|c| c.utxo.outpoint).collect();
             if let Some((txid, _)) = rows
@@ -385,8 +420,8 @@ impl NetworkSession {
             let outpoints = outpoints.into_iter().collect();
             let address = wallet.core().next_receive_address_for_account(0).await?;
             let draft = this.new_draft(wallet_id, exempt, coinjoin)?;
-            // As the lock it replaces pays (`fees::ASSET_LOCK_FEE_PER_KB`).
-            draft.set_fee(FeeMode::PerKb(MIN_FEE_PER_KB))?;
+            // Also for a lock an older version built at a lower rate.
+            draft.set_fee(FeeMode::PerKb(RECOMMENDED_FEE_PER_KB))?;
             draft.set_source(CoinSource::Outpoints(outpoints))?;
             draft.set_recipients(vec![Recipient {
                 address: address.to_string(),
@@ -428,15 +463,45 @@ impl NetworkSession {
         Ok(())
     }
 
-    /// Retires any remaining retries of the step's own abandoned locks,
-    /// including those an earlier attempt may still have queued.
-    async fn restop_abandoned_locks(&self, wallet_id: WalletId, own: &BTreeSet<Txid>) {
-        let abandoned: Vec<Txid> = (own.iter())
-            .filter(|t| (self.hub.history.get(&wallet_id, t)).is_some_and(|e| e.is_abandoned()))
-            .copied()
-            .collect();
-        self.stop_rebroadcasts(wallet_id, abandoned.into_iter())
-            .await;
+    /// Waits until no SPV client runs that may still send one of the step's own
+    /// abandoned locks: one that ran when the lock was abandoned, or got it since, runs
+    /// anew ([`NetworkSession::client_runs_anew`]). After a client was replaced for
+    /// them, the self-spend needs a peer of the new one. `None` where neither is so. The
+    /// guard keeps another's restart out until the self-spend is sent.
+    pub(crate) async fn lock_is_out_of_the_client(
+        &self,
+        wallet_id: WalletId,
+        step: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, EngineError> {
+        let _op = self.enter().await?;
+        if !is_funding_step(step) {
+            return Ok(None);
+        }
+        // In the draft's order, and each its refusal: a lock that the client may still send
+        // can't be seen from here then, and the draft may read the step right after.
+        self.refuse_while_restored()?;
+        if !self.leases.refresh_funding(wallet_id).await {
+            return Err(StuckFundingRefusal::RowsUnknown.into());
+        }
+        let check = (self.leases).check_stuck_funding_for_repair(wallet_id, step)?;
+        let abandoned = |lock: &Txid| {
+            let held = self.hub.history.get(&wallet_id, lock);
+            held.is_some_and(|e| e.is_abandoned())
+        };
+        let had = (check.locks.iter().map(|(lock, _)| lock))
+            .filter(|lock| abandoned(lock))
+            .filter_map(|lock| self.hand_over.may_have_run(lock))
+            .max();
+        let Some(had) = had else {
+            return Ok(None);
+        };
+        if !self.spv_can_abandon(&*self.manager()?) {
+            return Err(SendFailure::NoPeers.into());
+        }
+        let one = self.hand_over_turn().await?;
+        self.client_runs_anew(Some(had)).await?;
+        self.has_a_peer().await?;
+        Ok(Some(one))
     }
 
     /// Prepares `draft`, records its txid against `step`'s marker, then
@@ -492,55 +557,140 @@ impl NetworkSession {
 }
 
 /// The funding accounts' coins (`send`, spendable) a self-spend takes for
-/// the step's locks `rows` (module doc, "Which coins"): every coin but the
-/// counted denominations while a lock spends an unmixed coin, else one
-/// denomination of each lock not already conflicted, or every live input
-/// of a step whose locks are of both kinds. A lock none of whose inputs is
-/// left is refused.
+/// the step's locks `rows` (module doc, "Which coins"): one unmixed coin of
+/// each lock not already conflicted, and more unmixed coins while those don't
+/// pay the fee; or one denomination of each such lock; or every live input
+/// of a step whose locks are of both kinds. The locks with the fewest coins to
+/// choose from come first, and a coin that conflicts with more of them is taken
+/// before another: whatever the order of `rows`, a coin the step can't do
+/// without is there before one it could. One that the others make superfluous
+/// goes again. A lock none of whose inputs is
+/// left is refused. Of `paid_back`, the coins an earlier self-spend of the
+/// step took, a lock's is taken again: an abandoned one may still confirm,
+/// and then not both.
 fn funding_repair_coins<'a>(
     send: Vec<&'a crate::coins::WalletCoin>,
     rows: &[(dashcore::Txid, Vec<OutPoint>)],
+    paid_back: &HashSet<OutPoint>,
 ) -> Result<Vec<&'a crate::coins::WalletCoin>, EngineError> {
     let coin = |o: &OutPoint| send.iter().find(|c| c.utxo.outpoint == *o);
-    let mut unmixed_lock = false;
+    let mut unmixed: Vec<&crate::coins::WalletCoin> = Vec::new();
     let mut denominations = HashSet::new();
-    for (txid, inputs) in rows {
+    let settles = |c: &crate::coins::WalletCoin| {
+        let of = |(_, inputs): &&(_, Vec<OutPoint>)| inputs.contains(&c.utxo.outpoint);
+        rows.iter().filter(of).count()
+    };
+    let mut rows: Vec<_> = rows.iter().collect();
+    rows.sort_by_key(|(txid, inputs)| {
+        let choices = (inputs.iter().filter_map(coin))
+            .filter(|c| usable(c))
+            .count();
+        let again = inputs.iter().any(|o| paid_back.contains(o));
+        (!again, choices, *txid)
+    });
+    for (txid, inputs) in &rows {
         let live: Vec<_> = inputs.iter().filter_map(coin).collect();
-        if live.is_empty() {
+        let again: Vec<_> = (inputs.iter().filter(|o| paid_back.contains(o))).collect();
+        if live.is_empty() || again.iter().any(|o| coin(o).is_none()) {
             return Err(StuckFundingRefusal::LockInputsSpent(*txid).into());
         }
-        if live.iter().any(|c| !c.counted_denomination) {
-            unmixed_lock = true;
-        } else if !live
-            .iter()
-            .any(|c| denominations.contains(&c.utxo.outpoint))
-        {
-            denominations.insert(live[0].utxo.outpoint);
+        let choice: Vec<&crate::coins::WalletCoin> =
+            match live.iter().any(|c| !c.counted_denomination) {
+                _ if !again.is_empty() => again.into_iter().filter_map(coin).copied().collect(),
+                true => (live.iter().filter(|c| !c.counted_denomination))
+                    .max_by_key(|c| (usable(c), settles(c), c.utxo.value()))
+                    .map(|c| **c)
+                    .into_iter()
+                    .collect(),
+                false => (live.iter().rev())
+                    .max_by_key(|c| (usable(c), settles(c)))
+                    .map(|c| **c)
+                    .into_iter()
+                    .collect(),
+            };
+        let conflicted = (unmixed.iter().map(|c| &c.utxo.outpoint))
+            .chain(&denominations)
+            .any(|o| inputs.contains(o));
+        for c in choice {
+            let of_first = paid_back.contains(&c.utxo.outpoint);
+            if c.counted_denomination && (of_first || !conflicted) {
+                denominations.insert(c.utxo.outpoint);
+            } else if !c.counted_denomination
+                && (of_first || !conflicted)
+                && !unmixed.iter().any(|u| u.utxo.outpoint == c.utxo.outpoint)
+            {
+                unmixed.push(c);
+            }
         }
     }
+    // A later choice can settle the locks an earlier one was taken for.
+    let mut picks: Vec<OutPoint> = unmixed.iter().map(|c| c.utxo.outpoint).collect();
+    picks.extend(denominations.iter().copied());
+    picks.sort_unstable_by_key(|o| (coin(o).map(|c| c.utxo.value()), *o));
+    for pick in picks.clone() {
+        let settled = |(_, inputs): &&(_, Vec<OutPoint>)| {
+            let another = |o: &&OutPoint| **o != pick && picks.contains(o);
+            (inputs.iter().filter(another)).any(|o| coin(o).is_some_and(|c| usable(c)))
+        };
+        if !paid_back.contains(&pick) && rows.iter().all(settled) {
+            picks.retain(|o| *o != pick);
+        }
+    }
+    unmixed.retain(|c| picks.contains(&c.utxo.outpoint));
+    denominations.retain(|o| picks.contains(o));
     if denominations.is_empty() {
-        let unmixed: Vec<_> = (send.iter().copied())
-            .filter(|c| !c.counted_denomination)
-            .collect();
-        if unmixed.is_empty() && !send.is_empty() {
+        if !send.is_empty() && send.iter().all(|c| c.counted_denomination) {
             return Err(EngineError::InvalidArgument(
                 "the wallet holds only mixed coins here, and the repair does not spend them".into(),
             ));
+        }
+        let mut more: Vec<_> = (send.into_iter())
+            .filter(|c| !c.counted_denomination && usable(c) && !c.costs_a_lock())
+            .filter(|c| c.utxo.is_confirmed || c.utxo.is_instantlocked)
+            .filter(|c| !unmixed.iter().any(|u| u.utxo.outpoint == c.utxo.outpoint))
+            .collect();
+        more.sort_by_key(|c| c.utxo.value());
+        while !pays_its_fee(&unmixed)
+            && let Some(largest) = more.pop()
+        {
+            unmixed.push(largest);
         }
         return Ok(unmixed);
     }
     // Locks of both kinds (an older build's): the step's locks' live
     // inputs, linking the mixed coins to the others.
-    if unmixed_lock {
+    if !unmixed.is_empty() {
         let inputs: HashSet<&OutPoint> = rows.iter().flat_map(|(_, i)| i).collect();
         return Ok((send.into_iter())
-            .filter(|c| inputs.contains(&c.utxo.outpoint) && !c.user_locked)
+            .filter(|c| inputs.contains(&c.utxo.outpoint))
+            .filter(|c| !c.user_locked || paid_back.contains(&c.utxo.outpoint))
             .collect());
     }
     Ok(send
         .into_iter()
         .filter(|c| denominations.contains(&c.utxo.outpoint))
         .collect())
+}
+
+/// Whether the draft can take `c`: the user didn't lock it, and nothing but a
+/// tracked lock reserves it.
+fn usable(c: &crate::coins::WalletCoin) -> bool {
+    !c.user_locked && (!c.reserved || c.lock_input)
+}
+
+/// What the self-spend of `inputs` coins pays.
+fn fee_of(inputs: usize) -> Option<u64> {
+    whole_fee(
+        FeeRate::new(RECOMMENDED_FEE_PER_KB),
+        &[P2PKH_SCRIPT],
+        inputs,
+    )
+}
+
+/// Whether `coins` leave an output above dust when they pay their own fee.
+fn pays_its_fee(coins: &[&crate::coins::WalletCoin]) -> bool {
+    let total: u64 = coins.iter().map(|c| c.utxo.value()).sum();
+    fee_of(coins.len()).is_some_and(|fee| total > fee.saturating_add(dust_threshold(P2PKH_SCRIPT)))
 }
 
 #[cfg(test)]
@@ -568,8 +718,10 @@ mod tests {
             script_pubkey: address.script_pubkey(),
         };
         let outpoint = OutPoint::new(Txid::from_byte_array([seed; 32]), 0);
+        let mut utxo = key_wallet::Utxo::new(outpoint, txout, address, 1, false);
+        utxo.is_confirmed = true;
         WalletCoin {
-            utxo: key_wallet::Utxo::new(outpoint, txout, address, 1, false),
+            utxo,
             send_account: true,
             coinjoin_account: false,
             counted_denomination: denomination,
@@ -605,7 +757,17 @@ mod tests {
         coins: &[WalletCoin],
         rows: &[(Txid, Vec<OutPoint>)],
     ) -> Result<Vec<u8>, EngineError> {
-        let picked = funding_repair_coins(coins.iter().collect(), rows)?;
+        picked_again(coins, rows, &[])
+    }
+
+    /// [`picked`] after a self-spend that took `paid_back`.
+    fn picked_again(
+        coins: &[WalletCoin],
+        rows: &[(Txid, Vec<OutPoint>)],
+        paid_back: &[u8],
+    ) -> Result<Vec<u8>, EngineError> {
+        let paid_back = paid_back.iter().map(|s| op(*s)).collect();
+        let picked = funding_repair_coins(coins.iter().collect(), rows, &paid_back)?;
         Ok(picked.iter().map(|c| c.utxo.outpoint.txid[0]).collect())
     }
 
@@ -615,13 +777,104 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_of_unmixed_coins_takes_every_unmixed_coin_and_no_denomination() {
-        assert_eq!(picked(&wallet(), &[row(1, &[1])]).unwrap(), [1, 2]);
+    fn a_lock_of_unmixed_coins_takes_its_largest_coin_alone() {
+        assert_eq!(picked(&wallet(), &[row(1, &[1])]).unwrap(), [1]);
+        let mut coins = wallet();
+        coins[1].utxo.txout.value += 1;
+        assert_eq!(picked(&coins, &[row(1, &[1, 2])]).unwrap(), [2]);
+        assert_eq!(
+            picked(&coins, &[row(1, &[1, 2]), row(2, &[2])]).unwrap(),
+            [2],
+            "one coin conflicts with both"
+        );
+        assert_eq!(
+            picked(&coins, &[row(1, &[1]), row(2, &[2])]).unwrap(),
+            [1, 2]
+        );
+    }
+
+    /// A second way back spends the coin the first one did, whatever else the
+    /// lock has: of the two only one can confirm.
+    #[test]
+    fn a_second_way_back_takes_the_coin_of_the_first() {
+        let mut coins = wallet();
+        coins[1].utxo.txout.value += 1;
+        let rows = [row(1, &[1, 2])];
+        assert_eq!(picked(&coins, &rows).unwrap(), [2]);
+        assert_eq!(picked_again(&coins, &rows, &[1]).unwrap(), [1]);
+        coins[0].user_locked = true;
+        assert_eq!(
+            picked_again(&coins, &rows, &[1]).unwrap(),
+            [1],
+            "the draft refuses it until the user unlocks it"
+        );
+        // Not in the wallet again yet: no other coin stands in for it.
+        let refused = picked_again(&coins[1..], &rows, &[1]);
+        assert!(
+            matches!(
+                refused,
+                Err(EngineError::StuckFunding(
+                    StuckFundingRefusal::LockInputsSpent(_)
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            picked_again(&wallet(), &[row(1, &[4, 5])], &[5]).unwrap(),
+            [5]
+        );
+    }
+
+    /// A coin the user locked, or a payment holds, is the last choice; where
+    /// the lock has no other, the draft refuses it.
+    #[test]
+    fn a_coin_held_elsewhere_is_taken_last() {
+        let mut coins = wallet();
+        coins[0].user_locked = true;
+        assert_eq!(picked(&coins, &[row(1, &[1, 2])]).unwrap(), [2]);
+        assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1]);
+        coins[0].user_locked = false;
+        coins[0].reserved = true;
+        assert_eq!(picked(&coins, &[row(1, &[1, 2])]).unwrap(), [2]);
+        coins[0].lock_input = true;
+        coins[1].user_locked = true;
+        assert_eq!(picked(&coins, &[row(1, &[1, 2])]).unwrap(), [1]);
+    }
+
+    /// Coins that don't pay the fee get others to help, the largest first,
+    /// but none that costs as much as it brings, and none that is held.
+    #[test]
+    fn a_small_coin_gets_as_many_others_as_the_fee_needs() {
+        let mut coins: Vec<WalletCoin> = (1..=6).map(|seed| coin(seed, false)).collect();
+        for (c, value) in coins
+            .iter_mut()
+            .zip([5_000, 16_000, 17_000, 14_900, 60_000, 50_000])
+        {
+            c.utxo.txout.value = value;
+        }
+        coins[4].user_locked = true;
+        coins[5].dust_locked = true;
+        coins[5].user_locked = true;
+        assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1, 3, 2]);
+        coins[4].user_locked = false;
+        assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1, 5]);
+        coins[4].utxo.is_confirmed = false;
+        assert_eq!(picked(&coins, &[row(1, &[1])]).unwrap(), [1, 3, 2]);
+    }
+
+    /// The largest way back a draft builds pays less than the most a payment
+    /// may: the fee never stands in its way.
+    #[test]
+    fn the_largest_way_back_stays_below_the_highest_fee() {
+        let n = crate::send::plan::MAX_INPUTS;
+        let fee = super::fee_of(n).unwrap();
+        assert_eq!((n, fee), (500, 7_404_400));
+        assert!(fee < crate::MAX_TX_FEE);
     }
 
     #[test]
     fn a_lock_that_spent_an_unmixed_coin_and_a_denomination_conflicts_through_the_unmixed_one() {
-        assert_eq!(picked(&wallet(), &[row(1, &[1, 4])]).unwrap(), [1, 2]);
+        assert_eq!(picked(&wallet(), &[row(1, &[1, 4])]).unwrap(), [1]);
     }
 
     #[test]
@@ -647,17 +900,97 @@ mod tests {
     }
 
     /// F-D: an older build's locks of both kinds are repaired through the
-    /// live inputs of the step's locks, in either row order.
+    /// live inputs of the step's locks.
     #[test]
     fn locks_of_both_kinds_take_their_inputs() {
-        for rows in [
-            [row(1, &[1, 4]), row(2, &[4])],
-            [row(2, &[4]), row(1, &[1, 4])],
-            [row(1, &[1]), row(2, &[4])],
-            [row(2, &[4]), row(1, &[1])],
+        let rows = [row(1, &[1]), row(2, &[4])];
+        assert_eq!(picked(&wallet(), &rows).unwrap(), [1, 4]);
+    }
+
+    /// Where one coin conflicts with every lock it goes alone, whichever lock
+    /// comes first (#3396).
+    #[test]
+    fn a_coin_that_every_lock_spent_goes_alone() {
+        for (rows, only) in [
+            ([row(1, &[1, 4]), row(2, &[4])], 4),
+            ([row(1, &[1, 2]), row(2, &[1])], 1),
+            ([row(1, &[4, 5]), row(2, &[5])], 5),
+            // Neither has only one, and the larger coin settles one.
+            ([row(1, &[1, 2]), row(2, &[1, 3])], 1),
         ] {
-            assert_eq!(picked(&wallet(), &rows).unwrap(), [1, 4], "{rows:?}");
+            let mut coins = [wallet(), vec![coin(3, false)]].concat();
+            coins[1].utxo.txout.value += 1;
+            let turned = [rows[1].clone(), rows[0].clone()];
+            assert_eq!(picked(&coins, &rows).unwrap(), [only], "{rows:?}");
+            assert_eq!(picked(&coins, &turned).unwrap(), [only], "{turned:?}");
         }
+    }
+
+    /// Whatever the locks, their order changes nothing, and every one of them
+    /// loses a coin it can't confirm without, or the user locked all it has: the
+    /// caller refuses that.
+    #[test]
+    fn the_order_of_the_locks_changes_nothing() {
+        let mut seed = 5u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        for _ in 0..2_000 {
+            let coins: Vec<WalletCoin> = (1..=6)
+                .map(|n| {
+                    let mut coin = coin(n, next(2) == 0);
+                    coin.utxo.txout.value += next(50) * 1_000;
+                    coin.user_locked = next(6) == 0;
+                    coin
+                })
+                .collect();
+            let mut rows: Vec<_> = (1..=2 + next(3) as u8)
+                .map(|n| {
+                    let inputs: Vec<u8> = (1..=6).filter(|_| next(3) == 0).collect();
+                    row(n, if inputs.is_empty() { &[1] } else { &inputs })
+                })
+                .collect();
+            let sorted = |rows: &[(Txid, Vec<OutPoint>)]| {
+                let mut taken = picked(&coins, rows).unwrap();
+                taken.sort_unstable();
+                taken
+            };
+            let taken = sorted(&rows);
+            for (_, inputs) in &rows {
+                let locked = |o: &OutPoint| coins[usize::from(o.txid[0]) - 1].user_locked;
+                assert!(
+                    inputs.iter().any(|o| taken.contains(&o.txid[0])) || inputs.iter().all(locked),
+                    "{taken:?} leaves {inputs:?}"
+                );
+            }
+            rows.reverse();
+            assert_eq!(sorted(&rows), taken, "{rows:?}");
+            rows.rotate_left(1);
+            assert_eq!(sorted(&rows), taken, "{rows:?}");
+        }
+    }
+
+    /// A coin taken for one lock goes again once the others settle it, unless
+    /// the user locked what would be left for it.
+    #[test]
+    fn a_coin_the_others_make_superfluous_is_not_taken() {
+        let mut coins: Vec<WalletCoin> = (1..=4).map(|n| coin(n, false)).collect();
+        coins[2].utxo.txout.value += 1;
+        let rows = [
+            row(1, &[1]),
+            row(2, &[1, 3]),
+            row(3, &[2, 3]),
+            row(4, &[2, 4]),
+        ];
+        let sorted = |coins: &[WalletCoin]| {
+            let mut taken = picked(coins, &rows).unwrap();
+            taken.sort_unstable();
+            taken
+        };
+        assert_eq!(sorted(&coins), [1, 2]);
+        coins[1].user_locked = true;
+        assert_eq!(sorted(&coins), [1, 3, 4]);
     }
 
     /// F-D: the fallback takes no spent and no user-locked input.

@@ -295,12 +295,23 @@ impl From<engine::StuckTopUpFunding> for StuckTopUpFunding {
     rename_all_fields = "camelCase"
 )]
 pub enum WithdrawAmount {
-    /// The balance less the fee reserve.
+    /// The balance less the fee reserve; for quotes only.
     All,
     Credits {
         #[ts(type = "string")]
         #[serde(with = "crate::dto::credits")]
         credits: u64,
+    },
+    /// Everything as its quote showed it, to sign: what moves, and the cap
+    /// of the quote's grant. Anything else by then is
+    /// `credits.quote_changed`.
+    QuotedAll {
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        credits: u64,
+        #[ts(type = "string")]
+        #[serde(with = "crate::dto::credits")]
+        max_credits: u64,
     },
 }
 
@@ -309,6 +320,13 @@ impl From<WithdrawAmount> for engine::WithdrawAmount {
         match a {
             WithdrawAmount::All => engine::WithdrawAmount::All,
             WithdrawAmount::Credits { credits } => engine::WithdrawAmount::Credits { credits },
+            WithdrawAmount::QuotedAll {
+                credits,
+                max_credits,
+            } => engine::WithdrawAmount::QuotedAll {
+                credits,
+                max_credits,
+            },
         }
     }
 }
@@ -358,10 +376,12 @@ pub struct WithdrawOutcome {
     pub remaining_credits: Option<u64>,
     /// The withdrawal's document (Base58), as `creditsWithdrawals` lists it.
     pub withdrawal: String,
+    /// What `creditsWithdrawalReceived` takes once the page has this answer.
+    pub receipt: String,
 }
 
-impl From<engine::WithdrawOutcome> for WithdrawOutcome {
-    fn from(o: engine::WithdrawOutcome) -> Self {
+impl From<(engine::WithdrawOutcome, String)> for WithdrawOutcome {
+    fn from((o, receipt): (engine::WithdrawOutcome, String)) -> Self {
         let engine::WithdrawOutcome {
             credits,
             expected_duffs,
@@ -373,6 +393,7 @@ impl From<engine::WithdrawOutcome> for WithdrawOutcome {
             expected_duffs,
             remaining_credits,
             withdrawal,
+            receipt,
         }
     }
 }
@@ -424,10 +445,12 @@ pub struct WithdrawToPlatformOutcome {
     pub remaining_credits: Option<u64>,
     /// Platform's hash of the transition (hex).
     pub transition: String,
+    /// What `creditsWithdrawalReceived` takes once the page has this answer.
+    pub receipt: String,
 }
 
-impl From<engine::WithdrawToPlatformOutcome> for WithdrawToPlatformOutcome {
-    fn from(o: engine::WithdrawToPlatformOutcome) -> Self {
+impl From<(engine::WithdrawToPlatformOutcome, String)> for WithdrawToPlatformOutcome {
+    fn from((o, receipt): (engine::WithdrawToPlatformOutcome, String)) -> Self {
         let engine::WithdrawToPlatformOutcome {
             credits,
             to,
@@ -439,6 +462,7 @@ impl From<engine::WithdrawToPlatformOutcome> for WithdrawToPlatformOutcome {
             to,
             remaining_credits,
             transition,
+            receipt,
         }
     }
 }
@@ -612,6 +636,15 @@ mod tests {
         );
         let a: WithdrawAmount = serde_json::from_str(r#"{"kind":"all"}"#).unwrap();
         assert_eq!(engine::WithdrawAmount::from(a), engine::WithdrawAmount::All);
+        let a: WithdrawAmount =
+            serde_json::from_str(r#"{"kind":"quotedAll","credits":"5","maxCredits":"6"}"#).unwrap();
+        assert_eq!(
+            engine::WithdrawAmount::from(a),
+            engine::WithdrawAmount::QuotedAll {
+                credits: 5,
+                max_credits: 6
+            }
+        );
         assert!(
             serde_json::from_str::<WithdrawAmount>(r#"{"kind":"credits","credits":5}"#).is_err()
         );
@@ -689,12 +722,13 @@ mod tests {
                 "grant": {"maxDuffs": 0, "maxCredits": "9"},
             })
         );
-        let o = WithdrawToPlatformOutcome::from(engine::WithdrawToPlatformOutcome {
+        let o = engine::WithdrawToPlatformOutcome {
             credits: 7,
             to: "tdash1k".into(),
             remaining_credits: None,
             transition: "ab".into(),
-        });
+        };
+        let o = WithdrawToPlatformOutcome::from((o, "a/1/b".into()));
         assert_eq!(
             serde_json::to_value(o).unwrap(),
             serde_json::json!({
@@ -702,6 +736,7 @@ mod tests {
                 "to": "tdash1k",
                 "remainingCredits": null,
                 "transition": "ab",
+                "receipt": "a/1/b",
             })
         );
     }

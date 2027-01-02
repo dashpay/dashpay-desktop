@@ -236,8 +236,7 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
     /// signed), or whose record can't be read: it reads as unread, so it
     /// stays Checking and is never listed Ready, and its Check again
     /// settles the record.
-    async fn check(&self, outpoint: OutPoint) -> SpentRead {
-        let spent = self.lib.spent(outpoint).await;
+    async fn keep(&self, outpoint: OutPoint, spent: SpentRead) -> SpentRead {
         if spent == SpentRead::Unread {
             return spent;
         }
@@ -261,8 +260,12 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
         spent
     }
 
+    async fn read(&self, outpoint: OutPoint) -> SpentRead {
+        self.lib.spent(outpoint).await
+    }
+
     fn checked_unspent(&self) -> HashSet<OutPoint> {
-        (self.session.platform.auto_checks)
+        (self.session.hub.auto_checks)
             .of(self.wallet, self.id())
             .unspent()
     }
@@ -379,15 +382,19 @@ impl<L: FundLib> LockKind for FundLocks<'_, L> {
                 .ok()
                 .flatten(),
         };
+        let mut credited = credits.0;
         if let Some(address) = address {
             let row = (at, lock.info.amount);
-            if let Err(e) =
-                platform_moves::fund_applied(self.session, self.wallet, row, address, credits).await
+            match platform_moves::fund_applied(self.session, self.wallet, row, address, credits)
+                .await
             {
-                tracing::warn!(%at, error = %e, "could not record a fund applied in the Platform activity");
+                Ok(recorded) => credited = recorded,
+                Err(e) => {
+                    tracing::warn!(%at, error = %e, "could not record a fund applied in the Platform activity");
+                }
             }
         }
-        *self.credited.lock().unwrap_or_else(PoisonError::into_inner) = Some(credits.0);
+        *self.credited.lock().unwrap_or_else(PoisonError::into_inner) = Some(credited);
         drop(applied);
         self.lib.sync_now().await;
         (self.session.hub.pump).mark_platform(self.wallet, [PlatformChange::PlatformAddresses]);

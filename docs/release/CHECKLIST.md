@@ -5,8 +5,7 @@
 
 How a release owner cuts `vX.Y.Z` (or a release candidate `vX.Y.Z-rc.N`). Every step comes from the repository as
 it is: `.github/workflows/release.yml`, `ci/github/release-*.sh`, the test bar in
-[`RELEASE-PLAN.md`](../research/gap-2026-10-31/RELEASE-PLAN.md) and the 1.0 dates in
-[`PLAN-1.0.md`](../PLAN-1.0.md). Steps marked **when available** need pasta's certificates or keys and are skipped
+[`RELEASE-PLAN.md`](../research/gap-2026-10-31/RELEASE-PLAN.md). Steps marked **when available** need pasta's certificates or keys and are skipped
 (and the notes say so) until they exist.
 
 Work through it top to bottom and tick each box in the release's tracking issue or pull request.
@@ -234,8 +233,8 @@ Rollout steps before 1.0 (full commands in [`SIGNING.md`](SIGNING.md)):
   not the placeholders.
 - **Before 2028-08-16:** extend the backup key's expiry, re-pin it, and ship a release built from the refreshed
   export ([`STABLE-UPDATES.md`](STABLE-UPDATES.md#the-keys)).
-- **Required reviewers.** The secret-less `release` environment has none; the second account approves a stable release
-  in `stable-signing` ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)). The detached signatures need no setup: they go to this repository's branch
+- **Required reviewers.** The secret-less `release` environment has none; the owner (`PastaPastaPasta`) approves a
+  stable release in `stable-signing` ([`STABLE-SIGNING.md`](STABLE-SIGNING.md)). The detached signatures need no setup: they go to this repository's branch
   `detached-sigs/<tag>` (`ci/release/push-detached-sigs.sh`).
 - **Release candidates:** an ordinary `-rc.N` tag (rc.6 on) ships a Developer ID signed, notarized and stapled
       `.dmg`, an unsigned Windows installer, and no `SHA256SUMS.asc`. The Install notes say so (notarized macOS;
@@ -339,7 +338,7 @@ checksum and the author's access, and the release page links the result.
 
 ### Once it is Latest
 
-- [ ] Update the State column of `docs/PLAN-1.0.md` and the README's tagged-release mention if it names a version.
+- [ ] Update the README's tagged-release mention if it names a version.
 
 ## 8. Rollback
 

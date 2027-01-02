@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
 import { artifactPath, authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, openPaySection, trackPageErrors, type Theme } from "./helpers";
+import { dashWalletHolds } from "./sendFunds";
 
 // Pay ▸ every source to every kind of address: each of the twelve pairs is selectable and says how
 // it pays. Shielded or Platform to a Dash address, or the Dash wallet to a Shielded one, is one payment
@@ -646,7 +647,7 @@ for (const theme of FUNCTIONAL_THEMES) {
     await expect(page.getByTestId("coin-summary")).toHaveCount(0);
     await page.getByTestId("coins-done").click();
     // The whole coin: the lock's fee and the pool's come on top.
-    await expect(page.getByTestId("pay-problem")).toHaveText("Your selected coins hold 0.19698287 tDASH. This payment takes 0.19709435 tDASH with the fee.");
+    await expect(page.getByTestId("pay-problem")).toHaveText("Your selected coins hold 0.19698287 tDASH. This payment takes 0.19749487 tDASH with the fee.");
     await expect(page.getByTestId("pay-continue")).toBeDisabled();
     // The wallet's coins are all spent while the list is open: it says so and lets the choice go.
     await chooser.getByTestId("coin-choose").click();
@@ -679,6 +680,92 @@ for (const theme of FUNCTIONAL_THEMES) {
     await page.getByTestId("pay-continue").click();
     await expect(page.getByTestId("pay-route-confirm-from")).toHaveText("Dash wallet");
     await expect(page.getByTestId("pay-route-confirm-coins")).toHaveCount(0);
+  });
+
+  test(`SEND-MATRIX Max from the Dash wallet to a Shielded address fills in all it can send (${theme})`, async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await payTo(page, "shielded-empty", theme, ADDRESSES.shielded);
+    const max = page.getByTestId("pay-max");
+    const amount = page.getByTestId("pay-amount");
+    await expect(page.getByTestId("pay-from-core").getByRole("radio")).toBeChecked();
+    await expect(max).toBeEnabled();
+    await max.click();
+    await expect(amount).toHaveValue(/^\d+\.\d+$/);
+    await expect(page.getByTestId("pay-problem")).toHaveCount(0);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    // A little more is refused: nothing it could send is left behind.
+    const most = Number(await amount.inputValue());
+    expect(most).toBeGreaterThan(0);
+    await amount.fill((most + 0.001).toFixed(8));
+    await expect(page.getByTestId("pay-problem")).toBeVisible();
+    await expect(page.getByTestId("pay-continue")).toBeDisabled();
+    await max.click();
+    await expect(amount).toHaveValue(String(most));
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test(`SEND-MATRIX Max of chosen coins to a Shielded address is what those coins can send (${theme})`, async ({ page }) => {
+    await chooseCoins(page, theme, ["0.19698287"]);
+    await page.getByTestId("pay-address").fill(ADDRESSES.shielded);
+    await expect(page.getByText("Checking recipient…")).toHaveCount(0);
+    await expect(page.getByTestId("pay-route-coins")).toBeVisible();
+    const max = page.getByTestId("pay-max");
+    await max.click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue("0.19647087");
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+    // None chosen: there is no most to send.
+    const chooser = page.getByTestId("pay-route-coins");
+    await chooser.getByTestId("coin-choose").click();
+    await coinRow(page, "0.19698287").locator("input").uncheck();
+    await page.getByTestId("coins-done").click();
+    await expect(max).toBeDisabled();
+    await expect(max).toHaveAttribute("title", "Choose the coins to send with.");
+  });
+
+  test(`SEND-MATRIX Max to a Shielded address stays for an amount that no balance holds (${theme})`, async ({ page }) => {
+    await payTo(page, "funded", theme, ADDRESSES.shielded);
+    await dashWalletHolds(page, 100_000_000);
+    await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
+    await page.getByTestId("pay-amount").fill("9");
+    await expect(page.getByTestId("pay-problem")).toBeVisible();
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue(/^1\.24/);
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
+  test(`SEND-MATRIX Max to a Shielded address with nothing in the Dash wallet says so (${theme})`, async ({ page }) => {
+    await payTo(page, "shielded-empty", theme, ADDRESSES.shielded);
+    await dashWalletHolds(page, 0);
+    await page.getByTestId("pay-from-core").getByRole("radio").check();
+    await expect(page.getByTestId("pay-from-core-balance")).toHaveText(/^0\.00 /);
+    await page.getByTestId("pay-max").click();
+    await expect(page.locator(".pay-amount-main")).toContainText("No spendable Dash is available.");
+    await expect(page.getByTestId("pay-amount")).toHaveValue("");
+  });
+
+  test(`SEND-MATRIX Max left to the wallet is the Dash wallet's where one Shielded payment carries less (${theme})`, async ({ page }) => {
+    // Shielded holds 7.5 in nine notes, of which one payment takes six: not quite 6.
+    await payTo(page, "shielded-nine-notes", theme, ADDRESSES.shielded);
+    await dashWalletHolds(page, 700_000_000);
+    await expect(page.getByTestId("pay-from-auto").getByRole("radio")).toBeChecked();
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-amount")).toHaveValue(/^6\.99/);
+    await expect(page.getByTestId("pay-from-auto-detail")).toHaveText("Comes from your Dash wallet.");
+    await expect(page.getByTestId("pay-continue")).toBeEnabled();
+  });
+
+  test(`SEND-MATRIX a Max whose balance was changed meanwhile fills in nothing (${theme})`, async ({ page }) => {
+    await payTo(page, "funded", theme, ADDRESSES.shielded);
+    await page.getByTestId("pay-from-core").getByRole("radio").check();
+    const release = await page.evaluateHandle(() => window.__dwFixture!.hold("shield_payment_quote", undefined, true));
+    await page.getByTestId("pay-max").click();
+    await expect(page.getByTestId("pay-max").locator(".spinner")).toBeVisible();
+    await page.getByTestId("pay-from-shielded").getByRole("radio").check();
+    await release.evaluate((r) => r());
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId("pay-amount")).toHaveValue("");
   });
 
   test(`SEND-MATRIX for a Shielded address the list offers only coins that can pay it (${theme})`, async ({ page }) => {

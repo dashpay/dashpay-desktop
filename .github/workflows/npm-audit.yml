@@ -1,0 +1,58 @@
+# The known faults of the page code's npm packages, every day (ci/github/npm-audit.sh, #3149). `ci.yml` does the same for the Rust
+# crates with `cargo deny`. An advisory is published when somebody else finds something, not when our code changes, so it
+# stops no pull request, and no release either: promotion reads `nightly.yml`, and this is not part of it on purpose.
+#
+# While it is red, one open issue says why ("Nightly failure: npm packages"); the next green day closes it.
+name: npm audit
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: npm-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Known faults in the npm packages
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: pnpm audit
+        id: audit
+        run: ci/github/npm-audit.sh
+      - name: Open, update or close the issue
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.audit.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUTCOME: ${{ steps.audit.outcome }}
+          RED: ${{ steps.audit.outputs.red }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ $OUTCOME == success ]]; then
+            ci/github/nightly-issue.sh green "npm packages" "Nothing from \"high\" up in a shipped package any more: $RUN_URL"
+          else
+            ci/github/nightly-issue.sh failed "npm packages" "${RED:-The audit gave no result, so today is unchecked.}"$'\n\n'"$RUN_URL"
+          fi

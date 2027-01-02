@@ -925,36 +925,25 @@ impl NetworkSession {
         self.broadcast_psbt_inner(psbt, None).await
     }
 
-    /// A `payment` from Send, not handed over, that failed with `e`. Where an
-    /// earlier payment stopped it, or the wallet's records can't be read or
-    /// written, Send drops its signed copy, so what the hardware wallet's
-    /// signature holds for it goes back before the user reviews it again; not
-    /// where `txid` may have been sent before.
+    /// A `payment` from Send that failed with `e` and was not sent. Its draft
+    /// hands it over once, so nothing else can send the signed copy: the coins
+    /// that the hardware wallet's signature holds for it go back before the user
+    /// reviews it again, as those of a software wallet's payment do; not where
+    /// `txid` may have been sent before.
     async fn stopped(
         &self,
-        wallet: WalletId,
-        payment: super::SpendOwner,
+        payment: Option<&(WalletId, DraftPayment)>,
+        psbt: &PartiallySignedTransaction,
         txid: Txid,
         e: EngineError,
     ) -> EngineError {
-        use crate::platform::{ContactError as C, PlatformError as P, ShieldedError::*};
-        let drops = matches!(
-            e,
-            EngineError::Storage(_)
-                | EngineError::Contact(
-                    C::Platform(P::Storage { .. })
-                        | C::Shielded(
-                            EarlierArrived { .. } | EarlierOpen { .. } | EarlierUnchecked { .. }
-                        )
-                )
-        );
-        if !drops {
+        let Some(&(wallet, _)) = payment else {
             return e;
-        }
+        };
         let sent = self.appdb_op(move |db| crate::tx_actions::has_sent_mark(db, wallet, txid));
         match sent.await {
             Ok(false) => {
-                self.spends.release(&wallet, payment);
+                self.spends.release(&wallet, hardware::device_claim(psbt));
                 self.hub.pump.mark_balances(wallet);
             }
             Ok(true) => {}
@@ -998,9 +987,10 @@ impl NetworkSession {
                 && let Some(asks) = &p.asks
                 && let Err(e) = crate::platform::after_sends(&this, *id, &asks.to).await
             {
-                let payment = hardware::device_claim(&psbt);
                 let e = crate::platform::ContactError::from(e);
-                return Err(this.stopped(*id, payment, tx.txid(), e.into()).await);
+                // Another draft may be handing over the same payment.
+                let _lifecycle = this.wallet_lifecycle.hold().await;
+                return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), e.into()).await);
             }
             // A draft must keep its paying wallet loaded from ownership through
             // settlement. Tools can relay a transaction without a local wallet.
@@ -1016,15 +1006,11 @@ impl NetworkSession {
                     let coins = tx.input.iter().map(|i| i.previous_output).collect();
                     let past = match this.past_abandoned(*id, asks, coins).await {
                         Ok(past) => past,
-                        Err(e) => {
-                            let payment = hardware::device_claim(&psbt);
-                            return Err(this.stopped(*id, payment, tx.txid(), e).await);
-                        }
+                        Err(e) => return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), e).await),
                     };
                     let kept = this.keep_recipient(*id, tx.txid(), asks, &p.records);
                     if let Err(e) = kept.await {
-                        let payment = hardware::device_claim(&psbt);
-                        return Err(this.stopped(*id, payment, tx.txid(), e).await);
+                        return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), e).await);
                     }
                     Some((paying, past))
                 }
@@ -1087,7 +1073,11 @@ impl NetworkSession {
             // has its sent mark by the next read.
             let mut read = Vec::with_capacity(owning.len());
             for (id, w, _, fence) in &owning {
-                let snapshot = (this.coin_snapshot_exempt(fence, w, Some(claim), Some(&tx))).await?;
+                let snapshot = this.coin_snapshot_exempt(fence, w, Some(claim), Some(&tx));
+                let snapshot = match snapshot.await {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), e).await),
+                };
                 let state = crate::wallet_read::info_of(w).await?;
                 let core = &state.core_wallet;
                 let again = crate::withhold::SentAgain { tx: &tx, origins: false };
@@ -1112,7 +1102,10 @@ impl NetworkSession {
                         .filter(|coin| owns(id, coin) || !by_another(coin))
                         .collect()
                 };
-                in_use.push(this.coins_in_use(&manager, *id, tx.txid(), coins).await?);
+                match this.coins_in_use(&manager, *id, tx.txid(), coins).await {
+                    Ok(coins) => in_use.push(coins),
+                    Err(e) => return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), e).await),
+                }
             }
             // To abandon another payment helps only where nothing else holds a coin back.
             let mut others = coins_of(&tx);
@@ -1126,7 +1119,10 @@ impl NetworkSession {
                 for (coin, by) in listed.chain(in_use.sent) {
                     others.retain(|other| *other != coin);
                     if !matches!(used, Some(PsbtFailure::CoinInUse { can_abandon: false, .. })) {
-                        let can_abandon = this.abandon_offered(&manager, *id, by).await?;
+                        let can_abandon = match this.abandon_offered(&manager, *id, by).await {
+                            Ok(offered) => offered,
+                            Err(e) => return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), e).await),
+                        };
                         used = Some(PsbtFailure::CoinInUse { coin, by, can_abandon });
                     }
                 }
@@ -1143,11 +1139,10 @@ impl NetworkSession {
                 others = coins_of(&tx);
             }
             let checked = held_lock_input(&others, &this.leases.unresolved_lock_inputs_of_any());
-            if let Some(refused) = held.or(checked.err()).or(used) {
-                return Err(refused.into());
-            }
-            if seam.is_none() && !started {
-                return Err(PsbtFailure::NoPeers.into());
+            let refused = held.or(checked.err()).or(used);
+            let refused = refused.or((seam.is_none() && !started).then_some(PsbtFailure::NoPeers));
+            if let Some(refused) = refused {
+                return Err(this.stopped(payment.as_ref(), &psbt, tx.txid(), refused.into()).await);
             }
             // Write each owning wallet's durable sent mark under its coin
             // fence before the transaction can reach peers, matching
@@ -1181,15 +1176,13 @@ impl NetworkSession {
                             }
                         }
                     }
-                    let Some((payer, _)) = payment.as_ref().filter(|_| undone) else {
-                        return Err(e);
-                    };
-                    let payment = hardware::device_claim(&psbt);
-                    return Err(this.stopped(*payer, payment, txid, e).await);
+                    let payment = payment.as_ref().filter(|_| undone);
+                    return Err(this.stopped(payment, &psbt, txid, e).await);
                 }
             }
             drop(paying);
             let _sending = this.hand_over.again();
+            let came = this.hub.answers.now();
             let broadcast_result = {
                 #[cfg(test)]
                 if let Some(seam) = seam {
@@ -1220,15 +1213,19 @@ impl NetworkSession {
                     if drop_failed {
                         return Err(super::SendFailure::HeldUntilRestart.into());
                     }
-                    return Err(if reason_means_no_peers(&reason) {
+                    let refused = if reason_means_no_peers(&reason) {
                         PsbtFailure::NoPeers
                     } else {
                         PsbtFailure::BroadcastRejected { reason }
-                    }
-                    .into());
+                    };
+                    return Err(this.stopped(payment.as_ref(), &psbt, txid, refused.into()).await);
                 }
             };
             this.hub.note_announced(txid);
+            if outcome.is_ok() {
+                let payers = marked.iter().map(|m| m.wallet).collect();
+                this.note_answered(txid, payers, came).await;
+            }
             if outcome.is_ok()
                 && let Some((wallet, asks)) = went
             {

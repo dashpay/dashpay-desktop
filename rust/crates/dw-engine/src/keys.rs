@@ -450,6 +450,13 @@ impl Checked {
     }
 }
 
+/// A wallet an import added.
+pub(crate) struct Added {
+    pub(crate) wallet_id: WalletId,
+    /// The vault already held its seed.
+    pub(crate) had_secret: bool,
+}
+
 /// What the first, read-only part of an import found.
 struct Stored {
     wallet_id: WalletId,
@@ -1089,23 +1096,36 @@ impl NetworkSession {
         bip39_passphrase: Zeroizing<Vec<u8>>,
         options: ImportOptions,
     ) -> Result<WalletId, EngineError> {
-        let core_compat = options.core_compat;
-        self.import_secret_with(options, move || {
-            mnemonic::derive_secret(&phrase, &bip39_passphrase, core_compat).map_err(mnemonic_error)
-        })
-        .await
+        self.import_phrase(phrase, bip39_passphrase, options, Origin::Imported)
+            .await
     }
 
     /// [`Self::import_wallet`] for a phrase this host generated and adds for
     /// the first time: nothing was paid to the wallet before, so what the
     /// first read of its Platform addresses finds came since (#3242). It
     /// steers nothing else: the user has seen the phrase and may have used it
-    /// in another app, so an identity is searched as for any import.
+    /// in another app, so an identity is searched as for any import. With a
+    /// birth height it is that import: a phrase just generated has none.
     pub async fn import_generated_wallet(
         self: &Arc<Self>,
         phrase: Zeroizing<Vec<u8>>,
         bip39_passphrase: Zeroizing<Vec<u8>>,
         options: ImportOptions,
+    ) -> Result<WalletId, EngineError> {
+        let origin = match options.birth_height {
+            None => Origin::Generated,
+            Some(_) => Origin::Imported,
+        };
+        self.import_phrase(phrase, bip39_passphrase, options, origin)
+            .await
+    }
+
+    async fn import_phrase(
+        self: &Arc<Self>,
+        phrase: Zeroizing<Vec<u8>>,
+        bip39_passphrase: Zeroizing<Vec<u8>>,
+        options: ImportOptions,
+        origin: Origin,
     ) -> Result<WalletId, EngineError> {
         let core_compat = options.core_compat;
         self.import_secret_inner(
@@ -1115,31 +1135,18 @@ impl NetworkSession {
                     .map_err(mnemonic_error)
             },
             AutoBackup::Schedule,
-            Origin::Generated,
+            origin,
             ImportedState::default(),
         )
         .await
     }
 
     /// [`Self::import_wallet`] for a secret built by `make_secret` (a phrase,
-    /// a raw seed from a Dash Core file, a restored backup). `make_secret`
-    /// runs on the blocking pool; everything after it follows the same
-    /// seed-safety order and the same rules for registered wallets.
-    pub(crate) async fn import_secret_with<F>(
-        self: &Arc<Self>,
-        options: ImportOptions,
-        make_secret: F,
-    ) -> Result<WalletId, EngineError>
-    where
-        F: FnOnce() -> Result<WalletSecret, EngineError> + Send + 'static,
-    {
-        self.import_secret_with_state(options, make_secret, ImportedState::default())
-            .await
-    }
-
-    /// [`Self::import_secret_with`] for a wallet that comes with `state`
-    /// from a Dash Core file: stored before the wallet is registered, and
-    /// its range applied before anyone hears of the wallet.
+    /// a raw seed from a Dash Core file, a restored backup), of a wallet that
+    /// comes with `state` from a Dash Core file: stored before the wallet is
+    /// registered, and its range applied before anyone hears of the wallet.
+    /// `make_secret` runs on the blocking pool; everything after it follows
+    /// the same seed-safety order and the same rules for registered wallets.
     pub(crate) async fn import_secret_with_state<F>(
         self: &Arc<Self>,
         options: ImportOptions,
@@ -1159,7 +1166,7 @@ impl NetworkSession {
         .await
     }
 
-    /// [`Self::import_secret_with`] with the automatic backup left to the
+    /// [`Self::import_secret_with_state`] with the automatic backup left to the
     /// caller when `auto_backup` is [`AutoBackup::Caller`] (a restore
     /// schedules it only once every bundle has succeeded), for a seed of
     /// `origin`.
@@ -1184,6 +1191,7 @@ impl NetworkSession {
             let held = this.wallet_lifecycle.hold().await;
             this.import_secret_locked(&held, checked, secret, auto_backup, origin, state)
                 .await
+                .map(|added| added.wallet_id)
         })
         .await
     }
@@ -1199,7 +1207,7 @@ impl NetworkSession {
         auto_backup: AutoBackup,
         origin: Origin,
         state: ImportedState,
-    ) -> Result<WalletId, EngineError> {
+    ) -> Result<Added, EngineError> {
         if origin != Origin::CreatedHere {
             self.require_journal()?;
         }
@@ -1230,7 +1238,7 @@ impl NetworkSession {
             let stored = Stored {
                 wallet_id: WalletId(id),
                 seed: Zeroizing::new(*secret.seed),
-                had_secret: vault.has_wallet_secret(&id),
+                had_secret: vault.holds_wallet_secret(&id)?,
                 fingerprint,
             };
             Ok((stored, secret))
@@ -1247,6 +1255,10 @@ impl NetworkSession {
         }
         let registered = manager.get_wallet(&wallet_id.0).await.is_some();
         if registered && had_secret {
+            // Keys whose addition failed can be there without outlasting a power
+            // cut ([`dw_vault::Vault::save_again`]).
+            let vault = self.vault.clone();
+            tokio::task::spawn_blocking(move || vault.save_again()).await??;
             return Err(EngineError::WalletAlreadyExists(wallet_id.to_string()));
         }
         if !registered {
@@ -1373,26 +1385,46 @@ impl NetworkSession {
         };
         // The vault keeps a seed it holds: one stored before, perhaps with
         // another derivation flag (the id derives from the seed), counts as
-        // one already there. Vault file writes and fsync stay off the async
+        // one already there. An addition that failed can have left it in a file
+        // that a power cut may still undo, so that is saved again before the
+        // wallet is listed. Vault file writes and fsync stay off the async
         // workers.
         self.store_fingerprint(wallet_id, fingerprint).await;
-        let had_secret = had_secret || {
+        let held_secret = had_secret;
+        let had_secret = {
             let vault = self.vault.clone();
-            let stored = match self.import_fault(IMPORT_ROWS) {
-                Err(e) => Err(e),
+            let fault = match held_secret {
+                true => Ok(()),
+                false => self.import_fault(IMPORT_ROWS),
+            };
+            // With whether the keys in the vault, if any, are this import's.
+            let (ours, stored) = match fault {
+                Err(e) => (false, Err(e)),
                 Ok(()) => tokio::task::spawn_blocking(move || {
-                    match vault.store_wallet_secret(&wallet_id.0, &secret) {
-                        Err(VaultError::WalletSecretExists) => Ok(true),
-                        stored => stored.map(|()| false),
+                    let stored = match held_secret {
+                        true => Err(VaultError::WalletSecretExists),
+                        false => vault.store_wallet_secret(&wallet_id.0, &secret),
+                    };
+                    match stored {
+                        Err(VaultError::WalletSecretExists) => {
+                            (false, vault.save_again().map(|()| true))
+                        }
+                        stored => (true, stored.map(|()| false)),
                     }
                 })
                 .await
-                .map_err(EngineError::from)
-                .and_then(|r| r.map_err(EngineError::from)),
+                .map_or_else(
+                    |e| (false, Err(e.into())),
+                    |(ours, stored)| (ours, stored.map_err(EngineError::from)),
+                ),
             };
             match stored {
                 Ok(existed) => existed,
                 Err(e) => {
+                    // What an addition that could not be undone left.
+                    if ours {
+                        self.forget_secret(held, wallet_id).await;
+                    }
                     if registered {
                         // Core's rows left stored keep the replay owed.
                         let restored = match prior {
@@ -1411,7 +1443,7 @@ impl NetworkSession {
                         if refused && restored {
                             self.undo_attach(wallet_id, undo.0, undo.1, undo.2).await;
                         }
-                    } else {
+                    } else if readmitted || !held_secret {
                         self.record_removed_again(held, wallet_id).await;
                     }
                     return Err(e);
@@ -1467,9 +1499,12 @@ impl NetworkSession {
                 self.platform.signal(PlatformSignal::WalletAdded(wallet_id));
                 // E0-04 §8.6 (review L-4): as `load_wallet`.
                 self.leases.wallet_opened(wallet_id);
-                self.schedule_automatic_backup(wallet_id);
+                self.schedule_automatic_backup(wallet_id, false);
             }
-            return Ok(wallet_id);
+            return Ok(Added {
+                wallet_id,
+                had_secret,
+            });
         }
 
         let lookahead = lookahead.unwrap_or(CORE_COMPAT_LOOKAHEAD);
@@ -1648,9 +1683,12 @@ impl NetworkSession {
             // E0-04 §8.6 (review L-4): its funding statuses read and
             // its tracked rows resumed, as `load_wallet` does.
             self.leases.wallet_opened(wallet_id);
-            self.schedule_automatic_backup(wallet_id);
+            self.schedule_automatic_backup(wallet_id, false);
         }
-        Ok(wallet_id)
+        Ok(Added {
+            wallet_id,
+            had_secret,
+        })
     }
 
     /// Tests: stores wallet `id`'s lookahead, a failure logged.

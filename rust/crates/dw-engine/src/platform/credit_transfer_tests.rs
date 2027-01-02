@@ -17,7 +17,9 @@ use dpp::version::feature_initial_protocol_versions::ADDRESS_FUNDS_INITIAL_PROTO
 use super::super::flows::FlowKind;
 use super::super::journal_tests::id;
 use super::super::withdrawal::document_id;
-use super::super::withdrawal::tests::{Answer, DASH, FEE, ME, World, nonce_of, restart};
+use super::super::withdrawal::tests::{
+    Answer, DASH, FEE, ME, World, age, nonce_of, restart, stored,
+};
 use super::*;
 
 /// What a transfer Drive executes is charged on top of its amount here.
@@ -47,12 +49,22 @@ impl World {
         })
     }
 
-    fn transfer_to(
+    pub(crate) fn transfer_to(
         &self,
         to: &str,
         amount: WithdrawAmount,
         grant: &str,
     ) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+        let out = self.undelivered_transfer_to(to, amount, grant)?;
+        Ok(self.f.engine.block_on(out.delivered()))
+    }
+
+    pub(crate) fn undelivered_transfer_to(
+        &self,
+        to: &str,
+        amount: WithdrawAmount,
+        grant: &str,
+    ) -> Result<Undelivered<WithdrawToPlatformOutcome>, CreditsError> {
         let (wallet, to, grant, me) = (self.f.wallet, to.to_owned(), grant.to_owned(), me());
         self.call(move |net, s, w| async move {
             transfer(&*net, &s, &w, (wallet, &me), (&to, amount), &grant).await
@@ -60,13 +72,13 @@ impl World {
     }
 
     /// One of the wallet's own Platform addresses: the quote's.
-    fn own(&self) -> String {
+    pub(crate) fn own(&self) -> String {
         self.transfer_quote(WithdrawAmount::Credits { credits: DASH })
             .unwrap()
             .to
     }
 
-    fn send(&self, credits: u64) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+    pub(crate) fn send(&self, credits: u64) -> Result<WithdrawToPlatformOutcome, CreditsError> {
         let to = self.own();
         self.transfer_to(
             &to,
@@ -75,7 +87,7 @@ impl World {
         )
     }
 
-    fn executed(&self) -> usize {
+    pub(crate) fn executed(&self) -> usize {
         self.net.transfers.lock().unwrap().len()
     }
 }
@@ -268,6 +280,16 @@ fn transfer_to_a_foreign_address_is_refused() {
         w.transfer_to(&w.own(), ask, &small).unwrap_err().code(),
         "platform.grant_exceeded"
     );
+    // One issued for a withdrawal to someone else moves nothing here.
+    let named = w.f.grant(2 * DASH);
+    let payment =
+        crate::platform::PlatformPayment::withdrawal(&me(), core.address.as_str(), ask).unwrap();
+    w.f.s.bind_platform_grant(w.f.wallet, &named, payment);
+    assert_eq!(
+        w.transfer_to(&w.own(), ask, &named).unwrap_err().code(),
+        "platform.grant_invalid"
+    );
+    assert!(w.f.unused(&named));
     assert!(w.f.unused(&grant) && w.f.unused(&small));
     assert!(w.net.sent().is_empty());
 }
@@ -361,21 +383,17 @@ fn a_shared_nonce_is_decided_by_the_withdrawal_document() {
         let k = nonce_of(&sent[0]);
         assert_eq!(nonce_of(&sent[1]), k, "one nonce");
         w.net.execute_pending();
-        let (withdrawal, transfer) = if withdrawal_first {
-            (&sent[0], &sent[1])
-        } else {
-            (&sent[1], &sent[0])
-        };
         let want = if withdrawal_first {
             assert_eq!((w.net.landed(), w.executed()), (1, 0));
-            let StateTransition::IdentityCreditWithdrawal(wd) = withdrawal else {
+            let StateTransition::IdentityCreditWithdrawal(wd) = &sent[0] else {
                 panic!("a withdrawal");
             };
             let script = wd.output_script().unwrap();
             landed(document_id(&id(ME), k, &script).to_string(Encoding::Base58))
         } else {
+            // The withdrawal could have run, and its document be gone.
             assert_eq!((w.net.landed(), w.executed()), (0, 1));
-            landed(hash(transfer))
+            CreditsError::EarlierUnknown
         };
         w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
         let grant = w.f.grant(4 * DASH);
@@ -494,33 +512,27 @@ fn a_read_far_behind_is_skipped() {
     assert_eq!(out.unwrap().transition, hash(&w.net.sent()[0]));
 }
 
-/// R1 for the nonce record: the transfer is in the session's record at its
-/// nonce before it leaves, so nothing it signed can execute unrecorded.
+/// R1 for the nonce record: the transfer is stored at its nonce before it
+/// leaves, so nothing it signed can execute unrecorded.
 #[test]
 fn the_transfer_is_recorded_before_it_is_sent() {
     let w = World::new(10 * DASH);
-    let s = Arc::clone(&w.f.s);
+    let (s, wallet) = (Arc::clone(&w.f.s), w.f.wallet);
     *w.net.before_send.lock().unwrap() = Some(Box::new(move |t: &StateTransition| {
-        let (k, signed) = s.withdrawal_nonces.unconfirmed(id(ME)).expect("recorded");
-        assert_eq!(k, nonce_of(t));
-        let st_hash = t.transaction_id().unwrap();
-        assert!(
-            matches!(signed.as_slice(), [Signed::Transfer { st_hash: h, .. }] if *h == st_hash),
-            "{signed:?}"
-        );
+        let [(key, value)] = &stored(&s, wallet)[..] else {
+            panic!("one row");
+        };
+        assert!(key.ends_with(&format!("/{}", nonce_of(t))), "{key}");
+        assert!(value.contains(&hash(t)), "{value}");
     }));
     w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
     w.send(DASH).unwrap();
-    assert!(
-        w.f.s.withdrawal_nonces.unconfirmed(id(ME)).is_none(),
-        "executed"
-    );
+    assert!(stored(&w.f.s, wallet).is_empty(), "executed");
 }
 
-/// A restart forgets the session's record (BL-335), and the decision
-/// Platform holds stands: a transfer seen executed is never signed again
-/// at its nonce, and the next transfer after an unknown one signs at that
-/// same nonce, so at most one of them executes.
+/// A restart keeps what was signed and its decision: the next transfer waits
+/// for an unknown one a while, then signs at its nonce, so at most one of them
+/// executes. Which one did is said once.
 #[test]
 fn a_restart_keeps_the_decision() {
     let w = World::new(10 * DASH);
@@ -528,6 +540,11 @@ fn a_restart_keeps_the_decision() {
     w.send(DASH).unwrap_err();
     let k = nonce_of(&w.net.sent()[0]);
     restart(&w);
+    let first = CreditsError::MovePending {
+        id: hash(&w.net.sent()[0]),
+    };
+    assert_eq!(w.send(2 * DASH).unwrap_err(), first);
+    age(&w.f.s, w.f.wallet, 10 * 60);
     w.send(2 * DASH).unwrap_err();
     assert_eq!(nonce_of(&w.net.sent()[1]), k);
     w.net.execute_pending();
@@ -536,6 +553,8 @@ fn a_restart_keeps_the_decision() {
 
     restart(&w);
     w.net.answer(Answer::Applied { fee: TRANSFER_FEE });
+    let t = w.net.sent()[0].clone();
+    assert_eq!(w.send(DASH).unwrap_err(), landed(hash(&t)));
     w.send(DASH).unwrap();
     assert_eq!(nonce_of(&w.net.sent()[2]), k + 1);
     assert_eq!(w.executed(), 2);
@@ -649,4 +668,31 @@ fn a_transfer_to_the_platform_addresses_is_off_on_mainnet() {
     t.net.answer(Answer::Applied { fee: TRANSFER_FEE });
     t.send(DASH).unwrap();
     assert_eq!(t.executed(), 1);
+}
+
+/// Everything moved to the wallet's own Platform address is signed as its quote showed it: unchanged it goes, and
+/// with more or less on the identity it is `credits.quote_changed`, nothing
+/// signed and the grant unused.
+#[test]
+fn everything_transferred_is_what_was_approved_or_nothing() {
+    for change in [0i64, 1, -1] {
+        let w = World::new(3 * DASH);
+        let q = w.transfer_quote(WithdrawAmount::All).unwrap();
+        let amount = WithdrawAmount::QuotedAll {
+            credits: q.credits,
+            max_credits: q.grant.max_credits,
+        };
+        w.net.answer(Answer::Applied { fee: q.fee_credits });
+        let now = (3 * DASH).saturating_add_signed(change * DASH as i64);
+        *w.net.balance.lock().unwrap() = Some(now);
+        let grant = w.f.grant(q.grant.max_credits);
+        let signed = w.transfer_to(&q.to, amount, &grant);
+        if change == 0 {
+            assert_eq!(signed.unwrap().credits, q.credits);
+            continue;
+        }
+        assert_eq!(signed.unwrap_err().code(), "credits.quote_changed");
+        assert!(w.f.unused(&grant), "nothing redeemed");
+        assert!(w.executed() == 0, "nothing signed");
+    }
 }

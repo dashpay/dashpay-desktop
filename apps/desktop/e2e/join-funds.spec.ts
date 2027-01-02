@@ -79,7 +79,7 @@ test("Dash that arrives turns the page into the usual one, and nothing moves", a
   await create(page).click();
   // What the page asked for pays the next step's price, or shields the tip's amount.
   await expect(page.getByTestId("privacy-tip")).toContainText("0.03 tDASH");
-  await expect(page.getByTestId("registration-source-total")).toHaveText("0.0300226 tDASH");
+  await expect(page.getByTestId("registration-source-total")).toHaveText("0.030412 tDASH");
 });
 
 for (const [width, height] of [[1280, 820], [920, 600]] as const)

@@ -387,7 +387,8 @@ fn found(engine: &Engine, session: &Arc<NetworkSession>, wallet: WalletId) -> (u
 /// The app started again after [`launch_that_ends_in_a_scan_child`] ended
 /// by `mode`: nothing of the scan is shown, as after a whole one (the
 /// library keeps the notes for its process only), and the next pass finds
-/// both payments, once.
+/// both payments, once. Only a whole one counts as a look through the
+/// account.
 #[cfg(unix)]
 fn start_again_after(mode: &str) {
     use std::os::unix::process::ExitStatusExt;
@@ -431,6 +432,13 @@ fn start_again_after(mode: &str) {
         .block_on(session.vault_op(|v| v.unlock(PASS, UnlockScope::Full)))
         .unwrap();
     assert!(bind(&engine, &session, wallet));
+    let looked = || {
+        let info = engine.block_on(session.dashpay(wallet).shielded_sync_info());
+        let info = info.unwrap();
+        (info.looked_before, info.used)
+    };
+    let whole = Some(mode == "whole");
+    assert_eq!(looked(), (whole, whole), "{mode}: a cut scan is no look");
     let status = (engine.block_on(session.dashpay(wallet).shielded_status())).unwrap();
     assert_eq!(
         (status.ready, status.synced_index, status.balance),
@@ -440,6 +448,7 @@ fn start_again_after(mode: &str) {
     for _ in 0..2 {
         assert!(engine.block_on(pass(&session, true)).unwrap());
         assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2), "{mode}");
+        assert_eq!(looked(), (Some(true), Some(true)), "{mode}");
     }
     engine.block_on(engine.shutdown()).unwrap();
 }
@@ -460,4 +469,159 @@ fn a_kill_right_after_the_cut_loses_nothing() {
 #[test]
 fn a_whole_scan_is_read_again_by_the_next_start_too() {
     start_again_after("whole");
+}
+
+/// The library's first scan of the session, silent once it has read one of its
+/// two chunks, or both with only requests left that nobody answers, while the
+/// balance is read every few moments. No read ends it: the balance has no
+/// reading before it, and nothing may say that Shielded was looked through.
+/// Once it gets on it finds everything once.
+#[cfg(unix)]
+#[test]
+fn no_read_ends_the_first_scan_of_a_session() {
+    for chunks in [1, 2] {
+        let dir = dw_testutil::private_tempdir();
+        let engine = engine_at(dir.path());
+        let options = crate::SessionOptions {
+            sdk: Some(two_chunks()),
+            ..options()
+        };
+        let (session, wallet) = unbound_launch_with(&engine, options);
+        assert!(bind(&engine, &session, wallet));
+        *session.platform.scan_stalls.lock().unwrap() = Some(Duration::from_millis(100));
+        let (silent, reached) = std::sync::mpsc::channel();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        stands_after(&session, chunks, silent, gone);
+        let m = session.manager().unwrap();
+        *session.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let scan = tokio::spawn(async move { m.shielded_sync().sync_now(true).await });
+                assert!(!scan.await.unwrap().is_empty(), "the scan was cut");
+            })
+        }));
+        let scan = pass(&session, false);
+        reached.recv_timeout(Duration::from_secs(60)).unwrap();
+        let dashpay = session.dashpay(wallet);
+        let reads: Vec<_> = (0..3)
+            .map(|_| {
+                let s = Arc::clone(&session);
+                (session.rt).spawn(async move { s.dashpay(wallet).shielded_status().await })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(reads.iter().all(|read| !read.is_finished()));
+        let info = engine.block_on(dashpay.shielded_sync_info()).unwrap();
+        assert_eq!((info.established, info.used), (false, Some(false)));
+        let appdb = session.live().unwrap().appdb;
+        assert!(!pool::read_rest_clock(&appdb, wallet).unwrap().scanned);
+        go.send(()).unwrap();
+        for read in reads {
+            let status = engine.block_on(read).unwrap().unwrap();
+            assert_eq!((status.ready, status.balance), (true, 2 * VALUE));
+        }
+        engine.block_on(scan).unwrap();
+        // A whole scan is what ends the state after a cut: the balance is up to
+        // date again, and a read may end a later scan.
+        pool::set_cut_for_a_read(&session, true);
+        (session.platform.shielded_behind).store(true, Ordering::SeqCst);
+        assert!(engine.block_on(pass(&session, true)).unwrap());
+        assert!(!pool::set_cut_for_a_read(&session, false));
+        assert!(!(session.platform.shielded_behind).load(Ordering::SeqCst));
+        assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2));
+        engine.block_on(engine.shutdown()).unwrap();
+    }
+}
+
+/// The library's scan says on `silent` that it has read `chunks` of them, and
+/// stands until `gone`.
+#[cfg(unix)]
+fn stands_after(
+    session: &Arc<NetworkSession>,
+    chunks: u64,
+    silent: std::sync::mpsc::Sender<()>,
+    gone: std::sync::mpsc::Receiver<()>,
+) {
+    let s = Arc::clone(session);
+    *session.hub.shielded_batch_probe.lock().unwrap() = Some(Box::new(move || {
+        if chunks > 1 {
+            return stands_after(&s, chunks - 1, silent, gone);
+        }
+        silent.send(()).unwrap();
+        tokio::task::block_in_place(|| gone.recv_timeout(AT_ONCE)).unwrap();
+    }));
+}
+
+/// A wallet is removed with its last balances on hand, a move of it still
+/// listed: every call for it is refused from then on. None answers with the
+/// old figures, nor with a zero or a balance not read yet.
+#[cfg(unix)]
+#[test]
+fn a_removed_wallet_gets_none_of_its_last_balances() {
+    use super::super::shielded::move_progress;
+    use super::super::shielded_move::ShieldedSpendKind;
+    use crate::HomePools;
+    let dir = dw_testutil::private_tempdir();
+    let engine = engine_at(dir.path());
+    let options = crate::SessionOptions {
+        sdk: Some(two_chunks()),
+        ..options()
+    };
+    let (session, wallet) = unbound_launch_with(&engine, options);
+    assert!(bind(&engine, &session, wallet));
+    assert!(engine.block_on(pass(&session, true)).unwrap());
+    assert_eq!(found(&engine, &session, wallet), (2 * VALUE, 2));
+    let last = HomePools {
+        shielded: Some(2 * VALUE),
+        platform: Some(1),
+    };
+    engine
+        .block_on(session.set_home_pools(wallet, last))
+        .unwrap();
+    assert_eq!(engine.block_on(session.home_pools(wallet)).unwrap(), last);
+    let (s, (listed, runs)) = (Arc::clone(&session), oneshot::channel());
+    let _move = session.rt.spawn(async move {
+        let stands = async {
+            listed.send(()).unwrap();
+            std::future::pending::<Result<(), crate::platform::ShieldedError>>().await
+        };
+        move_progress::report_move(&s, wallet, Some(7), stands, |()| None).await
+    });
+    engine.block_on(runs).unwrap();
+
+    let wipe = (session.vault)
+        .authorize(
+            dw_vault::GrantPurpose::Wipe,
+            Some(&wallet.0),
+            dw_vault::Credential::Passphrase(PASS),
+        )
+        .unwrap()
+        .id;
+    engine
+        .block_on(session.remove_wallet(wallet, wipe))
+        .unwrap();
+
+    let dashpay = session.dashpay(wallet);
+    let gone = "wallet_not_found";
+    assert_eq!(session.balances(&wallet).unwrap_err().code(), gone);
+    assert_eq!(dashpay.cancel_move_check(7).unwrap_err().code(), gone);
+    engine.block_on(async {
+        for refused in [
+            session.home_pools(wallet).await.map(drop),
+            session.set_home_pools(wallet, last).await,
+        ] {
+            assert_eq!(refused.unwrap_err().code(), gone);
+        }
+        for refused in [
+            dashpay.shielded_status().await.map(drop),
+            dashpay.shielded_sync_info().await.map(drop),
+            dashpay.shielded_sync().await.map(drop),
+            dashpay.shielded_history(0, 50).await.map(drop),
+            (dashpay.shielded_most(ShieldedSpendKind::Core).await).map(drop),
+        ] {
+            assert_eq!(refused.unwrap_err().code(), gone);
+        }
+        let platform = dashpay.platform_addresses().await;
+        assert_eq!(platform.unwrap_err().code(), gone);
+    });
+    engine.block_on(engine.shutdown()).unwrap();
 }

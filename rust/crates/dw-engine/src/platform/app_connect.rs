@@ -108,7 +108,7 @@ const CONTRACT_GROUP_INFO_FRAMING_BYTES: usize = 128;
 /// smaller transitions; a single key above this bound is refused, never clamped.
 pub(crate) const DISCONNECT_FEE_BOUND: u64 = 100_000_000;
 /// Maximum retries to obtain an identity read at proved height >= nonce read height.
-const CONSISTENT_READ_RETRIES: usize = 3;
+pub(super) const CONSISTENT_READ_RETRIES: usize = 3;
 
 /// The concrete bound-root lookup Drive meters when disabling one key
 /// (`disable_identity_keys_operations_v1` -> `new_from_single_key` +
@@ -1365,7 +1365,7 @@ async fn earlier_approval(
 /// An update error that proves nothing was sent. Any other, the library's
 /// flattened broadcast failures included, may follow an accepted update,
 /// so its keys may still land.
-fn refused_unsent(e: &PlatformError) -> bool {
+pub(super) fn refused_unsent(e: &PlatformError) -> bool {
     matches!(
         e,
         PlatformError::SignerUnavailable
@@ -1967,7 +1967,7 @@ pub(crate) async fn clear_spent_conflict_nonces(
     }
 }
 
-async fn put_record(
+pub(super) async fn put_record(
     session: &NetworkSession,
     wallet: WalletId,
     record: ConnectRecord,
@@ -2165,14 +2165,15 @@ pub(crate) async fn approve(
         ConnectStepStatus::Active,
     );
     // The update signs at `tip + 1` of this one read, so every check below
-    // decides the nonce it signs at. It never takes a nonce an unresolved
-    // transfer or withdrawal holds, a live pending Disconnect holds, or an
-    // ahead-of-tip conflict reservation holds (r4712173000 / G1).
+    // decides the nonce it signs at. It never takes a nonce a live pending
+    // Disconnect holds, or an ahead-of-tip conflict reservation holds
+    // (r4712173000 / G1), nor one of a transfer or withdrawal that may still
+    // arrive: after ten minutes it may, and that one then never executes.
     let (nonce_state, nonce_height) = net.identity_nonce(id).await?;
     let tip = nonce_state & IDENTITY_NONCE_VALUE_FILTER;
-    match session.withdrawal_nonces.ownership(id, nonce_state) {
-        super::withdrawal::NonceOwner::Free => {}
-        super::withdrawal::NonceOwner::Pending => {
+    match super::withdrawal::ownership(session, wallet_id, id, nonce_state).await? {
+        super::withdrawal::NonceOwner::Free | super::withdrawal::NonceOwner::Open(_) => {}
+        super::withdrawal::NonceOwner::Pending { .. } => {
             return Err(ConnectError::Failed {
                 failure: ConnectFailure::PendingWrite,
             });
@@ -3393,13 +3394,14 @@ pub(crate) async fn disconnect(
     };
 
     // Seeing disabled keys proves the requested result, but another update
-    // could have disabled them. Preserve an admissible nonce from our signed
-    // update so other writes cannot collide with it.
+    // could have disabled them, also where ours was accepted. Preserve an
+    // admissible nonce from our signed update so other writes cannot collide
+    // with it; only a read from after it was `sent` that shows it used ends that.
     let settle_nonce = async |record: &mut ConnectRecord,
                               pending: &PendingDisconnect,
                               keys_height: u64,
-                              accepted: bool| {
-        let (state, height) = if accepted || nonce_height >= keys_height {
+                              sent: bool| {
+        let (state, height) = if !sent && nonce_height >= keys_height {
             (nonce_state, nonce_height)
         } else {
             net.identity_nonce(id)
@@ -3407,10 +3409,9 @@ pub(crate) async fn disconnect(
                 .unwrap_or((nonce_state, nonce_height))
         };
         let tip = state & IDENTITY_NONCE_VALUE_FILTER;
-        if accepted
-            || (height >= keys_height
-                && pending.nonce <= tip
-                && !super::withdrawal::takes(state, pending.nonce, id))
+        if height >= keys_height
+            && pending.nonce <= tip
+            && !super::withdrawal::takes(state, pending.nonce, id)
         {
             session
                 .withdrawal_nonces
@@ -3532,7 +3533,7 @@ pub(crate) async fn disconnect(
             });
         }
 
-        let mut accepted = false;
+        let mut sent = false;
         let mut refusal = None;
         if pending.keys.iter().all(|k| verified.to_disable.contains(k)) {
             refusal = match live_disconnect_fee_raw(net, &fresh, &pending.keys).await {
@@ -3563,15 +3564,15 @@ pub(crate) async fn disconnect(
             if refusal.is_none()
                 && let Ok(bytes) = hex::decode(&pending.transition_hex)
             {
-                match net.broadcast_disable_keys(wallet, id, &bytes).await {
-                    Ok(()) => accepted = true,
-                    Err(e) => tracing::info!("app connect disconnect re-broadcast: {}", e.code()),
+                sent = true;
+                if let Err(e) = net.broadcast_disable_keys(wallet, id, &bytes).await {
+                    tracing::info!("app connect disconnect re-broadcast: {}", e.code());
                 }
             }
         }
 
         if let Some(height) = confirm_disabled(net, wallet, id, &record, &pending.keys).await {
-            settle_nonce(&mut record, &pending, height, accepted).await;
+            settle_nonce(&mut record, &pending, height, sent).await;
             return complete(record, pending.keys).await;
         }
         // Check whether the rebroadcast confirmed right after confirm_disabled or
@@ -3581,7 +3582,7 @@ pub(crate) async fn disconnect(
             read_consistent_state(net, wallet, id).await
         {
             if all_present_and_disabled(&fresh2, &record, &pending.keys) {
-                settle_nonce(&mut record, &pending, id_height2, accepted).await;
+                settle_nonce(&mut record, &pending, id_height2, sent).await;
                 return complete(record, pending.keys).await;
             }
             let tip2 = nonce_state2 & IDENTITY_NONCE_VALUE_FILTER;
@@ -3664,10 +3665,11 @@ pub(crate) async fn disconnect(
     }
     // One nonce owner per identity across Disconnect, transfers, withdrawals,
     // and any other app's live pending Disconnect: never sign a nonce held
-    // unresolved by another flow.
-    match session.withdrawal_nonces.ownership(id, nonce_state) {
-        super::withdrawal::NonceOwner::Free => {}
-        super::withdrawal::NonceOwner::Pending => {
+    // unresolved by another flow. A transfer or withdrawal holds its own for ten
+    // minutes; it stays stored, so the next one is never signed beside it.
+    match super::withdrawal::ownership(session, wallet_id, id, nonce_state).await? {
+        super::withdrawal::NonceOwner::Free | super::withdrawal::NonceOwner::Open(_) => {}
+        super::withdrawal::NonceOwner::Pending { .. } => {
             return Err(ConnectError::Failed {
                 failure: ConnectFailure::PendingWrite,
             });
@@ -3722,8 +3724,8 @@ pub(crate) async fn disconnect(
         .max(other_reserved_floor);
     // If this record retired an earlier revision-conflicted transition whose
     // nonce `k` is not proven spent yet, sign at `k` while `takes(nonce_state, k)`
-    // so the only competitor for `k` is our own dead bytes (never a transfer or
-    // withdrawal). Refuse `Unavailable` on a stale read (`k > tip`). Clear the
+    // so the only competitors for `k` are our own dead bytes, and a transfer or
+    // withdrawal that took it. Refuse `Unavailable` on a stale read (`k > tip`). Clear the
     // reservation only when `k` itself is proved spent (`k <= tip && !takes`).
     let next_nonce = if let Some(conflict) = record.last_conflict.as_ref()
         && let Some(reserved_k) = conflict.nonce
@@ -3858,10 +3860,9 @@ pub(crate) async fn disconnect(
         tracing::info!("app connect disconnect: {}", e.code());
     }
     if let Some(height) = confirm_disabled(net, wallet, id, &record, &disable).await {
-        settle_nonce(&mut record, &pending, height, written.is_ok()).await;
+        settle_nonce(&mut record, &pending, height, true).await;
         return complete(record, disable).await;
     }
-    let accepted = written.is_ok();
     if let Err(e) = written
         && refused_unsent(&e)
     {
@@ -3877,7 +3878,7 @@ pub(crate) async fn disconnect(
         read_consistent_state(net, wallet, id).await
     {
         if all_present_and_disabled(&fresh2, &record, &disable) {
-            settle_nonce(&mut record, &pending, id_height2, accepted).await;
+            settle_nonce(&mut record, &pending, id_height2, true).await;
             return complete(record, disable).await;
         }
         let tip2 = nonce_state2 & IDENTITY_NONCE_VALUE_FILTER;

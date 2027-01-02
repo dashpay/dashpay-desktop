@@ -75,6 +75,8 @@ mod unfinished;
 
 const LATEST: u32 = 15;
 const NOTE: u64 = 300_000_000;
+/// The fee quote of a lock, of one coin.
+const LOCK_FEE: u64 = 41_200;
 /// Lane V's reference: iOS and Android show this shielded address for
 /// "abandon … about" on mainnet.
 pub(super) const ABANDON_MAINNET: &str =
@@ -700,6 +702,8 @@ pub(crate) struct FakeShielded {
     consumed: AtomicBool,
     /// Platform never answers whether a lock is used.
     spent_hangs: AtomicBool,
+    /// Runs once, inside the next proved read of a lock.
+    spent_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How often the history of sends was read.
     pub(super) history_reads: AtomicU32,
     /// Whether an address is the wallet's own can't be told.
@@ -1009,6 +1013,7 @@ impl Default for FakeShielded {
             hooks: AtomicBool::new(false),
             drops_artifact: AtomicBool::new(false),
             spent_hangs: AtomicBool::new(false),
+            spent_probe: Mutex::default(),
             history_reads: AtomicU32::new(0),
             owner_unread: AtomicBool::new(false),
             scan_hangs: AtomicBool::new(false),
@@ -1907,6 +1912,10 @@ impl ShieldedLib for FakeShielded {
         if self.spent_hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
+        let probe = self.spent_probe.lock().unwrap().take();
+        if let Some(probe) = probe {
+            probe();
+        }
         (self.spent_reads.lock().unwrap().get(&outpoint)).map_or(SpentRead::Unspent, |r| *r)
     }
 
@@ -2074,8 +2083,8 @@ impl ShieldedLib for FakeShielded {
         Ok(self.spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        Ok(1_000)
+    async fn fee_bound(&self, _duffs: u64) -> Result<u64, PlatformError> {
+        Ok(LOCK_FEE)
     }
 
     fn funding_hold(&self) -> Option<RegistrationWait> {
@@ -2120,7 +2129,7 @@ impl ShieldedLib for FakeShielded {
         crate::coins::pause_at(&self.fund_hold).await;
         if self.short_at_build {
             return Err(FundError::Insufficient {
-                needed: duffs + self.fee_bound().await.unwrap(),
+                needed: duffs + self.fee_bound(duffs).await.unwrap(),
                 available: 0,
             });
         }
@@ -2461,7 +2470,7 @@ fn fake_drain_build(coins: &[DrainCoin]) -> (dashcore::Transaction, Vec<key_wall
         })
         .collect();
     let total: u64 = coins.iter().map(|c| c.value).sum();
-    let credit = total.saturating_sub(crate::fees::asset_lock_fee_bound(coins.len()));
+    let credit = total.saturating_sub(crate::fees::asset_lock_drain_fee(coins.len()));
     let tx = dashcore::Transaction {
         version: 3,
         lock_time: 0,
@@ -3651,9 +3660,22 @@ fn a_token_send_takes_only_a_grant_a_credential_was_given_for() {
     assert_eq!(paid.unwrap().state, ShieldedSpendState::Done);
     // Asked for: past the check, to the quote, which this library cannot give.
     let typed = grant(dw_vault::Credential::Passphrase(PASS));
-    let refusal = send(typed);
+    let refusal = send(typed.clone());
     assert!(!refusal.starts_with("platform.needs_grant"), "{refusal}");
     assert_ne!(refusal, "platform.grant_invalid");
+    // One asked for to pay Dash sends no tokens, nor does its lease begin.
+    let payment = crate::platform::PlatformPayment::shielded(&payee_text(), NOTE);
+    fx.s.bind_platform_grant(wallet, &typed, payment);
+    assert_eq!(send(typed.clone()), "platform.grant_invalid");
+    let begun = fx.engine.block_on({
+        let (s, grants) = (Arc::clone(&fx.s), vec![typed.clone()]);
+        async move {
+            s.begin_flow(wallet, FlowKind::ShieldedSpend, grants, None)
+                .await
+        }
+    });
+    assert_eq!(begun.unwrap_err().code(), "platform.grant_invalid");
+    assert!(fx.unused(&typed));
 }
 
 /// A Shielded token send while an earlier spend of the wallet may still go
@@ -4237,9 +4259,15 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     let pool_fee = pool::shield_pool_fee(version(LATEST)).unwrap();
     let min = pool_fee / 1_000 + 1;
     let q = quote(FakeShielded::default(), 1_000_000).unwrap();
-    assert_eq!((q.fee_duffs, q.total_duffs), (1_000, 1_001_000));
+    assert_eq!(
+        (q.fee_duffs, q.total_duffs),
+        (LOCK_FEE, 1_000_000 + LOCK_FEE)
+    );
     assert_eq!(q.credits, 1_000_000_000 - pool_fee);
-    assert_eq!((q.grant.max_duffs, q.grant.max_credits), (1_001_000, 0));
+    assert_eq!(
+        (q.grant.max_duffs, q.grant.max_credits),
+        (1_000_000 + LOCK_FEE, 0)
+    );
 
     assert_eq!(
         quote(FakeShielded::default(), min - 1).unwrap_err(),
@@ -4269,7 +4297,7 @@ fn a_shield_quote_refuses_while_a_lock_pends_or_core_falls_short() {
     assert_eq!(
         quote(short, 1_000_000).unwrap_err(),
         ShieldedError::FundingInsufficient {
-            needed: 1_001_000,
+            needed: 1_000_000 + LOCK_FEE,
             available: 1_000_500,
             held: Some(0),
             held_reason: None,
@@ -4358,7 +4386,7 @@ fn finish_lock_reports_broadcast_only_with_matching_fund_evidence() {
     use super::flows::PendingDispatch;
     let fx = Fixture::new(0);
     let wallet = fx.wallet;
-    let grant = shield_grant(&fx, 1_001_000);
+    let grant = shield_grant(&fx, 1_000_000 + LOCK_FEE);
     let pending = lock(1, LockStatus::Broadcast);
     let outpoint = pending.outpoint;
     let lib = Arc::new(FakeShielded {
@@ -7280,11 +7308,10 @@ fn the_rest_clock_survives_a_reopen_never_moves_and_a_bad_row_fails_it() {
 fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     let fx = Fixture::new(0);
     let lib = Arc::new(FakeShielded {
-        // 100 coins of 30,000 duffs; the fee bound is 1,000.
-        coins: vec![30_000; 100],
+        coins: vec![100_000; 51],
         spendable: Spendable {
-            duffs: 3_000_000,
-            inputs: 100,
+            duffs: 5_100_000,
+            inputs: 51,
             protected: 0,
             held_duffs: 0,
             held_reason: None,
@@ -7297,11 +7324,13 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
             pool::shield_quote(&s, wallet, &*lib, duffs).await
         })
     };
-    // 50 coins cover 1,499,000 + 1,000 exactly; one duff more takes 51.
     assert_eq!(MAX_LOCK_INPUTS, 50);
-    quote(1_499_000).unwrap();
+    // 50 coins cover `most` and the fee of 50; one duff more takes 51.
+    let most = 5_000_000 - crate::fees::asset_lock_least_fee(50);
+    quote(4_240_000).unwrap();
+    quote(most).unwrap();
     assert_eq!(
-        quote(1_499_001).unwrap_err(),
+        quote(most + 1).unwrap_err(),
         ShieldedError::TooManyInputs {
             inputs: 51,
             max: 50
@@ -7309,12 +7338,12 @@ fn a_shield_quote_refuses_a_lock_of_more_than_50_coins() {
     );
     // Larger coins first: one big coin covers it.
     let lib = Arc::new(FakeShielded {
-        coins: [vec![30_000; 99], vec![2_000_000]].concat(),
+        coins: [vec![100_000; 50], vec![5_000_000]].concat(),
         ..FakeShielded::default()
     });
     let wallet = fx.wallet;
     run(&fx, &lib, move |s, lib| async move {
-        pool::shield_quote(&s, wallet, &*lib, 1_499_001).await
+        pool::shield_quote(&s, wallet, &*lib, most + 1).await
     })
     .unwrap();
 }
@@ -7849,7 +7878,7 @@ fn the_spends_off_refusals_wait_for_no_pass() {
             refused!(dp.shield_quote(FundAmount::All)),
             refused!(dp.shield_mixed_quote()),
             refused!(dp.platform_shield_quote(super::WithdrawAmount::All)),
-            refused!(dp.platform_shield(super::WithdrawAmount::All, String::new())),
+            refused!(dp.platform_shield(super::WithdrawAmount::All, String::new(), None)),
             refused!(dp.shielded_send(
                 String::new(),
                 1,
@@ -7884,6 +7913,88 @@ fn the_spends_off_refusals_wait_for_no_pass() {
             "shielded.invalid_address",
             "with spends on, the quote opens the pool"
         );
+    });
+}
+
+/// Each move between the wallet's own balances ends by itself when its check
+/// gets no answer; the same call for a payment or an order waits on. Nothing
+/// admits a call here, so only its check's limit can end it.
+#[test]
+fn only_the_checks_of_the_users_own_moves_have_a_limit() {
+    use crate::platform::{
+        FundAmount, MoveFor, MovePurpose, ReviewedMove, ShieldedMoveTo, WithdrawAmount,
+    };
+    let reviewed = ReviewedMove {
+        total_credits: 1,
+        expected_duffs: None,
+        transitions: 1,
+    };
+    let f = super::topup_tests::fixture(true);
+    let (session, dp) = (Arc::clone(&f.session), f.session.dashpay(f.wallet));
+    *session.platform.move_checks.limit.lock().unwrap() = Some(Duration::from_millis(120));
+    let paused = session.gate.pause();
+    f.engine.block_on(async {
+        let (one, all) = (FundAmount::Duffs { duffs: 1 }, WithdrawAmount::All);
+        let none = String::new;
+        macro_rules! ends {
+            ($call:expr) => {
+                (tokio::time::timeout(Duration::from_secs(20), $call).await)
+                    .expect("its check ends by itself")
+                    .unwrap_err()
+                    .code()
+            };
+        }
+        macro_rules! waits {
+            ($call:expr) => {
+                (tokio::time::timeout(Duration::from_millis(700), $call).await)
+                    .expect_err("a payment's check has no limit")
+            };
+        }
+        let to_core = |purpose| dp.move_to_core(all, none(), None, none(), Some(7), purpose);
+        let moved = |what| dp.shielded_move(ShieldedMoveTo::Core, 1, none(), false, Some(7), what);
+        let ended = [
+            ends!(dp.shield_from_core(one, none(), Some(7))),
+            ends!(dp.platform_fund(one, none(), Some(7))),
+            ends!(dp.platform_shield(all, none(), Some(7))),
+            ends!(to_core(MovePurpose::Own)),
+            ends!(moved(MoveFor::Own(reviewed))),
+        ];
+        assert_eq!(ended, ["platform.cancelled"; 5]);
+        waits!(to_core(MovePurpose::Payment));
+        waits!(moved(MoveFor::Payment));
+        waits!(dp.shielded_move_finish("7".into(), none(), Some(7)));
+    });
+    drop(paused);
+}
+
+/// Everything is signed only as its quote showed it: a call that asks for
+/// "all" without the figures is refused whatever the wallet holds.
+#[test]
+fn everything_without_its_figures_signs_nothing() {
+    use crate::platform::{MovePurpose, WithdrawAmount};
+    let (f, _) = note_fixture(1);
+    let dp = f.session.dashpay(f.wallet);
+    let (all, none) = (WithdrawAmount::All, String::new);
+    f.engine.block_on(async {
+        let codes = [
+            (dp.move_to_core(all, none(), None, none(), None, MovePurpose::Own)
+                .await)
+                .unwrap_err()
+                .code(),
+            (dp.withdraw(none(), none(), all, none()).await)
+                .unwrap_err()
+                .code(),
+            (dp.withdraw_to_platform(none(), none(), all, none()).await)
+                .unwrap_err()
+                .code(),
+            (dp.top_up_from_platform(none(), all, None, none()).await)
+                .unwrap_err()
+                .code(),
+            (dp.platform_shield(all, none(), None).await)
+                .unwrap_err()
+                .code(),
+        ];
+        assert_eq!(codes, ["credits.quote_changed"; 5]);
     });
 }
 
@@ -9098,8 +9209,8 @@ fn a_shield_lock_of_51_coins_is_refused_by_its_signer_and_leaves_nothing() {
             identity_index: 0,
             account: 0,
         };
-        // More than 50 coins' worth: all 51 are needed.
-        let duffs = 50 * COIN_DUFFS + COIN_DUFFS / 2;
+        // 50 coins pay it, but not its fee: all 51 are needed.
+        let duffs = 50 * COIN_DUFFS;
         let permit = (lib.funding_permit(&lease, step.clone(), key, duffs).await).unwrap();
         let funded = lib.fund(duffs, &permit).await;
         let released = permit.signatures().released();
@@ -9362,7 +9473,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
         let lease = (s2.begin_lease(wallet2, FlowKind::Shield, &[grant2]).await).unwrap();
         assert!(s2.leases.refresh_funding(wallet2).await);
         let step = pool::next_step(&s2, wallet2).unwrap();
-        let permit = (lib.funding_permit(&lease, step, key, d - 1_000).await).unwrap();
+        let permit = (lib.funding_permit(&lease, step, key, d - 100_000).await).unwrap();
         let address = (wh2.core().next_receive_address_for_account(0).await).unwrap();
         let late = OutPoint::new(Txid::from_byte_array([0xd3; 32]), 0);
         let mut utxo = key_wallet::Utxo::new(
@@ -9385,7 +9496,7 @@ fn ordinary_shield_funding_leaves_bip44_denominations_alone() {
             .unwrap()
             .utxos
             .insert(late, utxo);
-        let funded = lib.fund(d - 1_000, &permit).await;
+        let funded = lib.fund(d - 100_000, &permit).await;
         let released = permit.signatures().released();
         (funded, permit.finish(false), released)
     });
@@ -9947,6 +10058,7 @@ fn shield_move_reports_order_and_the_failed_step() {
                     progress_id,
                     stage,
                     status,
+                    can_cancel: _,
                 } = event
                 else {
                     return None;
@@ -9958,7 +10070,9 @@ fn shield_move_reports_order_and_the_failed_step() {
                 Some((*stage, status.clone()))
             })
             .collect();
+        // The second says that no cancel stops it any more.
         let mut expected = vec![
+            (Stage::CheckTransfer, Status::Running),
             (Stage::CheckTransfer, Status::Running),
             (Stage::CoreAssetLock, Status::Running),
             (Stage::ShieldedProof, Status::Running),
@@ -10467,7 +10581,7 @@ fn a_late_shortfall_reports_the_held_coin_on_a_shield() {
     assert_eq!(
         shield_with(&fx, &Arc::new(lib)).unwrap_err(),
         ShieldedError::FundingInsufficient {
-            needed: 1_001_000,
+            needed: 1_000_000 + LOCK_FEE,
             available: 0,
             held: Some(100_000_000),
             held_reason: Some(super::MaxHeldReason::UserLocked)
@@ -10497,8 +10611,16 @@ fn a_payment_quote_names_an_unresolved_payment_despite_free_coins() {
         )
         .await
         .unwrap_err();
-        assert_eq!(refused.code(), "platform.broadcast_unknown");
-        assert_eq!(quote().await.unwrap_err(), refused);
+        let ShieldedError::Platform(PlatformError::BroadcastUnknown { artifact }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            quote().await.unwrap_err(),
+            ShieldedError::EarlierStep {
+                artifact,
+                sending: false
+            }
+        );
     });
 }
 
@@ -11551,7 +11673,12 @@ fn probe_pass(
 /// A regtest session with one bound wallet and the shielded store open, so
 /// [`pool::guarded_pass`] runs the engine's whole pass.
 fn pass_fixture() -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
-    let f = super::topup_tests::fixture(true);
+    ready_for_passes(super::topup_tests::fixture(true))
+}
+
+fn ready_for_passes(
+    f: super::topup_tests::Fixture,
+) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
     let manager = f.session.manager().unwrap();
     let (s, m) = (Arc::clone(&f.session), Arc::clone(&manager));
     f.engine.block_on(async move {
@@ -12033,6 +12160,382 @@ fn a_move_quote_stops_a_background_scan_that_holds_the_note_store() {
         assert!(!how.await.unwrap(), "Max stopped no scan");
         assert!(pass.await.unwrap());
         most.await.unwrap().unwrap();
+    });
+}
+
+/// How long the stand-ins' scans may read nothing, in the tests of a read
+/// that waits for the note store.
+const STALLS: Duration = Duration::from_millis(400);
+
+/// [`pass_fixture`] with a note in the account, and [`STALLS`].
+fn note_fixture(value: u64) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
+    note_in(super::topup_tests::fixture(true), value)
+}
+
+fn note_in(
+    f: super::topup_tests::Fixture,
+    value: u64,
+) -> (super::topup_tests::Fixture, Arc<crate::session::Manager>) {
+    use platform_wallet::wallet::shielded::{ShieldedStore, SubwalletId};
+    let (f, m) = ready_for_passes(f);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    assert!(bound_address(&f.engine, &s, wallet).0.is_bound());
+    let version = PlatformVersion::latest().protocol_version;
+    *s.platform.protocol.test_fetch.lock().unwrap() = Some(Arc::new(move || Ok(version)));
+    *s.platform.scan_stalls.lock().unwrap() = Some(STALLS);
+    let manager = Arc::clone(&m);
+    f.engine.block_on(async move {
+        let coordinator = manager.shielded_coordinator().await.unwrap();
+        let sub = SubwalletId::new(wallet.0, dw_vault::SHIELDED_ACCOUNT);
+        let mut store = coordinator.store().write().await;
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [1; 32],
+            nullifier: [2; 32],
+            block_height: 1,
+            is_spent: false,
+            value,
+            note_data: Vec::new(),
+        };
+        store.save_note(sub, &note).unwrap();
+        store.set_last_synced_note_index(sub, 1).unwrap();
+        drop(store);
+        let status = s.dashpay(wallet).shielded_status().await.unwrap();
+        assert!(status.ready, "looked through before");
+    });
+    (f, m)
+}
+
+/// A pass whose scan holds the note store while `scan` runs, in its scope;
+/// returns once the scan holds it.
+async fn pass_that_holds_the_store(
+    s: &Arc<NetworkSession>,
+    m: &Arc<crate::session::Manager>,
+    scan: impl Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<bool> {
+    let coordinator = m.shielded_coordinator().await.unwrap();
+    let (scanning, in_scan) = tokio::sync::oneshot::channel();
+    *s.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            let _held = coordinator.store().write().await;
+            let _ = scanning.send(());
+            scan.await;
+        })
+    }));
+    let pass = tokio::spawn({
+        let (s, m) = (Arc::clone(s), Arc::clone(m));
+        async move { pool::guarded_pass(&s, &m, false).await }
+    });
+    in_scan.await.unwrap();
+    pass
+}
+
+/// A scan that is held until the pass stops it.
+fn until_stopped(s: &Arc<NetworkSession>) -> impl Future<Output = ()> + Send + 'static + use<> {
+    let s = Arc::clone(s);
+    async move { s.platform.scan_stopped.notified().await }
+}
+
+/// The balance is read from the note store, which a pass's scan holds to its
+/// end. Behind a node that does not answer, or a quorum SPV has not verified,
+/// that took minutes, and every screen that waits for the balance with it. The
+/// status after the cut is the one from before the scan, and says that it is
+/// not up to date. A watch-only wallet, which has no Shielded account, changes
+/// nothing, whether it was opened before this one or after.
+#[test]
+fn a_balance_read_ends_a_scan_that_reads_nothing() {
+    const NOTE: u64 = 100_000_000_000;
+    use super::topup_tests::{fixture_after, options};
+    let watch_only = |engine: &crate::Engine, session: &Arc<NetworkSession>| {
+        let options = crate::WatchOnlyOptions::default();
+        (engine.block_on(session.import_watch_only(watch_only_xpub(), options))).unwrap();
+    };
+    for (parked_on_a_quorum, beside) in [
+        (false, "nothing"),
+        (true, "nothing"),
+        (false, "one before"),
+        (false, "one after"),
+    ] {
+        let dir = dw_testutil::private_tempdir();
+        let f = fixture_after(dir, true, options(), |engine, session| {
+            if beside == "one before" {
+                watch_only(engine, session);
+            }
+        });
+        let (f, m) = note_in(f, NOTE);
+        if beside == "one after" {
+            watch_only(&f.engine, &f.session);
+        }
+        let rig = QuorumRig::new();
+        let (s, wallet, trust) = (Arc::clone(&f.session), f.wallet, Arc::clone(&rig.trust));
+        f.engine.block_on(async move {
+            let dp = s.dashpay(wallet);
+            let before = dp.shielded_status().await.unwrap();
+            assert!(!before.syncing);
+            let looked = || async { dp.shielded_sync_info().await.unwrap().looked_before };
+            assert_eq!(looked().await, Some(false));
+            let stopped = until_stopped(&s);
+            let pass = pass_that_holds_the_store(&s, &m, async move {
+                if parked_on_a_quorum {
+                    let waited = QuorumRig::lookup(&trust, 1);
+                    assert!(waited.is_err(), "{waited:?}");
+                } else {
+                    stopped.await;
+                }
+            })
+            .await;
+            let status = tokio::time::timeout(TAKES_THE_TURN, dp.shielded_status())
+                .await
+                .expect("the balance was read")
+                .unwrap();
+            assert_eq!((status.ready, status.balance), (true, NOTE));
+            assert_eq!(status.last_sync_at, before.last_sync_at);
+            assert!(pass.await.unwrap());
+            assert_eq!(
+                looked().await,
+                Some(false),
+                "a scan that was ended is no look"
+            );
+            if !parked_on_a_quorum {
+                let info = dp.shielded_sync_info().await.unwrap();
+                let status = dp.shielded_status().await.unwrap();
+                assert!(status.syncing && info.syncing, "it is not up to date");
+            }
+        });
+    }
+}
+
+/// A scan that was stopped leaves the account behind, whether a read, a
+/// payment's quote or the close stopped it, and also where it had a result by
+/// then. Only a scan that ends by itself ends that, or an idle check.
+#[test]
+fn a_scan_that_was_stopped_never_counts_as_ended() {
+    const NOTE: u64 = 100_000_000_000;
+    for by in ["a read", "a quote", "the close"] {
+        let (f, m) = note_fixture(NOTE);
+        let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+        f.engine.block_on(async move {
+            let dp = s.dashpay(wallet);
+            let behind = || s.platform.shielded_behind.load(Ordering::SeqCst);
+            assert!(!behind());
+            let pass = pass_that_holds_the_store(&s, &m, until_stopped(&s)).await;
+            let stops = async {
+                match by {
+                    "a read" => assert!(dp.shielded_status().await.unwrap().ready),
+                    "a quote" => {
+                        let quote = dp.shielded_move_quote(super::ShieldedMoveTo::Core, NOTE / 10);
+                        assert_eq!(quote.await.unwrap().credits, NOTE / 10);
+                    }
+                    _ => pool::end_scans_at_close(&s),
+                }
+            };
+            (tokio::time::timeout(TAKES_THE_TURN, stops).await).expect(by);
+            pass.await.unwrap();
+            assert!(behind(), "{by}");
+            pool::a_pass_ends(&s, true);
+            assert!(behind(), "{by}: stopped with a result");
+            pool::a_pass_ends(&s, false);
+            assert!(!behind(), "{by}: one that ended by itself");
+        });
+    }
+}
+
+/// Several reads that wait for one scan end it once, and the next scan runs to
+/// its end though a read waits for it all the while and it reads nothing for
+/// just as long: reads every few seconds never keep the sync from ending, nor
+/// does a lock between the two. Once one has, a later scan that stalls ends for
+/// a read again.
+#[test]
+fn reads_end_one_scan_once_and_the_next_runs_its_course() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let dp = s.dashpay(wallet);
+        let reads = |n: usize| {
+            (0..n)
+                .map(|_| {
+                    let dp = s.dashpay(wallet);
+                    tokio::spawn(async move { dp.shielded_status().await.unwrap().balance })
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..2 {
+            let pass = pass_that_holds_the_store(&s, &m, until_stopped(&s)).await;
+            for read in reads(5) {
+                let read = tokio::time::timeout(TAKES_THE_TURN, read).await;
+                assert_eq!(read.expect("the balance was read").unwrap(), NOTE);
+            }
+            assert!(pass.await.unwrap());
+            // A lock in between, as on the way back to the app, changes nothing.
+            s.lock_vault().await.unwrap();
+
+            let (ended, how) = tokio::sync::oneshot::channel();
+            let scan = Arc::clone(&s);
+            let pass = pass_that_holds_the_store(&s, &m, async move {
+                let whole = tokio::select! {
+                    biased;
+                    () = scan.platform.scan_stopped.notified() => false,
+                    () = tokio::time::sleep(STALLS * 4) => true,
+                };
+                let _ = ended.send(whole);
+            })
+            .await;
+            let waiting = reads(5);
+            assert!(how.await.unwrap(), "the scan after a cut was cut too");
+            for read in waiting {
+                assert_eq!(read.await.unwrap(), NOTE);
+            }
+            assert!(pass.await.unwrap());
+            assert!(pool::set_cut_for_a_read(&s, false));
+        }
+        drop(dp);
+    });
+}
+
+/// A scan that gets on is waited for, however long it takes: each batch gives
+/// it its time again.
+#[test]
+fn a_balance_read_waits_out_a_scan_that_gets_on() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let (ended, how) = tokio::sync::oneshot::channel();
+        let scan = Arc::clone(&s);
+        let pass = pass_that_holds_the_store(&s, &m, async move {
+            let batches = async {
+                for _ in 0..12 {
+                    tokio::time::sleep(STALLS / 4).await;
+                    scan.hub.note_shielded_batch();
+                }
+            };
+            let whole = tokio::select! {
+                biased;
+                () = scan.platform.scan_stopped.notified() => false,
+                () = batches => true,
+            };
+            let _ = ended.send(whole);
+        })
+        .await;
+        let status = tokio::time::timeout(TAKES_THE_TURN, s.dashpay(wallet).shielded_status())
+            .await
+            .expect("the balance was read")
+            .unwrap();
+        assert!(how.await.unwrap(), "the scan was cut");
+        assert_eq!((status.ready, status.balance), (true, NOTE));
+        assert!(pass.await.unwrap());
+    });
+}
+
+/// The journal's open record of a payment whose result is not known.
+fn unknown_payment(engine: &crate::Engine, session: &Arc<NetworkSession>, wallet: crate::WalletId) {
+    let payment = NewShieldedArtifact {
+        source_account: 0,
+        activity: [0x71; 32],
+        origin: ArtifactOrigin::Dispatched,
+        st_hash: Some([0x72; 32]),
+        kind: Some(ArtifactKind::Transfer),
+        anchor: Some([0x73; 32]),
+        identity_id: None,
+        selected: vec![[0x74; 32]],
+        published: vec![[0x74; 32]],
+    };
+    engine
+        .block_on(session.leases.record_shielded_artifact(wallet, payment))
+        .unwrap();
+}
+
+/// A pass that may settle a payment is never cut for a read, as no close cuts
+/// it: one of a payment whose result is not known, and one the user asked for.
+#[test]
+fn a_balance_read_waits_out_a_scan_that_may_settle_a_payment() {
+    const NOTE: u64 = 100_000_000_000;
+    for forced in [false, true] {
+        let (f, m) = note_fixture(NOTE);
+        let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+        if !forced {
+            unknown_payment(&f.engine, &s, wallet);
+        }
+        f.engine.block_on(async move {
+            let coordinator = m.shielded_coordinator().await.unwrap();
+            let (scanning, in_scan) = tokio::sync::oneshot::channel();
+            let (ended, how) = tokio::sync::oneshot::channel();
+            let scan = Arc::clone(&s);
+            *s.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+                Box::pin(async move {
+                    let _held = coordinator.store().write().await;
+                    let _ = scanning.send(());
+                    let whole = tokio::select! {
+                        biased;
+                        () = scan.platform.scan_stopped.notified() => false,
+                        () = tokio::time::sleep(STALLS * 4) => true,
+                    };
+                    let _ = ended.send(whole);
+                })
+            }));
+            let pass = tokio::spawn({
+                let (s, m) = (Arc::clone(&s), Arc::clone(&m));
+                async move { pool::guarded_pass(&s, &m, forced).await }
+            });
+            in_scan.await.unwrap();
+            let status = tokio::time::timeout(TAKES_THE_TURN, s.dashpay(wallet).shielded_status())
+                .await
+                .expect("the balance was read")
+                .unwrap();
+            assert!(how.await.unwrap(), "forced: {forced}");
+            assert!(status.ready);
+            assert!(pass.await.unwrap());
+        });
+    }
+}
+
+/// A call that runs its own scan is not kept from it by a stall: the look a
+/// payment takes before it pays someone again. Its first scan meets a node that
+/// does not answer; the one after it runs.
+#[test]
+fn a_call_goes_on_with_a_scan_of_its_own_after_one_stalled() {
+    const NOTE: u64 = 100_000_000_000;
+    let (f, m) = note_fixture(NOTE);
+    let (s, wallet) = (Arc::clone(&f.session), f.wallet);
+    f.engine.block_on(async move {
+        let coordinator = m.shielded_coordinator().await.unwrap();
+        let (again, second) = tokio::sync::oneshot::channel();
+        let scan = Arc::clone(&s);
+        *s.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+            Box::pin(async move {
+                let next = Arc::clone(&scan);
+                *scan.platform.scan_stand_in.lock().unwrap() = Some(Box::new(move || {
+                    Box::pin(async move {
+                        let whole = tokio::select! {
+                            biased;
+                            () = next.platform.scan_stopped.notified() => false,
+                            () = tokio::time::sleep(STALLS * 3) => true,
+                        };
+                        let _ = again.send(whole);
+                    })
+                }));
+                let _held = coordinator.store().write().await;
+                scan.platform.scan_stopped.notified().await;
+            })
+        }));
+        let looks = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move {
+                pool::on_pool(&s, wallet, move |_, lib| async move {
+                    let looked = lib.sync_within(Duration::from_secs(20));
+                    let (_, read) = tokio::join!(looked, lib.unspent());
+                    Ok(read?.len())
+                })
+                .await
+            }
+        });
+        let whole = tokio::time::timeout(TAKES_THE_TURN, second)
+            .await
+            .expect("the call scanned again")
+            .unwrap();
+        assert!(whole, "its own scan was cut");
+        looks.abort();
     });
 }
 

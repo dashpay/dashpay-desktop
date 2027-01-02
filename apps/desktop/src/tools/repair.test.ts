@@ -46,6 +46,7 @@ const QUOTE: RegistrationQuote = {
   remainingCredits: "1000000000",
   writesCredits: "1000000000",
   availableDuffs: 10e8,
+  tooManyCoins: false,
   grant: { maxDuffs: 3_002_261, maxCredits: "2000000000" },
   readiness: null,
   platform: null,
@@ -357,6 +358,12 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     );
     expect(stuckFundingText({ kind: "lockInputsSpent", txid: "cd" }, false)).toBe("These coins were already spent. If the payment (cd) went through, use Finish transfers.");
     expect(stuckFundingText({ kind: "lockCoinsUncounted", txid: "cd" }, true)).toBe("The wallet doesn't count one or more of these coins yet. Restart DashPay Desktop, then try again.");
+    expect(stuckFundingText({ kind: "spendAbandonable", txid: "ab" }, true)).toBe(
+      "Transaction ab, which this transfer depends on, isn't confirmed yet. Try again once it is. If it never confirms, abandon it in Activity.",
+    );
+    expect(shieldBlockedText({ reason: "spendAbandonable", retryLater: true })).toBe(
+      "Repair can't send these coins back yet: An earlier payment from this wallet isn't confirmed yet. If it never confirms, abandon it in Activity. Check again later.",
+    );
     expect(shieldBlockedText({ reason: "coinsUncounted", retryLater: true })).toBe(
       "Repair can't send these coins back yet: The wallet doesn't count one or more of them yet. Restart DashPay Desktop so that it does. Check again later.",
     );
@@ -376,6 +383,233 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     await model.confirm();
     expect(calls).toEqual([`resolve a1 registration/r1/funding grant-1`]);
     expect(model.state).toMatchObject({ kind: "done" });
+  });
+
+  describe("while one runs", () => {
+    const step = "registration/r1/funding";
+    const running = { kind: "working", step, text: "Sending…" };
+    const sent = { kind: "done", text: RepairText.resolved("ab".repeat(32)) };
+    /** r1's Repair, pressed on an open page and not answered yet. */
+    async function pressed() {
+      const all = setup({ encrypted: false });
+      let answer!: (e?: unknown) => void;
+      all.api.resolveStuckFunding.mockImplementationOnce(() => new Promise((ok, no) => (answer = (e) => (e ? no(e) : ok({ txid: "ab".repeat(32) })))));
+      const leave = all.model.open();
+      await all.model.refresh();
+      const over = all.model.resolveStuck(all.model.stuck[0]);
+      await vi.waitFor(() => expect(all.api.resolveStuckFunding).toHaveBeenCalledOnce());
+      const page = (wallet = WALLET_A, network = "") => new RepairModel(all.api, all.grants, wallet, undefined, network);
+      return { ...all, answer: async (e?: unknown) => (answer(e), await over), leave, page };
+    }
+
+    it("names the step and what it does, and keeps its row", async () => {
+      const { model, api, answer } = await pressed();
+      expect(model.state).toEqual(running);
+      api.registrations.mockResolvedValue([]);
+      await model.refresh();
+      expect(model.stuck.map((r) => r.draft)).toEqual(["r1"]);
+      await answer();
+      expect(model.state).toEqual(sent);
+      expect(model.stuck).toEqual([]);
+    });
+
+    it("a stop says that it stops", async () => {
+      const { model, api } = setup({ encrypted: false });
+      api.resolveStuckFunding.mockImplementationOnce(async () => {
+        expect(model.state).toEqual({ kind: "working", step: "shield/0/funding", text: "Stopping…" });
+        return { txid: "ab".repeat(32) };
+      });
+      await model.resolveStuck({ step: "shield/0/funding", state: "maybeSent", repair: null, blocked: { reason: "ownLockUnconfirmed", retryLater: true } });
+      expect(api.resolveStuckFunding).toHaveBeenCalledOnce();
+    });
+
+    it("the page that is opened again goes on with it and says what came of it", async () => {
+      const { model, api, leave, page, answer } = await pressed();
+      leave();
+      const back = page();
+      back.open();
+      expect(back.state).toEqual(running);
+      expect(back.busy).toBe(true);
+      await back.resolveStuck(model.stuck[0]);
+      expect(api.resolveStuckFunding).toHaveBeenCalledOnce();
+      await answer();
+      expect(back.state).toEqual(sent);
+      expect(model.state).toEqual(running);
+      const later = page();
+      later.open();
+      expect(later.state).toEqual({ kind: "idle" });
+    });
+
+    it("an answer nobody saw waits for the page, and is said once", async () => {
+      const { leave, page, answer } = await pressed();
+      leave();
+      await answer(appError("no_peers"));
+      const back = page();
+      const seen = vi.fn();
+      const close = back.open(seen);
+      await vi.waitFor(() => expect(back.state).toEqual({ kind: "failed", text: repairErrorText(appError("no_peers")) }));
+      expect(seen).toHaveBeenCalledOnce();
+      close();
+      expect(back.state).toEqual({ kind: "idle" });
+      back.open(seen);
+      expect([back.state, seen.mock.calls.length]).toEqual([{ kind: "idle" }, 1]);
+      const later = page();
+      later.open();
+      expect(later.state).toEqual({ kind: "idle" });
+    });
+
+    it("a page left as the approval came still gets the answer later", async () => {
+      const { model, api, grants } = setup({ encrypted: false });
+      const leave = model.open();
+      vi.spyOn(grants, "withGrant").mockImplementationOnce(async (_purpose, _wallet, run) => {
+        leave();
+        return { value: await run({ id: "grant-1" } as never) };
+      });
+      await model.resolveStuck(reg("r1", "fundingUnknown"));
+      const back = new RepairModel(api, grants, WALLET_A);
+      back.open();
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
+    });
+
+    it("another wallet, and the same one on another network, hear nothing of it", async () => {
+      const { leave, page, answer } = await pressed();
+      leave();
+      const others = [page("b2".repeat(32)), page(WALLET_A, "mainnet")];
+      others.forEach((m) => m.open());
+      expect(others.map((m) => m.state)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      await answer();
+      others.forEach((m) => m.open());
+      expect(others.map((m) => m.state)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      const own = page();
+      own.open();
+      await vi.waitFor(() => expect(own.state).toEqual(sent));
+    });
+
+    it("an answer isn't said once its payment has gone on: its row says how it stands", async () => {
+      const { api, leave, page, answer } = await pressed();
+      leave();
+      await answer(appError("no_peers"));
+      api.registrations.mockResolvedValue([reg("r1", "instantSend")]);
+      const back = page();
+      const seen = vi.fn();
+      back.open(seen);
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalledTimes(2));
+      const later = page();
+      later.open(seen);
+      await new Promise((done) => setTimeout(done, 20));
+      expect([back.state, later.state]).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      expect(seen).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["while its coins are checked", { repair: null, blocked: { reason: "coinsChecked", retryLater: true } }, true],
+      ["not once they can go back", { repair: { mixed: false, inputs: 1, totalDuffs: 100_000, feeDuffs: 340 }, blocked: null }, false],
+      ["not once the payment went through", null, false],
+    ] as const)("a stop nobody saw is said %s", async (_when, now, said) => {
+      const { model, api, grants } = setup({ encrypted: false });
+      const shield = "shield/0/funding";
+      const leave = model.open();
+      api.resolveStuckFunding.mockImplementationOnce(async () => {
+        leave();
+        throw appError("stuck_funding", { kind: "stuckFunding", refusal: { kind: "lockAbandoned", txid: "cd" }, retryLater: true });
+      });
+      await model.resolveStuck({ step: shield, state: "maybeSent", repair: null, blocked: { reason: "ownLockUnconfirmed", retryLater: true } });
+      api.stuckShieldFundings.mockResolvedValue(now ? [{ step: shield, state: "maybeSent", ...now }] : []);
+      const back = new RepairModel(api, grants, WALLET_A);
+      const seen = vi.fn();
+      back.open(seen);
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalled());
+      await new Promise((done) => setTimeout(done, 20));
+      expect(back.state).toEqual(said ? { kind: "done", text: RepairText.stopped(false), stopped: true } : { kind: "idle" });
+      expect(seen).toHaveBeenCalledTimes(said ? 1 : 0);
+    });
+
+    it.each([
+      ["says what came of it meanwhile", "fundingUnknown", { kind: "failed", text: repairErrorText(appError("no_peers")) }],
+      ["is free where its payment has gone on", "instantSend", { kind: "idle" }],
+    ] as const)("the same page, opened again, %s", async (_what, waiting, state) => {
+      const { model, api, leave, answer } = await pressed();
+      leave();
+      await answer(appError("no_peers"));
+      expect(model.state).toEqual(running);
+      api.registrations.mockResolvedValue([reg("r1", waiting)]);
+      model.open();
+      await vi.waitFor(() => expect(model.state).toEqual(state));
+      expect(model.busy).toBe(false);
+    });
+
+    /** An open page that still reads the stuck payments to say an answer nobody saw. */
+    async function reading() {
+      const all = await pressed();
+      all.leave();
+      await all.answer();
+      let read!: () => void;
+      all.api.registrations.mockImplementationOnce(() => new Promise((ok) => (read = () => ok([]))));
+      const back = all.page();
+      const seen = vi.fn();
+      const close = back.open(seen);
+      return { ...all, back, close, seen, read: async () => (read(), await new Promise((done) => setTimeout(done, 20))) };
+    }
+
+    it("an answer closes no question that was opened meanwhile, and is said after it", async () => {
+      const { back, seen, read } = await reading();
+      back.ask("resetChainData");
+      await read();
+      expect(back.state).toMatchObject({ kind: "confirming", what: "resetChainData" });
+      expect(seen).not.toHaveBeenCalled();
+      back.dismiss();
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
+      expect(seen).toHaveBeenCalledOnce();
+    });
+
+    it("an answer leaves a reset running that was started meanwhile, and is said at the next opening", async () => {
+      const { api, back, close, seen, read } = await reading();
+      let reset!: () => void;
+      api.resetChainData.mockImplementationOnce(() => new Promise((ok) => (reset = () => ok(null))));
+      back.ask("resetChainData");
+      const over = back.confirm();
+      await vi.waitFor(() => expect(api.resetChainData).toHaveBeenCalledOnce());
+      await read();
+      expect([back.state, back.busy]).toEqual([{ kind: "working" }, true]);
+      reset();
+      await over;
+      expect(back.state).toEqual({ kind: "done", text: RepairText.resetDone });
+      expect(seen).not.toHaveBeenCalled();
+      close();
+      back.open(seen);
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
+      expect(seen).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["isn't said where its own list shows it went on, though another list can't be read", false],
+      ["is said where its own list can't be read either", true],
+    ])("a stop nobody saw %s", async (_what, unread) => {
+      const { model, api, grants } = setup({ encrypted: false });
+      const leave = model.open();
+      api.resolveStuckFunding.mockImplementationOnce(async () => {
+        leave();
+        throw appError("stuck_funding", { kind: "stuckFunding", refusal: { kind: "lockAbandoned", txid: "cd" }, retryLater: true });
+      });
+      await model.resolveStuck({ step: "shield/0/funding", state: "maybeSent", repair: null, blocked: { reason: "ownLockUnconfirmed", retryLater: true } });
+      api.registrations.mockRejectedValue(appError("platform.unavailable"));
+      if (unread) api.stuckShieldFundings.mockRejectedValue(appError("platform.unavailable"));
+      const back = new RepairModel(api, grants, WALLET_A);
+      back.open();
+      await vi.waitFor(() => expect(api.stuckShieldFundings).toHaveBeenCalled());
+      await new Promise((done) => setTimeout(done, 20));
+      expect(back.state.kind).toBe(unread ? "done" : "idle");
+    });
+
+    it("a page closed again before it could say the answer leaves it for the next", async () => {
+      const { leave, page, answer } = await pressed();
+      leave();
+      await answer();
+      page().open()();
+      const back = page();
+      back.open();
+      await vi.waitFor(() => expect(back.state).toEqual(sent));
+    });
   });
 
   it("DP110_D16: lists a stuck top-up by its identity's name, asks with the top-up's copy and resolves its step", async () => {
@@ -517,7 +751,7 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
       "Repair sends the move's 2 mixed coins (1.1 DASH) back to your wallet's main balance, at a network fee of 0.0000034 DASH.",
     );
     expect(RepairText.shieldRepair(false, 1, "1.1 DASH", "0.0000034 DASH", true)).toBe(
-      "Repair sends the one spendable coin of your main balance (1.1 DASH) back to your wallet, at a network fee of 0.0000034 DASH.",
+      "Repair sends one coin (1.1 DASH) back to your wallet, at a network fee of 0.0000034 DASH.",
     );
     for (const [mixed, n] of [[true, 1], [true, 2], [false, 1], [false, 2]] as const) {
       const on = RepairText.shieldRepair(mixed, n, "1.1 DASH", "0.0000034 DASH");
@@ -558,14 +792,14 @@ describe("Stuck funding (E0-04 C9, U-05 D12)", () => {
     );
   });
 
-  it("a stuck shield from the main balance says Repair sends every spendable coin of it", () => {
+  it("a stuck shield from the main balance says how many coins Repair sends back", () => {
     expect(RepairText.shieldRepair(false, 4, "2 DASH", "0.000006 DASH")).toBe(
-      "Repair sends all 4 spendable coins of your main balance (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
+      "Repair sends 4 coins (2 DASH) back to your wallet, at a network fee of 0.000006 DASH. You can move Dash into Shielded again once that payment is confirmed.",
     );
     expect(RepairText.resolveStuckShieldQuestion(false, 4, "2 DASH", "0.000006 DASH")).toBe(
-      "Send all 4 spendable coins of your main balance (2 DASH) back to your wallet? You pay a network fee of 0.000006 DASH. Whether the move's payment reached the network is settled either way.",
+      "Send 4 coins (2 DASH) back to your wallet? You pay a network fee of 0.000006 DASH. Whether the move's payment reached the network is settled either way.",
     );
-    expect(RepairText.shieldRepair(false, 1, "1 DASH", "0.000002 DASH")).toMatch(/^Repair sends the one spendable coin of your main balance \(1 DASH\)/);
+    expect(RepairText.shieldRepair(false, 1, "1 DASH", "0.000002 DASH")).toMatch(/^Repair sends one coin \(1 DASH\)/);
   });
 
   it("a cancelled passphrase sends nothing", async () => {

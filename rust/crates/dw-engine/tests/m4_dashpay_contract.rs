@@ -148,6 +148,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.withdraw_quote",
     "DashPay.withdraw",
     "DashPay.withdrawals",
+    "DashPay.withdrawal_delivered",
     // C-routes C6a-1: credits to an own Platform address.
     "DashPay.withdraw_to_platform_quote",
     "DashPay.withdraw_to_platform",
@@ -211,6 +212,7 @@ const IMPLEMENTED: &[&str] = &[
     "DashPay.shielded_most",
     "DashPay.shielded_move",
     "DashPay.shielded_move_finish",
+    "DashPay.cancel_move_check",
     "DashPay.shielded_move_dismiss",
     "DashPay.stop_purchase_moves",
     "DashPay.shielded_moves",
@@ -366,6 +368,7 @@ const NOT_FACADE: &[&str] = &[
     "earlier_payment.rs",
     "fee_bound_tests.rs",
     "fuzzing.rs",
+    "grant_terms.rs",
     "identity_reads.rs",
     "identity_tests.rs",
     "identity_writes.rs",
@@ -379,6 +382,7 @@ const NOT_FACADE: &[&str] = &[
     "keys_policy.rs",
     "known_wallets_tests.rs",
     "lease",
+    "lock_fee_regtest_tests.rs",
     "lock_inputs.rs",
     "lock_inputs_tests.rs",
     "mod.rs",
@@ -481,7 +485,9 @@ const NOT_FACADE: &[&str] = &[
     "topup_tests.rs",
     "trust.rs",
     "trust_tests.rs",
+    "unconfirmed.rs",
     "unfinished_auto.rs",
+    "unfinished_auto_tests.rs",
     "unfinished_conformance.rs",
     "unfinished_funds.rs",
     "unfinished_locks.rs",
@@ -1320,6 +1326,8 @@ fn error_codes_match_the_contract() {
             CreditsError::WithdrawalLanded {
                 artifact: String::new(),
             },
+            CreditsError::EarlierWithdrawalUnknown,
+            CreditsError::EarlierUnknown,
             CreditsError::MovePending { id: String::new() },
             CreditsError::RecipientInvalid {
                 reason: dw_engine::platform::RecipientProblem::Own,
@@ -1367,6 +1375,10 @@ fn error_codes_match_the_contract() {
                 reason: MaxHeldReason::UserLocked,
             },
             ShieldedError::ShieldPending { txid: s() },
+            ShieldedError::EarlierStep {
+                artifact: s(),
+                sending: false,
+            },
             ShieldedError::TooManyInputs { inputs: 0, max: 0 },
             ShieldedError::TooManyNotes {
                 notes: 0,
@@ -1969,6 +1981,8 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
         ] {
             assert_eq!(refused.unwrap_err().code(), "wallet_not_found");
         }
+        let no_receipt = dp.withdrawal_delivered(s()).await;
+        assert_eq!(no_receipt.unwrap_err().code(), "invalid_argument");
 
         // Release 0.1 (lane E2): the Platform addresses refuse an unknown
         // wallet.
@@ -1987,7 +2001,9 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             dp.platform_shield_quote(WithdrawAmount::All)
                 .await
                 .map(drop),
-            dp.platform_shield(WithdrawAmount::All, s()).await.map(drop),
+            dp.platform_shield(WithdrawAmount::All, s(), None)
+                .await
+                .map(drop),
         ] {
             assert_eq!(refused.unwrap_err().code(), "wallet_not_found");
         }
@@ -2042,6 +2058,7 @@ fn every_unimplemented_call_returns_not_implemented_with_its_name() {
             .await
             .map(drop),
             dp.shielded_move_finish(s(), s(), None).await.map(drop),
+            dp.cancel_move_check(1).map(drop),
             dp.shielded_move_dismiss(s()).await.map(drop),
             dp.stop_purchase_moves(s(), s()).await,
             dp.shielded_moves().await.map(drop),

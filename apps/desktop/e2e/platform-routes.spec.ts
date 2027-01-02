@@ -434,7 +434,7 @@ test.describe("Home", () => {
     // The address sits on its own line, below its name, never run into it.
     const [label, address] = [await page.getByTestId("platform-fund-confirm-to-label").boundingBox(), await to.boundingBox()];
     expect(address!.y).toBeGreaterThanOrEqual(label!.y + label!.height);
-    await expect(confirm.getByTestId("platform-fund-confirm-total")).toContainText("0.50001");
+    await expect(confirm.getByTestId("platform-fund-confirm-total")).toContainText("0.500412");
     await expect(confirm).toContainText("Platform fee");
     await expect(confirm).toContainText(/You’ll receive (about|at least)/);
     expect(await seriousAxeViolations(page)).toEqual([]);

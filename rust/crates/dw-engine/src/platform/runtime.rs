@@ -296,6 +296,9 @@ pub(crate) struct PlatformRuntime {
     pub(crate) shielded_missed: Mutex<HashMap<(WalletId, [u8; 32]), u64>>,
     /// A pass has scanned a wallet.
     pub(crate) shielded_scanned: AtomicBool,
+    /// The last scan was cut short, and none has ended by itself since: the
+    /// balance, its notes and what is pending are as the scan before left them.
+    pub(crate) shielded_behind: AtomicBool,
     /// The moves' background shielded passes asked for and not ended: the
     /// sync reads say syncing from an ask on, before its pass starts.
     pub(crate) shielded_refreshes: ShieldedRefreshes,
@@ -306,9 +309,6 @@ pub(crate) struct PlatformRuntime {
     pub(crate) app_sign: super::app_sign::PendingSignBroadcasts,
     /// Addresses an own profile published that were judged not the wallet's.
     pub(crate) not_own: super::tips::NotOwn,
-    /// The background checks of restored transfers, and what their proved
-    /// reads showed in this session (`unfinished_auto`).
-    pub(crate) auto_checks: super::unfinished_auto::AutoChecks,
     /// The checks of this install's open shields.
     pub(super) own_shield_checks: super::shield_used::OwnChecks,
     /// The same for the identity locks a restore found (`restored_locks`).
@@ -375,6 +375,11 @@ pub(crate) struct PlatformRuntime {
     /// `shielded_pool::hold_passes`, or a quote in
     /// `shielded_pool::on_pool_notes`, may take the turn of (#2295).
     pub(crate) shielded_pass_preempt: Mutex<super::shielded_pool::PassPreempt>,
+    /// The moves between the wallet's balances that are checked now.
+    pub(super) move_checks: super::shielded::move_progress::MoveChecks,
+    /// Tests: in place of [`super::shielded_pool::SCAN_STALLS`].
+    #[cfg(test)]
+    pub(crate) scan_stalls: Mutex<Option<Duration>>,
     /// Tests: run once in place of the library's scan by the next pass,
     /// which ends it as upstream's stop does ([`Self::scan_stopped`]).
     #[cfg(test)]
@@ -448,6 +453,9 @@ pub(crate) struct PlatformRuntime {
     /// The addresses each wallet's running fund applies hold
     /// (`platform_moves::FundHold`).
     pub(crate) fund_holds: super::platform_moves::FundHolds,
+    /// What this session knows of the applied funds
+    /// (`platform_moves::AppliedHere`).
+    pub(crate) funds_applied: super::platform_moves::FundsApplied,
     /// The activities of the Shielded spends the dispatch hook is answering
     /// now: a saved record of one has no artifact yet and is not held (#1716).
     pub(crate) shielded_dispatching: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
@@ -516,6 +524,8 @@ pub(crate) struct PlatformRuntime {
     pub(crate) registrations: Arc<super::registration_flow::Flows>,
     /// The quoted Platform sends not yet sent (`platform_moves::SendOps`).
     pub(crate) send_ops: super::platform_moves::SendOps,
+    /// What the grants issued for a payment pay.
+    pub(crate) grant_terms: super::grant_terms::GrantTerms,
     /// When each move to Shielded was first read done (`incoming.rs`).
     pub(crate) incoming: super::incoming::Handovers,
     /// A test's network for the invitation checks (DP5-02).
@@ -847,13 +857,13 @@ impl PlatformRuntime {
             shielded_scan_began: AtomicU64::new(0),
             shielded_missed: Mutex::default(),
             shielded_scanned: AtomicBool::new(false),
+            shielded_behind: AtomicBool::new(false),
             shielded_refreshes: ShieldedRefreshes::default(),
             shielded_receive_check: Arc::default(),
             shielded_bind_warnings: Mutex::default(),
             app_connect: Default::default(),
             app_sign: Default::default(),
             not_own: Default::default(),
-            auto_checks: Default::default(),
             own_shield_checks: Default::default(),
             identity_checks: Default::default(),
             token_adds: Default::default(),
@@ -887,6 +897,9 @@ impl PlatformRuntime {
             release_net: Mutex::new(None),
             shielded_spends: tokio::sync::RwLock::new(()),
             shielded_pass_preempt: Mutex::default(),
+            move_checks: Default::default(),
+            #[cfg(test)]
+            scan_stalls: Mutex::default(),
             #[cfg(test)]
             scan_stand_in: Mutex::default(),
             #[cfg(test)]
@@ -911,6 +924,7 @@ impl PlatformRuntime {
             stuck_sends: std::sync::Mutex::default(),
             shielded_moving: std::sync::Mutex::default(),
             fund_holds: Arc::default(),
+            funds_applied: Arc::default(),
             shielded_payees: std::sync::Mutex::default(),
             unshield_intents: std::sync::Mutex::default(),
             invoice_intents: std::sync::Mutex::default(),
@@ -936,6 +950,7 @@ impl PlatformRuntime {
             avatars: Default::default(),
             registrations: Default::default(),
             send_ops: Default::default(),
+            grant_terms: Default::default(),
             incoming: Default::default(),
             #[cfg(test)]
             invitation_net: Mutex::new(None),
@@ -1002,6 +1017,22 @@ impl PlatformRuntime {
     /// SPV runs under a supervisor, and with it the Platform loops.
     pub(super) fn is_running(&self) -> bool {
         self.enabled && guard(&self.supervisor).as_ref().is_some_and(|s| s.running)
+    }
+
+    /// A scan is asked for, or the last one was cut short: the account is not
+    /// up to date though no pass runs.
+    pub(super) fn shielded_sync_due(&self) -> bool {
+        self.shielded_refreshes.active() || self.shielded_behind.load(Ordering::Acquire)
+    }
+
+    /// How long a pass's scan may read nothing before a waiting read ends
+    /// it ([`super::shielded_pool::SCAN_STALLS`]).
+    pub(super) fn scan_stalls(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(stalls) = *guard(&self.scan_stalls) {
+            return stalls;
+        }
+        super::shielded_pool::SCAN_STALLS
     }
 
     /// Hands `signal` to the supervisor, its event stamped now; dropped

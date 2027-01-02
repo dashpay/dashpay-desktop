@@ -52,9 +52,10 @@ use super::platform_moves::{
 };
 use super::registration_flow::parse_identity;
 use super::requests::{flow_signer, leased, write_lease, write_permit};
+use super::unconfirmed::{self, Row, Undelivered};
 use super::withdrawal::{
-    Decided, Effect, READ_BACK_TRIES, Signed, Unsent, WithdrawNet, WithdrawalNonces, executed,
-    internal, landed_error, nonce_for, own, platform,
+    Decided, Effect, READ_BACK_TRIES, Signed, Unsent, WithdrawNet, WithdrawalNonces, address_at,
+    executed, internal, landed_error, nonce_for, own, platform,
 };
 use crate::{NetworkSession, WalletId};
 
@@ -105,8 +106,10 @@ impl TransferRules {
             available: balance,
         };
         match amount {
-            WithdrawAmount::All if max < self.min => Err(insufficient(self.min).into()),
-            WithdrawAmount::All => Ok(max),
+            WithdrawAmount::All | WithdrawAmount::QuotedAll { .. } => match max < self.min {
+                true => Err(insufficient(self.min).into()),
+                false => Ok(max),
+            },
             WithdrawAmount::Credits { credits } if credits < self.min => {
                 Err(CreditsError::WithdrawalOutOfRange { min: self.min, max })
             }
@@ -217,8 +220,9 @@ pub(crate) async fn transition(
 /// read ends it, and decides nothing.
 async fn decide(
     net: &impl WithdrawNet,
-    signed: &[Signed],
-    (id, k): (Identifier, u64),
+    session: &NetworkSession,
+    row: &Row,
+    id: Identifier,
     height: u64,
 ) -> Result<Decided, PlatformError> {
     for _ in 0..READ_BACK_TRIES {
@@ -226,29 +230,12 @@ async fn decide(
         if at < height {
             continue;
         }
-        match executed(net, signed, (id, k), (state, at)).await? {
+        match executed(net, session, row, id, (state, at)).await? {
             Decided::Open => {}
             decided => return Ok(decided),
         }
     }
     Ok(Decided::Open)
-}
-
-/// `to`'s proved credits before the transfer is signed, read at least as
-/// recent as `height` (the nonce's read), at most [`READ_BACK_TRIES`]
-/// times; from further back, `platform.unavailable`, and nothing is signed.
-async fn recipient_before(
-    net: &impl WithdrawNet,
-    to: PlatformAddress,
-    height: u64,
-) -> Result<u64, PlatformError> {
-    for _ in 0..READ_BACK_TRIES {
-        let (credits, at) = net.address_credits(to).await?;
-        if at >= height {
-            return Ok(credits);
-        }
-    }
-    Err(PlatformError::Unavailable)
 }
 
 /// `DashPay::withdraw_to_platform` (module doc).
@@ -259,7 +246,7 @@ pub(crate) async fn transfer(
     (wallet_id, identity): (WalletId, &str),
     (to, amount): (&str, WithdrawAmount),
     grant: &str,
-) -> Result<WithdrawToPlatformOutcome, CreditsError> {
+) -> Result<Undelivered<WithdrawToPlatformOutcome>, CreditsError> {
     let network = session.vault.network();
     identity_to_platform_open(session, network)?;
     address_sends_open_for(session, network)?;
@@ -275,14 +262,18 @@ pub(crate) async fn transfer(
     let (credits, rules, identity_before) = plan(net, id, amount).await?;
     let version = net.version();
     let quote = credits + rules.fee;
+    amount.check_quoted(credits, quote)?;
     let nonces: &WithdrawalNonces = &session.withdrawal_nonces;
     let (nonce, height) = nonce_for(net, session, wallet_id, id, true).await?;
+    let (to_nonce, to_before) = address_at(net, address, height).await?;
     let effect = Effect {
         to: address,
         credits,
-        to_before: recipient_before(net, address, height).await?,
+        to_nonce,
+        to_before,
         identity_before,
     };
+    session.grant_pays(wallet_id, grant, None)?;
     let lease = write_lease(
         session,
         wallet_id,
@@ -304,35 +295,44 @@ pub(crate) async fn transfer(
     let sent = leased(&lease, async {
         let signed = transition(&me, (address, credits, nonce), &key, &signer, version).await?;
         let st_hash = signed.transaction_id().map_err(internal)?;
-        nonces.signed(id, nonce, Signed::Transfer { st_hash, effect });
-        Ok::<_, PlatformError>((st_hash, net.broadcast(signed).await))
+        let this = Signed::Transfer { st_hash, effect };
+        let row = unconfirmed::store(session, wallet_id, id, nonce, this).await?;
+        Ok::<_, PlatformError>((st_hash, row, net.broadcast(signed).await))
     })
     .await;
     drop(signer);
-    permit.finish(matches!(sent, Ok((_, Ok(_)))));
-    let (st_hash, answer) = sent.map_err(CreditsError::from)?;
+    if sent.is_err() {
+        // Nothing signed, or not stored: nothing went out.
+        permit.abort_unsent();
+    }
+    permit.finish(matches!(sent, Ok((_, _, Ok(_)))));
+    let (st_hash, row, answer) = sent.map_err(CreditsError::from)?;
     let (this, transition) = (Signed::Transfer { st_hash, effect }, hex::encode(st_hash));
-    let rivals = (nonces.unconfirmed(id))
-        .filter(|(k, _)| *k == nonce)
-        .map_or_else(|| vec![this], |(_, all)| all);
-    match decide(net, &rivals, (id, nonce), height).await {
+    match decide(net, session, &row, id, height).await {
         Ok(Decided::Landed(s)) if s == this => {
-            nonces.executed(id, nonce);
-            Ok(WithdrawToPlatformOutcome {
+            nonces.executed(wallet_id, id, nonce);
+            let outcome = WithdrawToPlatformOutcome {
                 credits,
                 to: bech32m(&address, network),
                 remaining_credits: answer.ok(),
                 transition,
-            })
+            };
+            Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await)
         }
         Ok(Decided::Landed(s)) => {
-            nonces.executed(id, nonce);
+            nonces.executed(wallet_id, id, nonce);
             Err(landed_error(s))
         }
         // The nonce is used and no effect of this transfer shows: it can
-        // never execute from now on, and whether it did is unknown (#994).
-        Ok(Decided::Spent) => {
-            nonces.executed(id, nonce);
+        // never execute from now on, and that it did not is not claimed (#994).
+        // Where it can't be told, the next one says so before it goes on.
+        Ok(decided @ (Decided::Never | Decided::Unknown)) => {
+            if decided == Decided::Never {
+                nonces.executed(wallet_id, id, nonce);
+                unconfirmed::forget(session, wallet_id, id, nonce).await;
+            } else {
+                nonces.advance_floor(id, nonce);
+            }
             Err(PlatformError::BroadcastUnknown {
                 artifact: transition,
             }

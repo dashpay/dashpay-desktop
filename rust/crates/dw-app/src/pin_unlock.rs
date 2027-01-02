@@ -203,8 +203,8 @@ pub trait BootClock: Send + Sync {
     fn now(&self) -> Result<BootInstant, DeviceStoreError>;
 }
 
-/// The device's boot clock: Linux/Android `CLOCK_BOOTTIME`, Darwin
-/// `CLOCK_MONOTONIC`; both count sleep, neither can be set.
+/// The device's boot clock ([`dw_engine::boot_clock`]): it counts sleep and
+/// can't be set.
 pub struct SystemBootClock;
 
 impl SystemBootClock {
@@ -255,32 +255,9 @@ impl BootClock for SystemBootClock {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn since_boot_ms() -> Result<u64, DeviceStoreError> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
-    #[cfg(target_vendor = "apple")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `ts` is a valid out-pointer for the call.
-    if unsafe { libc::clock_gettime(CLOCK, &mut ts) } != 0 {
-        return Err(DeviceStoreError::Failed(format!(
-            "boot clock: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    Ok(u64::try_from(ts.tv_sec).unwrap_or(0) * 1000
-        + u64::try_from(ts.tv_nsec).unwrap_or(0) / 1_000_000)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn since_boot_ms() -> Result<u64, DeviceStoreError> {
-    Err(DeviceStoreError::Failed(
-        "no boot clock on this platform".into(),
-    ))
+    dw_engine::boot_clock::since_boot_ms()
+        .map_err(|e| DeviceStoreError::Failed(format!("boot clock: {e}")))
 }
 
 /// Failed PINs in a row, and when the last one was counted.

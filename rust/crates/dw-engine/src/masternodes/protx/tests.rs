@@ -241,11 +241,8 @@ impl Fx {
     /// Closes the session and opens it again on the same data, as a crash
     /// and restart would leave it: memory (reservations, leases, in-flight
     /// marks) gone, app.sqlite kept. The coins are credited again, as the
-    /// wallet's sync would restore them. The close waits out a wallet load
-    /// in flight: after [`Self::run_spv`] the bring-up opens the shielded
-    /// store as one, which takes up to minutes under load (#399).
+    /// wallet's sync would restore them.
     fn restart(&mut self, coins: &[(u8, u64)]) {
-        *self.session.close_load_wait.lock().unwrap() = Some(std::time::Duration::from_secs(180));
         let chainlock = self.session.hub.best_chainlock();
         // The close waits, seconds, for the app database's last reference.
         *self.lib.db.lock().unwrap() = None;
@@ -559,7 +556,7 @@ fn mg04_fund_new_is_charged_its_fee_and_saved_before_the_hand_off() {
     let funding = f.credit(1, MASTERNODE_COLLATERAL + COIN);
     let req = request(CollateralChoice::FundNew);
     let fee = f.fee_of(&req);
-    assert!(fee > 0 && fee < 10_000, "{fee}");
+    assert!((10_000..100_000).contains(&fee), "{fee}");
 
     let short = f.register(req.clone(), f.grant(fee - 1)).unwrap_err();
     assert_eq!(send_code(&short), "send.grant_exceeded");

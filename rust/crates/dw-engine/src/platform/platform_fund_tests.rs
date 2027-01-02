@@ -185,6 +185,8 @@ pub(super) struct FakeFund {
     /// The next apply, its funding call over, waits before its call
     /// permit: `(in, release)`, the first notified once it waits there.
     apply_gate: Mutex<Option<ApplyGate>>,
+    /// Platform gives no answer about a lock.
+    spent_hangs: AtomicBool,
     /// The next apply locks the vault before it signs.
     lock_vault_in_apply: AtomicBool,
     /// BIP44 account 0 as a Core Max reads it; the coins its build spends
@@ -240,6 +242,7 @@ impl FakeFund {
             fund_gate: Mutex::default(),
             proof_hold: Mutex::default(),
             apply_gate: Mutex::default(),
+            spent_hangs: AtomicBool::new(false),
             lock_vault_in_apply: AtomicBool::new(false),
             core: Mutex::default(),
             core_built: Mutex::default(),
@@ -366,6 +369,9 @@ impl FundLib for FakeFund {
 
     async fn spent(&self, outpoint: OutPoint) -> SpentRead {
         self.platform_reads.fetch_add(1, Ordering::SeqCst);
+        if self.spent_hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         (self.spent.lock().unwrap().get(&outpoint)).map_or(SpentRead::Unread, |r| *r)
     }
 
@@ -386,8 +392,8 @@ impl FundLib for FakeFund {
         Ok(self.spendable)
     }
 
-    async fn fee_bound(&self) -> Result<u64, PlatformError> {
-        self.session.fee_bound_worst(self.wallet).await
+    async fn fee_bound(&self, duffs: u64) -> Result<u64, PlatformError> {
+        self.session.fee_bound_worst(self.wallet, duffs).await
     }
 
     fn no_peers(&self) -> bool {
@@ -693,7 +699,7 @@ fn exact_grant(fx: &Fixture, duffs: u64) -> u64 {
     let (s, wallet) = (Arc::clone(&fx.s), fx.wallet);
     duffs
         + fx.engine
-            .block_on(async move { s.fee_bound_worst(wallet).await })
+            .block_on(async move { s.fee_bound_worst(wallet, duffs).await })
             .unwrap()
 }
 
@@ -934,9 +940,9 @@ fn a_fund_quote_refuses_what_core_cannot_fund() {
         "credits.coins_locked"
     );
     assert_eq!(
-        with(|l| l.coins = vec![20_000; 60]).unwrap_err(),
+        with(|l| l.coins = vec![34_000; 60]).unwrap_err(),
         CreditsError::TooManyInputs {
-            inputs: 51,
+            inputs: 52,
             max: 50
         }
     );
@@ -1024,7 +1030,9 @@ fn platform_fund_move_progress_follows_the_lock_and_apply() {
             )
             .await
         });
+        // The second says that no cancel stops it any more.
         let mut expected = vec![
+            (Stage::CheckTransfer, Status::Running),
             (Stage::CheckTransfer, Status::Running),
             (Stage::CoreAssetLock, Status::Running),
         ];
@@ -1066,6 +1074,7 @@ fn platform_fund_move_progress_follows_the_lock_and_apply() {
                     progress_id,
                     stage,
                     status,
+                    can_cancel: _,
                 } => {
                     assert_eq!(network, fx.s.network());
                     assert_eq!((*wallet_id, *progress_id), (wallet, 1505));
@@ -1363,6 +1372,24 @@ fn the_recovery_finishes_a_lock_no_fund_step_signed() {
     );
 }
 
+/// The background check proves every restored lock unused; then Platform
+/// gives no proved answer again.
+fn all_proved_unused(fx: &Fixture, lib: &Arc<FakeFund>) {
+    let locks: Vec<_> = (lib.tracked.lock().unwrap().iter())
+        .map(|l| l.out_point)
+        .collect();
+    for at in &locks {
+        lib.proves(*at, SpentRead::Unspent);
+    }
+    let wallet = fx.wallet;
+    let read = run(fx, lib, move |s, lib| async move {
+        let checks = (s.hub.auto_checks).of(wallet, LockKindId::PlatformAddress);
+        super::unfinished_auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
+    });
+    assert_eq!(read.len(), locks.len());
+    lib.spent.lock().unwrap().clear();
+}
+
 /// Only Platform's "already consumed" naming the applied outpoint is the
 /// kind's unproved answer, signed or not (the lock reported used, finished
 /// elsewhere): one naming another outpoint is a failure like any other,
@@ -1377,6 +1404,7 @@ fn already_consumed_counts_only_for_the_applied_outpoint() {
         lib.track(lib.lock(n, 1_000_000, AssetLockStatus::ChainLocked, true));
     }
     let (own, signed, unsigned) = (lib.outpoint(0), lib.outpoint(1), lib.outpoint(2));
+    all_proved_unused(&fx, &lib);
 
     lib.refuse(Answer::Consumed { of: None });
     assert_eq!(finish(&fx, &lib, own).0.unwrap(), LockFinish::ReportedUsed);
@@ -1412,6 +1440,7 @@ fn the_apply_signs_with_the_locks_credit_key_only() {
     let lib = Arc::new(FakeFund::new(&fx));
     lib.track(lib.lock(1, 1_000_000, AssetLockStatus::ChainLocked, true));
     let at = lib.outpoint(0);
+    all_proved_unused(&fx, &lib);
     for other in ["m/9'/1'/5'/5'/0", "m/9'/1'/5'/2'/0", "m/9'/1'/5'/4'/1"] {
         *lib.key.lock().unwrap() = DerivationPath::from_str(other).unwrap();
         lib.answer(Answer::Failed);
@@ -1716,7 +1745,7 @@ fn a_fund_lock_without_this_installs_step_is_listed_and_finished_by_the_recovery
         Some((
             LockKindId::PlatformAddress,
             LockOrigin::Restored,
-            UnfinishedState::Ready
+            UnfinishedState::Checking
         ))
     );
     assert_eq!(
@@ -2061,6 +2090,32 @@ fn counted_once(w: &World, credits: u64, estimated: bool) {
     let rows = w.activity();
     assert_eq!(fund_rows(&rows), done, "{rows:?}");
     assert_eq!(incoming(&rows), [7 * 100_000_000_000], "{rows:?}");
+}
+
+/// A move from the address while the fund is applied lowers what the apply
+/// shows it gained: the reply says what the activity says, not that.
+#[test]
+fn a_fund_beside_a_move_answers_with_what_its_record_says() {
+    let (w, lib) = fund_world();
+    let held = 3 * 100_000_000_000;
+    w.net.fund(w.address(0), held);
+    w.net.then(platform_moves::tests::Act::Lost);
+    let to = platform_moves::bech32m(&w.address(0), Network::Regtest);
+    let hold = platform_moves::hold_fund(&w.f.s, w.f.wallet, to);
+    let hold = w.f.engine.block_on(hold);
+    let moved = w.move_all(&w.f.grant(held)).unwrap();
+    assert_eq!(moved.state, PlatformActivityState::Pending);
+    drop(hold);
+    lib.answer(Answer::Done(Some(0)));
+    let credits = estimate();
+    assert_eq!(
+        fund_of(&w.f, &lib).unwrap().state,
+        PlatformFundState::Applied { credits }
+    );
+    assert_eq!(
+        fund_rows(&w.activity()),
+        [(PlatformActivityState::Done, credits, true)]
+    );
 }
 
 /// Restarted after the library marked the lock consumed (the apply
@@ -3224,6 +3279,7 @@ fn a_persistence_failure_leaves_a_restored_fund_lock_unfinished() {
         lib.track(lib.lock(n, 1_000_000, AssetLockStatus::ChainLocked, true));
     }
     let (failed, untried) = (lib.outpoint(0), lib.outpoint(1));
+    all_proved_unused(&fx, &lib);
     lib.answer(Answer::PersistFailed);
     assert_eq!(finish(&fx, &lib, failed).0.unwrap(), LockFinish::Checking);
     assert_eq!(
@@ -3666,7 +3722,11 @@ fn finish_all_with_only_a_shielded_lock_does_not_wait_on_the_bring_up() {
     let at = restored_lock(&engine, &s, wallet, shielded, grant(1));
     engine.block_on(async {
         let lease = s
-            .begin_lease(wallet, FlowKind::Shield, &[grant(1_001_000)])
+            .begin_lease(
+                wallet,
+                FlowKind::Shield,
+                &[grant(1_000_000 + crate::fees::asset_lock_fee_bound(1))],
+            )
             .await
             .unwrap();
         super::shielded_tests::record_deposit(&s, wallet, &lease, at).await;
@@ -3799,10 +3859,7 @@ fn the_background_check_reads_each_restored_fund_lock_once_and_applies_none() {
     lib.proves(unread, SpentRead::Unread);
     let wallet = fx.wallet;
     let read = run(&fx, &lib, move |s, lib| async move {
-        let checks = s
-            .platform
-            .auto_checks
-            .of(wallet, LockKindId::PlatformAddress);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
     });
     assert_eq!(read.len(), 3, "each lock read once: {read:?}");
@@ -3818,13 +3875,68 @@ fn the_background_check_reads_each_restored_fund_lock_once_and_applies_none() {
     want.sort_by_key(|(at, _)| *at);
     assert_eq!(states, want);
     let again = run(&fx, &lib, move |s, lib| async move {
-        let checks = s
-            .platform
-            .auto_checks
-            .of(wallet, LockKindId::PlatformAddress);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
     });
     assert!(again.is_empty(), "nothing due again yet: {again:?}");
+}
+
+/// Dash another device adds to Platform arrives live, its row proved by its
+/// InstantSend lock: Checking until a proved answer, Ready while that says
+/// unused, and asked about again until it is used, without a restart.
+#[test]
+fn a_fund_another_device_makes_leaves_the_list_once_it_is_used() {
+    use super::unfinished_auto as auto;
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    lib.track(lib.lock(1, 1_000_000, AssetLockStatus::InstantSendLocked, true));
+    let at = lib.outpoint(0);
+    let wallet = fx.wallet;
+    let check = |aged: std::time::Duration| {
+        run(&fx, &lib, move |s, lib| async move {
+            let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
+            checks.age(aged);
+            auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
+        })
+    };
+    assert_eq!(state_of(&fx, &lib), [(at, UnfinishedState::Checking)]);
+    lib.proves(at, SpentRead::Unspent);
+    assert_eq!(check(auto::PACE), [(at, SpentRead::Unspent)]);
+    assert_eq!(state_of(&fx, &lib), [(at, UnfinishedState::Ready)]);
+    lib.proves(at, SpentRead::Consumed);
+    assert!(check(auto::PACE).is_empty(), "the answer is fresh");
+    assert_eq!(check(auto::PUT_OFF), [(at, SpentRead::Consumed)]);
+    assert!(state_of(&fx, &lib).is_empty());
+    assert_eq!(reported(&fx, &lib), HashSet::from([at]));
+    assert!(lib.applied().is_empty(), "nothing applied");
+}
+
+/// Platform is silent while the check asks it about a restored lock: Dash
+/// added to Platform meanwhile signs at once.
+#[test]
+fn a_fund_does_not_wait_for_the_background_check() {
+    use super::unfinished_auto as auto;
+    let fx = Fixture::new(0);
+    let lib = Arc::new(FakeFund::new(&fx));
+    lib.track(lib.lock(1, 1_000_000, AssetLockStatus::ChainLocked, true));
+    lib.spent_hangs.store(true, Ordering::SeqCst);
+    let (s, silent, wallet) = (Arc::clone(&fx.s), Arc::clone(&lib), fx.wallet);
+    let check = fx.s.rt.spawn(async move {
+        let checks = (s.hub.auto_checks).of(wallet, LockKindId::PlatformAddress);
+        auto::check_next(&FundLocks::new(&s, wallet, &*silent), &checks).await
+    });
+    wait_for("the read", || lib.platform_reads.load(Ordering::SeqCst) > 0);
+    lib.answer(Answer::Done(None));
+    let grant = grant(&fx, exact_grant(&fx, 1_000_000), 0);
+    run(&fx, &lib, move |s, lib| async move {
+        let amount = FundAmount::Duffs { duffs: 1_000_000 };
+        let funded = fund::fund(&s, wallet, &*lib, amount, &grant);
+        tokio::time::timeout(Duration::from_secs(10), funded).await
+    })
+    .expect("the fund did not wait")
+    .unwrap();
+    assert!(!check.is_finished(), "Platform was silent all along");
+    check.abort();
 }
 
 #[test]
@@ -3841,10 +3953,7 @@ fn the_background_check_prunes_recheck_entries_for_resolved_locks() {
     lib.proves(unread, SpentRead::Unread);
     let wallet = fx.wallet;
     let after_first = run(&fx, &lib, move |s, lib| async move {
-        let checks = s
-            .platform
-            .auto_checks
-            .of(wallet, LockKindId::PlatformAddress);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await;
         checks.remembered()
     });
@@ -3853,10 +3962,7 @@ fn the_background_check_prunes_recheck_entries_for_resolved_locks() {
     lib.proves(unused, SpentRead::Consumed);
     lib.proves(unread, SpentRead::Consumed);
     let after_second = run(&fx, &lib, move |s, lib| async move {
-        let checks = s
-            .platform
-            .auto_checks
-            .of(wallet, LockKindId::PlatformAddress);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
         checks.age(auto::RECHECK_AFTER);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await;
         checks.remembered()
@@ -3877,10 +3983,7 @@ fn the_background_check_ends_on_a_partly_used_fund_lock() {
     lib.proves(at, SpentRead::Remaining { credits: 5_000 });
     let wallet = fx.wallet;
     let check = move |s: Arc<NetworkSession>, lib: Arc<FakeFund>| async move {
-        let checks = s
-            .platform
-            .auto_checks
-            .of(wallet, LockKindId::PlatformAddress);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
     };
     assert_eq!(
@@ -3913,10 +4016,7 @@ fn the_background_check_keeps_an_unused_fund_lock_with_a_record_checking() {
         })
         .unwrap();
     let read = run(&fx, &lib, move |s, lib| async move {
-        let checks = s
-            .platform
-            .auto_checks
-            .of(wallet, LockKindId::PlatformAddress);
+        let checks = s.hub.auto_checks.of(wallet, LockKindId::PlatformAddress);
         auto::check_all(&FundLocks::new(&s, wallet, &*lib), &checks).await
     });
     assert_eq!(read, [(at, SpentRead::Unread)]);

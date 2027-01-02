@@ -169,7 +169,12 @@ live: Array<boolean>,
 /**
  * The batch's size.
  */
-count: number, catchUp: boolean, } | { "kind": "walletLoadChanged", network: string, walletId: string, loaded: boolean, } | { "kind": "coinJoin", network: string, walletId: string, } | { "kind": "platform", network: string, walletId: string, change: PlatformChangeName, } | { "kind": "masternodes", network: string, } | { "kind": "leaseChanged", network: string, lease: Lease, } | { "kind": "lockProgress", network: string, progress: LockProgress, } | { "kind": "moveProgress", network: string, walletId: string, progressId: number, stage: MoveStage, status: MoveProgressStatus, } | { "kind": "appConnectProgress", network: string, walletId: string, request: string, step: ConnectStep, status: ConnectStepStatus, } | { "kind": "dispatchResolved", network: string, settled: DispatchSettled, } | { "kind": "dashPayNews", network: string, walletId: string, identity: string, events: Array<DashPayEventInfo>, more: number, } | { "kind": "governance", network: string, } | { "kind": "rates" } | { "kind": "backups", network: string, } | { "kind": "receiveAddressChanged", network: string, } | { "kind": "lockReconcileChanged", network: string, } | { "kind": "heldTransactionsReady", network: string, } | { "kind": "walletsChanged", network: string, };
+count: number, catchUp: boolean, } | { "kind": "walletLoadChanged", network: string, walletId: string, loaded: boolean, } | { "kind": "coinJoin", network: string, walletId: string, } | { "kind": "platform", network: string, walletId: string, change: PlatformChangeName, } | { "kind": "masternodes", network: string, } | { "kind": "leaseChanged", network: string, lease: Lease, } | { "kind": "lockProgress", network: string, progress: LockProgress, } | { "kind": "moveProgress", network: string, walletId: string, progressId: number, stage: MoveStage, status: MoveProgressStatus,
+/**
+ * Whether `cancelMoveCheck` may still end it: nothing of it is
+ * signed yet.
+ */
+canCancel: boolean, } | { "kind": "appConnectProgress", network: string, walletId: string, request: string, step: ConnectStep, status: ConnectStepStatus, } | { "kind": "dispatchResolved", network: string, settled: DispatchSettled, } | { "kind": "dashPayNews", network: string, walletId: string, identity: string, events: Array<DashPayEventInfo>, more: number, } | { "kind": "governance", network: string, } | { "kind": "rates" } | { "kind": "backups", network: string, } | { "kind": "receiveAddressChanged", network: string, } | { "kind": "lockReconcileChanged", network: string, } | { "kind": "heldTransactionsReady", network: string, } | { "kind": "walletsChanged", network: string, };
 
 export type ArtifactOutcome = { artifact: string, outcome: FlowOutcomeName, };
 
@@ -730,16 +735,30 @@ used: boolean,
  */
 mixableUnfinished: number,
 /**
- * Every free coin of the CoinJoin account, mixed or not: the move card
- * shows while it is above zero.
+ * Every free coin of the CoinJoin account, mixed or not.
  */
 coinjoinAccount: number,
 /**
+ * Of `coinjoin_account`, what "Move mixed coins" can take: a coin that
+ * costs as much to spend as it is worth stays. The move card shows while
+ * it is above zero.
+ */
+coinjoinMovable: number,
+/**
  * Confirmed, unlocked CoinJoin-account coins held by a coordinator
- * hand-off (`Legacy`, `FinalInputs`, `Collateral`): what "Return to Core"
- * can recover.
+ * hand-off (`Legacy`, `FinalInputs`, `Collateral`).
  */
 heldFromMixing: number,
+/**
+ * Of `held_from_mixing`, what "Return to Core" can recover.
+ */
+heldReturnable: number,
+/**
+ * What a payment from the Dash wallet gains once all Dash in the CoinJoin
+ * account is back there, after the fees: a locked, held or unconfirmed coin
+ * counts as if it were free.
+ */
+coinjoinArrives: number,
 /**
  * What mixing could still use of the confirmed, unlocked plain coins:
  * the most a target raise can take from the Dash wallet. Dust,
@@ -761,7 +780,7 @@ export type CoinJoinLimits = {
  */
 denominations: Array<number>,
 /**
- * 0.00140001 DASH: smallest denomination plus the largest collateral.
+ * 0.00162601 DASH: smallest denomination, largest collateral and their fee.
  */
 minMixingBalance: number, collateralAmount: number, maxCollateralAmount: number, minRounds: number, maxRounds: number, minSessions: number, maxSessions: number, minAmountDash: number, maxAmountDash: number, minDenoms: number, maxDenoms: number,
 /**
@@ -1345,7 +1364,7 @@ export type CredentialSpec = { "kind": "passphrase", passphrase: string, } | { "
  */
 export type CreditLevelName = "ok" | "low" | "empty";
 
-export type CreditsCode = "credits.funding_insufficient" | "credits.below_minimum" | "credits.coins_locked" | "credits.top_up_pending" | "credits.withdrawal_out_of_range" | "credits.withdrawal_landed" | "credits.move_pending" | "credits.recipient_invalid" | "credits.send_out_of_range" | "credits.quote_changed" | "credits.tip_changed" | "credits.fund_pending" | "credits.too_many_inputs" | "credits.coins_changed" | "credits.mixing_active" | "credits.move_running" | "credits.preflight_refused" | "credits.rules_unsupported";
+export type CreditsCode = "credits.funding_insufficient" | "credits.below_minimum" | "credits.coins_locked" | "credits.top_up_pending" | "credits.withdrawal_out_of_range" | "credits.withdrawal_landed" | "credits.earlier_withdrawal_unknown" | "credits.earlier_unknown" | "credits.move_pending" | "credits.recipient_invalid" | "credits.send_out_of_range" | "credits.quote_changed" | "credits.tip_changed" | "credits.fund_pending" | "credits.too_many_inputs" | "credits.coins_changed" | "credits.mixing_active" | "credits.move_running" | "credits.preflight_refused" | "credits.rules_unsupported";
 
 /**
  * Pixels of the source image.
@@ -2007,7 +2026,7 @@ broadcast: boolean,
  * The network's operations already running did not finish in
  * time; nothing else is named.
  */
-draining: boolean, } | { "kind": "updateBusy", reason: UpdateBusyReason, } | { "kind": "networkCloseRefused", reason: CloseRefusalReason, } | { "kind": "shieldedHold", reason: ShieldedHoldReason, } | { "kind": "networkSwitch", network: NetworkInfo, rolledBack: boolean, } | { "kind": "pinWrong", attemptsLeft: number | null, } | { "kind": "wrongPassphrase", failedAttempts: number, retryAfterSecs: number | null, } | { "kind": "rpc", rpcCode: number, rpcMessage: string, } | { "kind": "authorize", purpose: GrantPurposeSpec, walletId: string | null, } | { "kind": "duffs", needed: number | null, available: number, held?: number, heldReason?: string, } | { "kind": "connectFailure", failure: ConnectFailureName, } | { "kind": "connectNetwork", requested: ConnectNetworkName, } | { "kind": "signUnknownIdentity", identity: string, } | { "kind": "signWrongWallet" } & SignWrongWalletData | { "kind": "credits", needed: string, available: string, } | { "kind": "creditRange", min: string, max: string, } | { "kind": "creditMinimum", min: string, } | { "kind": "identityCredits", identity: string, needed: string, available: string, } | { "kind": "limit", duffs: number, } | { "kind": "maxMinimum", min: number, duffs: number, leftDuffs: number, arrivingDuffs: number, arrivingClears: boolean, arrivingBlock: "held" | "inputCap" | null, heldDuffs: number, heldReason?: string, otherArrivingDuffs: number, } | { "kind": "fee", fee: number, available: number | null, } | { "kind": "spendCap", maxDuffs: number, outflow: number, } | { "kind": "recipient", index: number, } | { "kind": "budget", purpose: BudgetPurposeName, needed: string, remaining: string, } | { "kind": "needsGrant", purpose: BudgetPurposeName, } | { "kind": "revoked", cause: RevokeCauseName, } | { "kind": "artifact", artifact: string, } | { "kind": "link", url: string, } | { "kind": "txid", txid: string, } | { "kind": "finishReview" } & FinishReviewData | { "kind": "draft", draft: string, } | { "kind": "draftWait", draft: string, waitSecs: number | null, } | { "kind": "shieldedNotReady", reason: ShieldedCheckName, readyAt: number | null, } | { "kind": "usernameRules", rules: Array<UsernameRuleName>, } | { "kind": "ineligible", reason: EligibilityName, } | { "kind": "keysMissing", purpose: KeyPurposeName, } | { "kind": "profileTooLong", field: ProfileFieldName, length: number, max: number, } | { "kind": "profileConflict", current: DashPayProfile | null, } | { "kind": "feature", feature: string, } | { "kind": "governancePhase", phase: GovernanceSyncPhaseName, } | { "kind": "proposalHash", hash: string, } | { "kind": "proposalFields", fields: Array<ProposalFieldName>, } | { "kind": "contestLabel", label: string, } | { "kind": "contender", identity: string, } | { "kind": "masternodeKey", role: AttachedKeyRoleName, } | { "kind": "operationState", state: string, } | { "kind": "keyRole", role: string, } | { "kind": "operation", operation: string, } | { "kind": "sharedMessage", reason: string, share: number | null, } | { "kind": "sharedStage", stage: string, } | { "kind": "sharedFunding", reason: string, needed: number | null, } | { "kind": "sharedActorFee", fee: number, } | { "kind": "sharedSendNetwork", network: string, } | { "kind": "sharedUnsupported", sessionKind: SharedKindName, } | { "kind": "unsupported", feature: string, field: string | null, } | { "kind": "call", call: string, } | { "kind": "reason", reason: string, } | { "kind": "txAction", refusal: TxActionRefusalName, walletId: string | null, } | { "kind": "number", value: number, } | { "kind": "size", bytes: number, max: number, } | { "kind": "outpoint", txid: string, vout: number, } | { "kind": "wallet", walletId: string, } | { "kind": "keysNetwork", mainnet: boolean, } | { "kind": "feeRate", duffsPerKb: number, } | { "kind": "protocol", protocolVersion: number, activationVersion: number, } | { "kind": "poolNotes", notes: number, required: number, } | { "kind": "spendNotes", notes: number, max: number, most: string, } | { "kind": "stuckFunding", refusal: StuckFundingRefusalName, retryLater: boolean, } | { "kind": "storeRefused", screen: StoreScreen, folder: string, cause: string, } | { "kind": "notPrivate", folder: string, reason: NotPrivateReason, } | { "kind": "restore", state: RestoreStateName, cause: string, neededBytes: number | null, folder: string, } | { "kind": "retry", folder: string, } | { "kind": "storageInUse", retryable: boolean, } | { "kind": "io", retryable: boolean, };
+draining: boolean, } | { "kind": "updateBusy", reason: UpdateBusyReason, } | { "kind": "networkCloseRefused", reason: CloseRefusalReason, } | { "kind": "shieldedHold", reason: ShieldedHoldReason, } | { "kind": "networkSwitch", network: NetworkInfo, rolledBack: boolean, } | { "kind": "pinWrong", attemptsLeft: number | null, } | { "kind": "wrongPassphrase", failedAttempts: number, retryAfterSecs: number | null, } | { "kind": "rpc", rpcCode: number, rpcMessage: string, } | { "kind": "authorize", purpose: GrantPurposeSpec, walletId: string | null, } | { "kind": "duffs", needed: number | null, available: number, held?: number, heldReason?: string, } | { "kind": "connectFailure", failure: ConnectFailureName, } | { "kind": "connectNetwork", requested: ConnectNetworkName, } | { "kind": "signUnknownIdentity", identity: string, } | { "kind": "signWrongWallet" } & SignWrongWalletData | { "kind": "credits", needed: string, available: string, } | { "kind": "creditRange", min: string, max: string, } | { "kind": "creditMinimum", min: string, } | { "kind": "identityCredits", identity: string, needed: string, available: string, } | { "kind": "limit", duffs: number, } | { "kind": "maxMinimum", min: number, duffs: number, leftDuffs: number, arrivingDuffs: number, arrivingClears: boolean, arrivingBlock: "held" | "inputCap" | null, heldDuffs: number, heldReason?: string, otherArrivingDuffs: number, } | { "kind": "fee", fee: number, available: number | null, } | { "kind": "spendCap", maxDuffs: number, outflow: number, } | { "kind": "recipient", index: number, } | { "kind": "budget", purpose: BudgetPurposeName, needed: string, remaining: string, } | { "kind": "needsGrant", purpose: BudgetPurposeName, } | { "kind": "revoked", cause: RevokeCauseName, } | { "kind": "artifact", artifact: string, } | { "kind": "earlierStep", artifact: string, sending: boolean, } | { "kind": "link", url: string, } | { "kind": "txid", txid: string, } | { "kind": "finishReview" } & FinishReviewData | { "kind": "draft", draft: string, } | { "kind": "draftWait", draft: string, waitSecs: number | null, } | { "kind": "shieldedNotReady", reason: ShieldedCheckName, readyAt: number | null, } | { "kind": "usernameRules", rules: Array<UsernameRuleName>, } | { "kind": "ineligible", reason: EligibilityName, } | { "kind": "keysMissing", purpose: KeyPurposeName, } | { "kind": "profileTooLong", field: ProfileFieldName, length: number, max: number, } | { "kind": "profileConflict", current: DashPayProfile | null, } | { "kind": "feature", feature: string, } | { "kind": "governancePhase", phase: GovernanceSyncPhaseName, } | { "kind": "proposalHash", hash: string, } | { "kind": "proposalFields", fields: Array<ProposalFieldName>, } | { "kind": "contestLabel", label: string, } | { "kind": "contender", identity: string, } | { "kind": "masternodeKey", role: AttachedKeyRoleName, } | { "kind": "operationState", state: string, } | { "kind": "keyRole", role: string, } | { "kind": "operation", operation: string, } | { "kind": "sharedMessage", reason: string, share: number | null, } | { "kind": "sharedStage", stage: string, } | { "kind": "sharedFunding", reason: string, needed: number | null, } | { "kind": "sharedActorFee", fee: number, } | { "kind": "sharedSendNetwork", network: string, } | { "kind": "sharedUnsupported", sessionKind: SharedKindName, } | { "kind": "unsupported", feature: string, field: string | null, } | { "kind": "call", call: string, } | { "kind": "reason", reason: string, } | { "kind": "txAction", refusal: TxActionRefusalName, walletId: string | null, } | { "kind": "number", value: number, } | { "kind": "size", bytes: number, max: number, } | { "kind": "outpoint", txid: string, vout: number, } | { "kind": "wallet", walletId: string, } | { "kind": "keysNetwork", mainnet: boolean, } | { "kind": "feeRate", duffsPerKb: number, } | { "kind": "protocol", protocolVersion: number, activationVersion: number, } | { "kind": "poolNotes", notes: number, required: number, } | { "kind": "spendNotes", notes: number, max: number, most: string, } | { "kind": "stuckFunding", refusal: StuckFundingRefusalName, retryLater: boolean, } | { "kind": "storeRefused", screen: StoreScreen, folder: string, cause: string, } | { "kind": "notPrivate", folder: string, reason: NotPrivateReason, } | { "kind": "restore", state: RestoreStateName, cause: string, neededBytes: number | null, folder: string, } | { "kind": "retry", folder: string, } | { "kind": "storageInUse", retryable: boolean, } | { "kind": "io", retryable: boolean, };
 
 /**
  * The journal kinds.
@@ -2368,7 +2387,7 @@ export type GrantAction = { "kind": "sendRequest" } | { "kind": "acceptRequest" 
 /**
  * What a grant authorizes (E0-04 design §3.1).
  */
-export type GrantPurposeSpec = { "kind": "shieldPayment", maxDuffs: number, plan: string, } | { "kind": "spend", maxDuffs: number, } | { "kind": "payment", maxDuffs: number, to: PaymentTarget, } | { "kind": "revealSecret" } | { "kind": "signMessage" } | { "kind": "changeCredential" } | { "kind": "wipe" } | { "kind": "platformOp", maxDuffs: number, maxCredits: string, } | { "kind": "identityScan" } | { "kind": "governance" } | { "kind": "masternodeOp", maxDuffs: number, } | { "kind": "masternodeWithdraw", proTxHash: string, maxCredits: string, destinationHash: string | null, } | { "kind": "appConnect", maxCredits: string, request: string, plan: string, } | { "kind": "appDisconnect", maxCredits: string, identity: string, request: string, revision: string, confirmedLegacyKeys: boolean, priorConflict: string | null, } | { "kind": "appSign", identity: string, transitionHash: string, keyId: number, };
+export type GrantPurposeSpec = { "kind": "shieldPayment", maxDuffs: number, plan: string, } | { "kind": "spend", maxDuffs: number, } | { "kind": "payment", maxDuffs: number, to: PaymentTarget, } | { "kind": "revealSecret" } | { "kind": "signMessage" } | { "kind": "changeCredential" } | { "kind": "wipe" } | { "kind": "platformOp", maxDuffs: number, maxCredits: string, to?: PlatformPaymentTarget, } | { "kind": "identityScan" } | { "kind": "governance" } | { "kind": "masternodeOp", maxDuffs: number, } | { "kind": "masternodeWithdraw", proTxHash: string, maxCredits: string, destinationHash: string | null, } | { "kind": "appConnect", maxCredits: string, request: string, plan: string, } | { "kind": "appDisconnect", maxCredits: string, identity: string, request: string, revision: string, confirmedLegacyKeys: boolean, priorConflict: string | null, } | { "kind": "appSign", identity: string, transitionHash: string, keyId: number, };
 
 /**
  * The caps of the `PlatformOp` grant an action needs: what to ask the
@@ -2599,8 +2618,8 @@ birthHeight: number | null,
  */
 coreCompat: boolean,
 /**
- * Address lookahead (gap limit) of the BIP44 chains, 1..=1000; `null`:
- * 30, or 1000 with `coreCompat` (QT-105).
+ * Address lookahead (gap limit) of the receive and change chains,
+ * 1..=1000; `null`: 1000 (QT-105).
  */
 lookahead: number | null, };
 
@@ -4126,6 +4145,11 @@ windowVisible: boolean,
 contestEndingSoon: boolean, };
 
 /**
+ * The payment a `platformOp` grant is issued for.
+ */
+export type PlatformPaymentTarget = { "kind": "contact", identity: string, contact: string, credits: string, source: PaymentSourceName, } | { "kind": "shielded", to: string, credits: string, } | { "kind": "core", to: string, credits: string, } | { "kind": "withdrawal", identity: string, to: string, amount: WithdrawAmount, };
+
+/**
  * What a proof-verified fetch of the DPNS system contract showed.
  */
 export type PlatformReachability = {
@@ -4857,6 +4881,10 @@ writesCredits: string,
  */
 availableDuffs: number,
 /**
+ * The payment would spend more coins than it may: the start refuses it.
+ */
+tooManyCoins: boolean,
+/**
  * The grant to ask for: from the Platform or Shielded balance, the
  * funding alone (`platform.debitCredits`, the denomination), which
  * pays the names and the profile too.
@@ -5028,6 +5056,12 @@ bip39Passphrase: string,
  */
 check: PhraseCheck, };
 
+/**
+ * What the review of the user's own move out of Shielded showed: the quote's
+ * `totalCredits`, `expectedDuffs` and `transitions`.
+ */
+export type ReviewedMove = { totalCredits: string, expectedDuffs: number | null, transitions: number, };
+
 export type RevokeCauseName = "lock" | "close" | "passphraseChange" | "walletRemoved" | "walletClosed";
 
 /**
@@ -5182,7 +5216,11 @@ auto: SendRouteAuto,
 /**
  * The earlier payments to them that the user was warned of at Start.
  */
-acceptEarlier: Array<string>, };
+acceptEarlier: Array<string>,
+/**
+ * Cancel was chosen and waits until another payment is sent.
+ */
+cancelWaits: boolean, };
 
 /**
  * Thousands separators (dash-qt `SeparatorStyle`), U+2009 thin spaces.
@@ -5613,10 +5651,10 @@ export type ShieldRepairBlocked = { reason: ShieldRepairBlockedReason,
  */
 retryLater: boolean, };
 
-export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
+export type ShieldRepairBlockedReason = "notReady" | "spendUnsettled" | "spendAbandonable" | "ownLockUnfinalized" | "ownLockUnconfirmed" | "coinsChecked" | "lockInputsSpent" | "coinsUncounted" | "unattributedLock" | "noKnownLock" | "coinsHeld" | "mixing" | "noCoins" | "other";
 
 /**
- * Repair's payment of every coin of a stuck move back to the wallet.
+ * Repair's payment of a stuck move's coins back to the wallet.
  */
 export type ShieldRepairCost = {
 /**
@@ -5692,7 +5730,7 @@ export type ShieldedCheckName = "poolActive" | "featureOn" | "denomination" | "b
 
 export type ShieldedCheckState = { check: ShieldedCheckName, ready: boolean, };
 
-export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shielded.invalid_address" | "shielded.insufficient_funds" | "shielded.funding_insufficient" | "shielded.below_minimum" | "shielded.coins_locked" | "shielded.shield_pending" | "shielded.pool_too_small" | "shielded.too_many_inputs" | "shielded.too_many_notes" | "shielded.unrecorded_spend" | "shielded.tip_pending" | "shielded.earlier_open" | "shielded.earlier_unconfirmed" | "shielded.earlier_arrived" | "shielded.earlier_unchecked" | "shielded.paid_since" | "shielded.paid_since_unread" | "shielded.spend_pending" | "shielded.spend_refused" | "shielded.mixing_active" | "shielded.nothing_to_move" | "shielded.coins_unconfirmed" | "shielded.move_running" | "shielded.coins_changed" | "shielded.store_closed";
+export type ShieldedCode = "shielded.not_active" | "shielded.not_synced" | "shielded.invalid_address" | "shielded.insufficient_funds" | "shielded.funding_insufficient" | "shielded.below_minimum" | "shielded.coins_locked" | "shielded.shield_pending" | "shielded.earlier_step" | "shielded.pool_too_small" | "shielded.too_many_inputs" | "shielded.too_many_notes" | "shielded.unrecorded_spend" | "shielded.tip_pending" | "shielded.earlier_open" | "shielded.earlier_unconfirmed" | "shielded.earlier_arrived" | "shielded.earlier_unchecked" | "shielded.paid_since" | "shielded.paid_since_unread" | "shielded.spend_pending" | "shielded.spend_refused" | "shielded.mixing_active" | "shielded.nothing_to_move" | "shielded.coins_unconfirmed" | "shielded.move_running" | "shielded.coins_changed" | "shielded.store_closed";
 
 export type ShieldedDirection = "in" | "out" | "selfTransfer";
 
@@ -6040,6 +6078,11 @@ established: boolean,
  */
 used: boolean | null,
 /**
+ * A pass scanned all of the account on this device, in this session or
+ * an earlier one. Absent while that can't be read.
+ */
+lookedBefore?: boolean,
+/**
  * A pass is running.
  */
 syncing: boolean, scan: ShieldedScanProgress | null,
@@ -6199,7 +6242,7 @@ hint: StoreHint | null, };
  * Why Repair refused a stuck funding step (E0-04 §6.5; the engine's
  * `StuckFundingRefusal`). Txids are display hex.
  */
-export type StuckFundingRefusalName = { "kind": "rowsUnknown" } | { "kind": "notStuck", status: DispatchStateName | null, } | { "kind": "noMarker" } | { "kind": "callRunning" } | { "kind": "journalUnavailable" } | { "kind": "spendUnsettled", txid: string, } | { "kind": "lockInputsSpent", txid: string, } | { "kind": "lockCoinsUncounted", txid: string, } | { "kind": "lockAbandoned", txid: string, } | { "kind": "missesSignedLock", txid: string, } | { "kind": "unattributedLock", txid: string, } | { "kind": "noKnownLock" };
+export type StuckFundingRefusalName = { "kind": "rowsUnknown" } | { "kind": "notStuck", status: DispatchStateName | null, } | { "kind": "noMarker" } | { "kind": "callRunning" } | { "kind": "journalUnavailable" } | { "kind": "spendUnsettled", txid: string, } | { "kind": "spendAbandonable", txid: string, } | { "kind": "lockInputsSpent", txid: string, } | { "kind": "lockCoinsUncounted", txid: string, } | { "kind": "lockAbandoned", txid: string, } | { "kind": "missesSignedLock", txid: string, } | { "kind": "unattributedLock", txid: string, } | { "kind": "noKnownLock" };
 
 /**
  * A move into Shielded (a shield or a move of mixed coins) or an "Add
@@ -6795,6 +6838,11 @@ decimalDigits: number,
  * Discreet mode is on when the app starts (IOS-020).
  */
 autohideBalance: boolean,
+/**
+ * A phone's PIN pad draws no pressed key, so a recording of the screen
+ * does not show which digits are typed.
+ */
+hidePinPresses: boolean,
 /**
  * Seconds without input before the vault locks itself; `null`: never
  * (IOS-015). 1..=86400.
@@ -7447,7 +7495,7 @@ name: string | null,
  */
 birthHeight: number | null,
 /**
- * Gap limit of the watched chains, 1..=1000; `null`: 30.
+ * Gap limit of the watched chains, 1..=1000; `null`: 1000.
  */
 lookahead: number | null, };
 
@@ -7458,7 +7506,7 @@ export type WeightRange = { min: number, max: number, estimate: number, };
 
 export type WifiAnswer = "wait" | "downloadNow";
 
-export type WithdrawAmount = { "kind": "all" } | { "kind": "credits", credits: string, };
+export type WithdrawAmount = { "kind": "all" } | { "kind": "credits", credits: string, } | { "kind": "quotedAll", credits: string, maxCredits: string, };
 
 export type WithdrawOutcome = { credits: string, expectedDuffs: number | null,
 /**
@@ -7469,7 +7517,11 @@ remainingCredits: string | null,
 /**
  * The withdrawal's document (Base58), as `creditsWithdrawals` lists it.
  */
-withdrawal: string, };
+withdrawal: string,
+/**
+ * What `creditsWithdrawalReceived` takes once the page has this answer.
+ */
+receipt: string, };
 
 /**
  * What a withdrawal takes and pays out.
@@ -7489,7 +7541,11 @@ remainingCredits: string | null,
 /**
  * Platform's hash of the transition (hex).
  */
-transition: string, };
+transition: string,
+/**
+ * What `creditsWithdrawalReceived` takes once the page has this answer.
+ */
+receipt: string, };
 
 /**
  * What moving credits to the wallet's own Platform address takes.

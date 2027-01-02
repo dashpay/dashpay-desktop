@@ -14,7 +14,9 @@ use super::super::lease::FlowOutcome;
 use super::super::lease::session_tests::{Fixture as Wallet, fixture as wallet_fixture};
 use super::super::registration_flow::PwLib;
 use super::*;
+use crate::platform::core_max;
 use crate::platform::flows::BudgetPurpose;
+use dashcore::Transaction;
 use key_wallet::Utxo;
 
 const COIN: u64 = 100_000_000;
@@ -170,11 +172,11 @@ fn drop_coin(w: &Wallet, outpoint: OutPoint) {
 #[test]
 fn the_move_leaves_a_small_coin_that_dust_protection_locked() {
     let w = wallet_with_coins();
-    let small = w.credit_coinjoin(0x64, 1_000);
+    let small = w.credit_coinjoin(0x64, 20_000);
     assert_eq!(plan(&w).len(), 4, "dust protection off");
     let protects = w
         .engine
-        .block_on(w.session.set_dust_protection(Some(1_000)));
+        .block_on(w.session.set_dust_protection(Some(20_000)));
     protects.unwrap();
     let coins = plan(&w);
     assert_eq!(coins.len(), 3);
@@ -287,4 +289,159 @@ fn the_librarys_drain_minimum_refuses_only_after_signing() {
     assert_eq!(f.signatures, 3);
     assert_eq!(f.outcome, FlowOutcome::MaybeSent);
     assert_eq!(f.tracked, 0);
+}
+
+/// A CoinJoin account of `big` coins worth taking and one on each side of every
+/// limit: 14,800 costs a sweep what it brings, 14,900 a lock.
+fn wallet_at_the_limits(big: u32) -> Wallet {
+    let w = wallet_fixture(false);
+    w.credit_coinjoin(0x61, COIN);
+    let values = (1..big)
+        .map(|_| 1_000_010)
+        .chain([14_800, 14_801, 14_900, 14_901]);
+    w.engine.block_on(async {
+        let wallet = w.session.wallet(&w.wallet).await.unwrap();
+        let mut state = wallet.state_mut().await;
+        let accounts = &mut state.core_wallet.accounts.coinjoin_accounts;
+        let coins = &mut accounts.get_mut(&0).unwrap().utxos;
+        let (first, coin) = (coins.iter().next()).map(|(o, u)| (*o, u.clone())).unwrap();
+        for (vout, value) in (1..).zip(values) {
+            let mut coin = coin.clone();
+            coin.outpoint = OutPoint::new(first.txid, vout);
+            coin.txout.value = value;
+            coins.insert(coin.outpoint, coin);
+        }
+    });
+    w
+}
+
+/// Keeps what the wallet's sweeps sign from now on.
+fn signed(w: &Wallet) -> Arc<std::sync::Mutex<Vec<Transaction>>> {
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&sent);
+    (w.session.coinjoin.sweep_hooks.lock().unwrap()).broadcast = Some(Arc::new(move |tx| {
+        seen.lock().unwrap().push(tx.clone());
+        Ok(tx.txid())
+    }));
+    sent
+}
+
+/// What a lock of the whole of `values` brings, and how many of them it takes.
+fn locked(values: impl Iterator<Item = u64>) -> (u64, u64) {
+    let taken: Vec<u64> = values.filter(|v| !crate::fees::costs_a_lock(*v)).collect();
+    let fee = crate::fees::asset_lock_drain_fee(taken.len());
+    (taken.iter().sum::<u64>() - fee, fee)
+}
+
+/// What a mixed Max says is what its steps sign: the transactions, the coins they
+/// take and the fees, near the most coins one transaction takes.
+#[test]
+fn a_mixed_max_is_priced_as_its_steps_are_signed() {
+    use crate::coinjoin::SweepDestination;
+    // A rest that isn't worth its own transaction stays: the 501st coin to Platform.
+    for (big, to_platform, transactions) in [
+        (499, false, 1),
+        (500, false, 2),
+        (497, true, 1),
+        (498, true, 1),
+        (520, true, 2),
+    ] {
+        let case = format!("{big} coins, to Platform: {to_platform}");
+        let w = wallet_at_the_limits(big);
+        let read = match to_platform {
+            true => w.engine.block_on(async {
+                let fence = w.session.coin_fence(w.wallet).await.unwrap();
+                let read = core_max::read(&w.session, &fence, true).await.unwrap();
+                core_max::CoreCoins {
+                    swept: true,
+                    ..read
+                }
+            }),
+            false => core_max::CoreCoins {
+                coins: (plan(&w).into_iter())
+                    .map(|c| DrainCoin {
+                        fully_mixed: true,
+                        ..c
+                    })
+                    .collect(),
+                ..core_max::CoreCoins::default()
+            },
+        };
+        let said = core_max::plan(read, 1, None).unwrap();
+        let quoted: HashSet<OutPoint> = said.coins.iter().map(|c| c.outpoint).collect();
+
+        let sent = signed(&w);
+        let grant = w.grant(
+            dw_vault::GrantPurpose::Spend {
+                max_duffs: 100 * COIN,
+            },
+            dw_vault::Credential::None,
+        );
+        let steps = match to_platform {
+            true => w.engine.block_on(async {
+                let to = SweepDestination::Wallet;
+                let quote = (w.session.mixed_coins_sweep_plan(w.wallet, to).await).unwrap();
+                let id = quote.quote_id.clone();
+                (w.session.move_mixed_coins(w.wallet, to, id, grant).await).unwrap();
+                quote.chunks
+            }),
+            false => w.engine.block_on(async {
+                let quote = (w.session.mixed_coins_consolidation_plan(w.wallet).await).unwrap();
+                let id = quote.quote_id.clone();
+                (w.session.consolidate_mixed_coins(w.wallet, id, grant).await).unwrap();
+                quote.chunks
+            }),
+        };
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), transactions, "{case}");
+        assert_eq!(sent.len(), steps.len(), "{case}");
+        let taken: HashSet<OutPoint> = (sent.iter().flat_map(|tx| &tx.input))
+            .map(|i| i.previous_output)
+            .collect();
+        assert_eq!(taken, quoted, "{case}");
+        let (arrives, lock_fee) = locked(sent.iter().flat_map(|tx| &tx.output).map(|o| o.value));
+        let fees = steps.iter().map(|c| c.fee).sum::<u64>() + lock_fee;
+        assert_eq!((said.duffs, said.fee_duffs), (arrives, fees), "{case}");
+    }
+}
+
+/// 51 coins of 15,300 duffs would be combined for 759,200 duffs into one that pays for
+/// no lock: nothing is offered, and a plan of before is refused, both unsigned.
+#[test]
+fn coins_that_pay_for_no_lock_are_not_combined() {
+    use crate::coinjoin::CoinJoinFailure;
+    let w = wallet_at_the_limits(51);
+    let set = |value: u64| {
+        w.engine.block_on(async {
+            let wallet = w.session.wallet(&w.wallet).await.unwrap();
+            let mut state = wallet.state_mut().await;
+            let accounts = &mut state.core_wallet.accounts.coinjoin_accounts;
+            let coins = accounts.get_mut(&0).unwrap().utxos.values_mut();
+            let (at_a_limit, big) = ([14_800, 14_801, 14_900, 14_901], coins);
+            big.filter(|u| !at_a_limit.contains(&u.txout.value))
+                .for_each(|u| u.txout.value = value);
+        });
+    };
+    let sent = signed(&w);
+    let grant = || {
+        let max_duffs = 100 * COIN;
+        w.grant(
+            dw_vault::GrantPurpose::Spend { max_duffs },
+            dw_vault::Credential::None,
+        )
+    };
+    let quote = || (w.engine).block_on(w.session.mixed_coins_consolidation_plan(w.wallet));
+    let quoted = quote().unwrap().quote_id;
+    set(15_300);
+    let refused = quote().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            crate::EngineError::CoinJoin(CoinJoinFailure::NothingToMove)
+        ),
+        "{refused:?}"
+    );
+    let old = (w.session).consolidate_mixed_coins(w.wallet, quoted, grant());
+    assert!(w.engine.block_on(old).is_err());
+    assert!(sent.lock().unwrap().is_empty());
 }

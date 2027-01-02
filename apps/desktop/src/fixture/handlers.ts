@@ -19,7 +19,7 @@ import { shieldedSeam } from "./shieldedSeam";
 import { checkPin, DEVICE_SECRET, deviceUnlockStatus, phraseBackupFacts, pinProbeStatus, refuseWithoutWayBack, startOverDue, wayBackIn } from "./phone";
 import { isPinCredential, isWellFormedPin, pinCredential, pinOf } from "../app/deviceUnlock";
 import type { AppError, AppEvent, CommandArgs, CommandName, CommandResults, ShellEvent } from "../api/generated/commands";
-import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck } from "../api/generated/types";
+import type { MovePurposeName, TipKindName, NetworkInfo, OpenedNetwork, AuthGrant, Budget, ContactDetailInfo, PaymentSourceName, ContactSummaryInfo, CredentialSpec, FlowKindName, GrantPurposeSpec, Lease, LockOutcome, PhraseCheck, PlatformPaymentTarget } from "../api/generated/types";
 import { isCheckable } from "../api/lockReport";
 import { CREDITS_PER_DUFF } from "../api/pending";
 import { quickValue } from "../api/quickUnlock";
@@ -42,7 +42,7 @@ import { tokenHandlers } from "./tokens";
 import { walletConnectHandlers } from "./walletconnect";
 import { addedVoters, masternodesHandlers, staleAddedVoter } from "./masternodes";
 import { sharedHandlers } from "./shared";
-import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
+import { advance, checkRegistration, checkUsername, claimPlan, dpnsUsernameValid, costs, CREATE_CREDITS, existingNameQuote, failRun, fundable, invitationOf, lockPaidBy, newNamesCost, platformQuote, registerNameCredits, registrationHandlers, shieldedOff, shieldedQuote, shieldedSpendsOff } from "./registration";
 import { connectHandlers, connectRoute, takeConnect } from "./connect";
 import { signHandlers, signRoute, takeSign } from "./sign";
 import { intake, routeLink, stashRoute } from "./links";
@@ -431,6 +431,13 @@ export function refuseUnsynced(world: World, purpose: MovePurposeName | null | u
 export function checkGrant(w: World, id: string, walletId: string, kinds: GrantPurposeSpec["kind"][]): FixtureGrant | null {
   const g = w.grants.find((x) => x.grant.id === id && !x.used);
   return g && g.grant.walletId === walletId && kinds.includes(g.grant.purpose.kind) && (g.ownKey || !keyless(w)) ? g : null;
+}
+
+/** A payment to someone else takes only the grant issued for it (`grant_terms.rs`). */
+export function requireNamed(g: FixtureGrant | null, pays: PlatformPaymentTarget): void {
+  const to = g?.grant.purpose.kind === "platformOp" ? g.grant.purpose.to : undefined;
+  const same = to?.kind === pays.kind && Object.entries(pays).every(([k, v]) => JSON.stringify((to as Record<string, unknown>)[k]) === JSON.stringify(v));
+  if (!same) throw fail("platform.grant_invalid", "grant invalid");
 }
 
 export function useGrant(w: World, id: string) {
@@ -925,7 +932,7 @@ function frequent(dp: DashPayWorld, limit: number): ContactSummaryInfo[] {
   return [...sent, ...rest].slice(0, Math.min(20, Math.max(1, limit)));
 }
 
-const TOP_UP_DEPS: TopUpDeps = { wallet, dashpay, grant: checkGrant, useGrant, costs: COST_TABLE };
+const TOP_UP_DEPS: TopUpDeps = { wallet, dashpay, grant: checkGrant, useGrant, named: requireNamed, costs: COST_TABLE };
 
 /** A held top-up from Platform executed in its exit's place (platform_move_to_core's `lost`). */
 export const landHeldTopUp = (ctx: Ctx, id: string) => landTopUp(TOP_UP_DEPS, ctx, id);
@@ -1618,6 +1625,7 @@ export const HANDLERS: Handlers = {
         remainingCredits: String(BigInt(held * 1000) - plan.credits),
         writesCredits: String(plan.credits),
         availableDuffs: 0,
+        tooManyCoins: false,
         grant: { maxDuffs: 0, maxCredits: String(plan.credits) },
         readiness: null,
         platform: null,
@@ -1635,7 +1643,8 @@ export const HANDLERS: Handlers = {
     if (funding.kind === "existingIdentity") return existingNameQuote(dashpay(world, walletId), request);
     if (funding.kind === "platformAddresses") return platformQuote(label, world.pending.platform, !isExperimentalEnabled(world.settings.ui, world.launch.network, EXP.platformRegistration), dashpay(world, walletId), request.temporaryLabel);
     if (funding.kind === "coreBalance" && wallet(world, walletId).coins.some(refusesFunding)) throw fail("registration.coins_locked", "coins locked");
-    const { contested, lockDuffs, feeDuffs, totalDuffs } = costs(label, request.temporaryLabel);
+    const { contested, lockDuffs } = costs(label, request.temporaryLabel);
+    const { feeDuffs, totalDuffs, refusal } = lockPaidBy(wallet(world, walletId), lockDuffs);
     const credits = request.identityOnly ? CREATE_CREDITS : newNamesCost(label, request.temporaryLabel).credits;
     return {
       contested,
@@ -1645,6 +1654,7 @@ export const HANDLERS: Handlers = {
       remainingCredits: String(BigInt(lockDuffs * 1000) - credits),
       writesCredits: String(credits),
       availableDuffs: funding.kind === "coreBalance" ? fundable(wallet(world, walletId)) : 0,
+      tooManyCoins: funding.kind === "coreBalance" && refusal !== null,
       // D30: one duff past the total for a lock, the identity step's proof authority (registration.rs).
       grant: { maxDuffs: funding.kind === "coreBalance" ? totalDuffs + 1 : totalDuffs, maxCredits: String(credits) },
       readiness: null,

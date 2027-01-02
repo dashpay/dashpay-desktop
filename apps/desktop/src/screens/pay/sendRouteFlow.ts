@@ -22,7 +22,7 @@ import type { StepSummary } from "../../components/stepSummary";
 import { takenDuffs } from "../../components/ReviewSummary";
 import { sendErrorText } from "./model";
 
-export type SendRouteApi = Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">> & Pick<Backend, "abandonedPayments" | "authorizeSet" | "shieldPayment" | "sendRouteStart" | "sendRouteFinish" | "sendRouteResume" | "sendRouteCancel" | "sendRouteDismiss" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type SendRouteApi = Partial<Pick<Backend, "dashpayTipAddresses" | "shieldedStatus">> & Pick<Backend, "abandonedPayments" | "sendRoutes" | "authorizeSet" | "shieldPayment" | "sendRouteStart" | "sendRouteFinish" | "sendRouteResume" | "sendRouteCancel" | "sendRouteDismiss" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
 
 /** The least a step-2 grant leaves for its fee: the route's quoted fee is for a payment of a few
  * coins, and the Dash wallet may sign more. */
@@ -46,10 +46,11 @@ export type PaymentQuote = SendRouteQuote | {
  * binds), and reads the source's balance shown when it takes all of it (`balance`, credits). */
 export const paymentTotal = (quote: PaymentQuote, balance?: bigint) => quote.source === "core" ? quote.totalDuffs : Number(takenDuffs(BigInt(quote.step1Credits), balance));
 
-/** Refusals of the figures that were confirmed, and of the Dash wallet's coins behind them. */
+/** Refusals of the figures that were confirmed, and of the Dash wallet's coins behind them. An earlier step holds coins
+ * too: the form then says so itself, until that step has ended (`useEarlierStep`). */
 const OF_FIGURES: ReadonlySet<string> = new Set<AppError["code"]>([
   "platform.grant_invalid", "platform.grant_exceeded", "send.grant_invalid", "send.grant_exceeded", "shielded.coins_changed",
-  "shielded.funding_insufficient", "shielded.coins_locked", "shielded.too_many_inputs",
+  "shielded.funding_insufficient", "shielded.coins_locked", "shielded.too_many_inputs", "shielded.earlier_step",
 ]);
 
 /** Whether a payment refused with `e` is to be worked out again. After any other refusal (the network, the sync,
@@ -73,14 +74,17 @@ export interface RouteErrorFormat extends RefusalMasks {
  * arrived short, and nothing else covers the payment. */
 const SHORT = ["send.amount_exceeds_balance", "send.amount_with_fee_exceeds_balance", "send.insufficient_mixed_funds"];
 
+/** Why a route call was refused, as the engine names it; `null` for any other refusal. */
+const refusedAs = (e: unknown): string | null => (!isAppError(e) || e.code !== "send.route_refused" ? null : e.data?.kind === "reason" ? e.data.reason : "");
+
 /** A refusal of a route call, as the payment's sheet says it. `call`: the call refused. Step 1's are the
  * move's own words; the others (Finish, Cancel, Dismiss) are the Send screen's, never a bare code.
  * `chosen`: the Dash wallet pays from coins the user chose, and a refusal of those coins says so. */
 export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, source?: PaymentQuote["source"] | null, chosen = false): string {
   if (e instanceof TipChanged) return t("dashpay.tips.changed");
   if (e instanceof TipPending) return t("dashpay.tips.spendPending");
-  if (isAppError(e) && e.code === "send.route_refused") {
-    const reason = e.data?.kind === "reason" ? e.data.reason : "";
+  const reason = refusedAs(e);
+  if (reason !== null) {
     switch (reason) {
       case "open":
         return t("pay.route.refused.open");
@@ -92,6 +96,8 @@ export function routeErrorText(e: unknown, call: Busy, f: RouteErrorFormat, sour
         return t("pay.route.card.sent");
       case "cancelled":
         return t("pay.route.refused.cancelled");
+      case "busy":
+        return call === "cancel" ? t("pay.route.refused.cancelGaveUp") : t("pay.route.refused.retry");
       case "notMoved":
         return t("pay.route.card.notMoved");
       default:
@@ -153,8 +159,16 @@ export function routeText(v: SendRouteView, amount: (duffs: number) => string, e
   }
 }
 
-/** Whether the last call on `v` has something to say beside its state: not that no answer came, which the state says. */
-export const refusalAdds = (v: SendRouteView, e: unknown): boolean => !(v.state.kind === "unknown" && isAppError(e) && (e.code === "send.broadcast_unknown" || e.code === "send.held_until_restart"));
+/** The refusals that say how a payment stood when its call was made, with that state. */
+const STOOD: Partial<Record<string, SendRouteView["state"]["kind"]>> = { moving: "moving", ready: "ready", sent: "sent", unsure: "unknown", notMoved: "notMoved", cancelled: "cancelled" };
+
+/** Whether the last call on `v` has something to say beside its state: not that no answer came, which the state says,
+ * nor how it stood then, once that has changed. */
+export function refusalAdds(v: SendRouteView, e: unknown): boolean {
+  const stood = STOOD[refusedAs(e) ?? ""];
+  if (stood) return v.state.kind === stood;
+  return !(v.state.kind === "unknown" && isAppError(e) && (e.code === "send.broadcast_unknown" || e.code === "send.held_until_restart"));
+}
 
 /** Why step 2 did not run on its own, as Finish's refusal reads; `null` unless it was refused
  * while the route is still open (Finish is offered). */
@@ -202,8 +216,12 @@ export type Busy = "start" | "finish" | "resume" | "cancel" | "dismiss";
 /** A wallet's two-step payments: one call at a time, each under the grant it needs. */
 export class SendRouteFlow extends Model {
   busy: Busy | null = null;
-  /** The route the last call was for, which call it was, and its refusal; `null` when it ended well. */
-  error: { id: string | null; call: Busy; error: unknown } | null = null;
+  /** The route the last call was for, which call it was, and its refusal; `null` when it ended well. `outdated`: a new
+   * quote is refused too, so the figures shown can't be approved any more. */
+  error: { id: string | null; call: Busy; error: unknown; outdated?: boolean } | null = null;
+  /** Why the last Cancel of a route was refused, until the next call for that route: whoever left its sheet reads it when
+   * they open the payment again, whatever they did meanwhile. */
+  readonly cancelRefused = new Map<string, unknown>();
   /** The route the sheet that started it is showing: its card stays out of the way meanwhile. */
   watched: string | null = null;
   /** Start has its authorization and is sending. */
@@ -215,6 +233,8 @@ export class SendRouteFlow extends Model {
   /** Finish waits for the user's answer about earlier payments to its recipient. */
   asking: { view: SendRouteView; warns: AbandonedPayment[]; answer: (goes: boolean) => void } | null = null;
   #hosts = 0;
+  /** How often the last host went, as a lock has it. */
+  #left = 0;
   readonly grants: GrantModel;
 
   constructor(
@@ -231,11 +251,13 @@ export class SendRouteFlow extends Model {
     if (this.busy !== null) return null;
     this.busy = busy;
     this.error = null;
+    if (id !== null) this.cancelRefused.delete(id);
     this.changed();
     try {
       return await call();
     } catch (e) {
       this.error = { id, call: busy, error: e };
+      if (busy === "cancel" && id !== null) this.cancelRefused.set(id, e);
       return null;
     } finally {
       this.busy = null;
@@ -304,9 +326,24 @@ export class SendRouteFlow extends Model {
     const named = said ? namedElsewhere(said) : this.grants.pressed();
     return this.run("finish", v.id, async () => {
       // One that arrived, or can't be read, is the engine's to say.
-      const warns = await this.api.abandonedPayments(this.walletId, [v.recipient], null).then((all) => all.filter((p) => !p.arrived && !v.acceptEarlier.includes(p.txid)), () => []);
-      if (warns.length > 0 && !(await this.#ask(v, warns))) return null;
-      const got = await this.grants.withGrant({ kind: "payment", maxDuffs: finishCap(v), to: step2Of(v) }, this.walletId, (g: AuthGrant) => this.api.sendRouteFinish(this.walletId, v.id, g.id, warns.map((p) => p.txid)), undefined, undefined, named);
+      const standing = () => this.api.abandonedPayments(this.walletId, [v.recipient], null).then((all) => all.filter((p) => !p.arrived), () => []);
+      const unwarned = (of: SendRouteView, all: AbandonedPayment[]) => all.filter((p) => !of.acceptEarlier.includes(p.txid));
+      const left = this.#left;
+      let now = v;
+      let warns = unwarned(v, await standing());
+      if (warns.length > 0) {
+        // Read again before the user is asked: with that the engine leaves the payment to them, whatever they answer.
+        // One that goes by itself all the same, was sent or was cancelled asks them nothing: its card says how it stands.
+        const read = (await this.api.sendRoutes(this.walletId)).find((r) => r.id === v.id);
+        // Nor does a press from before a lock: what was read under it is not left to them.
+        if (read?.state.kind !== "ready" || !routeResumable(read) || left !== this.#left) return null;
+        now = read;
+        // Of those that stood before it, the ones that still do: a newer one is the engine's to say.
+        const before = new Set(warns.map((p) => p.txid));
+        warns = unwarned(now, await standing()).filter((p) => before.has(p.txid));
+        if (left !== this.#left || (warns.length > 0 && !(await this.#ask(now, warns)))) return null;
+      }
+      const got = await this.grants.withGrant({ kind: "payment", maxDuffs: finishCap(now), to: step2Of(now) }, this.walletId, (g: AuthGrant) => this.api.sendRouteFinish(this.walletId, now.id, g.id, warns.map((p) => p.txid)), undefined, undefined, named);
       return got?.value ?? null;
     });
   }
@@ -316,7 +353,9 @@ export class SendRouteFlow extends Model {
   host(): () => void {
     this.#hosts++;
     return () => {
-      if (--this.#hosts === 0) this.asking?.answer(false);
+      if (--this.#hosts > 0) return;
+      this.#left++;
+      this.asking?.answer(false);
     };
   }
 
@@ -364,6 +403,19 @@ export class SendRouteFlow extends Model {
     this.changed();
   }
 
+  /** The refusal of route `id`'s last call, where it is still known. */
+  refusalOf(id: string): { call: Busy; error: unknown } | null {
+    if (this.error?.id === id) return this.error;
+    return this.cancelRefused.has(id) ? { call: "cancel", error: this.cancelRefused.get(id) } : null;
+  }
+
+  /** The shown refusal of a payment, as it stands by now. */
+  refusedNow(error: unknown, outdated: boolean) {
+    if (this.error === null) return;
+    this.error = { ...this.error, error, outdated };
+    this.changed();
+  }
+
   /** Drops a shown refusal. */
   clearError() {
     if (this.error === null) return;
@@ -371,6 +423,9 @@ export class SendRouteFlow extends Model {
     this.changed();
   }
 }
+
+/** `all` with the payment as a call just answered it: shown at once, before the list is read again. */
+export const withRoute = (all: SendRouteView[] | undefined, v: SendRouteView | null) => (v ? all?.map((r) => (r.id === v.id ? v : r)) : all);
 
 const flows = new Map<string, SendRouteFlow>();
 
