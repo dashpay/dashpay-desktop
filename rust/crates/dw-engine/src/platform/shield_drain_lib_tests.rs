@@ -404,3 +404,44 @@ fn a_mixed_max_is_priced_as_its_steps_are_signed() {
         assert_eq!((said.duffs, said.fee_duffs), (arrives, fees), "{case}");
     }
 }
+
+/// 51 coins of 15,300 duffs would be combined for 759,200 duffs into one that pays for
+/// no lock: nothing is offered, and a plan of before is refused, both unsigned.
+#[test]
+fn coins_that_pay_for_no_lock_are_not_combined() {
+    use crate::coinjoin::CoinJoinFailure;
+    let w = wallet_at_the_limits(51);
+    let set = |value: u64| {
+        w.engine.block_on(async {
+            let wallet = w.session.wallet(&w.wallet).await.unwrap();
+            let mut state = wallet.state_mut().await;
+            let accounts = &mut state.core_wallet.accounts.coinjoin_accounts;
+            let coins = accounts.get_mut(&0).unwrap().utxos.values_mut();
+            let (at_a_limit, big) = ([14_800, 14_801, 14_900, 14_901], coins);
+            big.filter(|u| !at_a_limit.contains(&u.txout.value))
+                .for_each(|u| u.txout.value = value);
+        });
+    };
+    let sent = signed(&w);
+    let grant = || {
+        let max_duffs = 100 * COIN;
+        w.grant(
+            dw_vault::GrantPurpose::Spend { max_duffs },
+            dw_vault::Credential::None,
+        )
+    };
+    let quote = || (w.engine).block_on(w.session.mixed_coins_consolidation_plan(w.wallet));
+    let quoted = quote().unwrap().quote_id;
+    set(15_300);
+    let refused = quote().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            crate::EngineError::CoinJoin(CoinJoinFailure::NothingToMove)
+        ),
+        "{refused:?}"
+    );
+    let old = (w.session).consolidate_mixed_coins(w.wallet, quoted, grant());
+    assert!(w.engine.block_on(old).is_err());
+    assert!(sent.lock().unwrap().is_empty());
+}

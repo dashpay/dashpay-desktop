@@ -43,7 +43,7 @@ const status = ({ fullyMixed = 0, mixingBalance = 0, mixableUnfinished = 0, plai
       used: fullyMixed + mixingBalance > 0,
       mixableUnfinished,
       coinjoinAccount: 0, coinjoinMovable: 0,
-      heldFromMixing: 0, heldReturnable: 0,
+      heldFromMixing: 0, heldReturnable: 0, coinjoinArrives: 0,
       plainMixable,
     },
     progress: { overallPercent: 0, denominatedPercent: 0, partiallyMixedPercent: 0, mixedPercent: 0, averageRounds: 0 },

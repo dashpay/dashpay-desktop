@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "Środki CoinJoin są trzymane poza tym przeniesieniem.",
   "transfer.mixedIntro": "Przenieś monety, które ten portfel może przenieść z CoinJoin.",
   "transfer.mixedMoves": "Przenosi wszystko z CoinJoin ({amount}), łącznie z monetami, które są jeszcze miksowane. Opłata jest odejmowana od tej kwoty.",
+  "transfer.mixedStay": "Twoje zmiksowane monety zostają na saldzie CoinJoin: są warte zbyt mało, aby opłacić ich przeniesienie.",
   "transfer.mixedToPlatform": "Przed przeniesieniem do Platform przenieś środki CoinJoin do portfela Dash.",
   "transfer.mixedUnavailable": "Na to saldo nie można teraz przenieść żadnych monet CoinJoin.",
   "transfer.moreThanBalance": "Więcej niż saldo „{pool}” ({amount})",

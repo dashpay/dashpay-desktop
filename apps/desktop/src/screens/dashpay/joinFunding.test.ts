@@ -344,18 +344,22 @@ describe("C: Dash the wallet has but this cannot spend is named, on the page and
     expect(line(html)).toContain("Move mixed Dash back to your Dash wallet first.");
   });
 
+  // Of 59,100 duffs 39,900 arrive, and a lock pays 14,900 to take them.
   it.each([
-    ["three coins too small to return", [14_800, 14_800, 14_800], false],
-    ["one coin of as much that can", [44_400], true],
-  ])("waits for Dash in CoinJoin only where it can return: %s", async (_, amounts, returns) => {
+    ["three coins too small to return", 25_000, [14_800, 14_800, 14_800], {}, false],
+    ["all that arrives", 25_000, [59_100], {}, true],
+    ["a duff more than arrives", 25_001, [59_100], {}, false],
+    ["a locked coin", 25_000, [59_100], LOCKED, true],
+    ["a locked coin too small to return", 25_000, [30_000], LOCKED, false],
+  ])("waits for Dash in CoinJoin only where enough of it can return: %s", async (_, short, amounts, held, returns) => {
     const app = start("empty-activity");
-    const inCoinJoin = amounts.map((amount, vout) => coin(amount, { coinjoinAccount: true, coinjoinRounds: 0, assetLockSpendable: false, outpoint: { txid: "82".repeat(32), vout } }));
-    // 20,000 duffs short, which 44,400 would cover. The move itself can't be planned.
-    app.dash([coin(3_021_200, { outpoint: { txid: "81".repeat(32), vout: 0 } }), ...inCoinJoin], 3_065_600);
+    const inCoinJoin = amounts.map((amount, vout) => coin(amount, { coinjoinAccount: true, coinjoinRounds: 0, assetLockSpendable: false, outpoint: { txid: "82".repeat(32), vout }, ...held }));
+    // The move itself can't be planned.
+    app.dash([coin(3_041_200 - short, { outpoint: { txid: "81".repeat(32), vout: 0 } }), ...inCoinJoin], 3_065_600);
     vi.spyOn(app.backend, "mixedCoinsSweepPlan").mockRejectedValue(appError("internal"));
     const html = await app.settled();
     expect(has(html, "join-receive")).toBe(!returns);
-    expect(line(html)).toContain(returns ? "tDASH in CoinJoin." : "Add about");
+    expect(line(html)).toContain(returns ? "can’t be used for this yet:" : "Add about");
   });
 
   it("a hidden shortfall says the full price, while a visible one says only what to add", async () => {

@@ -219,6 +219,10 @@ pub struct CoinJoinBalances {
     /// Of `held_from_mixing`, the coins "Return to Core" (`return_from_mixing`)
     /// takes, likewise.
     pub held_returnable: u64,
+    /// What a payment from the Dash wallet gains once all Dash in the CoinJoin account
+    /// is back there, a locked, held or unconfirmed coin as if it were free: what its
+    /// return pays out, less what a lock pays to take each output.
+    pub coinjoin_arrives: u64,
     /// What mixing could still use of the confirmed or InstantSend-locked,
     /// unlocked plain coins (not on the CoinJoin account, not denominated):
     /// the funds a target raise can earmark and denominate. Dust,
@@ -1038,15 +1042,9 @@ impl MixViewCoin {
         self.denominated() && self.fully_mixed && self.trusted()
     }
 
-    /// A denomination with rounds left that a session can take `now`, or else
-    /// once it is final or its own session ends.
-    fn to_mix(&self, now: bool) -> bool {
-        let usable = match now {
-            true => self.final_enough() && self.free(),
-            false => {
-                self.trusted() && (self.free() || (self.coin.mixing_held && !self.coin.user_locked))
-            }
-        };
+    /// A denomination with rounds left that a session can take now.
+    fn to_mix(&self) -> bool {
+        let usable = self.final_enough() && self.free();
         self.mixable() && self.rounds >= 0 && !self.fully_mixed && usable
     }
 
@@ -1081,6 +1079,31 @@ impl MixViewCoin {
     }
 }
 
+/// What a pass of mixing does ([`MixView::pass_plan`]).
+struct PassPlan<'a> {
+    /// What is still to be mixed.
+    needs: i64,
+    rebalances: Vec<(Rebalance, Vec<MixCoin>)>,
+    step: PassStep<'a>,
+}
+
+enum PassStep<'a> {
+    /// Everything is mixed.
+    Done,
+    /// Too little is free, or a collateral would pay for nothing.
+    NotEnough,
+    /// No coin has rounds left that what is still to be mixed has room for.
+    NoCoins,
+    /// A collateral that is made already is not final yet.
+    Wait,
+    /// Denominations, made of these coins.
+    Denominate(Vec<&'a MixViewCoin>, TxPlan),
+    /// A collateral, made of these coins.
+    Collateral(Vec<&'a MixViewCoin>, TxPlan),
+    /// A queue for a denomination or a conversion.
+    Mix,
+}
+
 /// Every coin of a wallet with rounds and balances.
 #[derive(Debug, Clone)]
 pub(crate) struct MixView {
@@ -1112,12 +1135,10 @@ impl MixView {
         })
     }
 
-    /// Denominated coins per denomination (`CountInputsWithAmount`), those of
-    /// `spent` left out.
-    fn denom_counts(&self, spent: &HashSet<OutPoint>) -> [u32; 5] {
+    /// Denominated coins per denomination (`CountInputsWithAmount`).
+    fn denom_counts(&self) -> [u32; 5] {
         let mut counts = [0u32; 5];
-        let held = (self.coins.iter()).filter(|c| !spent.contains(&c.coin.utxo.outpoint));
-        for c in held.filter(|c| c.mixable() || c.completed()) {
+        for c in (self.coins.iter()).filter(|c| c.mixable() || c.completed()) {
             if let Some(i) = DENOMINATIONS.iter().position(|d| *d == c.value()) {
                 counts[i] += 1;
             }
@@ -1148,34 +1169,136 @@ impl MixView {
         Some((address, coins, plan))
     }
 
-    /// Whether mixing goes on once the wallet paid for its collateral: with a
-    /// denomination that leaves it, with one made of its change or of another
-    /// address's coins, or with a conversion where one waits (`converts`).
-    /// `amounts` is what mixing still needs and what of it is to be denominated
-    /// ([`mixing_amounts`]).
-    fn collateral_helps(
+    /// The first transaction mixing would make denominations with
+    /// (`CreateDenominated`, client.cpp:2194-2224), the largest address first: one
+    /// after which there is something to mix, or its fee would buy nothing.
+    fn denominate_plan(
         &self,
         network: dashcore::Network,
         settings: &CoinJoinSettings,
-        amounts: (i64, i64),
-        converts: bool,
-    ) -> bool {
-        let (needs, to_denominate) = amounts;
-        let Some((taken, coins, plan)) = self.collateral_plan(network) else {
-            return false;
-        };
-        if converts || needs <= 0 {
-            return converts;
+        to_denominate: i64,
+    ) -> Option<(Vec<&MixViewCoin>, TxPlan)> {
+        let mut tallies = self.tallies(network, true, true);
+        let least = planner::min_value_to_mix(self.has_collateral_inputs(true));
+        let sum = |coins: &[&MixViewCoin]| tally_of(coins).amount;
+        let worth: u64 = (tallies.iter().map(|(_, coins)| sum(coins)))
+            .filter(|amount| *amount >= SMALLEST_DENOMINATION + COLLATERAL_AMOUNT)
+            .sum();
+        // Core asks for another collateral here: the plan itself refuses a tally too small.
+        if worth < least || to_denominate <= 0 {
+            return None;
         }
-        let spent = coins.iter().map(|c| c.coin.utxo.outpoint).collect();
-        let stock = self.denom_counts(&spent);
-        let makes_one =
-            |tally: &Tally| denominations_of(tally, to_denominate, false, stock, settings);
-        let change = plan.change.map(|amount| Tally { amount, inputs: 1 });
-        (self.coins.iter()).any(|c| c.to_mix(false) && !spent.contains(&c.coin.utxo.outpoint))
-            || change.is_some_and(|change| makes_one(&change).is_some())
-            || (self.tallies(network, true, true).iter())
-                .any(|(a, coins)| *a != taken && makes_one(&tally_of(coins)).is_some())
+        tallies.sort_by_key(|(_, coins)| std::cmp::Reverse(sum(coins)));
+        let create_collateral = !self.has_collateral_inputs(false);
+        let stock = self.denom_counts();
+        tallies.into_iter().find_map(|(_, coins)| {
+            let plan = planner::plan_denominations(
+                &tally_of(&coins),
+                to_denominate,
+                create_collateral,
+                stock,
+                settings.denoms_goal,
+                settings.denoms_hard_cap,
+                FEE_PER_KB,
+            )?;
+            let after = self.after(network, &coins, &plan);
+            let (needs, _) = mixing_amounts(after.balances, target_duffs(settings));
+            after.has_coins_to_mix(needs).then_some((coins, plan))
+        })
+    }
+
+    /// Whether a queue could take a denomination of this wallet that has rounds left.
+    fn has_coins_to_mix(&self, needs: i64) -> bool {
+        let values = || DENOMINATIONS.iter().flat_map(|d| self.ready_to_mix(*d));
+        let values: Vec<u64> = values().map(|c| c.value).collect();
+        needs > 0 && select_denominated_amounts(&values, needs as u64).is_some()
+    }
+
+    /// What a pass of mixing does with these coins. `conversions`: V24 is active, where
+    /// the wallet may convert denominations at all.
+    fn pass_plan(
+        &self,
+        network: dashcore::Network,
+        settings: &CoinJoinSettings,
+        conversions: Option<bool>,
+    ) -> PassPlan<'_> {
+        let (needs, to_denominate) = mixing_amounts(self.balances, target_duffs(settings));
+        // Post-V24 conversions are looked for before the "nothing to do"
+        // exits (client.cpp:1035-1062): they matter once everything is
+        // mixed.
+        let rebalances = self.rebalance_plan_allowed(
+            conversions.is_some(),
+            settings.denoms_goal,
+            conversions == Some(true),
+        );
+        let value_min = planner::min_value_to_mix(self.has_collateral_inputs(true));
+        let free = anonymizable_balance(&self.coins, network, false);
+        let step = if needs < 0 && rebalances.is_empty() {
+            PassStep::Done
+        } else if free < value_min && rebalances.is_empty() {
+            PassStep::NotEnough
+        } else if let Some((coins, plan)) = self.denominate_plan(network, settings, to_denominate) {
+            PassStep::Denominate(coins, plan)
+        } else if !self.has_collateral_inputs(true) {
+            match self.has_collateral_inputs(false) {
+                true => PassStep::Wait,
+                false => self.collateral_step(network, settings, conversions),
+            }
+        } else if rebalances.is_empty() && !self.has_coins_to_mix(needs) {
+            PassStep::NoCoins
+        } else {
+            PassStep::Mix
+        };
+        PassPlan {
+            needs,
+            rebalances,
+            step,
+        }
+    }
+
+    /// The collateral a wallet without one makes: it costs a fee, so only where the
+    /// next pass, in the wallet it leaves, makes denominations or mixes.
+    fn collateral_step(
+        &self,
+        network: dashcore::Network,
+        settings: &CoinJoinSettings,
+        conversions: Option<bool>,
+    ) -> PassStep<'_> {
+        let Some((_, coins, plan)) = self.collateral_plan(network) else {
+            return PassStep::NotEnough;
+        };
+        let after = self.after(network, &coins, &plan);
+        match after.pass_plan(network, settings, conversions).step {
+            PassStep::Denominate(..) | PassStep::Mix => PassStep::Collateral(coins, plan),
+            _ => PassStep::NotEnough,
+        }
+    }
+
+    /// The wallet once the funding transaction that spends `spent` as `plan` says is in
+    /// a block ([`NetworkSession::commit_funding_tx`]).
+    fn after(&self, network: dashcore::Network, spent: &[&MixViewCoin], plan: &TxPlan) -> MixView {
+        let outpoints: HashSet<OutPoint> = spent.iter().map(|c| c.coin.utxo.outpoint).collect();
+        let mut after = self.clone();
+        (after.coins).retain(|c| !outpoints.contains(&c.coin.utxo.outpoint));
+        for c in spent {
+            let (balances, value) = (&mut after.balances, c.value());
+            if c.completed() {
+                balances.fully_mixed = balances.fully_mixed.saturating_sub(value);
+            } else if c.mixable() {
+                balances.mixable_unfinished = balances.mixable_unfinished.saturating_sub(value);
+            }
+        }
+        let to_wallet = spent.iter().all(|c| c.bip44(network));
+        let outputs = (plan.outputs.iter()).map(|value| (*value, true));
+        let change = plan.change.map(|value| (value, !to_wallet));
+        for (n, (value, coinjoin)) in (0..).zip(outputs.chain(change)) {
+            let made = made_coin(spent[0], network, n, value, coinjoin);
+            if made.mixable() {
+                after.balances.mixable_unfinished += value;
+            }
+            after.coins.push(made);
+        }
+        after
     }
 
     /// Unconfirmed denominations (`denominated_untrusted_pending`).
@@ -1193,7 +1316,7 @@ impl MixView {
         let mut coins: Vec<MixCoin> = self
             .coins
             .iter()
-            .filter(|c| c.value() == amount && c.to_mix(true))
+            .filter(|c| c.value() == amount && c.to_mix())
             .map(|c| MixCoin {
                 outpoint: c.coin.utxo.outpoint,
                 value: c.value(),
@@ -1451,6 +1574,14 @@ fn compute_balances<'a>(
     };
     let (coinjoin_account, coinjoin_movable) = shown_and_moved(false);
     let (held_from_mixing, held_returnable) = shown_and_moved(true);
+    let in_account: Vec<u64> = (view.coins.iter())
+        .filter(|c| c.coin.coinjoin_account && !c.coin.dust_locked)
+        .map(MixViewCoin::value)
+        .collect();
+    let coinjoin_arrives = dw_coinjoin::recovery::plan_sweep(&in_account, FEE_PER_KB)
+        .iter()
+        .map(|c| c.amount.saturating_sub(crate::fees::LOCK_INPUT_FEE))
+        .sum();
     (
         CoinJoinBalances {
             anonymizable,
@@ -1469,6 +1600,7 @@ fn compute_balances<'a>(
             coinjoin_movable,
             held_from_mixing,
             held_returnable,
+            coinjoin_arrives,
             plain_mixable,
         },
         average,
@@ -1498,23 +1630,58 @@ fn path_of(info: &ManagedWalletInfo, address: &Address) -> Option<DerivationPath
     crate::coins::own_address_info(info, address).map(|i| i.path)
 }
 
-/// The denominations mixing makes of `tally` in a wallet that has `stock` of them.
-fn denominations_of(
-    tally: &Tally,
-    to_denominate: i64,
-    create_collateral: bool,
-    stock: [u32; 5],
-    settings: &CoinJoinSettings,
-) -> Option<TxPlan> {
-    planner::plan_denominations(
-        tally,
-        to_denominate,
-        create_collateral,
-        stock,
-        settings.denoms_goal,
-        settings.denoms_hard_cap,
-        FEE_PER_KB,
-    )
+fn target_duffs(settings: &CoinJoinSettings) -> i64 {
+    i64::from(settings.target_amount_dash) * 100_000_000
+}
+
+/// Output `n`, of `value`, of a transaction that spends `from`, once it is in a block:
+/// to an address of its own, in the CoinJoin account or as change in the Dash wallet.
+fn made_coin(
+    from: &MixViewCoin,
+    network: dashcore::Network,
+    n: u32,
+    value: u64,
+    coinjoin: bool,
+) -> MixViewCoin {
+    let mut hash = [0u8; 20];
+    hash[..4].copy_from_slice(&n.to_le_bytes());
+    let script = ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array(hash));
+    let address = Address::from_script(&script, network).expect("a P2PKH script");
+    let outpoint = OutPoint::new(Txid::from_byte_array([0xff; 32]), n);
+    let output = TxOut {
+        value,
+        script_pubkey: script,
+    };
+    let mut utxo = key_wallet::Utxo::new(outpoint, output, address, 0, false);
+    utxo.is_confirmed = true;
+    let counted_denomination = coinjoin && is_denominated(value);
+    MixViewCoin {
+        coin: WalletCoin {
+            utxo,
+            send_account: !coinjoin,
+            coinjoin_account: coinjoin,
+            counted_denomination,
+            is_change: !coinjoin,
+            foreign_incoming: false,
+            own_unconfirmed: false,
+            user_locked: false,
+            dust_locked: false,
+            reserved: false,
+            mixing_held: false,
+            coinjoin_handoff: None,
+            lock_input: false,
+            unresolved_lock: false,
+            awaiting_history: false,
+            excluded: None,
+            ..from.coin.clone()
+        },
+        path: from.path.clone().filter(|_| !coinjoin),
+        rounds: match counted_denomination {
+            true => 0,
+            false => rounds::ROUNDS_NOT_DENOMINATED,
+        },
+        fully_mixed: false,
+    }
 }
 
 fn tally_of(coins: &[&MixViewCoin]) -> Tally {
@@ -1923,6 +2090,14 @@ impl NetworkSession {
         if let Err(EngineError::RescanInProgress | EngineError::RescanInterrupted) = view {
             self.set_mix_status(fence.wallet_id(), StatusCode::SyncInProgress);
             return Ok(None);
+        }
+        #[cfg(test)]
+        if let Some(coins) = sweep_hooks(self).pass_coins {
+            let mut view = view?;
+            let (network, rounds) = (self.network.core_network(), self.coinjoin.settings().rounds);
+            (view.balances, _) = compute_balances(&coins, network, rounds, view.height);
+            view.coins = coins;
+            return Ok(Some(view));
         }
         view.map(Some)
     }
@@ -2745,60 +2920,18 @@ impl NetworkSession {
         }
     }
 
-    /// `CreateDenominated(nBalanceToDenominate)` (client.cpp:2194-2224).
-    async fn create_denominated(
-        &self,
-        fence: &mut Option<CoinFence>,
-        wallet_id: WalletId,
-        view: &MixView,
-        to_denominate: i64,
-    ) -> Result<bool, EngineError> {
-        let settings = self.coinjoin.settings();
-        let network = self.network.core_network();
-        let mut tallies = view.tallies(network, true, true);
-        tallies.sort_by_key(|(_, coins)| {
-            std::cmp::Reverse(coins.iter().map(|c| c.value()).sum::<u64>())
-        });
-        let create_collateral = !view.has_collateral_inputs(false);
-        for (_, coins) in &tallies {
-            let stock = view.denom_counts(&HashSet::new());
-            let tally = tally_of(coins);
-            let plan = denominations_of(&tally, to_denominate, create_collateral, stock, &settings);
-            let Some(plan) = plan else {
-                continue;
-            };
-            let txid = self
-                .commit_funding_tx(fence, wallet_id, coins, &plan)
-                .await?;
-            tracing::info!(%wallet_id, %txid, outputs = plan.outputs.len(), "CoinJoin denominations created");
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// `MakeCollateralAmounts()` (client.cpp:2022-2060).
-    async fn make_collateral_amounts(
-        &self,
-        fence: &mut Option<CoinFence>,
-        wallet_id: WalletId,
-        view: &MixView,
-    ) -> Result<bool, EngineError> {
-        let Some((_, coins, plan)) = view.collateral_plan(self.network.core_network()) else {
-            return Ok(false);
-        };
-        let txid = self
-            .commit_funding_tx(fence, wallet_id, &coins, &plan)
-            .await?;
-        tracing::info!(%wallet_id, %txid, "CoinJoin collateral inputs created");
-        Ok(true)
-    }
-
     /// Tests: makes collaterals of the wallet's coins, as mixing does.
     #[cfg(test)]
     pub(crate) async fn makes_collaterals(&self, wallet_id: WalletId) -> Result<bool, EngineError> {
         let mut fence = Some(self.coin_fence(wallet_id).await?);
-        let view = self.mix_view(fence.as_ref().unwrap()).await?;
-        (self.make_collateral_amounts(&mut fence, wallet_id, &view)).await
+        let Some(view) = self.pass_view(fence.as_ref().unwrap()).await? else {
+            return Ok(false);
+        };
+        let Some((_, coins, plan)) = view.collateral_plan(self.network.core_network()) else {
+            return Ok(false);
+        };
+        (self.commit_funding_tx(&mut fence, wallet_id, &coins, &plan)).await?;
+        Ok(true)
     }
 
     /// `CreateCollateralTransaction` (client.cpp:2149-2191): one random
@@ -2928,68 +3061,50 @@ impl NetworkSession {
             self.set_mix_status(wallet_id, StatusCode::NoMasternodes);
             return Ok(());
         }
-        let b = view.balances;
-        let target = i64::from(settings.target_amount_dash) * 100_000_000;
-        let (needs, to_denominate) = mixing_amounts(b, target);
-        // Post-V24 conversions are looked for before the "nothing to do"
-        // exits (client.cpp:1035-1062): they matter once everything is
-        // mixed.
-        let allow_conversions =
-            self.feature_enabled(crate::ExperimentalFeature::CoinJoinConversions);
-        let wanted = allow_conversions
-            && !rebalance::opportunities(&view.rebalance_counts(), settings.denoms_goal, true)
-                .is_empty();
+        let network = self.network.core_network();
+        let allowed = self.feature_enabled(crate::ExperimentalFeature::CoinJoinConversions);
+        let wanted = allowed
+            && (!view.has_collateral_inputs(true)
+                || !rebalance::opportunities(&view.rebalance_counts(), settings.denoms_goal, true)
+                    .is_empty());
         let v24_active = wanted && self.v24_known_active().await;
-        let rebalances =
-            view.rebalance_plan_allowed(allow_conversions, settings.denoms_goal, v24_active);
-        if needs < 0 && rebalances.is_empty() {
-            self.set_mix_status(wallet_id, StatusCode::Idle);
-            return Ok(());
-        }
-        let value_min = planner::min_value_to_mix(view.has_collateral_inputs(true));
-        let free_anonymizable =
-            anonymizable_balance(&view.coins, self.network.core_network(), false);
-        if free_anonymizable < value_min && rebalances.is_empty() {
-            self.set_mix_status(wallet_id, StatusCode::NotEnoughFunds);
-            return Ok(());
-        }
-        let anonymizable_non_denom: u64 = view
-            .tallies(self.network.core_network(), true, true)
-            .iter()
-            .map(|(_, coins)| coins.iter().map(|c| c.value()).sum::<u64>())
-            .filter(|amount| *amount >= SMALLEST_DENOMINATION + COLLATERAL_AMOUNT)
-            .sum();
-        // Core asks for another collateral here: the plan itself refuses a tally too small.
-        if anonymizable_non_denom >= value_min
-            && to_denominate > 0
-            && self
-                .create_denominated(&mut fence, wallet_id, &view, to_denominate)
-                .await?
-        {
-            self.note_success_height(wallet_id, view.height);
-            return Ok(());
-        }
-        if !view.has_collateral_inputs(true) {
-            if view.has_collateral_inputs(false) {
+        let conversions = allowed.then_some(v24_active);
+        let PassPlan {
+            needs,
+            rebalances,
+            step,
+        } = view.pass_plan(network, &settings, conversions);
+        match step {
+            PassStep::Done => {
+                self.set_mix_status(wallet_id, StatusCode::Idle);
                 return Ok(());
             }
-            let helps = view.collateral_helps(
-                self.network.core_network(),
-                &settings,
-                (needs, to_denominate),
-                !rebalances.is_empty(),
-            );
-            if !helps {
-                self.set_mix_status(wallet_id, StatusCode::NotEnoughFunds);
+            PassStep::NotEnough => {
+                // What a session holds, or isn't final yet, may be mixed further.
+                let status = if active > 0 {
+                    StatusCode::MixingInProgress
+                } else if view.unconfirmed_denominated() > 0 {
+                    StatusCode::UnconfirmedDenominated
+                } else {
+                    StatusCode::NotEnoughFunds
+                };
+                self.set_mix_status(wallet_id, status);
                 return Ok(());
             }
-            if self
-                .make_collateral_amounts(&mut fence, wallet_id, &view)
-                .await?
-            {
+            PassStep::Wait => return Ok(()),
+            PassStep::Denominate(coins, plan) => {
+                let txid = (self.commit_funding_tx(&mut fence, wallet_id, &coins, &plan)).await?;
+                tracing::info!(%wallet_id, %txid, outputs = plan.outputs.len(), "CoinJoin denominations created");
                 self.note_success_height(wallet_id, view.height);
+                return Ok(());
             }
-            return Ok(());
+            PassStep::Collateral(coins, plan) => {
+                let txid = (self.commit_funding_tx(&mut fence, wallet_id, &coins, &plan)).await?;
+                tracing::info!(%wallet_id, %txid, "CoinJoin collateral inputs created");
+                self.note_success_height(wallet_id, view.height);
+                return Ok(());
+            }
+            PassStep::NoCoins | PassStep::Mix => {}
         }
         if active >= max_sessions {
             self.set_mix_status(wallet_id, StatusCode::MixingInProgress);
@@ -3579,8 +3694,11 @@ impl NetworkSession {
         // A consolidation pays for itself only when the drain needs it: more
         // coins than one shield lock takes, and fewer coins after it (m4).
         let taken: usize = chunks.iter().map(|c| c.coins.len()).sum();
+        // Nor does one whose coins could not pay for their move in the end.
         let pointless = target == SweepTarget::CoinJoin
-            && (taken <= shield_lock_inputs(self) || chunks.len() >= taken);
+            && (taken <= shield_lock_inputs(self)
+                || chunks.len() >= taken
+                || !crate::platform::core_max::mixed_move_pays(self, &values));
         let chunks = if pointless { Vec::new() } else { chunks };
         let swept: usize = chunks.iter().map(|c| c.coins.len()).sum();
         Ok(SweepCoins {
@@ -4875,6 +4993,8 @@ pub(crate) mod sweep_test_hooks {
         pub(crate) before_broadcast: Option<(usize, Arc<crate::coins::TestPause>)>,
         /// A mixing pass runs as if the client had synced and knew masternodes.
         pub(crate) pass_runs: bool,
+        /// The coins a mixing pass reads.
+        pub(crate) pass_coins: Option<Vec<super::MixViewCoin>>,
         /// `start_mixing` waits here once it read the mix view.
         pub(crate) start_after_read: Option<Arc<crate::coins::TestPause>>,
         /// `begin_flow` waits here once admitted.
@@ -6240,7 +6360,7 @@ mod tests {
             average_rounds: 0.0,
             masternode_held: HashSet::new(),
         };
-        assert_eq!(view.denom_counts(&HashSet::new())[2], 3);
+        assert_eq!(view.denom_counts()[2], 3);
         assert_eq!(view.unconfirmed_denominated(), d);
         let (b, _) = compute_balances(&view.coins, dashcore::Network::Testnet, 4, 200);
         assert_eq!(b.denominated, 4 * d);
@@ -6392,10 +6512,12 @@ mod tests {
             script.extend_from_slice(&[0x88, 0xac]);
             c.coin.utxo.txout.script_pubkey = ScriptBuf::from_bytes(script);
         }
+        let rounds = CoinJoinSettings::default().rounds;
+        let (balances, _) = compute_balances(&coins, dashcore::Network::Testnet, rounds, 200);
         MixView {
             height: 200,
             coins,
-            balances: CoinJoinBalances::default(),
+            balances,
             total: 0,
             average_rounds: 0.0,
             masternode_held: HashSet::new(),
@@ -6409,6 +6531,7 @@ mod tests {
         let settings = CoinJoinSettings {
             denoms_goal: 10,
             denoms_hard_cap: 10,
+            target_amount_dash: 2,
             ..CoinJoinSettings::default()
         };
         let plain = |n, value, address| coin(n, value, false, none, false, address);
@@ -6423,14 +6546,15 @@ mod tests {
             (c.coin.reserved, c.coin.mixing_held) = (true, true);
             c
         };
-        let wants = (10_000_000, 10_000_000);
-        let helps = |coins: Vec<MixViewCoin>, amounts, converts| {
-            view_of(coins).collateral_helps(
-                dashcore::Network::Testnet,
-                &settings,
-                amounts,
-                converts,
-            )
+        let pays = |coins: Vec<MixViewCoin>, conversions: bool| {
+            let view = view_of(coins);
+            let network = dashcore::Network::Testnet;
+            let step = view.pass_plan(network, &settings, Some(conversions)).step;
+            match step {
+                PassStep::Collateral(..) => true,
+                PassStep::NotEnough | PassStep::Done => false,
+                _ => panic!("a wallet without collateral"),
+            }
         };
         let one = || plain(1, 150_000, A);
         let two = || vec![plain(1, 45_000, A), plain(2, 150_000, B)];
@@ -6438,92 +6562,63 @@ mod tests {
             coins.extend(more);
             coins
         };
-        assert!(!helps(vec![one()], wants, false));
-        assert!(helps(vec![one(), small(3, false)], wants, false));
-        assert!(helps(vec![one(), in_a_session(3)], wants, false));
-        assert!(!helps(vec![one(), locked(3)], wants, false));
-        assert!(!helps(vec![one(), small(3, true)], wants, false));
-        assert!(
-            helps(vec![one(), small(3, true)], wants, true),
-            "a conversion"
-        );
+        assert!(!pays(vec![one()], false));
+        assert!(pays(vec![one(), small(3, false)], false));
+        assert!(!pays(vec![one(), in_a_session(3)], false), "it ends first");
+        assert!(!pays(vec![one(), locked(3)], false));
+        assert!(!pays(vec![one(), small(3, true)], false));
 
-        assert!(helps(two(), wants, false));
-        assert!(helps(
-            and(two(), (3..12).map(locked).collect()),
-            wants,
-            false
-        ));
-        assert!(!helps(
-            and(two(), (3..13).map(locked).collect()),
-            wants,
-            false
-        ));
-        assert!(!helps(two(), (10_000_000, 0), false), "all denominated");
-        assert!(
-            !helps(and(two(), vec![small(3, false)]), (0, 0), false),
-            "all mixed"
-        );
-        assert!(helps(and(two(), vec![small(3, false)]), (1, 0), false));
+        assert!(pays(two(), false));
+        assert!(pays(and(two(), (3..12).map(locked).collect()), false));
+        assert!(!pays(and(two(), (3..13).map(locked).collect()), false));
+
+        // 0.5 of 2 DASH is still to be mixed: a coin of 0.1 fits, one of 10 doesn't.
+        let mixed = |n: u8| (n..n + 15).map(|n| coin(n, DENOMINATIONS[2], true, 4, true, C));
+        let unfinished = |value| coin(3, value, true, 1, false, C);
+        let some = |more| and(and(vec![one()], mixed(20).collect()), vec![more]);
+        assert!(pays(some(unfinished(DENOMINATIONS[2])), false));
+        assert!(!pays(some(unfinished(DENOMINATIONS[0])), false));
+        // Everything is mixed.
+        let all: Vec<MixViewCoin> = (20..)
+            .zip([DENOMINATIONS[1]; 2])
+            .map(|(n, v)| coin(n, v, true, 4, true, C))
+            .collect();
+        assert!(!pays(and(vec![one()], all), false));
     }
 
-    /// What is said before the collateral is paid for is what the next pass finds:
-    /// a denomination to mix, or one it makes.
+    /// Ten of 20 coins of 0.001 wait for a conversion at a goal of 40; where the
+    /// collateral has to take one of them, the 19 that are left wait for none.
     #[test]
-    fn what_collateral_helps_says_is_what_the_next_pass_does() {
-        let network = dashcore::Network::Testnet;
-        let none = rounds::ROUNDS_NOT_DENOMINATED;
-        let settings = CoinJoinSettings::default();
-        let wants = 10_000_000i64;
-        let mut seed = 5u64;
-        let mut next = |below: u64| {
-            seed = (seed.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
-            (seed >> 33) % below
+    fn a_collateral_that_ends_its_conversion_is_not_paid_for() {
+        let settings = CoinJoinSettings {
+            denoms_goal: 40,
+            denoms_hard_cap: 40,
+            ..CoinJoinSettings::default()
         };
-        let mut said = [0; 2];
-        for _ in 0..4_000 {
-            let mut coins: Vec<MixViewCoin> = (1..=1 + next(3) as u8)
+        let pays = |mixed: u8, plain: Option<u64>, v24: bool| {
+            let mut coins: Vec<MixViewCoin> = (1..=mixed)
                 .map(|n| {
-                    let address = [A, B, C][next(3) as usize];
-                    coin(n, 10_001 + next(170_000), false, none, false, address)
+                    let mut c = coin(n, SMALLEST_DENOMINATION, true, 4, true, C);
+                    let script =
+                        ScriptBuf::new_p2pkh(&dashcore::PubkeyHash::from_byte_array([n; 20]));
+                    c.coin.utxo.address =
+                        Address::from_script(&script, dashcore::Network::Testnet).unwrap();
+                    c
                 })
                 .collect();
-            if next(8) == 0 {
-                let mut c = coin(9, SMALLEST_DENOMINATION, true, 1, next(3) == 0, C);
-                c.coin.user_locked = next(2) == 0;
-                coins.push(c);
-            }
+            let none = rounds::ROUNDS_NOT_DENOMINATED;
+            coins.extend(plain.map(|value| coin(99, value, false, none, false, A)));
             let view = view_of(coins);
-            let Some((_, spent, plan)) = view.collateral_plan(network) else {
-                continue;
-            };
-            let helps = view.collateral_helps(network, &settings, (wants, wants), false);
-            let spent: HashSet<OutPoint> = spent.iter().map(|c| c.coin.utxo.outpoint).collect();
-            let mut after = view.clone();
-            (after.coins).retain(|c| !spent.contains(&c.coin.utxo.outpoint));
-            let made = (20..).zip(&plan.outputs);
-            (after.coins).extend(made.map(|(n, v)| coin(n, *v, true, none, false, C)));
-            let change = "yNPbcFfabtNmmxKdGwhHomdYfVs6gikbPf";
-            (after.coins).extend(plan.change.map(|v| coin(30, v, false, none, false, change)));
-            assert!(after.has_collateral_inputs(true));
-
-            let least = planner::min_value_to_mix(true);
-            let tallies = after.tallies(network, true, true);
-            let sums = (tallies.iter()).map(|(_, coins)| tally_of(coins).amount);
-            let plain: u64 =
-                (sums.filter(|v| *v >= SMALLEST_DENOMINATION + COLLATERAL_AMOUNT)).sum();
-            let enough = anonymizable_balance(&after.coins, network, false) >= least;
-            let stock = after.denom_counts(&HashSet::new());
-            let makes_one = plain >= least
-                && tallies.iter().any(|(_, coins)| {
-                    denominations_of(&tally_of(coins), wants, false, stock, &settings).is_some()
-                });
-            let goes_on = enough && (makes_one || after.coins.iter().any(|c| c.to_mix(true)));
-            let values: Vec<u64> = view.coins.iter().map(MixViewCoin::value).collect();
-            assert_eq!(helps, goes_on, "{values:?}");
-            said[usize::from(helps)] += 1;
-        }
-        assert!(said.iter().all(|n| *n > 100), "both are met: {said:?}");
+            let step = view
+                .pass_plan(dashcore::Network::Testnet, &settings, Some(v24))
+                .step;
+            matches!(step, PassStep::Collateral(..))
+        };
+        assert!(!pays(20, None, true));
+        assert!(pays(21, None, true));
+        assert!(pays(20, Some(50_000), true));
+        assert!(!pays(19, Some(50_000), true));
+        assert!(!pays(21, None, false));
     }
 
     /// Goal 10 (gap 5): ten fully mixed 0.01 coins and no 0.1 promote (ten

@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "Vos fonds CoinJoin sont tenus à part de ce transfert.",
   "transfer.mixedIntro": "Transférez les pièces que ce portefeuille peut sortir de CoinJoin.",
   "transfer.mixedMoves": "Prend la totalité du solde CoinJoin ({amount}), pièces encore en mélange comprises. Les frais en sont déduits.",
+  "transfer.mixedStay": "Vos pièces mélangées restent dans CoinJoin : leur valeur est trop faible pour payer leur transfert.",
   "transfer.mixedToPlatform": "Transférez vos fonds CoinJoin vers votre portefeuille Dash avant de les transférer vers Platform.",
   "transfer.mixedUnavailable": "Aucune pièce CoinJoin ne peut être transférée vers ce solde pour le moment.",
   "transfer.moreThanBalance": "Dépasse votre solde {pool} ({amount})",

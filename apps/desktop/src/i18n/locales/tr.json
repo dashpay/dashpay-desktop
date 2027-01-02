@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "CoinJoin paranız bu transferden ayrı tutulur.",
   "transfer.mixedIntro": "Bu cüzdanın CoinJoin’den taşıyabileceği coinleri transfer edin.",
   "transfer.mixedMoves": "Hâlâ karıştırılan coinler dahil CoinJoin’deki {amount} tutarının tamamını alır. Ücret bundan düşülür.",
+  "transfer.mixedStay": "Karıştırılmış coinleriniz CoinJoin bakiyesinde kalır: değerleri, taşınmalarının maliyetini karşılamayacak kadar düşük.",
   "transfer.mixedToPlatform": "Platform’a transfer etmeden önce CoinJoin paranızı Dash cüzdanınıza taşıyın.",
   "transfer.mixedUnavailable": "Şu anda bu bakiyeye taşınabilecek CoinJoin coini yok.",
   "transfer.moreThanBalance": "{pool} bakiyenizden ({amount}) fazla",

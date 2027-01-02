@@ -200,26 +200,71 @@ fn sweep(read: &mut CoreCoins) -> Sweep {
 }
 
 /// What a move of the mixed coins `values` to Shielded brings, before the pool's
-/// fee. More than one lock takes are combined first, in as many rounds as that
-/// needs (`mixed_coins_consolidation_plan`), and a coin that costs the lock as
-/// much as it brings is left by both.
-fn mixed_move_brings(values: &[u64]) -> u64 {
-    let taken: Vec<u64> = (values.iter().copied())
-        .filter(|v| !crate::fees::costs_a_lock(*v))
-        .collect();
-    if taken.is_empty() {
-        return 0;
+/// fee; `None` where that is less than `floor`, or nothing. More than one lock takes
+/// are combined first, in as many rounds as that needs
+/// (`mixed_coins_consolidation_plan`), and a coin that costs the lock as much as it
+/// brings is left by both.
+pub(crate) fn mixed_move_brings(values: &[u64], floor: u64) -> Option<u64> {
+    let lockable = |v: &u64| !crate::fees::costs_a_lock(*v);
+    let mut coins: Vec<u64> = values.iter().copied().filter(lockable).collect();
+    while coins.len() > MAX_LOCK_INPUTS {
+        let round = dw_coinjoin::recovery::plan_consolidation(
+            &coins,
+            crate::coinjoin::FEE_PER_KB,
+            dw_coinjoin::recovery::SWEEP_MAX_INPUTS,
+        );
+        let combined: HashSet<usize> = round.iter().flat_map(|c| c.coins.clone()).collect();
+        let kept = (0..coins.len()).filter(|i| !combined.contains(i));
+        let after: Vec<u64> = (kept.map(|i| coins[i]))
+            .chain(round.iter().map(|c| c.amount).filter(lockable))
+            .collect();
+        if after.len() >= coins.len() {
+            return None;
+        }
+        coins = after;
     }
-    if taken.len() <= MAX_LOCK_INPUTS {
-        let total: u64 = taken.iter().sum();
-        return total.saturating_sub(crate::fees::asset_lock_drain_fee(taken.len()));
-    }
-    let rounds = dw_coinjoin::recovery::plan_consolidation(
-        &taken,
-        crate::coinjoin::FEE_PER_KB,
-        dw_coinjoin::recovery::SWEEP_MAX_INPUTS,
-    );
-    mixed_move_brings(&rounds.iter().map(|c| c.amount).collect::<Vec<_>>())
+    lock_brings(&coins, floor)
+}
+
+/// Whether a move of `session`'s mixed coins `values` to Shielded pays for itself, by
+/// the rules Platform runs as far as the app knows them.
+pub(crate) fn mixed_move_pays(session: &NetworkSession, values: &[u64]) -> bool {
+    let least = || {
+        let version = match session.known_rules() {
+            Some(version) => version,
+            None => super::protocol::platform_version(session.protocol_version().ok()?).ok()?,
+        };
+        let pool_fee = super::shielded_pool::shield_pool_fee(version).ok()?;
+        Some(super::shield_drain::drain_floor(pool_fee))
+    };
+    least().is_some_and(|least| mixed_move_brings(values, least).is_some())
+}
+
+/// What one lock of all of `values` brings; `None` where that is less than `floor`, or
+/// nothing.
+fn lock_brings(values: &[u64], floor: u64) -> Option<u64> {
+    let fee = crate::fees::asset_lock_drain_fee(values.len());
+    (values.iter().sum::<u64>().checked_sub(fee)).filter(|duffs| *duffs >= floor.max(1))
+}
+
+/// Each leg of a Max to Shielded is a move of its own: one that can't pay for it is
+/// taken out of `read`, as left where it is, where the other can. What the mixed leg
+/// brings.
+fn legs_that_pay(read: &mut CoreCoins, floor: u64) -> u64 {
+    let of = |mixed: bool| -> Vec<u64> {
+        let coins = read.coins.iter().filter(|c| c.fully_mixed == mixed);
+        coins.map(|c| c.value).collect()
+    };
+    let (mixed, core) = (of(true), of(false));
+    let brings = mixed_move_brings(&mixed, floor);
+    let keep_mixed = match (brings, lock_brings(&core, floor)) {
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ => return brings.unwrap_or(0),
+    };
+    read.coins.retain(|c| c.fully_mixed == keep_mixed);
+    read.left_duffs += if keep_mixed { core } else { mixed }.iter().sum::<u64>();
+    brings.unwrap_or(0)
 }
 
 /// The drain of `read` into a lock of at least `floor` duffs. Below the
@@ -248,6 +293,10 @@ pub(crate) fn plan(
         true => sweep(&mut read),
         false => Sweep::default(),
     };
+    let mixed_brings = match read.swept {
+        true => 0,
+        false => legs_that_pay(&mut read, floor),
+    };
     // The cap is the lock's, on the core leg and what the sweep returns to it.
     // A mixed leg to Shielded goes as a move of mixed coins, which combines its
     // own first when they are more than a lock takes: each leg has its own fee.
@@ -273,8 +322,7 @@ pub(crate) fn plan(
             0 => 0,
             n => crate::fees::asset_lock_drain_fee(n),
         };
-        let mixed: Vec<u64> = mixed_coins.iter().map(|c| c.value).collect();
-        core + mixed_duffs - mixed_move_brings(&mixed)
+        core + mixed_duffs - mixed_brings
     };
     let duffs = total_duffs.saturating_sub(fee_duffs);
     if duffs < floor {

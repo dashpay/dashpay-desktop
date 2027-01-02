@@ -1395,7 +1395,7 @@ fn mixed_shield_max_takes_the_drain_and_pays_a_pool_fee_per_shield() {
 }
 
 /// The mixed leg is refused as the drain refuses it: a held or an
-/// unconfirmed CoinJoin coin, a leg below the floor. Too many coins is no
+/// unconfirmed CoinJoin coin. Too many coins is no
 /// refusal: "Move mixed coins" combines them first.
 #[test]
 fn mixed_shield_max_is_refused_as_the_drain_is() {
@@ -1416,7 +1416,6 @@ fn mixed_shield_max_is_refused_as_the_drain_is() {
             vec![drained(0, 4_000_000), unconfirmed],
             "shielded.coins_unconfirmed",
         ),
-        (vec![drained(0, 10_000)], "shielded.below_minimum"),
     ];
     for (drain, refused) in cases {
         *lib.drain.lock().unwrap() = drain;
@@ -1431,6 +1430,128 @@ fn mixed_shield_max_is_refused_as_the_drain_is() {
     let many = mixed_quote_of(&fx, &lib).unwrap();
     assert_eq!(many.max.unwrap().mixed_duffs, 60_000_000);
     drop(fx.s.coinjoin.claim_sweep(fx.wallet).unwrap());
+}
+
+/// Coins that could not pay for their own move to Shielded, all rounds of combining
+/// counted, stay in CoinJoin, and the rest is quoted as if they weren't there. Alone
+/// they are refused before the first of those rounds.
+#[test]
+fn a_mixed_leg_that_pays_for_no_lock_stays() {
+    let fx = Fixture::new(0);
+    let lib = maxer(&fx, account());
+    let without = quote_of(&fx, &lib).unwrap();
+    let least = crate::platform::shield_drain::drain_floor(pool_fee());
+    let pays = |value: u64, n: usize| core_max::mixed_move_brings(&vec![value; n], least).is_some();
+    for n in [1, 50, 51, 500, 501] {
+        let enough = (14_901..1_000_000).find(|v| pays(*v, n)).unwrap();
+        for (value, goes) in [(enough - 1, false), (enough, true)] {
+            let case = format!("{n} coins of {value}");
+            let coins: Vec<DrainCoin> = (0..n as u32).map(|i| drained(i, value)).collect();
+            *lib.drain.lock().unwrap() = coins;
+            let both = mixed_quote_of(&fx, &lib).unwrap();
+            let sum = n as u64 * value;
+            let (max, plain) = (both.max.unwrap(), without.max.unwrap());
+            assert_eq!(max.mixed_duffs, if goes { sum } else { 0 }, "{case}");
+            if !goes {
+                assert_eq!(
+                    (both.duffs, both.fee_duffs),
+                    (without.duffs, without.fee_duffs)
+                );
+                assert_eq!(both.pool_fee_credits, pool_fee(), "{case}");
+                assert_eq!(max.left_duffs, plain.left_duffs, "{case}");
+            }
+            *lib.core.lock().unwrap() = CoreCoins::default();
+            let alone = mixed_quote_of(&fx, &lib);
+            let code = alone.as_ref().err().map(ShieldedError::code);
+            assert_eq!(code, (!goes).then_some("shielded.below_minimum"), "{case}");
+            *lib.core.lock().unwrap() = account();
+        }
+    }
+}
+
+/// A Dash leg too small for a move of its own is not promised with the mixed one.
+#[test]
+fn a_dash_leg_that_pays_for_no_lock_stays() {
+    let coins = vec![bip44(0, 30_000), mixed_coin(0, 40_000_000)];
+    let read = CoreCoins {
+        coins,
+        ..CoreCoins::default()
+    };
+    let plan = core_max::plan(read, 10_000, None).unwrap();
+    assert_eq!(
+        plan.duffs,
+        40_000_000 - crate::fees::asset_lock_drain_fee(1)
+    );
+    assert_eq!(
+        (plan.max.mixed_duffs, plan.max.left_duffs),
+        (40_000_000, 30_000)
+    );
+    assert_eq!(plan.max.inputs, 1);
+}
+
+/// Whatever a round of combining is paid for, the last lock can follow, and brings
+/// what was said.
+#[test]
+fn whatever_is_combined_its_last_lock_can_follow() {
+    let least = crate::platform::shield_drain::drain_floor(pool_fee());
+    let mut seed = 3u64;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let mut met = [0; 2];
+    for _ in 0..3_000 {
+        let more = [10, 1_000][next(2) as usize];
+        let n = 51 + next(more);
+        let most = [500, 1_500, 20_000][next(3) as usize];
+        let mut coins: Vec<u64> = (0..n).map(|_| 14_700 + next(most)).collect();
+        let said = core_max::mixed_move_brings(&coins, least);
+        met[usize::from(said.is_some())] += 1;
+        let Some(said) = said else { continue };
+        loop {
+            coins.retain(|v| *v > crate::fees::LOCK_INPUT_FEE);
+            let planned: Vec<DrainCoin> = (0..).zip(&coins).map(|(i, v)| drained(i, *v)).collect();
+            match crate::platform::shield_drain::plan_of(&planned, pool_fee()) {
+                Ok(quote) => break assert_eq!(quote.duffs, said, "{coins:?}"),
+                Err(ShieldedError::TooManyInputs { .. }) => {}
+                Err(refused) => panic!("{refused:?} {coins:?}"),
+            }
+            let round = dw_coinjoin::recovery::plan_consolidation(
+                &coins,
+                crate::coinjoin::FEE_PER_KB,
+                dw_coinjoin::recovery::SWEEP_MAX_INPUTS,
+            );
+            coins = round.iter().map(|c| c.amount).collect();
+        }
+    }
+    assert!(met.iter().all(|n| *n > 100), "both are met: {met:?}");
+}
+
+/// The sweep of a Max to Platform is paid for only where its lock can follow.
+#[test]
+fn whatever_a_swept_max_sweeps_its_lock_can_follow() {
+    let mut seed = 7u64;
+    let mut next = |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let mut met = [0; 2];
+    for _ in 0..3_000 {
+        let core: Vec<u64> = (0..next(3)).map(|_| 14_901 + next(40_000)).collect();
+        let most = [1_500, 20_000][next(2) as usize];
+        let mixed: Vec<u64> = (0..1 + next(120)).map(|_| 14_700 + next(most)).collect();
+        let floor = 1 + next(60_000);
+        let plan = swept_plan(&core, &mixed, floor);
+        met[usize::from(plan.is_ok())] += 1;
+        let Ok(plan) = plan else { continue };
+        assert!(plan.duffs >= floor);
+        assert_eq!(
+            plan.duffs,
+            in_two_steps(&core, &mixed),
+            "{core:?} {mixed:?}"
+        );
+    }
+    assert!(met.iter().all(|n| *n > 100), "both are met: {met:?}");
 }
 
 #[test]

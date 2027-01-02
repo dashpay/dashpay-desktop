@@ -749,6 +749,12 @@ heldFromMixing: number,
  */
 heldReturnable: number,
 /**
+ * What a payment from the Dash wallet gains once all Dash in the CoinJoin
+ * account is back there, after the fees: a locked, held or unconfirmed coin
+ * counts as if it were free.
+ */
+coinjoinArrives: number,
+/**
  * What mixing could still use of the confirmed, unlocked plain coins:
  * the most a target raise can take from the Dash wallet. Dust,
  * collateral-sized coins and coins off the BIP44 account are not in it.

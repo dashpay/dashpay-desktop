@@ -324,6 +324,10 @@ pub struct CoinJoinBalances {
     pub held_from_mixing: u64,
     /// Of `held_from_mixing`, what "Return to Core" can recover.
     pub held_returnable: u64,
+    /// What a payment from the Dash wallet gains once all Dash in the CoinJoin
+    /// account is back there, after the fees: a locked, held or unconfirmed coin
+    /// counts as if it were free.
+    pub coinjoin_arrives: u64,
     /// What mixing could still use of the confirmed, unlocked plain coins:
     /// the most a target raise can take from the Dash wallet. Dust,
     /// collateral-sized coins and coins off the BIP44 account are not in it.
@@ -346,6 +350,7 @@ impl From<EngineBalances> for CoinJoinBalances {
             coinjoin_movable,
             held_from_mixing,
             held_returnable,
+            coinjoin_arrives,
             plain_mixable,
         } = b;
         CoinJoinBalances {
@@ -362,6 +367,7 @@ impl From<EngineBalances> for CoinJoinBalances {
             coinjoin_movable,
             held_from_mixing,
             held_returnable,
+            coinjoin_arrives,
             plain_mixable,
         }
     }

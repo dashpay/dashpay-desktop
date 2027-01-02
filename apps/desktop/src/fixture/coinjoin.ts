@@ -147,6 +147,7 @@ export function coinjoinStatusOf(world: World, w: FixtureWallet): CoinJoinStatus
       coinjoinMovable: movedSum(free()),
       heldFromMixing: coinsSum(held(SHOWN_MIN_COIN)),
       heldReturnable: movedSum(held()),
+      coinjoinArrives: sweepChunks(coinJoinAccount(w, world).filter((u) => !u.dustLocked && u.excluded === null && u.amount > SWEEP_MIN_COIN), "wallet").reduce((n, c) => n + Math.max(0, c.chunk.amount - LOCK_INPUT_FEE), 0),
       plainMixable,
     },
     progress: m.progress,
@@ -221,6 +222,9 @@ export const mixerBusy = (world: World, walletId: string) => (world.coinjoin.mix
 /** The most coins one shield lock spends (`MAX_LOCK_INPUTS`): a consolidation pays for itself only above it. */
 export const SHIELD_LOCK_INPUTS = 50;
 
+/** The least a lock for Shielded has to bring: one that leaves a credit after the pool's fee (`drain_floor`). */
+export const SHIELD_LOCK_FLOOR = 10_001;
+
 /** Where a sweep's chunks go: a fresh wallet address ("Move mixed coins"), the CoinJoin account itself
  * (the consolidation round before a move to Shielded), or Return to Core for held coins. */
 type SweepTarget = "wallet" | "coinjoin" | "return";
@@ -259,13 +263,16 @@ function sweepChunks(coins: Utxo[], target: SweepTarget): { coins: Utxo[]; chunk
 
 const coinsSum = (coins: Utxo[]) => coins.reduce((n, u) => n + u.amount, 0);
 
-/** What a move of `coins` to Shielded brings (core_max.rs `mixed_move_brings`): more than one lock takes are combined
- * first, and what costs the lock as much as it brings stays. */
-export function mixedMoveBrings(coins: Utxo[]): number {
+/** What a move of `coins` to Shielded brings (core_max.rs `mixed_move_brings`), `null` under `floor`: more than one lock
+ * takes are combined first, and what costs the lock as much as it brings stays. */
+export function mixedMoveBrings(coins: Utxo[], floor = SHIELD_LOCK_FLOOR): number | null {
   const taken = coins.filter((u) => u.amount > LOCK_INPUT_FEE);
-  if (taken.length === 0) return 0;
-  if (taken.length <= SHIELD_LOCK_INPUTS) return Math.max(0, coinsSum(taken) - drainFee(taken.length));
-  return mixedMoveBrings(sweepChunks(taken, "coinjoin").map((c) => ({ ...c.coins[0], amount: c.chunk.amount })));
+  if (taken.length > SHIELD_LOCK_INPUTS) {
+    const round = sweepChunks(taken, "coinjoin");
+    return round.length === 0 ? null : mixedMoveBrings(round.map((c) => ({ ...c.coins[0], amount: c.chunk.amount })), floor);
+  }
+  const brings = coinsSum(taken) - drainFee(taken.length);
+  return brings >= floor ? brings : null;
 }
 
 interface CoinJoinDeps {
@@ -284,9 +291,9 @@ function sweepPlanOf(world: World, w: FixtureWallet, target: SweepTarget) {
   const unconfirmed = account.length - coins.length;
   let chunks = sweepChunks(coins, target);
   // A consolidation pays for itself only when the drain needs it: more coins than one shield lock
-  // takes, and fewer coins after it.
+  // takes, and fewer coins after it, and when what is left pays for its own move.
   const taken = chunks.reduce((n, c) => n + c.coins.length, 0);
-  if (target === "coinjoin" && (taken <= SHIELD_LOCK_INPUTS || chunks.length >= taken)) chunks = [];
+  if (target === "coinjoin" && (taken <= SHIELD_LOCK_INPUTS || chunks.length >= taken || mixedMoveBrings(coins) === null)) chunks = [];
   if (chunks.length === 0) throw fail("coinjoin.nothing_to_move", "fixture: the CoinJoin account has nothing to sweep");
   const swept = chunks.flatMap((c) => c.coins);
   const fullyMixed = swept.filter((u) => (u.coinjoinRounds ?? 0) >= world.coinjoin.settings.rounds).reduce((n, u) => n + u.amount, 0);

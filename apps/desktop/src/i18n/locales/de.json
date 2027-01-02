@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "Dein CoinJoin-Guthaben wird von dieser Übertragung getrennt gehalten.",
   "transfer.mixedIntro": "Übertrage die Coins, die diese Wallet aus CoinJoin verschieben kann.",
   "transfer.mixedMoves": "Nimmt das gesamte CoinJoin-Guthaben von {amount}, auch Coins, die noch gemischt werden. Die Gebühr wird davon abgezogen.",
+  "transfer.mixedStay": "Deine gemischten Coins bleiben im CoinJoin-Guthaben: Sie sind zu wenig wert, um ihre eigene Verschiebung zu bezahlen.",
   "transfer.mixedToPlatform": "Verschiebe dein CoinJoin-Guthaben in deine Dash-Wallet, bevor du es zu Platform überträgst.",
   "transfer.mixedUnavailable": "Gerade können keine CoinJoin-Coins in dieses Guthaben verschoben werden.",
   "transfer.moreThanBalance": "Mehr als dein Guthaben – {pool} ({amount})",

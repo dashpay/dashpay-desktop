@@ -3540,3 +3540,229 @@ fn a_collateral_is_made_only_where_mixing_follows() {
     let (made, _) = first_pass_with(&[45_000], &[150_000], &[100_001; 9]);
     assert_eq!(made, Some(vec![11_200; 2]), "room for one more");
 }
+
+/// Wallets a pass of mixing reads, and what it made of each.
+struct Passes {
+    f: Fixture,
+    dash: super::MixViewCoin,
+    mixing: super::MixViewCoin,
+    seen: HashSet<String>,
+    made: u32,
+}
+
+impl Passes {
+    fn new(settings: super::CoinJoinSettings) -> Self {
+        let f = fixture(false);
+        (f.engine.block_on(f.session.set_coinjoin_settings(settings))).unwrap();
+        f.credit(1, COIN);
+        f.credit_coinjoin(2, COIN);
+        let view = f
+            .engine
+            .block_on(f.session.read_mix_view(f.wallet))
+            .unwrap();
+        let of = |mixing: bool| {
+            let mut coins = view.coins.iter();
+            coins
+                .find(|c| c.coin.coinjoin_account == mixing)
+                .unwrap()
+                .clone()
+        };
+        let (dash, mixing) = (of(false), of(true));
+        f.session.coinjoin.sweep_hooks.lock().unwrap().pass_runs = true;
+        f.session.coinjoin.mixers().entry(f.wallet).or_default();
+        (f.session.coinjoin.v24_seen).store(true, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            f,
+            dash,
+            mixing,
+            seen: HashSet::new(),
+            made: 0,
+        }
+    }
+
+    fn coin_at(
+        &self,
+        outpoint: OutPoint,
+        value: u64,
+        script: dashcore::ScriptBuf,
+    ) -> super::MixViewCoin {
+        let path = path_of(&self.f, &script);
+        let mixing = is_coinjoin_path(&path, dashcore::Network::Regtest);
+        let mut c = match mixing {
+            true => self.mixing.clone(),
+            false => self.dash.clone(),
+        };
+        let utxo = &mut c.coin.utxo;
+        utxo.address = dashcore::Address::from_script(&script, dashcore::Network::Regtest).unwrap();
+        (utxo.outpoint, utxo.txout) = (
+            outpoint,
+            dashcore::TxOut {
+                value,
+                script_pubkey: script,
+            },
+        );
+        c.coin.counted_denomination = mixing && dw_coinjoin::denoms::is_denominated(value);
+        c.rounds = match c.coin.counted_denomination {
+            true => 0,
+            false => super::rounds::ROUNDS_NOT_DENOMINATED,
+        };
+        (c.path, c.fully_mixed) = (Some(path), false);
+        c
+    }
+
+    fn coin(&mut self, value: u64, script: &dashcore::ScriptBuf) -> super::MixViewCoin {
+        self.made += 1;
+        let mut txid = [7; 32];
+        txid[..4].copy_from_slice(&self.made.to_le_bytes());
+        let outpoint = OutPoint::new(Txid::from_byte_array(txid), 0);
+        self.coin_at(outpoint, value, script.clone())
+    }
+
+    /// One pass over `coins`, or only its collateral: what it sent, and its status.
+    fn run(
+        &mut self,
+        coins: &[super::MixViewCoin],
+        collateral: bool,
+    ) -> (Option<Transaction>, Option<super::StatusCode>) {
+        let (session, wallet) = (Arc::clone(&self.f.session), self.f.wallet);
+        session.coinjoin.sweep_hooks.lock().unwrap().pass_coins = Some(coins.to_vec());
+        let fresh = |m: &mut super::Mixer| (m.status, m.last_success_height) = (None, 0);
+        fresh(session.coinjoin.mixers().get_mut(&wallet).unwrap());
+        *session.hand_over.library_says.lock().unwrap() = Some(Ok(()));
+        let scope = dw_appdb::local_scope(&wallet.to_string());
+        let s = Arc::clone(&session);
+        let pass = session.on_runtime(async move {
+            match collateral {
+                true => s.makes_collaterals(wallet).await.map(drop)?,
+                false => s.auto_denominate(wallet).await?,
+            }
+            (s.appdb_op(move |db| db.settings_with_prefix(&scope, "coinjoin.sweep_out."))).await
+        });
+        let rows = self.f.engine.block_on(pass).unwrap();
+        let mut new = rows
+            .into_iter()
+            .filter(|(k, _)| self.seen.insert(k.clone()));
+        let tx = new
+            .next()
+            .map(|(k, v)| super::SweepOut::decode(&k, &v).unwrap().tx);
+        assert!(new.next().is_none(), "one transaction a pass");
+        drop(new);
+        (tx, session.coinjoin.mixers()[&wallet].status)
+    }
+
+    /// `coins` once `tx` is in a block.
+    fn mined(&self, coins: &[super::MixViewCoin], tx: &Transaction) -> Vec<super::MixViewCoin> {
+        let spent: HashSet<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+        let kept = coins
+            .iter()
+            .filter(|c| !spent.contains(&c.coin.utxo.outpoint));
+        let made = (0..).zip(&tx.output).map(|(n, o)| {
+            self.coin_at(
+                OutPoint::new(tx.txid(), n),
+                o.value,
+                o.script_pubkey.clone(),
+            )
+        });
+        kept.cloned().chain(made).collect()
+    }
+}
+
+/// The fee of a collateral, and of denominations, is paid only where the pass after it
+/// makes denominations or looks for a queue, and a pass that pays for none would find
+/// neither: for random wallets, with the real pass as what says so.
+#[test]
+fn what_a_pass_pays_for_is_what_the_next_one_goes_on_with() {
+    use dw_coinjoin::denoms::{DENOMINATIONS, SMALLEST_DENOMINATION, is_denominated};
+    let settings = |f: &Fixture| super::CoinJoinSettings {
+        enabled: true,
+        target_amount_dash: 2,
+        ..f.session.coinjoin_settings().unwrap()
+    };
+    let mut p = Passes::new(settings(&fixture(false)));
+    let scripts = [0, 1, 2].map(|_| {
+        let (s, w) = (Arc::clone(&p.f.session), p.f.wallet);
+        let address = (p.f.session).on_runtime(async move {
+            let wallet = s.wallet(&w).await?;
+            Ok(wallet.core().next_change_address_for_account(0).await?)
+        });
+        p.f.engine.block_on(address).unwrap().script_pubkey()
+    });
+    let mixing = {
+        let (s, w) = (Arc::clone(&p.f.session), p.f.wallet);
+        let made = (p.f.session)
+            .on_runtime(async move { s.reserve_coinjoin_addresses(w, 60, false).await });
+        p.f.engine.block_on(made).unwrap()
+    };
+    let mut seed = 11u64;
+    let mut next = |below: u64| {
+        seed = (seed.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let goes_on = |tx: &Option<Transaction>, status| {
+        let made = |tx: &Transaction| tx.output.iter().any(|o| is_denominated(o.value));
+        tx.as_ref().is_some_and(made) || status == Some(super::StatusCode::NoRandomMasternode)
+    };
+    let mut met = [0; 4];
+    for _ in 0..400 {
+        let mut coins = Vec::new();
+        for _ in 0..next(4) {
+            let script = &scripts[next(3) as usize];
+            coins.push(p.coin(10_001 + next(190_000), script));
+        }
+        let mut at = mixing.iter().map(|a| a.script_pubkey());
+        let mut add = |p: &mut Passes, n: u64, value: u64, mixed: bool, locked: bool| {
+            for _ in 0..n {
+                let mut c = p.coin(value, &at.next().unwrap());
+                (c.rounds, c.fully_mixed) = if mixed { (16, true) } else { (1, false) };
+                c.coin.user_locked = locked;
+                coins.push(c);
+            }
+        };
+        // Around the 25 a conversion needs at the goal of 50.
+        if next(3) == 0 {
+            add(&mut p, 23 + next(4), SMALLEST_DENOMINATION, true, false);
+        }
+        // 0.5 DASH is still to be mixed.
+        if next(3) == 0 {
+            add(&mut p, 15, DENOMINATIONS[2], true, false);
+        }
+        if next(2) == 0 {
+            let value = DENOMINATIONS[next(5) as usize];
+            add(&mut p, 1, value, false, next(3) == 0);
+        }
+        let values: Vec<_> = (coins.iter())
+            .map(|c| {
+                (
+                    c.value(),
+                    c.coin.coinjoin_account,
+                    c.fully_mixed,
+                    c.coin.user_locked,
+                )
+            })
+            .collect();
+        let (tx, status) = p.run(&coins, false);
+        let Some(tx) = tx else {
+            let free = super::anonymizable_balance(&coins, dashcore::Network::Regtest, false);
+            let enough = free >= dw_coinjoin::planner::min_value_to_mix(false);
+            if status == Some(super::StatusCode::NotEnoughFunds)
+                && enough
+                && let (Some(tx), _) = p.run(&coins, true)
+            {
+                let after = p.mined(&coins, &tx);
+                let (tx, status) = p.run(&after, false);
+                assert!(!goes_on(&tx, status), "it could have gone on: {values:?}");
+                met[0] += 1;
+            }
+            continue;
+        };
+        let denominates = tx.output.iter().any(|o| is_denominated(o.value));
+        let after = p.mined(&coins, &tx);
+        let (next_tx, status) = p.run(&after, false);
+        assert!(
+            goes_on(&next_tx, status),
+            "paid for nothing: {status:?} {values:?}"
+        );
+        met[1 + usize::from(denominates) + 2 * usize::from(next_tx.is_some() && !denominates)] += 1;
+    }
+    assert!(met.iter().all(|n| *n > 5), "each is met: {met:?}");
+}

@@ -35,8 +35,11 @@ const coinJoinEvents = (seen: AppEvent[]) => seen.filter((e) => e.kind === "coin
 describe("fixture CoinJoin", () => {
   it("prices a move to Shielded as the engine does: more coins than one lock takes are combined first", () => {
     const coin = fixture.world.wallets[0].coins[0];
-    const fee = (n: number) => n * 1_000_010 - mixedMoveBrings(Array.from({ length: n }, () => ({ ...coin, amount: 1_000_010 })));
+    const fee = (n: number) => n * 1_000_010 - (mixedMoveBrings(Array.from({ length: n }, () => ({ ...coin, amount: 1_000_010 }))) ?? 0);
     expect([0, 1, 50, 51, 120, 501].map(fee)).toEqual([0, 23_000, 753_100, 782_200, 1_803_400, 7_461_500]);
+    // 51 coins of 15,300 are combined for 759,200 duffs, and the 21,100 left pay for no lock.
+    const small = (amount: number) => mixedMoveBrings(Array.from({ length: 51 }, () => ({ ...coin, amount })));
+    expect([15_300, 15_533, 15_534].map(small)).toEqual([null, null, 10_034]);
     // What the lock leaves out isn't combined for it either: no second transaction.
     const big = Array.from({ length: 500 }, () => ({ ...coin, amount: 1_000_010 }));
     expect(mixedMoveBrings([...big, { ...coin, amount: 14_900 }])).toBe(mixedMoveBrings(big));

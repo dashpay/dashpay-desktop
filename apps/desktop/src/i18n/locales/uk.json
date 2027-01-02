@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "Ваші кошти CoinJoin не входять у цей переказ.",
   "transfer.mixedIntro": "Перекажіть монети, які цей гаманець може перемістити з CoinJoin.",
   "transfer.mixedMoves": "Переміщує всі {amount} у CoinJoin, включно з монетами, що ще змішуються. Комісію віднімають з цієї суми.",
+  "transfer.mixedStay": "Ваші змішані монети залишаються на балансі CoinJoin: вони варті надто мало, щоб оплатити їх переміщення.",
   "transfer.mixedToPlatform": "Перш ніж переказувати в Platform, перемістіть кошти CoinJoin у гаманець Dash.",
   "transfer.mixedUnavailable": "Зараз жодну монету CoinJoin не можна перемістити на цей баланс.",
   "transfer.moreThanBalance": "Більше за баланс ({pool}: {amount})",

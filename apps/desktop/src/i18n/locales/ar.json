@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "أموال CoinJoin الخاصة بك مفصولة عن هذا التحويل.",
   "transfer.mixedIntro": "حوّل العملات التي تستطيع هذه المحفظة نقلها من CoinJoin.",
   "transfer.mixedMoves": "يأخذ كل مبلغ {amount} في CoinJoin، بما فيه العملات التي لا تزال قيد الخلط. تُخصم الرسوم منه.",
+  "transfer.mixedStay": "تبقى عملاتك المخلوطة في رصيد CoinJoin: قيمتها أقل من أن تغطي تكلفة نقلها.",
   "transfer.mixedToPlatform": "انقل أموال CoinJoin إلى محفظة Dash قبل التحويل إلى Platform.",
   "transfer.mixedUnavailable": "لا يمكن نقل أي عملات CoinJoin إلى هذا الرصيد حاليًا.",
   "transfer.moreThanBalance": "أكثر من رصيد «{pool}» لديك ({amount})",

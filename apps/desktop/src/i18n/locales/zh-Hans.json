@@ -8257,6 +8257,7 @@
   "transfer.mixedCore": "您的 CoinJoin 资金不参与这次划转。",
   "transfer.mixedIntro": "划转此钱包可以从 CoinJoin 中移出的币。",
   "transfer.mixedMoves": "划转 CoinJoin 中的全部 {amount}，包括仍在混币中的币。手续费从中扣除。",
+  "transfer.mixedStay": "您已混币的币会保留在 CoinJoin 中：其价值太低，不足以支付划转它们的费用。",
   "transfer.mixedToPlatform": "划转到 Platform 之前，请先将 CoinJoin 资金划转到您的 Dash 钱包。",
   "transfer.mixedUnavailable": "目前没有 CoinJoin 币可以划转到此余额。",
   "transfer.moreThanBalance": "超过您的余额（{pool}：{amount}）",

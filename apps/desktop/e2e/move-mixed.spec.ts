@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { seriousAxeViolations } from "./axe";
-import { authorize, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, oneCoinJoinCoin, openTransfer, trackPageErrors, type Theme } from "./helpers";
+import { authorize, coinJoinCoins, fixtureUrl, fontsReady, FUNCTIONAL_THEMES, oneCoinJoinCoin, openTransfer, trackPageErrors, type Theme } from "./helpers";
 import { FIXTURE_PASSPHRASE } from "../src/fixture/scenarios";
 
 // "Move mixed coins" (IOS-057) on the fixture backend: the card on the CoinJoin
@@ -356,3 +356,24 @@ for (const [route, go] of [["coreToShielded", "shielded-go"], ["coreToPlatform",
       await expect(page.getByTestId(go)).toBeEnabled();
       await expect(page.getByTestId("move-mixed-sheet")).toHaveCount(0);
     });
+
+// 51 coins of 15,300 duffs are combined before a move to Shielded, and what that leaves pays for no lock: Max names the
+// Dash wallet's coins alone and says why the mixed ones stay. To Platform they go along, in the one lock both share.
+for (const [route, go, stays] of [["coreToShielded", "shielded-go", true], ["coreToPlatform", "platform-fund-go", false]] as const)
+  test(`Max of ${route} with mixed coins that pay for no move of their own`, async ({ page }) => {
+    await page.goto(fixtureUrl("coinjoin-move", "light"));
+    await page.getByTestId("toolbar").waitFor();
+    await coinJoinCoins(page, 15_300, 51);
+    await openTransfer(page, route);
+    await page.getByTestId("transfer-include-mixed").check();
+    const note = page.getByTestId("transfer-include-mixed-note");
+    const reason = "Your mixed coins stay in CoinJoin: they're worth too little to pay for their move.";
+    await expect(note).not.toContainText(reason);
+    await page.getByTestId("transfer-max").click();
+    await expect(page.getByTestId("transfer-amount")).not.toHaveValue("");
+    if (!stays) return expect(note).not.toContainText(reason);
+    await expect(note).toContainText(reason);
+    await page.getByTestId("transfer-continue").click();
+    await expect(page.getByTestId(go)).toBeEnabled();
+    await expect(page.getByTestId("move-mixed-sheet")).toHaveCount(0);
+  });
