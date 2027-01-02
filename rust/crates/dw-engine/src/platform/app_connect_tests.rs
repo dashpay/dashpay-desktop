@@ -10168,11 +10168,11 @@ fn an_approval_and_a_transfer_of_unknown_outcome_wait_ten_minutes_for_each_other
     }
 }
 
-/// After the ten minutes a transfer shares the approval's nonce. Whichever arrives first
-/// runs alone, and the other is told as it is: a transfer that ran leaves the app
-/// unconnected until it is approved again at the next nonce, and where the keys came first
-/// the transfer didn't run, the next one goes, and approving again only reads the keys.
-/// Mutants: say that the transfer went through; sign the approval again.
+/// After the ten minutes a transfer shares the approval's nonce, still the next one.
+/// Whichever arrives first runs alone, and the other is told as it is: a transfer that ran
+/// leaves the app unconnected until it is approved again at the next nonce, and where the
+/// keys came first the transfer didn't run, the next one goes, and approving again only
+/// reads the keys. Mutants: say that the transfer went through; sign the approval again.
 #[test]
 fn of_an_approval_and_a_transfer_at_one_nonce_one_runs_and_the_other_is_told() {
     // The transfer runs.

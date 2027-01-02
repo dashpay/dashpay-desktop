@@ -30,8 +30,7 @@ const PREFIX: &str = dw_appdb::UNCONFIRMED_PREFIX;
 /// The version of [`StoredRow`].
 const UNCONFIRMED_VERSION: u8 = 1;
 
-/// How long another change of the identity waits for a write to arrive before it
-/// takes its nonce.
+/// How long another change of the identity waits for a write to arrive.
 pub(super) const WAIT_SECS: u64 = 10 * 60;
 
 /// How old an answer of Platform can be at most.

@@ -1501,8 +1501,9 @@ fn recent_withdrawals_of_a_wallet_gone_from_the_manager_do_not_panic() {
 }
 
 /// A withdrawal waits ten minutes for a change of the keys of unknown outcome, its approval
-/// unused, then takes its nonce, as it does whatever a request kept in DashPay Sign holds:
-/// only one write at a nonce can execute. Mutants: don't wait; sign past them.
+/// unused, then takes the next nonce, here that one, as it does whatever a request kept in
+/// DashPay Sign holds: only one write at a nonce can execute. Mutants: don't wait; sign past
+/// them.
 #[test]
 fn a_withdrawal_takes_the_next_nonce_once_no_key_change_may_arrive_there() {
     use super::super::app_sign::HeldNonce;
