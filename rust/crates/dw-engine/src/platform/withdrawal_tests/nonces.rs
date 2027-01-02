@@ -60,7 +60,7 @@ impl Sim {
     fn open(&self) -> Vec<u64> {
         let state = self.w.net.state();
         (self.flights.iter().map(Flight::nonce))
-            .filter(|n| takes(state, *n, id(ME)))
+            .filter(|n| nonce_after(state, *n).is_some())
             .collect()
     }
 
@@ -175,7 +175,7 @@ impl Sim {
     fn execute(&mut self, n: usize) {
         let flight = self.flights.remove(n);
         let nonce = flight.nonce();
-        if !executes(self.w.net.state(), nonce, id(ME)) {
+        if nonce_after(self.w.net.state(), nonce).is_none() {
             return;
         }
         let request = match flight {
@@ -396,7 +396,7 @@ fn enabling_keys_adds_no_charge_in_any_order_of_writes() {
                             .chain(kept.as_ref().map(|k| k.nonce))
                             .collect();
                         known.retain(|(_, k)| held.contains(k));
-                        known.retain(|(_, k)| *k > tip || takes(state, *k, id(ME)));
+                        known.retain(|(_, k)| *k > tip || nonce_after(state, *k).is_some());
                         let beside = known.iter().any(|(r, _)| r == revision);
                         let adds = known.iter().all(|(_, k)| k != nonce);
                         assert!(!(beside && adds), "seed {seed}: {nonce} beside {known:?}");
