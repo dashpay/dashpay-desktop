@@ -49,6 +49,23 @@ impl Wallet {
         }
     }
 
+    /// What a payment to [`FOREIGN`] asks about now, whether or not it has coins yet.
+    fn assert_asked_now(&self, of: &[&Transaction], when: &str) {
+        let to = crate::send::l1_address(FOREIGN, dashcore::Network::Regtest).unwrap();
+        let to = crate::platform::abandoned_payment::To {
+            addresses: vec![to],
+            ..Default::default()
+        };
+        let (session, wallet) = (self.session(), self.id);
+        let asked = self.engine.block_on(async move {
+            let none = Default::default();
+            crate::platform::abandoned_payment::standing(&session, wallet, &to, &none).await
+        });
+        let asked: Vec<String> = asked.unwrap().into_iter().map(|a| a.txid).collect();
+        let want: Vec<String> = of.iter().map(|tx| tx.txid().to_string()).collect();
+        assert_eq!(asked, want, "{when}");
+    }
+
     /// A peer that `tx` was not sent to announces it.
     fn answers(&self, tx: &Transaction) {
         let answer = dash_spv::SyncEvent::TransactionBroadcastResult {
@@ -253,6 +270,17 @@ impl Wallet {
         self.headers_have_another_last_block();
     }
 
+    /// The headers of the chain as it is are saved for the next start.
+    fn saves_headers(&self) {
+        let chain: Vec<_> = (FUNDED_AT..=self.tip.get())
+            .map(|height| {
+                let block = super::super::block_with(self.block(height));
+                (height, block.block_hash(), block.header.time)
+            })
+            .collect();
+        crate::chain_gaps::tests::write_headers_of(self.session().data_dir(), &chain);
+    }
+
     fn headers_have_another_last_block(&self) {
         let (session, there) = (
             self.session(),
@@ -338,7 +366,7 @@ fn an_answer_counts_once_it_follows_the_replaced_block() {
                 wallet.start();
             }
             wallet.stands(&first, false, false, &when);
-            wallet.assert_lists(1, &[&first], &format!("{when}: replaced"));
+            wallet.assert_asked_now(&[&first], &format!("{when}: replaced"));
             let mark = format!("{}{}", crate::fork_marks::FORK_MARK_PREFIX, first.txid());
             assert_eq!(
                 wallet.setting(&mark).is_some(),
@@ -346,38 +374,35 @@ fn an_answer_counts_once_it_follows_the_replaced_block() {
                 "{when}: only a record has a mark"
             );
             wallet.answers(&first);
-            wallet.assert_lists(1, &[], &format!("{when}: answered since"));
+            wallet.assert_asked_now(&[], &format!("{when}: answered since"));
             for _ in 0..2 {
                 wallet.start();
                 wallet.taken_back(&first, true, &when);
-                wallet.assert_lists(1, &[], &format!("{when}: after a start"));
+                wallet.assert_asked_now(&[], &format!("{when}: after a start"));
             }
         }
     }
 }
 
-/// The headers show it, a peer takes the payment, and only then the sync follows: that
-/// asks at most once more, and the answer after it counts, also after a start.
+/// The headers show it, a peer takes the payment, and only then the sync follows: the
+/// answer still counts, also after a start.
 #[test]
-fn an_answer_before_the_sync_follows_asks_at_most_once_more() {
+fn an_answer_before_the_sync_follows_still_counts() {
     for change in [true, false] {
         let when = format!("change {change}");
         let wallet = Wallet::new();
         let first = wallet.mined_after_a_start(change);
         wallet.headers_replace_the_last_block();
         wallet.stands(&first, false, false, &when);
-        wallet.assert_lists(1, &[&first], &format!("{when}: the headers show it"));
+        wallet.assert_asked_now(&[&first], &format!("{when}: the headers show it"));
         wallet.answers(&first);
-        wallet.assert_lists(1, &[], &format!("{when}: answered"));
+        wallet.assert_asked_now(&[], &format!("{when}: answered"));
         wallet.replaces_the_last_block();
-        wallet.taken_back(&first, change, &when);
-        let asks: &[&Transaction] = if change { &[] } else { &[&first] };
-        wallet.assert_lists(1, asks, &format!("{when}: the sync follows"));
-        wallet.answers(&first);
-        wallet.assert_lists(1, &[], &format!("{when}: answered since"));
+        wallet.stands(&first, false, true, &when);
+        wallet.assert_asked_now(&[], &format!("{when}: the sync follows"));
         wallet.start();
         wallet.stands(&first, false, true, &when);
-        wallet.assert_lists(1, &[], &format!("{when}: after a start"));
+        wallet.assert_asked_now(&[], &format!("{when}: after a start"));
     }
 }
 
@@ -393,18 +418,19 @@ fn a_payment_found_in_another_block_ends_the_question_by_itself() {
             if headers {
                 wallet.headers_replace_the_last_block();
                 wallet.stands(&first, false, false, &when);
-                wallet.assert_lists(1, &[&first], &format!("{when}: the headers show it"));
+                wallet.assert_asked_now(&[&first], &format!("{when}: the headers show it"));
             }
             wallet.replaces_the_last_block();
-            wallet.taken_back(&first, false, &when);
-            wallet.assert_lists(1, &[&first], &format!("{when}: in no block"));
+            wallet.stands(&first, false, false, &when);
+            wallet.assert_asked_now(&[&first], &format!("{when}: in no block"));
             wallet.in_the_next_block(&first);
             wallet.scan();
             wallet.stands(&first, true, false, &when);
-            wallet.assert_lists(1, &[], &format!("{when}: in another block"));
+            wallet.assert_asked_now(&[], &format!("{when}: in another block"));
+            wallet.saves_headers();
             wallet.start();
             wallet.stands(&first, true, false, &when);
-            wallet.assert_lists(1, &[], &format!("{when}: after a start"));
+            wallet.assert_asked_now(&[], &format!("{when}: after a start"));
         }
     }
 }
@@ -687,6 +713,11 @@ fn saves(wallet: &Wallet) -> std::path::PathBuf {
 
 fn removes_and_restores(wallet: &Wallet, file: std::path::PathBuf) {
     let (engine, id, session) = (&wallet.engine, wallet.id, wallet.session());
+    // The copy that a removal keeps is named by the second: a second removal finds none.
+    let kept = session.data_dir().join("backups/auto");
+    if kept.exists() {
+        std::fs::remove_dir_all(kept).unwrap();
+    }
     let wipe = (session.vault())
         .authorize(GrantPurpose::Wipe, Some(&id.0), Credential::None)
         .unwrap();
