@@ -47,7 +47,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
@@ -617,10 +616,6 @@ pub(crate) fn takes(state: u64, k: u64, id: Identifier) -> bool {
         && tip.saturating_sub(k) < MAX_MISSING_IDENTITY_REVISIONS
 }
 
-/// How long after its signing a withdrawal's missing document says, to the call that
-/// signed it, that it did not run.
-const OWN_READ_BACK: Duration = Duration::from_secs(60);
-
 /// Reads of a withdrawal's document before one recent enough decides: the
 /// SDK asks another node each time, and one a block behind is common.
 pub(crate) const READ_BACK_TRIES: usize = 3;
@@ -664,19 +659,16 @@ async fn landed(
 ///
 /// With the nonce used and none shown to have executed, none did
 /// ([`Decided::Never`]) only if each says so: a transfer by its address, whose nonce
-/// did not change while it gained less than the transfer; a withdrawal by its missing
-/// document only in the call that signed it, `own`, within [`OWN_READ_BACK`] and with
-/// no other one at the nonce. Platform lets an identity delete the document of a
-/// complete withdrawal, and none is complete before its payout was mined and locked
-/// on Core. Anything else is [`Decided::Unknown`]. A `state` behind the nonce decides
-/// nothing (`platform.unavailable`).
+/// did not change while it gained less than the transfer. A withdrawal's missing
+/// document never says it: Platform lets an identity delete that of a complete one.
+/// Anything else is [`Decided::Unknown`]. A `state` behind the nonce decides nothing
+/// (`platform.unavailable`).
 pub(super) async fn executed(
     net: &impl WithdrawNet,
     session: &NetworkSession,
     row: &Row,
     id: Identifier,
     (state, height): (u64, u64),
-    own: Option<(Signed, Instant)>,
 ) -> Result<Decided, PlatformError> {
     if let Some(w) = landed(net, &row.writes, height).await? {
         return Ok(Decided::Landed(w));
@@ -690,14 +682,9 @@ pub(super) async fn executed(
         }
         return Err(PlatformError::Unavailable);
     }
-    let withdrawals = (row.writes.iter()).filter(|w| matches!(w.signed, Signed::Withdrawal { .. }));
-    let just_signed = |(signed, at): (Signed, Instant)| {
-        let mut all = withdrawals.clone().map(|w| w.signed);
-        at.elapsed() < OWN_READ_BACK && all.next() == Some(signed) && all.next().is_none()
-    };
+    let withdrawal = |w: &Write| matches!(w.signed, Signed::Withdrawal { .. });
     // Whether one that doesn't show may have run, or another one shows too.
-    let mut unsure =
-        row.unread || withdrawals.clone().next().is_some() && !own.is_some_and(just_signed);
+    let mut unsure = row.unread || row.writes.iter().any(withdrawal);
     let mut ran: Option<(Signed, Effect)> = None;
     for w in &row.writes {
         let Signed::Transfer { effect, .. } = w.signed else {
@@ -858,7 +845,7 @@ pub(super) async fn nonce_for(
     let mut open = None;
     for row in unconfirmed::rows(session, wallet_id, id).await? {
         let k = row.nonce;
-        match executed(net, session, &row, id, (state, height), None).await? {
+        match executed(net, session, &row, id, (state, height)).await? {
             Decided::Landed(s) => {
                 nonces.executed(wallet_id, id, k);
                 return Err(landed_error(s));
@@ -1288,7 +1275,6 @@ pub(crate) async fn withdraw(
         document: doc,
         credits,
     };
-    let signed_at = Instant::now();
     let sent = leased(&lease, async {
         let signed = transition(
             &me,
@@ -1343,7 +1329,7 @@ pub(crate) async fn withdraw(
     let (Unsent::Refused(e) | Unsent::Unknown(e)) = &failure;
     tracing::info!(identity = %identity, "a withdrawal's broadcast failed: {e}");
     let decided = match net.nonce_state(id).await {
-        Ok(read) => executed(net, session, &row, id, read, Some((this, signed_at))).await,
+        Ok(read) => executed(net, session, &row, id, read).await,
         Err(e) => Err(e),
     };
     let decided = match decided {
@@ -1365,14 +1351,8 @@ pub(crate) async fn withdraw(
             }
         }
         decided => {
-            match decided {
-                // Said now: later the missing document proves it no more.
-                Ok(Decided::Never) => {
-                    nonces.executed(wallet_id, id, nonce);
-                    unconfirmed::forget(session, wallet_id, id, nonce).await;
-                }
-                Ok(_) => {}
-                Err(again) => tracing::info!("reading the withdrawal back: {again}"),
+            if let Err(again) = decided {
+                tracing::info!("reading the withdrawal back: {again}");
             }
             Err(match failure {
                 Unsent::Refused(e) => e,
