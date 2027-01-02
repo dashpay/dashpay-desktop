@@ -46,7 +46,7 @@ use self::registration::{
 use self::send_route::{SendRouteQuote, SendRouteSource, SendRouteView};
 pub(crate) use self::shielded::{FinishReviewData, KnownPayee, PaidFrom};
 use self::shielded::{
-    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
+    EarlierPayment, FundAmount, MixedShieldQuote, MovePurposeName, PaymentArrival, ReviewedMove, ShieldOutcome, ShieldPayee, ShieldQuote, ShieldedActivity,
     ShieldedAddress, ShieldedFundraising,
     ShieldedMost, ShieldedMoveOutcome, ShieldedMoveTo, ShieldedMoveView, ShieldedSpendKind,
     ShieldedSpendOutcome, ShieldedSpendQuote, ShieldedStatus, ShieldedSyncInfo, ShieldedViewingKey, StuckShieldFunding,
@@ -872,16 +872,18 @@ commands! {
 
     /// Moves `amount` of the Platform addresses' credits into the wallet's
     /// own shielded account in one step under `grant` (the quote's).
+    /// `progress_id`: what `cancel_move_check` names it by.
     #[facade("DashPay::platform_shield")]
     fn platform_shield(
         state,
         wallet_id: String,
         amount: WithdrawAmount,
         grant: String,
+        progress_id: Option<u32>,
     ) -> PlatformShieldOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let _in_flight = state.broadcasting();
-        Ok(dashpay.platform_shield(amount.into(), grant).await?.into())
+        Ok(dashpay.platform_shield(amount.into(), grant, progress_id).await?.into())
     }
 
     /// Moves `amount` of the Platform addresses' credits to `to` (the
@@ -1644,7 +1646,9 @@ commands! {
     /// `purchase`: the payment a move to the Dash wallet is for.
     /// `purpose` of any other: what is not said is a payment, refused while
     /// the sync is not running (`platform.sync_not_ready`) before `grant` is
-    /// used, as a gift card's is.
+    /// used, as a gift card's is. `reviewed`: what the user's own move showed,
+    /// needed for one; a move that comes to anything else by now is
+    /// `shielded.coins_changed`, its `grant` not used.
     #[facade("DashPay::shielded_move")]
     fn shielded_move(
         state,
@@ -1656,10 +1660,11 @@ commands! {
         progress_id: Option<u32>,
         purchase: Option<PurchaseIntent>,
         purpose: Option<MovePurposeName>,
+        reviewed: Option<ReviewedMove>,
     ) -> ShieldedMoveOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         let credits = shielded::parse_credits(&credits)?;
-        let what = MovePurposeName::what(purpose, purchase);
+        let what = MovePurposeName::what(purpose, purchase, reviewed)?;
         Ok(dashpay
             .shielded_move(
                 to.into(),
@@ -1684,6 +1689,13 @@ commands! {
     ) -> ShieldedMoveOutcome {
         let dashpay = state.dashpay(&wallet_id).await?;
         Ok(dashpay.shielded_move_finish(id, grant, progress_id).await?.into())
+    }
+
+    /// Ends the move between balances `progress_id` names while it is still
+    /// checked: `true` when nothing of it was signed, and nothing will be.
+    #[facade("DashPay::cancel_move_check")]
+    fn cancel_move_check(state, wallet_id: String, progress_id: u32) -> bool {
+        Ok(state.dashpay(&wallet_id).await?.cancel_move_check(progress_id)?)
     }
 
     /// Gives up the rest of the move `id`.

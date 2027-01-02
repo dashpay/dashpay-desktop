@@ -19,12 +19,13 @@ import { toastPendingTransfer } from "../transfer/dispatch";
 import { ui } from "../app/ui";
 import { isAddressSendsOff, MAINNET_OFF_COPY } from "./mainnetOff";
 import { platformHoldText } from "../api/platformHold";
+import { quotedAmount } from "./quotedAmount";
 import { syncRefusalText } from "../screens/pay/paymentSync";
-import { MoveProgress, PLATFORM_TO_CORE_STAGES, type MoveProgressEvent } from "../transfer/progress";
+import { MoveCheck, MoveProgress, PLATFORM_TO_CORE_STAGES, type CheckEnd, type MoveProgressEvent } from "../transfer/progress";
 import { reviewFigures } from "../transfer/review";
 import { CREDITS_PER_DUFF, type RefusalMasks } from "../api/pending";
 
-export type PlatformMoveApi = Pick<Backend, "platformMoveToCore" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type PlatformMoveApi = Pick<Backend, "platformMoveToCore" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly"> & Partial<Pick<Backend, "cancelMoveCheck">>;
 
 export const MOVE_COPY = {
   card: {
@@ -435,14 +436,18 @@ export class PlatformMoveFlow extends Model {
   /** The held top-up or send the last move was the exit of, or `null`. */
   exitOf: string | null = null;
   running = false;
+  /** Why the sheet came back to the form or the review with nothing sent. */
+  notice: CheckEnd = null;
   readonly grants: GrantModel;
   private readonly progress = new MoveProgress();
+  private readonly check: MoveCheck;
 
   constructor(
     private readonly api: PlatformMoveApi,
     readonly walletId: string,
   ) {
     super();
+    this.check = new MoveCheck(api, walletId);
     this.grants = new GrantModel(api);
     this.grants.prompt = PAYMENT_PROMPT;
     this.grants.subscribe(() => this.changed());
@@ -453,7 +458,8 @@ export class PlatformMoveFlow extends Model {
   }
 
   recordProgress(event: MoveProgressEvent) {
-    if (this.progress.record(event)) this.changed();
+    const ended = this.check.heard(event);
+    if (this.progress.record(event) || ended) this.changed();
   }
 
   /** A result that came while the sheet was hidden, not yet seen. */
@@ -488,7 +494,30 @@ export class PlatformMoveFlow extends Model {
       this.step = "confirm";
       this.outcome = null;
       this.error = null;
+      this.notice = null;
     }
+    this.changed();
+  }
+
+  /** Whether Cancel may still stop the move that runs: nothing of it is signed yet. */
+  get canCancel(): boolean {
+    return this.running && this.step === "running" && this.check.canCancel;
+  }
+
+  /** Cancel was asked for and came too late. */
+  get cancelTooLate(): boolean {
+    return this.running && this.check.tooLate;
+  }
+
+  cancelCheck() {
+    void this.check.cancel(() => this.changed());
+  }
+
+  /** The balance or the fee is not what the review showed any more: back to the form, for a fresh quote. */
+  sendBack() {
+    if (this.running) return;
+    this.back();
+    this.notice = "changed";
     this.changed();
   }
 
@@ -497,6 +526,7 @@ export class PlatformMoveFlow extends Model {
     if (this.running) return;
     this.step = "confirm";
     this.error = null;
+    this.notice = null;
     this.grants.cancel();
     this.changed();
   }
@@ -520,16 +550,18 @@ export class PlatformMoveFlow extends Model {
   }
 
   /** Confirm & move: the quote's grant, then `platformMoveToCore` to the quote's `to`, one of the
-   * wallet's own receiving addresses (one call at a time). Everything, or as the exit of the quote's
-   * `exitOf` exactly its planned withdrawal, so the engine moves what Confirm showed or refuses. */
+   * wallet's own receiving addresses (one call at a time). Everything as the quote showed it, or as the
+   * exit of the quote's `exitOf` exactly its planned withdrawal, so the engine moves what Confirm showed or
+   * refuses. */
   async move({ grant, to, exitOf, withdrawalCredits }: Pick<MoveToCoreQuote, "grant" | "to" | "exitOf" | "withdrawalCredits">): Promise<void> {
     // What the press that starts this named, taken before anything else is awaited.
     const named = this.grants.pressed();
-    const amount: WithdrawAmount = exitOf === null ? { kind: "all" } : { kind: "credits", credits: withdrawalCredits };
+    const amount: WithdrawAmount = exitOf === null ? quotedAmount({ kind: "all" }, withdrawalCredits, grant) : { kind: "credits", credits: withdrawalCredits };
     if (this.running) return;
     let ran = false;
     this.running = true;
     this.error = null;
+    this.notice = null;
     this.exitOf = exitOf;
     this.progress.clear();
     this.changed();
@@ -538,6 +570,7 @@ export class PlatformMoveFlow extends Model {
         ran = true;
         this.step = "running";
         const progressId = this.progress.start(PLATFORM_TO_CORE_STAGES);
+        this.check.begin(progressId);
         this.changed();
         return this.api.platformMoveToCore(this.walletId, amount, to, exitOf, g.id, progressId, "own");
       }, undefined, undefined, named);
@@ -546,8 +579,15 @@ export class PlatformMoveFlow extends Model {
         this.step = "done";
       } else this.step = "confirm";
     } catch (e) {
-      this.error = e;
-      this.step = "refused";
+      const ended = this.open ? this.check.ended(e, moveCanRetry) : undefined;
+      if (ended !== undefined) {
+        // Nothing was signed: the approval is gone.
+        this.notice = ended;
+        this.step = "confirm";
+      } else {
+        this.error = e;
+        this.step = "refused";
+      }
     } finally {
       this.running = false;
       // A cancelled passphrase ran nothing: nothing to read again.
