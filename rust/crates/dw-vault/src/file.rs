@@ -240,8 +240,15 @@ pub(crate) fn create_vault_dir(dir: &Path) -> Result<(), VaultError> {
 /// fsync of the directory (Windows: a move that is written through). A crash
 /// leaves either the old or the new file, and `Ok` means that the system reported
 /// the new one to be on disk, its name too.
-/// An error can come after the rename: then the new file is there all the same.
+/// An error can come after the rename ([`place`]): then the new file is there all the same.
 pub(crate) fn write(dir: &Path, file: &VaultFile) -> Result<(), VaultError> {
+    place(dir, file)?;
+    sync_placed(dir)
+}
+
+/// The first half of [`write`]: once it is `Ok` the file has its name, but a
+/// power cut can still bring the one before it back.
+pub(crate) fn place(dir: &Path, file: &VaultFile) -> Result<(), VaultError> {
     create_vault_dir(dir)?;
     let bytes = serde_json::to_vec_pretty(file)
         .map_err(|e| VaultError::Internal(format!("serialize vault: {e}")))?;
@@ -255,10 +262,18 @@ pub(crate) fn write(dir: &Path, file: &VaultFile) -> Result<(), VaultError> {
         return Err(std::io::Error::other("injected move failure").into());
     }
     move_file(&tmp, &file_path(dir))?;
+    Ok(())
+}
+
+/// The second half of [`write`]: the name of a file that [`place`] put there
+/// outlasts a power cut.
+pub(crate) fn sync_placed(dir: &Path) -> Result<(), VaultError> {
     #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]
     if crate::fault::take(dir, crate::fault::Fault::DirSync) {
         return Err(std::io::Error::other("injected directory fsync failure").into());
     }
+    #[cfg(not(unix))]
+    let _ = dir;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
@@ -533,10 +548,11 @@ fn remove_if_there(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Deletes the vault file and its temp file, then fsyncs the directory.
-/// Replaced copies are kept. Missing files are not an error.
+/// Deletes the temp file and then the vault file, and fsyncs the directory: with
+/// the vault file gone, only that sync can have failed. Replaced copies are
+/// kept. Missing files are not an error.
 pub(crate) fn remove_all(dir: &Path) -> Result<(), VaultError> {
-    for path in [file_path(dir), dir.join(TMP_NAME)] {
+    for path in [dir.join(TMP_NAME), file_path(dir)] {
         remove_if_there(&path)?;
     }
     #[cfg(all(debug_assertions, any(test, feature = "fault-inject")))]

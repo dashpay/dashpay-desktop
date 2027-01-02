@@ -5277,27 +5277,31 @@ fn a_damaged_backup_record_makes_no_new_pin_due() {
     }
 }
 
-/// Every write of the vault says it failed, though each landed: the new PIN is in force at once, a
-/// wrong one counted after it changes nothing of that, and it opens the wallet from disk too.
+/// Every write of the vault's folder fails, though each new file is there: the new PIN is not said to
+/// hold, and stays due. The next one does, and so does this one if the app is opened again instead.
 #[test]
-fn a_new_pin_whose_vault_write_landed_is_in_force_whatever_the_write_said() {
-    let (store, clock) = (FakeStore::new(), FakeClock::new());
-    let (demo, ..) = open_with_a_lost_key(&store, &clock, false);
-    let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
-    for _ in 0..3 {
-        dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
+fn a_new_pin_whose_vault_write_landed_holds_after_the_next_try_or_a_restart() {
+    for again in [true, false] {
+        let (store, clock) = (FakeStore::new(), FakeClock::new());
+        let (demo, ..) = open_with_a_lost_key(&store, &clock, false);
+        let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+        for _ in 0..3 {
+            dw_vault::fault::arm(&vault, dw_vault::fault::Fault::DirSync);
+        }
+        let e = replace_pin(demo.caller(), SHORT).unwrap_err();
+        assert_eq!(code(&e), "app.new_pin_unsaved", "{e}");
+        assert!(new_pin_due(&demo));
+        let pin = if again { SHORT_OTHER } else { SHORT };
+        if again {
+            replace_pin(demo.caller(), pin).unwrap();
+            assert!(!new_pin_due(&demo));
+            demo.ok("lock", json!({}));
+            assert_eq!(unlock_pin(&demo, pin).unwrap()["state"], "unlocked");
+        }
+        demo.ok("close_network", json!({}));
+        demo.open();
+        assert_eq!(unlock_pin(&demo, pin).unwrap()["state"], "unlocked");
     }
-    replace_pin(demo.caller(), SHORT).unwrap();
-    assert!(!new_pin_due(&demo));
-    demo.ok("lock", json!({}));
-    assert_eq!(
-        code(&unlock_pin(&demo, SHORT_OTHER).unwrap_err()),
-        "app.pin_wrong"
-    );
-    assert_eq!(unlock_pin(&demo, SHORT).unwrap()["state"], "unlocked");
-    demo.ok("close_network", json!({}));
-    demo.open();
-    assert_eq!(unlock_pin(&demo, SHORT).unwrap()["state"], "unlocked");
 }
 
 /// The vault can't be written at all (a full disk): the wallet stays open, a new PIN stays due, no
@@ -5736,25 +5740,37 @@ fn a_failed_restore_that_cannot_put_back_an_unreadable_index_still_takes_the_phr
     assert_eq!(status["keyLost"], json!(true), "{status}");
 }
 
-/// A restore in the open wallet whose vault write failed leaves no dead end: a wallet never backed up
-/// takes a new PIN, which keeps every wallet of the open vault.
+/// A restore in the open wallet whose vault write failed, or landed and said it failed, leaves no dead
+/// end: a wallet never backed up takes a new PIN, which keeps every wallet of the open vault.
 #[test]
 fn a_restore_that_failed_in_the_open_wallet_leaves_a_new_pin() {
-    for command in ["recover_with_pin", "recover_with_device"] {
-        let why = command;
+    for (command, landed) in [
+        ("recover_with_pin", false),
+        ("recover_with_pin", true),
+        ("recover_with_device", false),
+        ("recover_with_device", true),
+    ] {
+        let why = format!("{command}, landed: {landed}");
         let (store, clock) = (FakeStore::new(), FakeClock::new());
         let (demo, wallet, mnemonic) = pin_wallet_backed_up(&store, &clock, false);
         unlock_pin(&demo, PIN).unwrap();
         demo.ok("create_wallet", json!({ "wordCount": 12 }));
         lose_pin_key(&store);
-        let blocker = (session_dir(&demo).join(dw_vault::VAULT_DIR)).join("vault.dwv.tmp");
-        std::fs::create_dir(&blocker).unwrap();
+        let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+        let blocker = vault.join("vault.dwv.tmp");
+        if landed {
+            fail_vault_writes(&vault, &UNCLEAR_NEW);
+        } else {
+            std::fs::create_dir(&blocker).unwrap();
+        }
         let restore = json!({ "walletId": wallet, "mnemonic": mnemonic, "bip39Passphrase": "", "pin": NEW_PIN, "prompt": prompt() });
-        demo.caller()(command, restore.clone()).expect_err(why);
-        std::fs::remove_dir(&blocker).unwrap();
+        demo.caller()(command, restore.clone()).expect_err(&why);
+        if !landed {
+            std::fs::remove_dir(&blocker).unwrap();
+        }
         demo.err(command, restore, "app.new_pin_unsaved");
         assert!(new_pin_due(&demo), "{why}");
-        replace_pin(demo.caller(), SHORT).expect(why);
+        replace_pin(demo.caller(), SHORT).expect(&why);
         assert_eq!(
             store.entries.lock().unwrap().len(),
             2,
@@ -5762,7 +5778,7 @@ fn a_restore_that_failed_in_the_open_wallet_leaves_a_new_pin() {
         );
         demo.ok("close_network", json!({}));
         demo.open();
-        let status = unlock_pin(&demo, SHORT).expect(why);
+        let status = unlock_pin(&demo, SHORT).expect(&why);
         assert_eq!(status["state"], "unlocked", "{why}");
         assert_eq!(
             status["walletsWithSecrets"].as_array().unwrap().len(),
@@ -5770,28 +5786,6 @@ fn a_restore_that_failed_in_the_open_wallet_leaves_a_new_pin() {
             "{why}"
         );
     }
-}
-
-/// Such a restore whose file reached the disk, though each of its writes failed, is done: the new PIN
-/// opens the wallet, now and after a restart, and no new one is due.
-#[test]
-fn a_restore_in_the_open_wallet_whose_file_landed_is_done() {
-    let (store, clock) = (FakeStore::new(), FakeClock::new());
-    let (demo, wallet, mnemonic) = pin_wallet_backed_up(&store, &clock, false);
-    unlock_pin(&demo, PIN).unwrap();
-    lose_pin_key(&store);
-    fail_each_vault_write(&demo, dw_vault::fault::Fault::DirSync);
-    demo.ok(
-        "recover_with_pin",
-        json!({ "walletId": wallet, "mnemonic": mnemonic, "bip39Passphrase": "", "pin": NEW_PIN }),
-    );
-    assert!(!new_pin_due(&demo));
-    demo.ok("close_network", json!({}));
-    demo.open();
-    let status = unlock_pin(&demo, NEW_PIN).unwrap();
-    assert_eq!(status["state"], "unlocked");
-    assert_eq!(status["walletsWithSecrets"], json!([wallet]));
-    assert!(!new_pin_due(&demo));
 }
 
 /// Every phrase is backed up: only then does such a restore ask for the restart that lets it through.
@@ -6698,7 +6692,7 @@ fn a_start_over_that_stops_leaves_the_vault_as_it_was() {
             .join(dw_vault::VAULT_DIR)
             .join("vault.dwv.tmp")
     };
-    let cases: [(&str, Break, Mend, bool); 7] = [
+    let cases: [(&str, Break, Mend, bool); 8] = [
         (
             "cancelled",
             |_, s| s.script.lock().unwrap().push_back(Outcome::Cancel),
@@ -6755,21 +6749,35 @@ fn a_start_over_that_stops_leaves_the_vault_as_it_was() {
             false,
         ),
         ("the vault is not written", |_, _| (), |_| (), true),
+        (
+            "the vault is written and says it is not",
+            |_, _| (),
+            |_| (),
+            true,
+        ),
     ];
     for (at, (why, stop, mend, writes)) in cases.into_iter().enumerate() {
         let (store, clock) = (FakeStore::new(), FakeClock::new());
         let (demo, wallet, _) = locked_with_a_lost_key(&store, &clock);
         demo.behind_lock_gate();
+        let landed = at == 7;
         // From the copy on, a vault write may have gone through: the next start tells.
         let kept_no_slot = at < 4;
         let before = (vault_file(&demo), pin_entries(&store).len());
         stop(&demo, &store);
-        if writes {
+        if landed {
+            let vault = session_dir(&demo).join(dw_vault::VAULT_DIR);
+            fail_vault_writes(&vault, &UNCLEAR_NEW);
+        } else if writes {
             std::fs::create_dir(tmp(&demo)).unwrap();
         }
         start_over(demo.caller(), SHORT).expect_err(why);
         mend(&demo);
-        assert_eq!(vault_file(&demo), before.0, "{why}");
+        if landed {
+            assert_ne!(vault_file(&demo), before.0, "{why}");
+        } else {
+            assert_eq!(vault_file(&demo), before.0, "{why}");
+        }
         if writes {
             let _ = std::fs::remove_dir(tmp(&demo));
             demo.ok("close_network", json!({}));
@@ -6777,48 +6785,26 @@ fn a_start_over_that_stops_leaves_the_vault_as_it_was() {
         } else if kept_no_slot {
             assert_eq!(pin_entries(&store).len(), before.1, "{why}");
         }
-        assert!(start_over_due(&demo), "{why}");
-        start_over(demo.caller(), SHORT).expect(why);
+        if landed {
+            assert_eq!(unlock_pin(&demo, SHORT).expect(why)["state"], "unlocked");
+        } else {
+            assert!(start_over_due(&demo), "{why}");
+            start_over(demo.caller(), SHORT).expect(why);
+        }
         let status = demo.ok("lock_status", json!({}));
         assert_eq!(status["walletsWithSecrets"], json!([]), "{why}");
-        let entries = pin_entries(&store);
-        assert_eq!(
-            entries.len(),
-            2,
-            "{why}: a seal and its record, {entries:?}"
-        );
+        // The dead entry of a vault that did land is left: its key is gone.
+        if !landed {
+            let entries = pin_entries(&store);
+            assert_eq!(
+                entries.len(),
+                2,
+                "{why}: a seal and its record, {entries:?}"
+            );
+        }
         let wallets = demo.ok("list_wallets", json!({}));
         assert_eq!(wallets[0]["walletId"], json!(wallet), "{why}");
     }
-}
-
-/// The next write of the vault fails in each of its tries.
-fn fail_each_vault_write(demo: &Demo, fault: dw_vault::fault::Fault) {
-    for _ in 0..3 {
-        dw_vault::fault::arm(&session_dir(demo).join(dw_vault::VAULT_DIR), fault);
-    }
-}
-
-/// A start over whose file reached the disk, though each of its writes failed, is done: the new PIN
-/// opens the empty vault, now and after a restart, and nothing of the lost one is left.
-#[test]
-fn a_start_over_whose_file_landed_is_done() {
-    let (store, clock) = (FakeStore::new(), FakeClock::new());
-    let (demo, wallet, _) = locked_with_a_lost_key(&store, &clock);
-    demo.behind_lock_gate();
-    let before = vault_file(&demo);
-    fail_each_vault_write(&demo, dw_vault::fault::Fault::DirSync);
-    start_over(demo.caller(), SHORT).unwrap();
-    assert_ne!(vault_file(&demo), before);
-    assert!(!start_over_due(&demo));
-    assert_eq!(pin_entries(&store).len(), 2);
-    demo.ok("close_network", json!({}));
-    demo.open();
-    assert_eq!(unlock_pin(&demo, SHORT).unwrap()["state"], "unlocked");
-    let status = demo.ok("lock_status", json!({}));
-    assert_eq!(status["walletsWithSecrets"], json!([]));
-    let wallets = demo.ok("list_wallets", json!({}));
-    assert_eq!(wallets[0]["walletId"], json!(wallet));
 }
 
 /// While the phone's prompt is up a phrase counts as backed up, or the vault opens: what was read

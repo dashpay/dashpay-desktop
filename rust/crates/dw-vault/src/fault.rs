@@ -22,6 +22,8 @@ pub enum Fault {
     /// The directory's fsync after the rename: the file is on disk. Most
     /// writes are tried three times, so only that many make the last one fail.
     DirSync,
+    /// The look at the file after writes that failed.
+    Look,
     /// The read-back check of changed records after the write (the file is on
     /// disk and in memory).
     ReadBack,
