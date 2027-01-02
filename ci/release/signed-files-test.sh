@@ -350,8 +350,24 @@ inputs() {
     given "$s" tag=v1.0.1 sha="$commit"; run env GITHUB_ENV="$work/env" "${env[@]}" CHECK=start EXPECTED_SUMS="$hex" ci/release/app-test-inputs.sh "$s"
     check "inputs: $s, has no start test" 'refused "only the Windows workflow has a start test"'
   done
-  run env GITHUB_ENV="$work/env" "${env[@]}" UPDATE_TO=1.0.2 ci/release/app-test-inputs.sh windows
-  check "inputs: windows, has no update test" 'refused "the Windows workflow has no update test"'
+  given windows tag=v1.0.0 sha="$commit" update_to=1.0.1 update_sha="$commit" update_sums="$hex" signing=60
+  check "inputs: windows, the update before the release" 'kind release && [[ "$title" == "Windows update test before release from v1.0.0 to v1.0.1, SHA256SUMS $hex" ]]'
+  given windows tag=v1.0.0 sha="$commit" update_to=1.0.1 update_sha="$commit"
+  check "inputs: windows, the update after the release" 'kind release && [[ "$title" == "Windows update test from v1.0.0 to v1.0.1" ]]'
+  given windows tag=v1.0.0 sha="$commit" update_to=1.0.1
+  check "inputs: windows, refuses an update without its commit" 'refused "needs update_to and update_sha"'
+  given windows tag=v1.0.0 sha="$commit" update_sums="$hex" update_sha="$commit"
+  check "inputs: windows, refuses the checksum of an update without the version" 'refused "needs update_to and update_sha"'
+  given windows tag=v1.0.0 sha="$commit" update_to=1.0.1 update_sha="$commit" update_sums="$hex, x"
+  check "inputs: windows, refuses an update_sums that writes another title" 'refused "update_sums must be"'
+  given windows tag=v1.0.1 sha="$commit" update_to=1.0.2 update_sha="$commit" sums="$hex"
+  check "inputs: windows, refuses an update that is called an app test" 'refused "is no app test of sums"'
+  given windows tag=v1.0.0 sha="$commit" update_to=1.0.1 update_sha="$commit" signing=60
+  check "inputs: windows, refuses a signing run for the update after the release" 'refused "signing goes with"'
+  given linux tag=v1.0.0 sha="$commit" update_to=1.0.1; run env GITHUB_ENV="$work/env" "${env[@]}" UPDATE_SUMS="$hex" ci/release/app-test-inputs.sh linux
+  check "inputs: linux, has no update_sums" 'refused "only the Windows workflow has update_sha"'
+  given windows tag=v1.0.1 sha="$commit"; run env GITHUB_ENV="$work/env" "${env[@]}" UPDATE_TO=1.0.2 MANIFEST="$hex" ci/release/app-test-inputs.sh windows
+  check "inputs: windows, refuses a manifest" 'refused "takes update_sums, not manifest"'
   run env GITHUB_ENV="$work/env" "${env[@]}" CHECK=nothing ci/release/app-test-inputs.sh windows
   check "inputs: refuses an unknown check" 'refused "check must be app or start"'
   run env GITHUB_ENV="$work/env" "${env[@]}" ci/release/app-test-inputs.sh beos

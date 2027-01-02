@@ -285,7 +285,10 @@ jq -r '.metadata.component.name, (.components | length)' dashpay-desktop-X.Y.Z-s
       `/releases/download/vX.Y.Z/`. Once the release is Latest:
       `curl -sL https://github.com/dashpay/dashpay-desktop/releases/latest/download/stable-update.json | jq .version`.
 - [ ] The previous stable release (1.0 or later), installed as an AppImage, finds the update in Settings ▸ About ▸
-      Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows, by hand).
+      Check for updates, installs it and restarts into `X.Y.Z` (and the same on macOS and Windows).
+      `ship.sh` starts this for macOS and Linux. For Windows: `gh workflow run rc-smoke.yml -f tag=vOLD -f sha=<its commit>
+      -f update_to=X.Y.Z -f update_sha=<its commit>`, and before it is Latest also `-f update_sums=<SHA-256 of its SHA256SUMS>`
+      with `-f signing=<signing run>` while the files are not published. Nobody has to be at a machine.
 ### Before a stable release becomes Latest
 
 The three app tests that `ci/release/ship.sh` starts cover a new install. This plan covers people who already have a

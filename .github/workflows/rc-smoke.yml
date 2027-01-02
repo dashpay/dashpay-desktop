@@ -11,10 +11,14 @@
 # what only the signed one can show: Windows accepts its Authenticode signature, it installs, and the app reaches its first
 # screen. The app test of a published stable version (`sums`) checks the signature too. promotion-gate.sh proves that the published installer is the tested one plus that signature.
 #
+# With update_to, an older release takes the update to that version in the app. With update_sums, too, it does so before that version is
+# Latest: a stand-in for github.com on the runner (ci/update-test/) serves its signed files. That run also ends the app in the
+# download, starts the new version without a network, and ends it twice in the sync that follows.
+#
 #   gh workflow run rc-smoke.yml -f tag=v1.0.0-rc.27 -f sha=<commit the tag points at> [-f theme=dark]
 name: RC installed-app smoke
 # promotion-gate.sh and ship.sh find the run by this title.
-run-name: ${{ inputs.build && format('Windows app test of {0}, build {1}, files {2}', inputs.tag, inputs.build, inputs.files) || inputs.check == 'start' && format('Windows start test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || inputs.sums && format('Windows app test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || format('Windows installed-app smoke of {0}', inputs.tag) }}
+run-name: ${{ inputs.update_sums && format('Windows update test before release from {0} to v{1}, SHA256SUMS {2}', inputs.tag, inputs.update_to, inputs.update_sums) || inputs.update_to && format('Windows update test from {0} to v{1}', inputs.tag, inputs.update_to) || inputs.build && format('Windows app test of {0}, build {1}, files {2}', inputs.tag, inputs.build, inputs.files) || inputs.check == 'start' && format('Windows start test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || inputs.sums && format('Windows app test of {0}, SHA256SUMS {1}', inputs.tag, inputs.sums) || format('Windows installed-app smoke of {0}', inputs.tag) }}
 
 on:
   workflow_dispatch:
@@ -54,6 +58,19 @@ on:
         type: string
         default: ""
 
+      update_to:
+        description: On an older release, take the update to this version X.Y.Z in the app (empty for none)
+        type: string
+        default: ""
+      update_sha:
+        description: With update_to, the commit of that version
+        type: string
+        default: ""
+      update_sums:
+        description: With update_to, the SHA-256 of that version's SHA256SUMS. Tests the update before that version is Latest (ci/update-test/); signing as with check=start
+        type: string
+        default: ""
+
 permissions:
   contents: read
   actions: read
@@ -62,7 +79,7 @@ permissions:
 # Deduplicate concurrent dispatches for the same ref, tag, commit, files and theme; light and dark stay distinct, and a run
 # without `sums` never cancels the app test that promotion-gate.sh waits for.
 concurrency:
-  group: rc-smoke-${{ github.ref }}-${{ inputs.tag }}-${{ inputs.sha }}-${{ inputs.sums }}-${{ inputs.build }}-${{ inputs.files }}-${{ inputs.check }}-${{ inputs.theme }}
+  group: rc-smoke-${{ github.ref }}-${{ inputs.tag }}-${{ inputs.sha }}-${{ inputs.sums }}-${{ inputs.build }}-${{ inputs.files }}-${{ inputs.check }}-${{ inputs.update_to }}-${{ inputs.update_sums }}-${{ inputs.theme }}
   cancel-in-progress: true
 
 defaults:
@@ -77,13 +94,21 @@ env:
   FILES: ${{ inputs.files }}
   CHECK: ${{ inputs.check }}
   SIGNING: ${{ inputs.signing }}
+  UPDATE_TO: ${{ inputs.update_to }}
+  UPDATE_SHA: ${{ inputs.update_sha }}
+  UPDATE_SUMS: ${{ inputs.update_sums }}
   REPO: ${{ github.repository }}
 
 jobs:
   windows:
     name: Installed windows
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.update_to && 90 || 45 }}
+    # The update test compares the balance of the wallet that macos-qa.yml and linux-smoke.yml spend from, so it takes turns with them.
+    concurrency:
+      group: ${{ inputs.update_to && 'macos-qa-testnet-fixture' || format('rc-smoke-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,14 +198,43 @@ jobs:
           Write-Host $line; $line | Set-Content (Join-Path $env:OUT 'stack-reserve.txt')
           if ($reserve -lt 8388608) { Write-Host "::error::the installed exe reserves $reserve bytes of main-thread stack, less than 8388608"; exit 1 }
 
+      - name: The newer version's checksum
+        id: newer
+        if: ${{ inputs.update_to }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $(gh api "repos/$REPO/commits/v$UPDATE_TO" --jq .sha) == "$UPDATE_SHA" ]] || { echo "::error::v$UPDATE_TO is not $UPDATE_SHA"; exit 1; }
+          file=dashpay-desktop-$UPDATE_TO-windows-x64-setup.exe
+          signed=$RUNNER_TEMP/signed
+          if [[ -n "$UPDATE_SUMS" ]]; then
+            ci/release/signed-files.sh --tag "v$UPDATE_TO" --repo "$REPO" ${SIGNING:+--signing "$SIGNING"} --sums "$UPDATE_SUMS" \
+              --system windows --out "$signed" 2>&1 | tee "$OUT/signed.txt"
+            ci/update-test/start.sh "$REPO" "$signed" "v$UPDATE_TO" "$OUT/served.log"
+            echo "SLOW_FILE=$(cygpath -w "$OUT/served.log.slow")" >> "$GITHUB_ENV"
+          else
+            mkdir "$signed"
+            gh release download "v$UPDATE_TO" -R "$REPO" -p SHA256SUMS -D "$signed"
+          fi
+          sum=$(awk -v f="$file" '$2 == f { print $1 }' "$signed/SHA256SUMS")
+          [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$file is not in SHA256SUMS"; exit 1; }
+          echo "UPDATE_SETUP_SHA=$sum" >> "$GITHUB_ENV"
+
       # Runs after a failed stack check too, so the job shows how such a build behaves.
       - name: Create, restore, exit, relaunch, About and Information on the installed app (UI Automation)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        timeout-minutes: 30
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.newer.outcome != 'failure' }}
+        timeout-minutes: ${{ inputs.update_to && 70 || 30 }}
         shell: powershell
         env:
           DW_QA_THEME: ${{ inputs.theme }}
-        run: ci/rc-smoke/windows-flow.ps1 -Exe $env:INSTALLED_EXE -Out (Join-Path $env:OUT 'flow') -Theme $env:DW_QA_THEME -Tag $env:TAG -Sha $env:EXPECTED_SHA -StartOnly:($env:CHECK -eq 'start')
+        run: ci/rc-smoke/windows-flow.ps1 -Exe $env:INSTALLED_EXE -Out (Join-Path $env:OUT 'flow') -Theme $env:DW_QA_THEME -Tag $env:TAG -Sha $env:EXPECTED_SHA -StartOnly:($env:CHECK -eq 'start') -UpdateTo "$env:UPDATE_TO" -UpdateSha "$env:UPDATE_SHA" -UpdateSetupSha "$env:UPDATE_SETUP_SHA" -SlowFile "$env:SLOW_FILE"
+
+      - name: The app took the update from the stand-in
+        if: ${{ inputs.update_sums }}
+        run: ci/update-test/fetched.sh "$OUT/served.log" "$REPO" "v$UPDATE_TO" "dashpay-desktop-$UPDATE_TO-windows-x64-setup.exe"
+      - name: This machine's github.com is GitHub's again
+        if: ${{ always() && inputs.update_sums }}
+        run: ci/update-test/stop.sh
 
       - name: Crash records of the app
         if: always()
