@@ -110,7 +110,6 @@ fn answered_child() {
         "transfer" => hold!(w.undelivered_transfer_to(&w.own(), amount, &grant)),
         _ => hold!(w.undelivered_to(&w.to, amount, &grant)),
     }
-    unreachable!("killed after the success");
 }
 
 /// Killed after one went through: until its answer is delivered the next start tells it
