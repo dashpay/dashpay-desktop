@@ -5691,6 +5691,10 @@ select.verbatim,
       padding-block: var(--dw-space-sm) var(--sheet-end);
     }
 
+    .sheet .mg-sheet-footer:not(.mg-sheet-footer-sticky) {
+      padding-block: var(--dw-space-s) 0;
+    }
+
     /* A form step's buttons stay in view, the form scrolls behind them (components/pinnedFoot.tsx StayingActions). */
     .sheet-actions.is-staying {
       position: sticky;
