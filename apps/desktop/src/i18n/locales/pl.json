@@ -2,7 +2,7 @@
   "accounts.add.added": "Dodano: {name}",
   "accounts.add.back": "Jeśli ten portfel miał wcześniej więcej kont, przycisk „Dodaj konto” przywraca je po jednym, każde z jego saldem.",
   "accounts.add.body": "Konto ma własne adresy, nazwę użytkownika, kontakty i saldo. Korzysta z tej samej frazy odzyskiwania co jego portfel, więc nie trzeba tworzyć nowej kopii zapasowej.",
-  "accounts.add.empty": "Twoje ostatnie konta w tym portfelu są nadal puste. Najpierw użyj jednego z nich, aby Twoja fraza odzyskiwania mogła odnaleźć wszystkie konta.",
+  "accounts.add.empty": "Twoje trzy ostatnie konta w tym portfelu są puste lub nadal się synchronizują. Najpierw użyj jednego z nich albo poczekaj, aż się zsynchronizują.",
   "accounts.add.limit": "Ten portfel ma już maksymalną liczbę kont.",
   "accounts.add.name": "Nazwa (opcjonalnie)",
   "accounts.add.otherApps": "Inne aplikacje portfelowe pokazują tylko pierwsze konto z frazy odzyskiwania.",

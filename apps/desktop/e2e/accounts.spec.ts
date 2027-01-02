@@ -63,7 +63,7 @@ test("a fourth empty account is refused in words", async ({ page }) => {
   }
   await page.getByTestId("settings-add-account").click();
   await page.getByTestId("settings-account-add").click();
-  await expect(page.getByTestId("settings-account-error")).toContainText("still empty");
+  await expect(page.getByTestId("settings-account-error")).toContainText("empty or still syncing");
 });
 
 test("a restored wallet says how its earlier accounts come back", async ({ page }) => {

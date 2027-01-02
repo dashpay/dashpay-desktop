@@ -2,7 +2,7 @@
   "accounts.add.added": "{name} wurde hinzugefügt",
   "accounts.add.back": "Hatte diese Wallet früher weitere Konten, holt „Konto hinzufügen“ sie einzeln zurück, jedes mit seinem Guthaben.",
   "accounts.add.body": "Ein Konto hat eigene Adressen, einen eigenen Benutzernamen, eigene Kontakte und ein eigenes Guthaben. Es nutzt dieselbe Wiederherstellungsphrase wie seine Wallet, du musst also nichts Neues sichern.",
-  "accounts.add.empty": "Deine letzten Konten in dieser Wallet sind noch leer. Nutze zuerst eines davon, damit deine Wiederherstellungsphrase alle Konten finden kann.",
+  "accounts.add.empty": "Deine letzten drei Konten in dieser Wallet sind leer oder werden noch synchronisiert. Nutze zuerst eines davon oder warte, bis sie synchronisiert sind.",
   "accounts.add.limit": "Diese Wallet hat bereits so viele Konten wie möglich.",
   "accounts.add.name": "Name (optional)",
   "accounts.add.otherApps": "Andere Wallet-Apps zeigen nur das erste Konto einer Wiederherstellungsphrase.",

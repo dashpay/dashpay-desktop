@@ -2,7 +2,7 @@
   "accounts.add.added": "Conta adicionada: {name}",
   "accounts.add.back": "Se esta carteira já teve mais contas, “Adicionar conta” as traz de volta uma de cada vez, cada uma com seu saldo.",
   "accounts.add.body": "Cada conta tem seus próprios endereços, nome de usuário, contatos e saldo. Ela usa a mesma frase de recuperação da carteira, então você não precisa fazer um novo backup.",
-  "accounts.add.empty": "Suas últimas contas nesta carteira ainda estão vazias. Use uma delas primeiro, para que sua frase de recuperação consiga encontrar todas as contas.",
+  "accounts.add.empty": "Suas três últimas contas nesta carteira estão vazias ou ainda estão sincronizando. Use uma delas primeiro ou espere até que sincronizem.",
   "accounts.add.limit": "Esta carteira já tem todas as contas que pode ter.",
   "accounts.add.name": "Nome (opcional)",
   "accounts.add.otherApps": "Outros apps de carteira mostram só a primeira conta de uma frase de recuperação.",

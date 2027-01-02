@@ -2,7 +2,7 @@
   "accounts.add.added": "Account aggiunto: {name}",
   "accounts.add.back": "Se questo portafoglio aveva altri account, «Aggiungi account» li recupera uno alla volta, ciascuno con il suo saldo.",
   "accounts.add.body": "Un account ha indirizzi, nome utente, contatti e saldo propri. Usa la stessa frase di recupero del suo portafoglio, quindi non c’è nulla di nuovo di cui fare il backup.",
-  "accounts.add.empty": "I tuoi ultimi account in questo portafoglio sono ancora vuoti. Usane prima uno, così la tua frase di recupero potrà trovare tutti gli account.",
+  "accounts.add.empty": "I tuoi ultimi tre account in questo portafoglio sono vuoti o ancora in fase di sincronizzazione. Usane prima uno oppure attendi che siano sincronizzati.",
   "accounts.add.limit": "Questo portafoglio ha già tutti gli account che può avere.",
   "accounts.add.name": "Nome (facoltativo)",
   "accounts.add.otherApps": "Le altre app di portafogli mostrano solo il primo account di una frase di recupero.",

@@ -2,7 +2,7 @@
   "accounts.add.added": "Cuenta añadida: {name}",
   "accounts.add.back": "Si esta billetera tenía antes más cuentas, “Añadir cuenta” las recupera una por una, cada una con su saldo.",
   "accounts.add.body": "Cada cuenta tiene sus propias direcciones, nombre de usuario, contactos y saldo. Usa la misma frase de recuperación que su billetera, así que no necesitas hacer otra copia de seguridad.",
-  "accounts.add.empty": "Tus últimas cuentas de esta billetera siguen vacías. Usa primero una de ellas para que tu frase de recuperación pueda encontrar todas las cuentas.",
+  "accounts.add.empty": "Tus últimas tres cuentas de esta billetera están vacías o todavía se están sincronizando. Usa primero una de ellas o espera a que se sincronicen.",
   "accounts.add.limit": "Esta billetera ya tiene todas las cuentas que puede tener.",
   "accounts.add.name": "Nombre (opcional)",
   "accounts.add.otherApps": "Otras apps de billetera solo muestran la primera cuenta de una frase de recuperación.",

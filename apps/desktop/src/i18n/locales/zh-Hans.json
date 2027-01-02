@@ -2,7 +2,7 @@
   "accounts.add.added": "已添加 {name}",
   "accounts.add.back": "如果此钱包以前还有其他账户，“添加账户”会将它们连同余额逐个找回。",
   "accounts.add.body": "每个账户都有自己的地址、用户名、联系人和余额。它与所属钱包使用同一组助记词，因此无需再做新的备份。",
-  "accounts.add.empty": "此钱包中最后添加的账户还是空的。请先使用其中一个，这样您的助记词才能找到所有账户。",
+  "accounts.add.empty": "此钱包中最后三个账户为空或仍在同步。请先使用其中一个，或等待它们同步完成。",
   "accounts.add.limit": "此钱包的账户数量已达上限。",
   "accounts.add.name": "名称（可选）",
   "accounts.add.otherApps": "其他钱包应用只显示一组助记词的第一个账户。",

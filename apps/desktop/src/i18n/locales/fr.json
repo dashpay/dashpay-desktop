@@ -2,7 +2,7 @@
   "accounts.add.added": "Compte ajouté : {name}",
   "accounts.add.back": "Si ce portefeuille avait d’autres comptes auparavant, « Ajouter un compte » les fait réapparaître un par un, chacun avec son solde.",
   "accounts.add.body": "Un compte a ses propres adresses, son nom d’utilisateur, ses contacts et son solde. Il utilise la même phrase de récupération que son portefeuille : il n’y a donc rien de nouveau à sauvegarder.",
-  "accounts.add.empty": "Vos derniers comptes dans ce portefeuille sont encore vides. Utilisez d’abord l’un d’eux, pour que votre phrase de récupération puisse retrouver tous les comptes.",
+  "accounts.add.empty": "Vos trois derniers comptes dans ce portefeuille sont vides ou encore en cours de synchronisation. Utilisez d’abord l’un d’eux ou attendez qu’ils soient synchronisés.",
   "accounts.add.limit": "Ce portefeuille a atteint le nombre maximal de comptes.",
   "accounts.add.name": "Nom (facultatif)",
   "accounts.add.otherApps": "Les autres applications de portefeuille n’affichent que le premier compte d’une phrase de récupération.",

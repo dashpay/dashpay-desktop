@@ -20,7 +20,8 @@ export const accounts = {
     submit: "Add account",
     /** After it was added; `name` is "Account 2" or the user's name for it. */
     added: "{name} was added",
-    empty: "Your last accounts in this wallet are still empty. Use one of them first, so that your recovery phrase can find every account.",
+    /** Refused: three accounts in a row without a confirmed use, or not synced yet, as right after a restore. */
+    empty: "Your last three accounts in this wallet are empty or still syncing. Use one of them first, or wait until they are synced.",
     limit: "This wallet has all the accounts it can have.",
   },
   remove: {
