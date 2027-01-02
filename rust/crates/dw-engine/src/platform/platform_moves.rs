@@ -4688,8 +4688,8 @@ struct SendOp {
 
 /// The session's quoted sends not yet sent, the newest [`OPS_KEPT`]. Ids
 /// are 128 random bits, so none repeats in this session or another (a
-/// restart): an id from before matches nothing. Beside them the grants of the
-/// newest sent ones: one that was not redeemed pays nothing else either.
+/// restart): an id from before matches nothing. Beside them the grants of those
+/// sent or no longer kept: one that was not redeemed pays nothing else either.
 #[derive(Debug, Default)]
 pub(crate) struct SendOps(Mutex<Vec<(String, SendOp)>>, Mutex<Vec<String>>);
 
@@ -4715,7 +4715,7 @@ impl SendOps {
         let mut ops = self.ops();
         ops.push((id.clone(), op));
         if ops.len() > OPS_KEPT {
-            ops.remove(0);
+            self.taken().extend(ops.remove(0).1.grant);
         }
         id
     }
@@ -4779,11 +4779,7 @@ impl SendOps {
             if ops[at].1.grant.as_deref() != Some(grant) {
                 return Err(PlatformError::GrantInvalid);
             }
-            let mut taken = self.taken();
-            taken.push(grant.to_owned());
-            if taken.len() > OPS_KEPT {
-                taken.remove(0);
-            }
+            self.taken().push(grant.to_owned());
             Ok(ops.remove(at).1)
         })
     }
