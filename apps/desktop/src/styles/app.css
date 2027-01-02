@@ -5705,11 +5705,6 @@ select.verbatim,
       gap: var(--dw-space-s);
     }
 
-    .confirm > .detail-list > .detail-row,
-    .topup-quote > .detail-row {
-      padding-block: var(--dw-space-xs);
-    }
-
     .confirm > .pinned-foot,
     .sheet-body > .sheet-credential.pinned-foot {
       gap: var(--dw-space-s);
