@@ -14,7 +14,7 @@ use super::grant_terms::PlatformPayment;
 use super::platform_addresses::{PlatformActivityState, PlatformAddressRow};
 use super::platform_moves;
 use super::topup;
-use super::unconfirmed::Undelivered;
+use super::unconfirmed::{self, Receipt, Undelivered};
 use super::withdrawal::{self, SdkWithdrawals};
 
 /// Why one of the wallet's coins is held: it stays, or refuses a Core Max.
@@ -597,6 +597,17 @@ impl DashPay {
             .await
         })
         .await
+    }
+
+    /// The answer with `receipt` ([`Undelivered::with_receipt`]) is delivered: the record
+    /// that this withdrawal or transfer went through is deleted. Any other record stays,
+    /// an open one and another write's, and a second time nothing happens.
+    pub async fn withdrawal_delivered(&self, receipt: String) -> Result<(), CreditsError> {
+        let receipt = Receipt::read(&receipt)?;
+        let (session, wallet_id) = (Arc::clone(&self.session), self.wallet_id);
+        let gone = async move { unconfirmed::delivered(&session, wallet_id, receipt).await };
+        let ran = self.session.run_on_engine(gone).await;
+        Ok(ran.map_err(PlatformError::from)??)
     }
 
     /// What moving `amount` of `identity`'s credits to the wallet's own

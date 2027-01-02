@@ -43,12 +43,13 @@ function setup(lock = { encrypted: false }) {
           answer = resolve;
         }),
     ),
+    creditsWithdrawalReceived: vi.fn(async (_walletId: string, receipt: string): Promise<null> => (calls.push(`received ${receipt}`), null)),
   };
   const flow = new WithdrawFlow(api, WALLET_A);
   return { flow, api, vault, calls, answer: (o: WithdrawOutcome) => answer!(o) };
 }
 
-const OUTCOME: WithdrawOutcome = { credits: "184099000000", expectedDuffs: 184_098_810, remainingCredits: "1000000", withdrawal: "Wd" };
+const OUTCOME: WithdrawOutcome = { credits: "184099000000", expectedDuffs: 184_098_810, remainingCredits: "1000000", withdrawal: "Wd", receipt: "me/5/Wd" };
 const QUOTE = { credits: "184099000000", grant: { maxDuffs: 0, maxCredits: "184499000000" } };
 
 const doc = (id: string, status: Withdrawal["status"], patch: Partial<Withdrawal> = {}): Withdrawal => ({
@@ -109,6 +110,47 @@ describe("the withdraw sheet (DP6-02)", () => {
     flow.begin("A");
     expect([flow.step, flow.max, flow.destination]).toEqual(["form", true, null]);
     stop();
+  });
+
+  const asked = (flow: WithdrawFlow) => {
+    flow.begin("A");
+    flow.next({ kind: "all" }, TO);
+    return flow.withdraw(QUOTE);
+  };
+
+  it("tells the engine that a success arrived, by its receipt, once it is kept here", async () => {
+    const { flow, api, answer, calls } = setup();
+    api.creditsWithdrawalReceived.mockImplementationOnce(async (_w, receipt) => {
+      calls.push(`${flow.step} ${flow.outcome?.withdrawal} ${receipt}`);
+      return null;
+    });
+    const run = asked(flow);
+    await vi.waitFor(() => expect(api.creditsWithdraw).toHaveBeenCalledOnce());
+    expect(api.creditsWithdrawalReceived).not.toHaveBeenCalled();
+    answer(OUTCOME);
+    await run;
+    expect(api.creditsWithdrawalReceived.mock.calls).toEqual([[WALLET_A, "me/5/Wd"]]);
+    expect(calls.at(-1)).toBe("done Wd me/5/Wd");
+  });
+
+  it.each(["fails", "never answers"])("shows the success as ever where that call %s", async (how) => {
+    const { flow, api, answer } = setup();
+    api.creditsWithdrawalReceived.mockImplementationOnce(() => (how === "fails" ? Promise.reject(appError("storage")) : new Promise<null>(() => {})));
+    const run = asked(flow);
+    await vi.waitFor(() => expect(api.creditsWithdraw).toHaveBeenCalledOnce());
+    answer(OUTCOME);
+    await run;
+    expect([flow.step, flow.outcome, flow.error, flow.running]).toEqual(["done", OUTCOME, null, false]);
+  });
+
+  it("sends none for one that was refused or whose result isn't known", async () => {
+    for (const code of ["platform.broadcast_unknown", "credits.withdrawal_landed", "platform.unavailable"] as const) {
+      const { flow, api } = setup();
+      api.creditsWithdraw.mockRejectedValueOnce(appError(code));
+      await asked(flow);
+      expect(flow.step).toBe("refused");
+      expect(api.creditsWithdrawalReceived).not.toHaveBeenCalled();
+    }
   });
 
   it("N5: a withdrawal that goes through clears its identity's unconfirmed one", async () => {

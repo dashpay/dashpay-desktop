@@ -19,7 +19,7 @@ import { platformOp } from "./topup";
 import { platformHoldText } from "../api/platformHold";
 import { quotedAmount } from "../platform/quotedAmount";
 
-export type WithdrawApi = Pick<Backend, "creditsWithdraw" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
+export type WithdrawApi = Pick<Backend, "creditsWithdraw" | "creditsWithdrawalReceived" | "authorize" | "revokeGrant" | "lockStatus" | "paymentAuthentication" | "unlock" | "unlockMixingOnly">;
 
 const wd = <K extends string>(prefix: string, keys: readonly K[]) => messageTable(prefix ? `dashpay.withdraw.${prefix}` : "dashpay.withdraw", keys);
 
@@ -318,6 +318,8 @@ export class WithdrawFlow extends Model {
         this.step = "done";
         // D24: the engine signs only once the unconfirmed one can no longer execute, or at its nonce.
         if (this.unconfirmed?.identity === identity) this.unconfirmed = null;
+        // Until the engine hears this, its next start tells the withdrawal once more. Nothing here waits for it.
+        void this.api.creditsWithdrawalReceived(this.walletId, got.value.receipt).catch(() => {});
       } else this.step = "confirm";
     } catch (e) {
       this.error = e;

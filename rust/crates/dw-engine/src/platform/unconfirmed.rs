@@ -10,8 +10,8 @@
 //! ([`super::withdrawal::nonce_for`]); one decided in this session counts for
 //! nothing and goes with the next [`store`] at the latest. One that went through is
 //! marked so before its call is answered ([`done`]) and goes once that answer is
-//! delivered ([`Undelivered::delivered`]): one still there after a restart was maybe
-//! never seen, and is told once.
+//! delivered ([`delivered`]): one still there after a restart was maybe never seen, and
+//! is told once in each start until a later one is stored.
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use dpp::prelude::Identifier;
 use serde::{Deserialize, Serialize};
 
 use super::errors::PlatformError;
-use super::withdrawal::{Effect, Signed};
+use super::withdrawal::{Effect, Signed, name as called};
 use crate::events::unix_now;
 use crate::{NetworkSession, WalletId};
 
@@ -74,11 +74,6 @@ impl Row {
     pub(super) fn done(&self) -> Option<Signed> {
         let last = self.writes.last().filter(|w| w.done && !self.unread);
         last.map(|w| w.signed)
-    }
-
-    /// Whether `signed` went through for an earlier call already.
-    pub(super) fn was_done(&self, signed: Signed) -> bool {
-        self.writes.iter().any(|w| w.done && w.signed == signed)
     }
 
     pub(super) fn withdrawals_only(&self) -> bool {
@@ -263,17 +258,46 @@ fn value(row: &Row) -> Result<String, PlatformError> {
     .map_err(storage)
 }
 
-/// What a withdrawal or transfer that went through answers, until that is delivered:
-/// printed, or handed to the page. Until [`Self::delivered`] it stays stored, so a
+/// What a withdrawal or transfer that went through answers, until that is delivered: until
+/// [`Self::delivered`], or [`delivered`] with its [`Receipt`], it stays stored, so a
 /// process that ends before has it told by the next one.
 #[must_use]
 pub struct Undelivered<T> {
     outcome: T,
     session: Arc<NetworkSession>,
     wallet: WalletId,
+    receipt: Receipt,
+}
+
+/// The one write that went through: the identity, its nonce and what the write is called
+/// (`super::withdrawal::name`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Receipt {
     id: Identifier,
     nonce: u64,
-    signed: Signed,
+    name: String,
+}
+
+impl std::fmt::Display for Receipt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let id = self.id.to_string(Encoding::Base58);
+        write!(f, "{id}/{}/{}", self.nonce, self.name)
+    }
+}
+
+impl Receipt {
+    pub(super) fn read(text: &str) -> Result<Self, PlatformError> {
+        let parts = || {
+            let mut parts = text.split('/');
+            let id = Identifier::from_string(parts.next()?, Encoding::Base58).ok()?;
+            let (nonce, name) = (parts.next()?.parse().ok()?, parts.next()?.to_owned());
+            let whole = parts.next().is_none() && !name.is_empty();
+            whole.then_some(Self { id, nonce, name })
+        };
+        parts().ok_or_else(|| PlatformError::InvalidArgument {
+            detail: "no receipt of a withdrawal or transfer".into(),
+        })
+    }
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Undelivered<T> {
@@ -287,6 +311,12 @@ impl<T> Undelivered<T> {
         &self.outcome
     }
 
+    /// The outcome, and what `DashPay::withdrawal_delivered` takes once it is delivered,
+    /// for a caller that hears of that later.
+    pub fn with_receipt(self) -> (T, String) {
+        (self.outcome, self.receipt.to_string())
+    }
+
     /// The answer is delivered: nothing is left to tell. Where that can't be stored the
     /// next start tells it once more.
     pub async fn delivered(self) -> T {
@@ -294,35 +324,45 @@ impl<T> Undelivered<T> {
             outcome,
             session,
             wallet,
-            id,
-            nonce,
-            signed,
+            receipt,
         } = self;
         let rt = session.rt.clone();
-        let gone = rt.spawn(async move {
-            let (scope, key) = (
-                dw_appdb::local_scope(&wallet.to_string()),
-                format!("{}{nonce}", prefix(id)),
-            );
-            let gone = session
-                .appdb_op(move |db| {
-                    let row = read(nonce, db.setting(&scope, &key)?.as_deref());
-                    // Not where something was signed there since.
-                    if !row.unread && row.writes.last().is_some_and(|w| w.signed == signed) {
-                        db.set_setting_durable(&scope, &key, None)?;
-                    }
-                    Ok(())
-                })
-                .await;
-            (session.withdrawal_nonces).delivered(wallet, id, nonce);
-            gone.map_err(storage)
-        });
+        let gone = rt.spawn(async move { delivered(&session, wallet, receipt).await });
         if let Err(e) = gone.await.unwrap_or_else(|e| Err(storage(e))) {
             let code = e.code();
             tracing::warn!("a withdrawal or transfer that was told stays stored: {code}");
         }
         outcome
     }
+}
+
+/// The answer about the write of `receipt` is delivered: deletes its row, where that says
+/// that this write went through, and nothing was signed there since. Any other row stays,
+/// and a second time nothing is there.
+pub(super) async fn delivered(
+    session: &NetworkSession,
+    wallet: WalletId,
+    receipt: Receipt,
+) -> Result<(), PlatformError> {
+    let Receipt { id, nonce, name } = receipt;
+    let (scope, key) = (
+        dw_appdb::local_scope(&wallet.to_string()),
+        format!("{}{nonce}", prefix(id)),
+    );
+    let its = session
+        .appdb_op(move |db| {
+            let row = read(nonce, db.setting(&scope, &key)?.as_deref());
+            let its = row.done().is_some_and(|w| called(w) == name);
+            if its {
+                db.set_setting_durable(&scope, &key, None)?;
+            }
+            Ok(its)
+        })
+        .await;
+    if !matches!(its, Ok(false)) {
+        (session.withdrawal_nonces).delivered(wallet, id, nonce);
+    }
+    its.map(drop).map_err(storage)
 }
 
 /// `signed`, the last write of `row`, went through, which is kept before `outcome` is
@@ -358,9 +398,11 @@ pub(super) async fn done<T>(
         outcome,
         session: Arc::clone(session),
         wallet,
-        id,
-        nonce,
-        signed,
+        receipt: Receipt {
+            id,
+            nonce,
+            name: called(signed),
+        },
     }
 }
 

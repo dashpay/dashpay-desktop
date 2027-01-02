@@ -418,9 +418,13 @@ export function topUpHandlers(d: TopUpDeps): Handlers {
         throw fail("platform.broadcast_unknown", "withdrawal outcome unknown", { kind: "artifact", artifact: id });
       c.withdrawals = [{ id, credits: String(credits), expectedDuffs, to: to.trim(), status: "queued", createdAt: at, updatedAt: at }, ...c.withdrawals];
       const remaining = apply(d, ctx, walletId, dp, identity, -total);
-      return { credits: String(credits), expectedDuffs, remainingCredits: c.nextWithdraw === "landed" ? null : remaining, withdrawal: id } satisfies WithdrawOutcome;
+      return { credits: String(credits), expectedDuffs, remainingCredits: c.nextWithdraw === "landed" ? null : remaining, withdrawal: id, receipt: `${identity}/${c.withdrawals.length}/${id}` } satisfies WithdrawOutcome;
     },
     credits_withdrawals: ({ walletId, identity }, { world }) => creditsOf(d.dashpay(world, walletId, identity)).withdrawals,
+    credits_withdrawal_received: ({ receipt }) => {
+      if (receipt.split("/").length !== 3) throw fail("invalid_argument", "no receipt of a withdrawal or transfer", { kind: "reason", reason: "no receipt of a withdrawal or transfer" });
+      return null;
+    },
     credits_resolve_top_up: ({ walletId, txid }, ctx) => {
       const c = creditsOf(d.dashpay(ctx.world, walletId));
       const row = c.pending.find((p) => p.txid === txid && p.proved);

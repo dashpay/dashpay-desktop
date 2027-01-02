@@ -309,7 +309,7 @@ pub(crate) async fn transfer(
     let (st_hash, row, answer) = sent.map_err(CreditsError::from)?;
     let (this, transition) = (Signed::Transfer { st_hash, effect }, hex::encode(st_hash));
     match decide(net, session, &row, id, height).await {
-        Ok(Decided::Landed(s)) if s == this && !row.was_done(s) => {
+        Ok(Decided::Landed(s)) if s == this => {
             nonces.executed(wallet_id, id, nonce);
             let outcome = WithdrawToPlatformOutcome {
                 credits,

@@ -846,9 +846,9 @@ fn a_second_one_leaves_the_firsts_answer_to_tell() {
     }
 }
 
-/// A success that can't be marked is a success, and its row stays as it was: gone once
-/// the answer is out, else decided by the next start as any other. Mutant: answer the
-/// failure.
+/// A success that can't be marked is a success, and its row stays as it was, also once
+/// the answer is out: nothing says that it went through, so the next start looks it up
+/// and tells it. Mutants: answer the failure; remove a row that isn't marked.
 #[test]
 fn a_success_that_can_not_be_marked_is_one() {
     for (transfer, delivered) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -856,16 +856,13 @@ fn a_success_that_can_not_be_marked_is_one() {
         w.refuse(MARK);
         let out = w.undelivered(transfer);
         let name = out.name();
-        assert_eq!(w.done(), [false]);
         if delivered {
             w.deliver(out);
-            assert!(w.rows().is_empty());
         }
+        assert_eq!(w.done(), [false]);
         w.sql("DROP TRIGGER refuse;");
         restart(&w);
-        if !delivered {
-            assert_eq!(landed_name(w.ask()), name);
-        }
+        assert_eq!(landed_name(w.ask()), name);
         w.ask().unwrap();
         assert!(w.rows().is_empty());
     }
@@ -895,25 +892,62 @@ fn a_row_that_can_not_be_removed_is_told_once_more() {
     }
 }
 
-/// The same signed again at the nonce of one that went through, on an answer of Platform
-/// from before it: it is that one that went through, not this one. Its row stays then.
-/// Mutant: take the earlier one's document for this one's.
+/// On an answer of Platform from before one that went through, whose number that shows
+/// open, what is stored wins: nothing is signed, the approval is unused and the first
+/// one's success is told, and a key change waits. Mutant: go by the answer.
 #[test]
-fn one_that_went_through_is_not_taken_for_a_later_one() {
-    let w = World::new(20 * DASH);
-    let (state, _) = w.net.snapshot();
-    let first = w.undelivered(false);
-    let name = first.name();
-    restart(&w);
-    w.net.lag_for((state, 0), 1);
-    *w.net.stale_reads.lock().unwrap() = 1;
-    assert_eq!(landed_name(w.ask()), name);
-    let sent = w.net.sent();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(nonce_of(&sent[0]), nonce_of(&sent[1]));
-    assert_eq!(w.net.landed(), 1);
-    w.ask().unwrap();
-    assert_eq!(w.net.landed(), 2);
+fn a_saved_success_wins_over_an_answer_from_before_it() {
+    for first in [false, true] {
+        for transfer in [false, true] {
+            let w = World::new(20 * DASH);
+            let before = w.net.snapshot();
+            let out = w.undelivered(first);
+            let (name, k) = (out.name(), nonce_of(&w.net.sent()[0]));
+            drop(out);
+            restart(&w);
+            let owner = ownership(&w.f.s, w.f.wallet, id(ME), before.0);
+            assert_eq!(w.f.engine.block_on(owner).unwrap(), NonceOwner::Behind);
+            w.net.lag_for(before, 1);
+            *w.net.stale_reads.lock().unwrap() = 1;
+            let grant = w.f.grant(4 * DASH);
+            let asked = match transfer {
+                true => w.transfer_to(&w.own(), ASK, &grant).map(drop),
+                false => w.withdraw(ASK, &grant).map(drop),
+            };
+            assert_eq!(landed_name(asked), name);
+            assert!(w.f.unused(&grant));
+            assert_eq!(w.net.sent().len(), 1);
+            *w.net.stale_reads.lock().unwrap() = 0;
+            w.ask().unwrap();
+            assert_eq!(nonce_of(&w.net.sent()[1]), k + 1);
+        }
+    }
+}
+
+/// One that went through on a test network that was started over since is forgotten, and
+/// nothing is told of it; on mainnet, and where it may only be an old answer, it is told.
+/// Mutant: tell it always.
+#[test]
+fn a_saved_success_of_a_network_started_over_is_forgotten() {
+    use crate::DashNetwork::{Mainnet, Testnet};
+    for (network, secs, told) in [
+        (Testnet, HOUR, false),
+        (Testnet, HOUR - 60, true),
+        (Mainnet, HOUR, true),
+    ] {
+        let w = World::on(network, 20 * DASH);
+        let out = w.undelivered(false);
+        let name = out.name();
+        drop(out);
+        w.age(secs);
+        restart(&w);
+        w.net.used.lock().unwrap().clear();
+        w.net.documents.lock().unwrap().clear();
+        match told {
+            true => assert_eq!(landed_name(w.ask()), name, "{network:?} {secs}"),
+            false => drop(w.ask().unwrap()),
+        }
+    }
 }
 
 /// An answer that comes out after something else was signed at its nonce leaves the row.
@@ -983,5 +1017,92 @@ fn the_mark_is_one_more_field() {
             (&row["v"], &row["writes"][0]["done"]),
             (&1.into(), &true.into())
         );
+    }
+}
+
+/// What the page sends back names one write: its own record goes, once, and nothing
+/// else ever does: not that of another write, number, identity or wallet, and not an open
+/// one. Mutants: delete what is stored at the number; delete one that isn't marked.
+#[test]
+fn a_receipt_removes_its_own_record_alone() {
+    for transfer in [false, true] {
+        let w = World::new(20 * DASH);
+        let dp = w.f.s.dashpay(w.f.wallet);
+        let receive = |receipt: &str| {
+            let received = dp.withdrawal_delivered(receipt.to_owned());
+            w.f.engine.block_on(received)
+        };
+        let receipt = match w.undelivered(transfer) {
+            Out::Withdrawal(o) => o.with_receipt().1,
+            Out::Transfer(o) => o.with_receipt().1,
+        };
+        let second = match w.undelivered(false) {
+            Out::Withdrawal(o) => o.with_receipt().1,
+            Out::Transfer(_) => unreachable!(),
+        };
+        assert_ne!(receipt, second);
+        let parts: Vec<_> = receipt.split('/').collect();
+        let other = id(9).to_string(Encoding::Base58);
+        for wrong in [
+            format!("{}/{}/{other}", parts[0], parts[1]),
+            format!("{}/99/{}", parts[0], parts[2]),
+            format!("{other}/{}/{}", parts[1], parts[2]),
+        ] {
+            receive(&wrong).unwrap();
+            assert_eq!(w.done(), [true, true], "{wrong}");
+        }
+        for text in ["", "a/b/c", "//", &format!("{receipt}/1"), parts[0]] {
+            assert_eq!(receive(text).unwrap_err().code(), "invalid_argument");
+        }
+        let elsewhere = w.f.s.dashpay(crate::session::WalletId([7; 32]));
+        let received = elsewhere.withdrawal_delivered(receipt.clone());
+        w.f.engine.block_on(received).unwrap();
+        assert_eq!(w.done(), [true, true]);
+
+        for _ in 0..2 {
+            receive(&receipt).unwrap();
+            assert_eq!(w.done(), [true], "the second one's stays");
+        }
+        restart(&w);
+        assert!(second.ends_with(&landed_name(w.ask())));
+    }
+}
+
+/// One whose result isn't known is no success, whatever the page sends.
+#[test]
+fn a_receipt_removes_no_open_record() {
+    let w = World::new(20 * DASH);
+    w.net.answer(Answer::Pending);
+    w.ask().unwrap_err();
+    let k = nonce_of(&w.net.sent()[0]);
+    let (me, document) = (id(ME), document_id(&id(ME), k, &w.script));
+    let (me, document) = [me, document].map(|i| i.to_string(Encoding::Base58)).into();
+    let dp = w.f.s.dashpay(w.f.wallet);
+    let received = dp.withdrawal_delivered(format!("{me}/{k}/{document}"));
+    w.f.engine.block_on(received).unwrap();
+    assert_eq!(w.done(), [false]);
+}
+
+/// The page's answer late or never: a second one of the session goes through as ever, and
+/// the record of the first waits for the next start.
+#[test]
+fn a_late_or_lost_receipt_stops_no_second_one() {
+    for late in [false, true] {
+        let w = World::new(20 * DASH);
+        let Out::Withdrawal(first) = w.undelivered(false) else {
+            unreachable!()
+        };
+        let (_, receipt) = first.with_receipt();
+        w.ask().unwrap();
+        w.ask().unwrap();
+        assert_eq!(w.done(), [true]);
+        if late {
+            let dp = w.f.s.dashpay(w.f.wallet);
+            (w.f.engine)
+                .block_on(dp.withdrawal_delivered(receipt))
+                .unwrap();
+        }
+        restart(&w);
+        assert_eq!(w.ask().is_ok(), late);
     }
 }

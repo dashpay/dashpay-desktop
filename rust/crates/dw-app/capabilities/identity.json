@@ -63,6 +63,7 @@
     "allow-credits-resolve-top-up",
     "allow-credits-withdraw-quote",
     "allow-credits-withdraw",
+    "allow-credits-withdrawal-received",
     "allow-credits-withdraw-to-platform-quote",
     "allow-credits-withdraw-to-platform",
     "allow-credits-top-up-from-platform-quote",

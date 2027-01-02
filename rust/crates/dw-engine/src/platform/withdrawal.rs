@@ -371,6 +371,10 @@ pub(super) async fn ownership(
     let tip = state & IDENTITY_NONCE_VALUE_FILTER;
     let mut owner = NonceOwner::Free;
     for row in unconfirmed::rows(session, wallet, id).await? {
+        let from_before = row.done().is_some() && !started_over(session, &row);
+        if takes(state, row.nonce, id) && from_before {
+            return Ok(NonceOwner::Behind);
+        }
         if takes(state, row.nonce, id) {
             if row.waits() {
                 let id = row.writes.first().map(|w| name(w.signed));
@@ -675,7 +679,7 @@ async fn moved(
 
 /// What a write is called in an answer: a withdrawal's document, a transfer's
 /// transition hash.
-fn name(s: Signed) -> String {
+pub(super) fn name(s: Signed) -> String {
     match s {
         Signed::Withdrawal { document, .. } => document.to_string(Encoding::Base58),
         Signed::Transfer { st_hash, .. } => hex::encode(st_hash),
@@ -749,9 +753,10 @@ pub(super) async fn nonce_for(
     let mut open = None;
     for row in unconfirmed::rows(session, wallet_id, id).await? {
         let k = row.nonce;
+        // What is stored says it, also where this answer is from before it ran; only a test
+        // network that was started over forgets it, below.
         if let Some(done) = row.done()
-            && k <= tip
-            && !takes(state, k, id)
+            && (k <= tip || !started_over(session, &row))
         {
             nonces.executed(wallet_id, id, k);
             return Err(landed_error(done));
@@ -1254,7 +1259,7 @@ pub(crate) async fn withdraw(
     match decided {
         Ok(Decided::Landed(s)) => {
             nonces.executed(wallet_id, id, nonce);
-            if s == this && !row.was_done(s) {
+            if s == this {
                 let outcome = done(dropped);
                 Ok(unconfirmed::done(session, (wallet_id, id), row, this, outcome).await)
             } else {
