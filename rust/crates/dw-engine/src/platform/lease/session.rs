@@ -546,6 +546,16 @@ impl NetworkSession {
         Ok(())
     }
 
+    /// `Invalid`, every grant unused, when one of `grants` was issued for a
+    /// payment `flow` does not make.
+    fn check_grant_terms(&self, flow: FlowKind, grants: &[String]) -> Result<(), LeaseError> {
+        let p = &self.platform;
+        if p.grant_terms.admit(flow, grants) && p.send_ops.admit(flow, grants) {
+            return Ok(());
+        }
+        Err(LeaseError::Invalid)
+    }
+
     async fn begin_issuing(
         self: &Arc<Self>,
         (wallet, flow, source): (WalletId, FlowKind, Option<PaymentSource>),
@@ -554,6 +564,7 @@ impl NetworkSession {
         platform_address: bool,
     ) -> Result<Lease, LeaseError> {
         self.check_funds_gate(wallet, flow)?;
+        self.check_grant_terms(flow, grants)?;
         let passes = move_progress::passes_check();
         let vault = self.vault.clone();
         let epoch_vault = self.vault.clone();
@@ -592,6 +603,10 @@ impl NetworkSession {
         if lease.flow == FlowKind::ContactPayFromBalance {
             return Err(LeaseError::Invalid);
         }
+        if self.platform.grant_terms.any_named(grants) {
+            return Err(LeaseError::Invalid);
+        }
+        self.check_grant_terms(lease.flow, grants)?;
         let vault = self.vault.clone();
         let epoch_vault = self.vault.clone();
         let (wallet, flow, grants) = (lease.wallet, lease.flow, grants.to_vec());

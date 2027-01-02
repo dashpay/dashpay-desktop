@@ -35,18 +35,19 @@ export const went = (page: Page) =>
     return { asked: f.calls.filter((c) => c === "shield_payment").length, payments: f.world.pending.shielded!.activity.length };
   });
 
-/** The quote is asked for again by itself: the wait for it, without waiting. */
-export async function asksAgain(page: Page) {
+/** The page asks for the quote again by itself: the wait for it, without waiting, until it has asked. After a change of
+ * the step, until what that leaves `stands`: the quote that finds it can be on its way already, and the page may ask for
+ * no other. */
+export async function asksAgain(page: Page, stands?: () => Promise<void>) {
   const quotes = () => page.evaluate(() => window.__dwFixture!.calls.filter((c) => c === "shield_payment_quote").length);
   const before = await quotes();
-  await page.clock.fastForward(16_000);
-  await expect.poll(quotes).toBeGreaterThan(before);
+  await expect(async () => {
+    // One that is still on its way is not asked for twice.
+    await page.clock.fastForward(16_000);
+    if (stands) await stands();
+    else expect(await quotes()).toBeGreaterThan(before);
+  }).toPass({ timeout: 5_000 });
 }
 
-/** The quote is asked for again by itself until the page `says` what it answers. For a step that is settled right after
- * its sentence changed: that change asks at once, and its answer can already be the last one. */
-export const asksUntil = (page: Page, says: () => Promise<void>) =>
-  expect(async () => {
-    await page.clock.fastForward(16_000);
-    await says();
-  }).toPass({ timeout: 10_000 });
+/** How long one look of such a wait takes. */
+export const LOOK = { timeout: 500 };

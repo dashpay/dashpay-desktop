@@ -92,7 +92,7 @@ test.describe("Pay from Shielded: Max", () => {
       if (theme === "dark") return;
       await authorize(page, page.getByTestId("shielded-go"));
       await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
-      expect(await lastGrant(page)).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: "124999999200" });
+      expect(await lastGrant(page)).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: "124999999200", to: { kind: "shielded", to: TO, credits: "124837148000" } });
       await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.balance)).toBe("800");
       expect(errors).toEqual([]);
     });
@@ -129,7 +129,7 @@ test.describe("Pay from Shielded: Max", () => {
       await expect(page.getByTestId("shielded-quote-total")).toContainText("1.25");
       await authorize(page, page.getByTestId("shielded-go"));
       await expect(page.getByTestId("shielded-outcome-title")).toHaveText("Sent");
-      expect(await lastGrant(page)).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: "124999999800" });
+      expect(await lastGrant(page)).toEqual({ kind: "platformOp", maxDuffs: 0, maxCredits: "124999999800", to: { kind: "shielded", to: TO, credits: "124805723000" } });
       await expect.poll(() => page.evaluate(() => window.__dwFixture!.world.pending.shielded!.balance)).toBe("200");
       expect(errors).toEqual([]);
     });

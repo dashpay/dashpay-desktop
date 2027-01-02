@@ -1618,6 +1618,8 @@ fn relaunch_after_an_executed_spend(cut: &str) {
         .block_on(dp.shielded_receive_address())
         .unwrap()
         .address;
+    let payment = crate::platform::PlatformPayment::shielded(&to, 2 * NOTE_VALUE);
+    session.bind_platform_grant(wallet, "g", payment);
     let sent = engine.block_on(dp.shielded_send(
         to,
         2 * NOTE_VALUE,

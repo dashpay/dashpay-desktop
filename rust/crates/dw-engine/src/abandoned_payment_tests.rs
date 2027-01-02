@@ -71,7 +71,7 @@ fn names<T: std::fmt::Debug>(refused: Result<T, EngineError>, tx: &Transaction) 
 }
 
 impl Wallet {
-    fn draft(&self, new: &New<'_>) -> Arc<TxDraft> {
+    pub(super) fn draft(&self, new: &New<'_>) -> Arc<TxDraft> {
         let draft = self.session().new_tx_draft(self.id).unwrap();
         let recipients = (new.to.iter()).map(|address| Recipient {
             address: (*address).into(),
@@ -88,7 +88,7 @@ impl Wallet {
         draft
     }
 
-    fn grant(&self) -> String {
+    pub(super) fn grant(&self) -> String {
         let purpose = GrantPurpose::Spend { max_duffs: COIN };
         let session = self.session();
         let grant = session
@@ -97,7 +97,7 @@ impl Wallet {
         grant.unwrap().id
     }
 
-    fn earlier(&self, new: &New<'_>) -> Vec<AbandonedPayment> {
+    pub(super) fn earlier(&self, new: &New<'_>) -> Vec<AbandonedPayment> {
         let draft = self.draft(new);
         self.engine.block_on(draft.estimate()).unwrap().earlier
     }
@@ -119,7 +119,7 @@ impl Wallet {
         self.engine.block_on(draft.abandon(prepared)).unwrap();
     }
 
-    fn net(&self, ends: Handed) -> Arc<Net> {
+    pub(super) fn net(&self, ends: Handed) -> Arc<Net> {
         Arc::new(Net {
             ends,
             locks: false,
@@ -131,7 +131,7 @@ impl Wallet {
     }
 
     /// Sends `new`; the payment as it was handed over.
-    fn pay(&self, new: &New<'_>, ends: Handed) -> Transaction {
+    pub(super) fn pay(&self, new: &New<'_>, ends: Handed) -> Transaction {
         let (draft, net) = (self.draft(new), self.net(ends));
         *draft.broadcaster.lock().unwrap() = Some(Arc::clone(&net) as _);
         let prepared = self.engine.block_on(draft.prepare(self.grant())).unwrap();
@@ -143,7 +143,7 @@ impl Wallet {
     }
 
     /// Sends `new`, which a peer has, and does not abandon it.
-    fn pending(&self, new: &New<'_>) -> Transaction {
+    pub(super) fn pending(&self, new: &New<'_>) -> Transaction {
         let tx = self.pay(new, Handed::Over);
         let session = self.session();
         mempool(&self.engine, &session, self.id, &tx);
@@ -158,7 +158,7 @@ impl Wallet {
         tx
     }
 
-    fn abandon(&self, tx: &Transaction) {
+    pub(super) fn abandon(&self, tx: &Transaction) {
         abandon(&self.engine, &self.session(), self.id, tx.txid());
         self.scan();
         assert_eq!(self.row(tx), Some(Abandoned));
@@ -179,7 +179,7 @@ impl Wallet {
     }
 
     /// The wallet's settings under `key` read `to` from now on.
-    fn set(&self, key: String, to: Option<&str>) {
+    pub(super) fn set(&self, key: String, to: Option<&str>) {
         let session = self.session();
         let set = session.write_settings(self.id, vec![(key, to.map(Into::into))]);
         self.engine.block_on(set).unwrap();
