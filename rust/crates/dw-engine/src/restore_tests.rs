@@ -5344,8 +5344,9 @@ fn a_removal_whose_vault_write_failed_is_done_or_not_done() {
 /// An import that fails takes out of the vault only what it wrote: every sealed
 /// entry that was there before is the same, byte for byte, after each kind of
 /// failure and after a restart. So for a wallet in the list with its keys, a
-/// watch-only one that gets them, and one that is new, with another wallet's keys
-/// and a masternode key beside them.
+/// watch-only one that gets them, one whose keys are there though it is in no
+/// list, and one that is new, with another wallet's keys and a masternode key
+/// beside them.
 #[test]
 fn a_failed_import_leaves_every_key_that_was_there() {
     use dw_vault::fault::Fault::{self, DirSync, Move, ReadBack};
@@ -5353,6 +5354,7 @@ fn a_failed_import_leaves_every_key_that_was_there() {
     enum Listed {
         WithKeys,
         WatchOnly,
+        OnlyKeys,
         No,
     }
     let sealed = |session: &NetworkSession| {
@@ -5374,7 +5376,12 @@ fn a_failed_import_leaves_every_key_that_was_there() {
         &full,
         &[ReadBack],
     ];
-    for listed in [Listed::WithKeys, Listed::WatchOnly, Listed::No] {
+    for listed in [
+        Listed::WithKeys,
+        Listed::WatchOnly,
+        Listed::OnlyKeys,
+        Listed::No,
+    ] {
         for faults in faults {
             let why = format!("{listed:?}, {faults:?}");
             let dir = tempfile::tempdir().unwrap();
@@ -5394,7 +5401,15 @@ fn a_failed_import_leaves_every_key_that_was_there() {
             (session.vault())
                 .store_masternode_key(&[5; 32], "owner", &[7; 32])
                 .unwrap();
-            if listed != Listed::No {
+            if listed == Listed::OnlyKeys {
+                let secret = dw_vault::mnemonic::derive_secret(PHRASE, b"", false).unwrap();
+                let id = dw_vault::mnemonic::wallet_id_for_seed(
+                    &secret.seed,
+                    dashcore::Network::Regtest,
+                );
+                let stored = session.vault().store_wallet_secret(&id.unwrap(), &secret);
+                stored.unwrap();
+            } else if listed != Listed::No {
                 let id = import(&session, PHRASE).unwrap();
                 if listed == Listed::WatchOnly {
                     assert!(session.vault().delete_wallet_secret(&id.0).unwrap());
@@ -5413,17 +5428,20 @@ fn a_failed_import_leaves_every_key_that_was_there() {
                 dw_vault::fault::arm(&session.data_dir().join(dw_vault::VAULT_DIR), *fault);
             }
             let refused = import(&session, PHRASE);
-            // Nothing reads the keys back for a wallet that has them: that fault is left.
             dw_vault::fault::disarm(&session.data_dir().join(dw_vault::VAULT_DIR));
-            assert!(refused.is_err(), "{why}: {refused:?}");
+            // Nothing reads back keys that are there already.
+            let works = listed == Listed::OnlyKeys && faults == [ReadBack];
+            assert_eq!(refused.is_ok(), works, "{why}: {refused:?}");
             // Its own stay only where the disk takes nothing more.
-            let left = listed != Listed::WithKeys && faults.len() == full.len();
+            let writes = [Listed::WatchOnly, Listed::No].contains(&listed);
+            let left = writes && faults.len() == full.len();
             assert_eq!(kept(&session) > 0, left, "{why}");
             let session = reopen(&engine, session);
             assert_eq!(kept(&session) > 0, left, "{why}");
             let again = import(&session, PHRASE);
             // Keys that stayed are a listed wallet's own after the restart.
-            let has_them = listed == Listed::WithKeys || (listed == Listed::WatchOnly && left);
+            let has_them =
+                listed == Listed::WithKeys || works || (listed == Listed::WatchOnly && left);
             assert_eq!(again.is_err(), has_them, "{why}: {again:?}");
             let id = session.wallet_load_states().unwrap();
             assert_eq!(id.iter().filter(|w| w.watch_only).count(), 0, "{why}");

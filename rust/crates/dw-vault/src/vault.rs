@@ -5410,11 +5410,16 @@ mod tests {
         assert_eq!(count(), 2);
         v.unlock(pw, UnlockScope::Full).unwrap();
         assert_eq!(count(), 0);
+        another_write(&v);
         assert!(path.is_dir());
         assert!(!vault_dir.join(file::TMP_NAME).exists());
 
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(&aside, &path).unwrap();
+        // The file is taken in with the count that it does not hold yet.
+        v.remove_quick_unlock().unwrap();
+        assert_eq!(count(), 1);
+        v.unlock(pw, UnlockScope::Full).unwrap();
         v.store_wallet_secret(&[9; 32], &new_secret()).unwrap();
         assert!(same_as_on_disk(&v, dir.path()));
         assert_eq!(count(), 0);
