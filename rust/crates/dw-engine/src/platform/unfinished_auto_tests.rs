@@ -5,7 +5,6 @@
 use std::sync::{Barrier, mpsc};
 
 use dashcore::Txid;
-use dashcore::hashes::Hash;
 
 use super::*;
 use SpentRead::{Consumed, Remaining, Unread, Unspent};
